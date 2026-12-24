@@ -1,13 +1,16 @@
-"""Wait for a condition on the event loop without charging it for a frozen machine.
+"""Poll for a condition without charging the wait for a frozen machine.
 
 A wall-clock deadline (``time.monotonic() < deadline``, ``asyncio.timeout``)
 also runs while nothing in the process does. A CI runner can stall every
-process for seconds; when the loop wakes up, the deadline has passed before
-the tasks that were about to meet the condition had a single turn, and the
-wait fails although nothing was wrong. Here each poll is charged for at most
-``_POLL_CHARGE_CAP_S``, so a stall uses up one poll, not the whole wait. On a
-machine that keeps running, a condition that is never met still fails after
-about ``timeout`` seconds.
+process for seconds; when this one wakes up, the deadline has passed before
+the tasks or threads that were about to meet the condition had a single turn,
+and the wait fails although nothing was wrong. Here each round of polling is
+charged for at most ``_ROUND_CHARGE_CAP_S``, so a stall uses up one round, not
+the whole wait. On a machine that keeps running, a condition that is never met
+still fails after about the given time.
+
+This is for waits that end as soon as something has happened. A window that is
+itself being measured ("nothing may happen for 0.3 s") needs the real clock.
 """
 
 from __future__ import annotations
@@ -17,14 +20,34 @@ import time
 from collections.abc import Callable
 
 _POLL_S = 0.002
-_POLL_CHARGE_CAP_S = 0.1
+_ROUND_CHARGE_CAP_S = 0.1
+
+# Bound here: some tests replace ``asyncio.sleep`` for the code they test.
+_sleep = asyncio.sleep
 
 
-async def wait_until(predicate: Callable[[], object], timeout: float = 2.0) -> None:
-    left = timeout
+class WaitBudget:
+    """Time left for a polling loop. Ask ``spent()`` once a round."""
+
+    def __init__(self, seconds: float) -> None:
+        self._left = seconds
+        self._last = time.monotonic()
+
+    def spent(self) -> bool:
+        now = time.monotonic()
+        self._left -= min(now - self._last, _ROUND_CHARGE_CAP_S)
+        self._last = now
+        return self._left <= 0
+
+
+async def wait_until(predicate: Callable[[], object], timeout: float = 5.0, *, poll: float = _POLL_S) -> None:
+    """Return once ``predicate()`` is true.
+
+    ``poll=0`` looks again on every turn of the event loop, for a state that
+    may be gone a moment later.
+    """
+    budget = WaitBudget(timeout)
     while not predicate():
-        if left <= 0:
+        if budget.spent():
             raise AssertionError("condition not reached")
-        began = time.monotonic()
-        await asyncio.sleep(_POLL_S)
-        left -= min(time.monotonic() - began, _POLL_CHARGE_CAP_S)
+        await _sleep(poll)

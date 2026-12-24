@@ -25,11 +25,13 @@ from main_logic.voice_turn.contracts import (
 )
 from main_logic.asr_client.endpointing.coordinator import CoordinatorState
 
+from tests.support.loop_waits import WaitBudget
+
 
 async def _eventually(predicate, *, timeout: float = 1.0) -> None:
-    deadline = asyncio.get_running_loop().time() + timeout
+    budget = WaitBudget(timeout)
     while not predicate():
-        if asyncio.get_running_loop().time() >= deadline:
+        if budget.spent():
             raise AssertionError("condition was not satisfied before timeout")
         await asyncio.sleep(0.001)
 

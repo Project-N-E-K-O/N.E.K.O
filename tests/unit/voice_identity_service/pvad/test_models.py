@@ -10,6 +10,8 @@ pytestmark = pytest.mark.integration_serial
 
 from main_logic.voice_identity_service.pvad import models
 
+from tests.support.loop_waits import wait_until
+
 
 def test_frontend_matches_frozen_official_speechbrain_features():
     # Fixture created with SpeechBrain Fbank(n_mels=80) and sentence CMN,
@@ -264,9 +266,7 @@ async def test_extraction_timeout_and_cancel_retire_owned_process(monkeypatch, t
         tmp_path, bytes(48000), timeout=1 if cancel else 0.03,
     ))
     if cancel:
-        async with asyncio.timeout(1):
-            while not getattr(context, "process", None) or not context.process.is_alive():
-                await asyncio.sleep(0.001)
+        await wait_until(lambda: getattr(context, "process", None) and context.process.is_alive(), 1)
         task.cancel()
     with pytest.raises(asyncio.CancelledError if cancel else TimeoutError):
         await task
@@ -328,8 +328,6 @@ async def test_blocked_spawn_keeps_loop_responsive_and_retains_handles_until_ret
             await error.retirement_task
     finally:
         release.set()
-    async with asyncio.timeout(1):
-        while not error.retirement_owner.confirmed_stopped:
-            await asyncio.sleep(0.01)
+    await wait_until(lambda: error.retirement_owner.confirmed_stopped, 1)
     assert context.process.terminated and context.process.joined and context.process.closed
     assert all(pipe.closed for pipe in context.pipes)

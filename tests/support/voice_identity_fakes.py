@@ -21,6 +21,7 @@ from main_logic.voice_identity_service.preference_store import (
 from main_logic.voice_identity_service.profile_store import VoiceIdentityProfileStore
 from main_logic.voice_identity_service.service import VoiceIdentityService
 from main_logic.voice_input.suppression import VoiceInputSuppressionController
+from tests.support.loop_waits import WaitBudget
 from tests.unit.voice_identity_service.test_profile_store import _TestKeyProtector
 
 
@@ -54,10 +55,9 @@ def _verification_pcm(milliseconds: int = 5_000) -> bytes:
 
 
 async def _wait_until(predicate, *, timeout_seconds: float = 1.0) -> None:
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout_seconds
+    budget = WaitBudget(timeout_seconds)
     while not predicate():
-        if loop.time() >= deadline:
+        if budget.spent():
             raise AssertionError("condition was not satisfied before timeout")
         await asyncio.sleep(0.005)
 

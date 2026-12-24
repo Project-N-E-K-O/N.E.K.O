@@ -40,6 +40,7 @@ from nekopower.host.cron import (
     parse_cron,
 )
 from nekopower.host.ledger import CronJob, Ledger
+from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
 from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime, wait_status
 
@@ -1804,8 +1805,8 @@ async def test_round7_queued_pause_resume_edit_rev_retryable_cancel_and_unstarte
             lanlan_name="Lan", title="Blocker", dispatch_text="BLOCKER_TASK", user_text="", source="dispatch", route="task_agent"
         )
         assert await host.task_agents.submit(blocker) is True
-        deadline = asyncio.get_running_loop().time() + 5.0
-        while not any("BLOCKER_TASK" in p for p in started_prompts) and asyncio.get_running_loop().time() < deadline:
+        budget = WaitBudget(5.0)
+        while not any("BLOCKER_TASK" in p for p in started_prompts) and not budget.spent():
             await asyncio.sleep(0.02)
 
         due_at = float(host.cron._clock()) + 1.0
@@ -1832,8 +1833,8 @@ async def test_round7_queued_pause_resume_edit_rev_retryable_cancel_and_unstarte
         # Temporarily switch NekoPower OFF, then free the blocker slot -> reminder MUST stay queued (not cancelled)!
         switched_on[0] = False
         blocker_gate.set()
-        deadline = asyncio.get_running_loop().time() + 5.0
-        while host.task_agents.running and asyncio.get_running_loop().time() < deadline:
+        budget = WaitBudget(5.0)
+        while host.task_agents.running and not budget.spent():
             await asyncio.sleep(0.02)
         await asyncio.sleep(0.05)
         rem_row = await host.ledger.get(rem_cid)
@@ -1846,8 +1847,8 @@ async def test_round7_queued_pause_resume_edit_rev_retryable_cancel_and_unstarte
         # Re-enable NekoPower and tick -> deferred one-shot reminder resumes and completes!
         switched_on[0] = True
         await host.cron.tick()
-        deadline = asyncio.get_running_loop().time() + 5.0
-        while asyncio.get_running_loop().time() < deadline:
+        budget = WaitBudget(5.0)
+        while not budget.spent():
             row_now = await host.ledger.get(rem_cid)
             if row_now is not None and row_now.status == "done":
                 break
@@ -1855,8 +1856,8 @@ async def test_round7_queued_pause_resume_edit_rev_retryable_cancel_and_unstarte
         rem_done = await host.ledger.get(rem_cid)
         assert rem_done is not None and rem_done.status == "done"
         assert any("ONE_SHOT_PING" in p for p in started_prompts)
-        deadline = asyncio.get_running_loop().time() + 5.0
-        while host.task_agents.running and asyncio.get_running_loop().time() < deadline:
+        budget = WaitBudget(5.0)
+        while host.task_agents.running and not budget.spent():
             await asyncio.sleep(0.02)
         await host.task_agents.settle()
 
@@ -2302,8 +2303,8 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
             lanlan_name="Lan", title="blk", dispatch_text="BLOCKER_M", source="dispatch", route="task_agent"
         )
         assert await host_mq.task_agents.submit(blk_m) is True
-        deadline_m = asyncio.get_running_loop().time() + 5.0
-        while not any("BLOCKER_M" in p for p in prompts_m) and asyncio.get_running_loop().time() < deadline_m:
+        budget_m = WaitBudget(5.0)
+        while not any("BLOCKER_M" in p for p in prompts_m) and not budget_m.spent():
             await asyncio.sleep(0.02)
 
         j_tog = await host_mq.create_cron_job(
@@ -2326,8 +2327,8 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
         cid_pre = res_pre["commission_id"]
 
         gate_m.set()
-        deadline_m = asyncio.get_running_loop().time() + 8.0
-        while asyncio.get_running_loop().time() < deadline_m:
+        budget_m = WaitBudget(8.0)
+        while not budget_m.spent():
             r_tog = await host_mq.ledger.get(cid_tog)
             r_pre = await host_mq.ledger.get(cid_pre)
             if r_tog is not None and r_tog.status == "cancelled" and r_pre is not None and r_pre.status == "done":
