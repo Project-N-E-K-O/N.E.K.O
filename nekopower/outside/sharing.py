@@ -207,11 +207,12 @@ def _brought_on(one: Path, other: Path) -> bool:
     return alone
 
 
-def _copy_in(source: Path, target: Path, *, again: bool = False) -> list[str]:
+def _copy_in(source: Path, target: Path, *, again: bool = False, unlike: Collection[str] = ()) -> list[str]:
     """Have what is below ``source`` below ``target`` too; returns what is something else there, by where it is below them.
 
     ``again``: this was done already, and most is as it was (a copy has the
-    time of what it is a copy of).
+    time of what it is a copy of). ``unlike``: what it returned then; of
+    those it is not enough that they are of one size and one time.
     """
     differing: list[str] = []
     for here, _folders, files in _walk(source):
@@ -219,11 +220,12 @@ def _copy_in(source: Path, target: Path, *, again: bool = False) -> list[str]:
         there.mkdir(parents=True, exist_ok=True)
         for name in files:
             one, other = here / name, there / name
-            if _made_there(one, other) or filecmp.cmp(one, other, shallow=again):
+            about = str(one.relative_to(source))
+            if _made_there(one, other) or filecmp.cmp(one, other, shallow=again and about not in unlike):
                 continue
             # (Where the other one goes on from this, it has all of it.)
             if not _brought_on(one, other) and _goes_on(other, one) is None:
-                differing.append(str(one.relative_to(source)))
+                differing.append(about)
     return differing
 
 
@@ -303,9 +305,10 @@ def _share(own: Path, home: Path, folders: Sequence[str], result: Shared) -> Non
         if elsewhere is not None:
             _unlink(link)
         aside: Path | None = None
+        unlike: list[str] = []
         if link.exists():
             # (What is not the same yet is looked at once more: a line may be in the middle of being written.)
-            _copy_in(link, target)
+            unlike = _copy_in(link, target)
             aside = _free(link)
             # At once, or not at all: while a program has something in it open, Windows refuses.
             os.rename(link, aside)
@@ -320,7 +323,7 @@ def _share(own: Path, home: Path, folders: Sequence[str], result: Shared) -> Non
         result.made.append((link, aside, elsewhere))
         if aside is not None:
             # What was written to it while it was copied, and by whoever had something in it open.
-            result.differing.extend(_copy_in(aside, target, again=True))
+            result.differing.extend(_copy_in(aside, target, again=True, unlike=unlike))
             with contextlib.suppress(OSError):
                 # Goes only where there is nothing in it.
                 os.rmdir(aside)
@@ -331,7 +334,7 @@ def _share(own: Path, home: Path, folders: Sequence[str], result: Shared) -> Non
             # The host may have gone away after a folder was put aside, and before there was a link in its place.
             for left in sorted(link.parent.glob(f"{name}{KEPT}*")):
                 if left.is_dir() and not is_link(left):
-                    result.differing.extend(_copy_in(left, target, again=True))
+                    result.differing.extend(_copy_in(left, target))
 
 
 def _copy_those(source: Path, target: Path, sessions: Collection[str]) -> None:

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -278,14 +279,14 @@ def test_what_is_written_to_the_shared_one_as_it_is_copied_is_not_written_over(t
     write(home / "projects" / "s.jsonl", "1\n")
     real = sharing._copy_in
 
-    def copy(source, target, *, again=False):
+    def copy(source, target, *, again=False, **more):
         if again:
             # Once it was copied, and before it is looked at again: a terminal goes on in the one that is shared now.
             with (own / "projects" / "s.jsonl").open("a", encoding="utf-8", newline="\n") as file:
                 file.write("theirs\n")
             with (source / "s.jsonl").open("a", encoding="utf-8", newline="\n") as file:
                 file.write(mine)
-        return real(source, target, again=again)
+        return real(source, target, again=again, **more)
 
     monkeypatch.setattr(sharing, "_copy_in", copy)
     done = share(own, home, ("projects",))
@@ -813,3 +814,15 @@ def test_what_is_left_of_one_backup_is_told_of_though_another_has_the_same(tmp_p
     write(home / "projects.before-sharing-2" / "s.jsonl", "1\n2\n")
     assert share(own, home, ("projects",)).differing == ["s.jsonl"]
     assert (own / "projects" / "s.jsonl").read_text(encoding="utf-8") == "1\n2\n"
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_two_of_one_size_and_one_time_that_differ_are_told_of(tmp_path, left):
+    own, home = tmp_path / "own", tmp_path / "acc"
+    mine = home / ("projects.before-sharing" if left else "projects") / "s.jsonl"
+    write(own / "projects" / "s.jsonl", "1\nyour\n")
+    write(mine, "1\nmine\n")
+    for path in (own / "projects" / "s.jsonl", mine):
+        os.utime(path, (1_800_000_000, 1_800_000_000))
+    assert share(own, home, ("projects",)).differing == ["s.jsonl"]
+    assert (home / "projects.before-sharing" / "s.jsonl").read_text(encoding="utf-8") == "1\nmine\n"
