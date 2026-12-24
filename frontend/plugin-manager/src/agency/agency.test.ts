@@ -654,6 +654,8 @@ describe('an agent of another maker that is to be called in', () => {
     expect(host.querySelector('.ask__caution')!.textContent).toBe('它不在我们的沙箱里，花的是你 Claude Code 账号上的额度')
     expect(host.querySelector('.ask__keys')!.textContent).not.toContain('Enter')
     expect(document.activeElement).toBe(get(host, 'ask-refuse'))
+    // Not lit, and not red: that is for what is gone for good.
+    expect(get(host, 'ask-main')!.className).toContain('nk-btn--secondary')
     await enter(host)
     expect(answer).not.toHaveBeenCalled()
     // For this project it may be allowed all the same: it can be taken back.

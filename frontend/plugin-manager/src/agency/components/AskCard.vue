@@ -70,7 +70,7 @@
 
     <footer class="ask__acts">
       <button v-if="page > 0" type="button" class="textlink" :disabled="held" @click="page -= 1">{{ t('ask.back') }}</button>
-      <button type="button" class="nk-btn nk-btn--sm" :class="grave ? 'nk-btn--danger' : 'nk-btn--primary'" :disabled="!mainReady || held" data-testid="ask-main" @click="main"><span>{{ mainWord }}</span></button>
+      <button type="button" class="nk-btn nk-btn--sm" :class="final ? 'nk-btn--danger' : grave ? 'nk-btn--secondary' : 'nk-btn--primary'" :disabled="!mainReady || held" data-testid="ask-main" @click="main"><span>{{ mainWord }}</span></button>
       <button v-if="refuseWord" ref="refusal" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" :disabled="held" data-testid="ask-refuse" @click="refuse"><span>{{ refuseWord }}</span></button>
       <button v-if="others.length" type="button" class="textlink" :aria-expanded="more" data-testid="ask-more" @click="more = !more"><span>{{ t('ask.others') }}</span><NekoIcon :icon="iconChevDown" class="ask__caret" :class="{ 'is-open': more }" /></button>
       <span v-if="error" class="ask__error" role="alert">{{ error }}</span>
@@ -161,7 +161,7 @@ const cautions = computed(() => [
 const outsider = computed(() => { const partner = partnerOf(props.ask); return partner && !isOurs({ name: String(props.ask.detail?.runtime ?? '') }) ? partner : '' })
 /** It cannot be taken back, or changes who she is: never allowed for good. */
 const final = computed(() => settingChange.value?.risk === 'persona' || props.ask.detail?.irreversible === true)
-/** Not to be agreed to by an Enter that was meant for something else: it takes a press on the button, or going there with Tab. */
+/** Not to be agreed to by an Enter that was meant for something else: it takes a press on the button, or going there with Tab. Red is for what is gone for good; a helper can be sent away again, so its button is only not lit. */
 const grave = computed(() => final.value || Boolean(outsider.value))
 
 // -- what is typed: a word to go with an answer, or the answer itself ------------------------------
