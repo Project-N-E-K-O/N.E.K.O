@@ -53,7 +53,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -722,6 +722,16 @@ class AccountBook:
 
     def _change_of(self, runtime: str, account_id: str) -> asyncio.Lock:
         return self._changing.setdefault((runtime, account_id), asyncio.Lock())
+
+    @contextlib.asynccontextmanager
+    async def held(self, runtime: str, account_id: str) -> AsyncIterator[None]:
+        """Hold an account while something is done with what its directory has: nothing is up with it, and whatever is to be started waits (``environment``).
+
+        Raises ``AccountRefused`` (``account_in_use``) where something is at work with it.
+        """
+        async with self._change_of(runtime, account_id):
+            await self._end_processes(runtime, account_id)
+            yield
 
     async def _end_processes(self, runtime: str, account_id: str) -> None:
         """End the processes that are up for an account; raises ``AccountRefused`` where something came to be at work in one."""

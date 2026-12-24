@@ -61,7 +61,8 @@ watchEffect(() => { document.title = `${row.value?.name ?? t(route.name === 'Age
 const open = (session: string) => void router.push({ name: 'AgencySession', params: { session } })
 /** The console has a window of its own as well: this one stays where it is. */
 function toConsole(of?: SessionRow | null) {
-  const to = of ? { path: '/familiars/space', query: { project: of.project ?? undefined, familiar: of.id, view: 'talk' } } : { path: '/' }
+  // (One of another program is a member of no project: there it is among those that belong to none.)
+  const to = of ? { path: '/familiars/space', query: { project: of.outside ? undefined : of.project ?? undefined, familiar: of.id, view: 'talk' } } : { path: '/' }
   window.open(router.resolve(to).href, 'neko_plugin_dashboard')
 }
 const asked = ref(false)

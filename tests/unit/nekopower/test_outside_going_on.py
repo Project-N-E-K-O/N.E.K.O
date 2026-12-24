@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -572,3 +573,145 @@ async def test_a_journal_says_how_often_it_was_written_anew(there):  # noqa: F81
     theirs.turns["one"] = [replace(each, key="other") for each in theirs.turns["one"]]
     await host.outside.follow(session)
     assert await epochs() == [1, 1, 1] and said(await host.journal.entries(session)) == ["c", "re: c"]
+
+
+def test_where_ours_should_be_there_for_long_only_what_says_so_is_ours():
+    late = _Ours(OurTurns(runs=[(100.0, 110.0)], said=("go",)), behind=False, late=True)
+    # Ours never came to be on record there: what the user said since is not taken for it.
+    assert late.among([turn("a", "typed there")]) == set()
+    late = _Ours(OurTurns(runs=[(100.0, 110.0)], said=("go",)), behind=False, late=True)
+    assert late.among([turn("a", "go"), turn("b", "typed there")]) == {"a"} and not late.missing()
+
+
+async def test_what_is_written_as_it_is_read_is_not_missed(there):  # noqa: F811
+    """Its program tells the same of it before and after: within a second, say, or as it is asked right after it was read."""
+    host, _client, _driver, theirs = there
+    theirs.put("one", "a")
+    session = (await listed(host))["sessions"][0]["id"]
+    real = theirs.read
+
+    async def goes_on(place: Any, row: Any) -> Any:
+        told = await real(place, row)
+        if len(theirs.turns["one"]) == 1:
+            theirs.say("one", "just after")
+        return told
+
+    async def same(_place: Any, _row: Any) -> str:
+        return "the same"
+
+    theirs.read, theirs.stamp = goes_on, same
+    await host.outside.follow(session)
+    await host.outside.follow(session)
+    assert "just after" in said(await host.journal.entries(session))
+    # Nothing new: from here on it is not read again.
+    await host.outside.follow(session)
+    theirs.read = None
+    assert await host.outside.follow(session) is False
+
+
+async def test_one_that_is_gone_there_can_be_renamed_and_put_away_here(there):  # noqa: F811
+    host, client, _driver, theirs = there
+    theirs.put("one", "a")
+    session = (await listed(host))["sessions"][0]["id"]
+    theirs.rows.clear()
+    assert (await listed(host))["sessions"][0]["missing"] is True
+    answer = await client.patch(f"/console/outside/{session}", headers=HEADERS, json={"title": "kept"})
+    assert (answer.status_code, answer.json()["there"], answer.json()["session"]["title"]) == (200, False, "kept")
+    assert theirs.renamed == []
+
+
+async def test_an_archived_one_that_its_program_does_not_tell_of_is_not_taken_for_gone(there):  # noqa: F811
+    host, _client, _driver, theirs = there
+    theirs.put("one", "a")
+    theirs.put("two", "b")
+    records = host.outside.records
+    rows = [replace(theirs.rows["one"], archived=True), theirs.rows["two"]]
+    await records.put("fake", "own", rows, whole=True, since=None, archived=False, projects={})
+    await records.put("fake", "own", [], whole=True, since=None, archived=False, projects={})
+    told = (await records.listing(archived=True))["sessions"]
+    assert {held.foreign_id: held.missing_since is None for held in told} == {"one": True, "two": False}
+
+
+async def test_what_only_an_account_that_was_removed_had_is_gone_and_can_be_deleted(there):  # noqa: F811
+    host, _client, _driver, theirs = there
+    theirs.put("one", "a")
+    theirs.put("two", "b")
+    records = host.outside.records
+    await records.put("fake", "removed", list(theirs.rows.values()), whole=True, since=None, archived=True, projects={})
+    await records.put("fake", "own", [theirs.rows["two"]], whole=True, since=None, archived=True, projects={})
+    del theirs.rows["one"]
+    told = {row["title"] or row["id"]: row for row in (await listed(host))["sessions"]}
+    gone = [row for row in told.values() if row["missing"]]
+    assert len(told) == 2 and len(gone) == 1
+    await host.outside.delete(gone[0]["id"])
+    # Deleted there, one that was the removed one's as well is gone as soon as nobody else has it.
+    theirs.rows.clear()
+    assert [row["missing"] for row in (await listed(host))["sessions"]] == [True]
+
+
+async def _two_accounts(there: Any, tmp_path: Path) -> tuple[Any, Any, list[Path]]:  # noqa: F811
+    host, client, driver, theirs = there
+    theirs.abilities = Abilities(timed=True, deletes="for_good", shares="links")
+    theirs.home_variable, theirs.home_folder, theirs.shared_folders = "FAKE_ACP_ACCOUNT", str(tmp_path / "own-home"), ("projects",)
+    homes = []
+    for name in ("one", "two"):
+        made = await client.post("/console/runtimes/fake/accounts", headers=HEADERS, json={"login": "key", "key": name, "name": name})
+        homes.append(Path((await driver.accounts.environment("fake", made.json()["account"]["id"]))["FAKE_ACP_ACCOUNT"]))
+    return host, driver, homes
+
+
+async def test_nothing_begins_as_an_account_while_its_folders_change_hands(there, tmp_path, monkeypatch):  # noqa: F811
+    host, driver, homes = await _two_accounts(there, tmp_path)
+    (first, *_rest) = [account.id for account in await driver.accounts.accounts("fake") if account.id != "own"]
+    under_way, go_on = threading.Event(), threading.Event()
+    real = sharing.share
+
+    def slow(own: Path, home: Path, folders: Any) -> Any:
+        under_way.set()
+        assert go_on.wait(20)
+        return real(own, home, folders)
+
+    monkeypatch.setattr(sharing, "share", slow)
+    sharing_now = asyncio.ensure_future(host.outside.share("fake", True))
+    await asyncio.to_thread(under_way.wait, 20)
+    begins = asyncio.ensure_future(driver.accounts.environment("fake", first))
+    await asyncio.sleep(0.2)
+    assert not begins.done()
+    go_on.set()
+    await sharing_now
+    await asyncio.wait_for(begins, 10)
+    assert all(sharing.is_link(home / "projects") for home in homes)
+
+
+async def test_what_was_parted_as_the_list_was_asked_for_is_not_joined_again(there, tmp_path, monkeypatch):  # noqa: F811
+    host, _driver, homes = await _two_accounts(there, tmp_path)
+    await host.outside.share("fake", True)
+    looked, go_on = asyncio.Event(), asyncio.Event()
+    real = host.outside._homes
+
+    async def slow(kind: str, way: Any, skipped: list[str]) -> Any:
+        # The list saw that they share, and is held up before it looks at who is linked.
+        monkeypatch.setattr(host.outside, "_homes", real)
+        looked.set()
+        await go_on.wait()
+        return await real(kind, way, skipped)
+
+    monkeypatch.setattr(host.outside, "_homes", slow)
+    joining = asyncio.ensure_future(host.outside._join_late("fake"))
+    await looked.wait()
+    await host.outside.share("fake", False)
+    go_on.set()
+    await joining
+    assert not any(sharing.is_link(home / "projects") for home in homes)
+
+
+async def test_where_it_cannot_be_put_on_record_that_they_share_they_do_not(there, tmp_path, monkeypatch):  # noqa: F811
+    host, _driver, homes = await _two_accounts(there, tmp_path)
+
+    def full(*_args: Any, **_more: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("utils.file_utils.atomic_write_json", full)
+    with pytest.raises(OutsideRefused):
+        await host.outside.share("fake", True)
+    assert not any(sharing.is_link(home / "projects") for home in homes)

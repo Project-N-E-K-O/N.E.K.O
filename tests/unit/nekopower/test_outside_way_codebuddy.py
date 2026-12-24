@@ -263,3 +263,10 @@ async def test_the_service_is_started_with_a_password_of_its_own_that_is_on_no_c
 ])
 def test_the_line_that_says_where_the_service_is(line, address):
     assert address_in(line) == address
+
+
+def test_each_account_has_its_own_sessions_as_they_go_with_its_directory():
+    from nekopower.acp.accounts import _WAYS
+
+    assert "CODEBUDDY_CONFIG_DIR" in _WAYS["codebuddy"].home
+    assert (CodeBuddyWay.abilities.shares, CodeBuddyWay.shared_folders) == ("links", ("projects",))

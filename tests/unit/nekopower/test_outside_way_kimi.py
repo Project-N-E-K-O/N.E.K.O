@@ -111,7 +111,8 @@ async def test_what_the_command_and_acp_tell_is_put_together():
     talks = Talks(command="[warn] an older config\n" + json.dumps(LISTED, indent=2), acp=over_acp)
     listing = await KimiWay(talks).list(PLACE, since=NOW - 3600, limit=5, folders=[], archived=True)
     assert talks.ran == [["session", "list", "--all", "--json", "--archived", "--limit", "6"], ["acp"]]
-    assert listing.whole and listing.rows == (
+    # An archived one that was made over ACP is told by neither of the two.
+    assert listing.whole and not listing.archived_whole and listing.rows == (
         Listed(foreign_id="s3", workdir="/three", updated_at=SECONDS),
         Listed(foreign_id="s1", title="One", workdir="/one", created_at=NOW, updated_at=NOW),
         Listed(foreign_id="s2", workdir="/two", created_at=1.0, updated_at=NOW - 5, archived=True, first_words="and that"),

@@ -27,6 +27,7 @@ import base64
 import json
 import re
 import secrets
+import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -34,6 +35,8 @@ from nekopower.outside.talk import HttpTalk, checked_id, served
 from nekopower.outside.types import Abilities, Item, Listed, Listing, OutsideRefused, Place, Reading, Turn, Way, seconds
 
 _PAGE = 100
+# A turn nothing was written of for so long, in seconds, was cut off. A single command may take a while.
+_SILENT_SECONDS = 1800.0
 _ADDRESS = re.compile(r"listening on (http://[^\s]+)")
 _KINDS = {
     "read": "read", "grep": "search", "glob": "search", "list": "search", "edit": "edit", "patch": "edit", "apply_patch": "edit",
@@ -150,8 +153,12 @@ def _listed(item: Any) -> Listed | None:
     )
 
 
-def turns_in(messages: Any) -> list[Turn]:
-    """Return the turns of an export: each begins with what the user said, and is over once it says it is idle."""
+def turns_in(messages: Any, *, now: float | None = None) -> list[Turn]:
+    """Return the turns of an export: each begins with what the user said, and is over once it says it is idle.
+
+    One that does not say so is under way, unless nothing was written of it
+    for a good while: then its program went in the middle of it.
+    """
     turns: list[Turn] = []
     held: list[Mapping[str, Any]] = []
 
@@ -172,7 +179,9 @@ def turns_in(messages: Any) -> list[Turn]:
             continue
         held.append(message)
     # Nothing says it is over: it is under way, unless its last words say otherwise.
-    close("done" if held and held[-1].get("finish") in ("stop", "end_turn") else None)
+    last = max((at for message in held for name in ("created", "completed") if (at := _at(message, name)) is not None), default=None)
+    cut_off = last is not None and (time.time() if now is None else now) - last > _SILENT_SECONDS
+    close("done" if held and held[-1].get("finish") in ("stop", "end_turn") else "stopped" if cut_off else None)
     return turns
 
 

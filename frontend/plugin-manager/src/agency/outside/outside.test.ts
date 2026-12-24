@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
-import { createApp, defineComponent, h } from 'vue'
+import { createApp, defineComponent, h, nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import request from '@/utils/request'
@@ -11,6 +11,7 @@ import type { SessionRow } from '../journal/types'
 import { useAgencyStore } from '../store'
 import { AGENCY_WORDS, provideWords } from '../words'
 import type { Words } from '../words'
+import ElsewherePage from './ElsewherePage.vue'
 import { changeOutside, deleteOutside, getOutside, getOutsideSession, openOutside } from './client'
 import { groupOutside, SHOWN } from './groups'
 import { refusalOf, sessionOf, useOutsideStore } from './store'
@@ -94,6 +95,16 @@ describe('the store', () => {
 
 describe('one that is shown', () => {
   const SESSION = { id: 'o-1', rev: 1, name: 'Fix it', runtime: 'codex', state: 'idle', outside: true, last_active_at: 1, commission: null } as unknown as SessionRow
+  async function talk() {
+    const store = useAgencyStore()
+    await store.loadSessions()
+    store.show('o-1')
+    const host = document.createElement('div')
+    const app = createApp(defineComponent({ setup: () => { provideWords(); return () => h(AgencySession) } }))
+    app.config.warnHandler = () => {}
+    app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: {}, missingWarn: false, fallbackWarn: false })).use(getActivePinia()!).mount(host)
+    return { host, done: () => { app.unmount(); store.show(null) } }
+  }
   it('is asked about again as the list changes, also where the list does not have it', async () => {
     const store = useOutsideStore()
     vi.mocked(openOutside).mockResolvedValueOnce({ session: row({ id: 'o-1', missing: false }) })
@@ -132,17 +143,43 @@ describe('one that is shown', () => {
   it('is read on like any other once the user said something to it here', async () => {
     vi.mocked(getSessions).mockResolvedValue({ sessions: [SESSION], next: null, cursor: 1 } as never)
     vi.mocked(openOutside).mockResolvedValue({ session: row({ id: 'o-1', runtime: 'codex' }) })
-    const store = useAgencyStore()
-    await store.loadSessions()
-    store.show('o-1')
-    const host = document.createElement('div')
-    const app = createApp(defineComponent({ setup: () => { provideWords(); return () => h(AgencySession) } }))
-    app.config.warnHandler = () => {}
-    app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: {}, missingWarn: false, fallbackWarn: false })).use(getActivePinia()!).mount(host)
+    const { host, done } = await talk()
     await vi.waitFor(() => expect(openOutside).toHaveBeenCalledWith('o-1'))
     await vi.waitFor(() => expect(host.querySelector('textarea')?.placeholder).toBe('接着说，Codex 那边也会看到'))
+    done()
+  })
+  it('can be stopped while something is in hand in it, also once it is gone there; then nothing more is said in it', async () => {
+    for (const status of ['working', 'done']) {
+      vi.mocked(getSessions).mockResolvedValue({ sessions: [{ ...SESSION, commission: { id: 'c-1', status } }], next: null, cursor: 1 } as never)
+      vi.mocked(openOutside).mockResolvedValue({ session: row({ id: 'o-1', runtime: 'codex', missing: true }) })
+      const { host, done } = await talk()
+      await vi.waitFor(() => expect(useOutsideStore().rowOf('o-1')?.missing).toBe(true))
+      await nextTick()
+      const at = (id: string) => host.querySelector(`[data-testid="${id}"]`)
+      expect([Boolean(at('composer-stop')), Boolean(at('outside-shut'))]).toEqual(status === 'working' ? [true, false] : [false, true])
+      done()
+      setActivePinia(createPinia())
+    }
+  })
+})
+
+describe('the page of all of them', () => {
+  it('lets go of an account that is asked for no more', async () => {
+    const store = useOutsideStore()
+    const place = (account: string) => ({ ...LIST.places[0]!, account })
+    vi.mocked(getOutside).mockResolvedValue({ ...LIST, places: [place('own'), place('acct-x')] })
+    const app = createApp(defineComponent({ setup: () => { provideWords(); return () => h(ElsewherePage) } }))
+    app.config.warnHandler = () => {}
+    app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: {}, missingWarn: false, fallbackWarn: false })).use(getActivePinia()!).mount(document.createElement('div'))
+    await vi.waitFor(() => expect(store.list?.places).toHaveLength(2))
+    store.choice.account = 'acct-x'
+    await nextTick()
+    expect(store.choice.account).toBe('acct-x')
+    // They were given one set of sessions: only the sign-in of this computer is asked from here on.
+    vi.mocked(getOutside).mockResolvedValue({ ...LIST, places: [place('own')] })
+    await store.load()
+    await vi.waitFor(() => expect(store.choice.account).toBe(''))
     app.unmount()
-    store.show(null)
   })
 })
 

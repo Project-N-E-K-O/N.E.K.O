@@ -144,7 +144,8 @@ class KimiWay(Way):
         told.sort(key=lambda row: row.updated_at or 0.0, reverse=True)
         return Listing(
             rows=tuple(told[:limit] if limit else told), whole=not refusals and (not limit or len(told) <= limit),
-            refused=refusals[0] if refusals else None,
+            # An archived one that was made over ACP is told by neither.
+            archived_whole=False, refused=refusals[0] if refusals else None,
         )
 
     async def _by_command(self, place: Place, since: float | None, limit: int, archived: bool) -> list[Listed]:

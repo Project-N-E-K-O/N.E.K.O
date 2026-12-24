@@ -103,6 +103,8 @@ const rangeKey = (days: number) => (days ? `d${days}` : 'all')
 const ranges = computed(() => DAYS.map((days) => ({ id: String(days), name: t(`outside.range.${rangeKey(days)}`) })))
 const views = computed(() => (['usual', 'archived', 'hidden'] as const).map((id) => ({ id, name: t(`outside.view.${id}`) })))
 const accounts = computed(() => [...new Set((store.list?.places ?? []).map((place) => place.account))])
+// One that is asked for no more (they were given one set of sessions, say) cannot be chosen, nor stay so.
+watch(accounts, (now) => { if (store.choice.account && now.length && !now.includes(store.choice.account)) store.choice.account = '' })
 const accountWord = (id: string) => (!id ? t('outside.account.any') : id === 'own' ? t('outside.account.own') : store.accountName(id))
 const accountItems = computed(() => ['', ...accounts.value].map((id) => ({ id, name: accountWord(id) })))
 /** Whose it is, where there is more than one it could be, and it is not the one of this computer. */

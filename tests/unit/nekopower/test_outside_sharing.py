@@ -154,3 +154,38 @@ def test_where_a_later_folder_fails_those_before_it_are_put_back(tmp_path, monke
     # One that led elsewhere leads there again.
     assert is_link(home / "todos") and (home / "todos" / "b.json").exists()
     assert sorted(path.name for path in home.iterdir()) == ["projects", "todos"]
+
+
+def test_one_that_was_gone_on_with_after_sharing_failed_is_there_whole_the_next_time(tmp_path):
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(home / "projects" / "s.jsonl", "1\n2\n")
+    write(home / "projects" / "t.jsonl", "mine\n")
+    write(own / "projects" / "t.jsonl", "their\n")
+    sharing.undo(share(own, home, ("projects",)))
+    assert not is_link(home / "projects")
+    write(home / "projects" / "s.jsonl", "1\n2\n3\n")
+    done = share(own, home, ("projects",))
+    assert (own / "projects" / "s.jsonl").read_text(encoding="utf-8") == "1\n2\n3\n"
+    # What does not go on from what is there is another, and stays where it was.
+    assert done.differing == ["t.jsonl"] and (own / "projects" / "t.jsonl").read_text(encoding="utf-8") == "their\n"
+
+
+def test_an_empty_folder_that_will_not_go_does_not_keep_the_link_from_being_known(tmp_path, monkeypatch):
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    (home / "projects").mkdir(parents=True)
+    real = sharing.os.rmdir
+
+    def held(path, *more):
+        if str(path).endswith(sharing.KEPT):
+            raise PermissionError(13, "in use")
+        real(path, *more)
+
+    monkeypatch.setattr(sharing.os, "rmdir", held)
+    done = share(own, home, ("projects",))
+    assert is_link(home / "projects") and len(done.made) == 1
+    sharing.undo(done)
+    assert not is_link(home / "projects") and (home / "projects").is_dir()

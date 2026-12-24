@@ -143,10 +143,8 @@ class AntigravityWay(Way):
         return replace(listing, whole=False, refused=refused)
 
     async def in_use(self, place: Place, listed: Listed) -> bool:
-        # A line for each session, with ``active`` for one that is open (docs/cli/conversations). Going on with one
-        # that is, what is said last in one of the two is written over what was said in the other.
-        said = await self.talks.run(_plainly(place), ("conversations", "list", "--limit", "0"))
-        return any(listed.foreign_id in line and "active" in line.lower().split() for line in said.splitlines())
+        # Going on with one that is open, what is said last in one of the two is written over what was said in the other.
+        return is_active(await self.talks.run(_plainly(place), ("conversations", "list", "--limit", "0")), listed.foreign_id)
 
     async def stamp(self, place: Place, listed: Listed) -> str | None:
         found = await asyncio.to_thread(_stamp, _home(place), listed)
@@ -189,6 +187,23 @@ class AntigravityWay(Way):
         if store:
             # It passes over one that is open elsewhere, and does not fail for it.
             raise OutsideRefused("in_use" if store == _CLI else "failed", said)
+
+
+def is_active(table: str, foreign_id: str) -> bool:
+    """Whether a session is open somewhere, as the table of them has it (docs/cli/conversations: ``ID SIZE MODIFIED STATUS TITLE``).
+
+    By its column, which the line of the headings says the place of, else
+    after a size and a time of two words each: a title may have the word too.
+    """
+    at: tuple[int, int] | None = None
+    for line in table.splitlines():
+        words = line.split()
+        if words[:1] == ["ID"] and "STATUS" in words and "TITLE" in words:
+            at = line.index("STATUS"), line.index("TITLE")
+        elif words[:1] == [foreign_id]:
+            status = line[at[0] : at[1]].strip() if at is not None else words[5] if len(words) > 5 else ""
+            return status.lower() == "active"
+    return False
 
 
 # -- the program, and where its things are ------------------------------------

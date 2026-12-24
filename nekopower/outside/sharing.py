@@ -93,6 +93,17 @@ def _copy(one: Path, other: Path) -> None:
     os.replace(part, other)
 
 
+def _goes_on(one: Path, other: Path) -> bool:
+    """Whether a file has all that another has, and more after it."""
+    if one.stat().st_size <= other.stat().st_size:
+        return False
+    with one.open("rb") as longer, other.open("rb") as shorter:
+        while piece := shorter.read(1 << 20):
+            if longer.read(len(piece)) != piece:
+                return False
+    return True
+
+
 def _copy_in(source: Path, target: Path, result: Shared, copied: set[str], *, again: bool = False) -> None:
     """Copy what is below ``source`` and not below ``target`` there, and note it in ``copied``.
 
@@ -108,7 +119,8 @@ def _copy_in(source: Path, target: Path, result: Shared, copied: set[str], *, ag
                 # (A copy has the time of what it is a copy of.)
                 if filecmp.cmp(one, other, shallow=again):
                     continue
-                if about not in copied:
+                # One that only goes on from what is there is the later of the two: it was copied before, and gone on with since.
+                if about not in copied and not _goes_on(one, other):
                     if about not in result.differing:
                         result.differing.append(about)
                     continue
@@ -207,13 +219,15 @@ def _share(own: Path, home: Path, folders: Sequence[str], result: Shared) -> Non
             _clear(link)
             _put_back(link, aside, elsewhere)
             raise
-        if aside is not None:
-            if any(os.scandir(aside)):
-                result.kept.append(str(aside))
-            else:
-                os.rmdir(aside)
-                aside = None
+        # Noted at once: whatever goes wrong from here on, this one is taken back too.
         result.made.append((link, aside, elsewhere))
+        if aside is not None:
+            with contextlib.suppress(OSError):
+                # Goes only where there is nothing in it.
+                os.rmdir(aside)
+                result.made[-1] = (link, None, elsewhere)
+                continue
+            result.kept.append(str(aside))
 
 
 def _copy_those(source: Path, target: Path, sessions: Collection[str]) -> None:

@@ -1,0 +1,81 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Codex (``nekopower.outside.ways.codex``): what is asked of its app-server, and what is made of its answers."""
+
+from __future__ import annotations
+
+import contextlib
+from typing import Any
+
+import pytest
+
+from nekopower.outside.types import Listed, OutsideRefused, Place
+from nekopower.outside.ways.codex import CodexWay
+
+NOW = 1_800_000_000
+DAY = 86_400
+PLACE = Place(kind="codex", account="own", command=("codex",), environment={})
+
+
+class Server:
+    """Lists in the order it is asked for, two at a time; refuses the orders it does not know."""
+
+    def __init__(self, *threads: dict[str, Any], knows: tuple[str, ...] = ("created_at", "updated_at", "recency_at")) -> None:
+        self.threads, self.knows, self.orders = threads, knows, []
+
+    async def ask(self, method: str, params: dict[str, Any], *, timeout: float = 0.0, missing: str = "gone") -> Any:
+        if method != "thread/list":
+            raise OutsideRefused("failed", "no rollout found")
+        order = params.get("sortKey", "created_at")
+        self.orders.append(order)
+        if order not in self.knows:
+            raise OutsideRefused("gone", "unknown variant")
+        field = {"created_at": "createdAt", "updated_at": "updatedAt", "recency_at": "recencyAt"}[order]
+        told = sorted((each for each in self.threads if each["archived"] == params["archived"]), key=lambda each: -each[field])
+        at = int(params.get("cursor") or 0)
+        return {"data": told[at : at + 2], "nextCursor": str(at + 2) if at + 2 < len(told) else None}
+
+
+def thread(name: str, *, created: float, used: float, archived: bool = False) -> dict[str, Any]:
+    at = NOW - int(used * DAY)
+    return {"id": name, "cwd": "/w", "createdAt": NOW - int(created * DAY), "updatedAt": at, "recencyAt": at, "archived": archived}
+
+
+def way(server: Server) -> CodexWay:
+    class Talks:
+        @contextlib.asynccontextmanager
+        async def talk(self, _place: Any, _name: str, _begin: Any) -> Any:
+            yield server
+
+    return CodexWay(Talks())
+
+
+@pytest.mark.parametrize("knows", [("created_at", "updated_at", "recency_at"), ("created_at", "updated_at")])
+async def test_one_begun_long_ago_and_used_lately_is_listed(knows):
+    server = Server(
+        thread("new and unused", created=40, used=39), thread("newer and unused", created=35, used=34),
+        thread("old and used", created=50, used=1), thread("older and used", created=60, used=2),
+        thread("put away", created=70, used=3, archived=True), knows=knows,
+    )
+    told = await way(server).list(PLACE, since=NOW - 30 * DAY, limit=0, folders=(), archived=True)
+    assert [row.foreign_id for row in told.rows] == ["old and used", "older and used", "put away"] and told.whole
+    assert "created_at" not in server.orders
+
+
+async def test_one_it_has_no_more_is_told_from_what_else_goes_wrong():
+    for known, expected in ((("other",), "gone"), (("other", "mine"), "failed")):
+        with pytest.raises(OutsideRefused) as refused:
+            await way(Server(*(thread(name, created=1, used=1) for name in known))).stamp(PLACE, Listed("mine"))
+        assert refused.value.code == expected

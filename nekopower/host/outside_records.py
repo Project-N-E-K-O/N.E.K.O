@@ -201,6 +201,7 @@ class OutsideRecords:
     async def put(
         self, runtime: str, account: str, rows: Sequence[Listed], *, whole: bool, since: float | None, archived: bool,
         projects: Mapping[str, str], ours: frozenset[str] = frozenset(), asked_at: float | None = None,
+        there: frozenset[str] | None = None,
     ) -> bool:
         """Take in what one place told; returns whether anything a page shows changed.
 
@@ -209,7 +210,9 @@ class OutsideRecords:
         this account alone and is not is gone there. ``projects``: which
         project of the host each folder is. ``ours``: the sessions of the
         host's own task agents. ``asked_at``: when the place was asked, for
-        what was done here meanwhile.
+        what was done here meanwhile. ``there``: the accounts that have
+        sessions of their own now, where that is known: what is on record of
+        another (one that was removed, say) keeps nothing there.
         """
         ledger = self._ledger
 
@@ -272,9 +275,9 @@ class OutsideRecords:
                     if gone.foreign_id in told or account not in gone.accounts:
                         continue
                     changed = True
-                    if gone.accounts != (account,):
+                    others = [name for name in gone.accounts if name != account and (there is None or name in there)]
+                    if others:
                         # Not this account's any more, and another's still: it is gone on with as that one.
-                        others = [name for name in gone.accounts if name != account]
                         self._write(conn, gone.id, {"accounts": json.dumps(others)})
                         if gone.account == account:
                             self._write(conn, gone.id, {"account": others[0]})
@@ -291,6 +294,22 @@ class OutsideRecords:
             return changed
 
         return await ledger.run(work)
+
+    async def left(self, runtime: str, there: frozenset[str]) -> None:
+        """Note of the sessions of a kind that none of the accounts there are has them: theirs was removed, and nobody tells of them any more."""
+
+        def work(conn: sqlite3.Connection) -> None:
+            now, changed = self._ledger._clock(), False
+            for row in conn.execute(
+                "SELECT id, accounts FROM outside_sessions WHERE runtime = ? AND missing_since IS NULL AND ours = 0", (runtime,)
+            ).fetchall():
+                if not there.intersection(_loaded(row["accounts"], [])):
+                    self._write(conn, str(row["id"]), {"missing_since": now})
+                    changed = True
+            if changed:
+                self._list_changed(conn)
+
+        await self._ledger.run(work)
 
     @staticmethod
     def _write(conn: sqlite3.Connection, outside_id: str, values: Mapping[str, Any]) -> None:

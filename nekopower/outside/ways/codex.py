@@ -72,26 +72,36 @@ class CodexWay(Way):
         return Listing(rows=tuple(rows), whole=whole)
 
     async def _page_through(self, server: Any, rows: list[Listed], since: float | None, limit: int, archived: bool) -> bool:
+        """Add its sessions, the one last in use first, to ``rows``; returns whether all that were asked for are among them."""
+        try:
+            return await self._sorted_by("recency_at", server, rows, since, limit, archived)
+        except OutsideRefused as refused:
+            if refused.code not in ("gone", "failed"):
+                raise
+        # One that does not know of that yet: by when each was changed last.
+        return await self._sorted_by("updated_at", server, rows, since, limit, archived)
+
+    async def _sorted_by(
+        self, order: str, server: Any, rows: list[Listed], since: float | None, limit: int, archived: bool,
+    ) -> bool:
         cursor: str | None = None
         told = 0
         while True:
             answer = await server.ask("thread/list", {
                 "limit": _PAGE, "sourceKinds": list(_SOURCES), "modelProviders": [], "archived": archived,
-                **({"cursor": cursor} if cursor else {}),
+                # Left to itself it goes by when they were begun: an old one that is in use still would come late.
+                "sortKey": order, "sortDirection": "desc", **({"cursor": cursor} if cursor else {}),
             }, timeout=120.0)
-            for thread in answer.get("data") or []:
-                listed = _listed(thread, archived)
-                if listed is None:
-                    continue
-                if since is not None and listed.updated_at is not None and listed.updated_at < since:
-                    # The latest come first.
-                    return True
+            page = [listed for thread in answer.get("data") or [] if (listed := _listed(thread, archived)) is not None]
+            fresh = [listed for listed in page if since is None or listed.updated_at is None or listed.updated_at >= since]
+            for listed in fresh:
                 rows.append(listed)
                 told += 1
                 if limit and told >= limit:
                     return False
             cursor = answer.get("nextCursor")
-            if not cursor:
+            if not cursor or (page and not fresh):
+                # The rest are older than all of this page.
                 return True
 
     async def _about(self, server: Any, method: str, listed: Listed, **what: Any) -> Any:

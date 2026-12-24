@@ -98,7 +98,8 @@ async function read() {
   await store.readOn(session)
   wasRead.value = went || Boolean(journal.value?.turns.value.length)
 }
-const shut = computed(() => (!theirs.value ? '' : theirs.value.only_read ? t('outside.talk.onlyRead') : theirs.value.missing ? t('outside.talk.gone', { kind: kindName.value }) : ''))
+/** Nothing can be said in it. What is in hand in it is seen through all the same: it can be stopped, and told more. */
+const shut = computed(() => (!theirs.value || stoppable.value ? '' : theirs.value.only_read ? t('outside.talk.onlyRead') : theirs.value.missing ? t('outside.talk.gone', { kind: kindName.value }) : ''))
 watch(() => Boolean(theirs.value || mine.value?.outside), (is) => { if (is) void read() }, { immediate: true })
 
 const row = computed(() => mine.value ?? (theirs.value ? sessionOf(theirs.value, t('outside.untitled')) : null))

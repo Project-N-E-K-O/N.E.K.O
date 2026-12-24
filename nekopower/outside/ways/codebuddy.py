@@ -30,7 +30,9 @@ granted of what it answers: a field may be missing, or go by another name.
   session is opened over ACP (``session/load``) with nothing written to its
   record, in the folder it was in: ``codebuddy --acp`` serves that one only.
 
-One sign-in is there for the whole computer, whatever directory it is given.
+Its sessions are in the directory it is given (``projects``, below
+``CODEBUDDY_CONFIG_DIR``), so each account with a key has its own. The
+sign-in is one for the whole computer, whatever that directory.
 """
 
 from __future__ import annotations
@@ -101,8 +103,9 @@ class CodeBuddyWay(Way):
     home_variable, home_folder = "CODEBUDDY_CONFIG_DIR", "~/.codebuddy"
     abilities = Abilities(
         lists="all", reads_quietly=True, timed=True, renames=True, archives=False, deletes="for_good",
-        needs_folder=True, shares="already",
+        needs_folder=True, shares="links",
     )
+    shared_folders = ("projects",)
 
     def _service(self, place: Place):
         async def begin() -> Any:

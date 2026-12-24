@@ -1493,8 +1493,9 @@ def build_console_router(
             if type(exc).__name__ == "HostShuttingDown":
                 raise _refuse(503, "agent_unreachable") from None
             raise
-        listener = await hub.connect(session, resume)
+        # (Before there is a connection: were it to fail after, that would stand for a page for good.)
         await host.outside.looked_at(session)
+        listener = await hub.connect(session, resume)
 
         async def told() -> Any:
             try:

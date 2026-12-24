@@ -39,7 +39,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Hashable, Iterab
 from pathlib import Path
 from typing import Any
 
-from nekopower.acp.connection import INTERNAL_ERROR, METHOD_NOT_FOUND, AcpClosed, AcpConnection, AcpError, kill_tree
+from nekopower.acp.connection import INTERNAL_ERROR, METHOD_NOT_FOUND, AcpClosed, AcpConnection, AcpError, _wait, kill_tree
 from nekopower.outside.types import OutsideRefused, Place
 from utils.asyncio_executor import to_thread_through_cancellation
 
@@ -265,7 +265,13 @@ class HttpTalk:
         await self._client.aclose()
         process = self._process
         if process is not None and process.poll() is None:
-            await to_thread_through_cancellation(kill_tree, process)
+            await to_thread_through_cancellation(_put_down, process)
+
+
+def _put_down(process: "subprocess.Popen[bytes]") -> None:
+    """Blocking: end a process with what it started, and wait for it to be gone: one that nobody collects stays on as a dead one (POSIX)."""
+    kill_tree(process)
+    _wait(process, 5.0)
 
 
 def _run(argv: Sequence[str], cwd: str, env: Mapping[str, str], seconds: float) -> tuple[int, bytes, bytes]:
@@ -450,7 +456,7 @@ async def served(
     except asyncio.CancelledError:
         # It was started all the same (that is waited for), and nobody has it.
         for left in started:
-            await asyncio.shield(to_thread_through_cancellation(kill_tree, left))
+            await asyncio.shield(to_thread_through_cancellation(_put_down, left))
         raise
     last: list[str] = []
 
@@ -484,7 +490,7 @@ async def served(
     try:
         base, headers = await asyncio.wait_for(found, seconds)
     except BaseException as exc:
-        await asyncio.shield(to_thread_through_cancellation(kill_tree, process))
+        await asyncio.shield(to_thread_through_cancellation(_put_down, process))
         if isinstance(exc, asyncio.TimeoutError):
             raise OutsideRefused("timeout", _said(last)) from exc
         raise

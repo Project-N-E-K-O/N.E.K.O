@@ -120,6 +120,8 @@ class Listing:
     rows: tuple[Listed, ...] = ()
     # Every session that was asked for (in time, not archived, or both) is among them: one that is not is gone.
     whole: bool = True
+    # The archived ones as well: False where its program does not tell of every one of those.
+    archived_whole: bool = True
     # Why some of them could not be asked for, where others are told all the same.
     refused: OutsideRefused | None = None
 

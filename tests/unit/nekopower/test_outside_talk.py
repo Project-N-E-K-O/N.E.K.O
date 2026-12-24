@@ -73,6 +73,8 @@ async def test_a_service_that_does_not_come_up_is_ended_and_what_it_said_hides_i
     place, _pids, up = mute
     with pytest.raises(OutsideRefused) as refused:
         await served(place, (), ready=lambda _line: None, seconds=2.0)
+    # Gone as this is back, and not a while after: a dead one that nobody collected counts as there (POSIX).
+    assert up() == []
     assert (refused.value.code, refused.value.detail) == ("timeout", "token=…") or "abcdefgh" not in refused.value.detail
     assert await gone(up)
 

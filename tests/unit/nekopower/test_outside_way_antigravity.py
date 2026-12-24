@@ -342,3 +342,17 @@ async def test_a_session_of_the_command_line_is_deleted_with_its_own_command(hom
 ])
 def test_the_ways_a_folder_is_written(told, folder):
     assert folder_of(told) == folder
+
+
+def test_whether_one_is_open_is_told_by_its_column_and_not_by_its_title():
+    from nekopower.outside.ways.antigravity import is_active
+
+    idle, busy = "0a1b2c3d-0000-4000-8000-000000000001", "0a1b2c3d-0000-4000-8000-000000000002"
+    line = "{:<38}{:<10}{:<18}{:<9}{}".format
+    heads = line("ID", "SIZE", "MODIFIED", "STATUS", "TITLE")
+    rows = [
+        line(idle, "21.6 MB", "2026-12-20 14:32", "idle", "Fix active users query"),
+        line(busy, "1.2 MB", "2026-12-20 14:32", "active", "Something idle"),
+    ]
+    for table in ("\n".join([heads, *rows]), "\n".join(rows)):
+        assert [is_active(table, each) for each in (idle, busy, "unknown")] == [False, True, False]
