@@ -2,7 +2,7 @@
   <aside class="rail nk-glass--sky" :class="{ 'rail--strip': strip }" :aria-label="t('shell.sessions')">
     <header class="rail__brand">
       <!-- The way back to the colony, from any conversation. -->
-      <button type="button" class="rail__home" :aria-label="t('shell.home')" :title="t('shell.home')" :aria-current="current ? undefined : 'page'" data-testid="to-colony" @click="emit('home')">
+      <button type="button" class="rail__home" :aria-label="t('shell.home')" :title="t('shell.home')" :aria-current="current || atUsage ? undefined : 'page'" data-testid="to-colony" @click="emit('home')">
         <i class="nk-star nk-star--mark rail__star" aria-hidden="true" />
         <template v-if="!strip"><span class="rail__name">{{ tt('power.name') }}</span><span class="rail__page">{{ t('title') }}</span></template>
       </button>
@@ -36,6 +36,7 @@
     </div>
 
     <footer class="rail__foot">
+      <button type="button" class="rail__link" :aria-label="strip ? t('board.usage.entry') : undefined" :title="strip ? t('board.usage.entry') : undefined" :aria-current="atUsage ? 'page' : undefined" data-testid="agency-usage-entry" @click="emit('usage')"><NekoIcon :icon="iconChart" :size="16" /><span v-if="!strip">{{ t('board.usage.entry') }}</span></button>
       <button type="button" class="rail__link" :aria-label="strip ? t('shell.console') : undefined" :title="strip ? t('shell.console') : undefined" data-testid="agency-console" @click="emit('console')"><NekoIcon :icon="iconPanel" :size="16" /><span v-if="!strip">{{ t('shell.console') }}</span></button>
       <button type="button" class="rail__link" :aria-label="strip ? shelfWords : undefined" :title="strip ? shelfWords : undefined" :aria-pressed="shelf" data-testid="agency-archived" @click="toggleShelf"><NekoIcon :icon="shelf ? iconChevLeft : iconBox" :size="16" /><span v-if="!strip">{{ shelfWords }}</span></button>
     </footer>
@@ -45,7 +46,7 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { iconBox, iconChevDown, iconChevLeft, iconPanel, iconPlus, iconSearch } from 'virtual:neko-icons'
+import { iconBox, iconChart, iconChevDown, iconChevLeft, iconPanel, iconPlus, iconSearch } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import FoldBox from './FoldBox.vue'
@@ -57,8 +58,8 @@ import { useAgencyStore } from '../store'
 import { useWords } from '../words'
 
 /** The familiars, down the left side: those that wait for the user on top, then project by project. */
-const props = defineProps<{ current: string | null; strip: boolean }>()
-const emit = defineEmits<{ open: [session: string]; home: []; summon: []; console: [] }>()
+const props = withDefaults(defineProps<{ current: string | null; strip: boolean; atUsage?: boolean }>(), { atUsage: false })
+const emit = defineEmits<{ open: [session: string]; home: []; summon: []; console: []; usage: [] }>()
 const { t, n } = useWords()
 const { t: tt, te } = useI18n()
 const store = useAgencyStore()
@@ -119,10 +120,12 @@ defineExpose({ openFind: () => { if (!finding.value) toggleFind(); else field.va
 
 <style scoped>
 .rail {
-  position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; isolation: isolate;
-  background: var(--nk-nav-veil), var(--nk-refract, none) left / 520% 100% no-repeat, var(--nk-glass-sky); background-blend-mode: normal, multiply, normal;
+  position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  /* Its sky is the shell's, which lets it run out beyond the edge. The light in it falls on that, so it is no layer of its own. */
+  background: none; isolation: auto;
   --nk-ink: var(--nk-ink-sky); --nk-ink-2: var(--nk-ink-sky-2); --nk-ink-3: var(--nk-ink-sky-2); --nk-primary-ink: var(--nk-icon); --nk-tonal-ink: var(--nk-ink-sky);
 }
+.rail::before { mask: linear-gradient(270deg, transparent, #000 66px); }
 .rail__brand { display: flex; flex: none; align-items: center; gap: 10px; height: 56px; padding: 0 14px 0 24px; -webkit-app-region: drag; user-select: none; }
 .rail__home {
   display: inline-flex; align-items: center; gap: 10px; min-width: 0; height: 34px; margin-left: -8px; padding: 0 8px; border: 0; border-radius: var(--nk-r-row);
@@ -157,9 +160,12 @@ button.rail__head:hover { color: var(--nk-hover-ink); }
 .rail__more { height: 30px; margin-left: 52px; padding: 0 12px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .rail__more:hover { color: var(--nk-hover-ink); }
 .rail__said { margin: 14px 12px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
-.rail__foot { display: flex; flex: none; gap: 4px; padding: 8px 18px 14px; }
-.rail__link { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); }
+/* Three words side by side in every language: what room they leave is shared out between them. */
+.rail__foot { display: flex; flex: none; justify-content: space-between; padding: 8px 14px 14px; }
+.rail__link { display: inline-flex; align-items: center; gap: 5px; min-width: 0; height: 34px; padding: 0 6px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: 0; white-space: nowrap; }
+.rail__link > span { overflow: hidden; text-overflow: ellipsis; }
 .rail__link:hover { background: color-mix(in srgb, var(--nk-card) 60%, transparent); color: var(--nk-hover-ink); }
+.rail__link[aria-current="page"] { background: color-mix(in srgb, var(--nk-card) 70%, transparent); color: var(--nk-ink); }
 .rail--strip .rail__brand { justify-content: center; padding: 0; }
 .rail--strip .rail__summon { display: grid; justify-content: center; padding: 2px 0 6px; }
 .rail--strip .rail__plus { width: 40px; height: 40px; background: var(--nk-card); }

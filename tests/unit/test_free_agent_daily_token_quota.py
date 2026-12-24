@@ -843,7 +843,7 @@ async def test_dsh_forwarder_usage_flows_through_usage_from_metadata_to_token_qu
     cm = _make_cm(tmp_path, monkeypatch)
     captured: list[tuple[str, dict[str, Any]]] = []
 
-    def on_usage(session_id: str, raw_usage: dict[str, Any]) -> None:
+    def on_usage(session_id: str, raw_usage: dict[str, Any], _took: Any) -> None:
         captured.append((session_id, raw_usage))
 
     sse_body = (

@@ -1730,6 +1730,9 @@ async def test_model_requests_go_to_each_sessions_own_model_and_report_its_usage
         assert (usage["s1"]["input"], usage["s1"]["output"], usage["s1"]["context_tokens"]) == (1200, 9, 1209)
         assert (usage["s2"]["input"], usage["s2"]["total_tokens"]) == (70, 79)
         assert usage["s1"]["context_window"] == model_a.context_window
+        # Which model answered and how long it took, for the usage page.
+        assert (usage["s1"]["model"], usage["s2"]["model"]) == ("model-a", "model-b")
+        assert 0 <= usage["s1"]["first_output_ms"] <= usage["s1"]["duration_ms"]
         # What dsh is configured with names neither a model's key nor its address.
         written = "".join(path.read_text(encoding="utf-8") for path in profile.config_dir(driver.home).iterdir())
         assert "key-a" not in written and "key-b" not in written and server.base_url not in written

@@ -329,6 +329,8 @@ class Ledger(SchemaLifecycleMixin, CommissionsMixin, SessionsMixin, EventsMixin)
         self._executor: ThreadPoolExecutor | None = None
         self._conn: sqlite3.Connection | None = None
         self._open_lock = asyncio.Lock()
+        # Of what is only read beside the ledger's thread (``read``): how much of it at a time.
+        self._reading = asyncio.Semaphore(2)
         self._closed = False
         # Latest committed cron claim state per job_id: (claim_token, schedule_revision, expires_at, enabled).
         self._cron_claims: dict[str, tuple[str | None, int, float | None, bool, int, int]] = {}
