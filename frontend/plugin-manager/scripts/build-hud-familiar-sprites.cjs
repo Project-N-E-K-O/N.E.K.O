@@ -12,6 +12,8 @@
    - 用系统里的 Chrome 截透明底的图，在页面里用 canvas 缩到 132×132，存成 WebP（质量 0.92）。
    输出 static/assets/familiars/hud/<职业>-<姿态>.webp，共 7 × 6 = 42 张，只出本体（后端不告诉悬浮窗
    哪只是分身）、不带美术自带的漫画提示符号（状态靠悬浮窗自己的头顶记号和文字表达）。
+   另出一套大的给事务所站在软垫上的那只用：static/assets/familiars/stage/general-<姿态>.webp，
+   只有普通职业、没有「待合并」姿态，共 5 张，396×396（同一种叠法，三倍大）。
    同目录的 manifest.json 记下这个脚本和它读过的每个源文件的 sha256；tests/unit/familiar_hud_sprites.test.js
    重算这些数，美术或配准一变就提醒重新跑这个脚本。
 
@@ -38,6 +40,7 @@ const SRC = path.join(ROOT, 'frontend', 'plugin-manager', 'src');
 const FIG = path.join(SRC, 'components', 'power', 'colony', 'figure');
 const FORMAL = path.join(SRC, 'assets', 'familiars', 'formal');
 const OUT = path.join(ROOT, 'static', 'assets', 'familiars', 'hud');
+const STAGE_OUT = path.join(ROOT, 'static', 'assets', 'familiars', 'stage');
 const MANIFEST = path.join(OUT, 'manifest.json');
 
 const ROLES = ['boss', 'worker', 'scout', 'inspector', 'planner', 'general', 'messenger'];
@@ -47,6 +50,7 @@ const FRAME = 256 + PAD * 2;
 const SPRITE_PX = 132;                              // 44px 座位的三倍
 const HUD_SPRITE_PX = 58;                           // 悬浮窗里小图显示多大
 const HUD_CANVAS_PX = HUD_SPRITE_PX * 256 / FRAME;  // 产品画布在悬浮窗里实际多大（约 53px）
+const STAGE = { role: 'general', poses: POSES.filter((p) => p !== 'unlanded'), spritePx: SPRITE_PX * 3 };   // 事务所里站在软垫上的那只
 const WEBP_QUALITY = 0.92;
 // 叠法是照这两个文件抄的：它们变了，要回头核对下面 STAGE_CSS 和 figureHtml 还对不对
 const MIRRORS = [path.join(FIG, 'FamiliarFigure.vue'), path.join(FIG, 'familiarMotion.css')];
@@ -74,6 +78,7 @@ function check() {
     Object.entries(m.sources).forEach(([f, h]) => cmp(f, h));
     Object.entries(m.mirrors || {}).forEach(([f, h]) => cmp(f, h));
     m.sprites.forEach((n) => { if (!fs.existsSync(path.join(OUT, n + '.webp'))) bad.push(`${n}.webp：找不到了`); });
+    m.stage.sprites.forEach((n) => { if (!fs.existsSync(path.join(STAGE_OUT, n + '.webp'))) bad.push(`stage/${n}.webp：找不到了`); });
     if (bad.length) {
         console.error('小猫图和美术源文件对不上，重新跑 frontend/plugin-manager/scripts/build-hud-familiar-sprites.cjs：\n  ' + bad.join('\n  '));
         process.exit(1);
@@ -162,9 +167,9 @@ async function build() {
         page.on('pageerror', (e) => errors.push(e.message));
         page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
         await page.goto(pathToFileURL(host).href);
-        const sprites = [];
-        for (const role of ROLES) for (const pose of POSES) {
-            const layers = familiarRig(role, false, pose, HUD_CANVAS_PX).filter((l) => l.group !== 'mark');
+        // 一张图：按 canvasPx 那么大配准，缩到 size 见方，放进 out
+        async function draw(role, pose, canvasPx, size, out) {
+            const layers = familiarRig(role, false, pose, canvasPx).filter((l) => l.group !== 'mark');
             layers.forEach((l) => reads.add(fileURLToPath(l.src)));
             await page.evaluate(async (html) => {
                 const st = document.getElementById('stage');
@@ -172,7 +177,7 @@ async function build() {
                 await Promise.all([...st.querySelectorAll('img')].map((i) => i.decode()));
             }, figureHtml(layers, pose));
             const shot = await page.locator('#stage').screenshot({ omitBackground: true, type: 'png' });
-            // 截图（FRAME×2 像素）→ 一半一半地缩，最后一步缩到 132 → WebP
+            // 截图（FRAME×2 像素）→ 一半一半地缩，最后一步缩到 size → WebP
             const url = await page.evaluate(async ({ b64, size, q }) => {
                 const img = new Image(); img.src = 'data:image/png;base64,' + b64; await img.decode();
                 let cur = img, w = img.width;
@@ -186,14 +191,20 @@ async function build() {
                 const png = new Image(); png.src = c.toDataURL('image/png'); await png.decode();
                 const w2 = document.createElement('canvas'); w2.width = w2.height = size; w2.getContext('2d').drawImage(png, 0, 0);
                 return w2.toDataURL('image/webp', q);
-            }, { b64: shot.toString('base64'), size: SPRITE_PX, q: WEBP_QUALITY });
+            }, { b64: shot.toString('base64'), size, q: WEBP_QUALITY });
             if (!url.startsWith('data:image/webp')) throw new Error('浏览器没出 WebP：' + url.slice(0, 30));
             const name = spriteName(role, pose);
-            fs.writeFileSync(path.join(OUT, name + '.webp'), Buffer.from(url.split(',')[1], 'base64'));
-            sprites.push(name);
+            fs.writeFileSync(path.join(out, name + '.webp'), Buffer.from(url.split(',')[1], 'base64'));
+            return name;
         }
+        const sprites = [], large = [];
+        for (const role of ROLES) for (const pose of POSES) sprites.push(await draw(role, pose, HUD_CANVAS_PX, SPRITE_PX, OUT));
+        fs.mkdirSync(STAGE_OUT, { recursive: true });
+        for (const pose of STAGE.poses) large.push(await draw(STAGE.role, pose, 256, STAGE.spritePx, STAGE_OUT));
         // 目录里不留生成以外的图
-        fs.readdirSync(OUT).forEach((f) => { if (f.endsWith('.webp') && !sprites.includes(f.replace(/\.webp$/, ''))) fs.unlinkSync(path.join(OUT, f)); });
+        for (const [dir, names] of [[OUT, sprites], [STAGE_OUT, large]]) {
+            fs.readdirSync(dir).forEach((f) => { if (f.endsWith('.webp') && !names.includes(f.replace(/\.webp$/, ''))) fs.unlinkSync(path.join(dir, f)); });
+        }
         const sources = {};
         [...reads].map((f) => [rel(f), f]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).forEach(([r, f]) => { sources[r] = hashFile(f); });
         const mirrors = {};
@@ -206,10 +217,11 @@ async function build() {
             frame: { pad: PAD, units: FRAME, spritePx: SPRITE_PX, hudSpritePx: HUD_SPRITE_PX, hudCanvasPx: +HUD_CANVAS_PX.toFixed(4), webpQuality: WEBP_QUALITY },
             roles: ROLES,
             poses: POSES,
-            sprites
+            sprites,
+            stage: { role: STAGE.role, poses: STAGE.poses, spritePx: STAGE.spritePx, sprites: large }
         };
         fs.writeFileSync(MANIFEST, JSON.stringify(manifest, null, 2) + '\n');
-        console.log(`写了 ${sprites.length} 张图和 manifest.json（${Object.keys(sources).length} 个源文件）`);
+        console.log(`写了 ${sprites.length} 张小图、${large.length} 张大图和 manifest.json（${Object.keys(sources).length} 个源文件）`);
     } finally {
         await browser.close();
         fs.rmSync(tmp, { recursive: true, force: true });

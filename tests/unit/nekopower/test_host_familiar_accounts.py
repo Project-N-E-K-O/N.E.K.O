@@ -323,7 +323,7 @@ async def test_the_page_of_a_runtime_says_how_the_user_signs_in_to_the_program_t
 
 
 async def test_accounts_are_listed_changed_and_removed_through_the_console(at) -> None:
-    host, client, _driver = at
+    _host, client, driver = at
     base = "/console/runtimes/fake/accounts"
     assert (await client.get(base, headers={TOKEN_HEADER: "another"})).status_code == 403
     assert (await _json(client.get("/console/runtimes/nowhere/accounts"), 404))["code"] == "no_runtime"
@@ -354,8 +354,13 @@ async def test_accounts_are_listed_changed_and_removed_through_the_console(at) -
     ):
         refused = await _json(request, status)
         assert refused["code"] == code and {key: refused.get(key) for key in more} == more
+    aside = driver.accounts._root() / account_id / "projects.before-sharing"
+    aside.mkdir(parents=True)
     left = await _json(client.delete(f"{base}/{account_id}"))
     assert len(left["accounts"]) == 2
+    # What was put aside of its sessions is the user's: it stays, and the page is told where.
+    assert [Path(path).name for path in left["kept"]] == [aside.name] and Path(left["kept"][0]).is_dir()
+    assert left["kept_later"] is False
 
 
 async def test_a_page_that_is_open_hears_of_an_account_renamed_or_removed(at, monkeypatch) -> None:

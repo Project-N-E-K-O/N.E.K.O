@@ -57,7 +57,7 @@ const messages: AgencyMessages = {
       untried: { short: '还没试过', long: '我们还没试过这一种，它动手前可能不会先问你' },
     },
     hears: { now: '干到一半能插话', later: '做完这件事才听得到' },
-    usage: { full: '用了多少看得见', context: '只看得见它记了多少', none: '用了多少看不见' },
+    usage: { full: '用了多少看得见', context: '只看得见它记了多少', none: '每件事用了多少看不见' },
   },
   turn: {
     you: '你',

@@ -13,6 +13,14 @@ import pt from '@/i18n/agency/pt'
 import ru from '@/i18n/agency/ru'
 import zhCN from '@/i18n/agency/zh-CN'
 import zhTW from '@/i18n/agency/zh-TW'
+import kindsEnUS from '@/i18n/agency-kinds/en-US'
+import kindsEs from '@/i18n/agency-kinds/es'
+import kindsJa from '@/i18n/agency-kinds/ja'
+import kindsKo from '@/i18n/agency-kinds/ko'
+import kindsPt from '@/i18n/agency-kinds/pt'
+import kindsRu from '@/i18n/agency-kinds/ru'
+import kindsZhCN from '@/i18n/agency-kinds/zh-CN'
+import kindsZhTW from '@/i18n/agency-kinds/zh-TW'
 import outsideEnUS from '@/i18n/agency-outside/en-US'
 import outsideEs from '@/i18n/agency-outside/es'
 import outsideJa from '@/i18n/agency-outside/ja'
@@ -23,8 +31,10 @@ import outsideZhCN from '@/i18n/agency-outside/zh-CN'
 import outsideZhTW from '@/i18n/agency-outside/zh-TW'
 
 export const AGENCY_WORDS = {
-  'zh-CN': { ...zhCN, outside: outsideZhCN }, 'zh-TW': { ...zhTW, outside: outsideZhTW }, 'en-US': { ...enUS, outside: outsideEnUS }, ja: { ...ja, outside: outsideJa },
-  ko: { ...ko, outside: outsideKo }, ru: { ...ru, outside: outsideRu }, es: { ...es, outside: outsideEs }, pt: { ...pt, outside: outsidePt },
+  'zh-CN': { ...zhCN, kinds: kindsZhCN, outside: outsideZhCN }, 'zh-TW': { ...zhTW, kinds: kindsZhTW, outside: outsideZhTW },
+  'en-US': { ...enUS, kinds: kindsEnUS, outside: outsideEnUS }, ja: { ...ja, kinds: kindsJa, outside: outsideJa },
+  ko: { ...ko, kinds: kindsKo, outside: outsideKo }, ru: { ...ru, kinds: kindsRu, outside: outsideRu },
+  es: { ...es, kinds: kindsEs, outside: outsideEs }, pt: { ...pt, kinds: kindsPt, outside: outsidePt },
 } as const
 
 export interface Words {

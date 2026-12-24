@@ -21,6 +21,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import {
   iconBulb, iconDiff, iconEdit, iconFile, iconGlobe, iconList, iconPuzzle, iconQuestion, iconSearch, iconTerminal, iconThink, iconUsers, iconWarning, iconWrench,
@@ -40,6 +41,7 @@ import { useWords } from '../words'
 /** One step of a process: what was done, to what, and what came of it at the end of the line. Pressed, it shows more. */
 const props = defineProps<{ entry: StepEntry }>()
 const { t, n, has } = useWords()
+const { t: tt, te } = useI18n()
 const router = useRouter()
 const now = useNow()
 const detail = useDetail()
@@ -88,7 +90,8 @@ const verb = computed(() => {
 const subject = computed(() => {
   const entry = props.entry
   if (entry.type === 'tool') return child.value ? entry.subject : entry.detail && entry.tool_kind === 'plugin' ? `${entry.detail} · ${entry.subject}` : entry.subject
-  if (entry.type === 'ask') return entry.summary
+  // Where it is about nothing but one of our own tools, the host has only its name to say.
+  if (entry.type === 'ask') return te(`power.ask.tools.${entry.summary}`) ? tt(`power.ask.tools.${entry.summary}`) : entry.summary
   return entry.type === 'report' ? entry.text : ''
 })
 /** Paths and commands stand in the letters they are typed in. */
@@ -155,6 +158,8 @@ button.step__line:hover { background: var(--nk-primary-soft); }
 .step__what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink); }
 .step__what.is-code { font: 400 12.5px/1.4 var(--nk-font-mono); letter-spacing: 0; }
 .step__cat { margin: 2px -3px 2px -10px; }
+/* The mark of its kind hangs below the head: the line is as high as both. */
+.step__line:has(> .step__cat > .nk-ktag) { min-height: 40px; }
 .step__end { display: inline-flex; flex: none; align-items: center; gap: 10px; margin-inline-start: auto; padding-inline: 6px 0; font: var(--nk-type-value); font-size: var(--nk-fs-xs); letter-spacing: 0; font-variant-numeric: tabular-nums; color: var(--nk-ink-3); }
 .plus { color: var(--nk-ok); }
 .minus { color: var(--nk-danger); }

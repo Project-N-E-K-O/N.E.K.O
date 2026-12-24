@@ -16,6 +16,7 @@ from nekopower.acp.accounts import OWN, AccountRefused, AccountWays, KeyField
 from nekopower.acp.catalog import Detect, Found, Kind
 from nekopower.acp.errors import AcpUnavailable
 from nekopower.acp.standing import Identity, Standing
+from nekopower.outside import sharing
 
 FAKE = Path(__file__).with_name("fake_acp.py")
 KIND = "fake"
@@ -406,6 +407,65 @@ async def test_a_removed_account_leaves_nothing_and_what_it_links_to_stays(desk:
     assert (elsewhere / "kept").exists()
     assert sorted(entry.name for entry in desk.root.iterdir()) == ["accounts.json"]
     assert await desk.book.default(KIND) == OWN and len(await desk.book.accounts(KIND)) == 1
+
+
+async def test_what_was_put_aside_as_its_sessions_came_to_be_shared_is_not_removed_with_an_account(desk: Desk, tmp_path: Path, monkeypatch) -> None:
+    async def shares(said: str) -> tuple[str, Path]:
+        account = await desk.book.add_key(KIND, {"key": said})
+        await desk.book.environment(KIND, account.id)
+        home, own = desk.directory(account.id), tmp_path / "own"
+        for place, line in ((home, said), (own, "the user's own")):
+            (place / "projects").mkdir(parents=True, exist_ok=True)
+            (place / "projects" / "one.jsonl").write_text(f"{line}\n", encoding="utf-8")
+        done = sharing.share(own, home, ("projects",))
+        assert done.differing == ["one.jsonl"] and len(done.kept) == 1
+        # And what was in the way as a link was made again.
+        (home / "projects.parting").mkdir()
+        (home / "projects.parting" / "two.jsonl").write_text(f"{said} too\n", encoding="utf-8")
+        return account.id, own
+
+    first, own = await shares("only here")
+    kept = await desk.book.remove(KIND, first)
+    place = desk.root / "before-sharing" / first
+    assert kept.later is False and sorted(kept.folders) == [str(place / "projects.before-sharing"), str(place / "projects.parting")]
+    assert (place / "projects.before-sharing" / "one.jsonl").read_text(encoding="utf-8") == "only here\n"
+    assert (place / "projects.parting" / "two.jsonl").read_text(encoding="utf-8") == "only here too\n"
+    # What the link led to is the user's, and stays where it was; of the account there is nothing left.
+    assert (own / "projects" / "one.jsonl").read_text(encoding="utf-8") == "the user's own\n"
+    assert sorted(entry.name for entry in desk.root.iterdir() if entry.is_dir()) == ["before-sharing"]
+
+    # Where one of them cannot be moved, nothing else is removed, and it is told where all of it is to be: it is seen to as the host starts again.
+    second, _own = await shares("nor this")
+    move = os.rename
+
+    def held(source: Any, target: Any) -> None:
+        if Path(source).name == "projects.before-sharing":
+            raise PermissionError("a program has it open")
+        move(source, target)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "rename", held)
+        stayed = await desk.book.remove(KIND, second)
+        assert (stayed.folders, stayed.later) == ((str(desk.root / "before-sharing" / second),), True)
+        assert [item.id for item in await desk.again().accounts(KIND)] == [OWN]
+        assert list(desk.root.rglob("projects.before-sharing/one.jsonl")) != []
+        assert (desk.root / "before-sharing" / second / "projects.parting" / "two.jsonl").exists()
+    assert [item.id for item in await desk.again().accounts(KIND)] == [OWN]
+    # Nor where it cannot be looked for: there may be some.
+    third, _own = await shares("nor that")
+
+    def closed(_home: Path) -> Any:
+        raise PermissionError("it cannot be read")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(sharing, "_walk", closed)
+        stayed = await desk.book.remove(KIND, third)
+        assert (stayed.folders, stayed.later) == ((str(desk.root / "before-sharing" / third),), True)
+        assert list(desk.root.rglob("projects.before-sharing/one.jsonl")) != []
+    await desk.again().accounts(KIND)
+    assert (desk.root / "before-sharing" / third / "projects.before-sharing" / "one.jsonl").exists()
+    assert (desk.root / "before-sharing" / second / "projects.before-sharing" / "one.jsonl").read_text(encoding="utf-8") == "nor this\n"
+    assert sorted(entry.name for entry in desk.root.iterdir() if entry.is_dir()) == ["before-sharing"]
 
 
 @pytest.mark.parametrize("file", ["accounts.json", "keys.json"])

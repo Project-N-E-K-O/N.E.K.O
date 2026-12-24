@@ -63,7 +63,7 @@ const messages = {
       untried: { short: 'Not tried yet', long: 'We have not tried this one yet: it may do things without asking you first' },
     },
     hears: { now: 'You can put in a word while it works', later: 'Hears you once it is done with the task' },
-    usage: { full: 'You can see what it uses', context: 'You only see how much it remembers', none: 'You cannot see what it uses' },
+    usage: { full: 'You can see what it uses', context: 'You only see how much it remembers', none: 'You cannot see what each task uses' },
   },
   turn: {
     you: 'You',

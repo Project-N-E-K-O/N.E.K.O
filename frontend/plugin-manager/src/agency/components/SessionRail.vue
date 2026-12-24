@@ -29,7 +29,7 @@
               <NekoIcon :icon="iconChevDown" class="rail__chev" :class="{ 'is-folded': folded.has(item.group.key) }" /><span class="rail__title">{{ item.group.kind === 'loose' ? t('groups.loose') : item.group.name }}</span>
             </button>
           </template>
-          <SessionLine v-else-if="item.type === 'row'" :row="item.row" :current="item.row.id === current" :strip="strip" @click="emit('open', item.row.id)" />
+          <SessionLine v-else-if="item.type === 'row'" :row="item.row" :current="item.row.id === current" :strip="strip" :nested="nestedAt.get(item.row.id)" @click="emit('open', item.row.id)" />
           <button v-else type="button" class="rail__more" :data-more="item.group.key" :aria-label="strip ? moreWords(item.group) : undefined" :title="strip ? moreWords(item.group) : undefined" @click="toggleAll(item.group.key)">{{ !strip ? moreWords(item.group) : opened.has(item.group.key) ? '−' : `+${item.group.hidden}` }}</button>
         </li>
       </TransitionGroup>
@@ -79,6 +79,9 @@ function toggleFind() {
 }
 
 const folded = reactive(new Set<string>())
+/** Drawn below the one that sent them: both are in one group. */
+const nestedAt = computed(() => new Map(groups.value.flatMap((group) => group.rows.flatMap((row, at): [string, 'first' | 'more'][] =>
+  (row.parent_id && group.rows.some((each) => each.id === row.parent_id) ? [[row.id, group.rows[at - 1]?.id === row.parent_id ? 'first' : 'more']] : [])))))
 const opened = reactive(new Set<string>())
 const fold = (key: string) => { if (!folded.delete(key)) folded.add(key) }
 const moreWords = (group: SessionGroup) => (opened.has(group.key) ? t('groups.fewer') : n('groups.more', group.hidden))

@@ -204,11 +204,13 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', look)
 })
 // Shown once it stands at its end: not at the top first and jumping down.
-watch(ready, async (now) => {
-  if (!now) return
+// Read before it is mounted, as it is where the page before fades out first, it waits for that.
+watch([ready, scroller], async ([now, there]) => {
+  if (!now || !there || drawn.value) return
   await nextTick()
   stick()
   if (!scroller.value) return
+  cancelAnimationFrame(frame)
   frame = requestAnimationFrame(() => { stick(); drawn.value = true; look() })
 }, { immediate: true })
 watch(() => waiting.value.length, (now, before) => {

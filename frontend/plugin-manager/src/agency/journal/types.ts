@@ -17,6 +17,8 @@ import type { OutsideEvent } from '../outside/types'
 /** The host works it out; the page only picks which of several things to show (`sessions/status.ts`). */
 export type SessionState = 'waiting_user' | 'working' | 'compacting' | 'idle' | 'asleep'
 
+/** Where it is a sign-in that stands in the way (`code` begins with `account_`): which, and when there is something left of it again. */
+export interface AccountStop { account?: { id: string; name: string } | null; resets_at?: number | null }
 export interface SessionCommission {
   id: string
   title: string
@@ -24,7 +26,7 @@ export interface SessionCommission {
   status: string
   started_at: number | null
   /** It names a kind of familiar that cannot be started: the kind, and why. Null otherwise. Of an account (`account_…`), whether the house can take it over is said by `builtin`. */
-  stuck_on_runtime?: { wanted: string; code?: string | null; reason: string; builtin?: boolean } | null
+  stuck_on_runtime?: ({ wanted: string; code?: string | null; reason: string; builtin?: boolean } & AccountStop) | null
 }
 
 export interface SessionRow {
@@ -34,6 +36,8 @@ export interface SessionRow {
   name: string
   /** Which kind of familiar it is: the name of its runtime (`builtin`, `dsh`, ...). */
   runtime: string
+  /** The sign-in it works with, where its kind has such; `gone` once that was taken away. */
+  account?: { id: string; name: string; gone?: boolean } | null
   /** What it does (its preset), and which figure that is drawn as. */
   preset: string
   avatar: string
@@ -110,7 +114,7 @@ interface EntryBase {
 
 export interface TurnUsage { requests: number; tokens: number }
 
-export interface TurnEntry extends EntryBase {
+export interface TurnEntry extends EntryBase, AccountStop {
   type: 'turn'
   ended_at: number | null
   end: TurnEnd | null
@@ -334,4 +338,6 @@ export interface KindListing {
   default: boolean
   capabilities: KindAbilities
   last_error: string | null
+  /** How many sign-ins the user has in it; null for the kinds that go by the host's own models. */
+  accounts?: { count: number } | null
 }

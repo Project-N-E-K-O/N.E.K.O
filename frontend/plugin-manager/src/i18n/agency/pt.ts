@@ -57,7 +57,7 @@ const messages: AgencyMessages = {
       untried: { short: 'Ainda não testado', long: 'Ainda não testamos este tipo: ele pode agir sem perguntar antes' },
     },
     hears: { now: 'Ouve você enquanto trabalha', later: 'Ouve você quando terminar a tarefa' },
-    usage: { full: 'Dá para ver quanto gasta', context: 'Só dá para ver quanto lembra', none: 'Não dá para ver quanto gasta' },
+    usage: { full: 'Dá para ver quanto gasta', context: 'Só dá para ver quanto lembra', none: 'Não dá para ver quanto cada tarefa gasta' },
   },
   turn: {
     you: 'Você',

@@ -13,7 +13,7 @@
               <ReplyBlock v-else-if="piece.kind === 'reply'" :text="piece.text" :draft="piece.draft" />
               <BriefBubble v-else-if="piece.kind === 'brief'" class="turn__aside" :from="fromWords(piece.entry)" :time="momentWords(piece.entry.at, now, locale)" :text="piece.entry.text" />
               <SpeakerLine v-else-if="piece.kind === 'who'" class="turn__again" :row="row" :at="piece.at" :live="view.end === null && index === lastWho" />
-              <LineNote v-else :entry="piece.entry" />
+              <LineNote v-else :entry="piece.entry" :under="view.pieces[index - 1]?.kind === 'process'" />
             </template>
           <p v-if="writing" class="turn__writing"><i class="nk-star" /><span>{{ t('turn.writing') }}</span></p>
           <!-- What came of it: once it is over, or stopped at something. While it goes on the steps say it. -->

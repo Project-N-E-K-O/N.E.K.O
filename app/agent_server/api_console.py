@@ -512,10 +512,16 @@ def build_console_router(
 
     @router.delete("/runtimes/{name}/accounts/{account_id}")
     async def remove_account(name: str, account_id: str) -> dict[str, Any]:
-        """Remove an account with its directory and its key. Nobody is signed out with its maker."""
+        """Remove an account with its directory and its key. Nobody is signed out with its maker.
+
+        ``kept``: where the folders are now that were put aside as its sessions
+        came to be shared. There may be some in them that are nowhere else.
+        With ``kept_later`` a program has some of it open still: ``kept`` is
+        where all of it is once the host has started again.
+        """
         async def remove(accounts: Any, _book: Any) -> dict[str, Any]:
-            await accounts.remove(name, account_id)
-            return await accounts.listing(name, outside=nearby())
+            stayed = await accounts.remove(name, account_id)
+            return {**await accounts.listing(name, outside=nearby()), "kept": list(stayed.folders), "kept_later": stayed.later}
 
         return await with_accounts(name, remove)
 
@@ -2375,6 +2381,21 @@ def build_console_router(
         host = await get_host()
         try:
             return {"success": True, **await host.set_partners(session_id, payload["partners"])}
+        except LookupError:
+            raise _refuse(404, "no_session") from None
+        except ValueError as exc:
+            raise _coded_refusal(exc) from None
+
+    @router.patch("/familiars/{session_id}/partners")
+    async def change_partners(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Change some of them and leave the others: ``changes``, each a ``runtime`` and what it ``does``.
+
+        ``add`` with a ``note``, ``note`` for another note of one that is
+        there still, or ``remove``.
+        """
+        host = await get_host()
+        try:
+            return {"success": True, **await host.change_partners(session_id, (payload or {}).get("changes"))}
         except LookupError:
             raise _refuse(404, "no_session") from None
         except ValueError as exc:

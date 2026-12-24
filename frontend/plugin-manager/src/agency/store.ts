@@ -33,6 +33,8 @@ const HOUSE: KindAbilities = {
   steer_mid_turn: true, host_compacts: true, images: true, resume: true, usage: 'full', asks_before: 'every_tool', model_route: 'host',
 }
 
+/** Something to do that another is to take over; `kind`: what the one before was. `spent`: the sign-in it used up, until `at` where that is known, as was found out at `since`. */
+export interface Handing { session: string; kind: string; text: string; workdir: string; spent: { id: string; at: number | null; since: number } | null }
 export type Say = 'tell' | 'redirect' | 'aside'
 /** Something the user said that is not among the entries yet. */
 export interface Sent { id: number; session: string; text: string; how: Say | 'start'; state: 'going' | 'there' | 'failed'; after: number; failure?: unknown }
@@ -46,6 +48,12 @@ export const useAgencyStore = defineStore('agency', () => {
   const outside = useOutsideStore()
   const live = ref(false)
   const abilities = shallowReactive(new Map<string, KindAbilities>())
+  /** Kinds in which the user has more than one sign-in: only there is it said with which one a familiar works. */
+  const several = shallowReactive(new Set<string>())
+  /** Something to do that another familiar is to take over, on its way to the page where that one is summoned. It stays in this window. */
+  const handing = shallowRef<Handing | null>(null)
+  /** The sessions whose work is being given to another just now: once is enough, whichever page began it. */
+  const handingOver = shallowReactive(new Set<string>())
   const journal = shallowRef<Journal | null>(null)
   /** Those answered a moment ago, kept among the waiting for that moment. */
   const held = shallowReactive(new Set<string>())
@@ -140,9 +148,20 @@ export const useAgencyStore = defineStore('agency', () => {
       shelfFailure.value = reason
     }
   }
+  let kindsAsked = 0
+  let kindsTaken = 0
   async function loadKinds(): Promise<boolean> {
+    const mine = ++kindsAsked
     try {
-      for (const kind of (await getKinds()).runtimes) abilities.set(kind.name, kind.capabilities)
+      const { runtimes } = await getKinds()
+      // One that was asked for later is here already. (One that is not may never come: until then this is the best there is.)
+      if (mine < kindsTaken) return true
+      kindsTaken = mine
+      for (const kind of runtimes) {
+        abilities.set(kind.name, kind.capabilities)
+        if ((kind.accounts?.count ?? 0) > 1) several.add(kind.name)
+        else several.delete(kind.name)
+      }
       return true
     } catch {
       return false
@@ -186,6 +205,8 @@ export const useAgencyStore = defineStore('agency', () => {
         if (!lost) return
         lost = false
         void catchUp()
+        // How many sign-ins there are may have changed meanwhile.
+        void loadKinds()
       },
       lost: () => {
         // Every try that fails says so: asking for it instead has begun already.
@@ -219,9 +240,12 @@ export const useAgencyStore = defineStore('agency', () => {
     }, line?.last() || (listedTo ? String(listedTo) : ''))
   }
 
+  /** Accounts are looked after in the console as well: back from there, it may be another number. */
+  const back = () => void loadKinds()
   async function start() {
     if (started) return
     started = true
+    window.addEventListener('focus', back)
     // The list first: the connection goes on from where it ends, and the journal is read after that. Nothing falls between.
     const [list, kinds] = await Promise.all([loadSessions(), loadKinds()])
     if (!started || line) return
@@ -231,6 +255,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
   function stop() {
     started = false
+    window.removeEventListener('focus', back)
     line?.close()
     line = null
     if (polling) clearTimeout(polling)
@@ -356,7 +381,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
 
   return {
-    rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, settled, abilitiesOf,
-    again, readOn, start, stop, show, loadSessions, say, takeBack, forget, seen,
+    rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, settled, abilitiesOf, several, handing, handingOver,
+    again, readOn, start, stop, show, loadSessions, loadKinds, say, takeBack, forget, seen,
   }
 })

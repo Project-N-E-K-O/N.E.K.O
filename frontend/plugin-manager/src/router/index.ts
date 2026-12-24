@@ -8,7 +8,8 @@ import { watch } from 'vue'
 import { cardLocation, settingsRedirect } from '@/components/settings/cards'
 import { diagnoseRedirect } from '@/components/plugin/detail/pluginRoutes'
 
-const agency = (name: keyof typeof import('@/agency/pages')) => () => import('@/agency/pages').then((pages) => pages[name])
+const familiarPages = () => import('./familiarPages')
+const agency = (name: keyof typeof import('@/agency/pages')) => () => familiarPages().then((pages) => pages.agency()).then((pages) => pages[name])
 
 const routes: RouteRecordRaw[] = [
   // The agency: a window of its own (`neko_agency`), with its own shell instead of the console's layout.
@@ -17,7 +18,7 @@ const routes: RouteRecordRaw[] = [
     path: '/agency',
     component: agency('AgencyShell'),
     children: [
-      ...([['', 'Agency'], ['elsewhere', 'AgencyElsewhere'], ['s/:session', 'AgencySession'], ['usage', 'AgencyUsage']] as const).map(([path, name]) => ({ path, name, component: agency(name) })),
+      ...([['', 'Agency'], ['elsewhere', 'AgencyElsewhere'], ['s/:session', 'AgencySession'], ['summon', 'AgencySummon'], ['kinds/:kind', 'AgencyKind'], ['usage', 'AgencyUsage']] as const).map(([path, name]) => ({ path, name, component: agency(name) })),
       { path: ':pathMatch(.*)*', redirect: '/agency' },
     ],
   },
@@ -134,7 +135,16 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'familiars/runtime',
         name: 'FamiliarRuntime',
-        component: () => import('@/views/FamiliarRuntime.vue'),
+        component: () => familiarPages().then((pages) => pages.runtime()),
+        meta: {
+          section: 'developer',
+          titleKey: 'power.runtime.title'
+        }
+      },
+      {
+        path: 'familiars/runtime/:kind',
+        name: 'FamiliarKind',
+        component: () => familiarPages().then((pages) => pages.kind()),
         meta: {
           section: 'developer',
           titleKey: 'power.runtime.title'

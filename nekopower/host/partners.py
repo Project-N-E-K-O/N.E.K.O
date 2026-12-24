@@ -91,3 +91,46 @@ def given(value: Any, *, known: Collection[str], always: Collection[str] = ()) -
             continue
         found[runtime] = Partner(runtime, " ".join((note or "").split()))
     return tuple(found.values())
+
+
+@dataclass(frozen=True, slots=True)
+class Change:
+    """What the user does about one kind: ``add`` (with a note), ``note`` (of one that is there still), or ``remove``."""
+
+    does: str
+    partner: Partner
+
+
+def changes(value: Any, *, known: Collection[str], always: Collection[str] = ()) -> tuple[Change, ...]:
+    """Read what a page changes of a session's partners; raises ``PartnersRefused`` as ``given`` does.
+
+    One of a runtime there is no more can only be removed.
+    """
+    if not isinstance(value, list) or not value or not all(isinstance(item, dict) for item in value):
+        raise PartnersRefused("bad_text", field="changes")
+    found: list[Change] = []
+    for item in value:
+        does, runtime = item.get("does"), item.get("runtime")
+        if does == "remove" and isinstance(runtime, str):
+            found.append(Change(does, Partner(runtime)))
+        elif does in ("add", "note"):
+            found.extend(Change(does, partner) for partner in given([item], known=known, always=always))
+        else:
+            raise PartnersRefused("bad_text", field="changes")
+    return tuple(found)
+
+
+def changed(kept: str | None, wanted: Iterable[Change]) -> str:
+    """Return a session's partners with those changes made, as its row keeps them; the others stay as they are.
+
+    A note does not bring back one that was taken away meanwhile: that would
+    let it be asked in again, which nobody said.
+    """
+    partners = {partner.runtime: partner for partner in read(kept)}
+    for change in wanted:
+        runtime = change.partner.runtime
+        if change.does == "remove":
+            partners.pop(runtime, None)
+        elif change.does == "add" or runtime in partners:
+            partners[runtime] = change.partner
+    return write(partners.values())

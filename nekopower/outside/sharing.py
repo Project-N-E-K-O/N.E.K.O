@@ -44,6 +44,7 @@ import errno
 import filecmp
 import logging
 import os
+import re
 import shutil
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -54,6 +55,8 @@ logger = logging.getLogger(__name__)
 
 # What a folder that was put aside is called from then on.
 KEPT = ".before-sharing"
+# And all that is left beside those of an account for the user to find: that, and what was in the way as a link was made again.
+_STAYS = re.compile(r".+\.(?:before-sharing|parting)(?:-\d+)?")
 # How a file is given a name that none has (``_put``): Windows refuses to rename it to one that is taken. Elsewhere that
 # would replace what is there, and the name is given as a second one (a hard link), which is refused then.
 _BY_RENAMING = os.name == "nt"
@@ -494,6 +497,33 @@ def _join_again(link: Path, target: Path, left: Shared) -> None:
         left.kept.append(str(aside))
         if not whole:
             left.partly.append(str(aside))
+
+
+def carry_off(home: Path, place: Path) -> tuple[list[Path], list[Path]]:
+    """Move what was put aside for an account out of its directory, which is about to be removed; returns where it is now, and what could not be moved.
+
+    There may be sessions in it that went nowhere else: the directory is to
+    stay for as long as any of it is left there. Raises ``OSError`` where it
+    cannot be looked for.
+    """
+    found: list[Path] = []
+    for here, folders, _files in _walk(home):
+        aside = [name for name in folders if _STAYS.fullmatch(name)]
+        # (What is below one goes with it.)
+        folders[:] = [name for name in folders if name not in aside]
+        found.extend(here / name for name in aside)
+    moved: list[Path] = []
+    left: list[Path] = []
+    for folder in found:
+        try:
+            place.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.rename(folder, target := _free(place / folder.name, ""))
+        except OSError:
+            logger.warning("what was put aside of an account's sessions could not be moved yet: %s", folder, exc_info=True)
+            left.append(folder)
+        else:
+            moved.append(target)
+    return moved, left
 
 
 def _leads_to(link: Path, target: Path) -> bool:

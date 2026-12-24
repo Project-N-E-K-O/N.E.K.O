@@ -52,6 +52,40 @@ beforeEach(() => {
 })
 afterEach(() => { store.stop(); vi.useRealTimers(); vi.clearAllMocks() })
 
+describe('of how many sign-ins there are', () => {
+  it('is asked again as the window is come back to, and once the connection stands again: accounts are looked after elsewhere too', async () => {
+    const count = (many: number) => vi.mocked(getKinds).mockResolvedValue({ default: 'builtin', runtimes: [{ name: 'codex', installed: true, default: false, capabilities: {} as never, last_error: null, accounts: { count: many } }] })
+    count(1)
+    await store.start()
+    expect(store.several.has('codex')).toBe(false)
+    count(2)
+    window.dispatchEvent(new Event('focus'))
+    await settle()
+    expect(store.several.has('codex')).toBe(true)
+    // An answer from before does not take the place of a later one.
+    const slow = later<Awaited<ReturnType<typeof getKinds>>>()
+    vi.mocked(getKinds).mockReturnValueOnce(slow.answer)
+    window.dispatchEvent(new Event('focus'))
+    await store.loadKinds()
+    slow.give({ default: 'builtin', runtimes: [{ name: 'codex', installed: true, default: false, capabilities: {} as never, last_error: null, accounts: { count: 1 } }] })
+    await settle()
+    expect(store.several.has('codex')).toBe(true)
+    // Where the later one comes to nothing, it is all there is.
+    const first = later<Awaited<ReturnType<typeof getKinds>>>()
+    vi.mocked(getKinds).mockReturnValueOnce(first.answer).mockRejectedValueOnce(new Error('gone'))
+    const read = store.loadKinds()
+    window.dispatchEvent(new Event('focus'))
+    await settle()
+    first.give({ default: 'builtin', runtimes: [{ name: 'opencode', installed: true, default: false, capabilities: {} as never, last_error: null, accounts: { count: 2 } }] })
+    expect(await read).toBe(true)
+    expect(store.several.has('opencode')).toBe(true)
+    store.stop()
+    vi.mocked(getKinds).mockClear()
+    window.dispatchEvent(new Event('focus'))
+    expect(getKinds).not.toHaveBeenCalled()
+  })
+})
+
 describe('the list', () => {
   it('goes by how new each row is, whatever comes first: a question, a new one, one that was put away', async () => {
     await store.start()
