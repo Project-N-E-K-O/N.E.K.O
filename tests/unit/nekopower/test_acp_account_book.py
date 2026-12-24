@@ -583,8 +583,10 @@ async def test_who_was_signed_in_before_does_not_answer_for_who_signs_in_now(des
     signing = asyncio.create_task(desk.book.sign_in(KIND, account.id))
     await reached.wait()
     checking = asyncio.create_task(desk.book.check(KIND, account.id))
-    await asyncio.sleep(0.02)
-    # Not asked while that is on its way.
+    # It stands in line behind that, and has asked nobody.
+    async with asyncio.timeout(20):
+        while not desk.book._change_of(KIND, account.id)._waiters:
+            await asyncio.sleep(0)
     assert desk.asked == []
     desk.signs_in(account.id, person("b"))
     go.set()
