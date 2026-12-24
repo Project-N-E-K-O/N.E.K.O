@@ -1,0 +1,231 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Several accounts of a kind with one set of sessions: their folders are linked to those of the user's own sign-in.
+
+Design document ``08``, section 9. For a kind whose sessions are in folders
+of their own (``Way.shared_folders``), below the directory each account has.
+What an account had already is copied to the others' first, and its folder
+is put aside under another name, never removed: nothing that was written is
+lost, whatever stops this half way. Blocking, all of it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import filecmp
+import logging
+import os
+import shutil
+from collections.abc import Collection, Iterator, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+# What a folder that was put aside is called from then on.
+KEPT = ".before-sharing"
+
+
+@dataclass(slots=True)
+class Shared:
+    # Files both had, with something else in each: the account's own stays in what was put aside.
+    differing: list[str] = field(default_factory=list)
+    # The folders that were put aside.
+    kept: list[str] = field(default_factory=list)
+
+
+def is_link(path: Path) -> bool:
+    """Whether a path is a link to a folder: a symbolic link, or a junction."""
+    if path.is_symlink():
+        return True
+    try:
+        # A junction is no symbolic link to Python before 3.12.
+        return os.name == "nt" and bool(os.lstat(path).st_file_attributes & 0x400)
+    except (OSError, AttributeError):
+        return False
+
+
+def _link(target: Path, link: Path) -> None:
+    if os.name == "nt":
+        import _winapi
+
+        # A junction: a symbolic link takes a right most users do not have.
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+def _unlink(link: Path) -> None:
+    # Of a junction ``rmdir`` takes the link away and nothing of what it leads to.
+    os.rmdir(link) if os.name == "nt" and not link.is_symlink() else os.unlink(link)
+
+
+def _walk(source: Path) -> Iterator[tuple[Path, list[str], list[str]]]:
+    """Go through what is below a folder, links left out. Raises ``OSError`` for one that cannot be read: nothing is passed over unsaid."""
+
+    def failed(error: OSError) -> None:
+        raise error
+
+    for directory, folders, files in os.walk(source, onerror=failed):
+        here = Path(directory)
+        folders[:] = [name for name in folders if not is_link(here / name)]
+        yield here, folders, files
+
+
+def _copy(one: Path, other: Path) -> None:
+    """Copy a file: whole, or not there. It has another name until it is."""
+    part = other.with_name(f"{other.name}.copying")
+    shutil.copy2(one, part)
+    os.replace(part, other)
+
+
+def _copy_in(source: Path, target: Path, result: Shared, copied: set[str], *, again: bool = False) -> None:
+    """Copy what is below ``source`` and not below ``target`` there, and note it in ``copied``.
+
+    ``again``: what was copied already is, once more, where it was written to since.
+    """
+    for here, _folders, files in _walk(source):
+        there = target / here.relative_to(source)
+        there.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            one, other = here / name, there / name
+            about = str(one.relative_to(source))
+            if other.exists():
+                # (A copy has the time of what it is a copy of.)
+                if filecmp.cmp(one, other, shallow=again):
+                    continue
+                if about not in copied:
+                    if about not in result.differing:
+                        result.differing.append(about)
+                    continue
+            _copy(one, other)
+            copied.add(about)
+
+
+def _free(path: Path, ending: str = KEPT) -> Path:
+    """A name beside ``path``, with ``ending``, which nothing has."""
+    found, number = path.with_name(path.name + ending), 1
+    while found.exists() or is_link(found):
+        number += 1
+        found = path.with_name(f"{path.name}{ending}-{number}")
+    return found
+
+
+def _clear(link: Path) -> None:
+    """Take away what a link that could not be made left: Windows makes the folder first, and turns it into one then."""
+    with contextlib.suppress(OSError):
+        if is_link(link):
+            _unlink(link)
+        elif link.exists():
+            # Only an empty one goes.
+            os.rmdir(link)
+
+
+def _try_link(target: Path, link: Path) -> None:
+    """See that a link can be made where ``link`` is to be, before anything is moved. Raises ``OSError`` where none can (exFAT, say)."""
+    trial = _free(link, ".trial")
+    try:
+        _link(target, trial)
+    finally:
+        _clear(trial)
+
+
+def share(own: Path, home: Path, folders: Sequence[str]) -> Shared:
+    """Have the account whose directory is ``home`` use the session folders of ``own``. Raises ``OSError``.
+
+    One that is linked already is left as it is. Where one fails, it is as it
+    was, those before it are linked and the rest are untouched: done again,
+    it goes on from there.
+    """
+    result = Shared()
+    for name in folders:
+        target, link = own / name, home / name
+        if link.exists() and os.path.realpath(link) == os.path.realpath(target):
+            # Linked already, this one to that or that one to this.
+            continue
+        target.mkdir(parents=True, exist_ok=True)
+        link.parent.mkdir(parents=True, exist_ok=True)
+        _try_link(target, link)
+        if is_link(link):
+            # To somewhere else.
+            _unlink(link)
+        aside: Path | None = None
+        copied: set[str] = set()
+        if link.exists():
+            _copy_in(link, target, result, copied)
+            aside = _free(link)
+            # At once, or not at all: while a program has something in it open, Windows refuses.
+            os.rename(link, aside)
+        try:
+            if aside is not None:
+                # What was written to it while it was copied.
+                _copy_in(aside, target, result, copied, again=True)
+            _link(target, link)
+        except OSError:
+            _clear(link)
+            if aside is not None:
+                os.rename(aside, link)
+            raise
+        if aside is not None:
+            if any(os.scandir(aside)):
+                result.kept.append(str(aside))
+            else:
+                os.rmdir(aside)
+    return result
+
+
+def _copy_those(source: Path, target: Path, sessions: Collection[str]) -> None:
+    """Copy what is named after one of these sessions, files and folders, to the same place below ``target``."""
+
+    def is_theirs(name: str) -> bool:
+        return any(session in name for session in sessions)
+
+    for here, folders, files in _walk(source):
+        there = target / here.relative_to(source)
+        for name in [name for name in folders if is_theirs(name)]:
+            folders.remove(name)
+            shutil.copytree(here / name, there / name, dirs_exist_ok=True)
+        for name in files:
+            if is_theirs(name):
+                there.mkdir(parents=True, exist_ok=True)
+                _copy(here / name, there / name)
+
+
+def part(home: Path, folders: Sequence[str], sessions: Collection[str] = ()) -> None:
+    """Take the links of an account away again. Raises ``OSError``: what it did not come to is linked still.
+
+    It has a copy of ``sessions`` from then on (their ids: those that are
+    gone on with as this account) and nothing else; what was shared stays
+    where it is.
+    """
+    for name in folders:
+        link = home / name
+        if not is_link(link):
+            continue
+        fresh = _free(link, ".parting")
+        fresh.mkdir()
+        try:
+            if sessions and link.exists():
+                _copy_those(link, fresh, sessions)
+            _unlink(link)
+            os.rename(fresh, link)
+        except OSError:
+            shutil.rmtree(fresh, ignore_errors=True)
+            raise
+
+
+def shares(home: Path, folders: Sequence[str]) -> bool:
+    """Whether every session folder of an account is linked."""
+    return bool(folders) and all(is_link(home / name) for name in folders)

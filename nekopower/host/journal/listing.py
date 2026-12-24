@@ -43,6 +43,7 @@ _ROW_STATES: frozenset[str] = frozenset({"waiting_user", "working", "compacting"
 def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[str, Any]]:
     """Of each session: where it was copied from, how new it is, how many it started are at work, how many ask."""
     from nekopower.host.ledger import SESSION_ROWS_PREFIX
+    from nekopower.host.outside_records import OUTSIDE_PREFIX
 
     found: dict[str, dict[str, Any]] = {}
     for start in range(0, len(session_ids), 200):
@@ -54,20 +55,21 @@ def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[s
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions c JOIN events e ON e.commission_id = c.id "
             " WHERE c.session_id = s.id) AS own, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = ? || s.id) AS itself, "
+            "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = ? || s.id) AS outside, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions c JOIN commissions k ON k.parent_id = c.id "
             " JOIN events e ON e.commission_id = k.id WHERE c.session_id = s.id AND e.type = 'status') AS started, "
             "(SELECT COUNT(*) FROM commissions c JOIN commissions k ON k.parent_id = c.id "
             " WHERE c.session_id = s.id AND k.status IN ('queued', 'working', 'waiting_user')) AS running, "
             "(SELECT COUNT(*) FROM commissions c WHERE c.session_id = s.id AND c.status = 'waiting_user') AS asking "
             f"FROM sessions s WHERE s.id IN ({holes})",
-            [SESSION_ROWS_PREFIX, *some],
+            [SESSION_ROWS_PREFIX, OUTSIDE_PREFIX, *some],
         ):
             found[str(row["id"])] = {
                 "runtime": row["runtime"],
                 "account": row["account"],
                 "parent_id": row["parent_id"],
                 "forked_from": row["forked_from"],
-                "rev": max(int(row["own"] or 0), int(row["itself"] or 0), int(row["started"] or 0)),
+                "rev": max(int(row["own"] or 0), int(row["itself"] or 0), int(row["outside"] or 0), int(row["started"] or 0)),
                 "subagents_running": int(row["running"] or 0),
                 "asks_behind": max(0, int(row["asking"] or 0) - 1),
             }

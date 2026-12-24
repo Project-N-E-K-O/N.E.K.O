@@ -75,11 +75,14 @@ class FamiliarAccounts:
         *,
         rows: Callable[[Iterable[str]], Awaitable[Mapping[str, Mapping[str, Any]]]],
         instance: Callable[[str], Any],
+        let_go_of_outside: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._ledger = ledger
         self._drivers = drivers
         self._rows = rows
         self._instance = instance
+        # Ends what is up for an account to look at the sessions it has (``outside.py``).
+        self._let_go_of_outside = let_go_of_outside
         for book in self._books():
             book.bind(working=self._working, let_go=self._let_go)
 
@@ -106,7 +109,11 @@ class FamiliarAccounts:
 
     async def _let_go(self, runtime: str, account_id: str) -> bool:
         running = self._instance(runtime)
-        return running is None or await running.let_go_of(account_id)
+        if running is not None and not await running.let_go_of(account_id):
+            return False
+        if self._let_go_of_outside is not None:
+            await self._let_go_of_outside(runtime, account_id)
+        return True
 
     # -- what a page is told ----------------------------------------------
 

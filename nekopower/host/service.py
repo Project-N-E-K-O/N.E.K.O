@@ -77,6 +77,7 @@ from nekopower.host.cron import CronScheduler
 from nekopower.host.decision import ConfiguredDecisionLLM, DecisionLLM, DecisionModel, LexicalDecisionModel
 from nekopower.host.disk_space import DiskGate, DiskShortage
 from nekopower.host.familiar_accounts import FamiliarAccounts
+from nekopower.host.outside import OutsideSessions
 from nekopower.host.governance import GovernanceEngine, approval_id_from_task_id, is_approval_task_id
 from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
 from nekopower.host.shared_artifacts import SharedArtifactStore
@@ -330,8 +331,16 @@ class NekoPowerHost:
         self.task_agents.usage_limit_of = self.usage_limit_store.get
         self.work_limit_store = WorkLimitStore(self.paths.work_limit_json)
         self.task_agents.work_limits_of = self.work_limit_store.get
+        # The sessions the user has in other programs (``outside.py``).
+        self.outside = OutsideSessions(
+            self.ledger, self._runtime_drivers, state_dir=self.paths.familiar_accounts, projects=self._project_folders,
+            followed=lambda: self._journal_hub.followed if self._journal_hub is not None else frozenset(),
+            working=self._at_work_in,
+        )
+        self.task_agents.outside_ready = self.outside.ready
         self.accounts = FamiliarAccounts(
             self.ledger, self._runtime_drivers, rows=self._rows_by_id, instance=self.task_agents.runtime_instance,
+            let_go_of_outside=self.outside.let_go,
         )
         self.space.set_workdir_guard(
             self.task_agents.is_workdir_clearing,
@@ -1118,7 +1127,22 @@ class NekoPowerHost:
         """Put on record that the user read a session's journal as far as ``cursor``; False for a session not on record."""
         return await self.ledger.set_read_cursor(session_id, cursor)
 
-    async def commission_in_session(self, session_id: str, text: str) -> str:
+    async def _project_folders(self) -> dict[str, str]:
+        """Return which project each folder a project works in is."""
+        projects = await self.space.list_projects(include_archived=False)
+        return {str(project.workdir): project.name for project in projects if getattr(project, "workdir", None)}
+
+    async def _at_work_in(self, runtime: str) -> bool:
+        """Whether some session that runs in a runtime has something under way."""
+        return await self.ledger.run(lambda conn: conn.execute(
+            "SELECT 1 FROM sessions s JOIN commissions c ON c.session_id = s.id "
+            "WHERE COALESCE(NULLIF(s.runtime, ''), s.wanted_runtime) = ? AND c.status IN ('queued', 'working', 'waiting_user') LIMIT 1",
+            (runtime,),
+        ).fetchone() is not None)
+
+    async def commission_in_session(
+        self, session_id: str, text: str, *, character: Callable[[], Awaitable[str | None]] | None = None,
+    ) -> str:
         """File what the user said in the agency as a commission of one session, and start it. Returns its id.
 
         Raises ``LookupError`` for a session that is not on record, and
@@ -1133,10 +1157,28 @@ class NekoPowerHost:
         ``no_room`` where a disk it is to work on is too full (it is on
         record as failed, and she is not told: the user is, by this). No
         model is asked: its title is the beginning of what was said.
+
+        One the user began in another program becomes a session of the host's
+        own with this (``OutsideSessions.before_work``, with the codes it
+        refuses it with), ``character``'s.
         """
         self._first_use()
         if not self._agency_takes_work():
             raise ValueError("switched_off")
+
+        # Seen to before anything becomes of a session of another program: what is not taken leaves it as it was.
+        from config.nekopower_settings import AGENCY_COMMISSION_TEXT_MAX_TOKENS
+        from utils.tokenize import acount_tokens
+
+        if await acount_tokens(text) > AGENCY_COMMISSION_TEXT_MAX_TOKENS:
+            raise ValueError("too_long")
+        if await self.ledger.under_way_in([session_id]):
+            raise ValueError("session_busy")
+
+        async def whose() -> str | None:
+            return await character() if character is not None else None
+
+        await self.outside.before_work(session_id, whose)
         short_of_room = False
 
         async def room_to_work(commission: Any) -> bool:
@@ -2943,10 +2985,12 @@ class NekoPowerHost:
                 raise ValueError("not_recallable")
             leads = kept.kind == "project"
             is_dialogue = kept.kind == "dialogue"
+            is_outside = kept.kind == "outside"
             if (leads and project is not None and project != kept.project) or (
-                is_dialogue and project is not None
+                (is_dialogue or is_outside) and project is not None
             ):
-                # A leader leads its own project and a dialogue agent stays on its own channel.
+                # A leader leads its own project, a dialogue agent stays on its own channel, and one of
+                # another program is where the user works on it there.
                 raise ValueError("not_recallable")
             if not await self.ledger.shelved(kept):
                 # It takes work as it stands: nothing to recall, wherever it was to go.
@@ -3003,7 +3047,8 @@ class NekoPowerHost:
             # ago, a new one: nothing of that is cached with the model's provider any more, and
             # reading it all again costs more than it is worth by then.
             lifetime = SESSION_SINGLE_LIFETIME_DAYS * 86400.0
-            anew = moving or self.ledger._clock() - kept.last_active_at >= lifetime
+            # (One of another program is that one session, and what was said in it is with that program.)
+            anew = not is_outside and (moving or self.ledger._clock() - kept.last_active_at >= lifetime)
             if anew and not moving and kept.workdir:
                 # Where its files are by now. The data folder may have been moved by hand since
                 # the session it had was kept, and that one is found again by the place its
@@ -3926,6 +3971,7 @@ class NekoPowerHost:
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),
             ("journal push", self._close_journal_hub),
+            ("sessions of other programs", self.outside.close),
             # What is being added to dsh is stopped and undone before dsh itself goes.
             ("plugins of dsh", self._dsh_driver.close_plugins),
             ("task_agents", self.task_agents.shutdown),

@@ -98,7 +98,11 @@ _SLOW = {
 _SLOW_SUFFIXES: tuple[tuple[str, httpx.Timeout], ...] = (
     ("/ask_ephemeral", httpx.Timeout(70.0, connect=3.0)),
     ("/land", httpx.Timeout(90.0, connect=3.0)),
+    # What is new of a session of another program is read before the user's word goes to it.
+    ("/commissions", httpx.Timeout(150.0, connect=3.0)),
 )
+# Reading a session of another program, or doing something with one, may have that program started first.
+_OUTSIDE = httpx.Timeout(180.0, connect=3.0)
 
 
 def _console_url(path: str) -> str:
@@ -215,6 +219,8 @@ async def _forward(request: Request, path: str) -> Response:
     options: dict[str, Any] = {"params": list(request.query_params.multi_items()), "headers": {TOKEN_HEADER: csrf_token()}}
     if path in _SLOW:
         options["timeout"] = _SLOW[path]
+    elif path.startswith("outside/") and request.method != "GET":
+        options["timeout"] = _OUTSIDE
     else:
         for suffix, timeout in _SLOW_SUFFIXES:
             if path.endswith(suffix):

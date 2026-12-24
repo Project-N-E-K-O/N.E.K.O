@@ -1,0 +1,795 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The sessions the user has in other programs, as the host lists, reads and keeps them (design document ``08``).
+
+Each kind of program is asked by its own ``Way`` (``nekopower.outside``), as
+each of its accounts; what they tell is in the ledger (``outside_records``).
+Here is when they are asked, and what becomes of an answer:
+
+* **The list** is what the ledger has, at once. Asking anew is done beside
+  it: when a page looks at it and it was not asked for a while
+  (``OUTSIDE_LIST_SECONDS``), or when the user says so; never as the host
+  starts. A place that does not answer leaves what was known of it.
+* **What was said** in a session is read as somebody looks at it, and again
+  whenever it changed there, for as long as a page shows it.
+* **Going on** with one makes it a session of the host's own, of the same id
+  (``go_on``). Before each commission what was said elsewhere is read first,
+  so that it comes before; what a task agent of the host's own does there is
+  on record already, and is passed over by where it is.
+
+No model is asked.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from nekopower.host.outside_records import OurTurns, Outside, OutsideRecords
+from nekopower.host.runtimes import RuntimeUnavailable
+from nekopower.outside import sharing
+from nekopower.outside.follow import UNTIMED, follow, latest
+from nekopower.outside.talk import Talks
+from nekopower.outside.types import OutsideRefused, Place, Turn, Way
+from nekopower.outside.ways import WAYS, way_of
+from nekopower.runtime_drivers import AccountRefused, accounts_of
+
+logger = logging.getLogger(__name__)
+
+OWN = "own"
+_SHARED_FILE = "outside-shared.json"
+# How many places are asked at a time, and how long each may take, in seconds.
+_AT_A_TIME = 2
+_PLACE_SECONDS = 150.0
+# How long a session that is shown is left alone after its program could not be asked, in seconds.
+_AFTER_FAILURE_SECONDS = 60.0
+# How long one whose program does not only look at it as it reads it is left alone, in seconds.
+_LOUD_SECONDS = 30.0
+# A turn of ours may be put on record there a while after it is over here: how long is waited before it is looked for,
+# each time, and how long one that is not there yet keeps the rest from being written.
+_SETTLE_SECONDS = (1.0, 2.0, 4.0)
+_PATIENCE_SECONDS = 30.0
+_CLOCK_SLACK_SECONDS = 3.0
+# How long what the user says is held up by reading what was said there before.
+_FIRST_SECONDS = 60.0
+# A start this soon after it was read on needs no reading of its own.
+_JUST_READ_SECONDS = 15.0
+
+
+@dataclass(slots=True)
+class Asked:
+    """How asking one place went, for a page."""
+
+    kind: str
+    account: str
+    # ``waiting``, ``asking``, ``done`` or ``failed``.
+    state: str = "waiting"
+    code: str = ""
+    detail: str = ""
+    count: int = 0
+    at: float | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "runtime": self.kind, "account": self.account, "state": self.state, "code": self.code or None,
+            "detail": self.detail, "count": self.count, "at": self.at,
+        }
+
+
+class OutsideSessions:
+    """``followed`` says which sessions a page shows just now; ``projects`` which project each folder is."""
+
+    def __init__(
+        self,
+        ledger: Any,
+        drivers: Mapping[str, Any],
+        *,
+        state_dir: Callable[[], Path],
+        projects: Callable[[], Awaitable[Mapping[str, str]]],
+        followed: Callable[[], frozenset[str]] = frozenset,
+        working: Callable[[str], Awaitable[bool]] | None = None,
+        talks: Talks | None = None,
+        ways: Callable[[str, Any], Way | None] = way_of,
+    ) -> None:
+        self.records = OutsideRecords(ledger)
+        self._ledger = ledger
+        self._drivers = drivers
+        self._state_dir = state_dir
+        self._projects = projects
+        self._followed = followed
+        self._working = working
+        self._talks = talks if talks is not None else Talks()
+        self._ways_of = ways
+        self._ways: dict[str, Way | None] = {}
+        self._asked: dict[tuple[str, str], Asked] = {}
+        self._refreshing: asyncio.Task[None] | None = None
+        self._asked_at: float | None = None
+        # How far back was asked for last: None is all there is.
+        self._reach: float | None = 0.0
+        self._locks: dict[str, asyncio.Lock] = {}
+        # Held while something is done with a session as a whole: it is gone on with, renamed, put away, deleted.
+        self._hands: dict[str, asyncio.Lock] = {}
+        self._read_at: dict[str, float] = {}
+        self._watching: asyncio.Task[None] | None = None
+        self._left_alone: dict[str, float] = {}
+        self._settling: set[asyncio.Task[Any]] = set()
+        self._closed = False
+        self._unsubscribe = ledger.subscribe(self._on_commission)
+
+    async def close(self) -> None:
+        self._closed = True
+        self._unsubscribe()
+        tasks = [task for task in (self._refreshing, self._watching, *self._settling) if task is not None and not task.done()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await self._talks.close()
+
+    # -- who is asked -------------------------------------------------------
+
+    def way(self, kind: str) -> Way | None:
+        if kind not in self._ways:
+            self._ways[kind] = self._ways_of(kind, self._talks) if kind in self._drivers else None
+        return self._ways[kind]
+
+    def _way_of(self, held: Outside) -> Way:
+        way = self.way(held.runtime)
+        if way is None:
+            raise OutsideRefused("not_installed")
+        return way
+
+    def _shared(self) -> frozenset[str]:
+        """The kinds whose accounts have one set of sessions. Blocking."""
+        try:
+            value = json.loads((self._state_dir() / _SHARED_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return frozenset()
+        return frozenset(str(item) for item in value) if isinstance(value, list) else frozenset()
+
+    def _own_environment(self) -> dict[str, str]:
+        from nekopower.runtime.tools.procs import env_for_task_agent_subprocess
+
+        return env_for_task_agent_subprocess(os.environ)
+
+    @staticmethod
+    def _home(way: Way, environment: Mapping[str, str]) -> Path | None:
+        where = environment.get(way.home_variable, "") if way.home_variable else ""
+        where = where or way.home_folder
+        return Path(os.path.expanduser(where)) if where else None
+
+    async def _place(self, kind: str, account: str) -> Place:
+        """Return where a kind is asked as one of its accounts. Raises ``OutsideRefused``."""
+        way, driver = self.way(kind), self._drivers.get(kind)
+        if way is None or driver is None:
+            raise OutsideRefused("not_installed")
+        found, unfit = await asyncio.to_thread(driver.finder.look)
+        if found is None:
+            code = getattr(unfit, "code", "") or ""
+            raise OutsideRefused("too_old" if "old" in code or "version" in code else "not_installed", str(unfit or ""))
+        own = self._own_environment()
+        environment = own
+        if account != OWN:
+            book = accounts_of(driver)
+            if book is None:
+                raise OutsideRefused("not_signed_in")
+            try:
+                environment = await book.environment(kind, account)
+            except AccountRefused as exc:
+                raise OutsideRefused("not_signed_in", exc.code) from exc
+        environment = {**environment, **found.env}
+        return Place(
+            kind=kind, account=account, command=tuple(found.command), environment=environment,
+            home=self._home(way, environment), version=found.version,
+        )
+
+    async def _accounts(self, kind: str, shared: frozenset[str]) -> list[str]:
+        """The accounts whose sessions are asked for: one, where all of them have the same."""
+        way = self.way(kind)
+        book = accounts_of(self._drivers[kind])
+        if book is None or way is None or kind in shared or way.abilities.shares == "already":
+            return [OWN]
+        try:
+            return [account.id for account in await book.accounts(kind) if account.state not in ("refused", "signing_in")]
+        except AccountRefused:
+            return [OWN]
+
+    # -- the list -----------------------------------------------------------
+
+    async def listing(self, *, days: int | None, **chosen: Any) -> dict[str, Any]:
+        """Return the sessions asked for with how each kind stands; asks the programs anew beside it, where it is time to."""
+        from config.nekopower_settings import OUTSIDE_LIST_SECONDS
+
+        now = self._ledger._clock()
+        since = now - days * 86400.0 if days else None
+        wider = self._reach is not None and (since is None or since < self._reach - 86400.0)
+        if self._asked_at is None or now - self._asked_at >= OUTSIDE_LIST_SECONDS or wider:
+            self.refresh(days=days)
+        found = await self.records.listing(since=since, **chosen)
+        return {
+            **found, "sessions": [held.to_json() for held in found["sessions"]],
+            "asking": self._refreshing is not None and not self._refreshing.done(),
+            "asked_at": self._asked_at, "places": [asked.to_json() for asked in self._asked.values()],
+            "abilities": await self._abilities(), "accounts": await self._account_names(),
+        }
+
+    async def _account_names(self) -> dict[str, str]:
+        """What the user calls the accounts that were asked, by their ids."""
+        names: dict[str, str] = {}
+        for kind in {asked.kind for asked in self._asked.values() if asked.account != OWN}:
+            book = accounts_of(self._drivers[kind])
+            if book is None:
+                continue
+            try:
+                names.update({account.id: account.shown_name for account in await book.accounts(kind) if account.shown_name})
+            except AccountRefused:
+                continue
+        return names
+
+    async def _abilities(self) -> list[dict[str, Any]]:
+        """What can be done with the sessions of each kind that is there, in the order they are shown."""
+        shared = await asyncio.to_thread(self._shared)
+        told = []
+        for kind in WAYS:
+            way = self.way(kind)
+            if way is None:
+                continue
+            does = way.abilities
+            told.append({
+                "runtime": kind, "display": getattr(self._drivers[kind], "display", kind), "lists": does.lists,
+                "renames": does.renames, "archives": does.archives, "deletes": does.deletes, "timed": does.timed,
+                "shares": does.shares, "shared": kind in shared, "tried": way.tried and self._drivers[kind].capabilities.tried,
+            })
+        return told
+
+    def refresh(self, *, days: int | None) -> None:
+        """Begin asking every place anew, unless that is being done. ``days``: how far back; None for all there is."""
+        if self._closed or (self._refreshing is not None and not self._refreshing.done()):
+            return
+        now = self._ledger._clock()
+        self._reach = now - days * 86400.0 if days else None
+        self._refreshing = asyncio.ensure_future(self._ask_all(self._reach))
+
+    async def _ask_all(self, since: float | None) -> None:
+        shared = await asyncio.to_thread(self._shared)
+        # Those that were tried first, then the others, each in the order they are shown.
+        kinds = sorted((kind for kind in WAYS if self.way(kind) is not None), key=lambda kind: not self._ways[kind].tried)
+        places: list[tuple[str, str]] = []
+        for kind in kinds:
+            if (await asyncio.to_thread(self._drivers[kind].finder.look))[0] is None:
+                # Not there: nothing went wrong, and nothing is said of it.
+                continue
+            if kind in shared:
+                await self._join_late(kind)
+            places.extend((kind, account) for account in await self._accounts(kind, shared))
+        self._asked = {key: self._asked.get(key) or Asked(*key) for key in places}
+        for asked in self._asked.values():
+            asked.state = "waiting"
+        projects = dict(await self._projects())
+        ours = await self._ours()
+        gate = asyncio.Semaphore(_AT_A_TIME)
+
+        async def ask(key: tuple[str, str]) -> None:
+            async with gate:
+                await self._ask(self._asked[key], since, projects, ours.get(key[0], frozenset()))
+
+        try:
+            await asyncio.gather(*(ask(key) for key in places))
+        finally:
+            self._asked_at = self._ledger._clock()
+            if not self._closed:
+                await self.records.told_anew()
+                await self.forget_unread()
+
+    async def _ask(
+        self, asked: Asked, since: float | None, projects: Mapping[str, str], ours: frozenset[str],
+    ) -> None:
+        from config.nekopower_settings import OUTSIDE_LIST_MAX
+
+        way = self.way(asked.kind)
+        assert way is not None
+        asked.state, asked.code, asked.detail = "asking", "", ""
+        try:
+            place = await self._place(asked.kind, asked.account)
+            begun = self._ledger._clock()
+            told = await asyncio.wait_for(
+                way.list(place, since=since, limit=OUTSIDE_LIST_MAX, folders=sorted(projects), archived=True), _PLACE_SECONDS,
+            )
+            await self.records.put(
+                asked.kind, asked.account, told.rows, whole=told.whole, since=since, archived=True,
+                projects=_by_folder(projects, [row.workdir for row in told.rows]), ours=ours, asked_at=begun,
+            )
+            asked.state, asked.count, asked.at = "done", len(told.rows), self._ledger._clock()
+            if told.refused is not None:
+                asked.state, asked.code, asked.detail = "failed", told.refused.code, told.refused.detail
+        except asyncio.CancelledError:
+            raise
+        except asyncio.TimeoutError:
+            asked.state, asked.code = "failed", "timeout"
+        except OutsideRefused as refused:
+            asked.state, asked.code, asked.detail = "failed", refused.code, refused.detail
+        except Exception as exc:  # noqa: BLE001 - one program that answers strangely does not keep the others from being asked
+            logger.warning("listing the sessions of %s failed", asked.kind, exc_info=True)
+            asked.state, asked.code, asked.detail = "failed", "failed", f"{type(exc).__name__}: {exc}"[:600]
+
+    async def _ours(self, *, account: str | None = None) -> dict[str, frozenset[str]]:
+        """The sessions of each program that a task agent of the host's own began, by their ids there; of one account where it is named."""
+        from nekopower.acp.provider import NOTE_FILE
+
+        rows = await self._ledger.run(lambda conn: [
+            (str(row["runtime"]), str(row["session_dir"])) for row in conn.execute(
+                "SELECT s.runtime, s.session_dir FROM sessions s WHERE s.session_dir IS NOT NULL AND s.runtime IN "
+                f"({', '.join('?' for _ in WAYS)}) AND s.kind != 'outside' AND (? IS NULL OR s.account = ?)",
+                (*WAYS, account, account),
+            )
+        ])
+
+        def read() -> dict[str, frozenset[str]]:
+            found: dict[str, set[str]] = {}
+            for runtime, directory in rows:
+                try:
+                    note = json.loads((Path(directory) / NOTE_FILE).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(note, dict):
+                    previous = note.get("previous")
+                    ids = [note.get("session"), *(previous if isinstance(previous, list) else [])]
+                    found.setdefault(runtime, set()).update(item for item in ids if isinstance(item, str) and item)
+            return {runtime: frozenset(ids) for runtime, ids in found.items()}
+
+        return await asyncio.to_thread(read)
+
+    # -- what was said in one ------------------------------------------------
+
+    async def open(self, outside_id: str) -> Outside:
+        """Read what is new of a session that is about to be shown, and keep on doing so while it is. Raises ``OutsideRefused``."""
+        held = await self.records.get(outside_id)
+        if held is None:
+            raise LookupError(outside_id)
+        await self.records.note(outside_id, opened_at=self._ledger._clock())
+        self._left_alone.pop(outside_id, None)
+        await self.follow(outside_id)
+        self._watch()
+        after = await self.records.get(outside_id)
+        return after if after is not None else held
+
+    async def follow(self, outside_id: str, *, starting: bool = False) -> bool:
+        """Write what is new of a session since it was read; returns whether anything was. Raises ``OutsideRefused``.
+
+        What a task agent of the host's own did there is on record already,
+        and is passed over (``_Ours``). While one is at work in it nothing is
+        read, but for ``starting``: before it is given anything.
+        """
+        from config.nekopower_settings import OUTSIDE_ROWS_MAX
+
+        async with self._locks.setdefault(outside_id, asyncio.Lock()):
+            held = await self.records.get(outside_id)
+            if held is None or held.deleting_at is not None:
+                return False
+            done = await self.records.our_turns(outside_id) if held.continued_at is not None else OurTurns()
+            if done.busy and not starting:
+                # It is being told of as it happens.
+                return False
+            way = self._way_of(held)
+            place = await self._place(held.runtime, held.account)
+            try:
+                stamp = await way.stamp(place, held.listed)
+                if stamp is not None and stamp == held.stamp and not done.runs:
+                    if held.mark.get("behind"):
+                        await self.records.behind(outside_id, False)
+                    return False
+                whole = await way.read(place, held.listed)
+            except OutsideRefused as refused:
+                if refused.code == "gone" and held.missing_since is None:
+                    await self.records.update(outside_id, missing_since=self._ledger._clock())
+                raise
+            if not way.abilities.reads_quietly:
+                # Reading it may have made it look changed: that is no reason to read it again.
+                stamp = await way.stamp(place, held.listed)
+            reading = latest(whole, OUTSIDE_ROWS_MAX)
+            ours = _Ours(done, behind=bool(held.mark.get("behind")))
+            begun = held.mark.get("last") is not None
+            found = follow(held.mark, reading, passed=ours.among)
+            anew = False
+            if found.broken and held.continued_at is None:
+                found, anew, begun = follow({}, reading), True, False
+            elif found.broken:
+                # What is on record since goes on after it: it is not written anew, and read on from its end.
+                found = follow({}, replace(reading, turns=reading.turns[-1:]), passed=lambda turns: [turn.key for turn in turns])
+                found.rows = [("notice", {"code": "outside_rewritten", "level": "info", UNTIMED: True})]
+            elif ours.missing() and self._ledger._clock() - done.runs[-1][1] < _PATIENCE_SECONDS:
+                # Not on record there yet. Whatever else is new waits with it: which is which is told by them all.
+                return False
+            if not begun and (reading.cut or whole.cut) and found.rows:
+                found.rows.insert(0, ("notice", {"code": "outside_cut", "level": "info", UNTIMED: True}))
+            # How far what the host's own task agent did was passed over.
+            found.mark["ours"] = max(done.upto, held.mark.get("ours") or 0)
+            found.mark.pop("behind", None)
+            await self.records.follow(outside_id, found.rows, found.mark, stamp=stamp or "", anew=anew)
+            return bool(found.rows)
+
+    def _watch(self) -> None:
+        if not self._closed and (self._watching is None or self._watching.done()):
+            self._watching = asyncio.ensure_future(self._keep_up())
+
+    async def _keep_up(self) -> None:
+        """Read on what the pages show, every few seconds; over once none shows any."""
+        from config.nekopower_settings import OUTSIDE_FOLLOW_SECONDS
+
+        idle = 0
+        while idle < 12:
+            await asyncio.sleep(OUTSIDE_FOLLOW_SECONDS)
+            shown = await self.records.those(self._followed())
+            idle = 0 if shown else idle + 1
+            now = asyncio.get_running_loop().time()
+            for outside_id, held in shown.items():
+                if self._left_alone.get(outside_id, 0.0) > now:
+                    continue
+                way = self.way(held.runtime)
+                if way is not None and not way.abilities.reads_quietly:
+                    # Its program opens it for that: not every few seconds.
+                    self._left_alone[outside_id] = now + _LOUD_SECONDS
+                try:
+                    await self.follow(outside_id)
+                except OutsideRefused as refused:
+                    logger.info("a session of another program could not be read on: %s", refused.code)
+                    self._left_alone[outside_id] = now + _AFTER_FAILURE_SECONDS
+                except Exception:  # noqa: BLE001 - tried again in a while
+                    logger.warning("reading on a session of another program failed", exc_info=True)
+                    self._left_alone[outside_id] = now + _AFTER_FAILURE_SECONDS
+
+    # -- going on with one --------------------------------------------------------
+
+    def _hand(self, outside_id: str) -> asyncio.Lock:
+        return self._hands.setdefault(outside_id, asyncio.Lock())
+
+    async def before_work(self, session_id: str, lanlan_name: Callable[[], Awaitable[str | None]]) -> None:
+        """Make ready what the user is about to say something to, where it is a session of another program.
+
+        Raises ``ValueError`` with a code a page has words for, where it
+        cannot be gone on with as it is.
+        """
+        held = await self.records.get(session_id)
+        if held is None:
+            return
+        if held.deleting_at is not None:
+            raise ValueError("outside_gone")
+        async with self._hand(session_id):
+            held = await self.records.get(session_id)
+            if held is None or held.deleting_at is not None:
+                raise ValueError("outside_gone")
+            try:
+                await self._read_first(held)
+            except OutsideRefused as refused:
+                raise ValueError(f"outside_{refused.code}") from refused
+            name = "" if held.continued_at is not None else await lanlan_name()
+            if name is None or (not name and held.continued_at is None):
+                raise ValueError("no_character")
+            await self.records.go_on(session_id, lanlan_name=name)
+
+    async def ready(self, session_id: str) -> None:
+        """Read a session of another program on, as a task agent is about to go on in it, however it came to that.
+
+        What the user says to it goes through ``before_work``, and is started
+        at once or a good while later; taken up again after it got stuck, it
+        does not. Raises ``RuntimeUnavailable`` where it is not to go on.
+        """
+        held = await self.records.get(session_id)
+        if held is None or held.deleting_at is not None:
+            raise RuntimeUnavailable(held.runtime if held is not None else "", "the session is gone", "outside_gone")
+        if asyncio.get_running_loop().time() - self._read_at.get(session_id, float("-inf")) < _JUST_READ_SECONDS:
+            return
+        try:
+            await self._read_first(held)
+        except OutsideRefused as refused:
+            if refused.code in ("not_signed_in", "not_installed"):
+                # What is the matter with its program is found out as it is started, and said better there.
+                return
+            raise RuntimeUnavailable(held.runtime, str(refused), f"outside_{refused.code}") from refused
+
+    async def _read_first(self, held: Outside) -> None:
+        """See that a session can be gone on with, and write what was said there meanwhile. Raises ``OutsideRefused`` where it cannot."""
+        if held.only_read:
+            raise OutsideRefused("only_read")
+        if held.missing_since is not None:
+            raise OutsideRefused("gone")
+        if not held.workdir or not await asyncio.to_thread(os.path.isdir, held.workdir):
+            raise OutsideRefused("folder_gone")
+        try:
+            async with asyncio.timeout(_FIRST_SECONDS):
+                if await self._way_of(held).in_use(await self._place(held.runtime, held.account), held.listed):
+                    raise OutsideRefused("in_use")
+                await self.follow(held.id, starting=True)
+        except (OutsideRefused, TimeoutError) as failed:
+            if isinstance(failed, OutsideRefused) and failed.code in ("gone", "not_signed_in", "not_installed", "in_use"):
+                raise
+            # What was said there meanwhile is read later; what the user says now is not held up by it.
+            code = failed.code if isinstance(failed, OutsideRefused) else "timeout"
+            logger.warning("what is new of a session of another program could not be read first: %s", code)
+            await self.records.behind(held.id, True)
+            return
+        self._read_at[held.id] = asyncio.get_running_loop().time()
+
+    def _on_commission(self, commission: Any, previous: str | None) -> None:
+        from nekopower.host.ledger import ENDED_STATUSES, UNDER_WAY_STATUSES
+
+        if self._closed or not commission.session_id or commission.status not in ENDED_STATUSES:
+            return
+        if previous is not None and previous not in UNDER_WAY_STATUSES:
+            # It was over before: put away, say.
+            return
+        task = asyncio.ensure_future(self._settle(commission.session_id))
+        self._settling.add(task)
+        task.add_done_callback(self._settling.discard)
+
+    async def _settle(self, session_id: str) -> None:
+        """Move past what a task agent of the host's own did in a session of another program, now that it is over."""
+        try:
+            if await self.records.get(session_id) is None:
+                return
+            for wait in _SETTLE_SECONDS:
+                await asyncio.sleep(wait)
+                await self.follow(session_id)
+                left = await self.records.our_turns(session_id)
+                if left.busy or not left.runs:
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - done the next time it is read (``_Ours``)
+            code = exc.code if isinstance(exc, OutsideRefused) else type(exc).__name__
+            logger.info("what was done in a session of another program is not passed over yet: %s", code)
+
+    # -- keeping them ----------------------------------------------------------------
+
+    async def _held(self, outside_id: str) -> Outside:
+        held = await self.records.get(outside_id)
+        if held is None:
+            raise LookupError(outside_id)
+        return held
+
+    async def rename(self, outside_id: str, title: str) -> tuple[Outside, bool]:
+        """Give a session another name, there where that can be done, else here; returns it, and whether it was there."""
+        async with self._hand(outside_id):
+            held = await self._held(outside_id)
+            way = self._way_of(held)
+            there = way.abilities.renames and not held.only_read
+            if there:
+                await way.rename(await self._place(held.runtime, held.account), held.listed, title)
+            changed = await self.records.update(outside_id, **({"title": title, "own_title": ""} if there else {"own_title": title}))
+            return changed or held, there
+
+    async def archive(self, outside_id: str, on: bool) -> tuple[Outside, bool]:
+        async with self._hand(outside_id):
+            held = await self._held(outside_id)
+            way = self._way_of(held)
+            there = way.abilities.archives and not held.only_read
+            if there:
+                await way.archive(await self._place(held.runtime, held.account), held.listed, on)
+            # Where its program knows nothing of it, what it lists would bring it back: out of sight here instead.
+            changed = await self.records.update(outside_id, **({"archived": int(on)} if there else {"hidden": int(on)}))
+            return changed or held, there
+
+    async def hide(self, outside_id: str, on: bool) -> Outside:
+        await self._held(outside_id)
+        changed = await self.records.update(outside_id, hidden=int(on))
+        assert changed is not None
+        return changed
+
+    async def delete(self, outside_id: str) -> None:
+        """Delete a session there, and once it is, here. Raises ``OutsideRefused``: it is left as it is then."""
+        async with self._hand(outside_id):
+            held = await self._held(outside_id)
+            if held.deleting_at is not None:
+                raise LookupError(outside_id)
+            if await self.records.under_way(outside_id):
+                raise OutsideRefused("in_use")
+            if held.missing_since is None:
+                way = self._way_of(held)
+                if not way.abilities.deletes or held.only_read:
+                    raise OutsideRefused("unsupported")
+                place = await self._place(held.runtime, held.account)
+                # On record first: where the host goes away in between, the next list settles it.
+                await self.records.note(outside_id, deleting_at=self._ledger._clock())
+                try:
+                    await way.delete(place, held.listed)
+                except BaseException:
+                    await asyncio.shield(self.records.note(outside_id, deleting_at=None))
+                    raise
+            await self.records.drop(outside_id)
+
+    async def let_go(self, runtime: str, account_id: str) -> None:
+        """End what is up for an account whose directory is about to change."""
+        await self._talks.let_go(runtime, account_id)
+
+    async def forget_unread(self) -> int:
+        """Remove what was read of sessions nobody looked at for a while; returns of how many."""
+        from config.nekopower_settings import OUTSIDE_KEPT_DAYS
+
+        old = await self.records.unread_since(self._ledger._clock() - OUTSIDE_KEPT_DAYS * 86400.0)
+        for outside_id in old:
+            await self.records.clear(outside_id)
+        return len(old)
+
+    # -- several accounts with one set of sessions ---------------------------------------
+
+    async def share(self, kind: str, on: bool) -> dict[str, Any]:
+        """Have every account of a kind use the sessions of the user's own sign-in, or each its own again.
+
+        Raises ``OutsideRefused``: ``unsupported`` for a kind that cannot,
+        ``in_use`` while a task agent works in it or a program has one of
+        its folders open.
+        """
+        way = self.way(kind)
+        if way is None or way.abilities.shares != "links":
+            raise OutsideRefused("unsupported")
+        told: dict[str, Any] = {"kept": [], "differing": [], "skipped": []}
+        try:
+            for account, own_home, home in await self._homes(kind, way, told["skipped"]):
+                if self._working is not None and await self._working(kind):
+                    raise OutsideRefused("in_use")
+                await self.let_go(kind, account)
+                if on:
+                    done = await asyncio.to_thread(sharing.share, own_home, home, way.shared_folders)
+                    told["kept"].extend(done.kept)
+                    told["differing"].extend(done.differing)
+                else:
+                    await asyncio.to_thread(sharing.part, home, way.shared_folders, await self._sessions_of(kind, account))
+        except OSError as exc:
+            raise OutsideRefused("in_use", str(exc)) from exc
+        except AccountRefused as exc:
+            raise OutsideRefused("failed", exc.code) from exc
+
+        def write() -> None:
+            from utils.file_utils import atomic_write_json
+
+            kinds = set(self._shared())
+            (kinds.add if on else kinds.discard)(kind)
+            path = self._state_dir() / _SHARED_FILE
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(path, sorted(kinds))
+
+        await asyncio.to_thread(write)
+        self._asked_at = None
+        return told
+
+    async def _homes(self, kind: str, way: Way, skipped: list[str]) -> list[tuple[str, Path, Path]]:
+        """Return each account of a kind with the user's own directory and its own; what cannot be used now is named in ``skipped``."""
+        book = accounts_of(self._drivers[kind])
+        own_home = self._home(way, self._own_environment())
+        if book is None or own_home is None:
+            return []
+        found = []
+        for account in await book.accounts(kind):
+            if account.id == OWN:
+                continue
+            try:
+                home = self._home(way, await book.environment(kind, account.id))
+            except AccountRefused:
+                skipped.append(account.shown_name or account.id)
+                continue
+            if home is not None and home != own_home:
+                found.append((account.id, own_home, home))
+        return found
+
+    async def _join_late(self, kind: str) -> None:
+        """Link an account that was added, or could be used again, since those of its kind were given one set of sessions."""
+        way = self.way(kind)
+        if way is None or way.abilities.shares != "links":
+            return
+        try:
+            for account, own_home, home in await self._homes(kind, way, []):
+                if await asyncio.to_thread(sharing.shares, home, way.shared_folders):
+                    continue
+                if self._working is not None and await self._working(kind):
+                    return
+                await self.let_go(kind, account)
+                await asyncio.to_thread(sharing.share, own_home, home, way.shared_folders)
+        except (OSError, AccountRefused) as exc:
+            # In use, say: tried again with the next list.
+            logger.warning("an account of %s could not be given the sessions of the others yet: %s", kind, type(exc).__name__)
+
+    async def _sessions_of(self, kind: str, account: str) -> frozenset[str]:
+        """The sessions that are gone on with as an account, by their ids in its program: those listed as its, and the host's own."""
+        theirs = await self._ledger.run(lambda conn: [
+            str(row["foreign_id"]) for row in conn.execute(
+                "SELECT foreign_id FROM outside_sessions WHERE runtime = ? AND account = ?", (kind, account)
+            )
+        ])
+        ours = await self._ours(account=account)
+        return frozenset(theirs) | ours.get(kind, frozenset())
+
+
+class _Ours:
+    """Tells the turns a task agent of the host's own did in a session from the others, of those that are new there.
+
+    Its program does not say which they are. Where it says when each began,
+    they are those that began while ours was at work. Where it does not, they
+    are the first of what is new: everything before was read as ours began
+    (``behind``: that did not work out, and they are looked for among all).
+    What was said in one settles it where several might be.
+    """
+
+    def __init__(self, done: OurTurns, *, behind: bool) -> None:
+        self._done = done
+        self._behind = behind
+        self._said = sorted({plain(text) for text in done.said if plain(text)}, key=len, reverse=True)
+        self._found = 0
+
+    def missing(self) -> bool:
+        """Whether fewer were found than there were runs: they may come to be on record there yet."""
+        return self._found < len(self._done.runs)
+
+    def _is_ours(self, turn: Turn) -> bool:
+        """Whether what was said in a turn is what the user said here, and nothing else."""
+        rest = plain(turn.said)
+        if not rest:
+            return False
+        for text in self._said:
+            rest = rest.replace(text, " ")
+        return not rest.strip()
+
+    def among(self, turns: Sequence[Turn]) -> set[str]:
+        runs, more = self._done.runs, self._done.told
+        if not runs:
+            return set()
+        found: list[Turn] = []
+        if all(turn.at is not None for turn in turns):
+            for began, ended in runs:
+                there = [
+                    turn for turn in turns
+                    if turn not in found and began - _CLOCK_SLACK_SECONDS <= (turn.at or 0.0) <= ended + _CLOCK_SLACK_SECONDS
+                ]
+                ours = [turn for turn in there if self._is_ours(turn)] or there[:1]
+                found.extend(ours[: 1 + more])
+                self._found += bool(ours)
+                more -= max(0, len(ours) - 1)
+        else:
+            first = 0
+            if self._behind:
+                first = next(
+                    (index for index, turn in enumerate(turns) if self._is_ours(turn)), max(0, len(turns) - len(runs)),
+                )
+            found = list(turns[first : first + len(runs)])
+            self._found = len(found)
+            for turn in turns[first + len(runs) :]:
+                if more <= 0 or not self._is_ours(turn):
+                    break
+                found.append(turn)
+                more -= 1
+        return {turn.key for turn in found}
+
+
+def plain(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _by_folder(projects: Mapping[str, str], folders: Sequence[str]) -> dict[str, str]:
+    """Return which project each folder is of: the one whose folder it is, or is in; the innermost of several."""
+    known = sorted(
+        ((os.path.normcase(os.path.normpath(folder)), name) for folder, name in projects.items() if folder),
+        key=lambda each: len(each[0]), reverse=True,
+    )
+    found = {}
+    for folder in dict.fromkeys(folders):
+        plain = os.path.normcase(os.path.normpath(folder)) if folder else ""
+        name = next((name for at, name in known if plain == at or plain.startswith(at + os.sep)), None)
+        if name:
+            found[folder] = name
+    return found

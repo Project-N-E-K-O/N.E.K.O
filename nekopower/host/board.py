@@ -1006,7 +1006,7 @@ class Board:
             if session.kind in PROJECT_KINDS and session.project:
                 # The leader of a project, if it has one, and its members.
                 leads_of.setdefault(session.project, []).append(session)
-            elif session.kind == "single":
+            elif session.kind in ("single", "outside"):
                 loose.append(session)
         known = {item.name for item in projects}
         listed = [

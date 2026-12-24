@@ -166,6 +166,123 @@ _WAYS: dict[str, AccountWays] = {
         # Names a database elsewhere.
         overrides=("OPENCODE_DB",),
     ),
+    "qwen-code": AccountWays(
+        # docs/users/configuration/auth.md, packages/core/src/config/storage.ts: settings and sign-in follow it.
+        home={"QWEN_HOME": ""},
+        # Its command for signing in is gone (auth.md): it is opened, and asks by itself the first time.
+        sign_in=(),
+        sign_in_then="/auth",
+        # modelConfigUtils.ts, ``getAuthTypeFromEnv``: any of these sets says what it signs in with.
+        overrides=(
+            "QWEN_OAUTH", "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL", "OPENAI_WIRE_API", "QWEN_MODEL",
+            "QWEN_CODE_MODEL", "QWEN_DEFAULT_AUTH_TYPE", "GEMINI_API_KEY", "GEMINI_MODEL", "GOOGLE_API_KEY", "GOOGLE_MODEL",
+            "GOOGLE_CLOUD_PROJECT", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_BASE_URL",
+            # Sessions elsewhere than in the directory of the account.
+            "QWEN_RUNTIME_DIR",
+            # That it runs inside a session of its own, or without the user's settings.
+            "QWEN_CODE_SESSION_ID", "QWEN_CODE_SAFE_MODE", "QWEN_CODE_SIMPLE",
+        ),
+        # All three are needed for it to take them for a sign-in (the same function).
+        key_fields=(
+            KeyField("key", "OPENAI_API_KEY"),
+            KeyField("base_url", "OPENAI_BASE_URL"),
+            KeyField("model", "OPENAI_MODEL"),
+        ),
+        # Whether it says how much is left: not found.
+        quota="none",
+    ),
+    "kimi-code": AccountWays(
+        # docs/en/configuration/data-locations.md: settings, sessions and sign-in follow it. KIMI_SHARE_DIR is
+        # the retired Python one's.
+        home={"KIMI_CODE_HOME": ""},
+        # docs/en/reference/kimi-command.md: a code to enter in the browser.
+        sign_in=("login",),
+        # docs/en/configuration/env-vars.md: with KIMI_MODEL_NAME set they go before the settings; KIMI_API_KEY
+        # and the like are not read from the environment.
+        overrides=(
+            "KIMI_MODEL_NAME", "KIMI_MODEL_API_KEY", "KIMI_MODEL_BASE_URL", "KIMI_MODEL_PROVIDER_TYPE",
+            "KIMI_CODE_BASE_URL", "KIMI_CODE_OAUTH_HOST", "KIMI_OAUTH_HOST", "KIMI_CODE_CUSTOM_HEADERS",
+        ),
+        # That a key alone is enough over ACP was not seen: server.ts takes any model that is ready, and the
+        # retired one insisted on a sign-in.
+        key_fields=(
+            KeyField("key", "KIMI_MODEL_API_KEY"),
+            KeyField("model", "KIMI_MODEL_NAME"),
+            KeyField("base_url", "KIMI_MODEL_BASE_URL", required=False),
+        ),
+        quota="none",
+    ),
+    "codebuddy": AccountWays(
+        # Its settings and sessions follow it, the sign-in does not (docs/cli/iam: the system's credential store;
+        # CC Switch: one file for the whole computer). For accounts with a key, then, and no other.
+        home={"CODEBUDDY_CONFIG_DIR": ""},
+        subscription="own_only",
+        sign_in=(),
+        sign_in_then="/login",
+        # docs/cli/env-vars; the token goes before the key (docs/cli/iam).
+        overrides=(
+            "CODEBUDDY_API_KEY", "CODEBUDDY_AUTH_TOKEN", "CODEBUDDY_BASE_URL", "CODEBUDDY_INTERNET_ENVIRONMENT",
+            "CODEBUDDY_CUSTOM_HEADERS", "CODEBUDDY_MODEL",
+            # That it runs as a worker of another one (docs/cli/daemon).
+            "CODEBUDDY_SESSION_KIND", "CODEBUDDY_SESSION_NAME", "CODEBUDDY_SESSION_LOG",
+        ),
+        # A key is of one of its services, and does not work at another (docs/cli/acp, docs/cli/iam). Whether it
+        # goes before the sign-in of the computer over ACP is documented only for ``-p``.
+        key_fields=(
+            KeyField("key", "CODEBUDDY_API_KEY"),
+            KeyField(
+                "region", "CODEBUDDY_INTERNET_ENVIRONMENT", required=False,
+                choices={"international": "", "china": "internal", "ioa": "ioa"},
+            ),
+        ),
+        quota="none",
+    ),
+    "qoder": AccountWays(
+        home={"QODER_CONFIG_DIR": ""},
+        # Its sign-in is in that directory by what CC Switch does with it (``.auth/user``, in a form of its own);
+        # that two of them stand beside each other nobody has seen. "many" once somebody has.
+        subscription="own_only",
+        sign_in=("login",),
+        # docs/cli/authentication: the token goes before the sign-in, and both at once fail. README: the rest
+        # stand for arguments of the same name.
+        overrides=(
+            "QODER_PERSONAL_ACCESS_TOKEN", "QODER_SERVICE_ACCOUNT_KEY", "QODER_CLI_HOME", "QODER_CONFIG_DIR_NAME",
+            "QODER_MODEL", "QODER_SUBAGENT_MODEL", "QODER_PERMISSION_MODE", "QODER_MCP_CONFIG", "QODER_WORKING_DIR",
+            "QODER_SESSION_ID", "QODER_SESSION_NAME", "QODER_APPEND_SYSTEM_PROMPT",
+        ),
+        # A token of a person's account: what it uses is that account's.
+        key_fields=(KeyField("key", "QODER_PERSONAL_ACCESS_TOKEN"),),
+        quota="none",
+    ),
+    "qoder-cn": AccountWays(
+        # docs.qoder.cn/cli/settings-reference: the same variables with another beginning.
+        home={"QODERCN_CONFIG_DIR": ""},
+        subscription="own_only",
+        sign_in=("login",),
+        overrides=(
+            "QODERCN_PERSONAL_ACCESS_TOKEN", "QODERCN_SERVICE_ACCOUNT_KEY", "QODERCN_CLI_HOME", "QODERCN_CONFIG_DIR_NAME",
+            "QODERCN_MODEL", "QODERCN_SUBAGENT_MODEL", "QODERCN_PERMISSION_MODE", "QODERCN_WORKING_DIR",
+            "QODERCN_SESSION_ID", "QODERCN_SESSION_NAME", "QODERCN_APPEND_SYSTEM_PROMPT",
+        ),
+        key_fields=(KeyField("key", "QODERCN_PERSONAL_ACCESS_TOKEN"),),
+        quota="none",
+    ),
+    "zcode": AccountWays(
+        # Its settings and its sign-in; its sessions are in one database for the whole computer, wherever this points.
+        home={"ZCODE_DATA_BASE_DIR": ""},
+        # An account that was signed in to does not work here (``zcode_bridge``): the user's own settings, with a key in them.
+        subscription="own_only",
+        quota="none",
+    ),
+    "antigravity": AccountWays(
+        # Nothing points it at another directory (docs/install: one sign-in in the system's credential store, for
+        # its app, its command line and its IDE). So the user's own sign-in, and no account besides.
+        home={},
+        subscription="own_only",
+        # Since 1.5.28.
+        sign_in=("login",),
+        quota="none",
+    ),
 }
 
 

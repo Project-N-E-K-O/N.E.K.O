@@ -105,6 +105,8 @@ class RuntimeCapabilities:
     # For whoever shows the runtime. The host does not rely on it.
     asks_before: AsksBefore = "every_tool"
     model_route: ModelRoute = "host"
+    # It was seen at work in the host on a real computer. Of one that was not, ``asks_before`` is what its papers say.
+    tried: bool = True
 
     def to_json(self) -> dict[str, bool | str]:
         """Return what a page shows and goes by: every flag and code, without the hooks of the host."""

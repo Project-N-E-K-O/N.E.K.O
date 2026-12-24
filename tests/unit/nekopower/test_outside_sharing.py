@@ -1,0 +1,133 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Several accounts of a kind with one set of sessions (``nekopower.outside.sharing``): nothing that was there is lost."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from nekopower.outside.sharing import is_link, part, share, shares
+
+
+def write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_what_an_account_had_is_copied_and_put_aside_and_what_differs_is_told(tmp_path):
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(own / "projects" / "a" / "same.jsonl", "1")
+    write(own / "projects" / "a" / "both.jsonl", "theirs")
+    write(home / "projects" / "a" / "same.jsonl", "1")
+    write(home / "projects" / "a" / "both.jsonl", "mine")
+    write(home / "projects" / "b" / "new.jsonl", "2")
+    done = share(own, home, ("projects", "todos"))
+    assert is_link(home / "projects") and shares(home, ("projects", "todos"))
+    assert (own / "projects" / "b" / "new.jsonl").read_text(encoding="utf-8") == "2"
+    assert (own / "projects" / "a" / "both.jsonl").read_text(encoding="utf-8") == "theirs"
+    assert [Path(name).name for name in done.differing] == ["both.jsonl"]
+    kept = home / "projects.before-sharing"
+    assert done.kept == [str(kept)] and (kept / "a" / "both.jsonl").read_text(encoding="utf-8") == "mine"
+    # Done again, nothing more happens; a session written by either is there for both.
+    assert share(own, home, ("projects", "todos")).kept == []
+    write(home / "projects" / "b" / "later.jsonl", "3")
+    assert (own / "projects" / "b" / "later.jsonl").exists()
+
+
+def test_parted_again_the_account_begins_empty_and_what_was_shared_stays(tmp_path):
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(own / "projects" / "one.jsonl", "1")
+    home.mkdir()
+    share(own, home, ("projects",))
+    assert (home / "projects" / "one.jsonl").exists()
+    part(home, ("projects",))
+    assert not is_link(home / "projects") and list((home / "projects").iterdir()) == []
+    assert (own / "projects" / "one.jsonl").read_text(encoding="utf-8") == "1"
+
+
+def test_removing_an_account_takes_its_links_and_nothing_of_what_they_lead_to(tmp_path):
+    from nekopower.acp import account_book
+
+    own, home = tmp_path / "own", tmp_path / "accounts" / f"acc{account_book._GONE}"
+    write(own / "projects" / "a" / "one.jsonl", "1")
+    write(home / "settings.json", "{}")
+    share(own, home, ("projects",))
+    assert (home / "projects" / "a" / "one.jsonl").exists()
+    account_book._remove_set_aside(tmp_path / "accounts")
+    assert not home.exists()
+    assert (own / "projects" / "a" / "one.jsonl").read_text(encoding="utf-8") == "1"
+
+
+def test_where_no_link_can_be_made_nothing_was_moved(tmp_path, monkeypatch):
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(home / "projects" / "a.jsonl", "mine")
+
+    def refused(_target, link):
+        # As Windows does on a drive that has none: the folder is made, and turning it into a link fails.
+        link.mkdir()
+        raise OSError(1, "Incorrect function")
+
+    monkeypatch.setattr(sharing, "_link", refused)
+    with pytest.raises(OSError, match="Incorrect"):
+        share(own, home, ("projects",))
+    assert sorted(path.name for path in home.iterdir()) == ["projects"]
+    assert (home / "projects" / "a.jsonl").read_text(encoding="utf-8") == "mine"
+    # The trial went well, and the link itself did not: it is put back.
+    tried = []
+
+    def once(target, link):
+        tried.append(link)
+        if len(tried) > 1:
+            refused(target, link)
+        link.mkdir()
+
+    monkeypatch.setattr(sharing, "_link", once)
+    with pytest.raises(OSError, match="Incorrect"):
+        share(own, home, ("projects",))
+    assert sorted(path.name for path in home.iterdir()) == ["projects"]
+    assert (home / "projects" / "a.jsonl").read_text(encoding="utf-8") == "mine"
+
+
+def test_what_is_written_as_it_is_copied_is_copied_too(tmp_path, monkeypatch):
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(home / "projects" / "a.jsonl", "1\n")
+    real, times = sharing._copy_in, []
+
+    def copy(source, target, result, copied, **more):
+        real(source, target, result, copied, **more)
+        times.append(source)
+        if len(times) == 1:
+            write(source / "a.jsonl", "1\n2\n")
+
+    monkeypatch.setattr(sharing, "_copy_in", copy)
+    done = share(own, home, ("projects",))
+    assert (own / "projects" / "a.jsonl").read_text(encoding="utf-8") == "1\n2\n" and done.differing == []
+
+
+def test_folders_that_are_linked_the_other_way_round_are_left_as_they_are(tmp_path):
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(home / "projects" / "a.jsonl", "1")
+    own.mkdir()
+    sharing._link(home / "projects", own / "projects")
+    assert share(own, home, ("projects",)).kept == []
+    assert (own / "projects" / "a.jsonl").read_text(encoding="utf-8") == "1" and not is_link(home / "projects")

@@ -41,6 +41,7 @@ from nekopower.host import call_audit
 from nekopower.host.ledger import (
     ACTIVE_STATUSES,
     ENDED_STATUSES,
+    SESSION_KIND_OUTSIDE,
     Commission,
     Session,
 )
@@ -1232,11 +1233,15 @@ class SchedulingMixin:
             # whether the runtime counts the requests of a preset that may make only so
             # many, and takes the model of one that has its own.
             where = await self._destination_of(commission, kept, template, begun_in)
+            outside = kept.kind == SESSION_KIND_OUTSIDE
+            if outside and self.outside_ready is not None:
+                # What was said there meanwhile comes before what is done in it now.
+                await self.outside_ready(kept.id)
             capabilities = self._runtimes.capabilities(where.name)
             # A partner is asked in for what it is: the model its preset or its starter has is none of its (``partner_work.py``).
             asked_in = commission.parent_id is not None and (await self._chosen(commission.id)).get("partner") is True
             session.asked_in, session.started_by = asked_in, kept.parent_id or ""
-            if where.by == "owner" or asked_in:
+            if where.by == "owner" or asked_in or outside:
                 if not choice.agent and not capabilities.per_session_model:
                     # It goes on where it was begun, with the model that runtime has.
                     choice = await self.role_models.agent()
@@ -1245,7 +1250,7 @@ class SchedulingMixin:
                         raise RuntimeError("no model is configured for task agents")
                     # On record as what it is sent to, for whoever reads it.
                     await self._keep_model(kept, choice, True)
-            if where.by != "owner":
+            if where.by != "owner" and not outside:
                 unfit = unfit_for(capabilities, template, own_model=not choice.agent)
                 if unfit is not None and where.by != "asked":
                     # Nobody meant that runtime for it, and it belongs in the built-in one.
@@ -1669,9 +1674,15 @@ class SchedulingMixin:
             )
             back_at_it = await worded(cleared=False, back=True) if opened and not at_it else onward
 
+            theirs = await self._outside_of(kept) is not None
+
             def first_message(runtime_name: str) -> tuple[list[str], bool]:
                 here = begun_in == runtime_name
                 opens = opens_in(runtime_name)
+                if theirs:
+                    # A session the user began in another program: it is told what the user says, and no word of the host's.
+                    words = [commission.user_text or commission.dispatch_text] if opens else []
+                    return [*words, *carried, *([prompt] if prompt is not None else []), *notes], opens
                 # Which runtime it is decides the wording, as it decides
                 # whether it is said: a commission that follows another up
                 # in a session that began in dsh and is taken by the
@@ -2083,6 +2094,12 @@ class SchedulingMixin:
         if template is None:
             template = await self._template_of(kept)
         withheld.update(template.withheld())
+        theirs = await self._outside_of(kept)
+        if theirs is not None:
+            from nekopower.acp.driver import OFFERED_TOOLS
+
+            # A session of the user's own in another program: it gets none of the host's tools.
+            withheld.update(OFFERED_TOOLS)
         task_board_path: str | None = None
         task_owner: str | None = None
         if commission.parent_id is not None:
@@ -2143,10 +2160,11 @@ class SchedulingMixin:
             workdir=workdir,
             session_dir=session_dir,
             account=account,
-            partners=list(partners),
+            resume_only=theirs.foreign_id if theirs is not None else "",
+            partners=list(partners) if theirs is None else [],
             model=model,
-            instructions=instructions,
-            instructions_encoded=bool(instructions),
+            instructions=instructions if theirs is None else None,
+            instructions_encoded=bool(instructions) and theirs is None,
             idle_compaction=idle_compaction,
             head_of="" if kept.kind == "fork" else head_of,
             top_level=commission.parent_id is None,
@@ -2161,6 +2179,18 @@ class SchedulingMixin:
             space_root=space_root,
             cache_supported=cache_supported,
         )
+
+    async def _outside_of(self, kept: Session) -> Any:
+        """Return the session of another program this one goes on in (``outside_records.Outside``), or None."""
+        if kept.kind != SESSION_KIND_OUTSIDE:
+            return None
+        from nekopower.host.outside_records import OutsideRecords
+
+        theirs = await OutsideRecords(self._ledger).get(kept.id)
+        if theirs is None:
+            # Never as if it were one of the host's own: that would begin another in its place.
+            raise RuntimeUnavailable(kept.wanted_runtime or "", "nothing is on record of the session it goes on in", "outside_gone")
+        return theirs
 
     async def _leader_has_active_team(self, commission_id: str, leader_board_path: str) -> bool:
         """Return whether any active child task agent (including resumable ``blocked`` children) shares ``leader_board_path``."""

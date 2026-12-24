@@ -136,6 +136,8 @@ class AcpLaunch:
     unset: tuple[str, ...] = ()
     # The version of the program found, for the note of a session.
     version: str = ""
+    # What stands between the process and the driver, for an agent that does not speak ACP itself (``AcpConnection.open``).
+    through: Callable[[Any], None] | None = None
 
 
 # Returns how to start the agent; raises ``AcpUnavailable`` when it cannot be. Blocking.
@@ -571,7 +573,9 @@ class AcpRuntime:
     def _process_key(self, spec: protocol.TaskAgentSpec) -> Hashable:
         """Which process a session goes to: one for every session, for a kind that holds one in a process."""
         account = spec.account if self._accounts is not None and spec.account != _OWN_ACCOUNT else ""
-        if self._kind is not None and self._kind.sessions_per_process == 1:
+        if spec.resume_only or (self._kind is not None and self._kind.sessions_per_process == 1):
+            # One the user goes on with in its own program as well has a process to itself, which ends
+            # with it: another would go on from what it read then, and write over what was said there since.
             return OwnProcess(spec.session_id, spec.workdir, account)
         return AccountProcess(account) if account else SHARED
 
@@ -1107,7 +1111,9 @@ class AcpRuntime:
         process = self._make_process(key, connection, plan)
         holder.append(process)
         try:
-            await connection.open(plan.argv, cwd=plan.cwd, env=plan.env)
+            await connection.open(
+                plan.argv, cwd=plan.cwd, env=plan.env, through=getattr(plan.extra.get("launch"), "through", None),
+            )
         except BaseException as exc:
             self._release_process(process)
             if isinstance(exc, OSError):
@@ -1614,7 +1620,8 @@ class AcpRuntime:
             meter.allow_more(measure, loop.time())
             # Allowed more (a new round, say, after a refusal before): it is at work again, not handing over.
             session.winding_up = False
-            if cut:
+            if cut and not session.spec.resume_only:
+                # (Nothing is said for the host in a session of the user's own: the user says how it goes on.)
                 self._queue_own(session, ACP_WORK_GO_ON, origin=asked_in)
             return True
         finally:
@@ -1633,6 +1640,12 @@ class AcpRuntime:
 
         meter = session.meter
         session.winding_up = True
+        if session.spec.resume_only:
+            # A session of the user's own: it is stopped, and nothing is said in it for the host.
+            stopping = asyncio.ensure_future(self.abort(session.id))
+            self._closing_quietly.add(stopping)
+            stopping.add_done_callback(self._closing_quietly.discard)
+            return
         if meter is not None:
             now = asyncio.get_running_loop().time()
             meter.allow_more("time", now, float(ACP_WORK_WIND_UP_SECONDS))
@@ -1927,6 +1940,9 @@ class AcpRuntime:
         if reason is not None:
             raise self.Unavailable(reason)
         known = await asyncio.to_thread(self._read_session_note, spec.session_dir)
+        if spec.resume_only and (known is None or known.get("session") != spec.resume_only):
+            # Which session of the agent it is stands in the ledger, and not only in the note.
+            known = {"session": spec.resume_only, "workdir": spec.workdir}
         resumable = bool(
             known and isinstance(known.get("session"), str) and _same_directory(str(known.get("workdir") or ""), spec.workdir)
         )
@@ -1939,6 +1955,8 @@ class AcpRuntime:
         process.sessions[session.id] = session
         if self._kind is not None and self._kind.opens_unsigned:
             await self._must_be_signed_in(session)
+        if spec.resume_only and not (resumable and self._can_take_up(process)):
+            raise self.Unavailable(f"{self._name} cannot take this session up again", code="outside_not_taken_up")
         tools = self._open_tools(session)
         servers = self._mcp_servers(session, tools)
         connection = process.connection
@@ -1957,6 +1975,11 @@ class AcpRuntime:
                     # The agent may well have the session: starting another would
                     # leave that one behind for good, with what was said in it.
                     raise
+                if spec.resume_only:
+                    # The user asked for that session, and no other.
+                    raise self.Unavailable(
+                        f"{self._name} has no such session any more: {exc.detail}", code="outside_gone",
+                    ) from exc
                 # Its record is gone (the agent was installed anew, say): it starts
                 # over. The id is kept, for whatever the agent still holds of it.
                 logger.info("%s session of %s cannot be taken up (%s); starting a new one", self._name, session.id, exc.message)
@@ -2428,10 +2451,19 @@ class AcpRuntime:
                     session.cut = False
                     if session.queue and not session.aborting and session.closing is None:
                         continue
+                    if session.spec.resume_only and not session.aborting and session.closing is None:
+                        # Allowed more: over for now, and the user says how it goes on.
+                        break
                     reason = "aborted"
                     break
                 if session.aborting or stop_reason == "cancelled":
-                    if refused:
+                    if refused and session.spec.resume_only:
+                        # The user, who did not allow it, is there to say how it goes on; and may have by now.
+                        if session.queue:
+                            continue
+                        reason = "completed"
+                        break
+                    if refused and not session.spec.resume_only:
                         # Nobody stopped it: it ended the turn itself because something was not allowed.
                         # Told so, it goes on without it or says what is left undone.
                         from config.prompts.prompts_nekopower_acp import ACP_NOT_ALLOWED_GO_ON

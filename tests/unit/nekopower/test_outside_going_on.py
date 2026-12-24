@@ -1,0 +1,415 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Going on with a session of another program (design document ``08``): it stays the user's own, whatever happens around it.
+
+What may go wrong between the two programs: it cannot be taken up any more,
+something is said there meanwhile, it is deleted, its accounts change. And
+that the host keeps to itself what it says and does with its own sessions.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import shutil
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from config import nekopower_settings
+from nekopower.acp.errors import AcpUnavailable
+from nekopower.host.outside import _Ours
+from nekopower.host.outside_records import OurTurns
+from nekopower.host.task_agents.types import _Session
+from nekopower.outside import sharing
+from nekopower.outside.types import Abilities, Item, OutsideRefused, Turn
+from tests.unit.nekopower import test_acp_driver as drivers
+from tests.unit.nekopower.host_fakes import let_go, wait_status, wait_until
+from tests.unit.nekopower.test_acp_driver import agent  # noqa: F401
+from tests.unit.nekopower.test_host_familiar_accounts import HEADERS, at  # noqa: F401
+from tests.unit.nekopower.test_outside_sessions import in_the_agent, listed, said, there  # noqa: F401
+
+pytestmark = pytest.mark.integration_serial
+
+
+async def begun(there: Any, tmp_path: Path) -> tuple[Any, Any, Any, Any, str]:  # noqa: F811
+    """A session the user has there, which the agent has as well."""
+    host, client, driver, theirs = there
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    theirs.put("theirs-1", "begin", workdir=str(work), title="Fix the shop")
+    in_the_agent(driver, "theirs-1", work)
+    return host, client, driver, theirs, (await listed(host))["sessions"][0]["id"]
+
+
+async def say(client: Any, session: str, text: str) -> Any:
+    return await client.post(f"/console/sessions/{session}/commissions", headers=HEADERS, json={"text": text})
+
+
+async def over(host: Any, answer: Any) -> Any:
+    assert answer.status_code == 200, answer.text
+    return await wait_status(host, answer.json()["commission_id"], "done", "failed", "blocked")
+
+
+async def gone_on(there: Any, tmp_path: Path) -> tuple[Any, Any, Any, Any, str]:  # noqa: F811
+    """One in which the user said something here already."""
+    host, client, driver, theirs, session = await begun(there, tmp_path)
+    answer = await say(client, session, "!say fine")
+    theirs.say("theirs-1", "!say fine")
+    assert (await over(host, answer)).status == "done"
+    await settled(host)
+    await let_go(host)
+    return host, client, driver, theirs, session
+
+
+async def settled(host: Any) -> None:
+    await wait_until(lambda: not host.outside._settling, timeout=12, what="passing over what was done here")
+
+
+def prompts(driver: Any) -> list[str]:
+    return [row["text"] for row in driver.record("session/prompt")]
+
+
+# -- it is taken up, or nothing is ------------------------------------------------------
+
+
+async def test_no_other_runtime_takes_its_place_however_much_was_said_here(there, tmp_path, monkeypatch):  # noqa: F811
+    host, client, driver, _theirs, session = await gone_on(there, tmp_path)
+    # Its program has it no more, though its list still tells of it.
+    shutil.rmtree(driver.home / "fake-sessions")
+    commission = await over(host, await say(client, session, "go on"))
+    assert commission.status == "blocked"
+    # Nor where the program itself cannot be used.
+    await host.ledger.transition(commission.id, "cancelled", reason="put away")
+
+    async def prepare(_runtime: Any, _model: Any) -> None:
+        raise AcpUnavailable("it is too old", code="runtime_too_old")
+
+    monkeypatch.setattr(driver, "prepare", prepare)
+    commission = await over(host, await say(client, session, "go on"))
+    assert commission.status == "blocked"
+    kept = await host.ledger.get_session(session)
+    assert (kept.runtime, len(prompts(driver))) == ("fake", 1)
+    assert await host.task_agents.give_to_builtin(commission.id) is False
+
+
+async def test_nothing_but_the_users_words_is_said_in_it_at_a_limit(tmp_path, agent, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0.5)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 0)
+
+    async def budget(_session: str, _payload: Any) -> dict[str, Any]:
+        return {"allow": True}
+
+    driver = agent(drivers.HostCallbacks(budget=budget))
+    spec = drivers.make_spec(tmp_path, resume_only="theirs-1")
+    in_the_agent(driver, "theirs-1", Path(spec.workdir))
+    await driver.started(spec)
+    ended = await driver.run("s1", "!sleep 30", timeout=30, opening=True)
+    assert (prompts(driver), ended["reason"]) == (["!sleep 30"], "completed")
+
+
+async def test_what_the_user_says_as_they_refuse_something_is_not_lost(tmp_path, agent):  # noqa: F811
+    async def refuse(_session: str, _payload: Any) -> dict[str, Any]:
+        await driver.runtime.steer("s1", "not that, do this")
+        return {"allow": False}
+
+    driver = agent(drivers.HostCallbacks(decide_permission=refuse), FAKE_ACP_REFUSED_ENDS="1")
+    spec = drivers.make_spec(tmp_path, resume_only="theirs-1")
+    in_the_agent(driver, "theirs-1", Path(spec.workdir))
+    await driver.started(spec)
+    await driver.run("s1", drivers._call(kind="execute", rawInput={"command": "node --version"}))
+    assert prompts(driver)[1:] == ["not that, do this"]
+
+
+# -- it is the user's, and no task agent's ------------------------------------------------
+
+
+async def test_no_work_is_given_to_it_and_no_task_agent_knows_of_it(there, tmp_path):  # noqa: F811
+    host, _client, driver, _theirs, session = await gone_on(there, tmp_path)
+    asked, _filed = await host.ledger.create(
+        title="x", dispatch_text="fix the shop", lanlan_name="Lan", user_text="fix the shop", source="dispatch", route="task_agent",
+    )
+    # What she hands out is held against the task agents she has: it is none of them.
+    assert (await host.task_agents.families.standing(asked)).agent(session) is None
+    # It joins no project either.
+    assert await host.ledger.adopt([session], "shop") == []
+    # Another session neither finds it, nor reads it, nor writes to it.
+    caller = await host.ledger.create_session(name="Scout", lanlan_name="Lan", kind="single")
+    at_work, _filed = await host.ledger.create(
+        title="y", dispatch_text="y", lanlan_name="Lan", user_text="y", source="dispatch", route="task_agent", session_id=caller.id,
+    )
+    await host.ledger.transition(at_work.id, "working", reason="started")
+    host.task_agents._sessions[at_work.id] = _Session(commission_id=at_work.id, session_id=caller.id)
+    host.task_agents._held_by[caller.id] = at_work.id
+    try:
+        told = await host.task_agents._cb_session_list(caller.id, {})
+        assert "Scout" in told["text"] and "Fix the shop" not in told["text"]
+        for call, payload in (
+            (host.task_agents._cb_session_read, {"session": session}),
+            (host.task_agents._cb_session_send, {"to": session, "message": "words of another agent"}),
+            (host.task_agents._cb_session_send, {"to": "Fix the shop", "message": "words of another agent"}),
+        ):
+            with pytest.raises(RuntimeError, match="No session is called"):
+                await call(caller.id, payload)
+    finally:
+        host.task_agents._sessions.pop(at_work.id, None)
+        host.task_agents._held_by.pop(caller.id, None)
+    assert prompts(driver) == ["!say fine"]
+
+
+async def test_no_model_is_asked_about_what_was_done_in_it(there, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_REVIEW_MIN_TOOL_CALLS", 0)
+    host, _client, _driver, _theirs, session = await gone_on(there, tmp_path)
+    (commission,) = await host.ledger.select(session_id=session)
+    keeper = host.space_keeper
+
+    class Asked:
+        async def complete(self, *_args: Any, **_more: Any) -> str:
+            raise AssertionError("a model was asked")
+
+    monkeypatch.setattr(keeper, "_llm", Asked())
+    assert await keeper.review(commission.id) in ("skipped", "already")
+    outcome = [event.payload for event in await host.ledger.events(commission.id) if event.type == "review"]
+    assert outcome == [{"status": "skipped", "reason": "outside"}]
+
+
+# -- what is said there meanwhile ------------------------------------------------------
+
+
+async def test_what_could_not_be_read_before_is_not_taken_for_ours(there, tmp_path, monkeypatch):  # noqa: F811
+    host, client, _driver, theirs, session = await begun(there, tmp_path)
+    await host.outside.open(session)
+    theirs.say("theirs-1", "said in the terminal meanwhile")
+    real = theirs.read
+
+    async def silent(_place: Any, _listed: Any) -> Any:
+        raise OutsideRefused("timeout")
+
+    monkeypatch.setattr(theirs, "read", silent)
+    answer = await say(client, session, "!say fine")
+    monkeypatch.setattr(theirs, "read", real)
+    theirs.say("theirs-1", "!say fine")
+    await over(host, answer)
+    await settled(host)
+    await host.outside.follow(session)
+    told = said(await host.journal.entries(session))
+    assert "said in the terminal meanwhile" in told and told.count("!say fine") == 1
+
+
+async def test_ours_that_comes_on_record_there_late_is_not_told_twice(there, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("nekopower.host.outside._SETTLE_SECONDS", (0.05,))
+    host, client, _driver, theirs, session = await begun(there, tmp_path)
+    answer = await say(client, session, "!say fine")
+    when = time.time()
+    await over(host, answer)
+    await settled(host)
+    theirs.say("theirs-1", "!say fine", at=when)
+    await host.outside.follow(session)
+    assert said(await host.journal.entries(session)).count("!say fine") == 1
+
+
+async def test_what_is_said_there_after_one_got_stuck_is_read(there, tmp_path):  # noqa: F811
+    host, client, driver, theirs, session = await begun(there, tmp_path)
+    await host.outside.open(session)
+    in_the_agent(driver, "another", tmp_path)
+    commission = await over(host, await say(client, session, "go on"))
+    assert commission.status == "blocked"
+    await settled(host)
+    theirs.say("theirs-1", "hours later in the terminal", at=time.time() + 7200)
+    assert (await host.ledger.transition(commission.id, "cancelled", reason="put away")).applied
+    await settled(host)
+    await host.outside.follow(session)
+    assert "hours later in the terminal" in said(await host.journal.entries(session))
+
+
+def turn(key: str, text: str, at: float | None = None) -> Turn:  # noqa: F811
+    return Turn(key, (Item(key="u", type="user", text=text),), at=at)
+
+
+@pytest.mark.parametrize(
+    ("runs", "told", "words", "behind", "turns", "expected"),
+    [
+        # Told when each began: by that, and by nothing said before or after.
+        ([(100.0, 110.0)], 0, ("go",), False, [turn("a", "early", 50), turn("b", "go", 101), turn("c", "late", 200)], {"b"}),
+        # Two began while ours was at work: the one that says what the user said here.
+        ([(100.0, 110.0)], 0, ("go",), False, [turn("a", "typed there", 100), turn("b", "go", 101)], {"b"}),
+        # What the user added while it was at work is a turn of its own there.
+        ([(100.0, 110.0)], 1, ("go", "and that"), False, [turn("a", "go", 101), turn("b", "and that", 105)], {"a", "b"}),
+        # Not told when: the first of what is new, since all before was read.
+        ([(100.0, 110.0)], 0, ("go",), False, [turn("a", "go, reworded"), turn("b", "late")], {"a"}),
+        # Something before may not have been read: by what was said, or else the last.
+        ([(100.0, 110.0)], 0, ("go",), True, [turn("a", "early"), turn("b", "go"), turn("c", "late")], {"b"}),
+        ([(100.0, 110.0)], 0, ("go",), True, [turn("a", "early"), turn("b", "reworded")], {"b"}),
+        # Nothing of ours is to come.
+        ([], 0, (), False, [turn("a", "theirs")], set()),
+    ],
+)
+def test_which_turns_are_ours(runs, told, words, behind, turns, expected):
+    ours = _Ours(OurTurns(runs=runs, told=told, said=words), behind=behind)
+    assert ours.among(turns) == expected
+    assert not ours.missing()
+
+
+def test_one_that_is_not_there_yet_is_missed():
+    ours = _Ours(OurTurns(runs=[(100.0, 110.0)], said=("go",)), behind=False)
+    assert ours.among([turn("a", "early", 50)]) == set() and ours.missing()
+
+
+# -- deleting, and everything at once -----------------------------------------------------
+
+
+async def test_one_that_is_deleted_while_it_is_listed_or_read_does_not_come_back(there, monkeypatch):  # noqa: F811
+    host, _client, _driver, theirs = there
+    theirs.put("one", "secret words")
+    theirs.put("two", "other words")
+    ids = {row["title"] or row["id"]: row["id"] for row in (await listed(host))["sessions"]}
+    first, second = ids.values()
+    held = {session: (await host.outside.records.get(session)).foreign_id for session in (first, second)}
+    gate, asked = asyncio.Event(), asyncio.Event()
+    real_list, real_read = theirs.list, theirs.read
+
+    async def slow_list(place: Any, **more: Any) -> Any:
+        told = await real_list(place, **more)
+        asked.set()
+        await gate.wait()
+        return told
+
+    async def slow_read(place: Any, row: Any) -> Any:
+        told = await real_read(place, row)
+        asked.set()
+        await gate.wait()
+        return told
+
+    monkeypatch.setattr(theirs, "list", slow_list)
+    host.outside.refresh(days=30)
+    await asked.wait()
+    await host.outside.delete(first)
+    gate.set()
+    await wait_until(lambda: host.outside._refreshing.done())
+    monkeypatch.setattr(theirs, "list", real_list)
+    assert held[first] not in theirs.rows
+    assert [row["id"] for row in (await listed(host))["sessions"]] == [second]
+
+    gate.clear()
+    asked.clear()
+    monkeypatch.setattr(theirs, "read", slow_read)
+    reading = asyncio.ensure_future(host.outside.follow(second))
+    await asked.wait()
+    await host.outside.delete(second)
+    gate.set()
+    await reading
+    left = await host.ledger.run(lambda conn: conn.execute(
+        "SELECT COUNT(*) FROM events WHERE commission_id GLOB 'outside:?*'"
+    ).fetchone()[0])
+    assert left == 0
+
+
+async def test_one_the_host_went_away_from_as_it_was_deleted_is_shown_again_where_it_is_there(there):  # noqa: F811
+    host, _client, _driver, theirs = there
+    theirs.put("one", "a")
+    session = (await listed(host))["sessions"][0]["id"]
+    await host.outside.records.note(session, deleting_at=time.time() - 3600)
+    assert [row["id"] for row in (await listed(host))["sessions"]] == [session]
+
+
+async def test_nothing_is_said_in_one_that_is_being_deleted(there, tmp_path, monkeypatch):  # noqa: F811
+    host, client, driver, theirs, session = await begun(there, tmp_path)
+    gate, asked = asyncio.Event(), asyncio.Event()
+    real = theirs.delete
+
+    async def slow(place: Any, row: Any) -> None:
+        asked.set()
+        await gate.wait()
+        await real(place, row)
+
+    monkeypatch.setattr(theirs, "delete", slow)
+    deleting = asyncio.ensure_future(host.outside.delete(session))
+    await asked.wait()
+    answer = await say(client, session, "!say fine")
+    gate.set()
+    await deleting
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (409, "outside_gone")
+    assert (await say(client, session, "!say more")).status_code == 404
+    assert not driver.record("session/prompt") and not driver.record("session/new")
+
+
+async def test_one_gone_on_with_is_listed_again_once_put_away_and_can_be_deleted(there, tmp_path):  # noqa: F811
+    host, client, driver, theirs, session = await gone_on(there, tmp_path)
+    assert (await listed(host))["sessions"] == []
+    await host.dismiss(session)
+    assert [row["id"] for row in (await listed(host))["sessions"]] == [session]
+    # What the user says in it brings it back, the same one.
+    answer = await say(client, session, "!say back")
+    theirs.say("theirs-1", "!say back")
+    assert (await over(host, answer)).status == "done"
+    await settled(host)
+    await let_go(host)
+    assert (await listed(host))["sessions"] == [] and prompts(driver)[-1] == "!say back"
+    # Deleted there, it is gone on with no more, and is not taken for one of the host's own.
+    await host.outside.delete(session)
+    assert "theirs-1" not in theirs.rows and (await listed(host))["sessions"] == []
+    answer = await say(client, session, "!say more")
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (409, "outside_gone")
+    assert "begin" not in said(await host.journal.entries(session))
+
+
+# -- several accounts -----------------------------------------------------------------
+
+
+async def test_one_that_an_account_has_no_more_is_gone_on_with_as_another_that_has_it(there):  # noqa: F811
+    host, _client, _driver, theirs = there
+    theirs.put("one", "a")
+    records, row = host.outside.records, theirs.rows["one"]
+
+    async def told(account: str, *rows: Any) -> None:
+        await records.put("fake", account, rows, whole=True, since=None, archived=True, projects={})
+
+    await told("acct-x", row)
+    await told("own", row)
+    await told("acct-x")
+    (held,) = (await records.listing())["sessions"]
+    assert (held.account, held.accounts) == ("own", ("own",))
+
+
+async def test_sharing_passes_over_an_account_that_cannot_be_used_and_takes_in_one_that_comes_later(there, tmp_path):  # noqa: F811
+    host, client, driver, theirs = there
+    theirs.abilities = Abilities(timed=True, deletes="for_good", shares="links")
+    theirs.home_variable, theirs.home_folder, theirs.shared_folders = "FAKE_ACP_ACCOUNT", str(tmp_path / "own-home"), ("projects",)
+
+    async def account(**given: Any) -> Any:
+        return await client.post("/console/runtimes/fake/accounts", headers=HEADERS, json=given)
+
+    one = (await account(login="key", key="k1", name="one")).json()["account"]["id"]
+    await account(login="subscription", name="two", understood=True)
+    shared = await client.post("/console/outside/share", headers=HEADERS, json={"runtime": "fake", "on": True})
+    assert (shared.status_code, shared.json()["skipped"]) == (200, ["two"])
+    three = (await account(login="key", key="k3", name="three")).json()["account"]["id"]
+    await listed(host)
+    homes = [Path((await driver.accounts.environment("fake", name))["FAKE_ACP_ACCOUNT"]) for name in (one, three)]
+    assert all(sharing.shares(home, ("projects",)) for home in homes)
+    # Parted again, an account keeps those that are gone on with as it, and nothing else.
+    (tmp_path / "own-home" / "projects" / "shop").mkdir(parents=True)
+    for name in ("theirs-1", "theirs-2"):
+        (tmp_path / "own-home" / "projects" / "shop" / f"{name}.jsonl").write_text(name, encoding="utf-8")
+    theirs.put("theirs-1", "a")
+    await host.outside.records.put(
+        "fake", one, [theirs.rows["theirs-1"]], whole=False, since=None, archived=True, projects={},
+    )
+    parted = await client.post("/console/outside/share", headers=HEADERS, json={"runtime": "fake", "on": False})
+    assert parted.status_code == 200
+    assert [path.name for path in homes[0].rglob("*.jsonl")] == ["theirs-1.jsonl"]
+    assert list(homes[1].rglob("*.jsonl")) == []
+    assert len(list((tmp_path / "own-home").rglob("*.jsonl"))) == 2

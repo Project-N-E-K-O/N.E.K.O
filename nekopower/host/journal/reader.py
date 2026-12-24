@@ -40,6 +40,8 @@ from typing import Any
 
 from nekopower.host.journal.entries import Child, Facts, Normalized, Row, normalize
 from nekopower.host.journal.fulltext import FIELDS, FullTexts
+from nekopower.host.outside_records import key_of
+from nekopower.outside.follow import AT, UNTIMED
 
 # How many commissions' entries are kept made.
 _KEPT = 400
@@ -90,7 +92,12 @@ def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
         "FROM commissions c WHERE c.session_id = ? ORDER BY c.created_at, c.rowid",
         (session_id,),
     ).fetchall()
-    return [
+    theirs = conn.execute(
+        "SELECT COALESCE(MAX(rowid), 0) FROM events WHERE commission_id = ?", (key_of(session_id),)
+    ).fetchone()[0]
+    # What was said in it before it was gone on with here, and in its own program since: as of one more commission.
+    outside = [_Mark(Facts(id=key_of(session_id), source="outside", dispatch_text="", status="done"), 0.0, int(theirs), 0)]
+    return (outside if theirs else []) + [
         _Mark(
             Facts(
                 id=str(row["id"]),
@@ -122,8 +129,11 @@ def _rows(conn: sqlite3.Connection, commission_ids: list[str], upto: int) -> dic
             "AND rowid <= ? ORDER BY rowid",
             (*some, upto),
         ):
+            payload = _parsed(row["payload"])
+            # Of a session of another program: when it was said there, not when it was read here; 0 where that is not told.
+            at = payload.get(AT, 0.0 if payload.get(UNTIMED) else row["ts"])
             found[str(row["commission_id"])].append(
-                Row(int(row["rowid"]), int(row["seq"]), float(row["ts"]), str(row["type"]), _parsed(row["payload"]))
+                Row(int(row["rowid"]), int(row["seq"]), float(at), str(row["type"]), payload)
             )
     return found
 

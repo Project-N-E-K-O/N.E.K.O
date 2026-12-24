@@ -1267,6 +1267,9 @@ def build_console_router(
     async def session_or_404(host: Any, session_id: str) -> Any:
         session = await host.ledger.get_session(session_id)
         if session is None:
+            # One the user has in another program has a journal as well, once it was read.
+            session = await host.outside.records.get(session_id)
+        if session is None:
             raise _refuse(404, "no_session")
         return session
 
@@ -1339,13 +1342,109 @@ def build_console_router(
             raise _refuse(400, "bad_text", field="text")
         host = await get_host()
         try:
-            commission_id = await host.commission_in_session(session_id, text)
+            commission_id = await host.commission_in_session(session_id, text, character=character)
         except LookupError:
             raise _refuse(404, "no_session") from None
         except ValueError as exc:
             code = str(exc)
-            raise _refuse(409, code if code in ("session_busy", "not_taking_work", "switched_off", "no_room", "too_long") else "not_taken") from None
+            known = ("session_busy", "not_taking_work", "switched_off", "no_room", "too_long", "no_character")
+            raise _refuse(409, code if code in known or code.startswith("outside_") else "not_taken") from None
         return {"success": True, "commission_id": commission_id}
+
+    # -- the sessions the user has in other programs -----------------------------
+    #
+    # docs/design/nekopower-agency/08-outside-sessions.md. Their journals are read as those of the
+    # host's own sessions (above), once ``/open`` read them; what the user says to one goes to
+    # ``/sessions/{id}/commissions``, and it is one of the host's own from then on.
+
+    async def outside_call(call: Any) -> Any:
+        """Await what is done with a session of another program; its refusal is the answer, with what that program said."""
+        from nekopower.outside.types import OutsideRefused
+
+        try:
+            return await call
+        except LookupError:
+            raise _refuse(404, "no_session") from None
+        except OutsideRefused as refused:
+            raise _refuse(409, f"outside_{refused.code}", message=refused.detail) from None
+
+    @router.get("/outside")
+    async def list_outside(
+        runtime: list[str] = Query(default=[]), account: str = "", project: str | None = None, days: int = 30,
+        archived: bool = False, hidden: bool = False, find: str = "", limit: int = 500,
+    ) -> dict[str, Any]:
+        """Return the sessions of other programs as they are on record; asks the programs anew beside it where it is time to.
+
+        ``days``: changed since then; 0 for all there are.
+        """
+        if not 0 <= days <= 36500:
+            raise _refuse(400, "bad_number", field="days")
+        if not 1 <= limit <= 2000:
+            raise _refuse(400, "bad_number", field="limit")
+        host = await get_host()
+        return {"success": True, **(await host.outside.listing(
+            days=days or None, runtimes=tuple(runtime), account=account, project=project, archived=archived,
+            hidden=hidden, find=find[:200], limit=limit,
+        ))}
+
+    @router.post("/outside/refresh")
+    async def refresh_outside(payload: dict[str, Any]) -> dict[str, Any]:
+        """Begin asking every program for its sessions anew. Answers at once: ``GET /outside`` says how it goes."""
+        days = (payload or {}).get("days", 30)
+        if isinstance(days, bool) or not isinstance(days, int) or not 0 <= days <= 36500:
+            raise _refuse(400, "bad_number", field="days")
+        host = await get_host()
+        host.outside.refresh(days=days or None)
+        return {"success": True}
+
+    @router.post("/outside/share")
+    async def share_outside(payload: dict[str, Any]) -> dict[str, Any]:
+        """Have all accounts of a kind use one set of sessions, that of the user's own sign-in; or each its own again."""
+        payload = payload or {}
+        kind, on = text_of(payload, "runtime", required=True), payload.get("on")
+        if not isinstance(on, bool):
+            raise _refuse(400, "bad_flag", field="on")
+        host = await get_host()
+        return {"success": True, **(await outside_call(host.outside.share(kind, on)))}
+
+    @router.get("/outside/{outside_id}")
+    async def outside_session(outside_id: str) -> dict[str, Any]:
+        host = await get_host()
+        held = await host.outside.records.get(outside_id)
+        if held is None:
+            raise _refuse(404, "no_session")
+        return {"success": True, "session": held.to_json()}
+
+    @router.post("/outside/{outside_id}/open")
+    async def open_outside(outside_id: str) -> dict[str, Any]:
+        """Read what is new of a session, and go on doing so for as long as a page shows it."""
+        host = await get_host()
+        return {"success": True, "session": (await outside_call(host.outside.open(outside_id))).to_json()}
+
+    @router.patch("/outside/{outside_id}")
+    async def change_outside(outside_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Rename a session, archive it, or put it out of sight here; one of them. ``there``: whether its own program knows."""
+        payload = payload or {}
+        host = await get_host()
+        if "title" in payload:
+            title = " ".join((text_of(payload, "title", required=True) or "").split())
+            if not title or len(title) > 200:
+                raise _refuse(400, "bad_text", field="title")
+            changed, there = await outside_call(host.outside.rename(outside_id, title))
+        elif isinstance(payload.get("archived"), bool):
+            changed, there = await outside_call(host.outside.archive(outside_id, payload["archived"]))
+        elif isinstance(payload.get("hidden"), bool):
+            changed, there = await outside_call(host.outside.hide(outside_id, payload["hidden"])), False
+        else:
+            raise _refuse(400, "bad_flag", field="hidden")
+        return {"success": True, "session": changed.to_json(), "there": there}
+
+    @router.delete("/outside/{outside_id}")
+    async def delete_outside(outside_id: str) -> dict[str, Any]:
+        """Delete a session in its own program, and once it is, here. The page asks the user first."""
+        host = await get_host()
+        await outside_call(host.outside.delete(outside_id))
+        return {"success": True}
 
     @router.get("/stream")
     async def stream(request: Request, session: list[str] = Query(default=[]), after: int | None = None) -> StreamingResponse:

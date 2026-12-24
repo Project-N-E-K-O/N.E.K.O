@@ -417,7 +417,8 @@ class SteeringMixin:
     async def _holds_something(self, commission: Commission) -> bool:
         """Whether something was said in the session a commission is worked on in, in whichever runtime (or it is gone)."""
         kept = await self._ledger.get_session(commission.session_id)
-        if kept is None:
+        if kept is None or await self._outside_of(kept) is not None:
+            # What the user began in another program is there, whether or not it could be taken up here.
             return True
 
         def owner() -> str | None:

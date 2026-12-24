@@ -1,0 +1,597 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The sessions of other programs as the ledger has them: a list of them, and what was read of each.
+
+Design document ``08``, section 2. Two things, both in the ledger's file:
+
+* ``outside_sessions``: a row for each session the user has in another
+  program. It can be asked for again at any time; what is only here is what
+  the user did here (hidden, a name the other program does not take).
+* rows of ``events`` under ``outside:<id>`` (``OUTSIDE_PREFIX``): what was
+  said and done in it, as far as it was read. No commission has such an id,
+  so nothing that reads by commission comes upon them; the journal of the
+  session does (``nekopower.host.journal``). Under the prefix alone are the
+  rows that say the list changed.
+
+The id of a row is one a session of the host could have. Once the user goes
+on with it here, the session made for that has the same id: what was said
+before and what is said since are one journal.
+
+**Rows of events are removed here, and nowhere else.** The ``rowid`` of an
+event is how new everything a page shows is, and SQLite gives a number again
+once the row that had the highest is gone (``events`` has no integer key of
+its own). So a transaction that removes any writes one first, and never
+removes the last there is; and the ledger is never vacuumed, which numbers
+the rows anew.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from nekopower.outside.follow import THE_ROW_BEFORE
+from nekopower.outside.types import Listed
+
+# In place of a commission, for the rows of a session of another program (``events.commission_id``).
+OUTSIDE_PREFIX = "outside:"
+# How many are handed to a page at a time, at most.
+PAGE_MAX = 2000
+
+OUTSIDE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS outside_sessions (
+    id TEXT PRIMARY KEY,
+    runtime TEXT NOT NULL,
+    foreign_id TEXT NOT NULL,
+    account TEXT NOT NULL DEFAULT 'own',
+    accounts TEXT NOT NULL DEFAULT '[]',
+    title TEXT NOT NULL DEFAULT '',
+    own_title TEXT NOT NULL DEFAULT '',
+    first_words TEXT NOT NULL DEFAULT '',
+    workdir TEXT NOT NULL DEFAULT '',
+    project TEXT NOT NULL DEFAULT '',
+    created_at REAL,
+    updated_at REAL,
+    archived INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    only_read INTEGER NOT NULL DEFAULT 0,
+    ours INTEGER NOT NULL DEFAULT 0,
+    seen_at REAL NOT NULL,
+    missing_since REAL,
+    mark TEXT NOT NULL DEFAULT '{}',
+    epoch INTEGER NOT NULL DEFAULT 0,
+    stamp TEXT NOT NULL DEFAULT '',
+    opened_at REAL,
+    continued_at REAL,
+    deleting_at REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS outside_sessions_by_foreign ON outside_sessions (runtime, foreign_id);
+CREATE INDEX IF NOT EXISTS outside_sessions_by_time ON outside_sessions (updated_at);
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class Outside:
+    """One row of ``outside_sessions``."""
+
+    id: str
+    runtime: str
+    foreign_id: str
+    # Whose it is gone on with; and all it was seen in.
+    account: str
+    accounts: tuple[str, ...]
+    title: str
+    # What the user calls it here, where the other program does not take a name.
+    own_title: str
+    first_words: str
+    workdir: str
+    project: str
+    created_at: float | None
+    updated_at: float | None
+    archived: bool
+    hidden: bool
+    # It can be looked at, and nothing else.
+    only_read: bool
+    # The session of a task agent of the host's own: never listed.
+    ours: bool
+    seen_at: float
+    # Since when its program lists it no more.
+    missing_since: float | None
+    mark: dict[str, Any]
+    # How often what was read of it was written anew from its beginning.
+    epoch: int
+    stamp: str
+    opened_at: float | None
+    continued_at: float | None
+    deleting_at: float | None
+
+    @property
+    def shown_title(self) -> str:
+        return self.own_title or self.title or self.first_words
+
+    @property
+    def listed(self) -> Listed:
+        """As the way of its kind takes it."""
+        return Listed(
+            foreign_id=self.foreign_id, title=self.title, workdir=self.workdir, created_at=self.created_at,
+            updated_at=self.updated_at, archived=self.archived, first_words=self.first_words, only_read=self.only_read,
+        )
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "id": self.id, "runtime": self.runtime, "account": self.account, "accounts": list(self.accounts),
+            "title": self.shown_title, "workdir": self.workdir, "project": self.project,
+            "created_at": self.created_at, "updated_at": self.updated_at, "archived": self.archived,
+            "hidden": self.hidden, "missing": self.missing_since is not None, "epoch": self.epoch,
+            "continued": self.continued_at is not None, "only_read": self.only_read,
+        }
+
+
+def _loaded(text: Any, otherwise: Any) -> Any:
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError):
+        return otherwise
+    return value if isinstance(value, type(otherwise)) else otherwise
+
+
+def _outside(row: sqlite3.Row | None) -> Outside | None:
+    if row is None:
+        return None
+    values = dict(row)
+    values["accounts"] = tuple(str(item) for item in _loaded(values["accounts"], []))
+    values["mark"] = _loaded(values["mark"], {})
+    for name in ("archived", "hidden", "only_read", "ours"):
+        values[name] = bool(values[name])
+    return Outside(**values)
+
+
+@dataclass(slots=True)
+class OurTurns:
+    """What the host's own task agent did in a session that is not passed over there yet."""
+
+    # The last row of ``events`` this comes to, for ``mark["ours"]``.
+    upto: int = 0
+    # Something is under way in it.
+    busy: bool = False
+    # When each run began and when it was last heard of, by the host's clock. Each is a turn there, and one more
+    # for whatever the user said while it was at work (``told`` of them at the most).
+    runs: list[tuple[float, float]] = field(default_factory=list)
+    told: int = 0
+    # What the user said in all of them.
+    said: tuple[str, ...] = ()
+
+
+def key_of(outside_id: str) -> str:
+    return f"{OUTSIDE_PREFIX}{outside_id}"
+
+
+def _like(text: str) -> str:
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+class OutsideRecords:
+    """Reads and writes them, each call in one transaction on the ledger's thread."""
+
+    def __init__(self, ledger: Any) -> None:
+        self._ledger = ledger
+        self._begun_at = ledger._clock()
+        # What the user did to a session from here, and when, by its kind and its id there: a list that was asked for
+        # before that tells of it as it was.
+        self._dropped: dict[tuple[str, str], float] = {}
+        self._touched: dict[tuple[str, str], float] = {}
+
+    # -- the list -----------------------------------------------------------
+
+    async def put(
+        self, runtime: str, account: str, rows: Sequence[Listed], *, whole: bool, since: float | None, archived: bool,
+        projects: Mapping[str, str], ours: frozenset[str] = frozenset(), asked_at: float | None = None,
+    ) -> bool:
+        """Take in what one place told; returns whether anything a page shows changed.
+
+        ``whole``: every session changed after ``since`` (archived ones among
+        them where ``archived``) is among ``rows``: one that is on record of
+        this account alone and is not is gone there. ``projects``: which
+        project of the host each folder is. ``ours``: the sessions of the
+        host's own task agents. ``asked_at``: when the place was asked, for
+        what was done here meanwhile.
+        """
+        ledger = self._ledger
+
+        def work(conn: sqlite3.Connection) -> bool:
+            from nekopower.host.ledger import new_session_id
+
+            now = ledger._clock()
+            changed = False
+            told: set[str] = set()
+            before = asked_at if asked_at is not None else now
+            for listed in rows:
+                told.add(listed.foreign_id)
+                about = (runtime, listed.foreign_id)
+                known = _outside(conn.execute(
+                    "SELECT * FROM outside_sessions WHERE runtime = ? AND foreign_id = ?", (runtime, listed.foreign_id)
+                ).fetchone())
+                is_ours = listed.foreign_id in ours and (known is None or known.continued_at is None)
+                if known is None:
+                    if self._dropped.get(about, -1.0) >= before:
+                        # Deleted from here since it was asked.
+                        continue
+                    conn.execute(
+                        "INSERT INTO outside_sessions (id, runtime, foreign_id, account, accounts, title, first_words, "
+                        "workdir, project, created_at, updated_at, archived, only_read, ours, seen_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (new_session_id(), runtime, listed.foreign_id, account, json.dumps([account]), listed.title,
+                         listed.first_words, listed.workdir, projects.get(listed.workdir, ""), listed.created_at,
+                         listed.updated_at, int(listed.archived), int(listed.only_read), int(is_ours), now),
+                    )
+                    changed = changed or not is_ours
+                    continue
+                accounts = known.accounts if account in known.accounts else (*known.accounts, account)
+                values: dict[str, Any] = {
+                    "accounts": json.dumps(list(accounts)), "title": listed.title or known.title,
+                    "first_words": listed.first_words or known.first_words, "workdir": listed.workdir or known.workdir,
+                    "project": projects.get(listed.workdir or known.workdir, ""),
+                    "created_at": listed.created_at or known.created_at,
+                    # One seen in several places: as new as it is in any of them.
+                    "updated_at": max(listed.updated_at or 0.0, known.updated_at or 0.0) or None,
+                    "archived": int(listed.archived), "only_read": int(listed.only_read), "ours": int(known.ours or is_ours), "missing_since": None,
+                }
+                if self._touched.get(about, -1.0) >= before:
+                    # Given another name, or put away, from here since it was asked.
+                    del values["title"], values["archived"]
+                if known.deleting_at is not None and known.deleting_at < self._begun_at:
+                    # The host went away as it was being deleted, and it is there still: it was not.
+                    values["deleting_at"] = None
+                was = conn.execute("SELECT * FROM outside_sessions WHERE id = ?", (known.id,)).fetchone()
+                if any(was[name] != value for name, value in values.items()):
+                    changed = changed or not (known.ours or is_ours)
+                self._write(conn, known.id, {**values, "seen_at": now})
+            if whole:
+                for row in conn.execute(
+                    "SELECT * FROM outside_sessions WHERE runtime = ? AND missing_since IS NULL "
+                    "AND (updated_at IS NULL OR updated_at >= ?)" + ("" if archived else " AND archived = 0"),
+                    (runtime, since if since is not None else 0.0),
+                ).fetchall():
+                    gone = _outside(row)
+                    assert gone is not None
+                    if gone.foreign_id in told or account not in gone.accounts:
+                        continue
+                    changed = True
+                    if gone.accounts != (account,):
+                        # Not this account's any more, and another's still: it is gone on with as that one.
+                        others = [name for name in gone.accounts if name != account]
+                        self._write(conn, gone.id, {"accounts": json.dumps(others)})
+                        if gone.account == account:
+                            self._write(conn, gone.id, {"account": others[0]})
+                            conn.execute(
+                                "UPDATE sessions SET account = ? WHERE id = ? AND account = ?", (others[0], gone.id, account)
+                            )
+                    elif gone.deleting_at is not None and gone.continued_at is None:
+                        # The user deleted it there from here, and the host went away before it was removed here.
+                        self._drop(conn, gone)
+                    else:
+                        self._write(conn, gone.id, {"missing_since": now})
+            if changed:
+                self._list_changed(conn)
+            return changed
+
+        return await ledger.run(work)
+
+    @staticmethod
+    def _write(conn: sqlite3.Connection, outside_id: str, values: Mapping[str, Any]) -> None:
+        names = ", ".join(f"{name} = ?" for name in values)
+        conn.execute(f"UPDATE outside_sessions SET {names} WHERE id = ?", (*values.values(), outside_id))
+
+    def _list_changed(self, conn: sqlite3.Connection) -> None:
+        """Put on record that the list changed: one row, however much of it did."""
+        self._ledger._event(conn, OUTSIDE_PREFIX, "outside_listed", {})
+
+    async def told_anew(self) -> None:
+        """Say that every place was asked: a page looks at how that went."""
+        await self._ledger.run(self._list_changed)
+
+    async def update(self, outside_id: str, **values: Any) -> Outside | None:
+        """Write columns of a row that a page shows; returns the row as it is then."""
+
+        def work(conn: sqlite3.Connection) -> Outside | None:
+            self._write(conn, outside_id, values)
+            self._list_changed(conn)
+            held = _outside(conn.execute("SELECT * FROM outside_sessions WHERE id = ?", (outside_id,)).fetchone())
+            if held is not None and values.keys() & {"title", "archived"}:
+                self._touched[held.runtime, held.foreign_id] = self._ledger._clock()
+            return held
+
+        return await self._ledger.run(work)
+
+    async def note(self, outside_id: str, **values: Any) -> None:
+        """Write columns no page shows."""
+        await self._ledger.run(lambda conn: self._write(conn, outside_id, values))
+
+    async def get(self, outside_id: str) -> Outside | None:
+        return await self._ledger.run(
+            lambda conn: _outside(conn.execute("SELECT * FROM outside_sessions WHERE id = ?", (outside_id,)).fetchone())
+        )
+
+    async def those(self, ids: Iterable[str]) -> dict[str, Outside]:
+        wanted = sorted({str(item) for item in ids if item})
+
+        def work(conn: sqlite3.Connection) -> dict[str, Outside]:
+            found = {}
+            for start in range(0, len(wanted), 400):
+                some = wanted[start : start + 400]
+                holes = ", ".join("?" for _ in some)
+                for row in conn.execute(f"SELECT * FROM outside_sessions WHERE id IN ({holes})", some):
+                    held = _outside(row)
+                    assert held is not None
+                    found[held.id] = held
+            return found
+
+        return await self._ledger.run(work) if wanted else {}
+
+    async def listing(
+        self, *, runtimes: Sequence[str] = (), account: str = "", project: str | None = None, since: float | None = None,
+        archived: bool = False, hidden: bool = False, find: str = "", limit: int = PAGE_MAX,
+    ) -> dict[str, Any]:
+        """Return ``{"sessions", "total", "kinds"}``: the rows asked for, the latest first, how many there are of them, and of each kind.
+
+        ``since``: changed after that. One of which no time is known is
+        always among them. ``hidden``: those the user put out of sight, and
+        no others. Not those the user goes on with here, which are among the
+        host's own sessions for as long as those are shown
+        (``SESSION_SINGLE_LIFETIME_DAYS``, or until they are put away).
+        """
+        from config.nekopower_settings import SESSION_SINGLE_LIFETIME_DAYS
+        from nekopower.host.ledger import UNDER_WAY_STATUSES
+
+        at_hand = sorted(UNDER_WAY_STATUSES)
+        clauses = [
+            "ours = 0", "deleting_at IS NULL", "hidden = ?",
+            "NOT (continued_at IS NOT NULL AND EXISTS (SELECT 1 FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id "
+            "WHERE s.id = outside_sessions.id AND ((a.dismissed_at IS NULL AND "
+            "MAX(s.last_active_at, COALESCE(a.recalled_at, 0)) >= ?) OR EXISTS (SELECT 1 FROM commissions c "
+            f"WHERE c.session_id = s.id AND c.status IN ({', '.join('?' for _ in at_hand)})))))",
+        ]
+        params: list[Any] = [int(hidden), self._ledger._clock() - SESSION_SINGLE_LIFETIME_DAYS * 86400.0, *at_hand]
+        if not archived:
+            clauses.append("archived = 0")
+        if since is not None:
+            clauses.append("(updated_at IS NULL OR updated_at >= ?)")
+            params.append(since)
+        if account:
+            clauses.append("EXISTS (SELECT 1 FROM json_each(accounts) WHERE value = ?)")
+            params.append(account)
+        if project is not None:
+            clauses.append("project = ?")
+            params.append(project)
+        if find.strip():
+            clauses.append(
+                "(title LIKE ? ESCAPE '\\' OR own_title LIKE ? ESCAPE '\\' OR first_words LIKE ? ESCAPE '\\' "
+                "OR workdir LIKE ? ESCAPE '\\')"
+            )
+            params.extend([_like(find.strip())] * 4)
+        where = " AND ".join(clauses)
+        chosen = where
+        chosen_params = list(params)
+        if runtimes:
+            chosen += f" AND runtime IN ({', '.join('?' for _ in runtimes)})"
+            chosen_params.extend(runtimes)
+
+        def work(conn: sqlite3.Connection) -> dict[str, Any]:
+            kinds = {
+                str(row["runtime"]): int(row["many"])
+                for row in conn.execute(f"SELECT runtime, COUNT(*) AS many FROM outside_sessions WHERE {where} GROUP BY runtime", params)
+            }
+            total = sum(many for name, many in kinds.items() if not runtimes or name in runtimes)
+            rows = conn.execute(
+                f"SELECT * FROM outside_sessions WHERE {chosen} ORDER BY COALESCE(updated_at, seen_at) DESC, id LIMIT ?",
+                (*chosen_params, max(1, min(int(limit), PAGE_MAX))),
+            ).fetchall()
+            return {"sessions": [held for held in map(_outside, rows) if held is not None], "total": total, "kinds": kinds}
+
+        return await self._ledger.run(work)
+
+    # -- what was read of one -------------------------------------------------
+
+    async def follow(
+        self, outside_id: str, rows: Sequence[tuple[str, dict[str, Any]]], mark: Mapping[str, Any], *, stamp: str,
+        anew: bool = False,
+    ) -> int:
+        """Write what is new of a session, and how far it was read; ``anew``: in place of all that was written. Returns the last row.
+
+        Of one that was deleted while it was read nothing is written.
+        """
+        ledger = self._ledger
+        key = key_of(outside_id)
+
+        def work(conn: sqlite3.Connection) -> int:
+            held = conn.execute("SELECT deleting_at FROM outside_sessions WHERE id = ?", (outside_id,)).fetchone()
+            if held is None or held["deleting_at"] is not None:
+                return 0
+            had = int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events WHERE commission_id = ?", (key,)).fetchone()[0])
+            if anew:
+                # Written first: the number of the highest row there was is never given again.
+                self._list_changed(conn)
+            seq = 0
+            for kind, payload in rows:
+                if payload.get("of") == THE_ROW_BEFORE:
+                    payload = {**payload, "of": seq}
+                seq = ledger._event(conn, key, kind, payload)
+            if anew:
+                conn.execute("DELETE FROM events WHERE commission_id = ? AND rowid <= ?", (key, had))
+            self._write(conn, outside_id, {"mark": json.dumps(dict(mark), ensure_ascii=False), "stamp": stamp})
+            if anew:
+                conn.execute("UPDATE outside_sessions SET epoch = epoch + 1 WHERE id = ?", (outside_id,))
+            return int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events WHERE commission_id = ?", (key,)).fetchone()[0])
+
+        return await ledger.run(work)
+
+    async def clear(self, outside_id: str) -> None:
+        """Remove what was read of a session; it is read anew when somebody looks at it."""
+
+        def work(conn: sqlite3.Connection) -> None:
+            self._list_changed(conn)
+            conn.execute("DELETE FROM events WHERE commission_id = ?", (key_of(outside_id),))
+            self._write(conn, outside_id, {"mark": "{}", "stamp": "", "opened_at": None})
+            conn.execute("UPDATE outside_sessions SET epoch = epoch + 1 WHERE id = ?", (outside_id,))
+
+        await self._ledger.run(work)
+
+    async def unread_since(self, before: float) -> list[str]:
+        """Return the sessions whose text is here and was not looked at since ``before``, but for those it may be the only copy of."""
+        return await self._ledger.run(lambda conn: [
+            str(row["id"]) for row in conn.execute(
+                "SELECT id FROM outside_sessions WHERE opened_at IS NOT NULL AND opened_at < ? "
+                "AND continued_at IS NULL AND missing_since IS NULL", (before,),
+            )
+        ])
+
+    async def behind(self, outside_id: str, on: bool) -> None:
+        """Note whether something may have been said there that was not read before a task agent of the host's went on in it."""
+
+        def work(conn: sqlite3.Connection) -> None:
+            row = conn.execute("SELECT mark FROM outside_sessions WHERE id = ?", (outside_id,)).fetchone()
+            mark = _loaded(row["mark"], {}) if row is not None else {}
+            if bool(mark.get("behind")) != on:
+                mark["behind"] = on
+                self._write(conn, outside_id, {"mark": json.dumps(mark, ensure_ascii=False)})
+
+        await self._ledger.run(work)
+
+    async def our_turns(self, outside_id: str) -> OurTurns:
+        """Return what the host's own task agent did in a session since the mark was moved past it."""
+
+        def work(conn: sqlite3.Connection) -> OurTurns:
+            from nekopower.host.ledger import UNDER_WAY_STATUSES
+
+            row = conn.execute("SELECT mark FROM outside_sessions WHERE id = ?", (outside_id,)).fetchone()
+            upto = _loaded(row["mark"], {}).get("ours") if row is not None else 0
+            upto = upto if type(upto) is int else 0
+            holes = ", ".join("?" for _ in UNDER_WAY_STATUSES)
+            found = OurTurns(upto=upto, busy=conn.execute(
+                f"SELECT 1 FROM commissions WHERE session_id = ? AND status IN ({holes}) AND resting_since IS NULL LIMIT 1",
+                (outside_id, *sorted(UNDER_WAY_STATUSES)),
+            ).fetchone() is not None)
+            said: list[str] = []
+            seen: set[str] = set()
+            at_work = False
+            for event in conn.execute(
+                "SELECT c.id, c.user_text, c.dispatch_text, e.rowid AS number, e.ts, e.type, e.payload FROM commissions c "
+                "JOIN events e ON e.commission_id = c.id WHERE c.session_id = ? AND e.rowid > ? ORDER BY e.rowid",
+                (outside_id, upto),
+            ):
+                found.upto = max(found.upto, int(event["number"]))
+                if event["id"] not in seen:
+                    seen.add(event["id"])
+                    said.append(str(event["user_text"] or event["dispatch_text"] or ""))
+                if event["type"] == "turn_start":
+                    found.runs.append((float(event["ts"]), float(event["ts"])))
+                    at_work = True
+                    continue
+                if event["type"] == "told":
+                    said.append(str(_loaded(event["payload"], {}).get("text") or ""))
+                    found.told += 1
+                if at_work:
+                    # Until it ended, or else until the last that was heard of it.
+                    found.runs[-1] = (found.runs[-1][0], float(event["ts"]))
+                    at_work = event["type"] != "ended"
+            found.said = tuple(text for text in said if text.strip())
+            return found
+
+        return await self._ledger.run(work)
+
+    async def under_way(self, outside_id: str) -> bool:
+        """Whether a task agent of the host's has something in hand in a session, waiting for its turn among it."""
+
+        def work(conn: sqlite3.Connection) -> bool:
+            from nekopower.host.ledger import UNDER_WAY_STATUSES
+
+            some = sorted(UNDER_WAY_STATUSES)
+            return conn.execute(
+                f"SELECT 1 FROM commissions WHERE session_id = ? AND status IN ({', '.join('?' for _ in some)}) LIMIT 1",
+                (outside_id, *some),
+            ).fetchone() is not None
+
+        return await self._ledger.run(work)
+
+    # -- going on with one ------------------------------------------------------
+
+    async def go_on(self, outside_id: str, *, lanlan_name: str) -> Any:
+        """Make the session of the host that goes on with one, of the same id; returns it (the one there is, where it was made before)."""
+        ledger = self._ledger
+
+        def work(conn: sqlite3.Connection) -> Any:
+            from nekopower.host.ledger.schema import SESSION_KIND_OUTSIDE, _session
+
+            made = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (outside_id,)).fetchone())
+            if made is not None:
+                # Put away since: that the user says something in it brings it back.
+                if conn.execute(
+                    "UPDATE agents SET dismissed_at = NULL, recalled_at = ? WHERE id = ? AND dismissed_at IS NOT NULL",
+                    (ledger._clock(), made.agent_id),
+                ).rowcount:
+                    ledger._session_changed(conn, made.id, "archived")
+                self._list_changed(conn)
+                return made
+            held = _outside(conn.execute("SELECT * FROM outside_sessions WHERE id = ?", (outside_id,)).fetchone())
+            if held is None:
+                raise LookupError(outside_id)
+            now = ledger._clock()
+            title = " ".join(held.shown_title.split())
+            values = {
+                "id": held.id, "lanlan_name": lanlan_name, "kind": SESSION_KIND_OUTSIDE, "name": title[:40] or held.runtime,
+                "title": title, "title_by": "user" if held.own_title else "creator",
+                "project": held.project or None, "workdir": held.workdir or None,
+                "wanted_runtime": held.runtime, "account": held.account,
+            }
+            session = ledger._insert_session(conn, values)
+            self._write(conn, held.id, {"continued_at": now, "hidden": 0})
+            self._list_changed(conn)
+            return session
+
+        return await ledger.run(work)
+
+    # -- the end of one -----------------------------------------------------------
+
+    def _drop(self, conn: sqlite3.Connection, held: Outside) -> None:
+        self._list_changed(conn)
+        conn.execute("DELETE FROM events WHERE commission_id = ?", (key_of(held.id),))
+        if held.continued_at is None:
+            conn.execute("DELETE FROM outside_sessions WHERE id = ?", (held.id,))
+        else:
+            # What the user did in it here is a session of the host's, which is kept as long as any and is not
+            # gone on with: of this one it stays on record that it was deleted.
+            now = self._ledger._clock()
+            self._write(conn, held.id, {
+                "mark": "{}", "stamp": "", "missing_since": held.missing_since or now, "deleting_at": held.deleting_at or now,
+            })
+            conn.execute("UPDATE outside_sessions SET epoch = epoch + 1 WHERE id = ?", (held.id,))
+            conn.execute(
+                "UPDATE agents SET dismissed_at = ? WHERE session_id = ? AND dismissed_at IS NULL", (now, held.id),
+            )
+            self._ledger._session_changed(conn, held.id, "archived")
+        self._dropped[held.runtime, held.foreign_id] = self._ledger._clock()
+
+    async def drop(self, outside_id: str) -> None:
+        """Remove a session from the list, with what was read of it."""
+
+        def work(conn: sqlite3.Connection) -> None:
+            held = _outside(conn.execute("SELECT * FROM outside_sessions WHERE id = ?", (outside_id,)).fetchone())
+            if held is not None:
+                self._drop(conn, held)
+
+        await self._ledger.run(work)
