@@ -289,9 +289,22 @@ _CALLS = '!update {{"sessionUpdate": "{kind}", "toolCallId": "{id}", "title": "a
 
 
 async def test_an_agent_that_asks_whether_it_may_has_begun_to_act(tmp_path: Path, agent) -> None:
+    """Also where it told of no call before it asked."""
     driver = agent(HostCallbacks(decide_permission=_refuse))
     await driver.started(make_spec(tmp_path))
-    ended = await driver.run("s1", f"{_REFUSED}\n!fail out of sorts")
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", f"!until {gate}\n!fail out of sorts")
+    async with asyncio.timeout(20):
+        while not driver.record("session/prompt"):
+            await asyncio.sleep(0.01)
+    session = driver.runtime._sessions["s1"]
+    await driver.runtime._on_request(session.process, "session/request_permission", {
+        "sessionId": session.agent_id,
+        "toolCall": {"toolCallId": "c1", "title": "npm test", "kind": "execute", "rawInput": {"command": "npm test"}},
+        "options": [{"optionId": "no", "name": "no", "kind": "reject_once"}],
+    })
+    gate.touch()
+    ended = await driver.events.wait_ended("s1")
     assert (ended["reason"], ended["worked_on"]) == ("error", [1])
 
 

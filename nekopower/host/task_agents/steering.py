@@ -22,7 +22,6 @@ Method-only mixin: every instance attribute is initialized in
 from __future__ import annotations
 
 import asyncio
-import collections
 import json
 import os
 import uuid
@@ -514,21 +513,18 @@ class SteeringMixin:
         return [found, *said_there]
 
     def _leave_out_what_is_told(self, commission_id: str, told: list[str]) -> None:
-        """Take out of what is kept for a commission's next start the texts ``told`` says anyway, one for one.
+        """Take out of what is kept for a commission's next start what ``told`` says anyway.
 
-        What was said to it in a copy is read from the ledger: kept as not
-        taken there as well, it would be said twice. What the ledger has
-        no word of (what a task agent it started came to) stays. Its old
-        session may be on its way out yet, and keep what it did not take
-        only then.
+        What was said to it in a copy is read from the ledger, each time it
+        was said: kept as not taken there as well, it would be said twice.
+        What the ledger has no word of (what a task agent it started came
+        to) stays. Its old session may be on its way out yet, and keep what
+        it did not take only then.
         """
-        left = collections.Counter(str(text) for text in told)
+        said_anyway = {str(text) for text in told}
 
         def stays(text: str) -> bool:
-            if left[str(text)] <= 0:
-                return True
-            left[str(text)] -= 1
-            return False
+            return str(text) not in said_anyway
 
         kept = [text for text in self._carried.pop(commission_id, []) if stays(text)]
         if kept:

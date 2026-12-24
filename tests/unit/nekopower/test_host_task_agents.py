@@ -4484,6 +4484,55 @@ async def test_a_session_whose_agent_was_handed_what_came_from_outside_is_known_
     assert session_id in agents._tainted_sessions
 
 
+async def test_it_is_known_to_hold_it_also_where_the_host_shuts_down_before_it_looked_at_the_end(hosts, tmp_path):
+    host, runtimes = _recording_host(hosts, tmp_path)
+    commission, runtime = await _started(host, runtimes)
+    agents = host.task_agents
+    runtime.say(commission.id, "taken", inputs=1)
+    await agents.settle()
+    await agents._tell_parent(
+        SimpleNamespace(parent_id=commission.id, name="agent-9", id="child", source="task_agent"),
+        "completed", "as the page says", child_tainted=True,
+    )
+    session_id = agents._sessions[commission.id].session_id
+    # The end of its run is in, and whoever acts on it is stopped by now (nothing is awaited here).
+    runtime.say(commission.id, "ended", reason="error", error="the service is busy", inputs=2, open_inputs=[2])
+    assert session_id not in agents._tainted_sessions
+    agents._owe_what_is_left()
+
+    assert session_id in agents._tainted_sessions
+
+
+async def test_what_a_start_said_is_not_kept_once_it_was_taken_though_the_start_fails(hosts, tmp_path, monkeypatch):
+    prompt, steer = RecordingRuntime.prompt, RecordingRuntime.steer
+    host, runtimes = _recording_host(hosts, tmp_path)
+    commission, runtime = await _started(host, runtimes)
+    agents = host.task_agents
+    runtime.say(commission.id, "taken", inputs=1)
+
+    async def taken_at_once(self: Any, session_id: str, text: str, **options: Any) -> None:
+        await prompt(self, session_id, text, **options)
+        self.say(session_id, "taken", inputs=1)
+        await wait_until(lambda: agents._sessions[session_id].taken == 1, what="it being heard of")
+        assert await agents.tell(session_id, "use blue")
+
+    async def goes_away(self: Any, session_id: str, text: str, **options: Any) -> None:
+        raise RuntimeError("the runtime went away")
+
+    runtime.say(commission.id, "ended", reason="error", error="the model cannot be reached", inputs=1)
+    await wait_status(host, commission.id, "failed")
+    await agents.settle()
+    await wait_until(lambda: agents.running == [], what="the session being released")
+    monkeypatch.setattr(RecordingRuntime, "prompt", taken_at_once)
+    monkeypatch.setattr(RecordingRuntime, "steer", goes_away)
+    await agents.tell(commission.id, "go on")
+    await wait_until(lambda: agents.running == [], what="the session being released again")
+    await agents.settle()
+
+    # Its words are in the conversation; what came after them could not be sent.
+    assert agents._carried == {commission.id: ["use blue"]}
+
+
 async def test_what_was_said_while_a_session_was_set_up_is_kept_where_it_cannot_be_sent(hosts, tmp_path, monkeypatch):
     prompt, steer = RecordingRuntime.prompt, RecordingRuntime.steer
     host, runtimes = _recording_host(hosts, tmp_path)
