@@ -317,8 +317,11 @@ def test_what_was_copied_stays_where_neither_it_nor_the_link_can_be_put_there(tm
 
     monkeypatch.setattr(sharing.os, "rename", held)
     monkeypatch.setattr(sharing, "_link", refused)
+    left = sharing.Shared()
     with pytest.raises(PermissionError):
-        part(own, home, ("projects",), ("s-1",))
+        part(own, home, ("projects",), ("s-1",), left)
+    # Where they are is told. They are nobody's alone.
+    assert (left.kept, left.partly, left.differing) == ([str(home / "projects.parting")], [], [])
     assert (home / "projects.parting" / "s-1.jsonl").read_text(encoding="utf-8") == "1"
     assert (own / "projects" / "s-1.jsonl").read_text(encoding="utf-8") == "1"
 

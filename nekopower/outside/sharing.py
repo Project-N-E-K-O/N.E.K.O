@@ -430,6 +430,7 @@ def part(
     where it is.
     """
     parted: list[tuple[Path, Path]] = []
+    left = left if left is not None else Shared()
     try:
         for name in folders:
             link = home / name
@@ -451,10 +452,12 @@ def part(
                     # Copies, in a folder nobody was ever told of. (Where there is no link, they are all the account
                     # has for now.)
                     shutil.rmtree(fresh, ignore_errors=True)
+                elif fresh.exists():
+                    left.kept.append(str(fresh))
                 raise
             parted.append((link, target))
     except BaseException:
-        join_again(parted, left if left is not None else Shared())
+        join_again(parted, left)
         raise
     return parted
 
