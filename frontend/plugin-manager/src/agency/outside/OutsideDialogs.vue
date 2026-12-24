@@ -22,7 +22,8 @@
       <el-button type="danger" plain :loading="busy" data-testid="outside-delete" @click="remove">{{ t('outside.remove.yes') }}</el-button>
     </template>
   </el-dialog>
-  <el-dialog v-model="sharing" :title="t('outside.share.title')" width="460px" append-to-body>
+  <!-- As it begins to close, it is not in front any more: what comes to its end while it fades out is told in the next. -->
+  <el-dialog v-model="sharing" :title="t('outside.share.title')" width="460px" append-to-body @close="begin">
     <template v-if="!shared">
       <p class="odlg__about">{{ t(`outside.share.${sharer?.shared ? 'off' : 'on'}`, { kind: kindOf(sharer?.runtime ?? '').full }) }}</p>
       <p v-if="!sharer?.shared" class="odlg__about">{{ t('outside.share.cleaning') }}</p>
@@ -155,7 +156,8 @@ watch(() => untold.value.length > 0 && !renaming.value && !removing.value && !sh
   begin()
   shared.value = untold.value.shift()!
   sharing.value = true
-})
+  // Once the last one was drawn as closed: it hides itself, and one that is opened again before that would stay hidden.
+}, { flush: 'post' })
 defineExpose({ act, share })
 </script>
 

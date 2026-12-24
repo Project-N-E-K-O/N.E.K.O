@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { ElButton, ElDialog } from 'element-plus'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
@@ -35,21 +36,22 @@ beforeEach(() => {
   vi.mocked(getOutside).mockResolvedValue(LIST)
 })
 
-function mounted(of: () => ReturnType<typeof h>) {
+function mounted(of: () => ReturnType<typeof h>, real = false) {
   const host = document.createElement('div')
   document.body.append(host)
   const app = createApp(defineComponent({ setup: () => { provideWords(); return of } }))
   app.config.warnHandler = () => {}
   // As much of them as it takes to press a button in one.
-  app.component('ElDialog', (props: { modelValue?: boolean }, { slots }) => (props.modelValue ? h('div', [slots.default?.(), slots.footer?.()]) : null))
-  app.component('ElButton', (_props: object, { slots, attrs }) => h('button', { 'data-testid': attrs['data-testid'] }, slots.default?.()))
+  if (real) app.component('ElDialog', ElDialog).component('ElButton', ElButton)
+  else app.component('ElDialog', (props: { modelValue?: boolean }, { slots }) => (props.modelValue ? h('div', [slots.default?.(), slots.footer?.()]) : null))
+  if (!real) app.component('ElButton', (_props: object, { slots, attrs }) => h('button', { 'data-testid': attrs['data-testid'] }, slots.default?.()))
   app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: {}, missingWarn: false, fallbackWarn: false })).use(getActivePinia()!).mount(host)
   return { host, done: () => { app.unmount(); host.remove() } }
 }
 const page = async () => mounted(() => h(ElsewherePage))
-async function dialog() {
+async function dialog(real = false) {
   const at = ref<{ share: (runtime: string) => void } | null>(null)
-  return { ...mounted(() => h(OutsideDialogs, { ref: at })), dialogs: () => at.value! }
+  return { ...mounted(() => h(OutsideDialogs, { ref: at }), real), dialogs: () => at.value! }
 }
 
 describe('the groups', () => {
@@ -181,6 +183,32 @@ describe('what becomes of the list', () => {
     expect(yes()).toBeNull()
     done()
     void host
+  })
+})
+
+describe('a dialog that is closed with its X, which hides itself first', () => {
+  // Before the one it was asked for in is closed, or as that fades out.
+  it.each([['before it is closed', true], ['as it is closed', true], ['as it is closed itself', false]])('tells what became of one, %s, and can be opened again', async (when, another) => {
+    const { done, dialogs } = await dialog(true)
+    await useOutsideStore().load()
+    let late: (value: Awaited<ReturnType<typeof shareOutside>>) => void = () => {}
+    vi.mocked(shareOutside).mockReturnValueOnce(new Promise((over) => { late = over }))
+    const [one, other] = LIST.abilities.map((each) => each.runtime)
+    const seen = () => [...document.querySelectorAll<HTMLElement>('.el-overlay')].find((each) => each.style.display !== 'none' && each.querySelector('.el-dialog__headerbtn'))
+    const close = () => seen()!.querySelector<HTMLElement>('.el-dialog__headerbtn')!.click()
+    const over = () => late({ kept: ['C:/kept'], differing: [], skipped: [] })
+    dialogs().share(one!)
+    await vi.waitFor(() => expect(seen()?.querySelector('[data-testid="outside-share-yes"]')).toBeTruthy())
+    seen()!.querySelector<HTMLElement>('[data-testid="outside-share-yes"]')!.click()
+    await vi.waitFor(() => expect(shareOutside).toHaveBeenCalledTimes(1))
+    if (another) dialogs().share(other!)
+    if (when.startsWith('before')) { over(); await new Promise((soon) => setTimeout(soon, 20)); close() } else { close(); over() }
+    await vi.waitFor(() => expect(seen()?.textContent ?? '').toContain('C:/kept'), 2000)
+    close()
+    await vi.waitFor(() => expect(seen()).toBeUndefined(), 2000)
+    dialogs().share(other!)
+    await vi.waitFor(() => expect(seen()?.querySelector('[data-testid="outside-share-yes"]')).toBeTruthy(), 2000)
+    done()
   })
 })
 

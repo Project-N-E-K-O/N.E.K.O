@@ -451,7 +451,8 @@ def build_console_router(
     async def list_accounts(name: str) -> dict[str, Any]:
         """Return a runtime's accounts as they were last known, and which one is used where none is named."""
         async def read(accounts: Any, _book: Any) -> dict[str, Any]:
-            return await accounts.listing(name)
+            found, host = await accounts.listing(name), await get_host()
+            return {**found, "accounts": [{**each, "used_by": await of_here(host, each["used_by"])} for each in found["accounts"]]}
 
         return await with_accounts(name, read)
 

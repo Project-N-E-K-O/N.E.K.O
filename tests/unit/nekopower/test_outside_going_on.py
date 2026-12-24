@@ -1745,7 +1745,7 @@ async def test_nothing_of_one_gone_on_with_is_told_to_a_page_on_another_computer
         # (The stream does not end. ``/outside`` is not passed on by the plugin server at all.)
         if "GET" in route.methods and route.path != "/console/stream" and not route.path.startswith("/console/outside")
     ]
-    given = {"name": "codex", "entry_id": "x", "artifact_id": "x"}
+    given = {"name": "fake", "entry_id": "x", "artifact_id": "x"}
 
     async def telling(words: tuple[str, ...], of: tuple[Any, str]) -> set[str]:
         found = set()
@@ -1761,7 +1761,7 @@ async def test_nothing_of_one_gone_on_with_is_told_to_a_page_on_another_computer
     monkeypatch.setattr(nekopower_settings, "CONSOLE_TIMELINE_RECENT_EVENT_ROWS", 0)
     words = ("plum", "Fix the shop", session, theirs.id, asks.id)
     before = await telling(words, (theirs, session))
-    for path in ("commissions", "commissions/{commission_id}", "commissions/{commission_id}/events", "timeline", "waits", "board", "sessions", "questions", "timeline/start"):
+    for path in ("commissions", "commissions/{commission_id}", "commissions/{commission_id}/events", "timeline", "waits", "board", "sessions", "questions", "timeline/start", "runtimes/{name}/accounts"):
         assert f"/console/{path}" in before
     about_other = await telling(("pear", other.id), (plain, other.id))
     monkeypatch.setattr("app.agent_server.api_console.is_remote_backend_deployment", lambda: True)
