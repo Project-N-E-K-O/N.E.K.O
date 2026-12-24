@@ -566,12 +566,45 @@ async def test_a_record_that_names_another_directory_is_no_account(desk: Desk) -
     assert [item.id for item in await desk.book.accounts(KIND)] == [OWN, "acc_00000001"]
 
 
+@pytest.mark.parametrize("window", [True, False])
+async def test_who_was_signed_in_before_does_not_answer_for_who_signs_in_now(desk: Desk, monkeypatch, window: bool) -> None:
+    """The page asks who it is at the very moment the user signs in to it again."""
+    account = await desk.added(person("a"))
+    desk.has_windows = window
+    reached, go = asyncio.Event(), asyncio.Event()
+
+    async def slow(_runtime: str, _account: str) -> list[dict[str, Any]]:
+        reached.set()
+        await go.wait()
+        return []
+
+    monkeypatch.setattr(desk.book, "_working", slow)
+    desk.asked.clear()
+    signing = asyncio.create_task(desk.book.sign_in(KIND, account.id))
+    await reached.wait()
+    checking = asyncio.create_task(desk.book.check(KIND, account.id))
+    await asyncio.sleep(0.02)
+    # Not asked while that is on its way.
+    assert desk.asked == []
+    desk.signs_in(account.id, person("b"))
+    go.set()
+    await signing
+    if window:
+        assert (await refusal(checking)).code == "account_busy"
+        assert (await desk.book.account(KIND, account.id)).code == "account_unconfirmed"
+        await desk.closes_window()
+    else:
+        await checking
+    assert (await desk.book.account(KIND, account.id)).code == "account_other_person"
+
+
 async def test_several_who_ask_at_once_get_one_answer(desk: Desk) -> None:
     account = await desk.added(person("a"))
     desk.asked.clear()
     first = asyncio.create_task(desk.book.check(KIND, account.id))
     second = asyncio.create_task(desk.book.check(KIND, account.id))
-    await asyncio.sleep(0)
+    while not desk.book._asking:
+        await asyncio.sleep(0)
     first.cancel()
     assert (await second).state == "ok" and len(desk.asked) == 1
 

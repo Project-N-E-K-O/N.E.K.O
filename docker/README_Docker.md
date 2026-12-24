@@ -395,6 +395,10 @@ sudo sh backup.sh --container neko-2 --home ./neko-home-2    # 多实例
 > 备份包含 `config/core_config.json`（含 API Key）与 `instance_access.key`，
 > **按机密对待**：不要贴到 issue、聊天或公开的存储。
 
+> 给使魔登记的账号（`familiar_accounts/`：各家的登录和密钥，以及那几家自己存的对话）**不在备份里**。
+> 恢复到干净的数据目录后，用着登记账号的使魔会停在「账号已经删了」，不会悄悄换成别的账号：
+> 要接着用就重新登记账号、另请一只。第 2 步留档的旧 `neko-home` 还在的话，把里面的 `familiar_accounts/` 整个放回原处即可。
+
 回归测试：`sh test-backup.sh`（只碰临时目录，不停任何容器）。
 
 ### 健康检查与自愈
