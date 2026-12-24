@@ -428,7 +428,8 @@ _CUE_START = (
 # may describe a session in.
 ASK_ROUTE_CUES = {
     'group': (
-        '群', 'グループ', '그룹', '단톡', '단체', _CUE_START + r'groups?(?![a-z0-9_])', r'групп', r'\bgrupos?\b', r'\bgrupal\b', r'\bgroupchats?\b', r'\bguild\b',
+        # Not the one of "cluster", but for "to collect from (or gather) the group", which has the same two characters.
+        r'(?<!集)群|(?<=[收采採搜蒐召征徵募汇匯彙]集)群', 'グループ', '그룹', '단톡', '단체', _CUE_START + r'groups?(?![a-z0-9_])', r'групп', r'\bgrupos?\b', r'\bgrupal\b', r'\bgroupchats?\b', r'\bguild\b',
         r'\bchannel\b', '频道', '頻道',
     ),
     'dm': (

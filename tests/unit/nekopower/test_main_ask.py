@@ -1698,3 +1698,73 @@ async def test_a_name_that_is_how_the_id_of_another_begins_is_not_guessed(host, 
     assert copy.calls == [] and await _counted(host) == []
     # By the whole id it is asked.
     assert (await host.ask_task_agent(left.id, "q", lang="zh")).session_id == left.id
+
+
+@pytest.mark.parametrize("groups", [5, 6])
+@pytest.mark.parametrize(
+    ("platform", "title", "said"),
+    [
+        ("qq", "开发QQ机器人的命令解析", "做QQ机器人的那个"),
+        ("discord", "Discord bot command parser", "the one building the Discord bot"),
+        ("discord", "Discord bot command parser", "the bot for the Discord group"),
+        ("qq", "整理集群日志", "整理集群日志的那个"),
+    ],
+)
+async def test_a_task_described_with_a_platform_is_among_those_shown(host, monkeypatch, groups, platform, title, said):
+    _stand_in(host, monkeypatch)
+    meant = await _task(host, name="alpha", title=title)
+    await _task(host, name="weekly", title="写周报")
+    for index in range(groups):
+        await _chat(host, platform=platform, chat_type="group", chat_id=f"g-{index}", shown_as=f"room {index}")
+
+    answer = await host.ask_task_agent(said, "q", lang="zh")
+
+    assert answer.session_id == meant.id or (answer.status == main_ask.CANDIDATES and meant.id in answer.text)
+
+
+@pytest.mark.parametrize("meant", ["the-group", "the-task"])
+async def test_neither_sort_crowds_the_other_out_of_those_shown(host, monkeypatch, meant):
+    copy = _stand_in(host, monkeypatch)
+    many = settings.ASK_TASK_AGENT_ROUTE_CANDIDATES + 1
+    # Enough others that what the many have in common still weighs something.
+    for index in range(20):
+        await _task(host, name=f"other-{index}", title=f"errand {index}")
+    if meant == "the-group":
+        # Each of the tasks shares more of its words than the group does.
+        wanted = await _chat(host, platform="qq", chat_type="group", chat_id="g-1", shown_as="开发组")
+        for index in range(many):
+            await _task(host, name=f"parser-{index}", title=f"命令解析模块重构计划 {index}")
+        said = "聊命令解析模块重构计划的那个QQ群"
+    else:
+        # Each of the groups has both the platform and the kind, and the task one word.
+        wanted = await _task(host, name="alpha", title="bot command parser")
+        for index in range(many):
+            await _chat(host, platform="discord", chat_type="group", chat_id=f"g-{index}", shown_as=f"room {index}")
+        said = "the bot for the Discord group"
+
+    answer = await host.ask_task_agent(said, "q", lang="zh")
+
+    assert answer.status == main_ask.CANDIDATES and wanted.id in answer.text
+    assert copy.calls == []
+
+
+@pytest.mark.parametrize(
+    ("said", "named"),
+    [("整理集群日志", False), ("服务器集群", False), ("QQ群", True), ("家人群", True), ("收集群消息的那个", True), ("召集群友开黑的那个", True), ("集群运维群", True)],
+)
+def test_a_cluster_is_no_group(said, named):
+    assert main_ask._cue_hits(said, ASK_ROUTE_CUES["group"]) is named
+
+
+@pytest.mark.parametrize("by", ["id", "name", "title"])
+async def test_a_session_of_another_program_is_not_known_here(host, monkeypatch, by):
+    copy = _stand_in(host, monkeypatch)
+    theirs = await _task(host, name="my-codex", title="翻译说明书", kind="outside")
+    other = await _task(host, name="weekly", title="写周报")
+
+    said = {"id": theirs.id, "name": "my-codex", "title": "翻译说明书"}[by]
+    answer = await host.ask_task_agent(said, "q", lang="zh")
+
+    assert answer.status == main_ask.CANDIDATES and other.id in answer.text
+    assert theirs.id not in answer.text
+    assert copy.calls == [] and await _counted(host) == []

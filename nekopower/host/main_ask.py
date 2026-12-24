@@ -38,7 +38,8 @@ Which session is meant
     none of the rest: whom or what it names is not there. The best match is asked only when
     it is clearly ahead (``ASK_TASK_AGENT_ROUTE_MIN_SCORE``,
     ``ASK_TASK_AGENT_ROUTE_MARGIN``); otherwise nobody is asked, nothing is
-    counted, and she gets the best candidates back to ask again by id.
+    counted, and she gets the best candidates back to ask again by id
+    (``shortlist``).
     Looked through are the sessions of task agents last in use
     (``ASK_TASK_AGENT_ROUTE_POOL``) and, counted apart, the external chats
     (``ASK_TASK_AGENT_ROUTE_CHATS``), of either only what may be asked. A
@@ -51,7 +52,8 @@ What may be asked
     character, that have not expired (``Ledger.session_alive``) and whose
     record was not cleared. Not: copies and helpers of other sessions
     (asking them could go round in circles, and they answer for their
-    session), the dialogue session of her own conversation (``channel_kind``
+    session), a session the user has in another program (nobody but the user
+    says anything in it), the dialogue session of her own conversation (``channel_kind``
     ``main``), a dialogue session another one replaced for its chat, and a
     session kept by a runtime that owns its record (dsh, a third-party driver,
     or one no longer installed), whose record cannot be copied.
@@ -76,7 +78,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from config import nekopower_settings as settings
-from nekopower.host.ledger import SESSION_KIND_DIALOGUE, Session
+from nekopower.host.ledger import SESSION_KIND_DIALOGUE, SESSION_KIND_OUTSIDE, Session
 
 logger = logging.getLogger(__name__)
 
@@ -546,6 +548,28 @@ def settle(ranked: list[Ranked]) -> Candidate | None:
     return None
 
 
+def shortlist(ranked: list[Ranked], limit: int) -> list[Candidate]:
+    """Return the candidates to choose from when the description settles on none, the best score first.
+
+    Not those that meet it before all others: "the one building the QQ bot"
+    names a platform and means a task, which any number of QQ groups meet
+    better. Nor by score alone: several tasks may share more words with "the
+    QQ group where we talk about the parser" than that group does. So a few
+    places are kept for each: for those that meet the description, and for
+    those that do not but have some of its own words.
+    """
+    matched = sorted((item for item in ranked if item.hits > 0), key=lambda item: item.score, reverse=True)
+    each = settings.ASK_TASK_AGENT_ROUTE_CANDIDATES_EACH
+    kept = [
+        *[item for item in matched if item.meets][:each],
+        *[item for item in matched if not item.meets and item.shares][:each],
+    ]
+    taken = {id(item) for item in kept}
+    chosen = [*kept, *(item for item in matched if id(item) not in taken)][:limit]
+    chosen.sort(key=lambda item: item.score, reverse=True)
+    return [item.candidate for item in chosen]
+
+
 def _shown_name(session: Session) -> str:
     """Return a session's name as it is put in what she is told outside the frame: one line, short."""
     from utils.tokenize import truncate_to_tokens
@@ -617,7 +641,8 @@ class MainAsk:
     async def _find(self, target: str, words: dict[str, str], lang: str, asker: str = "") -> Candidate | MainAskAnswer:
         bindings = {item.session_id: item for item in await self._ledger.list_channel_bindings()}
         shown_as = await self._ledger.channel_display_names()
-        named = await self._ledger.sessions_named(target)
+        # One the user has in another program is the user's own: it is not known here, as it is not to a task agent.
+        named = [item for item in await self._ledger.sessions_named(target) if item.kind != SESSION_KIND_OUTSIDE]
         refused: MainAskAnswer | None = None
         if named:
             # An id or a name: settled, unless the name is that of several.
@@ -666,7 +691,7 @@ class MainAsk:
         chosen = settle(ranked)
         if chosen is not None:
             return chosen
-        matched = [item.candidate for item in ranked if item.hits > 0]
+        matched = shortlist(ranked, settings.ASK_TASK_AGENT_ROUTE_CANDIDATES)
         met = any(item.meets and item.hits > 0 for item in ranked)
         # Nothing matched at all: the sessions last in use, for her to choose from.
         shown = matched or pool

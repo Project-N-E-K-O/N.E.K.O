@@ -98,6 +98,11 @@ she gets the best candidates back, to ask again by id or ask the user."""
 ASK_TASK_AGENT_ROUTE_CANDIDATES = 5
 """How many candidates she is shown when the description does not settle it."""
 
+ASK_TASK_AGENT_ROUTE_CANDIDATES_EACH = 2
+"""How many of those places are kept for sessions of the kind and platform the
+description names, and as many for others that share its other words: neither
+sort crowds the other out. The rest go by score."""
+
 ASK_TASK_AGENT_CANDIDATE_MAX_TOKENS = 40
 """Cap on what the line of a candidate session says after its id (the id is whole)."""
 
