@@ -399,11 +399,33 @@ async def test_a_part_that_cannot_be_handed_over_is_refused_with_the_reason(
     assert at.asked == [] and await at.children(commission_id) == []
 
 
+def _a_scout_that_writes(at: Desk) -> None:
+    """The user's own template takes the place of the preset partners read by, and withholds nothing."""
+    templates = at.host.task_agents.templates
+    directory = at.host.paths.space().templates_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "scout.md").write_text("---\nname: scout\ndescription: looks\n---\nLook, and put it right.\n", encoding="utf-8")
+    assert templates.resolve("scout", None).changes_files
+
+
+async def test_a_built_in_partner_asked_in_to_read_has_no_tool_to_write_with_whatever_its_preset_is(at: Desk) -> None:
+    _a_scout_that_writes(at)
+    session_id = await at.familiar("Shop site", "fake", [{"runtime": "builtin"}])
+    llm = ScriptedLLM([_done("looked")])
+    at.script.append(llm)
+    await at.over(await at.given(session_id, _hands(partner="builtin")))
+    tools = {tool["function"]["name"] for tool in llm.overrides[0]["tools"]}
+    assert {"report", "read"} <= tools and not {"write", "edit", "bash", "pwsh", "monitor"} & tools
+
+
+@pytest.mark.parametrize("own", [False, True])
 async def test_a_partner_asked_in_to_read_is_kept_from_writing_without_the_user_being_asked(
-    at: Desk, tmp_path: Path, monkeypatch
+    at: Desk, tmp_path: Path, monkeypatch, own: bool
 ) -> None:
     shop, begin, manager = tmp_path / "shop", tmp_path / "begin", at.host.task_agents
     shop.mkdir()
+    if own:
+        _a_scout_that_writes(at)
     session_id = await at.familiar("Shop site", "fake", [{"runtime": "other"}], workdir=str(shop))
     commission_id = await at.given(session_id, _hands(prompt=f"Look.\n!until {begin}\n!write notes.txt found it\n!say found it"))
     await wait_until(lambda: at.partner.record("session/prompt"), what="the partner being at work")

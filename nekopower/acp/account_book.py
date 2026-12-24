@@ -797,12 +797,14 @@ class AccountBook:
 
     def _settled(self, account: Account, said: Standing, others: Sequence[Account]) -> Account:
         """Return an account with what its agent said of it."""
+        who = said.identity
+        if account.code == CODE_OTHER_PERSON and (
+            who is None or account.identity is None or not who.is_again(account.identity)
+        ):
+            # Till the right one is seen to be back, also where nobody is signed in: who does next is not known.
+            return replace(account, state=STATE_NEEDS_LOGIN)
         if said.state == STATE_NEEDS_LOGIN:
             return replace(account, state=STATE_NEEDS_LOGIN, code=None)
-        who = said.identity
-        if account.code == CODE_OTHER_PERSON and (who is None or not who.is_same_as(account.identity)):
-            # Whoever was not to be signed in there still is, for all that is known.
-            return replace(account, state=STATE_NEEDS_LOGIN)
         if said.state == STATE_UNKNOWN:
             return replace(account, state=STATE_UNKNOWN)
         if account.login == LOGIN_SUBSCRIPTION and who is not None:

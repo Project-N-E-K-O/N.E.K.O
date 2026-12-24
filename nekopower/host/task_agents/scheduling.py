@@ -1121,6 +1121,12 @@ class SchedulingMixin:
             # What the session may do and is told of its role. One whose
             # preset cannot be used fails here, with the reason.
             template = await self._template_of(kept)
+            chosen = await self._chosen(commission.id) if commission.parent_id is not None else {}
+            session.asked_in, session.started_by = chosen.get("partner") is True, kept.parent_id or ""
+            if session.asked_in and chosen.get("seat") != "tree":
+                # Asked in to read, where whoever asked works itself: held to that whatever
+                # the user's own template of its preset allows (``partner_work.py``).
+                template = template.that_reads()
             # What this start opens it as is the preset read here, whatever it is changed to
             # while the start is under way: the runtime is told (``head_of``), and puts the head
             # of its requests together anew where the one it kept was made for another. Where
@@ -1234,9 +1240,7 @@ class SchedulingMixin:
             where = await self._destination_of(commission, kept, template, begun_in)
             capabilities = self._runtimes.capabilities(where.name)
             # A partner is asked in for what it is: the model its preset or its starter has is none of its (``partner_work.py``).
-            asked_in = commission.parent_id is not None and (await self._chosen(commission.id)).get("partner") is True
-            session.asked_in, session.started_by = asked_in, kept.parent_id or ""
-            if where.by == "owner" or asked_in:
+            if where.by == "owner" or session.asked_in:
                 if not choice.agent and not capabilities.per_session_model:
                     # It goes on where it was begun, with the model that runtime has.
                     choice = await self.role_models.agent()
