@@ -12,7 +12,7 @@
           <span class="alist__name"><span :title="accountName(each, words)">{{ accountName(each, words) }}</span><small v-if="each.identity?.plan">{{ each.identity.plan }}</small></span>
           <span class="alist__about">{{ aboutWords(each) }}</span>
         </div>
-        <span v-if="asking.has(each.id)" class="alist__state" role="status">{{ t('kinds.page.asking') }}</span>
+        <span v-if="asking.has(each.id) || waiting.has(each.id)" class="alist__state" role="status">{{ t(asking.has(each.id) ? 'kinds.page.asking' : 'kinds.page.waiting') }}</span>
         <span v-else-if="stateWords(each)" class="alist__state" :class="{ 'is-warn': isAmiss(each) }"><i class="nk-status-dot" :class="{ 'nk-status-dot--warn': isAmiss(each), 'nk-status-dot--ok': each.state === 'ok' && !spentUntil(each) }" />{{ stateWords(each) }}<button v-if="each.code === 'account_unconfirmed' && each.can.check" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" data-testid="account-check" @click="emit('act', 'check', each)"><span>{{ t('kinds.page.menu.check') }}</span></button></span>
         <div v-else class="alist__meters">
           <span v-for="meter in metersOf(each)" :key="meter.id" class="alist__meter">
@@ -21,7 +21,7 @@
           </span>
         </div>
         <button v-if="each.state === 'refused'" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" @click="emit('act', 'remove', each)"><span>{{ t('kinds.page.seen') }}</span></button>
-        <ActionMenu v-else :class="{ alist__wait: asking.has(each.id) }" :items="menuOf(each)" :label="t('kinds.page.menu.label')" size="sm" @select="emit('act', $event, each)" />
+        <ActionMenu v-else :class="{ alist__wait: asking.has(each.id) || waiting.has(each.id) }" :items="menuOf(each)" :label="t('kinds.page.menu.label')" size="sm" @select="emit('act', $event, each)" />
       </li>
     </ul>
     </div>
@@ -41,7 +41,7 @@ import type { KindRow } from '../summon/kindRow'
 import { useWords } from '../words'
 
 /** The user's sign-ins in one kind: a line each. Signing in is done in its own program, never here. */
-const props = defineProps<{ accounts: readonly KindAccount[]; ways: NonNullable<KindRow['accounts']>; /** Those whose program is being asked just now. */ asking: ReadonlySet<string> }>()
+const props = defineProps<{ accounts: readonly KindAccount[]; ways: NonNullable<KindRow['accounts']>; /** Those whose program is being asked just now. */ asking: ReadonlySet<string>; /** Those that wait for a program to end before they are changed. */ waiting: ReadonlySet<string> }>()
 const emit = defineEmits<{ add: []; act: [what: string, account: KindAccount] }>()
 const words = useWords()
 const { t } = words

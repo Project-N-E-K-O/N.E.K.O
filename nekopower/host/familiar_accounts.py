@@ -174,10 +174,11 @@ class FamiliarAccounts:
         await self._shown_changed(runtime, account_id)
         return account
 
-    async def remove(self, runtime: str, account_id: str) -> None:
-        """Remove an account; the rows of the sessions that work with it say so."""
-        await self.of(runtime).remove(runtime, account_id)
+    async def remove(self, runtime: str, account_id: str) -> list[str]:
+        """Remove an account; the rows of the sessions that work with it say so. Returns where what was put aside of its sessions is now."""
+        kept = await self.of(runtime).remove(runtime, account_id)
         await self._shown_changed(runtime, account_id)
+        return kept
 
     async def _shown_changed(self, runtime: str, account_id: str) -> None:
         using = await self._ledger.run(lambda conn: _using(conn, runtime, account_id))

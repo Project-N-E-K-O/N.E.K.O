@@ -65,7 +65,7 @@ const messages: KindsMessages = {
     resets: 'volta {when}', left: 'Resta',
     menu: { label: 'Mais', check: 'Verificar', signin: 'Fazer login de novo', key: 'Trocar a chave', rename: 'Mudar nome', remove: 'Excluir' },
     risk: 'Nada pode garantir que uma conta não seja banida',
-    asking: 'Perguntando', unasked: 'Não respondeu. Tente daqui a pouco', otherPerson: 'Era outra conta. Faça login de novo', unconfirmed: 'Ainda não se sabe quem fez login', badKey: 'A chave não funciona',
+    asking: 'Perguntando', waiting: 'Esperando um programa', unasked: 'Não respondeu. Tente daqui a pouco', otherPerson: 'Era outra conta. Faça login de novo', unconfirmed: 'Ainda não se sabe quem fez login', badKey: 'A chave não funciona',
     path: 'Local', version: 'Versão', needs: 'Versão mínima', inUse: 'Em uso por', familiars: '1 familiar | {count} familiares', help: 'Instruções oficiais',
     can: { images: 'Entende imagens', resume: 'Pode continuar depois de parar', noImages: 'Não vê imagens', heed: 'Atenção' },
     makeDefault: 'Dar a ele o que é novo', isDefault: 'O que é novo vai primeiro para ele',
@@ -101,7 +101,8 @@ const messages: KindsMessages = {
     urlHint: 'Só se usar um intermediário', optional: 'Opcional', asItWas: 'Vazio, fica como está',
     keep: 'Adicionar', save: 'Salvar', cancel: 'Cancelar', later: 'Depois', signedIn: 'Já fiz login',
     notYet: 'O login ainda não apareceu. Clique de novo quando terminar', unanswered: 'Não deu para saber se o login foi feito. É só experimentar',
-    remove: 'Excluir “{name}”', removeAbout: 'Só sai desta lista. Não encerra sua sessão no fornecedor',
+    remove: 'Excluir “{name}”', removeAbout: 'O login e as conversas guardadas nela são excluídos deste computador. Não encerra sua sessão no fornecedor', waiting: 'Esperando fechar um programa que está lendo as conversas dela. Pode levar uns três minutos',
+    removed: 'Excluída. O backup continua aí', kept: 'O backup de antes de compartilhar as conversas não foi excluído: pode ter conversas que não estão em outro lugar. Agora ele está aqui, e você pode excluir quando quiser',
     removeUsed: '{names} usa esta conta. Sem ela, a conversa não continua e a próxima tarefa vai travar | {names} usam esta conta. Sem ela, as conversas não continuam e a próxima tarefa vai travar', between: ', ',
   },
   /** Why the host would not, by its code. */

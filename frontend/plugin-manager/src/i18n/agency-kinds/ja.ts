@@ -65,7 +65,7 @@ const messages: KindsMessages = {
     resets: '{when}に戻る', left: '残り',
     menu: { label: 'その他', check: '確認する', signin: '再ログイン', key: 'キーを変える', rename: '名前を変える', remove: '削除' },
     risk: 'アカウントが停止されないと保証する方法はありません',
-    asking: '確認中', unasked: '確認できませんでした。少し待ってからもう一度どうぞ', otherPerson: '別のアカウントでした。もう一度ログインしてください', unconfirmed: '誰がログインしたか未確認', badKey: 'キーが使えません',
+    asking: '確認中', waiting: 'プログラムの終了待ち', unasked: '確認できませんでした。少し待ってからもう一度どうぞ', otherPerson: '別のアカウントでした。もう一度ログインしてください', unconfirmed: '誰がログインしたか未確認', badKey: 'キーが使えません',
     path: '場所', version: 'バージョン', needs: '必要なバージョン', inUse: '使っている子', familiars: '使い魔 {count} 匹', help: '公式の説明',
     can: { images: '画像がわかります', resume: '止まっても続きができます', noImages: '画像は見られません', heed: '気をつけること' },
     makeDefault: '新しい仕事を先に任せる', isDefault: '新しい仕事はまずこの子へ',
@@ -101,7 +101,8 @@ const messages: KindsMessages = {
     urlHint: '中継サービスを使うときだけ', optional: '省略できます', asItWas: '空欄なら変わりません',
     keep: '追加', save: '保存', cancel: 'キャンセル', later: 'あとで', signedIn: 'ログインしました',
     notYet: 'まだログインが確認できません。終わったらもう一度押してください', unanswered: 'ログインできたか確認できませんでした。そのまま使ってみてください',
-    remove: '「{name}」を削除', removeAbout: 'ここの登録だけを消します。提供元からはログアウトしません',
+    remove: '「{name}」を削除', removeAbout: 'このパソコンから、そのログインと、そのアカウントの会話も消えます。提供元からはログアウトしません', waiting: '会話を読んでいるプログラムの終了を待っています。長くて3分ほどかかります',
+    removed: '削除しました。バックアップは残っています', kept: '会話の共有を始める前のバックアップは消していません。ほかにはない会話が入っていることがあります。いまはここにあり、不要なら自分で消せます',
     removeUsed: '{names}が使っています。消すと元の会話を続けられず、次の用事で止まります', between: '、',
   },
   /** Why the host would not, by its code. */

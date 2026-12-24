@@ -65,7 +65,7 @@ const messages: KindsMessages = {
     resets: '{when}回來', left: '還剩',
     menu: { label: '更多', check: '查一下', signin: '重新登入', key: '換金鑰', rename: '改備註名', remove: '刪除' },
     risk: '沒有任何辦法保證帳號不被封',
-    asking: '正在問它', unasked: '沒問出來，過一會兒再試', otherPerson: '登成了別的帳號，要重新登入', unconfirmed: '還沒認出登的是誰', badKey: '金鑰用不了，換一個',
+    asking: '正在問它', waiting: '在等程式結束', unasked: '沒問出來，過一會兒再試', otherPerson: '登成了別的帳號，要重新登入', unconfirmed: '還沒認出登的是誰', badKey: '金鑰用不了，換一個',
     path: '位置', version: '版本', needs: '最低版本', inUse: '在用它的', familiars: '{count} 隻使魔', help: '官方安裝說明',
     can: { images: '看得懂圖片', resume: '停下以後還能接著辦', noImages: '看不了圖片', heed: '要留神' },
     makeDefault: '新活先交給它', isDefault: '新活先交給它',
@@ -101,7 +101,8 @@ const messages: KindsMessages = {
     urlHint: '用別家轉發時才填', optional: '可以不填', asItWas: '空著就不改',
     keep: '加上', save: '儲存', cancel: '取消', later: '先放著', signedIn: '登好了',
     notYet: '還沒看到登入，登完再按一次', unanswered: '沒查出來登沒登好，可以直接用用看',
-    remove: '刪除「{name}」', removeAbout: '只刪這裡的登記，不會替你在那一家登出',
+    remove: '刪除「{name}」', removeAbout: '它的登入和記在它名下的對話會一起刪掉，不會替你在那一家登出', waiting: '在等正讀著它對話的程式結束，最長三分鐘左右',
+    removed: '刪掉了，備份還在', kept: '共用對話前留的備份沒有刪，裡面可能有別處沒有的對話。現在放在這裡，不要了可以自己刪',
     removeUsed: '{names}在用它，刪了以後接不上原來的對話，下一件事會卡住', between: '、',
   },
   /** Why the host would not, by its code. */

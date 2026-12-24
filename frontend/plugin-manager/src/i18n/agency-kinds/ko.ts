@@ -65,7 +65,7 @@ const messages: KindsMessages = {
     resets: '{when} 채워짐', left: '남음',
     menu: { label: '더 보기', check: '확인하기', signin: '다시 로그인', key: '키 바꾸기', rename: '이름 바꾸기', remove: '삭제' },
     risk: '계정이 정지되지 않는다고 보장할 방법은 없어요',
-    asking: '확인하는 중', unasked: '확인하지 못했어요. 잠시 뒤에 다시 해 보세요', otherPerson: '다른 계정이에요. 다시 로그인해 주세요', unconfirmed: '누가 로그인했는지 아직 몰라요', badKey: '키를 쓸 수 없어요',
+    asking: '확인하는 중', waiting: '프로그램 종료 대기 중', unasked: '확인하지 못했어요. 잠시 뒤에 다시 해 보세요', otherPerson: '다른 계정이에요. 다시 로그인해 주세요', unconfirmed: '누가 로그인했는지 아직 몰라요', badKey: '키를 쓸 수 없어요',
     path: '위치', version: '버전', needs: '최소 버전', inUse: '사용 중', familiars: '사역마 {count}마리', help: '공식 설치 안내',
     can: { images: '그림을 볼 줄 알아요', resume: '멈춘 뒤에도 이어서 해요', noImages: '그림은 못 봐요', heed: '주의할 점' },
     makeDefault: '새 일을 먼저 맡기기', isDefault: '새 일은 먼저 이 아이에게',
@@ -101,7 +101,8 @@ const messages: KindsMessages = {
     urlHint: '다른 곳을 거칠 때만', optional: '비워 둬도 돼요', asItWas: '비워 두면 그대로예요',
     keep: '추가', save: '저장', cancel: '취소', later: '나중에', signedIn: '로그인했어요',
     notYet: '아직 로그인이 안 보여요. 끝나면 다시 눌러 주세요', unanswered: '로그인됐는지 확인하지 못했어요. 그냥 한번 써 보세요',
-    remove: '“{name}” 삭제', removeAbout: '여기 등록만 지워요. 제공사에서 로그아웃하지는 않아요',
+    remove: '“{name}” 삭제', removeAbout: '이 컴퓨터에서 그 로그인과 그 계정의 대화가 함께 지워져요. 제공사에서 로그아웃하지는 않아요', waiting: '대화를 읽고 있는 프로그램이 끝나기를 기다리고 있어요. 길면 3분쯤 걸려요',
+    removed: '지웠어요. 백업은 남아 있어요', kept: '대화를 같이 쓰기 전의 백업은 지우지 않았어요. 다른 곳에 없는 대화가 들어 있을 수 있어요. 지금은 여기에 있고, 필요 없으면 직접 지우면 돼요',
     removeUsed: '{names} 사용 중이에요. 지우면 원래 대화를 이어 갈 수 없고 다음 일이 막혀요', between: ', ',
   },
   /** Why the host would not, by its code. */

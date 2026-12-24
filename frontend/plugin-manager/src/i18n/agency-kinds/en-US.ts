@@ -65,7 +65,7 @@ const messages: KindsMessages = {
     resets: 'back {when}', left: 'Left',
     menu: { label: 'More', check: 'Check', signin: 'Sign in again', key: 'Change the key', rename: 'Rename', remove: 'Remove' },
     risk: 'Nothing can guarantee that an account will not be banned',
-    asking: 'Asking it', unasked: 'No answer. Try again in a while', otherPerson: 'That was a different account. Sign in again', unconfirmed: 'Not sure yet who signed in', badKey: 'The key does not work',
+    asking: 'Asking it', waiting: 'Waiting for a program', unasked: 'No answer. Try again in a while', otherPerson: 'That was a different account. Sign in again', unconfirmed: 'Not sure yet who signed in', badKey: 'The key does not work',
     path: 'Location', version: 'Version', needs: 'Needs at least', inUse: 'In use by', familiars: '1 familiar | {count} familiars', help: 'Official instructions',
     can: { images: 'Can look at pictures', resume: 'Can go on after a stop', noImages: 'Cannot look at pictures', heed: 'Mind this' },
     makeDefault: 'Give it new work first', isDefault: 'New work goes to it first',
@@ -101,7 +101,8 @@ const messages: KindsMessages = {
     urlHint: 'Only if you go through another service', optional: 'Optional', asItWas: 'Left empty, it stays as it is',
     keep: 'Add', save: 'Save', cancel: 'Cancel', later: 'Later', signedIn: 'Signed in',
     notYet: 'No sign-in seen yet. Press again when you are done', unanswered: 'We could not tell whether you are signed in. Just give it a try',
-    remove: 'Remove “{name}”', removeAbout: 'Only takes it off this list. You stay signed in with its maker',
+    remove: 'Remove “{name}”', removeAbout: 'Its sign-in and the conversations kept under it are deleted from this computer. You stay signed in with its maker', waiting: 'Waiting for a program that is reading its conversations to close. This can take around three minutes',
+    removed: 'Removed. The backup is still there', kept: 'The backup from before its sessions were shared was not deleted: it may hold conversations that are nowhere else. It is here now, and yours to delete',
     removeUsed: '{names} uses it. Without it, that conversation cannot go on and the next task will get stuck | {names} use it. Without it, those conversations cannot go on and their next task will get stuck', between: ', ',
   },
   /** Why the host would not, by its code. */

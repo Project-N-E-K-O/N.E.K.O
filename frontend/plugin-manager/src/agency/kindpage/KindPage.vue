@@ -35,7 +35,7 @@
             <BringIn :key="row.name" :row="row" :looking="looking" @look="look" />
           </template>
           <!-- Also where none of them holds: another may be signed in to again, or given a key. -->
-          <AccountList v-if="row.accounts && (canCome(state) || state === 'signin') && accounts.length" class="kpage__accounts" :accounts="accounts" :ways="row.accounts" :asking="asking" @add="desk!.start('add')" @act="act" />
+          <AccountList v-if="row.accounts && (canCome(state) || state === 'signin') && accounts.length" class="kpage__accounts" :accounts="accounts" :ways="row.accounts" :asking="asking" :waiting="waiting" @add="desk!.start('add')" @act="act" />
           <p v-if="standing === 'failed' && (canCome(state) || state === 'signin')" class="kpage__unread" role="status" data-testid="accounts-unread">{{ t('kinds.account.unread') }}<button type="button" @click="again">{{ t('turn.readAgain') }}</button></p>
         </div>
         <AgencyGuide class="kpage__her" :say="say" small="(max-width: 1240px), (max-height: 700px)" />
@@ -72,6 +72,7 @@ import { useWords } from '../words'
 import AccountDesk from './AccountDesk.vue'
 import AccountList from './AccountList.vue'
 import DshRemove from './DshRemove.vue'
+import { WAITS_MS } from './waits'
 
 /**
  * One kind: whether it is here, what it can and cannot do, the user's sign-ins in it, where its program is.
@@ -125,6 +126,8 @@ const state = computed(() => stateOf(row.value!))
 const { accounts, standing, take, again } = useAccounts(computed(() => (row.value && hasSignIns(row.value) ? row.value.name : null)))
 const desk = ref<InstanceType<typeof AccountDesk> | null>(null)
 const asking = reactive(new Set<string>())
+/** Those that cannot be changed before a program that reads what was said with them has ended. */
+const waiting = reactive(new Set<string>())
 const refused = (error: unknown) => ElMessage.error(refusedWords(error, words, tt, te).said)
 function changed(now: KindAccount[] | KindAccount) {
   take(now)
@@ -163,16 +166,24 @@ async function check(id: string, quiet = false) {
     asking.delete(id)
   }
 }
+const held = new Set<string>()
 async function act(what: string, account: KindAccount) {
   if (what === 'check') return check(account.id)
   if (what === 'key' || what === 'rename') return desk.value!.start(what, account)
   // One that was not taken has nothing left to lose.
   if (what === 'remove' && account.state !== 'refused') return desk.value!.start('remove', account)
+  if (held.has(account.id)) return
+  held.add(account.id)
+  const lasts = setTimeout(() => waiting.add(account.id), WAITS_MS)
   try {
     if (what === 'remove') changed((await removeAccount(props.kind, account.id)).accounts)
     else await desk.value!.signIn(account)
   } catch (error) {
     refused(error)
+  } finally {
+    clearTimeout(lasts)
+    held.delete(account.id)
+    waiting.delete(account.id)
   }
 }
 // The sign-in that was there before us is asked about once, as its page is opened, or once its program is here: until then nobody knows whether it holds.

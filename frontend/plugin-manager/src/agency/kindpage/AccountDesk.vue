@@ -1,10 +1,10 @@
 <template>
   <el-dialog v-model="open" :title="title" width="480px" append-to-body :close-on-click-modal="false" @opened="settle">
     <form ref="desk" class="desk" @submit.prevent="onEnter">
-      <template v-if="task === 'command'">
-        <p class="desk__say">{{ command!.then ? t('kinds.bring.signinThen', { then: command!.then }) : t('kinds.bring.signinHow') }}</p>
+      <template v-if="task === 'command' || task === 'kept'">
+        <p class="desk__say">{{ task === 'kept' ? t('kinds.desk.kept') : command!.then ? t('kinds.bring.signinThen', { then: command!.then }) : t('kinds.bring.signinHow') }}</p>
         <div class="desk__run">
-          <code class="desk__command nk-selectable">{{ command!.command }}</code>
+          <code class="desk__command nk-selectable">{{ toCopy }}</code>
           <button type="button" class="nk-winbtn desk__copy" :aria-label="t(copied ? 'kinds.bring.copied' : 'kinds.bring.copy')" :title="t(copied ? 'kinds.bring.copied' : 'kinds.bring.copy')" data-testid="account-copy" @click="copy"><NekoIcon :icon="copied ? iconCheck : iconCopy" :size="16" /></button>
         </div>
       </template>
@@ -33,16 +33,17 @@
         </section>
       </template>
       <p v-if="trouble" class="desk__trouble" role="alert" data-testid="account-trouble">{{ trouble }}</p>
+      <p v-else-if="waiting" class="desk__wait" role="status" data-testid="account-wait">{{ t('kinds.desk.waiting') }}</p>
     </form>
     <template #footer>
-      <el-button ref="leave" text @click="open = false">{{ t(task === 'command' ? 'kinds.desk.later' : 'kinds.desk.cancel') }}</el-button>
+      <el-button v-if="task !== 'kept'" ref="leave" text @click="open = false">{{ t(task === 'command' ? 'kinds.desk.later' : 'kinds.desk.cancel') }}</el-button>
       <el-button :type="task === 'remove' ? 'danger' : 'primary'" round :loading="busy" :disabled="!ready" data-testid="account-go" @click="go">{{ goWord }}</el-button>
     </template>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { iconCheck, iconCopy, iconInfo } from 'virtual:neko-icons'
@@ -53,6 +54,7 @@ import { accountName } from '../summon/accounts'
 import type { AccountKey, KindAccount } from '../summon/accounts'
 import { addKey, addSignIn, changeKey, checkAccount, removeAccount, renameAccount, signInAgain } from '../summon/client'
 import type { SignIn } from '../summon/client'
+import { WAITS_MS } from './waits'
 import type { KeyField, KindRow } from '../summon/kindRow'
 import { refusedWords } from '../summon/refused'
 import { useCopied } from '../useCopied'
@@ -61,9 +63,10 @@ import { useWords } from '../words'
 /**
  * Whatever is done about one of the user's sign-ins, or to add one: one dialog, one thing at a time.
  * There is no field for a password in it: signing in is done in the program's own window. A key is
- * handed to the host and never comes back.
+ * handed to the host and never comes back. `kept`: one was removed, and what was put aside of its
+ * sessions was not: where that is.
  */
-type Task = 'add' | 'command' | 'key' | 'rename' | 'remove'
+type Task = 'add' | 'command' | 'key' | 'rename' | 'remove' | 'kept'
 const props = defineProps<{ kind: string; ways: NonNullable<KindRow['accounts']>; accounts: readonly KindAccount[] }>()
 /** `stale`: something was changed, and what is there now is to be read. */
 const emit = defineEmits<{ changed: [now: KindAccount[] | KindAccount]; stale: [] }>()
@@ -80,18 +83,22 @@ const key = reactive<AccountKey>({})
 const busy = ref(false)
 const trouble = ref('')
 const command = ref<Pick<SignIn, 'command' | 'then'> | null>(null)
+const kept = ref<readonly string[]>([])
+/** What is to be copied: the command, or where the folders are. */
+const toCopy = computed(() => (task.value === 'kept' ? kept.value.join('\n') : command.value?.command ?? ''))
 /** The host wants it said first, whatever was reckoned here. */
 const wanted = ref(false)
 /** Another of the same kind by signing in: what that does and does not do is said before it is done. */
 const warned = computed(() => task.value === 'add' && way.value === 'subscription' && (wanted.value || props.accounts.some((each) => (each.login === 'subscription' && each.state !== 'refused') || (each.login === 'own' && each.state === 'ok'))))
 const title = computed(() => {
   if (task.value === 'command') return t('kinds.bring.signinTitle')
+  if (task.value === 'kept') return t('kinds.desk.removed')
   if (task.value === 'remove') return t('kinds.desk.remove', { name: accountName(one.value!, words) })
   if (task.value === 'add') return t('kinds.desk.add')
   return t(`kinds.page.menu.${task.value}`)
 })
 const goWord = computed(() => t(
-  task.value === 'command' ? 'kinds.desk.signedIn' : task.value === 'remove' ? 'kinds.page.menu.remove'
+  task.value === 'command' ? 'kinds.desk.signedIn' : task.value === 'kept' ? 'kinds.page.seen' : task.value === 'remove' ? 'kinds.page.menu.remove'
     : task.value !== 'add' ? 'kinds.desk.save' : way.value === 'key' ? 'kinds.desk.keep' : 'kinds.page.addSecond.go',
 ))
 /** Only what was filled in, and only what this kind takes. */
@@ -104,8 +111,17 @@ const usersOf = (each: KindAccount) => each.used_by.map((user) => strong(user.na
 
 /** Whichever was begun last has the dialog: what comes of an earlier one changes nothing here. */
 let turn = 0
+/** A program that reads what was said with one has to end before that one is changed, and that may take minutes: said once it lasts. */
+const waiting = ref(false)
+let patience: ReturnType<typeof setTimeout> | undefined
+function rest() {
+  clearTimeout(patience)
+  busy.value = waiting.value = false
+}
+// Gone from the page is put away as well.
+onBeforeUnmount(() => { anew() })
 function anew(): () => boolean {
-  busy.value = false
+  rest()
   const mine = ++turn
   return () => mine !== turn
 }
@@ -138,8 +154,13 @@ async function done(isOver: () => boolean): Promise<boolean> {
   const what = task.value
   if (task.value === 'add' && way.value === 'subscription') return begun(await addSignIn(props.kind, name.value.trim(), warned.value), isOver)
   if (task.value === 'remove') {
-    tell((await removeAccount(props.kind, id)).accounts, isOver)
-    return true
+    const left = await removeAccount(props.kind, id)
+    tell(left.accounts, isOver)
+    if (!left.kept?.length) return true
+    // Theirs, and nowhere else perhaps: where it is has to be told, also to whoever put this away.
+    if (isOver()) ElMessage({ message: `${t('kinds.desk.kept')} ${left.kept.join(' ')}`, duration: 0, showClose: true })
+    else [kept.value, task.value] = [left.kept, 'kept']
+    return isOver()
   }
   const { account } = await (task.value === 'add' ? addKey(props.kind, name.value.trim(), given.value)
     : task.value === 'key' ? changeKey(props.kind, id, given.value)
@@ -157,9 +178,11 @@ async function done(isOver: () => boolean): Promise<boolean> {
 }
 async function go() {
   if (busy.value || !ready.value) return
+  if (task.value === 'kept') return void (open.value = false)
   const what = task.value
   const isOver = anew()
   busy.value = true
+  if (what === 'remove' || what === 'key') patience = setTimeout(() => { waiting.value = true }, WAITS_MS)
   trouble.value = ''
   try {
     if (await done(isOver) && !isOver()) open.value = false
@@ -170,7 +193,7 @@ async function go() {
     if (code === 'account_confirm') wanted.value = true
     else trouble.value = said
   } finally {
-    if (!isOver()) busy.value = false
+    if (!isOver()) rest()
   }
 }
 const desk = ref<HTMLFormElement | null>(null)
@@ -189,7 +212,7 @@ const onEnter = () => { if (task.value === 'rename' || task.value === 'key') voi
 /** Before a field is filled in: nothing of one that has to be, when it is needed of the address. */
 const hintOf = (field: KeyField) => (task.value === 'key' ? t('kinds.desk.asItWas') : field.required ? '' : t(field.name === 'base_url' ? 'kinds.desk.urlHint' : 'kinds.desk.optional'))
 const { copied, copy: put } = useCopied()
-const copy = () => void put(command.value!.command)
+const copy = () => void put(toCopy.value)
 defineExpose({
   start,
   /** Signing in to one again: a window of its own, or the command for it here. */
@@ -206,6 +229,7 @@ defineExpose({
 <style scoped>
 .desk { display: grid; row-gap: 16px; padding-top: 2px; }
 .desk__say { margin: 0; color: var(--nk-ink); font: var(--nk-type-hint); font-size: var(--nk-fs-md); line-height: 1.7; letter-spacing: var(--nk-type-hint-track); }
+.desk__wait { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); line-height: 1.6; letter-spacing: var(--nk-type-hint-track); }
 .desk__run { position: relative; }
 .desk__copy { position: absolute; inset-block-start: 6px; inset-inline-end: 6px; }
 .desk__command { display: block; max-height: 132px; padding: 12px 48px 12px 16px; overflow: auto; border-radius: var(--nk-r-ctl); background: var(--nk-surface-sunken); color: var(--nk-ink); font: 400 12px/1.7 var(--nk-font-mono); letter-spacing: 0; overflow-wrap: anywhere; }

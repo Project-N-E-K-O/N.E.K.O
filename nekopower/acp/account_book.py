@@ -66,6 +66,7 @@ from nekopower.acp.accounts import (
 from nekopower.acp.catalog import KINDS, Found, Kind
 from nekopower.acp.errors import AcpUnavailable
 from nekopower.acp.standing import STATE_NEEDS_LOGIN, STATE_OK, STATE_UNKNOWN, Identity, Standing
+from nekopower.outside import sharing
 from utils.asyncio_executor import to_thread_through_cancellation
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,8 @@ _REGISTERED_ID = re.compile(r"acc_[0-9a-f]{8}")
 _GONE = ".gone"
 # And while its account is being removed: put back or given over to be removed, by what becomes of the record.
 _LEAVING = ".leaving"
+# Where what was put aside of its sessions goes then (``sharing.py``), beside the directories of the others. Nobody removes that.
+_STAYED = "before-sharing"
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,10 +283,21 @@ def _settle_leaving(root: Path, registered: Collection[str]) -> None:
             logger.warning("an account's directory was left half removed (%s)", type(exc).__name__)
 
 
+def _carry_off(directory: Path) -> list[str]:
+    """Move what was put aside of an account's sessions out of its directory; returns where it is now. Raises ``OSError``. Blocking."""
+    account = _REGISTERED_ID.match(directory.name)
+    name = account.group() if account else directory.name
+    moved = [str(path) for path in sharing.carry_off(directory, directory.parent / _STAYED / name)]
+    if moved:
+        logger.info("what was put aside of a removed account's sessions stays: %s", ", ".join(moved))
+    return moved
+
+
 def _remove_set_aside(root: Path) -> None:
     """Remove every directory that was set aside; one that cannot be is tried again next time. Blocking.
 
     What a link in it leads to stays: ``rmtree`` removes a link, a junction as well, and does not follow it.
+    So does what was put aside of its sessions, or nothing of it is removed.
     """
     def clear_read_only(function: Callable[[str], Any], path: str, _info: Any) -> None:
         os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
@@ -295,6 +309,7 @@ def _remove_set_aside(root: Path) -> None:
         return
     for path in found:
         try:
+            _carry_off(Path(path))
             shutil.rmtree(path, onerror=clear_read_only)
         except OSError as exc:
             logger.info("what a removed account left cannot be removed yet (%s)", type(exc).__name__)
@@ -912,15 +927,19 @@ class AccountBook:
             return False
         return True
 
-    async def remove(self, runtime: str, account_id: str) -> None:
-        """Remove an account, its directory and its key. Nobody is signed out with its maker."""
+    async def remove(self, runtime: str, account_id: str) -> list[str]:
+        """Remove an account, its directory and its key. Nobody is signed out with its maker.
+
+        Returns where the folders are now that were put aside as its sessions
+        came to be shared: there may be some in them that are nowhere else.
+        """
         self._ways(runtime)
         async with self._change_of(runtime, account_id):
             await self._free(runtime, account_id)
             await self._end_processes(runtime, account_id)
-            await self._take_away(runtime, account_id)
+            return await self._take_away(runtime, account_id)
 
-    async def _take_away(self, runtime: str, account_id: str) -> None:
+    async def _take_away(self, runtime: str, account_id: str) -> list[str]:
         """Take an account's directory, record and key away, or none of them: where the record stays, nothing need be written to undo it."""
         directory = self._root() / account_id
         # (Not among those that are to be removed yet: another account's removal clears these away.)
@@ -930,19 +949,25 @@ class AccountBook:
             with contextlib.suppress(FileNotFoundError):
                 os.rename(source, target)
 
-        def clear() -> None:
+        def clear() -> list[str]:
+            stayed: list[str] = []
             with contextlib.suppress(OSError):
+                # (Here, where nobody else clears it away: whoever removed it is to be told.)
+                stayed = _carry_off(leaving) if leaving.exists() else []
                 _set_aside(leaving)
             _remove_set_aside(leaving.parent)
+            return stayed
 
-        async def see_through() -> None:
+        async def see_through() -> list[str]:
             # The account is gone: what cannot be taken away now is as the host starts again (``_read_table``).
+            stayed: list[str] = []
             try:
                 await self._put_key(account_id, None)
             except (OSError, AccountRefused) as exc:
                 logger.warning("the key of a removed account could not be taken away yet (%s)", type(exc).__name__)
             finally:
-                await asyncio.to_thread(clear)
+                stayed = await asyncio.to_thread(clear)
+            return stayed
 
         try:
             try:
@@ -957,7 +982,7 @@ class AccountBook:
             else:
                 await see_through()
             raise
-        await see_through()
+        return await see_through()
 
     # -- working with one ----------------------------------------------------
 

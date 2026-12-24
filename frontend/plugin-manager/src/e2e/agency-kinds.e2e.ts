@@ -65,12 +65,17 @@ test('a second account is signed in to in its own window, and is there to pick o
   await expect(page.locator('.alist__row').filter({ hasText: '自己的' })).toHaveCount(1)
 
   await page.locator('.alist__row').filter({ hasText: '自己的' }).locator('.action-menu__trigger').click()
+  mock.state.kinds!.kept = ['C:\\Users\\me\\AppData\\Local\\N.E.K.O\\state\\familiar_accounts\\before-sharing\\acc_0a1b2c3d\\projects.before-sharing']
   await page.locator('[data-action="remove"]').click()
   await expect(page.locator('.el-dialog')).toContainText('不会替你在那一家退出登录')
   // An Enter leaves it as it is.
   await expect(page.locator('.el-dialog__footer button').first()).toBeFocused()
   await page.getByTestId('account-go').click()
   await expect(page.locator('.alist__row')).toHaveCount(3)
+  // What was put aside of its sessions is not gone with it, and where it is stays until it was read.
+  await expect(page.locator('.desk__command')).toContainText('before-sharing')
+  await page.getByTestId('account-go').click()
+  await expect(page.locator('.el-dialog')).toHaveCount(0)
 })
 
 test('what one could not go on with for its account is given to another, with an account that is not used up', async ({ page }) => {

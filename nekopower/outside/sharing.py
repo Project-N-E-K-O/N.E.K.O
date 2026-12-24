@@ -44,6 +44,7 @@ import errno
 import filecmp
 import logging
 import os
+import re
 import shutil
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -54,6 +55,8 @@ logger = logging.getLogger(__name__)
 
 # What a folder that was put aside is called from then on.
 KEPT = ".before-sharing"
+# And all that is left beside those of an account for the user to find: that, and what was in the way as a link was made again.
+_STAYS = re.compile(r".+\.(?:before-sharing|parting)(?:-\d+)?")
 
 
 @dataclass(slots=True)
@@ -420,6 +423,26 @@ def _join_again(link: Path, target: Path) -> str:
     except OSError:
         logger.warning("a folder of sessions could not be linked again: %s", link, exc_info=True)
     return str(aside) if aside.exists() else ""
+
+
+def carry_off(home: Path, place: Path) -> list[Path]:
+    """Move what was put aside for an account out of its directory, which is about to be removed; returns where it is now.
+
+    There may be sessions in it that went nowhere else. Raises ``OSError``
+    where one cannot be moved, or looked for: the directory is to stay then.
+    """
+    found: list[Path] = []
+    for here, folders, _files in _walk(home):
+        aside = [name for name in folders if _STAYS.fullmatch(name)]
+        # (What is below one goes with it.)
+        folders[:] = [name for name in folders if name not in aside]
+        found.extend(here / name for name in aside)
+    moved: list[Path] = []
+    for folder in found:
+        place.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.rename(folder, target := _free(place / folder.name, ""))
+        moved.append(target)
+    return moved
 
 
 def _leads_to(link: Path, target: Path) -> bool:

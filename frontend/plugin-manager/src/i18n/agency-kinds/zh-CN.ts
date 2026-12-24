@@ -65,7 +65,7 @@ const messages = {
     resets: '{when}回来', left: '还剩',
     menu: { label: '更多', check: '查一下', signin: '重新登录', key: '换密钥', rename: '改备注名', remove: '删除' },
     risk: '没有任何办法保证账号不被封',
-    asking: '正在问它', unasked: '没问出来，过一会儿再试', otherPerson: '登成了别的账号，要重新登录', unconfirmed: '还没认出登的是谁', badKey: '密钥用不了，换一个',
+    asking: '正在问它', waiting: '在等程序退出', unasked: '没问出来，过一会儿再试', otherPerson: '登成了别的账号，要重新登录', unconfirmed: '还没认出登的是谁', badKey: '密钥用不了，换一个',
     path: '位置', version: '版本', needs: '最低版本', inUse: '在用它的', familiars: '{count} 只使魔', help: '官方安装说明',
     can: { images: '看得懂图片', resume: '停下以后还能接着办', noImages: '看不了图片', heed: '要留神' },
     makeDefault: '新活先交给它', isDefault: '新活先交给它',
@@ -102,7 +102,8 @@ const messages = {
     urlHint: '用别家转发时才填', optional: '可以不填', asItWas: '空着就不改',
     keep: '加上', save: '保存', cancel: '取消', later: '先放着', signedIn: '登好了',
     notYet: '还没看到登录，登完再按一次', unanswered: '没查出来登没登好，可以直接用着试试',
-    remove: '删除「{name}」', removeAbout: '只删这里的登记，不会替你在那一家退出登录',
+    remove: '删除「{name}」', removeAbout: '它的登录和记在它名下的对话会一起删掉，不会替你在那一家退出登录', waiting: '在等正读着它对话的程序退出，最长三分钟左右',
+    removed: '删掉了，备份还在', kept: '共用会话前留的备份没有删，里面可能有别处没有的对话。现在放在这里，不要了可以自己删',
     removeUsed: '{names}在用它，删了以后接不上原来的对话，下一件事会卡住', between: '、',
   },
   /** Why the host would not, by its code. */

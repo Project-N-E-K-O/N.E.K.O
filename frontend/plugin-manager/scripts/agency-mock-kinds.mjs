@@ -58,7 +58,7 @@ function changeAccounts(kinds, name, id, does, method, body, refuse) {
   if (method === 'DELETE') {
     kinds.accounts[name] = accounts.filter((each) => each !== account)
     ways.count = kinds.accounts[name].length
-    return [{ success: true, accounts: kinds.accounts[name], default: 'own' }]
+    return [{ success: true, accounts: kinds.accounts[name], default: 'own', kept: kinds.kept ?? [] }]
   }
   if (method === 'PATCH') account.name = body.name || account.identity?.email || ''
   else if (does === 'login' && account.login !== 'key') return begun(account)

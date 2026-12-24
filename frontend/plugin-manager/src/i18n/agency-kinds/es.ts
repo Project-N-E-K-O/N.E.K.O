@@ -65,7 +65,7 @@ const messages: KindsMessages = {
     resets: 'vuelve {when}', left: 'Queda',
     menu: { label: 'Más', check: 'Comprobar', signin: 'Iniciar sesión otra vez', key: 'Cambiar la clave', rename: 'Cambiar nombre', remove: 'Eliminar' },
     risk: 'Nada puede garantizar que no bloqueen una cuenta',
-    asking: 'Preguntándole', unasked: 'No respondió. Prueba dentro de un rato', otherPerson: 'Era otra cuenta. Inicia sesión otra vez', unconfirmed: 'Aún no se sabe quién inició sesión', badKey: 'La clave no sirve',
+    asking: 'Preguntándole', waiting: 'Esperando a un programa', unasked: 'No respondió. Prueba dentro de un rato', otherPerson: 'Era otra cuenta. Inicia sesión otra vez', unconfirmed: 'Aún no se sabe quién inició sesión', badKey: 'La clave no sirve',
     path: 'Ubicación', version: 'Versión', needs: 'Versión mínima', inUse: 'Lo usan', familiars: '1 familiar | {count} familiares', help: 'Instrucciones oficiales',
     can: { images: 'Entiende imágenes', resume: 'Puede seguir tras una pausa', noImages: 'No ve imágenes', heed: 'Ten en cuenta' },
     makeDefault: 'Darle antes lo nuevo', isDefault: 'Lo nuevo va primero a él',
@@ -101,7 +101,8 @@ const messages: KindsMessages = {
     urlHint: 'Solo si usas un intermediario', optional: 'Opcional', asItWas: 'Si lo dejas vacío, no cambia',
     keep: 'Añadir', save: 'Guardar', cancel: 'Cancelar', later: 'Más tarde', signedIn: 'Ya inicié sesión',
     notYet: 'Aún no se ve la sesión. Pulsa otra vez cuando termines', unanswered: 'No hemos podido saber si has iniciado sesión. Pruébalo directamente',
-    remove: 'Eliminar «{name}»', removeAbout: 'Solo se quita de esta lista. No cierra tu sesión con el proveedor',
+    remove: 'Eliminar «{name}»', removeAbout: 'Se borran de este equipo su inicio de sesión y las conversaciones guardadas con ella. No cierra tu sesión con el proveedor', waiting: 'Esperando a que se cierre un programa que está leyendo sus conversaciones. Puede tardar unos tres minutos',
+    removed: 'Eliminada. La copia sigue ahí', kept: 'No se borró la copia de seguridad de antes de compartir sus conversaciones: puede tener algunas que no están en otro sitio. Ahora está aquí, y puedes borrarla tú',
     removeUsed: 'La usa {names}. Sin ella no podrá seguir su conversación y su próxima tarea se atascará | La usan {names}. Sin ella no podrán seguir sus conversaciones y su próxima tarea se atascará', between: ', ',
   },
   /** Why the host would not, by its code. */

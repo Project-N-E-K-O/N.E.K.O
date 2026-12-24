@@ -512,10 +512,14 @@ def build_console_router(
 
     @router.delete("/runtimes/{name}/accounts/{account_id}")
     async def remove_account(name: str, account_id: str) -> dict[str, Any]:
-        """Remove an account with its directory and its key. Nobody is signed out with its maker."""
+        """Remove an account with its directory and its key. Nobody is signed out with its maker.
+
+        ``kept``: where the folders are now that were put aside as its sessions
+        came to be shared. There may be some in them that are nowhere else.
+        """
         async def remove(accounts: Any, _book: Any) -> dict[str, Any]:
-            await accounts.remove(name, account_id)
-            return await accounts.listing(name, outside=nearby())
+            kept = await accounts.remove(name, account_id)
+            return {**await accounts.listing(name, outside=nearby()), "kept": kept}
 
         return await with_accounts(name, remove)
 

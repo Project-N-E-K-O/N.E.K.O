@@ -631,11 +631,11 @@ describe('the page of a kind', () => {
   })
   it('says once what cannot be had of it, and whose twin a refused sign-in is', () => {
     const ways = (name: string) => rowOf(name).accounts!
-    show(AccountList, { accounts: ACCOUNTS.codebuddy, ways: { ...ways('codebuddy'), key: false }, asking: new Set() })
+    show(AccountList, { accounts: ACCOUNTS.codebuddy, ways: { ...ways('codebuddy'), key: false }, asking: new Set(), waiting: new Set() })
     expect(document.querySelector('.alist__head')!.textContent).toContain('这一种不报额度 · 它的登录是全机一份，分不开')
     expect(at('account-add')).toBeNull()
     unmount!()
-    show(AccountList, { accounts: ACCOUNTS['claude-code'], ways: ways('claude-code'), asking: new Set() })
+    show(AccountList, { accounts: ACCOUNTS['claude-code'], ways: ways('claude-code'), asking: new Set(), waiting: new Set() })
     expect(at('account-add')).not.toBeNull()
     expect(document.querySelector('[data-state="refused"]')!.textContent).toContain('和「本机原来的登录」是同一个号')
   })
