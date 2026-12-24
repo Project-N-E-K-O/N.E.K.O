@@ -51,6 +51,7 @@ STATE_UNKNOWN = "unknown"
 AUTH_STATUS = "auth/status"
 QUOTA_STATUS = "quota/status"
 QUOTA_UPDATE = "quota/status_update"
+AUTH_UPDATE = "auth/status_update"
 
 # Codes an agent answers with (ACP): not signed in, and the account has nothing left.
 AUTH_REQUIRED = -32000
@@ -61,6 +62,8 @@ _POOLS_MAX = 12
 _METERS_MAX = 12
 _POOL_STATES = frozenset({"available", "exhausted", "unavailable"})
 _METER_STATES = frozenset({"ok", "warning", "exceeded"})
+# How long an agent that does not know yet who is signed in is given to say it after all, in seconds.
+_LATE_SECONDS = 10.0
 # How long the end of a process asked something is waited for before it is killed, in seconds.
 _CLOSE_SECONDS = 3.0
 
@@ -203,7 +206,10 @@ def _read_meter(meter: Mapping[str, Any]) -> dict[str, Any] | None:
 
 
 def read_quota(answer: Any) -> list[dict[str, Any]] | None:
-    """Read an answer to ``quota/status`` (or an update of it) as what a page shows; None where it tells nothing."""
+    """Read an answer to ``quota/status`` (or an update of it) as what a page shows; None where it tells nothing.
+
+    A pool of which nothing is said but its name is left out.
+    """
     pools = answer.get("pools") if isinstance(answer, Mapping) else None
     if not isinstance(pools, list):
         return None
@@ -213,17 +219,32 @@ def read_quota(answer: Any) -> list[dict[str, Any]] | None:
         if name is None:
             continue
         state = pool.get("state")
-        meters = pool.get("meters")
-        read.append({
-            "id": name,
-            "label": _text(pool.get("label")),
-            "state": state if isinstance(state, str) and state in _POOL_STATES else None,
-            "meters": [
-                shown for meter in (meters if isinstance(meters, list) else [])[:_METERS_MAX]
-                if isinstance(meter, Mapping) and (shown := _read_meter(meter)) is not None
-            ],
-        })
+        state = state if isinstance(state, str) and state in _POOL_STATES else None
+        given = pool.get("meters")
+        meters = [
+            shown for meter in (given if isinstance(given, list) else [])[:_METERS_MAX]
+            if isinstance(meter, Mapping) and (shown := _read_meter(meter)) is not None
+        ]
+        if state is not None or meters:
+            read.append({"id": name, "label": _text(pool.get("label")), "state": state, "meters": meters})
     return read[:_POOLS_MAX] or None
+
+
+def told_since(had: Mapping[str, Any] | None, pools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return what is left of a quota with what an agent told of it since: of the pools it did not name, what was known stays.
+
+    A process tells of what it came across itself, which need not be all there is.
+    """
+    known = had.get("pools") if had is not None else None
+    now = {pool["id"]: pool for pool in known if isinstance(pool, Mapping) and "id" in pool} if isinstance(known, list) else {}
+    now.update((pool["id"], pool) for pool in pools)
+    return list(now.values())[:_POOLS_MAX]
+
+
+def back_at(pools: list[dict[str, Any]] | None) -> float | None:
+    """Return when an account that has nothing left has something again, as what was read of its quota says; None where it does not."""
+    used_up = [meter for pool in pools or () if pool["state"] == "exhausted" for meter in pool["meters"]]
+    return max((meter["resets_at"] for meter in used_up if meter["status"] == "exceeded" and meter["resets_at"]), default=None)
 
 
 def quota_gone(error: AcpError) -> dict[str, Any] | None:
@@ -242,20 +263,32 @@ async def ask(
     Never raises for what the agent does or fails to do: what it did not say
     is not known. ``now`` is written down as when the quota was read;
     ``timeout`` is for all of it together, in seconds, without the end of
-    the process.
+    the process. An agent may answer before it has found out who is signed in
+    (Codex does: that it does not know), and tell so once it has
+    (``auth/status_update``): that is waited for.
     """
+    late: asyncio.Queue[tuple[str, Identity | None]] = asyncio.Queue()
+
+    def told(method: str, params: Any) -> None:
+        if method == AUTH_UPDATE:
+            late.put_nowait(read_auth(params))
+
     async def refuse(method: str, params: dict[str, Any]) -> dict[str, Any] | None:
         del method, params
         # No session is open: there is nothing it could rightly ask.
         return None
 
-    connection = AcpConnection(on_notification=lambda method, params: None, on_request=refuse)
+    connection = AcpConnection(on_notification=told, on_request=refuse)
     state, identity, pools = STATE_UNKNOWN, None, None
     try:
         async with asyncio.timeout(timeout):
             await connection.open(argv, cwd=cwd, env=env)
             negotiate(await connection.request("initialize", initialize_params()))
             state, identity = read_auth(await connection.request(AUTH_STATUS, {}))
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(_LATE_SECONDS):
+                    while state == STATE_UNKNOWN:
+                        state, identity = await late.get()
             if quota and state == STATE_OK:
                 pools = read_quota(await connection.request(QUOTA_STATUS, {}))
     except AcpClosed:

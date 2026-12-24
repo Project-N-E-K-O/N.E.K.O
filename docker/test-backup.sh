@@ -48,6 +48,7 @@ make_home() {
     printf 'ledger\n'    > "$state/nekopower/ledger.db"
     printf '{}\n'        > "$state/nekopower/role_models.json"
     printf '{}\n'        > "$state/nekopower/usage_limit.json"
+    printf '{}\n'        > "$state/nekopower/work_limit.json"
     printf '{}\n'        > "$state/nekopower/runtimes.json"
     printf '{}\n'        > "$state/nekopower/landing.json"
     printf '{}\n'        > "$state/nekopower/storage.json"
@@ -117,6 +118,7 @@ if sh "$BACKUP" --home "$WORK/t2home" --out "$WORK/t2out" --no-stop >"$WORK/t2.l
                     .local/share/N.E.K.O/nekopower/ledger.db \
                     .local/share/N.E.K.O/nekopower/role_models.json \
                     .local/share/N.E.K.O/nekopower/usage_limit.json \
+                    .local/share/N.E.K.O/nekopower/work_limit.json \
                     .local/share/N.E.K.O/nekopower/runtimes.json \
                     .local/share/N.E.K.O/nekopower/landing.json \
                     .local/share/N.E.K.O/nekopower/storage.json \

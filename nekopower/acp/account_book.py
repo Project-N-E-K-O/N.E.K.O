@@ -894,11 +894,12 @@ class AccountBook:
 
         def noted(account: Account) -> Account:
             had = account.quota
-            if had is not None and had.get("pools") == pools:
+            left = standings.told_since(had, pools)
+            if had is not None and had.get("pools") == left:
                 read_at = had.get("read_at")
                 if isinstance(read_at, (int, float)) and 0 <= now - read_at < _QUOTA_WRITE_SECONDS:
                     return account
-            return replace(account, quota={"read_at": now, "pools": pools})
+            return replace(account, quota={"read_at": now, "pools": left})
 
         with contextlib.suppress(AccountRefused):
             await self._update(runtime, account_id, noted)

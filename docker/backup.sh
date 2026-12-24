@@ -106,6 +106,7 @@ nekopower/plugin_short_descriptions.json
 nekopower/model_capabilities.json
 nekopower/role_models.json
 nekopower/usage_limit.json
+nekopower/work_limit.json
 nekopower/runtimes.json
 nekopower/landing.json
 nekopower/storage.json

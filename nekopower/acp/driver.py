@@ -81,7 +81,16 @@ from nekopower.acp.connection import METHOD_NOT_FOUND, AcpClosed, AcpConnection,
 from nekopower.acp.errors import AcpSessionUnread, AcpUnavailable
 from nekopower.acp.permissions import CallFacts, calls_in_code, given_to, host_name_of, unsaid
 from nekopower.acp.standing import AUTH_REQUIRED as _AUTH_REQUIRED
-from nekopower.acp.standing import AUTH_STATUS, QUOTA_UPDATE, STATE_NEEDS_LOGIN, quota_gone, read_auth
+from nekopower.acp.standing import (
+    AUTH_STATUS,
+    QUOTA_STATUS,
+    QUOTA_UPDATE,
+    STATE_NEEDS_LOGIN,
+    back_at,
+    quota_gone,
+    read_auth,
+    read_quota,
+)
 from nekopower.runtime import protocol
 from nekopower.runtime.host import HostBridge, NoHost
 from nekopower.runtime.protocol import EventSink
@@ -99,6 +108,8 @@ _INVALID_PARAMS = -32602
 _RESOURCE_NOT_FOUND = -32002
 # How long an agent that opens a session though nobody is signed in may take to say whether someone is.
 _SIGNED_IN_SECONDS = 15.0
+# How long one that refused a turn for want of quota may take to say when there is some again.
+_BACK_AT_SECONDS = 10.0
 _IDLE_POLL_SECONDS = 1.0
 # How long ``shutdown`` lets sessions on their way in finish starting before it gives them up.
 _SHUTDOWN_OPENING_WAIT_SECONDS = 5.0
@@ -623,11 +634,25 @@ class AcpRuntime:
         account = session.spec.account or _OWN_ACCOUNT
         gone = quota_gone(error)
         if gone is not None:
+            if gone["resets_at"] is None:
+                gone["resets_at"] = await self._quota_back_at(session, account)
             return "account_quota", {"account": account, **gone}
         if error.code != _AUTH_REQUIRED:
             return None, {}
         await self._not_signed_in(session)
         return "account_needs_login", {"account": account}
+
+    async def _quota_back_at(self, session: AcpSession, account: str) -> float | None:
+        """Ask an agent that refused a turn for want of quota, and did not say until when, what is left; no model is asked."""
+        assert self._accounts is not None and self._kind is not None
+        if session.process is None:
+            return None
+        try:
+            answer = await session.process.connection.request(QUOTA_STATUS, {}, timeout=_BACK_AT_SECONDS)
+        except (AcpClosed, AcpError, asyncio.TimeoutError):
+            return None
+        await self._tell_accounts(self._accounts.note_quota(self._kind.id, account, answer))
+        return back_at(read_quota(answer))
 
     async def _not_signed_in(self, session: AcpSession) -> None:
         if session.process is not None:

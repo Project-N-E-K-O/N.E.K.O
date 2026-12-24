@@ -25,6 +25,7 @@ the shapes the agents of the catalog take (design ``02``, section 12):
 * ``FAKE_ACP_ACCOUNT``: a directory it keeps a sign-in in: ``who.json`` is
   what it answers when asked who is signed in (nobody, without that file),
   ``quota.json`` what is left. Without the variable it knows neither question.
+  With ``late`` there, it answers that it does not know who is signed in, and tells it a moment later.
 * ``FAKE_ACP_STEPS``: the steps (a JSON list, as below) of a prompt that has none.
 * ``FAKE_ACP_ECHO_SECONDS``: how long a prompt without steps takes.
 * ``FAKE_ACP_FAIL_FIRST=1``: the first prompt without steps it is sent
@@ -450,9 +451,14 @@ def dispatch(method: str, params: dict[str, Any]) -> dict[str, Any]:
         record(method)
         name, nothing = ("who.json", {"state": "unauthenticated"}) if method == "auth/status" else ("quota.json", {"pools": []})
         try:
-            return json.loads((Path(os.environ["FAKE_ACP_ACCOUNT"]) / name).read_text(encoding="utf-8"))
+            answer = json.loads((Path(os.environ["FAKE_ACP_ACCOUNT"]) / name).read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return nothing
+            answer = nothing
+        if method == "auth/status" and (Path(os.environ["FAKE_ACP_ACCOUNT"]) / "late").exists():
+            for said in ({"state": "unknown"}, answer):
+                threading.Timer(0.1, send, [{"jsonrpc": "2.0", "method": "auth/status_update", "params": said}]).start()
+            return {"state": "unknown"}
+        return answer
     if method in ("session/new", "session/resume", "session/load"):
         cwd = params["cwd"]
         if not os.path.isabs(cwd):

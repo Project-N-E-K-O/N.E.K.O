@@ -361,6 +361,11 @@ async def test_what_is_left_is_written_down_as_the_agent_tells_it(desk: Desk) ->
     assert (desk.root / "accounts.json").stat().st_mtime_ns == written
     await desk.book.note_quota(KIND, account.id, {"pools": [{"poolId": "p", "state": "exhausted"}]})
     assert (await desk.book.account(KIND, account.id)).quota["pools"][0]["state"] == "exhausted"
+    # What a process tells of is what it came across: what is known of the others stays, and a bare name says nothing.
+    await desk.book.note_quota(KIND, account.id, {"pools": [{"poolId": "q", "state": "available"}, {"poolId": "r", "meters": []}]})
+    assert [(pool["id"], pool["state"]) for pool in (await desk.book.account(KIND, account.id)).quota["pools"]] == [
+        ("p", "exhausted"), ("q", "available"),
+    ]
     # Nothing that tells nothing, and nothing for one that is gone.
     await desk.book.note_quota(KIND, account.id, {"pools": []})
     await desk.book.note_quota(KIND, "acc_00000000", told)
@@ -387,7 +392,9 @@ def test_the_command_to_paste_keeps_what_a_shell_would_take_for_its_own() -> Non
 
 
 @pytest.mark.integration_serial
-async def test_two_accounts_of_one_kind_are_asked_at_once_and_each_says_its_own(tmp_path: Path) -> None:
+@pytest.mark.parametrize("late", [False, True])
+async def test_two_accounts_of_one_kind_are_asked_at_once_and_each_says_its_own(tmp_path: Path, late: bool) -> None:
+    """Also where it does not know yet when it is asked, and tells it a moment later, as Codex does."""
     from nekopower.acp.standing import ask
 
     desk = Desk(
@@ -400,6 +407,8 @@ async def test_two_accounts_of_one_kind_are_asked_at_once_and_each_says_its_own(
     for name in ("a", "b"):
         begun = await desk.book.add_subscription(KIND, understood=True)
         names[begun.account.id] = f"{name}@example.com"
+        if late:
+            (desk.directory(begun.account.id) / "late").touch()
         (desk.directory(begun.account.id) / "who.json").write_text(
             json.dumps({"state": "authenticated", "accounts": [{"email": names[begun.account.id]}]}), encoding="utf-8",
         )

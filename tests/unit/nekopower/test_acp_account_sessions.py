@@ -210,3 +210,23 @@ async def test_the_processes_of_an_account_are_let_go_of_and_those_of_the_others
     again = await at.started(make_spec(tmp_path, "s1", account=one))
     assert again["type"] == "started" and again["resumed"] is True
     assert [row["env"]["FAKE_ACP_SEEN_KEY"] for row in at.record("initialize")].count("key-one") == 2
+
+
+async def test_when_a_quota_is_back_is_asked_where_the_refusal_does_not_say(desk, tmp_path: Path) -> None:
+    """Codex refuses the turn with no time to it, and says it when it is asked what is left."""
+    at = desk()
+    account = await at.with_key("key-one")
+    meter = {"meterId": "primary", "usedPercent": 100, "status": "exceeded"}
+    left = {"pools": [
+        {"poolId": "plan", "state": "exhausted", "meters": [
+            {**meter, "resetsAt": "2027-01-15T07:00:00Z"}, {**meter, "meterId": "week", "resetsAt": "2027-01-15T08:00:00Z"},
+            {"meterId": "other", "usedPercent": 3, "status": "ok", "resetsAt": "2027-02-01T08:00:00Z"},
+        ]},
+        {"poolId": "credits", "state": "exhausted", "meters": [{"meterId": "balance", "status": "exceeded"}]},
+    ]}
+    await at.started(make_spec(tmp_path, account=account))
+    (at.root / account / "quota.json").write_text(json.dumps(left), encoding="utf-8")
+    ended = await at.run("s1", "!error " + json.dumps({"code": -32003, "message": "over", "data": {"poolId": "credits"}}))
+    # Once the last of what is used up is back: not when something else begins anew.
+    assert ended["params"] == {"account": account, "resets_at": 1800000000.0}
+    assert [pool["id"] for pool in (await at.book.account(KIND.id, account)).quota["pools"]] == ["plan", "credits"]

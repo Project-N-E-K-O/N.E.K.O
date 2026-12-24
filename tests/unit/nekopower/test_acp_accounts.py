@@ -109,9 +109,8 @@ def test_who_is_signed_in_is_read_as_the_protocol_has_it() -> None:
 
 def test_what_is_left_is_read_as_the_protocol_has_it() -> None:
     pools = read_quota(CODEX_QUOTA)
-    assert [pool["id"] for pool in pools] == ["codex", "other"] and pools[1] == {
-        "id": "other", "label": None, "state": None, "meters": [],
-    }
+    # Of "other" nothing can be read but its name: left out.
+    assert [pool["id"] for pool in pools] == ["codex"]
     first, second = pools[0]["meters"]
     assert first == {
         "id": "primary", "label": None, "used_percent": 42.0, "window": "PT5H", "resets_at": 1798106400.0, "status": "ok",
