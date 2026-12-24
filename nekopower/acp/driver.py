@@ -79,7 +79,7 @@ from nekopower.acp.accounts import OWN as _OWN_ACCOUNT
 from nekopower.acp.accounts import AccountRefused
 from nekopower.acp.connection import METHOD_NOT_FOUND, AcpClosed, AcpConnection, AcpError
 from nekopower.acp.errors import AcpSessionUnread, AcpUnavailable
-from nekopower.acp.permissions import CallFacts, given_to, host_name_of, unsaid
+from nekopower.acp.permissions import CallFacts, calls_in_code, given_to, host_name_of, unsaid
 from nekopower.acp.standing import AUTH_REQUIRED as _AUTH_REQUIRED
 from nekopower.acp.standing import AUTH_STATUS, QUOTA_UPDATE, STATE_NEEDS_LOGIN, quota_gone, read_auth
 from nekopower.runtime import protocol
@@ -990,7 +990,11 @@ class AcpRuntime:
         """Return the id the agent told a call under that is carried out now, by the tool and what it is given; None where it told of none.
 
         Each is returned once: of several that are alike, the next is the next one's.
+        Where it is called from a piece of code the agent told of, that is the
+        call: only one that is the only such in flight, which any number may come from.
         """
+        from config.prompts.prompts_nekopower_dsh import HOST_SERVICE
+
         session = self._sessions.get(session_id)
         if session is None:
             return None
@@ -998,7 +1002,8 @@ class AcpRuntime:
             if call_id not in session.carried_out and self._call_told(session, call_id) == (tool, arguments):
                 session.carried_out.add(call_id)
                 return call_id
-        return None
+        in_code = [call_id for call_id, facts in session.calls.items() if calls_in_code(facts, HOST_SERVICE, tool)]
+        return in_code[0] if len(in_code) == 1 else None
 
     def _on_late_result(self, session_id: str, tool: str, text: str, origin: int | None) -> None:
         """A call of one of the host's tools ended after its caller was told it goes on: its result is sent.

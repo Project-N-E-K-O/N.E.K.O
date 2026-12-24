@@ -148,6 +148,8 @@ async def test_an_agent_of_one_kind_hands_a_part_to_one_of_another_and_goes_on_w
     assert first.index("- other: Other") < first.index("fix the shop")
     (opened,) = at.starter.record("session/new")
     assert {"hand_to_partner", "message_partner", "stop_partner"} <= set(opened["services"]["host"])
+    # Nothing of the task agents it has no tool to start.
+    assert "Presets for subagent" not in first
     # It ended its turn; what the other handed back began the next.
     assert second.startswith("[child task agent agent-1 finished: completed]") and "not the user's words" in second
     # The one that was asked in is told its part and nothing of partners, and has no way to ask anyone in.

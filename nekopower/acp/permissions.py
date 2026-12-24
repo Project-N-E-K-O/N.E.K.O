@@ -194,6 +194,12 @@ def unsaid(facts: CallFacts) -> bool:
 _CODE_CALL = re.compile(r"""\btools\s*(?:\.\s*(\w+)|\[\s*["']([^"']+)["']\s*\])\s*\.\s*(\w+)""")
 
 
+def calls_in_code(facts: CallFacts, service: str, tool: str) -> bool:
+    """Whether a call is of a piece of code that calls this tool of this service (OpenCode)."""
+    code = facts.raw_input.get("code") if isinstance(facts.raw_input, Mapping) else None
+    return isinstance(code, str) and any((call[1] or call[2], call[3]) == (service, tool) for call in _CODE_CALL.finditer(code))
+
+
 def _calls_only(code: str, service: str, tools: Collection[str]) -> bool:
     """Whether all the tools a piece of code speaks of are these of this service; what it cannot tell apart is another."""
     rest = _CODE_CALL.sub(lambda call: "" if (call[1] or call[2]) == service and call[3] in tools else call[0], code)

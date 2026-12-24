@@ -1454,6 +1454,7 @@ class SchedulingMixin:
                     gateway=gateway_spec if self._runtimes.capabilities(name).gateway else None,
                     template=template, head_of=now_as, account=account if name == runtime_name else "",
                     partners=tuple(partner.runtime for partner in self._partners_in(partners, name)) if self._by_tool(name) else (),
+                    starts_task_agents=not self._by_tool(name),
                 )
 
             spec = await spec_for(runtime_name)
@@ -2032,7 +2033,7 @@ class SchedulingMixin:
     async def _spec(
         self, commission: Commission, kept: Session, model: Any, *, workdir: str, session_dir: str, gateway: Any,
         idle_compaction: bool = False, template: Any = None, head_of: str = "", account: str = "",
-        partners: tuple[str, ...] = (),
+        partners: tuple[str, ...] = (), starts_task_agents: bool = True,
     ) -> Any:
         """Return what a runtime is given to open a session with, for the commission that is worked on in it.
 
@@ -2044,6 +2045,10 @@ class SchedulingMixin:
         where the system prompt and the tool definitions the runtime kept
         were put together for another, it puts them together anew. Left
         out for a copy, which is opened with what it was copied with.
+
+        ``partners`` are those it asks in with tools of the host's
+        (``partner_work.py``); ``starts_task_agents`` whether its runtime
+        gives it the tool that starts task agents.
 
         ``kept`` is the session as the ledger has it. One that was made
         from another by copying what was said in it is opened without the
@@ -2119,7 +2124,8 @@ class SchedulingMixin:
         if template.max_requests is not None:
             most.append(template.max_requests)
         limits = RuntimeLimits(max_turns=min(most)) if most else RuntimeLimits()
-        roster = await self._roster(commission, kept, template)
+        # (A runtime whose sessions are not given the tool for it is not told what to start with it.)
+        roster = await self._roster(commission, kept, template) if starts_task_agents else ()
         instructions = self._base_instructions(
             commission, with_gateway=gateway is not None, template=template, roster=roster
         )

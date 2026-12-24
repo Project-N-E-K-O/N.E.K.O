@@ -2629,3 +2629,23 @@ async def test_a_standing_the_host_fails_to_give_after_a_stop_gives_no_old_count
     # What comes next is not let in on the count of the commission before: the host is asked again.
     assert (await driver.run("s1", "three"))["reason"] == "aborted"
     assert asked == 3 and [row["text"] for row in driver.record("session/prompt")] == ["one"]
+
+
+async def test_a_call_of_the_hosts_tools_is_traced_to_the_code_it_is_made_from(tmp_path: Path, agent) -> None:
+    """OpenCode tells of a piece of code, and calls the tools from there."""
+    from nekopower.acp.permissions import CallFacts
+
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    given = {"partner": "codex", "description": "look", "prompt": "Look."}
+    calls = driver.runtime._sessions["s1"].calls
+    calls["read"] = CallFacts(name="read", raw_input={"path": "a.py"})
+    calls["code"] = CallFacts(title="execute", raw_input={"code": "return await tools.host.hand_to_partner({partner: 'codex'})"})
+    found = driver.runtime.call_in_flight
+    # Any number may come from one piece of code; none of another tool, or of another service's.
+    assert [found("s1", "hand_to_partner", given) for _ in range(2)] == ["code", "code"] and found("s1", "stop_partner", {}) is None
+    calls["code"].raw_input = {"code": "tools.other.hand_to_partner({})"}
+    assert found("s1", "hand_to_partner", given) is None
+    # From which of two it came is not known.
+    calls["code"].raw_input = calls["read"].raw_input = {"code": "tools['host'].hand_to_partner({})"}
+    assert found("s1", "hand_to_partner", given) is None
