@@ -803,9 +803,11 @@ class NekoPowerHost:
 
     # -- what the commission board uses -----------------------------------
 
-    async def abort(self, commission_id: str, *, reason: str = "stopped", all_told: bool = False) -> Commission | None:
+    async def abort(
+        self, commission_id: str, *, reason: str = "stopped", all_told: bool = False, run: int | None = None
+    ) -> Commission | None:
         self._first_use()
-        return await self.brain.abort(commission_id, reason=reason, all_told=all_told)
+        return await self.brain.abort(commission_id, reason=reason, all_told=all_told, run=run)
 
     async def tell(self, commission_id: str, text: str, **seen: Any) -> bool:
         """Pass a sentence of the user's on; ``seen_question`` as ``SteeringMixin.tell`` takes it."""

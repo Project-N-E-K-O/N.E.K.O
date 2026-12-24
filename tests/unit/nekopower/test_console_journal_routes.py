@@ -210,6 +210,94 @@ async def test_a_stop_that_names_a_run_stops_that_one_and_no_later(agency):
     assert (await client.post("/console/commissions/nobody/stop", headers=HEADERS)).status_code == 404
 
 
+async def _taken_up_anew(host: Any, commission_id: str) -> None:
+    """End the run of a commission under way and begin another, on record; what works on it goes on."""
+    for status in ("failed", "working"):
+        assert (await host.ledger.transition(commission_id, status, reason="test")).applied
+
+
+def _closed_task_agents(host: Any, monkeypatch: Any) -> list[str]:
+    closed: list[str] = []
+    abort = host.task_agents.abort
+
+    async def noted(commission_id: str) -> Any:
+        closed.append(commission_id)
+        return await abort(commission_id)
+
+    monkeypatch.setattr(host.task_agents, "abort", noted)
+    return closed
+
+
+async def test_a_stop_that_names_a_run_leaves_the_one_that_began_while_it_was_on_its_way(agency, monkeypatch):
+    client, host, llm = agency
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    llm.turns.extend([[held, say("ok"), finish()]])
+    sid = await _session(client)
+    cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "one"}, headers=HEADERS)).json()["commission_id"]
+    await wait_status(host, cid, "working")
+    run = await host.run_of(cid)
+    closed = _closed_task_agents(host, monkeypatch)
+    get, raced = host.brain._ledger.get, False
+
+    async def get_then_taken_up_anew(commission_id: str) -> Any:
+        # The last thing the stop reads before it is written.
+        nonlocal raced
+        found = await get(commission_id)
+        if not raced:
+            raced = True
+            await _taken_up_anew(host, cid)
+        return found
+
+    monkeypatch.setattr(host.brain._ledger, "get", get_then_taken_up_anew)
+    try:
+        late = await client.post(f"/console/commissions/{cid}/stop", json={"run": run}, headers=HEADERS)
+        assert raced and late.status_code == 409 and late.json()["detail"]["code"] == "not_taken"
+        assert ((await get(cid)).status, closed) == ("working", [])
+        again = await client.post(f"/console/commissions/{cid}/stop", json={"run": await host.run_of(cid)}, headers=HEADERS)
+    finally:
+        gate.set()
+    assert again.status_code == 200 and (await get(cid)).status == "cancelled" and closed == [cid]
+
+
+async def test_an_answer_with_then_stop_leaves_the_run_that_began_since_it_was_taken(agency, monkeypatch):
+    client, host, llm = agency
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    asks = call("ask_user_question", {"questions": [{"id": "q1", "question": "Go on?", "options": [{"label": "yes"}, {"label": "no"}]}]})
+    llm.turns.extend([[asks, finish("tool_calls")], [held, say("ok"), finish()]])
+    sid = await _session(client)
+    cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "tidy"}, headers=HEADERS)).json()["commission_id"]
+    asking = await wait_status(host, cid, "waiting_user")
+    closed = _closed_task_agents(host, monkeypatch)
+    answer = host.answer
+
+    async def then_taken_up_anew(*args: Any, **kwargs: Any) -> bool:
+        taken = await answer(*args, **kwargs)
+        await wait_status(host, cid, "working")
+        await _taken_up_anew(host, cid)
+        return taken
+
+    monkeypatch.setattr(host, "answer", then_taken_up_anew)
+    try:
+        answered = await client.post(
+            f"/console/commissions/{cid}/answer",
+            json={"text": "no", "question_id": asking.question()["id"], "then_stop": True},
+            headers=HEADERS,
+        )
+        # The answer is in, and the page is told that nothing was stopped.
+        assert answered.status_code == 200 and answered.json() == {"success": True, "stopped": False}
+        assert ((await host.ledger.get(cid)).status, closed) == ("working", [])
+    finally:
+        gate.set()
+
+
 # ---------------------------------------------------------------------------
 # The plugin server passes the stream on (``plugin/server/routes/console_proxy.py``)
 # ---------------------------------------------------------------------------
@@ -351,7 +439,7 @@ async def test_a_stop_whose_cancel_the_plugin_server_did_not_take_is_not_said_to
         await wait_status(host, cid, "working")
         working.append(cid)
 
-    async def not_taken(commission_id: str, *, reason: str, notify: bool) -> Any:
+    async def not_taken(commission_id: str, *, reason: str, notify: bool, run: int | None) -> Any:
         moved = await host.ledger.transition(commission_id, "cancelled", reason=reason)
         return moved.commission, True, _CancelNotTaken("the plugin server did not take the cancel of every run")
 

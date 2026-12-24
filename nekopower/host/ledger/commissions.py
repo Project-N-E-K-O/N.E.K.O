@@ -30,6 +30,7 @@ from nekopower.host import ledger as _ledger_facade
 from .schema import (
     ACTIVE_STATUSES,
     ALLOWED_TRANSITIONS,
+    ANOTHER_RUN_REFUSAL,
     COMMISSION_OVER_REASON,
     ENDED_STATUSES,
     PRESET_OF_KIND,
@@ -640,6 +641,7 @@ class CommissionsMixin:
         unless_waiting_in_tree: bool = False,
         reviewed_pr_tree: str | None = None,
         waiting_for_project_pr: bool = False,
+        only_run: int | None = None,
     ) -> Transition:
         if status not in STATUSES:
             raise ValueError(f"unknown status {status!r}")
@@ -649,6 +651,9 @@ class CommissionsMixin:
         current = _commission(conn.execute("SELECT * FROM commissions WHERE id = ?", (commission_id,)).fetchone())
         if current is None:
             return Transition(False, None, None, "unknown commission")
+        if only_run is not None and self._run_of(conn, commission_id) != only_run:
+            # Before all else: what is said of its status below would be said of another run.
+            return Transition(False, current, current.status, ANOTHER_RUN_REFUSAL)
         if status == current.status:
             return Transition(False, current, current.status, f"already {status}")
         if only_from is not None and current.status not in only_from:
@@ -841,6 +846,7 @@ class CommissionsMixin:
         unless_waiting_in_tree: bool = False,
         reviewed_pr_tree: str | None = None,
         keep_reviewed_pr: bool = False,
+        only_run: int | None = None,
         leveled: LevelTold | None = None,
         archive_full_result: str | None = None,
         archive_artifacts: list[dict[str, Any]] | None = None,
@@ -857,8 +863,11 @@ class CommissionsMixin:
         transaction: a worktree that comes to wait a moment before cannot be
         missed. Only while it is stuck: one taken up again (queued, or at
         work) keeps its worktree on record as it was left until it is at
-        work in it, and does not wait for the user. Neither refusal is
-        noted as an event.
+        work in it, and does not wait for the user. With ``only_run``, it is
+        also refused (``ANOTHER_RUN_REFUSAL``) unless that is the run of the
+        commission (``run_of``), checked in the same transaction: one that
+        ended and was taken up again a moment before is left alone. None of
+        these refusals is noted as an event.
 
         With ``reviewed_pr_tree``, the move settles only a blocked or failed commission
         whose own worktree still awaits the pull request's outcome.
@@ -893,7 +902,7 @@ class CommissionsMixin:
         def work(conn: sqlite3.Connection) -> Transition:
             moved = self._transition(
                 conn, commission_id, status, reason, values, sources,
-                unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree,
+                unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree, only_run=only_run,
             )
             if not moved.applied:
                 return moved
