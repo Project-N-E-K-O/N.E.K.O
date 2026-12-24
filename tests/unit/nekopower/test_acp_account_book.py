@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -224,6 +225,17 @@ async def test_the_person_the_user_is_signed_in_as_already_is_not_registered_aga
     assert [item.id for item in await desk.book.accounts(KIND)] == [OWN, other.id]
 
 
+async def test_who_the_user_is_signed_in_as_is_asked_anew_for_each_account_that_is_registered(desk: Desk) -> None:
+    """They sign in and out with the program they have, and the host is told nothing of it."""
+    desk.people[""] = NOBODY
+    await desk.book.check(KIND, OWN)
+    desk.people[""] = person("a")
+    assert (await desk.added(person("a"))).same_as == OWN
+    # Signed out there since: no second one of it.
+    desk.people[""] = NOBODY
+    assert (await desk.added(person("a"))).state == "ok"
+
+
 async def test_an_account_that_was_worked_with_is_never_removed_as_a_second_one(desk: Desk) -> None:
     unknown = await desk.added(Standing())
     await desk.book.note_used(KIND, unknown.id)
@@ -247,8 +259,15 @@ async def test_signing_in_as_someone_else_is_not_taken_for_the_same_account(desk
     # What is left is the first one's, and nothing works as the second.
     assert other.quota == before
     assert (await refusal(desk.book.environment(KIND, account.id))).code == "account_needs_login"
-    desk.signs_in(account.id, Standing())
-    assert (await desk.book.check(KIND, account.id)).code == "account_other_person"
+    # Not known who it is by now, and not said by an agent that somebody is signed in to: it may be the other still.
+    for untold in (Standing(), Standing(state="ok")):
+        desk.signs_in(account.id, untold)
+        assert (await desk.book.check(KIND, account.id)).code == "account_other_person"
+        # Nor by the user having opened the window once more.
+        await desk.book.sign_in(KIND, account.id)
+        await desk.closes_window()
+        assert (await desk.book.account(KIND, account.id)).code == "account_other_person"
+        assert (await refusal(desk.book.environment(KIND, account.id))).code == "account_needs_login"
     desk.signs_in(account.id, person("a", plan="Pro"))
     assert (await desk.book.check(KIND, account.id)).state == "ok"
 
@@ -290,6 +309,32 @@ async def test_a_key_is_given_to_its_process_and_to_nobody_else(desk: Desk) -> N
 
     await desk.book.remove(KIND, account.id)
     assert "sk-other" not in (desk.root / "keys.json").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("file", ["accounts.json", "keys.json"])
+async def test_whoever_adds_a_key_going_away_leaves_an_account_with_its_key_or_neither(desk: Desk, monkeypatch, file: str) -> None:
+    write, reached, go = desk.book._write, threading.Event(), threading.Event()
+
+    def slow(name: str, value: Any) -> None:
+        if name == file and not reached.is_set():
+            reached.set()
+            go.wait(20)
+        write(name, value)
+
+    monkeypatch.setattr(desk.book, "_write", slow)
+    adding = asyncio.create_task(desk.book.add_key(KIND, {"key": "one"}))
+    await asyncio.to_thread(reached.wait, 20)
+    adding.cancel()
+    await asyncio.sleep(0.02)
+    go.set()
+    with pytest.raises(asyncio.CancelledError):
+        await adding
+    # As the files have it, for this host and for the next one.
+    for book in (desk.book, desk.again()):
+        added = [item for item in await book.accounts(KIND) if item.id != OWN]
+        assert len(added) == (1 if file == "accounts.json" else 0)
+        assert [(await book.environment(KIND, item.id))["FAKE_KEY"] for item in added] == ["one"] * len(added)
+        assert set(book._read_keys()) == {item.id for item in added}
 
 
 async def test_a_removed_account_leaves_nothing_and_what_it_links_to_stays(desk: Desk, tmp_path: Path) -> None:

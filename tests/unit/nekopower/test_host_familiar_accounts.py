@@ -9,6 +9,7 @@ what the pages are told and may ask.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -307,6 +308,31 @@ async def test_accounts_are_listed_changed_and_removed_through_the_console(at) -
         refused = await _json(request, status)
         assert refused["code"] == code and {key: refused.get(key) for key in more} == more
     assert len((await _json(client.delete(f"{base}/{account_id}")))["accounts"]) == 2
+
+
+async def test_a_page_that_is_open_hears_of_an_account_renamed_or_removed(at) -> None:
+    """What a session's row shows of it changed: the row is newer, and the stream sends it."""
+    host, client, _driver = at
+    one = await _with_key(client, "key-one", name="work")
+    mine, another = await _familiar(client, "Shop site", account=one), await _familiar(client, "Garden", account="own")
+    before, untouched = await _row(client, mine), await _row(client, another)
+    await _json(client.patch(f"/console/runtimes/fake/accounts/{one}", json={"name": "paid"}))
+    renamed = await _row(client, mine)
+    assert renamed["account"] == {"id": one, "name": "paid"} and renamed["rev"] > before["rev"]
+    await _json(client.delete(f"/console/runtimes/fake/accounts/{one}"))
+    removed = await _row(client, mine)
+    assert removed["account"]["gone"] is True and removed["rev"] > renamed["rev"]
+    assert (await _row(client, another))["rev"] == untouched["rev"]
+
+
+async def test_an_account_is_one_of_the_runtime_it_was_kept_with(at) -> None:
+    """What was said in a session is gone, and the runtime new work goes to is another by now."""
+    host, client, _driver = at
+    one = await _with_key(client, "key-one")
+    kept = await host.ledger.get_session(await _familiar(client, "Shop site", account=one))
+    account_for = host.task_agents._account_for
+    assert await account_for(kept, "fake", None) == one
+    assert await account_for(replace(kept, runtime="other", wanted_runtime=None, account="theirs"), "fake", None) == "own"
 
 
 async def test_an_account_at_work_is_not_removed_and_says_who_works_with_it(at) -> None:

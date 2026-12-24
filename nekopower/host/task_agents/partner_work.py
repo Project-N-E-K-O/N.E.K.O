@@ -36,7 +36,7 @@ from nekopower.host.ledger import Commission, Session
 from nekopower.host.partners import Partner
 from nekopower.host.permissions import CHOICES, CHOICES_ALWAYS_ASK, DENIED_BY_SETTINGS, OPEN_SESSION, PermissionDecision
 from nekopower.host.templates import TemplateError
-from .types import logger, _MAY_HAVE_PARTNERS, _PARTNER_READS, _PARTNER_WORKS, _STILL_WORKING
+from .types import _MAY_HAVE_PARTNERS, _PARTNER_READS, _PARTNER_WORKS, _STILL_WORKING
 
 
 class PartnerWorkMixin:
@@ -46,6 +46,16 @@ class PartnerWorkMixin:
     def may_have_partners(kept: Session) -> bool:
         """Whether partners may be registered for a session: it was started by nobody but the user, or for them."""
         return kept.kind in _MAY_HAVE_PARTNERS
+
+    async def runtime_meant(self, kept: Session) -> str:
+        """Return the runtime a session is in, or was made for by whoever made it or by its preset; "" where that is not settled."""
+        if kept.runtime or kept.wanted_runtime:
+            return str(kept.runtime or kept.wanted_runtime)
+        try:
+            return (await self._template_of(kept)).runtime or ""
+        except RuntimeError:
+            # Its preset cannot be used now, and it is not started before it can.
+            return ""
 
     async def _partners_for(
         self, commission: Commission, kept: Session, template: Any, *, opened: bool
@@ -204,20 +214,21 @@ class PartnerWorkMixin:
             "tool": texts.PARTNER_TOOL, "title": title, "by": place.name, "runtime": runtime, "partner": display, "preset": preset,
         }
         async with live.partner_ask:
-            mode = await self._permissions.mode(OPEN_SESSION)
-            reason = DENIED_BY_SETTINGS if mode == "deny" else live.partners_declined.get(runtime)
-            covered = mode == "allow" or mode == "first_ask" and (
-                runtime in live.partners_let_in or await self._ledger.partner_allowed(parent.project, runtime)
-            )
-            if reason is None and not covered:
+            mode, reason = await self._permissions.mode(OPEN_SESSION), None
+            allowed, why = await self._ledger.partner_ruling(parent, runtime) or (None, "")
+            if mode == "deny":
+                reason = DENIED_BY_SETTINGS
+            elif mode != "allow" and allowed is False:
+                reason = why
+            elif mode == "always_ask" or mode == "first_ask" and not allowed:
                 decision = await self._asked_about_partner(parent.id, detail, mode, ahead=ahead)
                 if not decision.allow:
                     reason = decision.reason or "declined"
-                    live.partners_declined[runtime] = reason
-                elif decision.choice == "always":
-                    await self._ledger.append_event(parent.id, "partner_allowed", {"runtime": runtime})
-                elif decision.choice == "session":
-                    live.partners_let_in.add(runtime)
+                    if reason != DENIED_BY_SETTINGS:
+                        await self._ledger.append_event(parent.id, "partner_declined", {"runtime": runtime, "reason": reason})
+                elif decision.choice in ("always", "session"):
+                    covers = "project" if decision.choice == "always" else "commission"
+                    await self._ledger.append_event(parent.id, "partner_allowed", {"runtime": runtime, "covers": covers})
         if reason is not None:
             raise RuntimeError(texts.PARTNER_NOT_ALLOWED.format(display=display, reason=reason))
         # The user may have taken a while: looked at once more.
@@ -301,15 +312,7 @@ class PartnerWorkMixin:
         if there >= settings.WORKTREES_PER_PROJECT:
             raise RuntimeError(texts.PARTNER_NO_ROOM.format(there=there, most=settings.WORKTREES_PER_PROJECT))
 
-    async def _asked_in_to_read(self, commission_id: str) -> bool:
-        """Whether a commission is one of a partner that was asked in to read only."""
+    def _asked_in_to_read(self, commission_id: str) -> bool:
+        """Whether a commission is one of a partner that was asked in to read only, as it was opened."""
         live = self._sessions.get(commission_id)
-        if live is None or live.changes_files is not False:
-            return False
-        try:
-            return (await self._chosen(commission_id)).get("partner") is True
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - the user is asked about it, as about any other
-            logger.warning("whether a task agent was asked in to read could not be read", exc_info=True)
-            return False
+        return live is not None and live.asked_in and live.changes_files is False

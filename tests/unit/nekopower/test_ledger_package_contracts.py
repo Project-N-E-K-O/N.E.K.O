@@ -63,8 +63,8 @@ EXPECTED_MIXIN_BASES = (
 )
 # 233: the journal of a session (set_read_cursor, run_of, subscribe_rows, _tell_rows_written, _session_changed,
 # _moved_to_session).
-# 235: the partners of a session (partners_told, partner_allowed).
-EXPECTED_TOTAL_LEDGER_METHODS = 235
+# 236: the partners of a session (partners_told, partner_ruling), and the accounts sessions work with (note_shown_changed).
+EXPECTED_TOTAL_LEDGER_METHODS = 236
 
 # Minimum baseline of configurable/hookable facade symbols routed through
 # ``_ledger_facade.<attr>`` across all four domain submodules. Any additional

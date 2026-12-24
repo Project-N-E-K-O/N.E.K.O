@@ -667,6 +667,7 @@ class DshRuntime(AcpRuntime):
             # Over: nothing is asked about it any more, and what it was
             # called with (a whole file, for a write) need not be kept.
             session.prompt_calls.discard(call_id)
+            session.carried_out.discard(call_id)
             name = session.tool_calls.pop(call_id, ("", None))[0]
             from nekopower.runtime.execution import JOB_TOOLS
 
@@ -1254,6 +1255,7 @@ class DshRuntime(AcpRuntime):
         offer = self._tools.offer(session.id) if self._sessions.get(session.id) is session else None
         for call_id in session.prompt_calls:
             session.tool_calls.pop(call_id, None)
+            session.carried_out.discard(call_id)
             session.execution_receipts.pop(call_id, None)
             session.finished_sources.pop(call_id, None)
             session.kept_calls.discard(call_id)

@@ -341,6 +341,27 @@ def test_those_a_team_call_starts_are_all_on_it_and_none_on_a_call_that_starts_n
     assert started["child"]["name"] == "A" and [each["name"] for each in started["children"]] == ["A", "B"]
 
 
+def test_those_a_piece_of_code_starts_are_all_on_the_call_it_is():
+    """An agent of another maker calls the host's tools from code, as often as it likes in one call of its own."""
+    code = {"code": "for (const part of parts) await tools.host.hand_to_partner(part)"}
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "c", "tool_name": "execute", "args": code}),
+        ("subagent_started", {"name": "A", "commission_id": "k1", "tool_call_id": "c"}),
+        ("subagent_started", {"name": "B", "commission_id": "k2", "tool_call_id": "c"}),
+        ("tool_end", {"tool_call_id": "c", "tool_name": "execute", "is_error": False, "text": "done"}),
+        # Of the next call of that id, which is not written yet.
+        ("subagent_started", {"name": "C", "commission_id": "k3", "tool_call_id": "c"}),
+        # A tool that starts one: a second said of the same call is none of its.
+        ("tool_start", {"tool_call_id": "d", "tool_name": "subagent", "args": {"description": "count"}}),
+        ("subagent_started", {"name": "D", "commission_id": "k4", "tool_call_id": "d"}),
+        ("subagent_started", {"name": "E", "commission_id": "k5", "tool_call_id": "d"}),
+    )
+    started, one = _by_type(normalize(_facts(), rows), "tool")
+    assert started["child"]["name"] == "A" and [each["name"] for each in started["children"]] == ["A", "B"]
+    assert one["child"]["name"] == "D" and "children" not in one
+
+
 def test_a_task_agent_said_to_be_started_by_a_call_not_written_yet_is_on_that_call_once_it_is():
     rows = _rows(
         ("turn_start", {}),

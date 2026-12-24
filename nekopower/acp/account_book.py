@@ -425,9 +425,14 @@ class AccountBook:
         async with self._lock:
             had = await self._loaded()
             now = change(had)
-            if now != had:
-                await to_thread_through_cancellation(self._write, _ACCOUNTS_FILE, now.to_json())
+
+            def put() -> None:
+                self._write(_ACCOUNTS_FILE, now.to_json())
+                # With the file, also where whoever asked for it is gone by then.
                 self._table = now
+
+            if now != had:
+                await to_thread_through_cancellation(put)
             return now
 
     def _read_keys(self) -> dict[str, dict[str, str]]:
@@ -607,12 +612,13 @@ class AccountBook:
         key = key_of(ways, given)
         name = self._name(name)
         account = self._new(await self._read(), runtime, LOGIN_KEY, name)
-        # First the key: an account without one would be there to choose and could not work.
-        await self._put_key(account.id, key)
         try:
+            # First the key: an account without one would be there to choose and could not work.
+            await self._put_key(account.id, key)
             await self._change(lambda table: table.with_account(account))
         except BaseException:
-            await self._put_key(account.id, None)
+            if all(kept.id != account.id for kept in (await self._read()).of(runtime)):
+                await self._put_key(account.id, None)
             raise
         return account
 
@@ -662,8 +668,8 @@ class AccountBook:
             program = await self._program(runtime)
             await self._end_processes(runtime, account_id)
             begun = await self._update(
-                runtime, account_id,
-                lambda now: replace(now, state=STATE_SIGNING_IN, code=None, sign_in_at=self._clock()),
+                # (That someone else is signed in to it holds until the right one is seen to be.)
+                runtime, account_id, lambda now: replace(now, state=STATE_SIGNING_IN, sign_in_at=self._clock()),
             )
             return await self._begin_sign_in(begun, ways, program)
 
@@ -765,7 +771,11 @@ class AccountBook:
             now = next((item for item in table.of(runtime) if item.id == account_id), None)
             if now is None:
                 raise AccountRefused("no_account")
-            settled = self._settled(now, said, [item for item in table.of(runtime) if item.id != account_id])
+            settled = self._settled(now, said, [
+                item for item in table.of(runtime)
+                # (Whoever was signed in before the user signed out of their own is not there any more.)
+                if item.id != account_id and not (item.id == OWN and item.state == STATE_NEEDS_LOGIN)
+            ])
             refused = settled.state == STATE_REFUSED
             return table.with_account(settled)
 
@@ -776,11 +786,8 @@ class AccountBook:
         return self._as_it_is_now(next(item for item in table.of(runtime) if item.id == account_id))
 
     async def _know_own(self, runtime: str, program: Found) -> None:
-        """Ask who the user's own sign-in is, where that is not known: a new account may be the same."""
-        own = await self.account(runtime, OWN)
-        if own.identity is not None or own.state == STATE_NEEDS_LOGIN:
-            return
-        said = await self._standing(own, program)
+        """Ask who the user's own sign-in is, as a new account may be the same: they change it without the host being told."""
+        said = await self._standing(await self.account(runtime, OWN), program)
         await self._update(runtime, OWN, lambda now: self._settled(now, said, ()))
 
     @staticmethod
@@ -790,14 +797,14 @@ class AccountBook:
 
     def _settled(self, account: Account, said: Standing, others: Sequence[Account]) -> Account:
         """Return an account with what its agent said of it."""
-        if said.state == STATE_UNKNOWN:
-            # Whoever was not to be signed in there still is.
-            if account.code == CODE_OTHER_PERSON:
-                return replace(account, state=STATE_NEEDS_LOGIN)
-            return replace(account, state=STATE_UNKNOWN)
         if said.state == STATE_NEEDS_LOGIN:
             return replace(account, state=STATE_NEEDS_LOGIN, code=None)
         who = said.identity
+        if account.code == CODE_OTHER_PERSON and (who is None or not who.is_same_as(account.identity)):
+            # Whoever was not to be signed in there still is, for all that is known.
+            return replace(account, state=STATE_NEEDS_LOGIN)
+        if said.state == STATE_UNKNOWN:
+            return replace(account, state=STATE_UNKNOWN)
         if account.login == LOGIN_SUBSCRIPTION and who is not None:
             if who.is_other_than(account.identity):
                 # What was talked about with the account is in its directory: another person is another account.

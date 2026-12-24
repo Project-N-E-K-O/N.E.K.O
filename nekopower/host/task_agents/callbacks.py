@@ -583,7 +583,7 @@ class CallbacksMixin:
             # What was kept for task agents is read like the files a task
             # agent works on: nobody is asked.
             category = "workdir_files"
-        if (writes or category == "outside_write") and await self._asked_in_to_read(session_id):
+        if (writes or category == "outside_write") and self._asked_in_to_read(session_id):
             # Its runtime has tools of its own to write with, and was told to leave them alone.
             from config.prompts.prompts_nekopower_partners import PARTNER_WRITE_REFUSED
 

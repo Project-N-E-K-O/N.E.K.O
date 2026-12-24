@@ -462,16 +462,16 @@ def build_console_router(
         """Change what the user calls an account; an empty ``name`` leaves it with the address it is signed in with."""
         called = text_of(payload or {}, "name", required=True)
 
-        async def rename(accounts: Any, book: Any) -> dict[str, Any]:
-            return {"account": await accounts.view(name, await book.rename(name, account_id, called or ""))}
+        async def rename(accounts: Any, _book: Any) -> dict[str, Any]:
+            return {"account": await accounts.view(name, await accounts.rename(name, account_id, called or ""))}
 
         return await with_accounts(name, rename)
 
     @router.delete("/runtimes/{name}/accounts/{account_id}")
     async def remove_account(name: str, account_id: str) -> dict[str, Any]:
         """Remove an account with its directory and its key. Nobody is signed out with its maker."""
-        async def remove(accounts: Any, book: Any) -> dict[str, Any]:
-            await book.remove(name, account_id)
+        async def remove(accounts: Any, _book: Any) -> dict[str, Any]:
+            await accounts.remove(name, account_id)
             return await accounts.listing(name)
 
         return await with_accounts(name, remove)

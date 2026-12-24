@@ -90,7 +90,7 @@ _ENDED = frozenset({"done", "failed", "cancelled", "blocked"})
 _OUTPUT_KEPT_MAX = 4 * 1024 * 1024
 # Calls an entry of their own tells of already: a report, and a lesson noted.
 _TOLD_OTHERWISE = frozenset({"report", "note_lesson"})
-# The tool one call of which starts several task agents.
+# The tool of the host's one call of which starts several task agents.
 _STARTS_SEVERAL = frozenset({"start_team"})
 _DENIED_MARKS = ("permission denied",)
 
@@ -722,9 +722,13 @@ class _Builder:
         _bump(call, row.rowid)
 
     @staticmethod
-    def _takes_child(entry: dict[str, Any]) -> bool:
+    def _starts_several(entry: dict[str, Any]) -> bool:
+        """Whether a call may start several task agents: a team, or a piece of code that calls the host's tools as often as it likes."""
+        return entry["tool"] in _STARTS_SEVERAL or entry["tool_kind"] != "agent"
+
+    def _takes_child(self, entry: dict[str, Any]) -> bool:
         """Whether one more task agent may be on a call: it has none yet, or starts several."""
-        return "child" not in entry or entry["tool"] in _STARTS_SEVERAL
+        return "child" not in entry or self._starts_several(entry)
 
     def _on_subagent_started(self, row: Row, payload: Mapping[str, Any]) -> None:
         call_id = str(payload.get("tool_call_id") or "")
@@ -761,7 +765,7 @@ class _Builder:
             }
             _bump(holder, child.rev)
         holder.setdefault("child", shown)
-        if holder["tool"] in _STARTS_SEVERAL:
+        if self._starts_several(holder):
             # A call that starts several: every one of them, the first first (``child`` is the first).
             holder.setdefault("children", []).append(shown)
         _bump(holder, row.rowid)

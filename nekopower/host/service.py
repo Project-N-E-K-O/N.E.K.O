@@ -2626,7 +2626,8 @@ class NekoPowerHost:
 
         if not partners:
             return ""
-        always = self._always_asked_in(runtime or await self.default_runtime())
+        # (Where no runtime is named, its own kind is not known before it starts: seen to then, ``_partners_in``.)
+        always = self._always_asked_in(runtime) if runtime else []
         return write(given(partners, known=self.task_agents.runtime_names(), always=always))
 
     def _always_asked_in(self, runtime: str) -> list[str]:
@@ -2648,9 +2649,11 @@ class NekoPowerHost:
         kept = await self.ledger.get_session(session_id)
         if kept is None or kept.status == "cleared":
             raise LookupError(session_id)
-        own = kept.runtime or kept.wanted_runtime or await self.default_runtime()
+        always = self._always_asked_in(await self.task_agents.runtime_meant(kept) or await self.default_runtime())
         shown = []
         for partner in read(kept.partners):
+            if partner.runtime in always:
+                continue
             driver = self._runtime_drivers.get(partner.runtime)
             code = await self.task_agents.runtime_refusal(
                 partner.runtime, preset=WORKING_PRESET, project=kept.project, partner=True
@@ -2667,7 +2670,7 @@ class NekoPowerHost:
             why_not = "partners_archived"
         return {
             "partners": shown,
-            "always": self._always_asked_in(own),
+            "always": always,
             "may_have": why_not is None, "why_not": why_not,
             # Every commission opens its session anew, with the tools and the message that go with the partners it has then.
             "applies": "next_commission",
@@ -2684,7 +2687,12 @@ class NekoPowerHost:
         now = await self.partners_of(session_id)
         if now["why_not"] is not None:
             raise PartnersRefused(now["why_not"])
-        wanted = given(partners if partners is not None else [], known=self.task_agents.runtime_names(), always=now["always"])
+        kept = await self.ledger.get_session(session_id)
+        own = await self.task_agents.runtime_meant(kept) if kept is not None else ""
+        wanted = given(
+            partners if partners is not None else [], known=self.task_agents.runtime_names(),
+            always=self._always_asked_in(own) if own else [],
+        )
         await self.ledger.update_session(session_id, partners=write(wanted))
         return await self.partners_of(session_id)
 

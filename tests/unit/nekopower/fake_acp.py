@@ -5,7 +5,7 @@ with the standard library only, and is switched by its environment to take
 the shapes the agents of the catalog take (design ``02``, section 12):
 
 * ``FAKE_ACP_HOME`` (required): where it keeps what it was asked
-  (``fake-record.jsonl``) and the sessions it has (``fake-sessions.json``),
+  (``fake-record.jsonl``) and the sessions it has (``fake-sessions``),
   so that another process can take them up.
 * ``FAKE_ACP_VERSION``: the protocol version it answers with (default 1).
 * ``FAKE_ACP_SESSIONS``: the session capabilities it declares, of
@@ -86,7 +86,8 @@ from typing import Any
 
 HOME = Path(os.environ["FAKE_ACP_HOME"])
 RECORD = HOME / "fake-record.jsonl"
-KNOWN = HOME / "fake-sessions.json"
+# A file for each: several of these may be up at once, and each writes only what it has itself.
+KNOWN = HOME / "fake-sessions"
 
 _write_lock = threading.Lock()
 _record_lock = threading.Lock()
@@ -126,20 +127,22 @@ def update(session_id: str, body: dict[str, Any]) -> None:
 
 
 def known_sessions() -> dict[str, Any]:
-    try:
-        return json.loads(KNOWN.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    known: dict[str, Any] = {}
+    for file in sorted(KNOWN.glob("*.json")):
+        try:
+            known[file.stem] = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+    return known
 
 
 def remember(session_id: str, cwd: str, said: list[str] | None = None) -> None:
-    sessions = known_sessions()
-    entry = sessions.get(session_id) or {"said": []}
+    entry = known_sessions().get(session_id) or {"said": []}
     entry["cwd"] = cwd
     if said:
         entry["said"] = [*entry.get("said", []), *said]
-    sessions[session_id] = entry
-    KNOWN.write_text(json.dumps(sessions), encoding="utf-8")
+    KNOWN.mkdir(exist_ok=True)
+    (KNOWN / f"{session_id}.json").write_text(json.dumps(entry), encoding="utf-8")
 
 
 def options() -> list[dict[str, Any]]:

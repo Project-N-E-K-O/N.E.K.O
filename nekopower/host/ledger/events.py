@@ -1294,15 +1294,25 @@ class EventsMixin:
 
         return await self.run(work)
 
-    async def partner_allowed(self, project: str | None, runtime: str) -> bool:
-        """Whether the user allowed a kind of agent to be asked in for a part of a project's work before."""
+    async def partner_ruling(self, commission: Any, runtime: str) -> tuple[bool, str] | None:
+        """Return what the user said last of asking a kind of agent in, where it covers a commission; None where nothing does.
 
-        def work(conn: sqlite3.Connection) -> bool:
-            return conn.execute(
-                "SELECT 1 FROM events e JOIN commissions c ON c.id = e.commission_id WHERE e.type = 'partner_allowed' "
-                "AND COALESCE(c.project, '') = ? AND json_extract(e.payload, '$.runtime') = ? LIMIT 1",
-                (project or "", runtime),
-            ).fetchone() is not None
+        Whether it may be, and why not. ``partner_allowed`` covers the work
+        of its whole project where it says so (``covers``), else the
+        commission it was said for; ``partner_declined`` that one alone.
+        """
+
+        def work(conn: sqlite3.Connection) -> tuple[bool, str] | None:
+            row = conn.execute(
+                "SELECT e.type, e.payload FROM events e JOIN commissions c ON c.id = e.commission_id "
+                "WHERE e.type IN ('partner_allowed', 'partner_declined') AND COALESCE(c.project, '') = ? "
+                "AND json_extract(e.payload, '$.runtime') = ? "
+                "AND (e.commission_id = ? OR json_extract(e.payload, '$.covers') = 'project') ORDER BY e.rowid DESC LIMIT 1",
+                (commission.project or "", runtime, commission.id),
+            ).fetchone()
+            if row is None:
+                return None
+            return row["type"] == "partner_allowed", str(_load(row["payload"]).get("reason") or "")
 
         return await self.run(work)
 

@@ -154,6 +154,21 @@ class FamiliarAccounts:
             "default": await book.default(runtime),
         }
 
+    async def rename(self, runtime: str, account_id: str, name: str) -> Any:
+        """Give an account another name, which the rows of the sessions that work with it have from then on."""
+        account = await self.of(runtime).rename(runtime, account_id, name)
+        await self._shown_changed(runtime, account_id)
+        return account
+
+    async def remove(self, runtime: str, account_id: str) -> None:
+        """Remove an account; the rows of the sessions that work with it say so."""
+        await self.of(runtime).remove(runtime, account_id)
+        await self._shown_changed(runtime, account_id)
+
+    async def _shown_changed(self, runtime: str, account_id: str) -> None:
+        using = await self._ledger.run(lambda conn: _using(conn, runtime, account_id))
+        await self._ledger.note_shown_changed(using, "account")
+
     async def check_named(self, runtime: str, account_id: str) -> None:
         """Raise ``AccountRefused`` where a session cannot be made to work with an account: there is none such."""
         try:

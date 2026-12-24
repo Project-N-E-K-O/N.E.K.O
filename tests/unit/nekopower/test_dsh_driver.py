@@ -1593,6 +1593,8 @@ async def test_each_task_agent_goes_on_record_with_the_call_that_started_it(tmp_
     assert len(set(told)) == 3 and [payload["tool_call_id"] for _name, payload in calls] == told
     # Nothing of a turn that is over is taken for a call of the next.
     assert driver.runtime.call_in_flight("s1", "subagent", look) is None
+    # (Nor is anything of it kept.)
+    assert driver.runtime._sessions["s1"].carried_out == set()
     # Of two alike at once, each is one of them.
     driver.runtime._sessions["s1"].tool_calls.update({name: ("mcp__host__subagent", look) for name in ("a", "b")})
     assert [driver.runtime.call_in_flight("s1", "subagent", dict(look)) for _ in range(3)] == ["a", "b", None]

@@ -2059,7 +2059,10 @@ class TreeWork:
                 live.idle = False
             await self._landing_end_written(commission_id)
         where = self._writes_in.get(session_id)
-        quiet = self._quiet_beside.get(session_id) or (self._quiet.get(where[0]) if where is not None else None)
+        quiet = self._quiet.get(where[0]) if where is not None else None
+        for starter, beside in self._quiet_beside.items():
+            if session_id in self._at_the_files_of(starter):
+                quiet = beside
         if quiet is None or quiet.go.is_set():
             return
         quiet.reached.add(session_id)
@@ -2071,8 +2074,9 @@ class TreeWork:
         """Wait until nothing changes files in a project's directory, and keep it so inside.
 
         ``starter`` is a session whose working directory is landed in, the
-        one that asked a partner in: it is waited for like those, whether
-        the directory is its project's or a worktree of its own.
+        one that asked a partner in: it is waited for like those, with the
+        task agents it started that change files there, whether the
+        directory is its project's or a worktree of its own.
 
         Every session that writes there and has a run under way is let
         get to where it asks before its next request, and held there
@@ -2089,7 +2093,9 @@ class TreeWork:
             while (project or starter) and not self._closed:
                 waited_for = [
                     session_id
-                    for session_id in {*(self._writers_in(project) if project else ()), *([starter] if starter else ())}
+                    for session_id in {
+                        *(self._writers_in(project) if project else ()), *(self._at_the_files_of(starter) if starter else ()),
+                    }
                     if session_id not in quiet.reached and self._run_under_way(session_id) is not None
                 ]
                 if not waited_for:
@@ -2107,6 +2113,13 @@ class TreeWork:
                 del self._quiet[project]
             if starter and self._quiet_beside.get(starter) is quiet:
                 del self._quiet_beside[starter]
+
+    def _at_the_files_of(self, starter: str) -> list[str]:
+        """Return a session, and the task agents it started that change files where it works itself."""
+        return [starter, *(
+            live.session_id for live in self._sessions.values()
+            if live.started_by == starter and live.changes_files and live.session_id not in self._tree_sessions
+        )]
 
     async def _landed_beside(self, row: Tree) -> tuple[str | None, str | None]:
         """Return whose files a landing goes in among: the project's, and the session's that asked a partner in (None for neither).
@@ -2142,9 +2155,8 @@ class TreeWork:
         self._landing_lock_refs[key] = self._landing_lock_refs.get(key, 0) + 1
         try:
             async with lock:
-                quiet_cm = (
-                    self._quiet_in(*(await self._landed_beside(row))) if touches_working_files else contextlib.nullcontext()
-                )
+                beside = await self._landed_beside(row) if touches_working_files else (None, None)
+                quiet_cm = self._quiet_in(*beside) if touches_working_files else contextlib.nullcontext()
                 async with quiet_cm:
                     if unless is not None and unless():
                         return None
@@ -2168,7 +2180,7 @@ class TreeWork:
                         result = MergeResult("failed", detail=f"{exc}{'; ' + notes if notes else ''}")
                     if result.status == "landed" and touches_working_files:
                         try:
-                            await self._tell_beside(row, result)
+                            await self._tell_beside(row, result, *beside)
                         except asyncio.CancelledError:
                             raise
                         except Exception:  # noqa: BLE001 - the files are merged, whoever was to hear of it
@@ -2183,8 +2195,8 @@ class TreeWork:
             else:
                 self._landing_lock_refs[key] = left
 
-    async def _tell_beside(self, row: Tree, result: Any) -> None:
-        """Tell the member at work in a project's directory what was just merged into it; for its information only."""
+    async def _tell_beside(self, row: Tree, result: Any, project: str | None, starter: str | None) -> None:
+        """Tell whoever is at work where something was just merged (``_landed_beside``) what it was; for their information only."""
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
         from nekopower.host.task_agents import _Found
@@ -2197,10 +2209,9 @@ class TreeWork:
                 files=files_text(files, more, settings.LANDED_NOTE_MAX_TOKENS),
             )
         )
-        for session_id in self._writers_in(row.project):
-            if self._writes_in.get(session_id, ("", ""))[1] != session_id:
-                # A task agent the member started: the member is told.
-                continue
+        # (Of a member and the task agents it started, the member is told.)
+        there = [name for name in self._writers_in(project) if self._writes_in[name][1] == name] if project else []
+        for session_id in dict.fromkeys([*there, *([starter] if starter else ())]):
             live = self._run_under_way(session_id)
             runtime = self._runtime_of(live) if live is not None else None
             if live is None or runtime is None:

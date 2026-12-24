@@ -1235,6 +1235,7 @@ class SchedulingMixin:
             capabilities = self._runtimes.capabilities(where.name)
             # A partner is asked in for what it is: the model its preset or its starter has is none of its (``partner_work.py``).
             asked_in = commission.parent_id is not None and (await self._chosen(commission.id)).get("partner") is True
+            session.asked_in, session.started_by = asked_in, kept.parent_id or ""
             if where.by == "owner" or asked_in:
                 if not choice.agent and not capabilities.per_session_model:
                     # It goes on where it was begun, with the model that runtime has.
@@ -1957,7 +1958,8 @@ class SchedulingMixin:
         accounts = accounts_of(driver) if driver is not None else None
         if accounts is None:
             return ""
-        wanted = kept.account
+        # (An account is one of the runtime it was kept with: another has none of that id.)
+        wanted = kept.account if runtime_name == (kept.runtime or kept.wanted_runtime) else ""
         if not wanted and begun_in == runtime_name:
             # Begun there before accounts were kept.
             return "own"

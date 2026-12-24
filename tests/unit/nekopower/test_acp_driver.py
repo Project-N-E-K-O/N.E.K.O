@@ -13,6 +13,7 @@ import asyncio
 import dataclasses
 import json
 import os
+import shutil
 import sys
 import threading
 from pathlib import Path
@@ -412,7 +413,7 @@ async def test_what_was_said_before_an_agent_stopped_by_itself_is_in_its_session
     spec = make_spec(tmp_path)
     await driver.started(spec)
     await driver.run("s1", "!say before\n!stop\n!say after")
-    (kept,) = json.loads((driver.home / "fake-sessions.json").read_text(encoding="utf-8")).values()
+    (kept,) = (json.loads(file.read_text(encoding="utf-8")) for file in (driver.home / "fake-sessions").iterdir())
     assert kept["said"] == ["before"]
 
 
@@ -2354,7 +2355,7 @@ async def test_a_session_begun_anew_is_told_no_late_result_of_the_one_before(tmp
     await _closed(driver)
     assert _noted(spec)["late"]
     # The agent's record of it is gone (it was installed anew, say): nothing was promised to the new one.
-    (driver.home / "fake-sessions.json").unlink()
+    shutil.rmtree(driver.home / "fake-sessions")
     assert (await driver.started(spec))["resumed"] is False
     await driver.run("s1", "go on")
     assert "earlier call" not in driver.record("session/prompt")[-1]["text"] and "late" not in _noted(spec)

@@ -2482,8 +2482,9 @@ class RuntimeEventsMixin:
         return True
 
     async def _tell_parent(
-        self, commission: Commission, status: str, text: str, *, child_tainted: bool = False
+        self, commission: Commission, status: str, text: str, *, child_tainted: bool = False, noted: bool = False
     ) -> None:
+        """Hand what a task agent came to on to the one that started it; ``noted`` where that is on record with that one already."""
         from pathlib import Path
         import secrets
 
@@ -2594,34 +2595,38 @@ class RuntimeEventsMixin:
                 await _format_child_body(words.CHILD_RESULT_NOTHING),
                 nonce,
             )
-        try:
-            # Asked again a few times where it cannot be read this moment.
-            stands = await self._looked(
-                lambda: self._ledger.get(parent_id), what="for whether the parent of a task agent is over"
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - handed on as ever where it cannot be told
-            # Not known to be over: handed on. Held back, the result of one
-            # that is at work would be lost, which is worse than a turn of
-            # one that is over, which the close of its session cuts short.
-            stands = None
-        if stands is not None and stands.status in ENDED_STATUSES:
-            # Over (stopped, or its run ended done, failed or blocked): its
-            # session is about to be closed, if it is not yet, the task
-            # agents it started are stopped, and nothing waits for the
-            # result any more. Steered in, it would start a turn of a
-            # commission that is over. (Nothing is awaited from here to
-            # where it would be handed on.)
-            return
-        if parent_id in self._landing_ends:
-            # A landing is putting the parent down as done this moment: looked at again once
-            # that is written, as what the user says to it is (``tell``).
-            await self._landing_end_written(parent_id)
-            await self._tell_parent(commission, status, text, child_tainted=child_tainted)
-            return
-        if commission.source != "ask":
+        while True:
+            try:
+                # Asked again a few times where it cannot be read this moment.
+                stands = await self._looked(
+                    lambda: self._ledger.get(parent_id), what="for whether the parent of a task agent is over"
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - handed on as ever where it cannot be told
+                # Not known to be over: handed on. Held back, the result of one
+                # that is at work would be lost, which is worse than a turn of
+                # one that is over, which the close of its session cuts short.
+                stands = None
+            if stands is not None and stands.status in ENDED_STATUSES:
+                # Over (stopped, or its run ended done, failed or blocked): its
+                # session is about to be closed, if it is not yet, the task
+                # agents it started are stopped, and nothing waits for the
+                # result any more. Steered in, it would start a turn of a
+                # commission that is over. (Nothing is awaited from here to
+                # where it would be handed on.)
+                return
+            if parent_id in self._landing_ends:
+                # A landing is putting the parent down as done this moment: looked at again once
+                # that is written, as what the user says to it is (``tell``).
+                await self._landing_end_written(parent_id)
+                await self._tell_parent(commission, status, text, child_tainted=child_tainted, noted=noted)
+                return
+            if noted or commission.source == "ask":
+                break
+            # That takes a moment, in which the parent may be stopped: looked at once more after it.
             await self._note_child_result(parent_id, commission, status, raw_text)
+            noted = True
         propagate_direct = child_tainted and commission.source != "ask"
         if isinstance(message, _Unsaid):
             outbound: str = message

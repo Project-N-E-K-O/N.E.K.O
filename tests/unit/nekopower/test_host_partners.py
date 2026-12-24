@@ -73,6 +73,14 @@ class Desk:
     async def over(self, commission_id: str, status: str = "done") -> Any:
         return await wait_status(self.host, commission_id, status, timeout=30)
 
+    async def closed(self, commission_id: str) -> None:
+        """End the process of the agent that asks, with the session of a commission, once nothing is at work in it."""
+        runtime = self.host.task_agents.runtime_instance("fake")
+        async with asyncio.timeout(20):
+            while not await runtime.let_go_of("own"):
+                await asyncio.sleep(0.02)
+        await wait_until(lambda: commission_id not in self.host.task_agents._sessions, what="the session being released")
+
     async def turns(self, session_id: str) -> list[dict[str, Any]]:
         return (await self.json("GET", f"/sessions/{session_id}/journal"))["entries"]
 
@@ -217,8 +225,7 @@ async def test_one_taken_away_meanwhile_is_there_till_the_commission_is_over(at:
     first = await at.given(session_id, "!host report " + json.dumps({"status": "waiting", "summary": "which shop?"}))
     await at.over(first, "waiting_user")
     await at.json("PUT", f"/familiars/{session_id}/partners", json={"partners": [{"runtime": "builtin"}]})
-    await at.host.task_agents.runtime_instance("fake").let_go_of("own")
-    await wait_until(lambda: not at.host.task_agents.running, what="the session being released")
+    await at.closed(first)
     assert await at.host.answer(first, "the one in web/\n" + _hands(prompt="Look there.")) is not None
     await at.over(first)
     assert [child.runtime for child in await at.children(first)] == ["other"]
@@ -235,8 +242,7 @@ async def test_partners_registered_meanwhile_hold_from_the_next_commission_on(at
     said = await at.json("PUT", f"/familiars/{session_id}/partners", json={"partners": [{"runtime": "other"}]})
     assert said["applies"] == "next_commission"
     # Taken up again in a session opened anew, the one it was at goes on as it was told.
-    await at.host.task_agents.runtime_instance("fake").let_go_of("own")
-    await wait_until(lambda: not at.host.task_agents.running, what="the session being released")
+    await at.closed(first)
     assert await at.host.answer(first, "the one in web/") is not None
     await at.over(first)
     assert "hand_to_partner" not in at.starter.record("session/resume")[-1]["services"]["host"]
@@ -273,6 +279,25 @@ async def test_an_answer_covers_no_more_than_it_says(at: Desk, answer: str, aske
     await at.over(await at.given(session_id, _hands() + "\n" + _hands(prompt="Look again.")))
     await at.over(await at.given(session_id, _hands()))
     assert len(at.asked) == asked
+
+
+@pytest.mark.parametrize(("answer", "started"), [("deny", 0), ("session", 2)])
+async def test_what_the_user_said_holds_till_the_commission_is_over(at: Desk, tmp_path: Path, answer: str, started: int) -> None:
+    """Its session is closed while it waits, and opened anew to go on."""
+    at.answer, begin = answer, tmp_path / "begin"
+    session_id = await at.familiar("Shop site", "fake", [{"runtime": "other"}])
+    part = _hands(prompt=f"Look.\n!until {begin}\n!{REPORT}")
+    first = await at.given(session_id, part + "\n!host report " + json.dumps({"status": "waiting", "summary": "which shop?"}))
+    await at.over(first, "waiting_user")
+    await at.closed(first)
+    await at.host.answer(first, "the one in web/\n" + part)
+    await wait_until(lambda: len(at.starter.record("host-call")) == 3, what="its trying once more")
+    begin.touch()
+    await at.over(first)
+    assert len(at.asked) == 1 and len(await at.children(first)) == started
+    # Of the next one, the user is asked again.
+    await at.over(await at.given(session_id, _hands()))
+    assert len(at.asked) == 2
 
 
 async def test_the_settings_have_the_last_word_on_who_is_asked_in(at: Desk) -> None:
@@ -374,11 +399,23 @@ async def test_a_part_that_cannot_be_handed_over_is_refused_with_the_reason(
     assert at.asked == [] and await at.children(commission_id) == []
 
 
-async def test_a_partner_asked_in_to_read_is_kept_from_writing_without_the_user_being_asked(at: Desk, tmp_path: Path) -> None:
-    shop = tmp_path / "shop"
+async def test_a_partner_asked_in_to_read_is_kept_from_writing_without_the_user_being_asked(
+    at: Desk, tmp_path: Path, monkeypatch
+) -> None:
+    shop, begin, manager = tmp_path / "shop", tmp_path / "begin", at.host.task_agents
     shop.mkdir()
     session_id = await at.familiar("Shop site", "fake", [{"runtime": "other"}], workdir=str(shop))
-    commission_id = await at.given(session_id, _hands(prompt="Look.\n!write notes.txt found it\n!say found it"))
+    commission_id = await at.given(session_id, _hands(prompt=f"Look.\n!until {begin}\n!write notes.txt found it\n!say found it"))
+    await wait_until(lambda: at.partner.record("session/prompt"), what="the partner being at work")
+
+    async def unread(_commission_id: str) -> Any:
+        raise OSError("the ledger cannot be read just now")
+
+    # It was opened to read only: that is not looked up as it writes.
+    with monkeypatch.context() as patched:
+        patched.setattr(manager, "_chosen", unread)
+        begin.touch()
+        await wait_until(lambda: at.partner.record("write"), what="its trying to write")
     await at.over(commission_id)
     (written,) = at.partner.record("write")
     assert written["outcome"].startswith("reject") and not Path(written["path"]).exists()
@@ -456,6 +493,101 @@ async def test_whoever_asked_a_partner_in_stands_between_two_steps_while_what_it
 
     await asyncio.wait_for(asyncio.gather(merges(), goes_on()), 10)
     assert steps == ["merging", "merged", "next request"] and manager._quiet_beside == {}
+
+
+async def test_the_task_agents_at_work_beside_whoever_asked_a_partner_in_stand_still_as_well(at: Desk, monkeypatch) -> None:
+    """In a worktree of the starter's own, they are nobody the project's directory has on its list."""
+    manager = at.host.task_agents
+    live = {
+        "helps": SimpleNamespace(session_id="helps", started_by="asked", changes_files=True),
+        "reads": SimpleNamespace(session_id="reads", started_by="asked", changes_files=False),
+        "own tree": SimpleNamespace(session_id="own tree", started_by="asked", changes_files=True),
+        "another's": SimpleNamespace(session_id="another's", started_by="somebody", changes_files=True),
+    }
+    monkeypatch.setattr(manager, "_run_under_way", live.get)
+    monkeypatch.setattr(manager, "_at_work_in", lambda _session_id: "")
+    steps: list[str] = []
+
+    async def merges() -> None:
+        async with manager._quiet_in(None, "asked"):
+            steps.append("merging")
+            await asyncio.sleep(0.05)
+            steps.append("merged")
+
+    async def goes_on() -> None:
+        await asyncio.sleep(0.05)
+        # Those that change nothing there go on.
+        for name in ("reads", "own tree", "another's"):
+            await asyncio.wait_for(manager._pause_for_landing(name), 5)
+        assert steps == []
+        await manager._pause_for_landing("helps")
+        steps.append("next request")
+
+    manager._sessions.update(live)
+    manager._tree_sessions["own tree"] = "tree"
+    try:
+        await asyncio.wait_for(asyncio.gather(merges(), goes_on()), 10)
+    finally:
+        manager._tree_sessions.clear()
+        manager._sessions.clear()
+    assert steps == ["merging", "merged", "next request"]
+
+
+async def test_what_was_merged_is_told_where_it_went(at: Desk, monkeypatch) -> None:
+    manager = at.host.task_agents
+    told: list[str] = []
+
+    async def send(_runtime: Any, live: Any, _how: str, _text: str, **_more: Any) -> bool:
+        told.append(live.session_id)
+        return True
+
+    async def noted(*_args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(manager, "_send_text", send)
+    monkeypatch.setattr(manager, "_note_tree_event", noted)
+    monkeypatch.setattr(manager, "_runtime_of", lambda _live: object())
+    monkeypatch.setattr(manager, "_run_under_way", lambda name: SimpleNamespace(session_id=name, commission_id=name))
+    monkeypatch.setattr(manager, "_writers_in", lambda project: ["member", "helper"] if project == "Shop site" else [])
+    manager._writes_in.update({"member": ("Shop site", "member"), "helper": ("Shop site", "member")})
+    row, result = SimpleNamespace(session_id=None, project="Shop site", id="tree"), SimpleNamespace(files=[])
+    # A worktree of the starter's own: the project's directory has nothing of it yet.
+    await manager._tell_beside(row, result, None, "asked")
+    assert told == ["asked"]
+    await manager._tell_beside(row, result, "Shop site", "member")
+    assert told == ["asked", "member"]
+    manager._writes_in.clear()
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+async def test_a_result_is_not_sent_to_one_that_is_stopped_as_it_is_put_on_record(at: Desk, monkeypatch, stopped: bool) -> None:
+    manager, ledger = at.host.task_agents, at.host.ledger
+    at.script.append(ScriptedLLM([[asyncio.Event().wait, *_done()]]))
+    parent = await at.given(await at.familiar("Shop site", "builtin"), "fix the shop")
+    await wait_until(lambda: (live := manager._sessions.get(parent)) is not None and live.ready, what="it being at work")
+    child, _made = await ledger.create(
+        lanlan_name="Lan", title="look", dispatch_text="look", user_text="look", source="task_agent", route="task_agent",
+        parent_id=parent, name="agent-1",
+    )
+    sent: list[Any] = []
+    note, notes = manager._note_child_result, []
+
+    async def slow(*args: Any) -> None:
+        notes.append(args)
+        await note(*args)
+        if stopped:
+            await at.json("POST", f"/commissions/{parent}/stop")
+
+    async def send(*args: Any, **_more: Any) -> bool:
+        sent.append(args)
+        return True
+
+    monkeypatch.setattr(manager, "_note_child_result", slow)
+    monkeypatch.setattr(manager, "_send_text", send)
+    await manager._tell_parent(child, "completed", "found it")
+    assert len(notes) == 1 and len(sent) == (0 if stopped else 1)
+    if not stopped:
+        await at.json("POST", f"/commissions/{parent}/stop")
 
 
 async def test_whose_files_a_partners_changes_go_in_among_is_told_by_where_the_one_that_asked_works(at: Desk) -> None:
@@ -556,6 +688,23 @@ async def test_partners_are_read_and_registered_through_the_console(at: Desk) ->
         assert refused["code"] == code and {name: refused.get(name) for name in more} == more
     assert (await at.json("GET", "/familiars/nobody/partners", 404))["code"] == "no_session"
     assert (await at.json("POST", "/familiars", 400, json={"name": "Attic", "partners": [{"runtime": "nowhere"}]}))["code"] == "partner_unknown"
+
+
+async def test_whom_the_user_registers_is_kept_where_the_runtime_is_not_settled(at: Desk, monkeypatch) -> None:
+    """Its preset may name one, and the one new work goes to may be another by the time it starts."""
+    kept = await at.familiar("Shop site", "", [{"runtime": "builtin", "note": "tidy"}, {"runtime": "other"}])
+    row = await at.host.ledger.get_session(kept)
+    assert [item["runtime"] for item in json.loads(row.partners)] == ["builtin", "other"]
+    # As things stand it is the built-in one, which asks its own kind in without that.
+    shown = await at.json("GET", f"/familiars/{kept}/partners")
+    assert shown["always"] == ["builtin"] and [item["runtime"] for item in shown["partners"]] == ["other"]
+
+    async def elsewhere(_kept: Any) -> str:
+        return "fake"
+
+    monkeypatch.setattr(at.host.task_agents, "runtime_meant", elsewhere)
+    shown = await at.json("GET", f"/familiars/{kept}/partners")
+    assert shown["always"] == [] and [item["runtime"] for item in shown["partners"]] == ["builtin", "other"]
 
 
 async def test_one_that_was_asked_in_has_no_partners_of_its_own(at: Desk) -> None:
