@@ -15,7 +15,7 @@
           @change="choose"
         >
           <el-radio v-for="item in view.runtimes" :key="item.name" :value="item.name">
-            <span class="choice">{{ item.name === 'builtin' ? t('power.runtime.choose.builtin') : item.display || item.name }}<small>{{ choiceHint(item) }}</small></span>
+            <span class="choice">{{ item.name === 'builtin' ? t('power.runtime.choose.builtin') : item.display || item.name }}<small>{{ choiceHint(item) }}</small><small v-if="unasked(item)" class="heed">{{ unasked(item) }}</small></span>
           </el-radio>
         </el-radio-group>
         <p class="muted">{{ t('power.runtime.choose.note') }}</p>
@@ -206,6 +206,12 @@ function choiceHint(item: RuntimeListing): string {
   if (item.name === 'builtin') return t('power.runtime.choose.builtinHint')
   return t(item.installed ? 'power.runtime.choose.optionalHint' : 'power.runtime.choose.missingHint')
 }
+/** What a runtime does without asking first, which the one that comes with NekoPower asks about; empty where it asks about everything. */
+function unasked(item: RuntimeListing): string {
+  const asks = item.capabilities.asks_before
+  if (asks === 'every_tool') return ''
+  return t(asks === 'none' ? 'power.runtime.choose.asksNothing' : 'power.runtime.choose.readsUnasked')
+}
 // What the change answers is the choice alone; the rest of the page is as it was read last.
 const choose = (value: unknown) => act(async () => {
   const chosen = await setDefaultRuntime(String(value))
@@ -237,6 +243,7 @@ defineExpose({ load })
 .choices :deep(.el-radio) { height: auto; align-items: flex-start; white-space: normal; margin-right: 0; padding: 4px 0; }
 .choice { display: flex; flex-direction: column; gap: 2px; line-height: 1.5; }
 .choice small, .muted { color: var(--nk-ink-2); }
+.choice small.heed { color: var(--nk-warn); }
 .muted { margin: 8px 0; line-height: 1.6; font-size: var(--nk-fs-sm); }
 .progress { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
 .block { margin: 12px 0; }
