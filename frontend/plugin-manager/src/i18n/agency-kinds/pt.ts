@@ -94,7 +94,7 @@ const messages: KindsMessages = {
   /** Adding a sign-in, and whatever is done about one. */
   desk: {
     add: 'Adicionar uma conta',
-    ways: { subscription: 'Fazer login em uma conta', subscriptionAbout: 'Na janela dele. Sua senha não passa por aqui', key: 'Usar uma chave', keyAbout: 'A que você recebeu do fornecedor. Depois de salva, não aparece mais' },
+    ways: { subscription: 'Fazer login em uma conta', subscriptionAbout: 'Na janela dele. Sua senha não passa por aqui', key: 'Usar uma chave', keyAbout: 'A que o fornecedor deu. Depois de salva, não aparece mais' },
     name: 'Nome', nameEmpty: 'Vazio, usa o e-mail dela', nameHint: 'Ex.: chave do trabalho',
     fields: { key: 'Chave', base_url: 'Endereço do serviço', model: 'Modelo', region: 'Região' }, regions: { cn: 'China', global: 'Internacional' },
     urlHint: 'Só se usar um intermediário', optional: 'Opcional', asItWas: 'Vazio, fica como está',

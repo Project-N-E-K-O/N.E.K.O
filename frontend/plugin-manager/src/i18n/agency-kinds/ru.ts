@@ -94,7 +94,7 @@ const messages: KindsMessages = {
   /** Adding a sign-in, and whatever is done about one. */
   desk: {
     add: 'Добавить аккаунт',
-    ways: { subscription: 'Войти в аккаунт', subscriptionAbout: 'В его собственном окне. Пароль сюда не попадает', key: 'По ключу', keyAbout: 'Ключ, полученный у поставщика. После сохранения он не показывается' },
+    ways: { subscription: 'Войти в аккаунт', subscriptionAbout: 'В его собственном окне. Пароль сюда не попадает', key: 'По ключу', keyAbout: 'Ключ от поставщика. После сохранения не показывается' },
     name: 'Имя', nameEmpty: 'Если пусто, будет адрес почты', nameHint: 'Рабочий ключ',
     fields: { key: 'Ключ', base_url: 'Адрес сервиса', model: 'Модель', region: 'Регион' }, regions: { cn: 'Китай', global: 'Международный' },
     urlHint: 'Только если через посредника', optional: 'Необязательно', asItWas: 'Если пусто, не изменится',
