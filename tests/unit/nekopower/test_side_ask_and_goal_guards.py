@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -273,6 +274,7 @@ async def test_side_ask_fork_enforces_budget_free_quota_and_records_usage(monkey
         # And is among the requests the usage page lists, as a question beside the work.
         from nekopower.host.usage_board import UsageBoard
 
+        await asyncio.gather(*host.task_agents._starting)
         [request] = (await UsageBoard(host).requests(1))["requests"]
         assert (request["part"], request["read"], request["written"]) == ("aside", 150, 50)
         assert request["session"]["id"] == sess.id

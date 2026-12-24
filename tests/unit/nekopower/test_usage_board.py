@@ -59,6 +59,12 @@ async def ledger(tmp_path: Path) -> Any:
     await found.close()
 
 
+async def _written(host: Any) -> None:
+    """What the host writes with nobody waiting for it is written."""
+    while host.task_agents._starting:
+        await asyncio.gather(*host.task_agents._starting)
+
+
 def _board(ledger: Any, **more: Any) -> UsageBoard:
     async def model_of_commission(_cid: str) -> dict[str, Any]:
         return {"model": "m", "base_url": "http://models.test/v1"}
@@ -471,6 +477,7 @@ async def test_what_is_used_for_no_commission_is_on_record_with_its_session(tmp_
         await host.task_agents._record_service_usage(
             idle.id, {"type": "usage", "session_id": idle.id, "input": 7, "output": 3, "summary": True, "duration_ms": 2000}
         )
+        await _written(host)
         board = UsageBoard(host)
         summed_up, said = (await board.requests(1))["requests"]
         assert (said["session"]["id"], said["read"], said["written"], said["model"], said["part"]) == (talk.id, 5100, 20, "m", "work")
@@ -486,29 +493,34 @@ async def test_what_is_used_for_no_commission_is_on_record_with_its_session(tmp_
         await host.shutdown()
 
 
-async def test_what_is_used_is_counted_before_it_is_put_down_to_be_shown(tmp_path, monkeypatch):
+async def test_nobody_waits_for_what_is_only_put_down_to_be_shown(tmp_path, monkeypatch):
     counted: list[tuple[int, int]] = []
 
     async def count(_key: str, read: int, written: int) -> bool:
         counted.append((read, written))
         return True
 
-    async def cut_off(*_args: Any, **_more: Any) -> None:
-        raise asyncio.CancelledError
-
     host = make_host(tmp_path, None, task_agent_token_meter=count)
     try:
         talk = await host.ledger.create_session(lanlan_name="Lan", kind="dialogue", project=None, runtime="builtin", status="running")
         idle = await host.ledger.create_session(lanlan_name="Lan", kind="single", project=None, runtime="builtin", status="closed")
-        with monkeypatch.context() as patched:
-            patched.setattr(host.task_agents, "_note_request_of_session", cut_off)
-            with pytest.raises(asyncio.CancelledError):
-                await host.task_agents.record_dialogue_usage(talk.id, free=True, input_tokens=100, output_tokens=20, model="m")
-            with pytest.raises(asyncio.CancelledError):
-                await host.task_agents._record_service_usage(
-                    idle.id, {"type": "usage", "session_id": idle.id, "input": 7, "output": 3, "summary": True}, free=True
-                )
-        assert counted == [(100, 20), (7, 3)]
+        free, write = asyncio.Event(), host.ledger.append_event
+
+        async def held_up(*args: Any, **more: Any) -> Any:
+            await free.wait()
+            return await write(*args, **more)
+
+        monkeypatch.setattr(host.ledger, "append_event", held_up)
+        # The ledger takes no row: her reply goes on, and what was used is counted.
+        async with asyncio.timeout(5):
+            assert await host.task_agents.record_dialogue_usage(talk.id, free=True, input_tokens=100, output_tokens=20, model="m")
+            await host.task_agents._record_service_usage(
+                idle.id, {"type": "usage", "session_id": idle.id, "input": 7, "output": 3, "summary": True}, free=True
+            )
+        assert counted == [(100, 20), (7, 3)] and (await UsageBoard(host).requests(1))["requests"] == []
+        free.set()
+        await _written(host)
+        assert [item["written"] for item in (await UsageBoard(host).requests(1))["requests"]] == [3, 20]
     finally:
         await host.shutdown()
 

@@ -1317,8 +1317,7 @@ class SteeringMixin:
                         self._note_quota(False, now=checked_at)
                     else:
                         self._note_quota(False)
-            # Only shown: after what is counted.
-            await self._note_request_of_session(session_id, {**usage_ev, "ephemeral": True})
+            self._note_request_of_session(session_id, {**usage_ev, "ephemeral": True})
 
         ask_id = uuid.uuid4().hex
         side_ask_root = await asyncio.to_thread(self._paths.side_ask_temp_dir)

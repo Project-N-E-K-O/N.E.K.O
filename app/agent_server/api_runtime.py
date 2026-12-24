@@ -1594,10 +1594,11 @@ _console_quota_reading = asyncio.Semaphore(1)
 
 async def _console_free_quota(metered: bool | None) -> Dict[str, Any]:
     """Where today's free quota stands, for the console: looked at only, and nobody is told that it is used up."""
+    from utils.asyncio_executor import to_thread_through_cancellation
     from utils.config_manager import get_config_manager
 
     async with _console_quota_reading:
-        return await get_config_manager().aget_agent_quota_status(metered=metered)
+        return await to_thread_through_cancellation(get_config_manager().get_agent_quota_status, metered=metered)
 
 
 async def _console_switches() -> Dict[str, Any]:

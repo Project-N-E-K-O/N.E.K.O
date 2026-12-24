@@ -24,6 +24,7 @@ desktop or a browser either.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -3370,16 +3371,25 @@ async def test_the_quota_of_today_is_read_for_the_console_one_at_a_time(monkeypa
     from app.agent_server import api_runtime
     from utils import config_manager
 
-    at_it = most = 0
+    lock, go_on, at_it, most = threading.Lock(), threading.Event(), 0, 0
 
-    async def status(*, metered: bool | None) -> dict[str, Any]:
+    def status(*, metered: bool | None) -> dict[str, Any]:
         nonlocal at_it, most
-        at_it += 1
-        most = max(most, at_it)
-        await asyncio.sleep(0)
-        at_it -= 1
+        with lock:
+            at_it += 1
+            most = max(most, at_it)
+        go_on.wait(5)
+        with lock:
+            at_it -= 1
         return {"limited": False, "metered": metered}
 
-    monkeypatch.setattr(config_manager, "get_config_manager", lambda: SimpleNamespace(aget_agent_quota_status=status))
-    told = await asyncio.gather(*(api_runtime._console_free_quota(True) for _ in range(5)))
-    assert most == 1 and len(told) == 5 and told[0] == {"limited": False, "metered": True}
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda: SimpleNamespace(get_agent_quota_status=status))
+    reading = [asyncio.create_task(api_runtime._console_free_quota(True)) for _ in range(5)]
+    await wait_until(lambda: at_it == 1, what="the first being read")
+    # Given up on, its thread reads on: nobody takes its place before that is done.
+    reading[0].cancel()
+    await asyncio.sleep(0.05)
+    go_on.set()
+    given_up, *told = await asyncio.gather(*reading, return_exceptions=True)
+    assert isinstance(given_up, asyncio.CancelledError)
+    assert most == 1 and told == [{"limited": False, "metered": True}] * 4

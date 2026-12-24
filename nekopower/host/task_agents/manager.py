@@ -1794,8 +1794,7 @@ class TaskAgentManager(
                     still_allowed = False
             if explicit_denial:
                 self._note_quota(False, now=now)
-        # Only shown: after what is counted, so that a turn cut off while this is written is counted all the same.
-        await self._note_request_of_session(
+        self._note_request_of_session(
             session_id,
             {
                 "input": input_tokens,
