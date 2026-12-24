@@ -371,6 +371,12 @@ describe('looking after one', () => {
     await closed()
     expect(removeAccount).toHaveBeenCalledTimes(1)
     unmount!()
+    vi.mocked(removeAccount).mockResolvedValueOnce({ ...gone, kept_later: true })
+    await show('codex')
+    await choose('acc_work', '删除')
+    await go()
+    expect(dialog()!.textContent).toContain('下次启动时才会全挪到这里')
+    unmount!()
     for (const away of [() => [...dialog()!.querySelectorAll<HTMLElement>('button')].find((each) => each.textContent!.trim() === '取消')!.click(), () => { unmount!(); unmount = null }]) {
       let answer: (left: typeof gone) => void = () => {}
       vi.mocked(removeAccount).mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))

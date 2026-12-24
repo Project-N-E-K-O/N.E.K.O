@@ -102,7 +102,7 @@ const messages: KindsMessages = {
     keep: 'Adicionar', save: 'Salvar', cancel: 'Cancelar', later: 'Depois', signedIn: 'Já fiz login',
     notYet: 'O login ainda não apareceu. Clique de novo quando terminar', unanswered: 'Não deu para saber se o login foi feito. É só experimentar',
     remove: 'Excluir “{name}”', removeAbout: 'O login e as conversas guardadas nela são excluídos deste computador. Não encerra sua sessão no fornecedor', waiting: 'Esperando fechar um programa que está lendo as conversas dela. Pode levar uns três minutos',
-    removed: 'Excluída. O backup continua aí', kept: 'O backup de antes de compartilhar as conversas não foi excluído: pode ter conversas que não estão em outro lugar. Agora ele está aqui, e você pode excluir quando quiser',
+    removed: 'Excluída. O backup continua aí', kept: 'O backup de antes de compartilhar as conversas não foi excluído: pode ter conversas que não estão em outro lugar. Agora ele está aqui, e você pode excluir quando quiser', keptLater: 'O backup de antes de compartilhar as conversas não foi excluído: pode ter conversas que não estão em outro lugar. Outro programa ainda usa parte dele, então ele estará todo aqui após o próximo início',
     removeUsed: '{names} usa esta conta. Sem ela, a conversa não continua e a próxima tarefa vai travar | {names} usam esta conta. Sem ela, as conversas não continuam e a próxima tarefa vai travar', between: ', ',
   },
   /** Why the host would not, by its code. */

@@ -427,27 +427,29 @@ async def test_what_was_put_aside_as_its_sessions_came_to_be_shared_is_not_remov
     first, own = await shares("only here")
     kept = await desk.book.remove(KIND, first)
     place = desk.root / "before-sharing" / first
-    assert sorted(kept) == [str(place / "projects.before-sharing"), str(place / "projects.parting")]
+    assert kept.later is False and sorted(kept.folders) == [str(place / "projects.before-sharing"), str(place / "projects.parting")]
     assert (place / "projects.before-sharing" / "one.jsonl").read_text(encoding="utf-8") == "only here\n"
     assert (place / "projects.parting" / "two.jsonl").read_text(encoding="utf-8") == "only here too\n"
     # What the link led to is the user's, and stays where it was; of the account there is nothing left.
     assert (own / "projects" / "one.jsonl").read_text(encoding="utf-8") == "the user's own\n"
     assert sorted(entry.name for entry in desk.root.iterdir() if entry.is_dir()) == ["before-sharing"]
 
-    # Where it cannot be moved, nothing is removed: it is seen to as the host starts again.
+    # Where one of them cannot be moved, nothing else is removed, and it is told where all of it is to be: it is seen to as the host starts again.
     second, _own = await shares("nor this")
     move = os.rename
 
     def held(source: Any, target: Any) -> None:
-        if Path(source).name.startswith("projects."):
+        if Path(source).name == "projects.before-sharing":
             raise PermissionError("a program has it open")
         move(source, target)
 
     with monkeypatch.context() as patched:
         patched.setattr(os, "rename", held)
-        assert await desk.book.remove(KIND, second) == []
+        stayed = await desk.book.remove(KIND, second)
+        assert (stayed.folders, stayed.later) == ((str(desk.root / "before-sharing" / second),), True)
         assert [item.id for item in await desk.again().accounts(KIND)] == [OWN]
         assert list(desk.root.rglob("projects.before-sharing/one.jsonl")) != []
+        assert (desk.root / "before-sharing" / second / "projects.parting" / "two.jsonl").exists()
     assert [item.id for item in await desk.again().accounts(KIND)] == [OWN]
     assert (desk.root / "before-sharing" / second / "projects.before-sharing" / "one.jsonl").read_text(encoding="utf-8") == "nor this\n"
     assert sorted(entry.name for entry in desk.root.iterdir() if entry.is_dir()) == ["before-sharing"]

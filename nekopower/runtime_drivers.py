@@ -159,6 +159,15 @@ class AccountRefused(ValueError):
         super().__init__(code)
 
 
+@dataclass(frozen=True, slots=True)
+class Stayed:
+    """What was put aside of the sessions of an account that was removed: there may be some in it that are nowhere else, so it stays."""
+
+    # The folders it is in now; with ``later`` the one all of it is in once the host has started again.
+    folders: tuple[str, ...] = ()
+    later: bool = False
+
+
 class RuntimeAccounts(Protocol):
     """The accounts the user registered for the runtimes that are given some (``nekopower/acp/account_book.py``).
 
@@ -184,7 +193,7 @@ class RuntimeAccounts(Protocol):
     def points_at(self, runtime: str, account_id: str) -> dict[str, str]: ...
     def held(self, runtime: str, account_id: str) -> AbstractAsyncContextManager[None]: ...
     async def rename(self, runtime: str, account_id: str, name: str) -> Any: ...
-    async def remove(self, runtime: str, account_id: str) -> list[str]: ...
+    async def remove(self, runtime: str, account_id: str) -> Stayed: ...
     async def close(self) -> None: ...
 
 

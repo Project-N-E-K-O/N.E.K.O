@@ -18,6 +18,10 @@
       <p class="limits__from" :class="{ 'is-warn': trouble }" role="status">{{ trouble || t('kinds.runtime.limits.from') }}</p>
     </FoldBox>
   </section>
+  <section v-else-if="lost" class="limits limits--lost" data-testid="work-limits-lost">
+    <h2>{{ t('kinds.runtime.limits.title') }}</h2>
+    <p role="status">{{ lost }}<button type="button" data-testid="work-limits-again" @click="read">{{ t('turn.readAgain') }}</button></p>
+  </section>
 </template>
 
 <script setup lang="ts">
@@ -42,7 +46,16 @@ const open = ref(false)
 const saving = ref(false)
 const trouble = ref('')
 const hours = computed(() => inHours(limit.value!.seconds.value))
-readWorkLimit().then((read) => { limit.value = read }, () => {})
+/** Why it could not be read, where the host may well have it. */
+const lost = ref('')
+async function read() {
+  try {
+    limit.value = await readWorkLimit()
+  } catch (error) {
+    lost.value = (error as { response?: { status?: number } }).response?.status === 404 ? '' : describeConsoleError(error, tt, te)
+  }
+}
+void read()
 
 async function save(changes: { seconds?: number; messages?: number }) {
   // Emptied, a field goes back to what it was.
@@ -65,7 +78,11 @@ async function save(changes: { seconds?: number; messages?: number }) {
 .limits__head { display: flex; align-items: center; gap: 16px; width: 100%; min-height: 44px; padding: 0 12px 0 6px; border: 0; border-radius: var(--nk-r-row); background: none; color: var(--nk-ink-2); cursor: pointer; text-align: start; }
 .limits__head:hover { background: var(--nk-primary-soft); }
 .limits__head:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: -2px; }
-.limits__head h2 { margin: 0; color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
+.limits--lost { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; padding: 0 6px; }
+.limits--lost p { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.limits--lost button { margin-inline-start: 14px; padding: 0; border: 0; background: none; color: var(--nk-primary-ink); font: inherit; letter-spacing: inherit; cursor: pointer; }
+.limits--lost button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.limits h2 { margin: 0; color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
 .limits__sum { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .limits__head .nk-icon { flex: none; margin-inline-start: auto; }
 /* What folds cuts off at its edge: room there for the shadow, and the card stays in line with those above. */

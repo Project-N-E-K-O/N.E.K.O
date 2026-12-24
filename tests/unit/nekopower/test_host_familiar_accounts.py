@@ -332,6 +332,7 @@ async def test_accounts_are_listed_changed_and_removed_through_the_console(at) -
     assert len(left["accounts"]) == 2
     # What was put aside of its sessions is the user's: it stays, and the page is told where.
     assert [Path(path).name for path in left["kept"]] == [aside.name] and Path(left["kept"][0]).is_dir()
+    assert left["kept_later"] is False
 
 
 async def test_a_page_that_is_open_hears_of_an_account_renamed_or_removed(at, monkeypatch) -> None:

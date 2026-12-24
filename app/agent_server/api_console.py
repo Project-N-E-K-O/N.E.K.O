@@ -516,10 +516,12 @@ def build_console_router(
 
         ``kept``: where the folders are now that were put aside as its sessions
         came to be shared. There may be some in them that are nowhere else.
+        With ``kept_later`` a program has some of it open still: ``kept`` is
+        where all of it is once the host has started again.
         """
         async def remove(accounts: Any, _book: Any) -> dict[str, Any]:
-            kept = await accounts.remove(name, account_id)
-            return {**await accounts.listing(name, outside=nearby()), "kept": kept}
+            stayed = await accounts.remove(name, account_id)
+            return {**await accounts.listing(name, outside=nearby()), "kept": list(stayed.folders), "kept_later": stayed.later}
 
         return await with_accounts(name, remove)
 

@@ -2,7 +2,7 @@
   <el-dialog v-model="open" :title="title" width="480px" append-to-body :close-on-click-modal="false" @opened="settle">
     <form ref="desk" class="desk" @submit.prevent="onEnter">
       <template v-if="task === 'command' || task === 'kept'">
-        <p class="desk__say">{{ task === 'kept' ? t('kinds.desk.kept') : command!.then ? t('kinds.bring.signinThen', { then: command!.then }) : t('kinds.bring.signinHow') }}</p>
+        <p class="desk__say">{{ task === 'kept' ? t(later ? 'kinds.desk.keptLater' : 'kinds.desk.kept') : command!.then ? t('kinds.bring.signinThen', { then: command!.then }) : t('kinds.bring.signinHow') }}</p>
         <div class="desk__run">
           <code class="desk__command nk-selectable">{{ toCopy }}</code>
           <button type="button" class="nk-winbtn desk__copy" :aria-label="t(copied ? 'kinds.bring.copied' : 'kinds.bring.copy')" :title="t(copied ? 'kinds.bring.copied' : 'kinds.bring.copy')" data-testid="account-copy" @click="copy"><NekoIcon :icon="copied ? iconCheck : iconCopy" :size="16" /></button>
@@ -84,6 +84,8 @@ const busy = ref(false)
 const trouble = ref('')
 const command = ref<Pick<SignIn, 'command' | 'then'> | null>(null)
 const kept = ref<readonly string[]>([])
+/** Not all of it is there before the host has started again. */
+const later = ref(false)
 /** What is to be copied: the command, or where the folders are. */
 const toCopy = computed(() => (task.value === 'kept' ? kept.value.join('\n') : command.value?.command ?? ''))
 /** The host wants it said first, whatever was reckoned here. */
@@ -158,7 +160,8 @@ async function done(isOver: () => boolean): Promise<boolean> {
     tell(left.accounts, isOver)
     if (!left.kept?.length) return true
     // Theirs, and nowhere else perhaps: where it is has to be told, also to whoever put this away.
-    if (isOver()) ElMessage({ message: `${t('kinds.desk.kept')} ${left.kept.join(' ')}`, duration: 0, showClose: true })
+    later.value = !!left.kept_later
+    if (isOver()) ElMessage({ message: `${t(later.value ? 'kinds.desk.keptLater' : 'kinds.desk.kept')} ${left.kept.join(' ')}`, duration: 0, showClose: true })
     else [kept.value, task.value] = [left.kept, 'kept']
     return isOver()
   }

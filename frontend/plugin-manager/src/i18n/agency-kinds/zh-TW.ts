@@ -102,7 +102,7 @@ const messages: KindsMessages = {
     keep: '加上', save: '儲存', cancel: '取消', later: '先放著', signedIn: '登好了',
     notYet: '還沒看到登入，登完再按一次', unanswered: '沒查出來登沒登好，可以直接用用看',
     remove: '刪除「{name}」', removeAbout: '它的登入和記在它名下的對話會一起刪掉，不會替你在那一家登出', waiting: '在等正讀著它對話的程式結束，最長三分鐘左右',
-    removed: '刪掉了，備份還在', kept: '共用對話前留的備份沒有刪，裡面可能有別處沒有的對話。現在放在這裡，不要了可以自己刪',
+    removed: '刪掉了，備份還在', kept: '共用對話前留的備份沒有刪，裡面可能有別處沒有的對話。現在放在這裡，不要了可以自己刪', keptLater: '共用對話前留的備份沒有刪，裡面可能有別處沒有的對話。有的還被別的程式佔著，下次啟動時才會全挪到這裡',
     removeUsed: '{names}在用它，刪了以後接不上原來的對話，下一件事會卡住', between: '、',
   },
   /** Why the host would not, by its code. */

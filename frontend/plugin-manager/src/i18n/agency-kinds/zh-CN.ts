@@ -103,7 +103,7 @@ const messages = {
     keep: '加上', save: '保存', cancel: '取消', later: '先放着', signedIn: '登好了',
     notYet: '还没看到登录，登完再按一次', unanswered: '没查出来登没登好，可以直接用着试试',
     remove: '删除「{name}」', removeAbout: '它的登录和记在它名下的对话会一起删掉，不会替你在那一家退出登录', waiting: '在等正读着它对话的程序退出，最长三分钟左右',
-    removed: '删掉了，备份还在', kept: '共用会话前留的备份没有删，里面可能有别处没有的对话。现在放在这里，不要了可以自己删',
+    removed: '删掉了，备份还在', kept: '共用会话前留的备份没有删，里面可能有别处没有的对话。现在放在这里，不要了可以自己删', keptLater: '共用会话前留的备份没有删，里面可能有别处没有的对话。有的还被别的程序占着，下次启动时才会全挪到这里',
     removeUsed: '{names}在用它，删了以后接不上原来的对话，下一件事会卡住', between: '、',
   },
   /** Why the host would not, by its code. */

@@ -102,7 +102,7 @@ const messages: KindsMessages = {
     keep: 'Add', save: 'Save', cancel: 'Cancel', later: 'Later', signedIn: 'Signed in',
     notYet: 'No sign-in seen yet. Press again when you are done', unanswered: 'We could not tell whether you are signed in. Just give it a try',
     remove: 'Remove “{name}”', removeAbout: 'Its sign-in and the conversations kept under it are deleted from this computer. You stay signed in with its maker', waiting: 'Waiting for a program that is reading its conversations to close. This can take around three minutes',
-    removed: 'Removed. The backup is still there', kept: 'The backup from before its sessions were shared was not deleted: it may hold conversations that are nowhere else. It is here now, and yours to delete',
+    removed: 'Removed. The backup is still there', kept: 'The backup from before its sessions were shared was not deleted: it may hold conversations that are nowhere else. It is here now, and yours to delete', keptLater: 'The backup from before its sessions were shared was not deleted: it may hold conversations that are nowhere else. Another program still has some of it open, so all of it will be here after the next start',
     removeUsed: '{names} uses it. Without it, that conversation cannot go on and the next task will get stuck | {names} use it. Without it, those conversations cannot go on and their next task will get stuck', between: ', ',
   },
   /** Why the host would not, by its code. */

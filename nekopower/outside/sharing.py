@@ -429,11 +429,12 @@ def _join_again(link: Path, target: Path) -> str:
     return str(aside) if aside.exists() else ""
 
 
-def carry_off(home: Path, place: Path) -> list[Path]:
-    """Move what was put aside for an account out of its directory, which is about to be removed; returns where it is now.
+def carry_off(home: Path, place: Path) -> tuple[list[Path], list[Path]]:
+    """Move what was put aside for an account out of its directory, which is about to be removed; returns where it is now, and what could not be moved.
 
-    There may be sessions in it that went nowhere else. Raises ``OSError``
-    where one cannot be moved, or looked for: the directory is to stay then.
+    There may be sessions in it that went nowhere else: the directory is to
+    stay for as long as any of it is left there. Raises ``OSError`` where it
+    cannot be looked for.
     """
     found: list[Path] = []
     for here, folders, _files in _walk(home):
@@ -442,11 +443,17 @@ def carry_off(home: Path, place: Path) -> list[Path]:
         folders[:] = [name for name in folders if name not in aside]
         found.extend(here / name for name in aside)
     moved: list[Path] = []
+    left: list[Path] = []
     for folder in found:
-        place.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.rename(folder, target := _free(place / folder.name, ""))
-        moved.append(target)
-    return moved
+        try:
+            place.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.rename(folder, target := _free(place / folder.name, ""))
+        except OSError:
+            logger.warning("what was put aside of an account's sessions could not be moved yet: %s", folder, exc_info=True)
+            left.append(folder)
+        else:
+            moved.append(target)
+    return moved, left
 
 
 def _leads_to(link: Path, target: Path) -> bool:
