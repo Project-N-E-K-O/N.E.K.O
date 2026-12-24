@@ -6,9 +6,10 @@
     <p class="stage__about">{{ t(`kinds.about.${aboutOf(row.name)}`) }}<button type="button" class="stage__more" data-testid="summon-more-about" @click="emit('more')"><span>{{ t('kinds.who.more') }}</span><NekoIcon :icon="iconChevRight" :size="13" /></button></p>
     <ul class="stage__can"><li v-for="one in abilitiesOf(row.capabilities, words)" :key="one.words" :class="{ 'is-heed': one.heed }"><NekoIcon :icon="one.icon" :size="15" /><span>{{ one.words }}</span></li></ul>
     <AccountPick v-if="(accounts.length > 1 || none) && canCome(state)" class="stage__accounts" :accounts="accounts" :model-value="account" @update:model-value="emit('update:account', $event)" />
+    <p v-else-if="standing === 'failed' && canCome(state)" class="stage__unread" role="status" data-testid="accounts-unread">{{ t('kinds.account.unread') }}<button type="button" class="stage__more" @click="emit('again')">{{ t('turn.readAgain') }}</button></p>
     <div class="stage__foot">
       <span class="stage__state" :class="`stage__state--${toneOf(state)}`"><i class="nk-status-dot" /><span>{{ stateWords(state, words) }}<small v-if="why">{{ why }}</small></span></span>
-      <button type="button" class="nk-btn nk-btn--primary" :disabled="none" data-testid="summon-take" @click="emit('take')"><span>{{ t(`kinds.who.go.${go}`) }}</span></button>
+      <button type="button" class="nk-btn nk-btn--primary" :disabled="none || (standing !== 'there' && canCome(state))" data-testid="summon-take" @click="emit('take')"><span>{{ t(`kinds.who.go.${go}`) }}</span></button>
     </div>
   </section>
 </template>
@@ -27,8 +28,8 @@ import { usable } from './accounts'
 import type { KindAccount } from './accounts'
 import type { KindRow } from './kindRow'
 
-const props = defineProps<{ row: KindRow; accounts: readonly KindAccount[]; account: string | null }>()
-const emit = defineEmits<{ take: []; more: []; 'update:account': [id: string] }>()
+const props = defineProps<{ row: KindRow; accounts: readonly KindAccount[]; account: string | null; standing: 'reading' | 'there' | 'failed' }>()
+const emit = defineEmits<{ take: []; more: []; again: []; 'update:account': [id: string] }>()
 const words = useWords()
 const { t } = words
 const kind = computed(() => kindOf(props.row.name))
@@ -50,6 +51,7 @@ const go = computed(() => (canCome(state.value) ? 'take' : state.value === 'away
 .stage__can li { display: flex; align-items: center; gap: 9px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .stage__can li.is-heed { color: var(--nk-warn); }
 .stage__accounts { margin-top: 18px; }
+.stage__unread { margin: 18px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .stage__foot { display: flex; align-items: center; gap: 16px; width: 100%; margin-top: 20px; }
 .stage__state { display: inline-flex; align-items: center; gap: 12px; min-width: 0; padding-inline-start: 6px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .06em); }
 .stage__state small { display: block; margin-top: 3px; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }

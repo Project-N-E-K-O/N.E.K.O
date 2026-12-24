@@ -617,6 +617,8 @@ describe('a turn its sign-in stopped', () => {
     // Something left again before its time; and what was read before it stopped says nothing of now.
     expect(await carryOn(quota, { quota: { read_at: NOW, pools: pools('available', NOW + 5 * 3600) } })).toEqual({ waits: '', begun: 1 })
     expect(await carryOn(quota, { quota: { read_at: 0, pools: pools('available', NOW + 5 * 3600) } })).toEqual({ waits: '额度还没回来，3 小时后再来', begun: 0 })
+    // Read while it was at work, before it stopped: neither.
+    expect(await carryOn(stopped('account_quota', { resets_at: NOW + 3 * 3600, at: NOW - 600, ended_at: NOW }), { quota: { read_at: NOW - 300, pools: pools('available', NOW + 5 * 3600) } })).toEqual({ waits: '额度还没回来，3 小时后再来', begun: 0 })
     expect(await carryOn(stopped('account_quota', { resets_at: NOW - 60 }), null)).toEqual({ waits: '', begun: 1 })
     expect(await carryOn(stopped('account_quota'), { quota: { read_at: NOW, pools: pools('exhausted', null) } })).toEqual({ waits: '额度还没回来，过一会儿再来', begun: 0 })
   })

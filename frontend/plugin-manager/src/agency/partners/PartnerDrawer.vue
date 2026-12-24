@@ -21,7 +21,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { iconInfo } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
@@ -61,11 +61,6 @@ function take(mates: Partners) {
   picked.clear()
   for (const each of mates.partners) picked.set(each.runtime, each.note)
 }
-void Promise.all([listKinds(), readPartners(props.session)]).then(([kinds, mates]) => {
-  take(mates)
-  // One that was ticked and has gone since stays in sight: it can only be unticked where it is seen.
-  rows.value = kinds.runtimes.filter((each) => isHere(stateOf(each)) || picked.has(each.name))
-}, failed)
 function toggle(kind: string) {
   if (!picked.delete(kind)) picked.set(kind, '')
   void keep()
@@ -87,6 +82,25 @@ function keep(): Promise<void> {
   })
   return writing
 }
+let readings = 0
+/** Each time it is opened: another kind may have come since, or the last try came to nothing. After what is still being kept, and never over a tick made meanwhile. */
+async function read() {
+  const mine = ++readings
+  await writing
+  const before = wanted
+  const stale = () => mine !== readings || before !== wanted
+  try {
+    const [kinds, mates] = await Promise.all([listKinds(), readPartners(props.session)])
+    if (stale()) return
+    trouble.value = ''
+    take(mates)
+    // One that was ticked and has gone since stays in sight: it can only be unticked where it is seen.
+    rows.value = kinds.runtimes.filter((each) => isHere(stateOf(each)) || picked.has(each.name))
+  } catch (error) {
+    if (!stale()) failed(error)
+  }
+}
+watch(() => props.modelValue, (open) => { if (open) void read() }, { immediate: true })
 </script>
 
 <style scoped>

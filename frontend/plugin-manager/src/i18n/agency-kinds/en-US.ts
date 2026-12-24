@@ -19,7 +19,7 @@ const messages: KindsMessages = {
   },
   account: {
     pick: 'Which account', left: 'Left this week', using: 'used by {name}', usingMore: 'used by {name} | used by {count} familiars', out: 'Used up, back {when}', outNow: 'Used up', signin: 'Sign in again', signingIn: 'Waiting for you to sign in',
-    windowHours: '{count} h', windowDays: '{count} d', noQuota: 'This kind does not say what is left', unknown: 'Not checked', signedIn: 'Signed in',
+    windowHours: '{count} h', windowDays: '{count} d', noQuota: 'This kind does not say what is left', unknown: 'Not checked', signedIn: 'Signed in', unread: 'The accounts could not be read',
     inHours: 'in {count} h', inDays: 'in {count} d',
   },
   her: {

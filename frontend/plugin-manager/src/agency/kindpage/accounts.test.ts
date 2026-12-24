@@ -7,7 +7,7 @@ import { i18n } from '@/i18n'
 import kinds from '../fixtures/kinds.json'
 import runtimes from '../fixtures/runtimes.json'
 import type { KindAccount } from '../summon/accounts'
-import { addKey, addSignIn, changeKey, checkAccount, listAccounts, listKinds, readKind, removeAccount, renameAccount, signInAgain } from '../summon/client'
+import { addKey, addSignIn, askOwn, changeKey, checkAccount, listAccounts, listKinds, readKind, removeAccount, renameAccount, signInAgain } from '../summon/client'
 import type { KindRow } from '../summon/kindRow'
 import { provideWords } from '../words'
 import KindPage from './KindPage.vue'
@@ -18,7 +18,7 @@ vi.mock('@/components/console/ActionMenu.vue', () => ({
   default: { props: ['items'], emits: ['select'], template: '<span><button v-for="item in items" type="button" :key="item.id" @click="$emit(\'select\', item.id)">{{ item.label }}</button></span>' },
 }))
 vi.mock('../summon/client', () => ({
-  listKinds: vi.fn(), readKind: vi.fn(), listAccounts: vi.fn(), addSignIn: vi.fn(), addKey: vi.fn(), checkAccount: vi.fn(), signInAgain: vi.fn(), changeKey: vi.fn(), renameAccount: vi.fn(), removeAccount: vi.fn(),
+  listKinds: vi.fn(), readKind: vi.fn(), listAccounts: vi.fn(), addSignIn: vi.fn(), addKey: vi.fn(), askOwn: vi.fn(), checkAccount: vi.fn(), signInAgain: vi.fn(), changeKey: vi.fn(), renameAccount: vi.fn(), removeAccount: vi.fn(),
 }))
 
 const ROWS = [...runtimes.runtimes, ...kinds.runtimes] as unknown as KindRow[]
@@ -149,6 +149,38 @@ describe('adding a sign-in', () => {
     await press('account-add')
     expect(document.querySelector('.desk__ways')).toBeNull()
     expect(document.querySelector('.desk__field[data-field="region"] .el-select')).not.toBeNull()
+  })
+})
+
+describe('where none of the sign-ins holds', () => {
+  const LAPSED = [{ ...ACCOUNTS.codex![0]!, state: 'needs_login' as const, quota: null }, made({ state: 'needs_login', can: { rename: true, sign_in: true, delete: true, check: true } })]
+  const codex = (signed_in: 'yes' | 'no') => { const row = ROWS.find((each) => each.name === 'codex')!; return { ...row, installation: { path: null, install_help: null, sign_in: { command: 'codex login', then: null } }, accounts: { ...row.accounts!, signed_in } } }
+  beforeEach(() => {
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: structuredClone(LAPSED), default: 'own' })
+    vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: [codex('no')] })
+    vi.mocked(readKind).mockResolvedValue(codex('no'))
+  })
+  it('they can still be seen to, and the page goes on once one is signed in to again', async () => {
+    await show('codex')
+    expect(at('bring-signin')).not.toBeNull()
+    expect(at('account-add')).not.toBeNull()
+    vi.mocked(checkAccount).mockResolvedValue({ account: made({ state: 'ok' }) })
+    vi.mocked(readKind).mockResolvedValue(codex('yes'))
+    await choose('acc_new', '查一下')
+    await settle()
+    expect(at('bring-signin')).toBeNull()
+    expect(at('kind-summon')).not.toBeNull()
+  })
+  it('looking again asks the program whether the sign-in in the terminal holds, and does not only read what was known', async () => {
+    await show('codex')
+    vi.mocked(askOwn).mockResolvedValue({ ...ACCOUNTS.codex![0]!, state: 'ok' })
+    vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: [codex('yes')] })
+    vi.mocked(readKind).mockResolvedValue(codex('yes'))
+    await press('bring-check')
+    await settle()
+    expect(askOwn).toHaveBeenCalledWith('codex')
+    expect(line('own')!.dataset.state).toBe('ok')
+    expect(at('kind-summon')).not.toBeNull()
   })
 })
 

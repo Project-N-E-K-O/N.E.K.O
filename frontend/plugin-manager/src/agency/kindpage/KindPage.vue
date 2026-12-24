@@ -30,11 +30,12 @@
       </section>
       <div class="kpage__low">
         <div>
-          <AccountList v-if="canCome(state) && accounts.length" :accounts="accounts" :ways="row.accounts!" :asking="asking" @add="desk!.start('add')" @act="act" />
-          <template v-else-if="!canCome(state)">
+          <template v-if="!canCome(state)">
             <h2 class="kpage__title">{{ t(state === 'signin' ? 'kinds.bring.signinTitle' : 'kinds.bring.title') }}</h2>
             <BringIn :key="row.name" :row="row" :looking="looking" @look="look" />
           </template>
+          <!-- Also where none of them holds: another may be signed in to again, or given a key. -->
+          <AccountList v-if="(canCome(state) || state === 'signin') && accounts.length" class="kpage__accounts" :accounts="accounts" :ways="row.accounts!" :asking="asking" @add="desk!.start('add')" @act="act" />
         </div>
         <AgencyGuide class="kpage__her" :say="say" small="(max-width: 1240px), (max-height: 700px)" />
       </div>
@@ -61,7 +62,7 @@ import { useAccounts } from '../summon/accounts'
 import type { KindAccount } from '../summon/accounts'
 import BringIn from '../summon/BringIn.vue'
 import { aboutOf } from '../summon/catalog'
-import { checkAccount, listKinds, readKind, removeAccount } from '../summon/client'
+import { askOwn, checkAccount, listKinds, readKind, removeAccount } from '../summon/client'
 import { canCome, isBroken, saidOfBroken, stateOf, stateWords, toneOf, whyWords } from '../summon/kindRow'
 import type { KindRow } from '../summon/kindRow'
 import { refusedWords } from '../summon/refused'
@@ -90,6 +91,8 @@ async function look() {
   const name = props.kind
   looking.value = true
   try {
+    // Signed in in a terminal: the host knows only once its program is asked.
+    if (row.value && stateOf(row.value) === 'signin') await askOwn(name).then((own) => { if (own && name === props.kind) take(own) })
     const [list, one] = await Promise.all([listKinds(), name === 'builtin' ? null : readKind(name)])
     if (name !== props.kind) return
     const found = list.runtimes.find((each) => each.name === name)
@@ -125,6 +128,15 @@ function changed(now: KindAccount[] | KindAccount) {
   take(now)
   emit('accounts')
 }
+/** Whether it can come goes by its accounts: once one holds where none did, or none where one did, it is read anew. What is on the page stays until then. */
+watch(accounts, async (now) => {
+  const name = props.kind
+  if (!row.value || !now.length) return
+  const lost = now.every((each) => each.state === 'needs_login' || each.state === 'refused')
+  if (state.value === 'signin' ? !now.some((each) => each.state === 'ok' || each.login === 'key') : !lost) return
+  const one = await readKind(name).catch(() => null)
+  if (one && name === props.kind && row.value) row.value = { ...row.value, ...one }
+})
 /** Its program is asked who is signed in: seconds, and nothing is used up. `quiet`: nobody pressed anything, so nothing is said when it does not know. */
 async function check(id: string, quiet = false) {
   const name = props.kind
@@ -195,7 +207,7 @@ const can = computed(() => {
 .kpage { box-sizing: border-box; display: flex; flex-direction: column; width: 100%; }
 .kpage--agency { height: 100%; padding: 8px 40px 0; overflow: hidden auto; }
 .kpage--console { --fig: .9; max-width: var(--console-stage-w); min-height: calc(100vh - 92px); margin: 0 auto; padding: var(--nk-s-6) var(--console-gutter) 0; }
-.kpage__back { display: inline-flex; align-items: center; align-self: flex-start; gap: 6px; height: 34px; margin-inline-start: -8px; padding: 0 12px 0 6px; border: 0; border-radius: var(--nk-r-pill); background: none; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); cursor: pointer; }
+.kpage__back { flex: none; display: inline-flex; align-items: center; align-self: flex-start; gap: 6px; height: 34px; margin-inline-start: -8px; padding: 0 12px 0 6px; border: 0; border-radius: var(--nk-r-pill); background: none; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); cursor: pointer; }
 .kpage__back:hover { background: var(--nk-primary-soft); color: var(--nk-ink); }
 .kpage__hero { flex: none; display: grid; grid-template-columns: auto minmax(0, 1fr) 320px; column-gap: 32px; align-items: start; min-height: 268px; max-width: 1060px; margin-top: 10px; }
 .kpage__figure { margin-top: 62px; }
@@ -228,6 +240,7 @@ const can = computed(() => {
 .kpage__where a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .kpage__low { flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 652px) minmax(0, 1fr); column-gap: 32px; margin-top: 28px; }
 .kpage__low > div { padding-bottom: 40px; }
+.bring + .kpage__accounts { margin-top: 36px; }
 /* In the corner she stands in on every page of the agency, whatever is scrolled. */
 .kpage__her { position: sticky; bottom: 34px; align-self: end; justify-self: end; margin-inline-end: -18px; --nk-guide-pet: 178px; --nk-guide-w: 240px; --nk-guide-font: var(--nk-fs-md); }
 .kpage--console .kpage__her { margin-inline-end: 0; }

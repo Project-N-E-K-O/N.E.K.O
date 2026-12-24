@@ -5,13 +5,13 @@
       <KindRoster v-if="step === 'who'" :rows="rows" :model-value="chosen" @update:model-value="choose" @take="take" />
       <FamiliarForm v-else-if="step === 'what'" :model-value="form" class="summon__form" :busy="busy" :presets="presets" @fill="fill" @pick="pick" />
       <BringIn v-else :key="row.name" :row="row" :looking="looking" class="summon__form" @look="look" />
-      <KindStage v-if="step === 'who'" :key="row.name" :row="row" :accounts="accounts" :account="account" @update:account="account = $event" @take="take" @more="router.push({ name: 'AgencyKind', params: { kind: row.name }, query: hand ? { hand: hand.session } : {} })" />
+      <KindStage v-if="step === 'who'" :key="row.name" :row="row" :accounts="accounts" :account="account" :standing="row.accounts ? standing : 'there'" @again="again" @update:account="account = $event" @take="take" @more="router.push({ name: 'AgencyKind', params: { kind: row.name }, query: hand ? { hand: hand.session } : {} })" />
       <section v-else class="summon__one">
         <KindFigure :kind="row.name" :state="state" />
         <h2 :class="{ 'is-latin': kind.full }">{{ kind.full ?? t('kind.house') }}</h2>
         <p v-if="step === 'what' && using">{{ t('kinds.what.using', { account: using }) }}</p>
         <p v-else>{{ t(`kinds.about.${aboutOf(row.name)}`) }}</p>
-        <button v-if="step === 'what'" type="button" class="nk-btn nk-btn--primary" :disabled="!form.name.trim() || !!busy" :aria-busy="busy === 'make'" data-testid="summon-make" @click="make"><span>{{ t(hand ? 'kinds.what.summonFor' : 'kinds.what.summon') }}</span></button>
+        <button v-if="step === 'what'" type="button" class="nk-btn nk-btn--primary" :disabled="!form.name.trim() || !!busy || (unsettled && standing === 'reading')" :aria-busy="busy === 'make'" data-testid="summon-make" @click="make"><span>{{ t(hand ? 'kinds.what.summonFor' : 'kinds.what.summon') }}</span></button>
         <p v-if="trouble" class="summon__trouble" role="alert" data-testid="summon-trouble">{{ trouble }}</p>
       </section>
     </div>
@@ -39,7 +39,7 @@ import { accountName, bestOf, usable, usedUp, useAccounts } from './accounts'
 import type { KindAccount } from './accounts'
 import BringIn from './BringIn.vue'
 import { aboutOf } from './catalog'
-import { listKinds, readKind } from './client'
+import { askOwn, listKinds, readKind } from './client'
 import FamiliarForm from './FamiliarForm.vue'
 import KindRoster from './KindRoster.vue'
 import KindStage from './KindStage.vue'
@@ -65,7 +65,7 @@ const form = reactive({ about: hand?.text ?? '', name: '', title: '', preset: 'g
 const row = computed(() => rows.value.find((each) => each.name === chosen.value) ?? rows.value[0])
 const kind = computed(() => kindOf(row.value?.name ?? 'builtin'))
 const state = computed(() => (row.value ? stateOf(row.value) : 'house'))
-const { accounts: listed, last } = useAccounts(computed(() => (row.value?.accounts ? row.value.name : null)))
+const { accounts: listed, last, standing, again } = useAccounts(computed(() => (row.value?.accounts ? row.value.name : null)))
 const accounts = computed(() => (hand?.spent && row.value?.name === hand.kind ? listed.value.map((each) => (each.id === hand.spent!.id ? usedUp(each, hand.spent!) : each)) : listed.value))
 // Read again while one is signed in to: what was picked stays picked as long as it can be.
 watch(accounts, (now) => { if (!now.some((each) => each.id === account.value && usable(each))) account.value = bestOf(now, last.value)?.id ?? null })
@@ -81,10 +81,10 @@ void listKinds().then((view) => {
 const choose = (name: string) => { chosen.value = name }
 /** It had to be asked to come first: that was the second step then. */
 const brought = ref(false)
-/** It has sign-ins, and not one it could work with now. */
-const none = computed(() => canCome(state.value) && accounts.value.length > 0 && !accounts.value.some(usable))
+/** With which sign-in is not settled: they are not read yet, or not one of them can be worked with now. The host would take the one used last, which nobody chose. */
+const unsettled = computed(() => canCome(state.value) && Boolean(row.value?.accounts) && (standing.value !== 'there' || (accounts.value.length > 0 && !accounts.value.some(usable))))
 function take() {
-  if (none.value) return void (step.value = 'who')
+  if (unsettled.value && standing.value !== 'reading') return void (step.value = 'who')
   step.value = canCome(state.value) ? 'what' : 'bring'
   brought.value = step.value === 'bring'
   trouble.value = ''
@@ -95,6 +95,11 @@ const looking = ref(false)
 async function look() {
   const name = row.value!.name
   looking.value = true
+  // Signed in in a terminal: the host knows only once its program is asked.
+  if (state.value === 'signin') {
+    await askOwn(name)
+    if (name === row.value!.name) again()
+  }
   const read = await readKind(name).catch(() => null)
   looking.value = false
   if (!read) return
@@ -144,7 +149,7 @@ async function fill() {
 }
 const DUTY_MOST = 200
 async function make() {
-  if (none.value) return void (step.value = 'who')
+  if (unsettled.value) return void (step.value = 'who')
   const { about, ...rest } = form
   // What it was said to be for is not lost where nobody had the rest filled in.
   const asked = { ...rest, name: form.name.trim(), workdir: form.workdir.trim(), duty: form.duty.trim() || (hand ? '' : about.trim().slice(0, DUTY_MOST)), runtime: row.value!.name, account: account.value ?? undefined }

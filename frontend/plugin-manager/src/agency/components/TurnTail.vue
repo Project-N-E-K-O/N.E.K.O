@@ -87,6 +87,8 @@ const stopped = computed(() => {
   const stop = accountStop(from?.code)
   return from && stop ? { stop, kind: stuck.value?.wanted ?? props.row.runtime, account: from.account ?? null, back: from.resets_at ?? null } : null
 })
+/** When it stopped, not when it began: it may well have been told in between that there was something left. */
+const stoppedAt = computed(() => props.view.endedAt ?? props.view.at)
 const isAhead = (at: number | null): at is number => at !== null && at > Date.now() / 1000
 function ofAccount(): Trouble | null {
   const from = stopped.value
@@ -131,7 +133,7 @@ async function stillStopped(): Promise<string> {
   if (stop === 'login') return read && read.state !== 'ok' && read.state !== 'unknown' ? t('kinds.stuck.notSignedIn') : ''
   const spent = read && spentUntil(read)
   // What was read before it stopped says nothing of now.
-  if (read?.quota && !spent && read.quota.read_at > props.view.at) return ''
+  if (read?.quota && !spent && read.quota.read_at > stoppedAt.value) return ''
   const at = spent?.at ?? back
   if (isAhead(at)) return t('kinds.stuck.notBackUntil', { when: backWords(at, words) })
   return spent && at === null ? t('kinds.stuck.notBack') : ''
@@ -142,7 +144,7 @@ async function act(what: Trouble['acts'][number]['id']) {
   if (what === 'signin') return void router.push({ name: 'AgencyKind', params: { kind: stopped.value!.kind } })
   if (what === 'another') {
     const { kind, stop, account, back } = stopped.value!
-    store.handing = { session: row.id, kind, text: asked.value, workdir: row.workdir ?? '', spent: stop === 'quota' && account ? { id: account.id, at: back, since: props.view.at } : null }
+    store.handing = { session: row.id, kind, text: asked.value, workdir: row.workdir ?? '', spent: stop === 'quota' && account ? { id: account.id, at: back, since: stoppedAt.value } : null }
     return void router.push({ name: 'AgencySummon', query: { kind, hand: row.id } })
   }
   busy.value = true

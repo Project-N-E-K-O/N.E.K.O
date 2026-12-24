@@ -19,7 +19,7 @@ const messages: KindsMessages = {
   },
   account: {
     pick: 'Qual conta usar', left: 'Resta esta semana', using: 'em uso por {name}', usingMore: 'em uso por {name} | em uso por {count}', out: 'Esgotada, volta {when}', outNow: 'Esgotada', signin: 'Faça login de novo', signingIn: 'Esperando seu login',
-    windowHours: '{count} h', windowDays: '{count} d', noQuota: 'Este tipo não informa quanto resta', unknown: 'Não verificada', signedIn: 'Conectada',
+    windowHours: '{count} h', windowDays: '{count} d', noQuota: 'Este tipo não informa quanto resta', unknown: 'Não verificada', signedIn: 'Conectada', unread: 'Não foi possível ler as contas',
     inHours: 'em {count} h', inDays: 'em {count} d',
   },
   her: {

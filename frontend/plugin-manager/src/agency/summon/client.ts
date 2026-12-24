@@ -30,6 +30,8 @@ export const addSignIn = (kind: string, name: string, understood: boolean) => as
 export const addKey = (kind: string, name: string, key: AccountKey) => ask<{ account: KindAccount }>('post', `${kindAt(kind)}/accounts`, { login: 'key', name, ...key })
 /** Has its program asked who is signed in and what is left. That takes seconds, and uses nothing up. */
 export const checkAccount = (kind: string, id: string) => ask<{ account: KindAccount }>('post', `${accountAt(kind, id)}/check`)
+/** Asks whether the sign-in that was there before us holds now; null where that is not known. */
+export const askOwn = (kind: string) => checkAccount(kind, 'own').then((answer) => answer.account, () => null)
 export const signInAgain = (kind: string, id: string) => ask<SignIn>('post', `${accountAt(kind, id)}/login`, {})
 /** What is left out of `key` stays as it is. */
 export const changeKey = (kind: string, id: string, key: AccountKey) => ask<{ account: KindAccount }>('post', `${accountAt(kind, id)}/login`, key)

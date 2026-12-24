@@ -72,6 +72,8 @@ const SIGNING_MS = 2000
 export function useAccounts(kind: Ref<string | null>) {
   const accounts = ref<KindAccount[]>([])
   const last = ref<string | null>(null)
+  /** An empty list says nothing by itself: it may be on its way, or could not be read. Once there it stays, whatever becomes of a later reading. */
+  const standing = ref<'reading' | 'there' | 'failed'>('reading')
   let later: ReturnType<typeof setTimeout> | undefined
   let gone = false
   // What was asked for before a change says nothing of it.
@@ -86,7 +88,8 @@ export function useAccounts(kind: Ref<string | null>) {
     if (answer && before === changes) {
       last.value = answer.default
       accounts.value = answer.accounts
-    }
+      standing.value = 'there'
+    } else if (!answer && standing.value === 'reading') standing.value = 'failed'
     wait()
   }
   function wait() {
@@ -100,7 +103,12 @@ export function useAccounts(kind: Ref<string | null>) {
     else accounts.value = accounts.value.some((each) => each.id === now.id) ? accounts.value.map((each) => (each.id === now.id ? now : each)) : [...accounts.value, now]
     wait()
   }
-  watch(kind, () => { accounts.value = []; last.value = null; void read() }, { immediate: true })
+  /** Asked for by the user, after it could not be read. */
+  function again() {
+    standing.value = 'reading'
+    void read()
+  }
+  watch(kind, () => { accounts.value = []; last.value = null; again() }, { immediate: true })
   onBeforeUnmount(() => { gone = true; clearTimeout(later) })
-  return { accounts, last, take, read }
+  return { accounts, last, standing, take, again }
 }

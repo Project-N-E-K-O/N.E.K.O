@@ -20,7 +20,7 @@ import { bestOf, spentUntil } from './accounts'
 import type { KindAccount } from './accounts'
 import BringIn from './BringIn.vue'
 import { startCommission } from '../journal/client'
-import { listAccounts, listKinds, readKind, readPartners, writePartners } from './client'
+import { askOwn, listAccounts, listKinds, readKind, readPartners, writePartners } from './client'
 import { canCome, markFor, stateOf, toneOf } from './kindRow'
 import type { KindRow } from './kindRow'
 import SummonScreen from './SummonScreen.vue'
@@ -32,7 +32,7 @@ vi.mock('vue-router', () => ({ useRouter: () => ({ push: router.push }), useRout
 vi.mock('../store', () => ({ useAgencyStore: () => Object.assign(held, { loadSessions }) }))
 vi.mock('../journal/client', () => ({ startCommission: vi.fn(async () => ({ commission_id: 'c' })) }))
 vi.mock('@/utils/openExternal', () => ({ openExternalUrl: vi.fn() }))
-vi.mock('./client', () => ({ listKinds: vi.fn(), readKind: vi.fn(), listAccounts: vi.fn(), readPartners: vi.fn(), writePartners: vi.fn() }))
+vi.mock('./client', () => ({ askOwn: vi.fn(async () => null), listKinds: vi.fn(), readKind: vi.fn(), listAccounts: vi.fn(), readPartners: vi.fn(), writePartners: vi.fn() }))
 vi.mock('@/api/console', async (load) => ({
   ...(await load<typeof import('@/api/console')>()),
   draftFamiliar: vi.fn(), getRuntime: vi.fn(), getTemplates: vi.fn(), installDsh: vi.fn(), makeFamiliar: vi.fn(), pickDirectory: vi.fn(), setDefaultRuntime: vi.fn(),
@@ -227,6 +227,51 @@ describe('what she says of the accounts', () => {
   })
 })
 
+describe('with which sign-in, before that is settled', () => {
+  it('nobody is summoned while they are being read: the host would take the one used last', async () => {
+    let answer: (read: { accounts: KindAccount[]; default: string }) => void = () => {}
+    vi.mocked(listAccounts).mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    router.query = { kind: 'codex', step: 'what' }
+    show(SummonScreen)
+    await settle()
+    await type('summon-name', '搬家')
+    expect((at('summon-make') as HTMLButtonElement).disabled).toBe(true)
+    answer({ accounts: ACCOUNTS.codex!, default: 'own' })
+    await settle()
+    await press('summon-make')
+    expect(makeFamiliar).toHaveBeenCalledWith(expect.objectContaining({ account: 'acc_work' }))
+  })
+  it('it is said where they could not be read, and they can be asked for again', async () => {
+    vi.mocked(listAccounts).mockRejectedValueOnce({ response: { status: 502 } })
+    router.query = { kind: 'codex' }
+    show(SummonScreen)
+    await settle()
+    expect((at('summon-take') as HTMLButtonElement).disabled).toBe(true)
+    expect(at('accounts-unread')!.textContent).toContain('账号没读出来')
+    at('accounts-unread')!.querySelector('button')!.click()
+    await settle()
+    expect(at('accounts-unread')).toBeNull()
+    expect((at('summon-take') as HTMLButtonElement).disabled).toBe(false)
+  })
+  it('a kind that has none is held up by nothing', async () => {
+    vi.mocked(listAccounts).mockRejectedValue({ response: { status: 502 } })
+    show(SummonScreen)
+    await settle()
+    expect((at('summon-take') as HTMLButtonElement).disabled).toBe(false)
+  })
+  it('the program is asked about a sign-in in the terminal, and its accounts are read anew', async () => {
+    router.query = { kind: 'codebuddy' }
+    show(SummonScreen)
+    await settle()
+    await press('summon-take')
+    vi.mocked(askOwn).mockClear()
+    vi.mocked(listAccounts).mockClear()
+    await press('bring-check')
+    expect(askOwn).toHaveBeenCalledWith('codebuddy')
+    expect(listAccounts).toHaveBeenCalledWith('codebuddy')
+  })
+})
+
 describe('summoning another to take something over', () => {
   const handing = () => { router.query = { kind: 'codex', hand: 's-old' }; held.handing = { session: 's-old', kind: 'codex', text: '把总表按重量排一下', workdir: 'D:/搬家', spent: null } }
   const filled = async () => { await press('summon-take'); await type('summon-name', '接手的') }
@@ -396,6 +441,23 @@ describe('whom a familiar may call in', () => {
     await settle()
     expect(ticks()).toEqual(['builtin', 'claude-code'])
     expect(document.querySelector('.mates__trouble')!.textContent).toBe(i18n.global.t('power.errors.agent_unreachable'))
+  })
+})
+
+describe('opening it once more', () => {
+  it('reads anew, so that what could not be read, or was not there yet, is there', async () => {
+    vi.mocked(readPartners).mockRejectedValueOnce({ response: { status: 502 } }).mockResolvedValue({ ...structuredClone(kinds.partners['s-codex']), applies: 'next_commission' as const })
+    const { live } = show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    expect(document.querySelector('.mates__trouble')).not.toBeNull()
+    live.modelValue = false
+    await settle()
+    vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: ROWS.map((row) => (row.name === 'opencode' ? { ...row, installed: true, problem: null } : row)) })
+    live.modelValue = true
+    await settle()
+    expect(document.querySelector('.mates__trouble')).toBeNull()
+    expect(document.querySelector('.mates li[data-kind="opencode"]')).not.toBeNull()
+    expect(readPartners).toHaveBeenCalledTimes(2)
   })
 })
 
