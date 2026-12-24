@@ -27,7 +27,7 @@ import SummonScreen from './SummonScreen.vue'
 
 const router = vi.hoisted(() => ({ push: vi.fn(), query: {} as Record<string, string> }))
 const loadSessions = vi.hoisted(() => vi.fn(async () => true))
-const rowOf_ = vi.hoisted(() => vi.fn((_id: string): { commission: object | null } | null => null))
+const rowOf_ = vi.hoisted(() => vi.fn((_id: string): { commission: { status: string } | null } | null => null))
 const held = vi.hoisted(() => ({ handing: null as null | Handing, drafts: {} as Record<string, string> }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: router.push }), useRoute: () => ({ query: router.query }) }))
 vi.mock('../store', () => ({ useAgencyStore: () => Object.assign(held, { loadSessions, rowOf: rowOf_ }) }))
@@ -387,13 +387,27 @@ describe('summoning another to take something over', () => {
   it('is not left in the input as well where only the answer was lost: it would be done twice', async () => {
     handing()
     vi.mocked(startCommission).mockRejectedValueOnce({ message: 'timeout' })
-    rowOf_.mockReturnValueOnce({ commission: { id: 'c' } })
+    rowOf_.mockReturnValueOnce({ commission: { status: 'working' } })
     show(SummonScreen)
     await settle()
     await filled()
     await press('summon-make')
     expect(held.drafts).toEqual({})
     expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
+  })
+  it('is in the input where it was refused, or went nowhere, though it is on record', async () => {
+    for (const [refused, status] of [[refusal('switched_off'), 'cancelled'], [refusal('no_room'), 'failed'], [refusal('not_taken'), 'working'], [{ message: 'timeout' }, 'cancelled']] as const) {
+      handing()
+      held.drafts = {}
+      vi.mocked(startCommission).mockRejectedValueOnce(refused)
+      rowOf_.mockReturnValueOnce({ commission: { status } })
+      show(SummonScreen)
+      await settle()
+      await filled()
+      await press('summon-make')
+      expect(held.drafts).toEqual({ 's-new': '把总表按重量排一下' })
+      unmount!()
+    }
   })
   it('leaves alone what another could not go on with since', async () => {
     handing()

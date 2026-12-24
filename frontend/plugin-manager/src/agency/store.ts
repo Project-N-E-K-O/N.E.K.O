@@ -145,12 +145,14 @@ export const useAgencyStore = defineStore('agency', () => {
     }
   }
   let kindsAsked = 0
+  let kindsTaken = 0
   async function loadKinds(): Promise<boolean> {
     const mine = ++kindsAsked
     try {
       const { runtimes } = await getKinds()
-      // Asked for again since: that answer is the newer one, whichever comes first.
-      if (mine !== kindsAsked) return true
+      // One that was asked for later is here already. (One that is not may never come: until then this is the best there is.)
+      if (mine < kindsTaken) return true
+      kindsTaken = mine
       for (const kind of runtimes) {
         abilities.set(kind.name, kind.capabilities)
         if ((kind.accounts?.count ?? 0) > 1) several.add(kind.name)

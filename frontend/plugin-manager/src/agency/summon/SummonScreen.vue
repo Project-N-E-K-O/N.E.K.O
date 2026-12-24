@@ -25,7 +25,7 @@ import './catalog'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { draftFamiliar, getTemplates, makeFamiliar, pickDirectory } from '@/api/console'
+import { consoleErrorCode, draftFamiliar, getTemplates, makeFamiliar, pickDirectory } from '@/api/console'
 import type { FamiliarTemplate } from '@/api/console'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import AgencyGuide from '../components/AgencyGuide.vue'
@@ -165,10 +165,13 @@ async function make() {
   const asked = { ...rest, name: form.name.trim(), workdir: form.workdir.trim(), duty: form.duty.trim() || (hand ? '' : about.trim().slice(0, DUTY_MOST)), runtime: row.value!.name, account: account.value ?? undefined }
   const made = await during('make', async () => {
     const one = await makeFamiliar(asked)
-    // It is here either way. What it did not get to hear waits in its input; where only the answer was lost, it has it in hand already.
-    const told = !hand || !about.trim() || await startCommission(one.session_id, about.trim()).then(() => true, () => false)
+    // It is here either way. What it did not get to hear waits in its input: it was refused, or no answer came and it has nothing in hand.
+    // (What was refused may be on record all the same, as stopped or failed.)
+    const text = hand ? about.trim() : ''
+    const heard = !text || await startCommission(one.session_id, text).then(() => true, (error) => (consoleErrorCode(error) ? false : null))
     await store.loadSessions()
-    if (!told && !store.rowOf(one.session_id)?.commission) store.drafts[one.session_id] = about.trim()
+    const status = store.rowOf(one.session_id)?.commission?.status
+    if (heard === false || (heard === null && (!status || ['cancelled', 'failed'].includes(status)))) store.drafts[one.session_id] = text
     return one
   })
   if (!made) return
