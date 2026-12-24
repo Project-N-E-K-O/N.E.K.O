@@ -809,6 +809,8 @@ class OutsideSessions:
         told: dict[str, Any] = {"kept": [], "differing": [], "skipped": []}
         shared: list[sharing.Shared] = []
         parted: dict[str, list[tuple[Path, Path]]] = {}
+        # The folders that are beside those of an account since: they are not removed.
+        left: list[str] = []
         over: list[bool] = []
         try:
             # (Parted are all that are linked, also one that cannot be used just now.)
@@ -842,7 +844,8 @@ class OutsideSessions:
                     for done in reversed(shared):
                         await to_thread_through_cancellation(sharing.undo, done)
                     while parted:
-                        await to_thread_through_cancellation(sharing.join_again, parted.popitem()[1])
+                        names = parted.popitem()[1]
+                        await to_thread_through_cancellation(lambda those=names: left.extend(sharing.join_again(those)))
                     if on and not before:
                         try:
                             await to_thread_through_cancellation(write, False)
@@ -853,7 +856,8 @@ class OutsideSessions:
                     # However it went: an account may be removed as soon as it is let go of.
                     await self._changed_hands(kind, way, parted=parted)
         except OSError as exc:
-            raise OutsideRefused("in_use", str(exc)) from exc
+            told_too = [note for note in getattr(exc, "__notes__", ()) if note]
+            raise OutsideRefused("in_use", "\n".join([str(exc), *told_too, *left])) from exc
         except AccountRefused as exc:
             raise OutsideRefused("in_use" if exc.code in ("account_in_use", "account_busy") else "failed", exc.code) from exc
         return told

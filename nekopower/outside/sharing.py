@@ -17,8 +17,22 @@
 Design document ``08``, section 9. For a kind whose sessions are in folders
 of their own (``Way.shared_folders``), below the directory each account has.
 What an account had already is copied to the others' first, and its folder
-is put aside under another name, never removed: nothing that was written is
-lost, whatever stops this half way. Blocking, all of it.
+is put aside under another name, never removed. Blocking, all of it.
+
+These are the user's own conversations, and a program the host knows nothing
+of may be writing to any of them at any moment. So whatever changed since it
+was looked at is neither removed nor written over, all the way through. That
+is not a matter of looking once more: no step here could do it.
+
+* A file of a session is made where there is none of that name (which is
+  refused where one came to be meanwhile), or written to at its end. None
+  that is there is replaced, or removed.
+* A folder of sessions is given another name. One goes only where it is
+  empty, or where nobody but this module ever knew of it (``part``).
+* Of two that do not go on from each other both stay, the account's own in
+  the folder that was put aside, and the user is told (``Shared.differing``).
+
+Whoever changes something here keeps it so.
 """
 
 from __future__ import annotations
@@ -31,13 +45,12 @@ import shutil
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import BinaryIO
 
 logger = logging.getLogger(__name__)
 
 # What a folder that was put aside is called from then on.
 KEPT = ".before-sharing"
-# How often a file is looked at anew that was written to as it was about to be copied over.
-_LOOKS = 5
 
 
 @dataclass(slots=True)
@@ -88,73 +101,82 @@ def _walk(source: Path) -> Iterator[tuple[Path, list[str], list[str]]]:
         yield here, folders, files
 
 
-def _seen(path: Path) -> tuple[int, int] | None:
-    """How a file looks, to tell whether it was written to; None where there is none."""
-    try:
-        told = path.stat()
-    except FileNotFoundError:
-        return None
-    return told.st_size, told.st_mtime_ns
-
-
-def _copy(one: Path, other: Path, looked: tuple[int, int] | None = None) -> tuple[int, int] | None:
-    """Copy a file: whole, or not there. It has another name until it is. Returns how the copy looks, before anybody can write to it.
-
-    ``looked``: how ``other`` was as it was decided to copy over it. A long
-    one takes a while: written to in the meantime, it is left as it is, and
-    None is returned.
-    """
+def _made_there(one: Path, other: Path) -> bool:
+    """Copy a file to where there is none: whole, or not there. False where there is one, also one that came to be meanwhile."""
+    if other.exists():
+        return False
     part = other.with_name(f"{other.name}.copying")
     shutil.copy2(one, part)
-    made = _seen(part)
-    if _seen(other) != looked:
-        part.unlink()
-        return None
-    os.replace(part, other)
-    return made
-
-
-def _goes_on(one: Path, other: Path) -> bool:
-    """Whether a file has all that another has, and more after it."""
-    if one.stat().st_size <= other.stat().st_size:
+    try:
+        # Neither of the two puts it over one that is there, as ``os.replace`` would.
+        if os.name == "nt":
+            os.rename(part, other)
+        else:
+            os.link(part, other)
+    except FileExistsError:
         return False
-    with one.open("rb") as longer, other.open("rb") as shorter:
-        while piece := shorter.read(1 << 20):
-            if longer.read(len(piece)) != piece:
-                return False
+    finally:
+        part.unlink(missing_ok=True)
     return True
 
 
-def _copy_in(source: Path, target: Path, result: Shared, copied: dict[str, tuple[int, int]], *, again: bool = False) -> None:
-    """Copy what is below ``source`` and not below ``target`` there, and note it in ``copied``, with how the copy looks.
+def _to_append(path: Path) -> BinaryIO:
+    """Open a file to write at its end, wherever that is by then."""
+    if os.name != "nt":
+        return open(path, "ab", buffering=0)
+    import _winapi
+    import msvcrt
 
-    ``again``: what was copied already is, once more, where it was written to
-    since. Nothing is lost of what was written to the copy meanwhile: a
-    program the host knows nothing of may be at work in either of the two.
+    # With the right to append and no other the system finds the end with each write. Opened as usual, the end is looked
+    # for first and written to after that: over what another program wrote in between.
+    appends, shared_with_all = 0x0004, 0x0007
+    handle = _winapi.CreateFile(str(path), appends, shared_with_all, 0, _winapi.OPEN_EXISTING, 0, 0)
+    return open(msvcrt.open_osfhandle(handle, 0), "wb", buffering=0)
+
+
+def _goes_on(one: Path, other: Path) -> int | None:
+    """Return how much of a file is all that another has, where there is more after it; None where it does not go on from that."""
+    much = 0
+    with one.open("rb") as longer, other.open("rb") as shorter:
+        while piece := shorter.read(1 << 20):
+            if longer.read(len(piece)) != piece:
+                return None
+            much += len(piece)
+        return much if longer.read(1) else None
+
+
+def _brought_on(one: Path, other: Path) -> bool:
+    """Write to the end of ``other`` what ``one`` has more; False where that does not go on from it."""
+    much = _goes_on(one, other)
+    if much is None or other.stat().st_size != much:
+        return False
+    with one.open("rb") as longer, _to_append(other) as at_the_end:
+        longer.seek(much)
+        while piece := longer.read(1 << 20):
+            at_the_end.write(piece)
+    told = one.stat()
+    if other.stat().st_size == told.st_size:
+        # As old as what it has now: a list goes by that.
+        os.utime(other, ns=(told.st_atime_ns, told.st_mtime_ns))
+    return True
+
+
+def _copy_in(source: Path, target: Path, result: Shared, *, again: bool = False) -> None:
+    """Have what is below ``source`` below ``target`` too, and note in ``result`` what is something else there.
+
+    ``again``: this was done already, and most is as it was (a copy has the
+    time of what it is a copy of).
     """
     for here, _folders, files in _walk(source):
         there = target / here.relative_to(source)
         there.mkdir(parents=True, exist_ok=True)
         for name in files:
             one, other = here / name, there / name
-            about = str(one.relative_to(source))
-            for _ in range(_LOOKS):
-                looked = _seen(other)
-                if looked is not None:
-                    # (A copy has the time of what it is a copy of.)
-                    if filecmp.cmp(one, other, shallow=again):
-                        break
-                    # One that only goes on from what is there is the later of the two: it was copied before, and gone
-                    # on with since. So is any where what is there is the copy itself, as it was made.
-                    if copied.get(about) != looked and not _goes_on(one, other):
-                        if about not in result.differing and not _goes_on(other, one):
-                            result.differing.append(about)
-                        break
-                if (made := _copy(one, other, looked)) is not None:
-                    copied[about] = made
-                    break
-            else:
-                # Written to each time: it stays, and so does the account's own in what is put aside.
+            if _made_there(one, other) or filecmp.cmp(one, other, shallow=again):
+                continue
+            # (Where the other one goes on from this, it has all of it.)
+            if not _brought_on(one, other) and _goes_on(other, one) is None:
+                about = str(one.relative_to(source))
                 if about not in result.differing:
                     result.differing.append(about)
 
@@ -235,21 +257,13 @@ def _share(own: Path, home: Path, folders: Sequence[str], result: Shared) -> Non
         if elsewhere is not None:
             _unlink(link)
         aside: Path | None = None
-        copied: dict[str, tuple[int, int]] = {}
         if link.exists():
-            _copy_in(link, target, result, copied)
+            _copy_in(link, target, result)
             aside = _free(link)
             # At once, or not at all: while a program has something in it open, Windows refuses.
             os.rename(link, aside)
-        else:
-            # The host may have gone away after a folder was put aside, and before there was a link in its place.
-            for left in sorted(link.parent.glob(f"{name}{KEPT}*")):
-                if left.is_dir() and not is_link(left):
-                    _copy_in(left, target, result, copied, again=True)
         try:
-            if aside is not None:
-                # What was written to it while it was copied.
-                _copy_in(aside, target, result, copied, again=True)
+            # Right away: a program that finds no folder there makes one.
             _link(target, link)
         except OSError:
             _clear(link)
@@ -258,12 +272,19 @@ def _share(own: Path, home: Path, folders: Sequence[str], result: Shared) -> Non
         # Noted at once: whatever goes wrong from here on, this one is taken back too.
         result.made.append((link, aside, elsewhere))
         if aside is not None:
+            # What was written to it while it was copied, and by whoever had something in it open.
+            _copy_in(aside, target, result, again=True)
             with contextlib.suppress(OSError):
                 # Goes only where there is nothing in it.
                 os.rmdir(aside)
                 result.made[-1] = (link, None, elsewhere)
                 continue
             result.kept.append(str(aside))
+        else:
+            # The host may have gone away after a folder was put aside, and before there was a link in its place.
+            for left in sorted(link.parent.glob(f"{name}{KEPT}*")):
+                if left.is_dir() and not is_link(left):
+                    _copy_in(left, target, result, again=True)
 
 
 def _copy_those(source: Path, target: Path, sessions: Collection[str]) -> None:
@@ -280,7 +301,7 @@ def _copy_those(source: Path, target: Path, sessions: Collection[str]) -> None:
         for name in files:
             if is_theirs(name):
                 there.mkdir(parents=True, exist_ok=True)
-                _copy(here / name, there / name)
+                _made_there(here / name, there / name)
 
 
 def part(home: Path, folders: Sequence[str], sessions: Collection[str] = ()) -> list[tuple[Path, Path]]:
@@ -311,31 +332,32 @@ def part(home: Path, folders: Sequence[str], sessions: Collection[str] = ()) -> 
                     raise
             except OSError:
                 if is_link(link):
-                    # (Where it is not, what was copied is all the account has for now.)
+                    # Copies, in a folder nobody was ever told of. (Where there is no link, they are all the account
+                    # has for now.)
                     shutil.rmtree(fresh, ignore_errors=True)
                 raise
             parted.append((link, target))
-    except OSError:
-        join_again(parted)
+    except OSError as exc:
+        # (Told with why: the user may want to know what these are.)
+        exc.add_note("\n".join(join_again(parted)))
         raise
     return parted
 
 
-def join_again(parted: Sequence[tuple[Path, Path]]) -> None:
-    """Link the folders again that ``part`` took the links of."""
-    for link, target in reversed(parted):
-        _join_again(link, target)
+def join_again(parted: Sequence[tuple[Path, Path]]) -> list[str]:
+    """Link the folders again that ``part`` took the links of; returns what the folders are called that were there meanwhile."""
+    return [left for link, target in reversed(parted) if (left := _join_again(link, target))]
 
 
-def _join_again(link: Path, target: Path) -> None:
-    """Make a folder the link it just was.
+def _join_again(link: Path, target: Path) -> str:
+    """Make a folder the link it just was; returns what that folder is called now.
 
     What is in it was copied from there. But it was the account's own since,
-    and a program the host knows nothing of may have written to it: that
-    goes to the others', and the folder stays where it is then.
+    and a program may have written to it, or have it open still: what is in
+    it by now goes to the others', and it stays where it is.
     """
+    aside = _free(link, ".parting")
     try:
-        aside = _free(link, ".parting")
         os.rename(link, aside)
         try:
             _link(target, link)
@@ -343,15 +365,10 @@ def _join_again(link: Path, target: Path) -> None:
             _clear(link)
             os.rename(aside, link)
             raise
-        written: Shared = Shared()
-        copied: dict[str, tuple[int, int]] = {}
-        _copy_in(aside, target, written, copied, again=True)
-        if copied or written.differing:
-            logger.warning("a folder of sessions was written to as it was parted; what was in it is in %s", aside)
-        else:
-            shutil.rmtree(aside, ignore_errors=True)
+        _copy_in(aside, target, Shared(), again=True)
     except OSError:
         logger.warning("a folder of sessions could not be linked again: %s", link, exc_info=True)
+    return str(aside) if aside.exists() else ""
 
 
 def shares(home: Path, folders: Sequence[str]) -> bool:

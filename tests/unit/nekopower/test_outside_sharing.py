@@ -111,8 +111,8 @@ def test_what_is_written_as_it_is_copied_is_copied_too(tmp_path, monkeypatch):
     write(home / "projects" / "a.jsonl", "1\n")
     real, times = sharing._copy_in, []
 
-    def copy(source, target, result, copied, **more):
-        real(source, target, result, copied, **more)
+    def copy(source, target, result, **more):
+        real(source, target, result, **more)
         times.append(source)
         if len(times) == 1:
             write(source / "a.jsonl", "1\n2\n")
@@ -211,7 +211,9 @@ def test_where_one_folder_cannot_be_parted_all_are_linked_as_they_were(tmp_path,
     with pytest.raises(PermissionError):
         part(home, ("projects", "todos"), ("s-1",))
     assert shares(home, ("projects", "todos")) and (home / "projects" / "s-1.jsonl").read_text(encoding="utf-8") == "1"
-    assert sorted(path.name for path in home.iterdir()) == ["projects", "todos"]
+    # What was the account's own for a moment is not removed: something may be written to it still.
+    beside = ["projects.parting"] if stuck == "todos" else []
+    assert sorted(path.name for path in home.iterdir()) == sorted(["projects", "todos", *beside])
     monkeypatch.setattr(sharing.os, "rename", real)
     part(home, ("projects", "todos"), ("s-1",))
     assert not is_link(home / "projects") and (home / "projects" / "s-1.jsonl").read_text(encoding="utf-8") == "1"
@@ -225,10 +227,15 @@ def test_what_was_copied_stays_where_neither_it_nor_the_link_can_be_put_there(tm
     home.mkdir()
     share(own, home, ("projects",))
 
+    real = sharing.os.rename
+
     def refused(*_paths):
         raise PermissionError(13, "in use")
 
-    monkeypatch.setattr(sharing.os, "rename", refused)
+    def held(one, other):
+        return refused() if Path(other) == home / "projects" else real(one, other)
+
+    monkeypatch.setattr(sharing.os, "rename", held)
     monkeypatch.setattr(sharing, "_link", refused)
     with pytest.raises(PermissionError):
         part(home, ("projects",), ("s-1",))
@@ -270,14 +277,14 @@ def test_what_is_written_to_the_shared_one_as_it_is_copied_is_not_written_over(t
     write(home / "projects" / "s.jsonl", "1\n")
     real = sharing._copy_in
 
-    def copy(source, target, result, copied, *, again=False):
+    def copy(source, target, result, *, again=False):
         if again:
             # Once it was copied, and before it is looked at again: a terminal goes on in the one that is shared now.
             with (own / "projects" / "s.jsonl").open("a", encoding="utf-8", newline="\n") as file:
                 file.write("theirs\n")
             with (source / "s.jsonl").open("a", encoding="utf-8", newline="\n") as file:
                 file.write(mine)
-        real(source, target, result, copied, again=again)
+        real(source, target, result, again=again)
 
     monkeypatch.setattr(sharing, "_copy_in", copy)
     done = share(own, home, ("projects",))
@@ -297,30 +304,63 @@ def test_where_the_host_went_away_before_there_was_a_link_what_was_put_aside_is_
     assert [(own / "projects" / name).read_text(encoding="utf-8") for name in ("s-1.jsonl", "s-2.jsonl")] == ["1\n2\n", "mine\n"]
 
 
-@pytest.mark.parametrize("same", [False, True])
-def test_what_is_written_to_the_shared_one_between_the_look_and_the_copy_is_not_written_over(tmp_path, monkeypatch, same):
+@pytest.mark.parametrize("when", ["before it is decided", "after it is decided"])
+def test_what_is_written_to_the_shared_one_as_it_is_brought_on_stays(tmp_path, monkeypatch, when):
     from nekopower.outside import sharing
 
     own, home = tmp_path / "own", tmp_path / "acc"
     write(own / "projects" / "s.jsonl", "1\n")
     write(home / "projects" / "s.jsonl", "1\n2\n")
-    real, times = sharing.shutil.copy2, []
+
+    def says():
+        with (own / "projects" / "s.jsonl").open("a", encoding="utf-8") as file:
+            file.write("theirs\n")
+
+    name, real, times = "_goes_on" if when.startswith("before") else "_to_append", None, []
+    real = getattr(sharing, name)
+
+    def meanwhile(*args):
+        found = real(*args) if name == "_goes_on" else None
+        if not times:
+            times.append(args)
+            says()
+        return found if name == "_goes_on" else real(*args)
+
+    monkeypatch.setattr(sharing, name, meanwhile)
+    done = share(own, home, ("projects",))
+    told = (own / "projects" / "s.jsonl").read_text(encoding="utf-8")
+    # Noticed, nothing is written to it and the user is told; not noticed, both are there.
+    assert told == ("1\ntheirs\n" if name == "_goes_on" else "1\ntheirs\n2\n")
+    assert done.differing == (["s.jsonl"] if name == "_goes_on" else done.differing)
+    assert (home / "projects.before-sharing" / "s.jsonl").read_text(encoding="utf-8") == "1\n2\n"
+    assert not list(own.rglob("*.copying"))
+
+
+def test_a_program_that_has_one_open_all_the_time_goes_on_writing_to_the_one_that_is_shared(tmp_path):
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(own / "projects" / "s.jsonl", "1\n")
+    write(home / "projects" / "s.jsonl", "1\n2\n")
+    with (own / "projects" / "s.jsonl").open("a", encoding="utf-8") as file:
+        share(own, home, ("projects",))
+        # A file put in the place of this one would have none of it.
+        file.write("said long after\n")
+    assert (own / "projects" / "s.jsonl").read_text(encoding="utf-8") == "1\n2\nsaid long after\n"
+
+
+def test_one_that_came_to_be_as_it_was_copied_is_not_written_over(tmp_path, monkeypatch):
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(home / "projects" / "s.jsonl", "1\n")
+    real = sharing.shutil.copy2
 
     def slow(one, other, **more):
         real(one, other, **more)
-        times.append(one)
-        if len(times) == 1:
-            # Long enough for a terminal to say something in the one that is about to be replaced.
-            with (own / "projects" / "s.jsonl").open("a", encoding="utf-8") as file:
-                file.write("2\n" if same else "theirs\n")
+        write(own / "projects" / "s.jsonl", "theirs\n")
 
     monkeypatch.setattr(sharing.shutil, "copy2", slow)
     done = share(own, home, ("projects",))
-    told = (own / "projects" / "s.jsonl").read_text(encoding="utf-8")
-    assert told == ("1\n2\n" if same else "1\ntheirs\n")
-    # What came to be the same is no conflict; what did not is told of, and the account's own is kept.
-    assert done.differing == ([] if same else ["s.jsonl"])
-    assert (home / "projects.before-sharing" / "s.jsonl").read_text(encoding="utf-8") == "1\n2\n"
+    assert (own / "projects" / "s.jsonl").read_text(encoding="utf-8") == "theirs\n" and done.differing == ["s.jsonl"]
     assert not list(own.rglob("*.copying"))
 
 
@@ -333,20 +373,74 @@ def test_two_of_one_size_that_differ_are_both_kept(tmp_path):
     assert (home / "projects.before-sharing" / "s.jsonl").read_text(encoding="utf-8") == "1\nb\n"
 
 
-def test_what_is_written_to_a_copy_the_moment_it_is_there_is_not_taken_for_the_copy(tmp_path, monkeypatch):
-    from nekopower.outside import sharing
+def test_what_is_written_at_the_end_is_never_over_what_another_program_wrote_there(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from nekopower.outside.sharing import _to_append
+
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"first\n")
+
+    def writes(who):
+        with _to_append(path) as file:
+            for number in range(1500):
+                file.write(f"{who}:{number}:{'x' * (number % 50)}\n".encode())
+
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(writes, range(4)))
+    there = path.read_bytes().decode().splitlines()
+    assert there[0] == "first" and len(there) == 6001
+    assert set(there[1:]) == {f"{who}:{number}:{'x' * (number % 50)}" for who in range(4) for number in range(1500)}
+
+
+def test_whatever_is_written_meanwhile_is_found_somewhere(tmp_path):
+    """The promise of this module: two terminals write to both all the time, as they are shared and parted over and over."""
+    import threading
+    import time
+
+    from nekopower.outside.sharing import _to_append
 
     own, home = tmp_path / "own", tmp_path / "acc"
-    write(home / "projects" / "s.jsonl", "1\n")
-    real, times = sharing.os.replace, []
+    for name in ("s-1", "s-2"):
+        write(own / "projects" / "a" / f"{name}.jsonl", f"begin {name}\n")
+        write(home / "projects" / "a" / f"{name}.jsonl", f"begin {name}\n")
+    said, over = [], threading.Event()
 
-    def replaced(one, other):
-        real(one, other)
-        times.append(other)
-        if len(times) == 1:
-            with open(other, "a", encoding="utf-8") as file:
-                file.write("theirs\n")
+    def terminal(who, folder):
+        number = 0
+        while not over.is_set():
+            number += 1
+            # In one that is there, or in a new one, in a folder it makes where there is none.
+            path = folder / "projects" / "a" / (f"s-{number % 2 + 1}.jsonl" if number % 20 else f"{who}-{number}.jsonl")
+            line = f"{who} says {number}"
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+                with _to_append(path) as file:
+                    file.write(f"{line}\n".encode())
+                said.append(line)
+            except OSError:
+                # As it would be told: it was not written.
+                pass
+            time.sleep(0.004)
 
-    monkeypatch.setattr(sharing.os, "replace", replaced)
-    share(own, home, ("projects",))
-    assert (own / "projects" / "s.jsonl").read_text(encoding="utf-8") == "1\ntheirs\n" and len(times) == 1
+    terminals = [threading.Thread(target=terminal, args=each) for each in (("mine", own), ("theirs", home))]
+    for each in terminals:
+        each.start()
+    did = {"share": 0, "part": 0}
+    until = time.monotonic() + 3
+    while time.monotonic() < until:
+        for name, change in (("share", lambda: share(own, home, ("projects",))), ("part", lambda: part(home, ("projects",), ("s-1", "s-2")))):
+            linked = is_link(home / "projects")
+            try:
+                change()
+                did[name] += linked is (name == "part")
+            except OSError:
+                # Something had it open: all is as it was.
+                pass
+    over.set()
+    for each in terminals:
+        each.join()
+    there = "\n".join(path.read_text(encoding="utf-8") for path in tmp_path.rglob("*.jsonl") if path.is_file())
+    lost = set(said) - set(there.splitlines())
+    assert not lost and len(said) > 100 and min(did.values()) > 0, (sorted(lost)[:5], len(lost), len(said), did)

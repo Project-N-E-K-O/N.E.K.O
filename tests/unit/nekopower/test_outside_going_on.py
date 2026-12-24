@@ -903,8 +903,10 @@ async def test_what_an_account_goes_on_with_is_looked_for_in_its_own_once_they_a
 
     monkeypatch.setattr(sharing, "part", part)
     if fails:
-        with pytest.raises(OutsideRefused):
+        with pytest.raises(OutsideRefused) as refused:
             await host.outside.share("fake", False)
+        # What was the account's own for a moment stays beside it, and the user is told where.
+        assert "projects.parting" in refused.value.detail
     else:
         await host.outside.share("fake", False)
     held = await _old_one(host)
