@@ -959,21 +959,6 @@ async def test_a_folder_that_may_not_be_looked_into_keeps_no_other_kind_from_bei
     assert (await host.outside._place("other", "own")).unfit[0] == "too_old"
 
 
-async def test_a_turn_that_was_cut_off_is_over_though_nothing_more_comes(there, monkeypatch):  # noqa: F811
-    host, _client, _driver, theirs = there
-    theirs.put("one", "a")
-    theirs.turns["one"] = [replace(theirs.turns["one"][0], end=None)]
-    (row,) = (await listed(host))["sessions"]
-    assert await host.outside.follow(row["id"])
-    assert not await host.outside.follow(row["id"])
-    theirs.turns["one"] = [replace(theirs.turns["one"][0], end="stopped")]
-    # Nothing is new there: it is not gone through every few seconds, and is in a while.
-    assert not await host.outside.follow(row["id"])
-    monkeypatch.setattr("nekopower.host.outside._OPEN_SECONDS", 0.0)
-    assert await host.outside.follow(row["id"])
-    assert not await host.outside.follow(row["id"])
-
-
 async def test_one_is_not_renamed_as_another_account_while_it_is_at_work(there, tmp_path, monkeypatch):  # noqa: F811
     host, _driver, _first = await _only_one_has(there, tmp_path)
     there[3].abilities = replace(there[3].abilities, renames=True, archives=True)
@@ -1075,3 +1060,36 @@ async def test_all_there_is_is_asked_for_where_the_user_wants_all(there, monkeyp
     await listed(host, days=30)
     await listed(host, days=None)
     assert most == [nekopower_settings.OUTSIDE_LIST_MAX, 0]
+
+
+async def test_whose_they_are_is_put_on_record_to_its_end_though_nobody_waits_for_it(there, tmp_path, monkeypatch):  # noqa: F811
+    host, _driver, _first = await _only_one_has(there, tmp_path)
+    real, settling, go_on = host.outside._settled, asyncio.Event(), asyncio.Event()
+
+    async def slow(*args: Any, **more: Any) -> Any:
+        settling.set()
+        await go_on.wait()
+        return await real(*args, **more)
+
+    monkeypatch.setattr(host.outside, "_settled", slow)
+    sharing_now = asyncio.ensure_future(host.outside.share("fake", True))
+    await settling.wait()
+    sharing_now.cancel()
+    await asyncio.sleep(0.05)
+    assert not sharing_now.done() and host.outside._sharing["fake"].locked()
+    go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await sharing_now
+    assert (await _old_one(host)).accounts == ("own",)
+
+
+@pytest.mark.parametrize("alone", [False, True])
+async def test_one_whose_program_is_too_old_is_refused_before_anything_is_begun(there, tmp_path, monkeypatch, alone):  # noqa: F811
+    host, client, driver, theirs, session = await begun(there, tmp_path)
+    unfit = AcpUnavailable("runtime_too_old")
+    unfit.code = "runtime_too_old"
+    monkeypatch.setattr(driver.finder, "look", lambda **_more: (None, unfit))
+    monkeypatch.setattr(theirs, "alone", lambda _home: alone)
+    answer = await say(client, session, "!say fine")
+    assert answer.status_code != 200 and "outside_too_old" in answer.text
+    assert (await host.outside.records.get(session)).continued_at is None

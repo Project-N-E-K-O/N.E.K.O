@@ -32,7 +32,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from nekopower.outside.talk import HttpTalk, checked_id, served
-from nekopower.outside.types import Abilities, Item, Listed, Listing, OutsideRefused, Place, Reading, Turn, Way, seconds
+from nekopower.outside.types import Abilities, Item, Listed, Listing, OutsideRefused, Place, Reading, Turn, Way, seconds, silent_for
 
 _PAGE = 100
 # A turn nothing was written of for so long, in seconds, was cut off. A single command may take a while.
@@ -102,7 +102,9 @@ class OpenCodeWay(Way):
             answer = await service.ask("GET", f"/api/session/{checked_id(listed.foreign_id)}")
         session = answer.get("data", answer) if isinstance(answer, Mapping) else {}
         times = session.get("time") if isinstance(session, Mapping) else None
-        return f"{times.get('updated')}:{times.get('idle')}" if isinstance(times, Mapping) else None
+        if not isinstance(times, Mapping):
+            return None
+        return f"{times.get('updated')}:{times.get('idle')}:{silent_for(seconds(times.get('updated')), _SILENT_SECONDS)}"
 
     async def read(self, place: Place, listed: Listed) -> Reading:
         try:

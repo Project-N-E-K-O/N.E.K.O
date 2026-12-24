@@ -49,7 +49,7 @@ from typing import Any
 
 from nekopower.outside.replay import _Turns
 from nekopower.outside.talk import checked_id, served
-from nekopower.outside.types import Abilities, Listed, Listing, OutsideRefused, Place, Reading, Turn, Way, seconds
+from nekopower.outside.types import Abilities, Listed, Listing, OutsideRefused, Place, Reading, Turn, Way, seconds, silent_for
 
 # Of the user's own settings only, not of the folder's, which can name commands run as a session is opened; and
 # without the MCP servers it would start.
@@ -92,6 +92,8 @@ _QUIET_SECONDS = 1.5
 _REPLAY_SECONDS = 60.0
 # A session not written to for this long is not at work, whatever its record ends with.
 _AT_WORK_SECONDS = 600.0
+# When it was written to last, by the names that has had.
+_CHANGED = ("updatedAt", "lastModified", "mtime", "modifiedAt")
 
 _ENDS: dict[str, Any] = {"end_turn": "done", "cancelled": "stopped", "refusal": "failed"}
 _CHUNKS = ("user_message_chunk", "agent_message_chunk", "agent_thought_chunk")
@@ -136,7 +138,9 @@ class CodeBuddyWay(Way):
         if item is None:
             raise OutsideRefused("gone")
         told = [str(item[name]) for name in ("updatedAt", "lastModified", "mtime", "messageCount", "status") if item.get(name) is not None]
-        return ":".join(told) or None
+        if not told:
+            return None
+        return ":".join([*told, str(silent_for(_when(item, *_CHANGED), _AT_WORK_SECONDS))])
 
     async def read(self, place: Place, listed: Listed) -> Reading:
         try:
@@ -270,7 +274,7 @@ def _listed(item: Any) -> Listed | None:
         foreign_id=foreign_id, title=_first(item, "name", "title", "summary"),
         workdir=_first(item, "cwd", "workspace", "projectPath", "workingDirectory"),
         created_at=_when(item, "createdAt", "created"),
-        updated_at=_when(item, "updatedAt", "lastModified", "mtime", "modifiedAt"),
+        updated_at=_when(item, *_CHANGED),
         first_words=" ".join(_first(item, "firstPrompt", "preview").split())[:300],
     )
 

@@ -22,6 +22,7 @@ nothing for the user, and sends no model request. The host goes by
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -220,7 +221,11 @@ class Way:
         raise NotImplementedError
 
     async def stamp(self, place: Place, listed: Listed) -> str | None:
-        """Return something that changes whenever the session does, cheaply; None where that cannot be told."""
+        """Return something that changes whenever the session does, cheaply; None where that cannot be told.
+
+        That a turn is taken for cut off by now is a change too, where
+        ``read`` tells it by how long nothing came (``silent_for``).
+        """
         raise NotImplementedError
 
     async def read(self, place: Place, listed: Listed) -> Reading:
@@ -246,6 +251,16 @@ class Way:
 def shortened(text: str, most: int) -> str:
     """Return a text no longer than ``most`` characters; the end of a longer one is left out, with a mark."""
     return text if len(text) <= most else text[: most - 1] + "…"
+
+
+def silent_for(since: float | None, limit: float) -> int:
+    """How often ``limit`` went by since something was written, twice at the most: for a stamp.
+
+    Where a turn is taken for cut off once nothing came for so long, that
+    is a change, and nothing that came says so. Twice, as the last words may
+    be of a while after the time a program tells of the session.
+    """
+    return 0 if since is None else max(0, min(2, int((time.time() - since) // limit)))
 
 
 def seconds(value: Any) -> float | None:

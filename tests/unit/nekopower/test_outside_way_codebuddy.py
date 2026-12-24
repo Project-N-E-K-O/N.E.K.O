@@ -21,9 +21,11 @@ import time
 
 import pytest
 
+from nekopower.outside import types as outside_types
 from nekopower.outside.types import Listed, OutsideRefused, Place
 from nekopower.outside.ways import codebuddy
 from nekopower.outside.ways.codebuddy import CodeBuddyWay, address_in
+from tests.fake_clock import patch_module_clock
 
 PLACE = Place("codebuddy", "own", ("codebuddy",), {"PATH": "x", "CODEBUDDY_GATEWAY_PASSWORD": "the user's"})
 LONG_AGO = 1766500000000
@@ -280,3 +282,15 @@ async def test_whether_it_is_being_written_to_is_told_by_the_service_and_not_by_
     # Listed a good while ago: a page that shows one asks for no list.
     reading = await way.read(PLACE, Listed("s-1", workdir=ROW["cwd"], updated_at=LONG_AGO / 1000))
     assert [turn.end for turn in reading.turns] == ["done", None]
+
+async def test_that_nothing_came_for_long_moves_the_stamp_as_the_turn_is_over_by_then(monkeypatch):
+    way, _service = way_with({
+        "GET /api/v1/sessions": [ROW], "GET /api/v1/sessions/s-1/replay": replay([*HISTORY, *MORE]),
+    })
+    listed, seen = Listed("s-1", workdir=ROW["cwd"]), []
+    for later in (60, 599, 601):
+        patch_module_clock(monkeypatch, outside_types, time=lambda later=later: ROW["updatedAt"] / 1000 + later)
+        patch_module_clock(monkeypatch, codebuddy, time=lambda later=later: ROW["updatedAt"] / 1000 + later)
+        seen.append((await way.stamp(PLACE, listed), (await way.read(PLACE, listed)).turns[-1].end))
+    assert seen[0] == seen[1] and seen[1][1] is None
+    assert seen[2][0] != seen[1][0] and seen[2][1] == "done"

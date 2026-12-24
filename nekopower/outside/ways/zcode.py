@@ -44,7 +44,7 @@ from typing import Any
 from nekopower.acp.connection import AcpConnection
 from nekopower.acp.zcode_bridge import APP_SERVER, BUSY, NO_MODEL, SESSION_UNAVAILABLE, exit_code_of
 from nekopower.outside.talk import READY_SECONDS, REQUEST_SECONDS, RpcTalk, _begun, _refuse
-from nekopower.outside.types import Abilities, Item, Listed, Listing, OutsideRefused, Place, Reading, Turn, Way, seconds
+from nekopower.outside.types import Abilities, Item, Listed, Listing, OutsideRefused, Place, Reading, Turn, Way, seconds, silent_for
 
 _CODES = {SESSION_UNAVAILABLE: "gone", BUSY: "in_use", NO_MODEL: "not_signed_in"}
 _PAGE = 200
@@ -129,7 +129,8 @@ class ZcodeWay(Way):
         for item in told:
             if item.get("sessionId") == listed.foreign_id:
                 # It moves with every part that is written.
-                return str(item.get("updatedAt") or "")
+                changed = item.get("updatedAt")
+                return f"{changed}:{silent_for(seconds(changed), _SILENT_SECONDS)}" if changed else ""
         raise OutsideRefused("gone")
 
     async def read(self, place: Place, listed: Listed) -> Reading:

@@ -8,10 +8,12 @@ from pathlib import Path
 
 import pytest
 
+from nekopower.outside import types as outside_types
 from nekopower.acp.connection import METHOD_NOT_FOUND, AcpError
 from nekopower.outside.follow import follow
 from nekopower.outside.types import Listed, OutsideRefused, Place
 from nekopower.outside.ways.zcode import ZcodeTalk, ZcodeWay, _Connection
+from tests.fake_clock import patch_module_clock
 
 PLACE = Place("zcode", "own", ("zcode",), {"PATH": "x"})
 SESSION = Listed("sess_1", workdir="D:\\work\\app")
@@ -188,7 +190,7 @@ async def test_a_long_session_is_read_page_by_page_and_anew_where_it_changed_mea
 
 async def test_the_stamp_moves_with_the_session_and_one_that_is_not_told_is_gone():
     zcode, server = way(session__list=lambda params: {"sessions": [row("sess_1")] if params == {"sessionIds": ["sess_1"]} else []})
-    assert await zcode.stamp(PLACE, SESSION) == str(AT)
+    assert (await zcode.stamp(PLACE, SESSION)).startswith(f"{AT}:")
     with pytest.raises(OutsideRefused) as gone:
         await zcode.stamp(PLACE, Listed("sess_2"))
     assert gone.value.code == "gone"
@@ -237,3 +239,11 @@ def test_its_messages_do_not_say_what_they_are_and_every_account_has_the_same_se
 
     zcode, _server = way()
     assert (zcode.abilities.archives, zcode.abilities.deletes, zcode.abilities.shares) == (False, "hidden", "already")
+
+async def test_that_nothing_came_for_long_moves_the_stamp(monkeypatch):
+    zcode, _server = way(session__list=lambda _params: {"sessions": [row("sess_1")]})
+    stamps = []
+    for later in (60, 1799, 1801, 3601, 90000):
+        patch_module_clock(monkeypatch, outside_types, time=lambda later=later: AT / 1000 + later)
+        stamps.append(await zcode.stamp(PLACE, SESSION))
+    assert [stamps.index(stamp) for stamp in stamps] == [0, 0, 2, 3, 3]

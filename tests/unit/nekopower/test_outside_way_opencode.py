@@ -16,9 +16,13 @@
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
-from nekopower.outside.ways.opencode import turns_in
+from nekopower.outside import types as outside_types
+from nekopower.outside.types import Listed, Place
+from nekopower.outside.ways.opencode import OpenCodeWay, turns_in
+from tests.fake_clock import patch_module_clock
 
 AT = 1_800_000_000.0
 
@@ -33,3 +37,20 @@ def test_a_turn_that_never_said_it_was_over_was_cut_off_once_nothing_came_for_lo
     assert [turn.end for turn in turns_in(messages, now=AT + 7200)] == ["stopped"]
     # One that did say so is over as it was, however long ago.
     assert [turn.end for turn in turns_in([*messages, said("idle", 3)], now=AT + 7200)] == ["done"]
+
+async def test_that_nothing_came_for_long_moves_the_stamp(monkeypatch):
+    class Service:
+        async def ask(self, _method, _path, **_more):
+            return {"data": {"id": "s", "time": {"updated": int(AT * 1000), "idle": None}}}
+
+    class Talks:
+        @contextlib.asynccontextmanager
+        async def talk(self, *_args, **_more):
+            yield Service()
+
+    way, stamps = OpenCodeWay(Talks()), []
+    place = Place("opencode", "own", ("opencode",), {})
+    for later in (60, 1799, 1801, 3601, 90000):
+        patch_module_clock(monkeypatch, outside_types, time=lambda later=later: AT + later)
+        stamps.append(await way.stamp(place, Listed("s", title="", workdir="")))
+    assert [stamps.index(stamp) for stamp in stamps] == [0, 0, 2, 3, 3]

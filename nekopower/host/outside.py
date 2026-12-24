@@ -53,7 +53,7 @@ from nekopower.outside.talk import Talks
 from nekopower.outside.types import OutsideRefused, Place, Turn, Way
 from nekopower.outside.ways import WAYS, way_of
 from nekopower.runtime_drivers import AccountRefused, accounts_of
-from utils.asyncio_executor import to_thread_through_cancellation
+from utils.asyncio_executor import finish_through_cancellation, to_thread_through_cancellation
 
 logger = logging.getLogger(__name__)
 
@@ -67,8 +67,6 @@ _WHOLE_PLACE_SECONDS = 600.0
 _AFTER_FAILURE_SECONDS = 60.0
 # How long one whose program does not only look at it as it reads it is left alone, in seconds.
 _LOUD_SECONDS = 30.0
-# How often one whose last turn is not over is gone through anew, though nothing changed in it.
-_OPEN_SECONDS = 60.0
 # A turn of ours may be put on record there a while after it is over here: how long is waited before it is looked for,
 # each time, and how long one that is not there yet keeps the rest from being written.
 _SETTLE_SECONDS = (1.0, 2.0, 4.0)
@@ -139,8 +137,6 @@ class OutsideSessions:
         self._writing = threading.Lock()
         # By kind: how often its folders changed hands.
         self._moves: dict[str, int] = {}
-        # When one was read whole last, by the loop's clock.
-        self._gone_through: dict[str, float] = {}
         self._watching: asyncio.Task[None] | None = None
         self._left_alone: dict[str, float] = {}
         self._settling: set[asyncio.Task[Any]] = set()
@@ -261,7 +257,7 @@ class OutsideSessions:
         """Put on record whose sessions are whose, before anybody else gets at the folders that changed hands (``_holding``)."""
         self._moves[kind] = self._moves.get(kind, 0) + 1
         self._asked_at = None
-        await self._settled(kind, way, parted=parted)
+        await finish_through_cancellation(self._settled(kind, way, parted=parted))
 
     def _is_as_it_was(self, kind: str, moves: int) -> bool:
         """Whether no folders of a kind changed hands since there were so many ``_moves``, nor do so now: what was seen in them meanwhile may be half of it."""
@@ -474,19 +470,13 @@ class OutsideSessions:
                 return False
             way = self._way_of(held)
             place, moves = await self._place(held.runtime, held.found_as), self._moves.get(held.runtime, 0)
-            now = asyncio.get_running_loop().time()
-            # That a turn was cut off is told by nothing coming for long, and nothing that came says so.
-            unsure = held.mark.get("last") is not None and not held.mark.get("over") and (
-                now - self._gone_through.get(outside_id, float("-inf")) >= _OPEN_SECONDS
-            )
             try:
                 stamp = await way.stamp(place, held.listed)
-                if stamp is not None and stamp == held.stamp and not done.runs and not unsure:
+                if stamp is not None and stamp == held.stamp and not done.runs:
                     if held.mark.get("behind"):
                         await self.records.behind(outside_id, False)
                     return False
                 whole = await way.read(place, held.listed)
-                self._gone_through[outside_id] = now
             except OutsideRefused as refused:
                 if refused.code == "gone" and held.missing_since is None and self._is_as_it_was(held.runtime, moves):
                     await self.records.update(outside_id, missing_since=self._ledger._clock())
@@ -598,7 +588,7 @@ class OutsideSessions:
         try:
             await self._read_first(held)
         except OutsideRefused as refused:
-            if refused.code in ("not_signed_in", "not_installed"):
+            if refused.code in ("not_signed_in", "not_installed", "too_old"):
                 # What is the matter with its program is found out as it is started, and said better there.
                 return
             raise RuntimeUnavailable(held.runtime, str(refused), f"outside_{refused.code}") from refused
@@ -611,13 +601,20 @@ class OutsideSessions:
             raise OutsideRefused("gone")
         if not held.workdir or not await asyncio.to_thread(os.path.isdir, held.workdir):
             raise OutsideRefused("folder_gone")
+        place = None
         try:
             async with asyncio.timeout(_FIRST_SECONDS):
-                if await self._way_of(held).in_use(await self._place(held.runtime, held.found_as), held.listed):
+                place = await self._place(held.runtime, held.found_as)
+                if not place.command:
+                    raise OutsideRefused(*place.unfit)
+                if await self._way_of(held).in_use(place, held.listed):
                     raise OutsideRefused("in_use")
                 await self.follow(held.id, starting=True)
         except (OutsideRefused, TimeoutError) as failed:
-            if isinstance(failed, OutsideRefused) and failed.code in ("gone", "not_signed_in", "not_installed", "in_use"):
+            if isinstance(failed, OutsideRefused) and (
+                # Without its program nothing is gone on with, whatever is the matter with that.
+                place is None or not place.command or failed.code in ("gone", "not_signed_in", "not_installed", "in_use")
+            ):
                 raise
             # What was said there meanwhile is read later; what the user says now is not held up by it.
             code = failed.code if isinstance(failed, OutsideRefused) else "timeout"
