@@ -52,7 +52,7 @@ def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[s
         some = session_ids[start : start + 200]
         holes = ", ".join("?" for _ in some)
         for row in conn.execute(
-            "SELECT s.id, s.parent_id, s.forked_from, s.read_cursor, "
+            "SELECT s.id, s.parent_id, s.forked_from, s.read_cursor, s.account, "
             "COALESCE(NULLIF(s.runtime, ''), NULLIF(s.wanted_runtime, '')) AS runtime, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions c JOIN events e ON e.commission_id = c.id "
             " WHERE c.session_id = s.id) AS own, "
@@ -67,6 +67,7 @@ def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[s
         ):
             found[str(row["id"])] = {
                 "runtime": row["runtime"],
+                "account": row["account"],
                 "parent_id": row["parent_id"],
                 "forked_from": row["forked_from"],
                 "rev": max(int(row["own"] or 0), int(row["itself"] or 0), int(row["started"] or 0)),
@@ -115,6 +116,8 @@ def _row(card: dict[str, Any], project: str | None, marks: dict[str, Any], stand
         "rev": marks.get("rev", 0),
         "name": card.get("name") or "",
         "runtime": card.get("runtime") or marks.get("runtime") or "builtin",
+        # The account it works with there; None in a runtime that is given none, and until it is known which.
+        "account": marks.get("account") or None,
         "preset": card.get("preset") or "",
         "avatar": card.get("avatar") or card.get("preset") or "general",
         "label": card.get("label") or "",
@@ -163,6 +166,9 @@ async def _rows_of(
     for card, project in cards:
         card = dict(card)
         card["_commission"] = await _commission_of(host, card["id"], card.get("commission"))
+        mark = marks.get(card["id"])
+        if mark is not None:
+            mark["account"] = await host.accounts.named(mark["runtime"], mark["account"])
         rows.append(_row(card, project, marks.get(card["id"], {}), standing.get(card["id"], {}), archived=archived))
     return rows
 

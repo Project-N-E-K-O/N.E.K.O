@@ -32,7 +32,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -84,32 +84,43 @@ class RuntimeUnavailable(RuntimeError):
     """The runtime a session was asked to be opened in cannot take it; ``runtime`` is its name, ``reason`` why.
 
     ``code`` says why as a page has words for it (``REFUSAL_CODES``); None
-    where no code says it, and the reason is shown as it is.
+    where no code says it, and the reason is shown as it is. ``more`` is
+    what goes with the code (the account it is about, say).
     """
 
-    def __init__(self, runtime: str, reason: str, code: str | None = None) -> None:
+    def __init__(self, runtime: str, reason: str, code: str | None = None, more: Mapping[str, Any] | None = None) -> None:
         super().__init__(f"it was to run in {runtime}, which cannot take it: {reason}")
         self.runtime = runtime
         self.reason = reason
         self.code = code if code in REFUSAL_CODES else getattr(reason, "code", None)
+        self.more: dict[str, Any] = dict(more if more is not None else getattr(reason, "more", None) or {})
 
 
+# Why a session cannot be worked on for the account it works with in its runtime. Another
+# runtime does not take such a session over by itself: it is for the user to see to the account.
+ACCOUNT_REFUSALS: frozenset[str] = frozenset({"account_needs_login", "account_gone", "account_quota"})
 # Why a runtime that was asked for by name could not take a session, as a page says it
-# (``journal-contract.md`` 3.6): those of ``RUNTIME_REFUSALS``, and that its program could
-# not be started, is too old, or is busy being installed.
+# (``journal-contract.md`` 3.6): those of ``RUNTIME_REFUSALS``; that its program could not be
+# started, is too old, does not say how old it is, runs on a Node too old for it, or is busy
+# being installed; and what is the matter with the account.
 REFUSAL_CODES: frozenset[str] = frozenset(
-    {*RUNTIME_REFUSALS, "runtime_not_started", "runtime_too_old", "runtime_busy"}
+    {
+        *RUNTIME_REFUSALS, *ACCOUNT_REFUSALS, "runtime_not_started", "runtime_too_old", "runtime_version_unknown",
+        "runtime_node_too_old", "runtime_busy",
+    }
 )
 
 
-class _Said(str):
-    """Why a runtime cannot be used, with the code of it (``REFUSAL_CODES``): equal to the words alone."""
+class Said(str):
+    """Why a runtime cannot be used, with the code of it (``REFUSAL_CODES``) and what goes with that: equal to the words alone."""
 
     code: str | None = None
+    more: Mapping[str, Any]
 
-    def __new__(cls, text: str, code: str | None) -> "_Said":
+    def __new__(cls, text: str, code: str | None, more: Mapping[str, Any] | None = None) -> "Said":
         made = super().__new__(cls, text)
-        made.code = code
+        made.code = code if code in REFUSAL_CODES else None
+        made.more = dict(more or {})
         return made
 
 
@@ -322,8 +333,18 @@ class Runtimes:
 
     def _missing(self, where: Destination) -> str | None:
         if where.by == "owner":
-            return _Said(f"{where.name} is no longer installed", "runtime_not_installed")
-        return _Said(f"{where.name} is not installed", "runtime_not_installed") if where.by == "asked" else None
+            return Said(f"{where.name} is no longer installed", "runtime_not_installed")
+        return Said(f"{where.name} is not installed", "runtime_not_installed") if where.by == "asked" else None
+
+    def _unfit(self, driver: InstalledRuntimeDriver, where: Destination) -> str | None:
+        """Return why a runtime's program is not there to be used, as far as it matters (``_missing``). Blocking."""
+        look = getattr(driver, "unfit", None)
+        unfit = look() if look is not None and where.firm else None
+        code = getattr(unfit, "code", None)
+        if unfit is None or code in (None, "runtime_not_installed"):
+            return self._missing(where)
+        # It is there, and not fit to be used: which it is, is what the user has to know.
+        return Said(str(unfit), code, getattr(unfit, "facts", None))
 
     def _backoff(self, driver: InstalledRuntimeDriver, where: Destination) -> str | None:
         state = self._states[driver.name]
@@ -344,7 +365,8 @@ class Runtimes:
             reason = str(exc) if expected else f"{driver.name} failed: {type(exc).__name__}: {exc}"
             self.refused(driver.name, reason)
             logger.warning("%s cannot be used: %s", driver.name, reason, exc_info=not expected)
-            return None, _Said(reason, "runtime_not_started")
+            code = getattr(exc, "code", None) if expected else None
+            return None, Said(reason, code or "runtime_not_started", getattr(exc, "facts", None) if expected else None)
 
     async def _prepare(
         self, driver: InstalledRuntimeDriver, model: Any, where: Destination
@@ -355,7 +377,7 @@ class Runtimes:
             return None, delay
 
         def probe() -> tuple[bool, str | None]:
-            return (True, driver.unsupported_reason(model)) if driver.installed() else (False, self._missing(where))
+            return (True, driver.unsupported_reason(model)) if driver.installed() else (False, self._unfit(driver, where))
 
         available, reason = await asyncio.to_thread(probe)
         if not available or reason is not None:
@@ -367,7 +389,7 @@ class Runtimes:
             if delay is not None:
                 return None, delay
             if not await asyncio.to_thread(driver.installed):
-                return None, self._missing(where)
+                return None, await asyncio.to_thread(self._unfit, driver, where)
             runtime = self._instance(driver.name)
             await driver.prepare(runtime, model)
             state.worked()

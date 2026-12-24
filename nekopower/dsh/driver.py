@@ -310,7 +310,7 @@ class DshRuntime(AcpRuntime):
     def _build_services(self) -> None:
         from config.prompts.prompts_nekopower_dsh import HOST_TOOL_PREFIX
 
-        self._tools = HostTools(self._host)
+        self._tools = HostTools(self._host, in_flight=self.call_in_flight)
         self._forwarder = ModelForwarder(
             self._on_usage,
             report_tool=f"{HOST_TOOL_PREFIX}report",
@@ -617,6 +617,10 @@ class DshRuntime(AcpRuntime):
                 return name[len(prefix) :]
         return name
 
+    def _call_told(self, session: acp.AcpSession, call_id: str) -> tuple[str, Any]:
+        name, arguments = session.tool_calls[call_id]
+        return self._public_name(name), arguments
+
     def _on_update(self, session: acp.AcpSession, update: dict[str, Any]) -> None:
         from config.prompts.prompts_nekopower_dsh import DSH_AFTER_REPORT_REPLY
 
@@ -666,6 +670,7 @@ class DshRuntime(AcpRuntime):
             # Over: nothing is asked about it any more, and what it was
             # called with (a whole file, for a write) need not be kept.
             session.prompt_calls.discard(call_id)
+            session.carried_out.discard(call_id)
             name = session.tool_calls.pop(call_id, ("", None))[0]
             from nekopower.runtime.execution import JOB_TOOLS
 
@@ -1253,6 +1258,7 @@ class DshRuntime(AcpRuntime):
         offer = self._tools.offer(session.id) if self._sessions.get(session.id) is session else None
         for call_id in session.prompt_calls:
             session.tool_calls.pop(call_id, None)
+            session.carried_out.discard(call_id)
             session.execution_receipts.pop(call_id, None)
             session.finished_sources.pop(call_id, None)
             session.kept_calls.discard(call_id)

@@ -142,6 +142,11 @@ const messages: AgencyMessages = {
       runtime_busy: 'Se está instalando o se están cambiando sus ajustes',
       runtime_one_model: 'Solo puede usar el modelo común de los familiares, y este tiene uno propio',
       runtime_uncounted: 'No cuenta sus peticiones, y este papel tiene un máximo',
+      runtime_version_unknown: 'No dice qué versión es',
+      runtime_node_too_old: 'El Node.js de este equipo es demasiado antiguo',
+      account_needs_login: 'Hay que volver a iniciar sesión en su cuenta',
+      account_gone: 'Su cuenta se eliminó',
+      account_quota: 'Su cuenta ha agotado su cuota',
     },
   },
   notice: {

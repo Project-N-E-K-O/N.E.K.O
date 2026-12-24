@@ -159,6 +159,9 @@ def _wording(question: dict[str, Any]) -> str:
     if category == "open_session" and detail.get("members"):
         # A team of several: said as that.
         return "open_session_team"
+    if category == "open_session" and detail.get("partner"):
+        # An agent of another kind the user registered: said by what it is, not by a role.
+        return "open_partner"
     return category
 
 
@@ -187,7 +190,7 @@ def permission_kind(question: dict[str, Any]) -> str:
     from config.prompts.prompts_nekopower_brain import ROLE_NAMES
 
     preset = str(detail.get("preset") or "")
-    names = {"by": "a task agent", "member": "a member", "into": "another", "role": ROLE_NAMES["en"].get(preset, "task agent")}
+    names = {"by": "a task agent", "member": "a member", "into": "another", "partner": "another kind of agent", "role": ROLE_NAMES["en"].get(preset, "task agent")}
     words = categories[wording].format(detail="", **amounts, **names)
     # No gap, empty brackets or bare colon where it stood.
     words = re.sub(r"\s*\(\s*\)", "", words)
@@ -231,7 +234,7 @@ def _permission_subject_cut(question: dict[str, Any], lang: str, max_tokens: int
     from config.prompts.prompts_nekopower_brain import ROLE_NAMES
 
     preset = str(detail.get("preset") or "")
-    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into")}
+    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into", "partner")}
     names["role"] = _loc(ROLE_NAMES, lang).get(preset, preset)
     action = categories.get(category, categories["other"]).format(detail=specific, **amounts, **names).strip()
     if detail.get("content_to"):
@@ -302,7 +305,7 @@ def page_question(question: dict[str, Any] | None, lang: str = "en") -> dict[str
     )
     amounts = {name: str(detail.get(name) or "") for name in ("used", "more", "count")}
     preset = str(detail.get("preset") or "")
-    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into")}
+    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into", "partner")}
     names["role"] = ROLE_NAMES["en"].get(preset, preset)
     line_en = categories.get(wording, categories["other"]).format(detail=subject_en, **amounts, **names).strip()
     content_to_raw = str(detail.get("content_to") or "")
