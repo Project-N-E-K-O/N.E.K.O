@@ -825,7 +825,9 @@ export function askFacts(ask: BoardAsk, t: Translate, te: Exists): Array<{ name:
     const key = `power.ask.facts.${name}`
     // The kind of familiar it would start, by the name the pages give that kind.
     const kind = `power.home.presets.${value}`
-    const shown = name === 'preset' && te(kind) ? t(kind) : String(value)
+    // Of a limit on time or on messages the host says the number alone.
+    const unit = `power.ask.units.${ask.category}`
+    const shown = name === 'preset' && te(kind) ? t(kind) : (name === 'used' || name === 'more') && te(unit) ? t(unit, { count: String(value) }) : String(value)
     facts.push({ name, label: te(key) ? t(key) : name, value: shown })
   }
   return facts

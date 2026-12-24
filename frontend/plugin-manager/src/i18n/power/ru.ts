@@ -850,6 +850,7 @@ const messages: PowerMessages = {
       },
     },
     partner: 'Хочет позвать на помощь {partner}',
+    units: { work_time_limit: '{count} ч', work_message_limit: '{count} сообщ.' },
     tools: { hand_over: 'Передать другому фамильяру', hand_to_partner: 'Позвать на помощь другую программу', start_team: 'Собрать команду', plugin_run: 'Запустить или перезагрузить плагин', plugin_check: 'Проверить плагин', plugin_dev_mode: 'Переключить режим разработки плагина', plugin_try: 'Попробовать вход плагина' },
     permissionsMore: 'Ещё {n}; подробнее в менеджере плагинов',
     beside: {

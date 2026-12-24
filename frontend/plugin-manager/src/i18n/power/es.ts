@@ -850,6 +850,7 @@ const messages: PowerMessages = {
       },
     },
     partner: 'Quiere pedir ayuda a {partner}',
+    units: { work_time_limit: '{count} h', work_message_limit: '{count} mensajes' },
     tools: { hand_over: 'Pasarlo a otro familiar', hand_to_partner: 'Pedir ayuda a otro programa', start_team: 'Formar un equipo', plugin_run: 'Iniciar o recargar el plugin', plugin_check: 'Comprobar el plugin', plugin_dev_mode: 'Cambiar el modo de desarrollo del plugin', plugin_try: 'Probar una entrada del plugin' },
     permissionsMore: '{n} más; consúltalos en el gestor de plugins',
     beside: {

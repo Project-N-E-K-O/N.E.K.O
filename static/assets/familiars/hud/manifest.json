@@ -2,7 +2,7 @@
   "note": "任务悬浮窗的小猫图：由 frontend/plugin-manager/scripts/build-hud-familiar-sprites.cjs 生成，不要手改。sources 是生成时读过的源文件，mirrors 是叠法照着抄的文件；哈希对不上就重新跑那个脚本。",
   "generator": {
     "path": "frontend/plugin-manager/scripts/build-hud-familiar-sprites.cjs",
-    "sha256": "da8690c6fac9175bb50e0420d335bba97dfca268728f4f0e6e08ae3e2359658b"
+    "sha256": "1187297f31da5c2befe2a18062420a7f4f93ab12b66328587509d8e9c14ed786"
   },
   "sources": {
     "frontend/plugin-manager/src/assets/familiars/formal/boss/body.png": "169cc01e0d4e57c10c32ae77e3e7676e6ded0869244570ff9e611ee95add9433",
@@ -115,5 +115,23 @@
     "messenger-sleeping",
     "messenger-success",
     "messenger-unlanded"
-  ]
+  ],
+  "stage": {
+    "role": "general",
+    "poses": [
+      "idle",
+      "working",
+      "waiting",
+      "sleeping",
+      "success"
+    ],
+    "spritePx": 396,
+    "sprites": [
+      "general-idle",
+      "general-working",
+      "general-waiting",
+      "general-sleeping",
+      "general-success"
+    ]
+  }
 }
