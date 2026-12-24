@@ -126,7 +126,7 @@ const messages: KindsMessages = {
     login: { what: 'Hay que iniciar sesión otra vez en su cuenta', row: 'Falta iniciar sesión', how: 'Inicia sesión y vuelve para continuar' },
     gone: { what: 'Su cuenta se eliminó', row: 'Cuenta eliminada', how: 'Puedes invocar a otro y encargarle esto' },
     quota: { what: 'Su cuenta está agotada', row: 'Cuenta agotada', how: 'Puedes esperar a que vuelva y continuar, o invocar a otro y encargarle esto' },
-    which: 'Usa «{account}»', signin: 'Iniciar sesión', carry: 'Continuar', another: 'Invocar a otro',
+    which: 'Usa «{account}»', back: 'vuelve {when}', signin: 'Iniciar sesión', carry: 'Continuar', another: 'Invocar a otro',
   },
   asks: { title: '{name} quiere pedir ayuda a {partner}', line: 'Quiere pedir ayuda a {partner}', worker: 'Cambia archivos: primero en su propia copia, y al terminar se integra', scout: 'Solo mira, no cambia archivos' },
   came: { done: '{name} ha terminado', failed: '{name} no lo consiguió', blocked: '{name} se atascó', cancelled: '{name} se detuvo' },

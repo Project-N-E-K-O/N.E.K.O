@@ -126,7 +126,7 @@ const messages: KindsMessages = {
     login: { what: 'Its account has to be signed in to again', row: 'Account needs sign-in', how: 'Sign in, then come back and carry on' },
     gone: { what: 'Its account was removed', row: 'Account was removed', how: 'You can summon another one and hand this over' },
     quota: { what: 'Its account is used up', row: 'Account is used up', how: 'You can wait until it is back and carry on, or summon another one and hand this over' },
-    which: 'It uses “{account}”', signin: 'Sign in', carry: 'Carry on', another: 'Summon another',
+    which: 'It uses “{account}”', back: 'back {when}', signin: 'Sign in', carry: 'Carry on', another: 'Summon another',
   },
   asks: { title: '{name} wants to call in {partner}', line: 'Wants to call in {partner}', worker: 'It changes files: in a copy of its own first, merged back when it is done', scout: 'It only looks. It changes no files' },
   came: { done: '{name} is done', failed: '{name} did not manage it', blocked: '{name} is stuck', cancelled: '{name} was stopped' },

@@ -126,7 +126,7 @@ const messages: KindsMessages = {
     login: { what: '它的帳號要重新登入', row: '帳號要重新登入', how: '登好以後，回來接著辦' },
     gone: { what: '它的帳號已經刪了', row: '帳號已經刪了', how: '可以另請一隻，把這件事交給它' },
     quota: { what: '它的帳號額度用完了', row: '帳號額度用完了', how: '可以等額度回來接著辦，也可以另請一隻，把這件事交給它' },
-    which: '用的是「{account}」', signin: '去登入', carry: '接著辦', another: '另請一隻',
+    which: '用的是「{account}」', back: '{when}回來', signin: '去登入', carry: '接著辦', another: '另請一隻',
   },
   asks: { title: '{name}想請 {partner} 來幫忙', line: '想請 {partner} 來幫忙', worker: '它會改檔案，先改在自己的那一份裡，辦完再合回來', scout: '它只看，不改檔案' },
   came: { done: '{name}辦完了', failed: '{name}沒辦成', blocked: '{name}卡住了', cancelled: '{name}停下了' },

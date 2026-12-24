@@ -126,7 +126,7 @@ const messages: KindsMessages = {
     login: { what: '계정에 다시 로그인해야 해요', row: '계정 로그인 필요', how: '로그인한 뒤 돌아와서 이어 가면 돼요' },
     gone: { what: '쓰던 계정이 삭제됐어요', row: '계정이 삭제됨', how: '다른 아이를 불러 이 일을 맡길 수 있어요' },
     quota: { what: '계정을 다 썼어요', row: '계정을 다 씀', how: '돌아올 때까지 기다렸다 이어 가거나, 다른 아이를 불러 이 일을 맡길 수 있어요' },
-    which: '“{account}” 사용 중', signin: '로그인하기', carry: '이어서 하기', another: '다른 아이 부르기',
+    which: '“{account}” 사용 중', back: '{when} 돌아와요', signin: '로그인하기', carry: '이어서 하기', another: '다른 아이 부르기',
   },
   asks: { title: '{name}: {partner}에게 도움을 청하고 싶대요', line: '{partner}에게 도움을 청하고 싶대요', worker: '파일을 바꿔요. 먼저 자기 사본에서 바꾸고, 끝나면 합쳐요', scout: '보기만 하고 파일은 바꾸지 않아요' },
   came: { done: '{name}: 끝냈어요', failed: '{name}: 해내지 못했어요', blocked: '{name}: 막혔어요', cancelled: '{name}: 멈췄어요' },

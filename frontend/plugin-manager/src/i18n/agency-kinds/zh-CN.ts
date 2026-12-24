@@ -127,7 +127,7 @@ const messages = {
     login: { what: '它的账号要重新登录', row: '账号要重新登录', how: '登好以后，回来接着办' },
     gone: { what: '它的账号已经删了', row: '账号已经删了', how: '可以另请一只，把这件事交给它' },
     quota: { what: '它的账号额度用完了', row: '账号额度用完了', how: '可以等额度回来接着办，也可以另请一只，把这件事交给它' },
-    which: '用的是「{account}」', signin: '去登录', carry: '接着办', another: '另请一只',
+    which: '用的是「{account}」', back: '{when}回来', signin: '去登录', carry: '接着办', another: '另请一只',
   },
   asks: { title: '{name}想请 {partner} 来帮忙', line: '想请 {partner} 来帮忙', worker: '它会改文件，先改在自己的那一份里，办完再合回来', scout: '它只看，不改文件' },
   /** What one that was sent out came back with, by how it ended. */

@@ -95,7 +95,7 @@ const messages: KindsMessages = {
   /** Adding a sign-in, and whatever is done about one. */
   desk: {
     add: 'アカウントを追加',
-    ways: { subscription: 'アカウントにログイン', subscriptionAbout: '専用のウィンドウでログインします。パスワードはここを通りません', key: 'キーを使う', keyAbout: '提供元で取得したキーを入れます。保存後は表示されません' },
+    ways: { subscription: 'アカウントにログイン', subscriptionAbout: '専用のウィンドウでログイン。パスワードはここを通りません', key: 'キーを使う', keyAbout: '提供元で取得したキーを入れます。保存後は表示されません' },
     name: '名前', nameEmpty: '空欄ならメールアドレスになります', nameHint: '例：会社のキー',
     fields: { key: 'キー', base_url: 'アドレス', model: 'モデル', region: '地域' }, regions: { cn: '中国版', global: '国際版' },
     optional: '省略できます', asItWas: '空欄なら変わりません',
@@ -126,7 +126,7 @@ const messages: KindsMessages = {
     login: { what: 'アカウントの再ログインが必要です', row: '再ログインが必要', how: 'ログインしたら、戻って続けられます' },
     gone: { what: '使っていたアカウントが削除されました', row: 'アカウントが削除済み', how: '別の子を呼んで、この用事を任せられます' },
     quota: { what: 'アカウントを使い切りました', row: 'アカウントを使い切り', how: '戻るのを待って続けるか、別の子を呼んでこの用事を任せられます' },
-    which: '使っているのは「{account}」', signin: 'ログインする', carry: '続ける', another: '別の子を呼ぶ',
+    which: '使っているのは「{account}」', back: '{when}に戻ります', signin: 'ログインする', carry: '続ける', another: '別の子を呼ぶ',
   },
   asks: { title: '{name}が {partner} に手伝ってもらいたいそうです', line: '{partner} に手伝ってもらいたいそうです', worker: 'ファイルを変更します。まず自分用のコピーで作業し、終わったら元に戻します', scout: '見るだけで、ファイルは変更しません' },
   came: { done: '{name}が終わりました', failed: '{name}はうまくいきませんでした', blocked: '{name}が止まっています', cancelled: '{name}は中止しました' },

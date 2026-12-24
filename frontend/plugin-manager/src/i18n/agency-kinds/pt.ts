@@ -126,7 +126,7 @@ const messages: KindsMessages = {
     login: { what: 'É preciso fazer login de novo na conta dele', row: 'Falta login na conta', how: 'Faça login e volte para continuar' },
     gone: { what: 'A conta dele foi excluída', row: 'Conta excluída', how: 'Você pode invocar outro e passar isto para ele' },
     quota: { what: 'A conta dele está esgotada', row: 'Conta esgotada', how: 'Você pode esperar ela voltar e continuar, ou invocar outro e passar isto para ele' },
-    which: 'Usa “{account}”', signin: 'Fazer login', carry: 'Continuar', another: 'Invocar outro',
+    which: 'Usa “{account}”', back: 'volta {when}', signin: 'Fazer login', carry: 'Continuar', another: 'Invocar outro',
   },
   asks: { title: '{name} quer pedir ajuda a {partner}', line: 'Quer pedir ajuda a {partner}', worker: 'Ele altera arquivos: primeiro na própria cópia, e no fim tudo volta', scout: 'Ele só olha, não altera arquivos' },
   came: { done: '{name} terminou', failed: '{name} não conseguiu', blocked: '{name} travou', cancelled: '{name} parou' },

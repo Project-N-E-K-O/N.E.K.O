@@ -83,7 +83,7 @@ function ofAccount(): Trouble | null {
   const stop = accountStop(from?.code)
   if (!from || !stop) return null
   const which = from.account && stop !== 'gone' ? t('kinds.stuck.which', { account: signInName(from.account, words) }) : ''
-  const back = stop === 'quota' && from.resets_at && from.resets_at > Date.now() / 1000 ? t('kinds.page.resets', { when: backWords(from.resets_at, words) }) : ''
+  const back = stop === 'quota' && from.resets_at && from.resets_at > Date.now() / 1000 ? t('kinds.stuck.back', { when: backWords(from.resets_at, words) }) : ''
   const carry = asked.value && stop !== 'gone' ? [{ id: 'act' as const, word: t('kinds.stuck.carry') }] : []
   // One that another sent out is that one's to give to somebody else.
   const another = asked.value && !props.row.parent_id ? [{ id: 'another' as const, word: t('kinds.stuck.another') }] : []
