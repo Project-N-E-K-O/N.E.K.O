@@ -779,6 +779,49 @@ async def _run_path_b(name: str, state: dict) -> None:
     state['b_extract_failures'] = {}
 
 
+async def _run_path_b_after_a(name: str, rows: list, *, more: bool, extracted: bool) -> None:
+    """Run path B behind the page path A just finished, when it is B's turn.
+
+    Ordinarily B runs after every ``EVIDENCE_AI_AWARE_EVERY_N_A_TICKS`` windows A
+    extracted from. A backlog read in pages takes B along, its last page and pages
+    another device already read for A (``extracted=False``) included: once A is done
+    nothing would wake B until the user talks some more. A page without user speech
+    never gets here: what the user did not engage with is not B's business either.
+    """
+    state = _signal_check_state.setdefault(
+        name, {'turns_since': 0, 'last_check_ts': None},
+    )
+    follows = more or state.get('b_follows_backlog', False)
+    if not (extracted or follows):
+        return
+    state['b_follows_backlog'] = more
+
+    # Record A's latest actually processed message timestamp as path B's downstream boundary.
+    # Rows are already ORDER BY ts ASC, making the final row the latest within the window.
+    # Use actual message timestamps rather than wall-clock now so B sees only
+    # messages A already inspected, avoiding B processing messages inserted into
+    # SQLite after A's SQL scan finished.
+    last_msg_ts = _coerce_db_ts(rows[-1][0])
+    if last_msg_ts is not None:
+        state['last_a_msg_ts'] = last_msg_ts
+
+    if extracted:
+        state['b_tick_counter'] = state.get('b_tick_counter', 0) + 1
+    if not follows and state['b_tick_counter'] < EVIDENCE_AI_AWARE_EVERY_N_A_TICKS:
+        return
+    state['b_tick_counter'] = 0
+    try:
+        await _run_path_b(name, state)
+    except Exception as e:
+        # B failures must never affect A, already beyond mark_done;
+        # warn only. B retries when b_tick_counter next reaches N;
+        # last_b_check_ts advances its cursor only on success,
+        # so failures retry the same window next time.
+        logger.warning(
+            f"[PathB] {name}: AI-aware Stage-1 失败 (skip 本轮，下次 B trigger 重试): {e}"
+        )
+
+
 async def _sleep(delay: float) -> None:
     await asyncio.sleep(delay)
 
@@ -877,7 +920,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                 if not await outbox_infra._cache_index_ready(name):
                     hold_window()
                     return
-                from .extraction_handoff import ExtractionDeferred, begin_extraction
+                from .extraction_handoff import begin_extraction
                 store = runtime.fact_store
                 try:
                     handoff = await begin_extraction(store, name)
@@ -886,8 +929,9 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                     rows, read_end, more = await _read_path_a_page(name, start_time, now)
                     if handoff is not None:
                         await handoff.check_current()
-                except ExtractionDeferred:
-                    # A synced deletion can wait days for the user's answer.
+                except Exception:
+                    # Deferred (a synced deletion can wait days for the user's
+                    # answer) or read incompletely: nothing here was processed.
                     hold_window()
                     raise
                 if more:
@@ -932,6 +976,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                         name, read_end, processed_turns=processed_turns,
                     )
                     await _judge_pending(name)
+                    await _run_path_b_after_a(name, rows, more=more, extracted=False)
                     return
 
                 try:
@@ -1011,37 +1056,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                     name, read_end, processed_turns=processed_turns,
                 )
 
-                # Record A's latest actually processed message timestamp as path B's downstream boundary.
-                # Rows are already ORDER BY ts ASC, making the final row the latest within the window.
-                # Use actual message timestamps rather than wall-clock now so B sees only
-                # messages A already inspected, avoiding B processing messages inserted into
-                # SQLite after A's SQL scan finished.
-                state = _signal_check_state.setdefault(
-                    name, {'turns_since': 0, 'last_check_ts': None},
-                )
-                last_msg_ts = _coerce_db_ts(rows[-1][0])
-                if last_msg_ts is not None:
-                    state['last_a_msg_ts'] = last_msg_ts
-
-                # Path B trigger: increment counter after successful A; at N invoke
-                # _run_path_b, AI-aware Stage-1 only, documented in its docstring.
-                # A backlog read in pages takes B along, its last page included: once A is
-                # done nothing would wake B again until the user talks some more.
-                b_follows = more or state.get('b_follows_backlog', False)
-                state['b_follows_backlog'] = more
-                state['b_tick_counter'] = state.get('b_tick_counter', 0) + 1
-                if b_follows or state['b_tick_counter'] >= EVIDENCE_AI_AWARE_EVERY_N_A_TICKS:
-                    state['b_tick_counter'] = 0
-                    try:
-                        await _run_path_b(name, state)
-                    except Exception as e:
-                        # B failures must never affect A, already beyond mark_done;
-                        # warn only. B retries when b_tick_counter next reaches N;
-                        # last_b_check_ts advances its cursor only on success,
-                        # so failures retry the same window next time.
-                        logger.warning(
-                            f"[PathB] {name}: AI-aware Stage-1 失败 (skip 本轮，下次 B trigger 重试): {e}"
-                        )
+                await _run_path_b_after_a(name, rows, more=more, extracted=True)
             except Exception as e:
                 logger.debug(f"[SignalLoop] {name}: 处理失败: {e}")
 
