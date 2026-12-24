@@ -263,7 +263,7 @@ body.neko-social-hub-standalone {
   box-sizing: content-box;
 }
 
-/* 状态点用样式库里的三个状态色：在线绿、等待黄、离线灰；「正在连接」用主色 */
+/* 状态点用样式库里的三个状态色：在线绿、等待黄（星辉是橙）、离线灰；「正在连接」用主色 */
 .neko-social-hub-status-dot.waiting { background: var(--nk-dot-warn); }
 .neko-social-hub-status-dot.connecting { background: var(--hub-accent); }
 .neko-social-hub-status-dot.active { background: var(--nk-dot-ok); }

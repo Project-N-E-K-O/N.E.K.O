@@ -292,7 +292,7 @@
   --nk-danger-hover-filter: none;
   --nk-danger-active-filter: none;
   --nk-badge: #ff4d70;
-  /* 状态点（头像角上的小圆点）：在线、等待或离开、离线。日夜同一组 */
+  /* 状态点（头像角上的小圆点）：在线、等待或离开、离线。星辉只把等待那颗换成橙的，免得和点亮的金混 */
   --nk-dot-ok: #32c777;  --nk-dot-warn: #f4b53d;  --nk-dot-off: #aab4c7;
   --nk-boost: #f59f3a;            /* 滑块进了增强区（比如音量超过 100%） */
   --nk-knob: #ffffff;
@@ -461,6 +461,7 @@
 
   --nk-ok: #7ee2b4;      --nk-ok-soft: rgb(126 226 180 / .16);
   --nk-warn: #ff9f6e;    --nk-warn-soft: rgb(255 159 110 / .16);
+  --nk-dot-warn: #ff9f6e;
   --nk-danger: #ff97a9;  --nk-danger-soft: rgb(255 143 163 / .16);
   --nk-danger-hover-bg: rgb(255 143 163 / .18);
   --nk-danger-active-bg: rgb(255 143 163 / .20);
@@ -568,6 +569,7 @@
   /* 状态色：警告和增强区往橙里挪，不和点亮的金混 */
   --nk-ok: #86dcae;      --nk-ok-soft: rgb(134 220 174 / .16);
   --nk-warn: #ffb46a;    --nk-warn-soft: rgb(255 180 106 / .16);
+  --nk-dot-warn: #f4b53d;
   --nk-danger: #ff9a90;  --nk-danger-soft: rgb(255 154 144 / .16);
   --nk-danger-hover-bg: rgb(255 154 144 / .18);
   --nk-danger-active-bg: rgb(255 154 144 / .20);
