@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from nekopower.acp.account_book import AccountBook
-from nekopower.acp.accounts import AccountWays, KeyField
+from nekopower.acp.accounts import AccountRefused, AccountWays, KeyField
 from nekopower.acp.catalog import Detect, Found, Kind
 from nekopower.acp.driver import NOTE_FILE, AcpLaunch, AcpRuntime
 from tests.unit.nekopower.fakes import Recorder
@@ -196,6 +196,41 @@ async def test_what_an_agent_tells_of_its_quota_is_kept_with_the_account_its_pro
     (pool,) = (await at.book.account(KIND.id, one)).quota["pools"]
     assert (pool["id"], pool["state"]) == ("weekly", "exhausted")
     assert (await at.book.account(KIND.id, other)).quota is None
+
+
+async def test_an_account_is_not_changed_while_a_process_is_on_its_way_up_with_what_it_was(desk, tmp_path: Path, monkeypatch) -> None:
+    """Whoever wanted that session may have stopped its commission: nothing on record says it is in use then."""
+    at = desk()
+    one, other = await at.with_key("key-one"), await at.with_key("key-other")
+
+    async def nobody(_runtime: str, _account: str) -> list[dict[str, Any]]:
+        return []
+
+    at.book.bind(working=nobody, let_go=lambda _runtime, account: at.runtime.let_go_of(account))
+    environment, given, go = at.book.environment, asyncio.Event(), asyncio.Event()
+
+    async def slow(runtime: str, account: str) -> dict[str, str]:
+        found = await environment(runtime, account)
+        given.set()
+        await go.wait()
+        return found
+
+    monkeypatch.setattr(at.book, "environment", slow)
+    starting = asyncio.create_task(at.started(make_spec(tmp_path, "s1", account=one)))
+    await given.wait()
+    for change in (lambda: at.book.change_key(KIND.id, one, {"key": "key-new"}), lambda: at.book.remove(KIND.id, one)):
+        with pytest.raises(AccountRefused) as refused:
+            await change()
+        assert refused.value.code == "account_in_use"
+    # Another account is none of its.
+    await at.book.change_key(KIND.id, other, {"key": "key-new"})
+    go.set()
+    started = await starting
+    assert started["type"] == "started"
+    # Up, and idle, it is ended for the change: what comes after works with the new key.
+    await at.book.change_key(KIND.id, one, {"key": "key-new"})
+    await at.started(make_spec(tmp_path, "s2", account=one))
+    assert [row["env"]["FAKE_ACP_SEEN_KEY"] for row in at.record("initialize")] == ["key-one", "key-new"]
 
 
 async def test_all_the_processes_of_an_account_end_though_whoever_wanted_it_goes_away(desk, tmp_path: Path, monkeypatch) -> None:

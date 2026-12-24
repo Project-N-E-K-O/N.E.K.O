@@ -686,8 +686,13 @@ class AcpRuntime:
     async def let_go_of(self, account: str) -> bool:
         """End the processes that are up for an account, and the idle sessions in them; return once they are gone.
 
-        Returns False, and ends nothing, where a session in one of them is at work.
+        Returns False, and ends nothing, where a session in one of them is at
+        work, or one is on its way in: its process, which is not among those
+        yet, was given the account as it was. (It is not waited for: it may
+        itself wait for the account, which whoever asks here has in hand.)
         """
+        if any((session.spec.account or _OWN_ACCOUNT) == account for session in self._starting):
+            return False
         there = [process for process in self._processes.values() if self._account_in(process.key) == account]
         if any(session.busy for process in there for session in process.sessions.values()):
             return False
