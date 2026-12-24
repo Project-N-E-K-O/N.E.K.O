@@ -90,6 +90,9 @@ JOURNALED_DIR_TAG = "journaled-"
 # ``_Recovery._set_aside``). The name carries no journal tag, so no launch
 # takes it for a journal: it stays until a person looks at it.
 SET_ASIDE_DIR_PREFIX = "set-aside-"
+_RESCUE_STAGING_PREFIX = ".rescue-partial-"
+_RESCUE_STAGING_PREFIXES = (_RESCUE_STAGING_PREFIX, "set-aside-partial-")
+_RESCUE_RESERVATION = ".rescue-reserved-"
 # A journal on its way to another data root (see
 # ``carry_pending_character_operations``); only the finished copy gets the tag.
 _CARRYING_DIR_PREFIX = "carrying-"
@@ -2361,34 +2364,121 @@ def _publish_staged_journals(source: Path, target: Path) -> int:
     return published
 
 
-def _rescue_cleanup_entries(source: Path, destination: Path) -> list[tuple[Path, str]]:
-    """Verify every remaining source entry before removing any of them."""
-    from utils.storage.migration import classify_entry_no_follow
+def _rescue_manifest(root: Path) -> dict[str, tuple[str, str]]:
+    """Preserve links as links in manual backups. Never traverse a junction."""
+    from utils.storage.migration import classify_entry_no_follow, snapshot_runtime_entry
 
-    entries = []
-    pending = [source]
+    entries = {}
+    pending = [root]
     while pending:
         path = pending.pop()
-        copied = destination / path.relative_to(source)
+        name = path.relative_to(root).as_posix()  # Keep exact spelling on Windows.
+        info = path.lstat()
+        if path != root and stat.S_ISLNK(info.st_mode):
+            is_directory = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_DIRECTORY
+            entries[name] = ("dir-link" if is_directory else "link", os.readlink(path))
+            continue
         kind = classify_entry_no_follow(path)
-        if not kind or classify_entry_no_follow(copied) != kind:
-            raise ValueError("rescue copy has a missing or unsupported entry")
         if kind == "dir":
-            # Card faces require the original spelling even on Windows.
-            children = list(path.iterdir())
-            if not {child.name for child in children}.issubset(os.listdir(copied)):
-                raise ValueError("rescue copy names differ")
-            pending.extend(children)
-        elif not _same_snapshot_contents(path, copied):
-            raise ValueError("rescue copy contents differ")
-        entries.append((path, kind))
-    entries.reverse()  # Children first. Never recursively delete a directory we checked earlier.
+            entries[name] = ("dir", "")
+            pending.extend(path.iterdir())
+        elif kind == "file" and path != root:
+            snapshot = snapshot_runtime_entry(path)
+            if snapshot["kind"] != "file":
+                raise ValueError("rescue file disappeared")
+            entries[name] = ("file", str(snapshot["manifest_digest"]))
+        else:
+            raise ValueError("rescue copy has a missing or unsupported entry")
     return entries
+
+
+def _remove_copied_rescue(source: Path, destination: Path) -> bool:
+    """Retire only entries verified against a durable copy, including after a restart."""
+    if source.samefile(destination):
+        return False
+    entries = _rescue_manifest(source)
+    copied = _rescue_manifest(destination)
+    if not entries.items() <= copied.items():
+        return False
+    # A readable target left by a previous process may never have been synced.
+    _flush_tree(destination, up_to=destination.parent.parent)
+    for name, (kind, _) in reversed(entries.items()):
+        path = source / name
+        if kind == "dir":
+            path.rmdir()
+        else:
+            # An earlier unlink may have blocked while either copy changed.
+            if not _same_snapshot_contents(path, destination / name):
+                raise ValueError("rescue copy changed during cleanup")
+            path.unlink()
+    _flush_directory(source.parent)
+    return True
+
+
+def _reservation_identity(name: str, info: os.stat_result) -> dict:
+    return {"name": name, "device": info.st_dev, "inode": info.st_ino, "ctime_ns": info.st_ctime_ns}
+
+
+def _publish_rescue(source: Path, destination: Path) -> None:
+    """Record the temporary mkdir used on POSIX without atomic no-replace rename."""
+    from utils.storage.migration import move_entry_without_overwrite
+
+    marker = destination.with_name(_RESCUE_RESERVATION + destination.name)
+    recorded = False
+
+    def reserved(info: os.stat_result) -> None:
+        nonlocal recorded
+        if not info.st_ino:
+            return
+        if os.path.lexists(marker):
+            raise FileExistsError(marker)
+        atomic_write_json(marker, _reservation_identity(destination.name, info), strict_dir_sync=True)
+        recorded = True
+
+    move_entry_without_overwrite(source, destination, reserved=reserved)
+    if recorded:
+        _flush_directory(destination.parent)
+        marker.unlink()
+
+
+def _recover_rescue_reservations(root: Path) -> None:
+    from utils.storage.migration import classify_entry_no_follow
+
+    if classify_entry_no_follow(root) != "dir":
+        return
+    for marker in root.iterdir():
+        if not marker.name.startswith(_RESCUE_RESERVATION) or classify_entry_no_follow(marker) != "file":
+            continue
+        name = marker.name.removeprefix(_RESCUE_RESERVATION)
+        if not _is_rescue_name(name):
+            continue
+        destination = root / name
+        try:
+            proof = json.loads(marker.read_text(encoding="utf-8"))
+            if (
+                not isinstance(proof, dict) or proof.get("name") != name or not proof.get("inode")
+                or set(proof) != {"name", "device", "inode", "ctime_ns"}
+            ):
+                continue
+            try:
+                info = destination.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                if proof == _reservation_identity(name, info):
+                    if classify_entry_no_follow(destination) != "dir":
+                        continue
+                    if not any(destination.iterdir()):
+                        destination.rmdir()
+                        _flush_directory(root)
+            marker.unlink()
+        except (OSError, ValueError):
+            logger.warning("Character rescue reservation cleanup deferred", exc_info=True)
 
 
 def _carry_rescue_directory(source: Path, destination: Path) -> None:
     """Move a non-replayable backup, resuming interrupted cross-volume cleanup."""
-    from utils.storage.migration import classify_entry_no_follow, move_entry_without_overwrite, snapshot_runtime_entry
+    from utils.storage.migration import classify_entry_no_follow
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     if classify_entry_no_follow(source.parent) != "dir" or classify_entry_no_follow(destination.parent) != "dir":
@@ -2398,7 +2488,7 @@ def _carry_rescue_directory(source: Path, destination: Path) -> None:
     except FileNotFoundError:
         if source.lstat().st_dev == destination.parent.lstat().st_dev:
             try:
-                move_entry_without_overwrite(source, destination)
+                _publish_rescue(source, destination)
             except OSError as exc:
                 if exc.errno != errno.EXDEV:
                     raise
@@ -2407,34 +2497,75 @@ def _carry_rescue_directory(source: Path, destination: Path) -> None:
                 _flush_directory(source.parent)
                 return
         # Never let an incomplete cross-volume copy occupy the final name.
-        manifest = snapshot_runtime_entry(source)
-        with tempfile.TemporaryDirectory(dir=destination.parent, prefix="set-aside-partial-") as scratch:
+        manifest = _rescue_manifest(source)
+        with tempfile.TemporaryDirectory(dir=destination.parent, prefix=_RESCUE_STAGING_PREFIX) as scratch:
             staged = Path(scratch) / "copy"
-            shutil.copytree(source, staged, symlinks=True)
-            if snapshot_runtime_entry(staged) != manifest:
+            # copytree cannot infer the type of a dangling Windows directory
+            # link. Recreate links from the manifest without opening a referent.
+            links = {source / name for name, (kind, _) in manifest.items() if kind in ("link", "dir-link")}
+
+            def skip_links(folder, names):
+                return [name for name in names if Path(folder) / name in links]
+
+            shutil.copytree(source, staged, symlinks=True, ignore=skip_links if links else None)
+            for link in links:
+                relative = link.relative_to(source)
+                kind, referent = manifest[relative.as_posix()]
+                (staged / relative).symlink_to(referent, target_is_directory=kind == "dir-link")
+            if _rescue_manifest(staged) != manifest:
                 raise ValueError("incomplete rescue copy")
             _flush_tree(staged, up_to=destination.parent.parent)
-            move_entry_without_overwrite(staged, destination)
+            _publish_rescue(staged, destination)
     else:
         if (
             classify_entry_no_follow(destination) != "dir"
-            or source.samefile(destination)
             or destination.name not in os.listdir(destination.parent)
         ):
             return
 
-    # A prior attempt may have removed only some files. A matching name
-    # alone proves nothing: check the remaining bytes even after a restart.
-    _flush_directory(destination.parent)
-    for path, kind in _rescue_cleanup_entries(source, destination):
-        if kind == "dir":
-            path.rmdir()
-        else:
-            # An earlier unlink may have blocked while either copy changed.
-            if not _same_snapshot_contents(path, destination / path.relative_to(source)):
-                raise ValueError("rescue copy changed during cleanup")
-            path.unlink()
-    _flush_directory(source.parent)
+    if not _remove_copied_rescue(source, destination):
+        logger.warning("Keeping an unverified character rescue copy")
+
+
+def _is_rescue_name(name: str) -> bool:
+    return (
+        JOURNALED_DIR_TAG not in name and _CARRYING_DIR_PREFIX not in name
+        and not name.startswith((*_RESCUE_STAGING_PREFIXES, _RESCUE_RESERVATION))
+        and (name.startswith((SET_ASIDE_DIR_PREFIX, "neko-rename-character-", "neko-delete-character-"))
+             or _RETIRED_DIR_PREFIX in name)
+    )
+
+
+def _is_rescue_directory(path: Path) -> bool:
+    from utils.storage.migration import classify_entry_no_follow
+
+    return _is_rescue_name(path.name) and classify_entry_no_follow(path) == "dir"
+
+
+def _clean_rescue_staging(source: Path, target: Path) -> None:
+    """A hard exit skips TemporaryDirectory cleanup. Never trust a prefix alone."""
+    from utils.storage.migration import classify_entry_no_follow
+
+    entries = [
+        entry for root in (source, target)
+        if classify_entry_no_follow(root) == "dir" for entry in root.iterdir()
+    ]
+    for scratch in entries:
+        if not scratch.name.startswith(_RESCUE_STAGING_PREFIXES) or classify_entry_no_follow(scratch) != "dir":
+            continue
+        try:
+            copy = scratch / "copy"
+            children = list(scratch.iterdir())
+            if children:
+                if children != [copy] or classify_entry_no_follow(copy) != "dir":
+                    continue
+                if not any(copy.iterdir()):
+                    copy.rmdir()
+                elif not any(_remove_copied_rescue(copy, other) for other in entries if _is_rescue_directory(other)):
+                    continue
+            scratch.rmdir()
+        except (OSError, ValueError, RuntimeError):
+            logger.warning("Character rescue staging cleanup deferred", exc_info=True)
 
 
 def carry_pending_character_operations(
@@ -2514,19 +2645,14 @@ def carry_pending_character_operations(
                 logger.error("character operation journal %s could not follow the storage migration", directory, exc_info=True)
         # Manual rescue copies, including pre-journal rename/delete backups,
         # follow the migration without ever becoming replayable journals.
-        from utils.storage.migration import classify_entry_no_follow
-
-        for kept in sorted(
-            entry for entry in source.iterdir()
-            if JOURNALED_DIR_TAG not in entry.name and _CARRYING_DIR_PREFIX not in entry.name
-            and (entry.name.startswith((SET_ASIDE_DIR_PREFIX, "neko-rename-character-", "neko-delete-character-"))
-                 or _RETIRED_DIR_PREFIX in entry.name)
-            and classify_entry_no_follow(entry) == "dir"
-        ):
+        _recover_rescue_reservations(source)
+        _recover_rescue_reservations(target)
+        for kept in sorted(entry for entry in source.iterdir() if _is_rescue_directory(entry)):
             try:
                 _carry_rescue_directory(kept, target / kept.name)
             except Exception:  # noqa: BLE001 - best effort, the directory stays where it is
                 logger.error("set-aside directory %s could not follow the storage migration", kept, exc_info=True)
+        _clean_rescue_staging(source, target)
     except Exception:  # noqa: BLE001 - never fails the launch
         logger.error("carrying character operation journals failed", exc_info=True)
     return carried

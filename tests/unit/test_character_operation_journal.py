@@ -4044,10 +4044,10 @@ def test_cross_volume_rescue_copy_retries_without_losing_files(tmp_path, monkeyp
     unlink = Path.unlink
     interrupted = []
 
-    def cross_volume(src, dst):
+    def cross_volume(src, dst, **kwargs):
         if src == source and dst == target:
             raise OSError(errno.EXDEV, "cross-device link")
-        publish(src, dst)
+        publish(src, dst, **kwargs)
         if dst == target and interruption == "publish" and not interrupted:
             interrupted.append(True)
             raise _ProcessKilled()
@@ -4135,6 +4135,154 @@ def test_rescue_cleanup_never_discards_unverified_files(tmp_path, monkeypatch, c
         original = b"face" if kept.name == "face.png" else b"memory"
         assert kept.read_bytes() == (b"later" if change == "later_write" else original)
         assert (target / kept.name).read_bytes() == (original if change == "later_write" else b"later")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("cross_volume", [False, True])
+@pytest.mark.parametrize("change", ["none", "written", "replaced"])
+def test_rescue_reservation_only_reclaims_its_own_empty_directory(tmp_path, cross_volume, change):
+    from utils.storage import migration
+
+    source = tmp_path / "old" / BACKUP_ROOT_DIRNAME / "neko-delete-character-saved"
+    target = tmp_path / "new" / BACKUP_ROOT_DIRNAME / source.name
+    source.mkdir(parents=True)
+    (source / "face.png").write_bytes(b"original")
+
+    def reserve_then_stop(src, dst, *, reserved=None):
+        if cross_volume and src == source:
+            raise OSError(errno.EXDEV, "cross-device link")
+        dst.mkdir()
+        if reserved:
+            reserved(dst.lstat())
+        raise _ProcessKilled()
+
+    with patch.object(migration, "move_entry_without_overwrite", reserve_then_stop), pytest.raises(_ProcessKilled):
+        carry_pending_character_operations(tmp_path / "old", tmp_path / "new")
+    assert not list(target.iterdir())
+    if change == "written":
+        (target / "new").write_bytes(b"later")
+    elif change == "replaced":
+        target.rename(tmp_path / "previous")
+        target.mkdir()
+    carry_pending_character_operations(tmp_path / "old", tmp_path / "new")
+    if change == "none":
+        assert not source.exists()
+        assert (target / "face.png").read_bytes() == b"original"
+    else:
+        assert (source / "face.png").read_bytes() == b"original"
+        if change == "written":
+            assert (target / "new").read_bytes() == b"later"
+        else:
+            assert not list(target.iterdir())
+    assert list(target.parent.iterdir()) == [target]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("failure", ["file", "directory"])
+def test_existing_rescue_copy_requires_full_sync_before_cleanup(tmp_path, failure):
+    source = tmp_path / "old" / BACKUP_ROOT_DIRNAME / "neko-delete-character-saved"
+    target = tmp_path / "new" / BACKUP_ROOT_DIRNAME / source.name
+    (source / "memory").mkdir(parents=True)
+    (source / "memory" / "facts.json").write_bytes(b"history")
+    (source / "face.png").write_bytes(b"face")
+    shutil.copytree(source, target)
+    blocked = target / "memory"
+    if failure == "file":
+        blocked /= "facts.json"
+    flush = getattr(journal_module, "_flush_" + failure)
+
+    def busy(path):
+        if path == blocked:
+            raise PermissionError("sync busy")
+        flush(path)
+
+    with patch.object(journal_module, "_flush_" + failure, busy):
+        carry_pending_character_operations(tmp_path / "old", tmp_path / "new")
+    assert (source / "face.png").read_bytes() == b"face"
+    assert (source / "memory" / "facts.json").read_bytes() == b"history"
+    carry_pending_character_operations(tmp_path / "old", tmp_path / "new")
+    assert not source.exists()
+    assert (target / "memory" / "facts.json").read_bytes() == b"history"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("prefix", ["set-aside-partial-", ".rescue-partial-"])
+@pytest.mark.parametrize("location", ["source", "target"])
+def test_rescue_staging_left_by_hard_exit_is_not_a_backup(tmp_path, prefix, location):
+    source = tmp_path / "old" / BACKUP_ROOT_DIRNAME
+    target = tmp_path / "new" / BACKUP_ROOT_DIRNAME
+    kept = source / "set-aside-actual"
+    kept.mkdir(parents=True)
+    (kept / "face.png").write_bytes(b"face")
+    (kept / "facts.json").write_bytes(b"history")
+    # Simulate a hard exit that never called TemporaryDirectory.__exit__.
+    root = source if location == "source" else target
+    stale = root / (prefix + "abcdefgh")
+    (stale / "copy").mkdir(parents=True)
+    (stale / "copy" / "face.png").write_bytes(b"face")
+    carry_pending_character_operations(tmp_path / "old", tmp_path / "new")
+    assert not list(source.iterdir())
+    assert list(target.iterdir()) == [target / kept.name]
+    assert (target / kept.name / "facts.json").read_bytes() == b"history"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("prefix", ["set-aside-partial-", ".rescue-partial-"])
+def test_rescue_staging_name_alone_never_authorizes_deletion(tmp_path, prefix):
+    source = tmp_path / "old" / BACKUP_ROOT_DIRNAME
+    unique = source / (prefix + "abcdefgh") / "copy" / "face.png"
+    unique.parent.mkdir(parents=True)
+    unique.write_bytes(b"only copy")
+    carry_pending_character_operations(tmp_path / "old", tmp_path / "new")
+    assert unique.read_bytes() == b"only copy"
+    assert not (tmp_path / "new" / BACKUP_ROOT_DIRNAME / unique.parent.parent.name).exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("changed", [False, True])
+def test_cross_volume_rescue_symlinks_are_preserved_without_following(tmp_path, monkeypatch, changed):
+    from utils.storage import migration
+
+    source = tmp_path / "old" / BACKUP_ROOT_DIRNAME / "neko-rename-character-saved"
+    target = tmp_path / "new" / BACKUP_ROOT_DIRNAME / source.name
+    source.mkdir(parents=True)
+    external = tmp_path / "outside"
+    external.mkdir()
+    (external / "facts.json").write_bytes(b"private")
+    try:
+        (source / "folder").symlink_to(external, target_is_directory=True)
+        (source / "absent").symlink_to("missing-file")
+        (source / "absent-folder").symlink_to("missing-directory", target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlink creation unavailable: {exc}")
+    publish = migration.move_entry_without_overwrite
+    real_flush = journal_module._flush_file
+    flushed = []
+
+    def cross_volume(src, dst, **kwargs):
+        if src == source:
+            raise OSError(errno.EXDEV, "different volume")
+        publish(src, dst, **kwargs)
+        raise _ProcessKilled()
+
+    def flush(path):
+        flushed.append(path)
+        real_flush(path)
+
+    monkeypatch.setattr(migration, "move_entry_without_overwrite", cross_volume)
+    monkeypatch.setattr(journal_module, "_flush_file", flush)
+    with pytest.raises(_ProcessKilled):
+        carry_pending_character_operations(tmp_path / "old", tmp_path / "new")
+    for name in ("folder", "absent", "absent-folder"):
+        assert (target / name).is_symlink()
+        assert os.readlink(target / name) == os.readlink(source / name)
+    if changed:
+        (target / "absent").unlink()
+        (target / "absent").symlink_to("different")
+    carry_pending_character_operations(tmp_path / "old", tmp_path / "new")
+    assert source.exists() == changed
+    assert (external / "facts.json").read_bytes() == b"private"
+    assert not any(path.name == "facts.json" for path in flushed)
 
 
 @pytest.mark.unit
