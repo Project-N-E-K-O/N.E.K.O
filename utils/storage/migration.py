@@ -858,7 +858,10 @@ def move_entry_without_overwrite(
     source: Path, target: Path, *, reserved: Callable[[os.stat_result], None] | None = None,
 ) -> None:
     """Move an entry into place; ``FileExistsError`` instead of replacing anything."""
-    _publish_without_overwrite(source, target, reserved=reserved)
+    if os.name == "posix":
+        _move_entry_keeping_mode(source, target, overwrite=False, reserved=reserved)
+    else:
+        _publish_without_overwrite(source, target, reserved=reserved)
 
 
 def remove_runtime_entry(path: Path) -> None:

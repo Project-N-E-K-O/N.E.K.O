@@ -1112,6 +1112,59 @@ async def test_pending_rollback_protects_theater_session_progress(stage, operati
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("operation, active_name", [("rename", "Old"), ("rename", "New"), ("delete", "Old")])
+@pytest.mark.parametrize("failure", ["locked", "archive", "snapshot", "persistent"])
+async def test_theater_read_failure_does_not_delay_character_restore(stage, operation, active_name, failure):
+    from services.theater.numeric_v2_archive import NumericV2ArchiveError
+    from utils.storage import migration
+
+    cm = stage.cm
+    _, runtime, original, _, _ = await _start_character_story(stage)
+    if active_name == "New":
+        await _fail_rename_roster_rollback(stage, restore_files=False)
+    else:
+        await _fail_file_rollback(stage, operation)
+
+    snapshot = migration.snapshot_runtime_entry
+
+    def busy_session(path):
+        if path.parent.name == "sessions":
+            if failure == "snapshot":
+                raise migration.StorageMigrationError("snapshot_failed", "busy session")
+            if failure == "archive":
+                raise NumericV2ArchiveError("busy archive")
+            raise PermissionError("busy session")
+        return snapshot(path)
+
+    face = cm.card_faces_dir / "Old.png"
+    with patch.object(migration, "snapshot_runtime_entry", busy_session):
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "failed"
+        assert "theater_conflict" not in _journal(cm)
+        assert "Old" in _roster_on_disk(cm)["猫娘"]
+        assert _facts(cm, "Old") == {"note": "history"}
+        assert face.read_bytes() == b"face-of-Old"
+        (Path(cm.memory_dir) / "Old" / "facts.json").write_text('{"note":"later"}', encoding="utf-8")
+        face.write_bytes(b"new face")
+        if failure == "persistent":
+            for _ in range(MAX_RECOVERY_ATTEMPTS - 1):
+                recover_pending_character_operations(cm)
+
+    if failure == "persistent":
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "abandoned"
+        assert _journal(cm)["recovery_attempts"] == MAX_RECOVERY_ATTEMPTS
+        (directory,) = _journal_dirs(cm)
+        pending = [item for item in _journal(cm)["records"] if item["backup"] and not item.get("done")]
+        assert any(Path(item["target"]["path"]).parent.name == "sessions" for item in pending)
+        assert all((directory / item["backup"]).exists() for item in pending)
+    else:
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+        assert await runtime.restore_session(original.session.session_id) == original
+    assert _facts(cm, "Old") == {"note": "later"}
+    assert face.read_bytes() == b"new face"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_changed_new_name_memory_still_takes_priority_over_theater_conflict(stage):
     _, runtime, original, _, _ = await _start_character_story(stage)
     await _fail_rename_roster_rollback(stage, restore_files=False)
@@ -4135,6 +4188,135 @@ def test_rescue_cleanup_never_discards_unverified_files(tmp_path, monkeypatch, c
         original = b"face" if kept.name == "face.png" else b"memory"
         assert kept.read_bytes() == (b"later" if change == "later_write" else original)
         assert (target / kept.name).read_bytes() == (original if change == "later_write" else b"later")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("present", [False, True])
+def test_rescue_empty_destination_explains_safe_retry(tmp_path, capsys, present):
+    source = tmp_path / "old" / BACKUP_ROOT_DIRNAME / "set-aside-example"
+    target = tmp_path / "new" / BACKUP_ROOT_DIRNAME / source.name
+    source.mkdir(parents=True)
+    target.mkdir(parents=True)
+    (source / "face.png").write_bytes(b"original")
+    if present:
+        (target / "other").write_bytes(b"other")
+    carry_pending_character_operations(tmp_path / "old", tmp_path / "new")
+    message = capsys.readouterr().out
+    assert (source / "face.png").read_bytes() == b"original"
+    if present:
+        assert (target / "other").read_bytes() == b"other"
+        assert "empty destination" not in message
+    else:
+        assert not list(target.iterdir())
+        assert str(source) in message and str(target) in message
+        assert "empty destination" in message and "restart" in message
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("prefix", ["set-aside-partial-", ".rescue-partial-"])
+def test_target_rescue_cleanup_outlives_missing_source_root(tmp_path, prefix):
+    root = tmp_path / "new" / BACKUP_ROOT_DIRNAME
+    complete = root / "set-aside-example"
+    complete.mkdir(parents=True)
+    (complete / "face.png").write_bytes(b"original")
+    duplicate = root / (prefix + "duplicate")
+    shutil.copytree(complete, duplicate / "copy")
+    unique = root / (prefix + "unique") / "copy" / "face.png"
+    unique.parent.mkdir(parents=True)
+    unique.write_bytes(b"only copy")
+    reservation = root / "neko-rename-character-reserved"
+    reservation.mkdir()
+    marker = root / (journal_module._RESCUE_RESERVATION + reservation.name)
+    marker.write_text(json.dumps(journal_module._reservation_identity(reservation.name, reservation.lstat())))
+
+    assert carry_pending_character_operations(tmp_path / "missing", tmp_path / "new") == 0
+    assert not duplicate.exists()
+    assert not reservation.exists() and not marker.exists()
+    assert unique.read_bytes() == b"only copy"
+    assert (complete / "face.png").read_bytes() == b"original"
+    assert not (tmp_path / "missing").exists()
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(os.name != "nt", reason="Windows read-only file deletion")
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_rescue_read_only_file_cleanup(tmp_path, interrupt):
+    source = tmp_path / "old" / BACKUP_ROOT_DIRNAME / "set-aside-example"
+    target = tmp_path / "new" / BACKUP_ROOT_DIRNAME / source.name
+    source.mkdir(parents=True)
+    original = source / "face.png"
+    copied = target / "face.png"
+    original.write_bytes(b"face")
+    original.chmod(stat.S_IREAD)
+    shutil.copytree(source, target)
+    try:
+        if interrupt:
+            unlink = Path.unlink
+
+            def busy(path, *args, **kwargs):
+                if path == original and path.stat().st_mode & stat.S_IWRITE:
+                    raise _ProcessKilled()
+                return unlink(path, *args, **kwargs)
+
+            with patch.object(Path, "unlink", busy), pytest.raises(_ProcessKilled):
+                carry_pending_character_operations(tmp_path / "old", tmp_path / "new")
+            assert not original.stat().st_mode & stat.S_IWRITE
+            assert original.read_bytes() == b"face"
+        carry_pending_character_operations(tmp_path / "old", tmp_path / "new")
+        assert not source.exists()
+        assert copied.read_bytes() == b"face"
+        assert not copied.stat().st_mode & stat.S_IWRITE
+    finally:
+        for path in (original, copied):
+            if path.exists():
+                path.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory write permissions")
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_cross_volume_rescue_read_only_directory_with_link(tmp_path, monkeypatch, interrupt):
+    from utils.storage import migration
+
+    source = tmp_path / "old" / BACKUP_ROOT_DIRNAME / "neko-delete-character-saved"
+    target = tmp_path / "new" / BACKUP_ROOT_DIRNAME / source.name
+    folder = source / "readonly"
+    folder.mkdir(parents=True)
+    (folder / "link").symlink_to("absent")
+    publish = migration.move_entry_without_overwrite
+
+    def cross_volume(src, dst, **kwargs):
+        if src == source:
+            raise OSError(errno.EXDEV, "cross-device link")
+        publish(src, dst, **kwargs)
+
+    monkeypatch.setattr(migration, "move_entry_without_overwrite", cross_volume)
+    folder.chmod(0o555)
+    source.chmod(0o555)
+    try:
+        if interrupt:
+            unlink = Path.unlink
+
+            def busy(path, *args, **kwargs):
+                if path == folder / "link":
+                    if folder.stat().st_mode & stat.S_IWUSR:
+                        raise _ProcessKilled()
+                    raise PermissionError("read-only")
+                return unlink(path, *args, **kwargs)
+
+            with patch.object(Path, "unlink", busy), pytest.raises(_ProcessKilled):
+                carry_pending_character_operations(tmp_path / "old", tmp_path / "new")
+            assert stat.S_IMODE(folder.stat().st_mode) == 0o555
+            assert (folder / "link").is_symlink()
+        carry_pending_character_operations(tmp_path / "old", tmp_path / "new")
+        assert not source.exists()
+        assert os.readlink(target / "readonly" / "link") == "absent"
+        assert stat.S_IMODE(target.stat().st_mode) == 0o555
+        assert stat.S_IMODE((target / "readonly").stat().st_mode) == 0o555
+    finally:
+        for directory in (source, folder, target, target / "readonly"):
+            if directory.is_dir():
+                directory.chmod(0o755)
 
 
 @pytest.mark.unit

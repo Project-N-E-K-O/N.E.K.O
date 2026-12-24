@@ -1466,6 +1466,7 @@ class _Recovery:
 
         index = self.theater_index
         initialized = []
+        theater_error: Exception | None = None
         if self.deferred:
             # A different character may have created this shared index since
             # rollback. It is neither evidence of new chats nor ours to move.
@@ -1479,6 +1480,8 @@ class _Recovery:
             self._check_backups(personal)
             initialized = self._check_active_targets(personal, active_name)
             if theater and not self.payload.get("theater_conflict"):
+                from utils.storage.migration import StorageMigrationError
+
                 try:
                     self._check_backups(theater, _TheaterConflict)
                     self._check_active_targets(theater, active_name)
@@ -1487,7 +1490,11 @@ class _Recovery:
                     # deletion, even if the user reinstalls the same story.
                     self.payload["theater_conflict"] = str(exc)
                     _write_journal(self.directory, self.payload)
-            if self.payload.get("theater_conflict"):
+                except (OSError, ValueError, StorageMigrationError) as exc:
+                    # An unreadable session may be available next launch. Keep
+                    # the whole theater group pending until we can verify it.
+                    theater_error = exc
+            if self.payload.get("theater_conflict") or theater_error is not None:
                 records = personal
         else:
             self._check_backups(records)
@@ -1562,6 +1569,8 @@ class _Recovery:
                 failures.append(exc)
         if failures:
             raise failures[0]
+        if theater_error is not None:
+            raise theater_error
         if self.payload.get("theater_conflict"):
             self._clean_scratch()
             raise _Unrecoverable(f"character restored, theater backups retained: {self.payload['theater_conflict']}")
@@ -2392,6 +2401,53 @@ def _rescue_manifest(root: Path) -> dict[str, tuple[str, str]]:
     return entries
 
 
+def _remove_rescue_entry(root: Path, path: Path, copy: Path, kind: str) -> None:
+    def remove() -> None:
+        if kind == "dir":
+            path.rmdir()
+        else:
+            # An earlier unlink or a permission retry may have blocked
+            # while either copy changed.
+            if not _same_snapshot_contents(path, copy):
+                raise ValueError("rescue copy changed during cleanup")
+            path.unlink()
+
+    try:
+        remove()
+    except PermissionError:
+        if path == root:
+            raise  # Never change the permissions of the shared backup root.
+        if os.name == "nt":
+            from utils.storage.migration import classify_entry_no_follow
+
+            info = path.lstat()
+            mode = stat.S_IMODE(info.st_mode)
+            if kind != "file" or mode & stat.S_IWRITE or info.st_nlink != 1 or classify_entry_no_follow(path) != "file":
+                raise
+            path.chmod(mode | stat.S_IWRITE)
+            try:
+                remove()
+            finally:
+                if os.path.lexists(path) and os.path.samestat(info, path.lstat()):
+                    path.chmod(mode)
+            return
+
+        # On POSIX only the parent needs write access. Restore the same
+        # directory even if its name changes during the retry.
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            mode = stat.S_IMODE(os.fstat(fd).st_mode)
+            if mode & stat.S_IWUSR:
+                raise
+            os.fchmod(fd, mode | stat.S_IWUSR)
+            try:
+                remove()
+            finally:
+                os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
+
+
 def _remove_copied_rescue(source: Path, destination: Path) -> bool:
     """Retire only entries verified against a durable copy, including after a restart."""
     if source.samefile(destination):
@@ -2403,14 +2459,7 @@ def _remove_copied_rescue(source: Path, destination: Path) -> bool:
     # A readable target left by a previous process may never have been synced.
     _flush_tree(destination, up_to=destination.parent.parent)
     for name, (kind, _) in reversed(entries.items()):
-        path = source / name
-        if kind == "dir":
-            path.rmdir()
-        else:
-            # An earlier unlink may have blocked while either copy changed.
-            if not _same_snapshot_contents(path, destination / name):
-                raise ValueError("rescue copy changed during cleanup")
-            path.unlink()
+        _remove_rescue_entry(source, source / name, destination / name, kind)
     _flush_directory(source.parent)
     return True
 
@@ -2500,9 +2549,12 @@ def _carry_rescue_directory(source: Path, destination: Path) -> None:
         manifest = _rescue_manifest(source)
         with tempfile.TemporaryDirectory(dir=destination.parent, prefix=_RESCUE_STAGING_PREFIX) as scratch:
             staged = Path(scratch) / "copy"
-            # copytree cannot infer the type of a dangling Windows directory
-            # link. Recreate links from the manifest without opening a referent.
-            links = {source / name for name, (kind, _) in manifest.items() if kind in ("link", "dir-link")}
+            # On POSIX copytree creates links before it applies read-only
+            # directory modes. Only Windows needs the saved directory flag
+            # to recreate a dangling link without opening its referent.
+            links = set()
+            if os.name == "nt":
+                links = {source / name for name, (kind, _) in manifest.items() if kind in ("link", "dir-link")}
 
             def skip_links(folder, names):
                 return [name for name in names if Path(folder) / name in links]
@@ -2524,6 +2576,15 @@ def _carry_rescue_directory(source: Path, destination: Path) -> None:
             return
 
     if not _remove_copied_rescue(source, destination):
+        if (
+            classify_entry_no_follow(destination) == "dir" and not source.samefile(destination)
+            and not any(destination.iterdir()) and any(source.iterdir())
+        ):
+            print(
+                f"[Launcher] Keep the source backup {source}. Check the empty destination {destination}. "
+                "Only if you confirm it is empty, move it aside and restart the app."
+            )
+            return
         logger.warning("Keeping an unverified character rescue copy")
 
 
@@ -2542,12 +2603,12 @@ def _is_rescue_directory(path: Path) -> bool:
     return _is_rescue_name(path.name) and classify_entry_no_follow(path) == "dir"
 
 
-def _clean_rescue_staging(source: Path, target: Path) -> None:
+def _clean_rescue_staging(*roots: Path) -> None:
     """A hard exit skips TemporaryDirectory cleanup. Never trust a prefix alone."""
     from utils.storage.migration import classify_entry_no_follow
 
     entries = [
-        entry for root in (source, target)
+        entry for root in roots
         if classify_entry_no_follow(root) == "dir" for entry in root.iterdir()
     ]
     for scratch in entries:
@@ -2602,6 +2663,8 @@ def carry_pending_character_operations(
                 if JOURNALED_DIR_TAG in entry.name and entry.is_dir() and not entry.is_symlink()
             )
         except OSError:
+            _recover_rescue_reservations(target)
+            _clean_rescue_staging(target)
             return carried
         for directory in directories:
             destination = target / directory.name
