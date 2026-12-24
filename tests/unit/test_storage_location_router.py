@@ -4866,6 +4866,88 @@ def test_retained_cleanup_preserves_character_backup_arriving_during_removal(tmp
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("arrival", ["start", "logs", "rmdir"])
+def test_retained_cleanup_retries_late_character_backup_without_directory_inode(tmp_path, monkeypatch, arrival):
+    from launcher_core import runtime as launcher
+    from services import character_operation_journal as journals
+
+    manager = _make_real_config_manager(tmp_path)
+    source, current, target = [tmp_path / name / "N.E.K.O" for name in ("previous", "current", "next")]
+    (source / "config").mkdir(parents=True)
+    (source / "config" / "characters.json").write_text("{}", encoding="utf-8")
+    relative = Path(journals.BACKUP_ROOT_DIRNAME) / "neko-rename-character-first" / "YUI.png"
+    (source / relative).parent.mkdir(parents=True)
+    (source / relative).write_bytes(b"original")
+    _hide_directory_inode(monkeypatch, source)
+    create_pending_storage_migration(manager, source_root=source, target_root=current, selection_source="recommended")
+    result = run_pending_storage_migration(manager)
+    assert result["completed"]
+    reloaded = _make_real_config_manager(tmp_path)
+    launcher._carry_character_operation_journals(reloaded, result)
+    before = load_storage_migration(reloaded)
+    assert before["character_backup_handover_pending"] is False
+    assert before["character_backup_source_identity"]["witness"]
+    (source / "logs").mkdir(exist_ok=True)
+    late = Path(journals.BACKUP_ROOT_DIRNAME) / "neko-rename-character-late" / "YUI.png"
+
+    def write_backup():
+        (source / late).parent.mkdir(parents=True)
+        (source / late).write_bytes(b"late")
+
+    start = storage_location_router_module.record_retained_root_removal_started
+    remove = storage_location_router_module.remove_runtime_entry
+    rmdir = Path.rmdir
+
+    def begin(*args, **kwargs):
+        start(*args, **kwargs)
+        if arrival == "start":
+            write_backup()
+
+    def remove_entry(path):
+        remove(path)
+        if arrival == "logs" and path == source / "logs":
+            write_backup()
+
+    def remove_directory(path):
+        if arrival == "rmdir" and path == source:
+            write_backup()
+        rmdir(path)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(storage_location_router_module, "record_retained_root_removal_started", begin)
+        patcher.setattr(storage_location_router_module, "remove_runtime_entry", remove_entry)
+        patcher.setattr(Path, "rmdir", remove_directory)
+        response = _cleanup_request(tmp_path, source)
+    assert response.status_code == 409, response.json()
+    assert response.json()["error_code"] == "retained_source_character_backup_pending"
+    assert (source / late).read_bytes() == b"late"
+    interrupted = load_storage_migration(reloaded)
+    assert not interrupted.get("retained_root_removal_started_at")
+    assert interrupted["character_backup_source_identity"] == before["character_backup_source_identity"]
+    assert interrupted["character_backup_handover_pending"] is True
+
+    disconnected = source.rename(tmp_path / "disconnected")
+    with _build_client(reloaded) as client:
+        response = client.post("/api/storage/location/preflight", json={
+            "selected_root": str(target), "selection_source": "recommended",
+        })
+        assert response.status_code == 409, response.json()
+        assert response.json()["error_code"] == "migration_character_backup_pending"
+    (source / late).parent.mkdir(parents=True)
+    (source / late).write_bytes(b"wrong disk")
+    launcher._carry_character_operation_journals(reloaded, run_pending_storage_migration(reloaded))
+    assert (source / late).read_bytes() == b"wrong disk"
+    assert not (current / late).exists()
+    source.rename(tmp_path / "replacement")
+    disconnected.rename(source)
+    launcher._carry_character_operation_journals(reloaded, run_pending_storage_migration(reloaded))
+    assert (current / late).read_bytes() == b"late"
+    assert (current / relative).read_bytes() == b"original"
+    assert _cleanup_request(tmp_path, source).json()["retained_root_kept"] is False
+    assert not source.exists()
+
+
+@pytest.mark.unit
 def test_storage_location_cleanup_removes_regenerable_dirs_from_a_non_anchor_root(tmp_path):
     """Old logs and plugin install records must not keep the old root alive."""
     config_manager = _make_real_config_manager(tmp_path)
@@ -5907,10 +5989,14 @@ def test_cleanup_reconciles_missing_source_after_handover_and_cleanup_writes_fai
     assert load_storage_migration(reloaded)["character_backup_source_identity"]
     with patch.object(storage_location_router_module, "record_retained_cleanup_completed", side_effect=OSError("busy")):
         assert _cleanup_request(tmp_path, source).status_code == 500
-    assert not source.exists()
     interrupted = load_storage_migration(reloaded)
     assert interrupted["retained_root_removal_started_at"]
-    assert ("character_backup_source_identity" in interrupted) is old_cleanup
+    identity = interrupted["character_backup_source_identity"]
+    if old_cleanup:
+        assert not source.exists()
+    else:
+        # The rollback witness stays usable until the cleanup result is durable.
+        assert (source / f".neko-character-source-{identity['witness']}").is_dir()
     disconnected = source.parent.rename(tmp_path / "disconnected")
     run_pending_storage_migration(reloaded)
     assert load_storage_migration(reloaded)["retained_source_mode"] != "cleaned"
@@ -5920,6 +6006,7 @@ def test_cleanup_reconciles_missing_source_after_handover_and_cleanup_writes_fai
     else:
         assert _cleanup_request(tmp_path, source).status_code == 200
     assert load_storage_migration(reloaded)["retained_source_mode"] == "cleaned"
+    assert not source.exists()
     create_pending_storage_migration(
         reloaded, source_root=current, target_root=tmp_path / "next" / "N.E.K.O", selection_source="recommended",
     )

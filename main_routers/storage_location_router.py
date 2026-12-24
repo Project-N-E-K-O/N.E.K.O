@@ -2245,10 +2245,14 @@ async def _post_storage_location_retained_source_cleanup_locked(
         )
         if not remaining:
             _persist_cleanup_result()
+            # A source witness can be retired by the final checkpoint write.
+            kept = kept and _entry_may_exist(retained_path)
         else:
             # Something came back while the root was being removed: it stays,
             # and must not later pass for removed (an unmounted disk).
-            clear_retained_root_removal_started(config_manager, anchor_root=anchor_root)
+            clear_retained_root_removal_started(
+                config_manager, anchor_root=anchor_root, character_backup_pending=CHARACTER_BACKUP_DIRNAME in remaining,
+            )
         return remaining, kept
 
     try:

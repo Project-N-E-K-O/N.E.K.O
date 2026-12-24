@@ -451,12 +451,14 @@ def _character_backup_witness(checkpoint: dict[str, Any], root: Path) -> Path | 
     return root / f".neko-character-source-{token}"
 
 
-def _retire_character_backup_witness(checkpoint: dict[str, Any], root: Path) -> None:
+def _retire_character_backup_witness(checkpoint: dict[str, Any], root: Path) -> bool:
     witness = _character_backup_witness(checkpoint, root)
     if witness is not None:
         with suppress(OSError):
             if character_backup_source_matches(checkpoint, root):
                 witness.rmdir()  # Never remove contents added by another writer.
+                return True
+    return False
 
 
 def character_backup_source_matches(checkpoint: dict[str, Any], source_root: Path | str) -> bool:
@@ -3181,25 +3183,31 @@ def record_retained_root_removal_started(config_manager, *, anchor_root: Path) -
     updated_payload["retained_root_removal_started_at"] = _utc_now_iso()
     source = migration_payload.get("retained_source_root") or migration_payload.get("source_root")
     if source and _character_backup_witness(migration_payload, Path(source)) is not None:
-        # The empty witness would keep the root alive. Release it only once
-        # the removal intent has been durably recorded for this source.
+        # Keep the witness through the final scan. A backup can still arrive
+        # while regenerable entries are removed, or the final write can fail.
         if not character_backup_source_matches(migration_payload, source):
             raise OSError("Character backup source changed before removal")
-        updated_payload.pop("character_backup_source_identity")
         save_storage_migration(config_manager, updated_payload, anchor_root=anchor_root, strict_dir_sync=True)
-        _retire_character_backup_witness(migration_payload, Path(source))
     else:
         save_storage_migration(config_manager, updated_payload, anchor_root=anchor_root)
 
 
-def clear_retained_root_removal_started(config_manager, *, anchor_root: Path) -> None:
+def clear_retained_root_removal_started(
+    config_manager, *, anchor_root: Path, character_backup_pending: bool = False,
+) -> None:
     """Withdraw the root-removal record when the root turned out to stay."""
     migration_payload = load_storage_migration(config_manager, anchor_root=anchor_root)
-    if not isinstance(migration_payload, dict) or not migration_payload.get("retained_root_removal_started_at"):
+    if not isinstance(migration_payload, dict):
         return
     updated_payload = dict(migration_payload)
-    updated_payload["retained_root_removal_started_at"] = ""
-    save_storage_migration(config_manager, updated_payload, anchor_root=anchor_root)
+    if migration_payload.get("retained_root_removal_started_at"):
+        updated_payload["retained_root_removal_started_at"] = ""
+    if character_backup_pending and migration_payload.get("character_backup_source_identity"):
+        # Keep a late backup pending even if the old disk goes offline before
+        # the next launcher retry. Never grant an unverified source an identity.
+        updated_payload["character_backup_handover_pending"] = True
+    if updated_payload != migration_payload:
+        save_storage_migration(config_manager, updated_payload, anchor_root=anchor_root, strict_dir_sync=True)
 
 
 def record_retained_cleanup_completed(config_manager, *, anchor_root: Path, retained_root: str) -> None:
@@ -3219,8 +3227,18 @@ def record_retained_cleanup_completed(config_manager, *, anchor_root: Path, reta
         updated_payload.pop("character_backup_source_identity", None)
         updated_payload["updated_at"] = _utc_now_iso()
         updated_payload["cleanup_completed_at"] = _utc_now_iso()
-        save_storage_migration(config_manager, updated_payload, anchor_root=anchor_root)
-        _retire_character_backup_witness(migration_payload, Path(retained_root))
+        root = Path(retained_root)
+        witnessed = _character_backup_witness(migration_payload, root) is not None
+        save_storage_migration(config_manager, updated_payload, anchor_root=anchor_root, strict_dir_sync=witnessed)
+        # The witness deliberately kept this root non-empty until the cleanup
+        # result was durable. Only retry a removal this cleanup already started.
+        if (
+            _retire_character_backup_witness(migration_payload, root)
+            and migration_payload.get("retained_root_removal_started_at")
+            and not paths_equal(root, anchor_root)
+        ):
+            with suppress(OSError):
+                root.rmdir()
 
     # Best effort: the cleanup itself is done, a flag that did not land must
     # not turn it into a failure.
