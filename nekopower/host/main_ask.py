@@ -689,7 +689,7 @@ class MainAsk:
             ),
             *await self._ledger.find_sessions(
                 kinds=[SESSION_KIND_DIALOGUE], ids=chats,
-                keep=keep, limit=settings.ASK_TASK_AGENT_ROUTE_CHATS, commissions_each=3,
+                keep=keep, alive=True, limit=settings.ASK_TASK_AGENT_ROUTE_CHATS, commissions_each=3,
             ),
         ]
         pool: list[Candidate] = []

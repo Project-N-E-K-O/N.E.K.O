@@ -1665,3 +1665,18 @@ async def test_an_old_session_with_a_commission_under_way_is_still_found(host, m
     await _set(host, old.id, last_active_at=host.ledger._clock() - 10 * DAY)
 
     assert (await host.ask_task_agent("翻译说明书的那个", "q", lang="zh")).session_id == old.id
+
+
+async def test_a_quiet_chat_is_found_however_many_dismissed_ones_were_in_use_since(host, monkeypatch):
+    _stand_in(host, monkeypatch)
+    monkeypatch.setattr(settings, "ASK_TASK_AGENT_ROUTE_CHATS", 2)
+    quiet = await _chat(host, platform="qq", chat_type="group", chat_id="g-1", shown_as="读书会")
+    await _set(host, quiet.id, last_active_at=host.ledger._clock() - 21 * DAY)
+    for index in range(3):
+        gone = await _chat(host, platform="qq", chat_type="group", chat_id=f"g-gone-{index}", shown_as=f"旧群{index}")
+        # Dismissed, and bound to its chat all the same.
+        await host.ledger.dismiss_agent(gone.id)
+        assert not await host.ledger.session_alive(gone)
+        assert await host.ledger.get_channel_binding_by_session(gone.id) is not None
+
+    assert (await host.ask_task_agent("读书会", "q", lang="zh")).session_id == quiet.id
