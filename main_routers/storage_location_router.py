@@ -2740,6 +2740,7 @@ async def _post_storage_location_restart_locked(
             delete_storage_migration(
                 config_manager, anchor_root=anchor_root,
                 recovering_original_root=True, keep_malformed_on_rebind=True,
+                rebind_target_root=normalized_selected_root,
             )
             save_storage_policy(
                 config_manager,

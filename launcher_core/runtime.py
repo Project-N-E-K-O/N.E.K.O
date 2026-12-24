@@ -87,7 +87,11 @@ from utils.storage_layout import (
     get_runtime_anchor_override,
     resolve_storage_layout,
 )
-from utils.storage_migration import load_storage_migration, run_pending_storage_migration
+from utils.storage_migration import (
+    load_storage_migration,
+    record_character_backup_handover,
+    run_pending_storage_migration,
+)
 from utils.storage_policy import is_runtime_root_available, load_storage_policy, paths_equal
 from services.character_operation_journal import (
     carry_pending_character_operations,
@@ -448,6 +452,10 @@ def _carry_character_operation_journals(config_manager, migration_result: dict, 
     except Exception as exc:
         print(f"[Launcher] Warning: carrying character operation journals failed: {exc}", flush=True)
         return
+    try:
+        record_character_backup_handover(config_manager, checkpoint, **checkpoint_kwargs)
+    except Exception as exc:
+        print(f"[Launcher] Warning: recording character backup handover failed: {exc}", flush=True)
     if carried:
         print(f"[Launcher] Carried {carried} pending character operation journal(s) to the new storage root", flush=True)
         if isinstance(theater, dict) and theater.get("story_package_fingerprints_incomplete"):

@@ -2722,7 +2722,8 @@ def test_storage_location_select_same_path_stays_blocked_when_pending_migration_
 
 
 @pytest.mark.unit
-def test_second_migration_waits_for_character_backup_handover(tmp_path):
+@pytest.mark.parametrize("offline", [False, True])
+def test_second_migration_waits_for_character_backup_handover(tmp_path, offline):
     from launcher_core import runtime as launcher
     from services import character_operation_journal as journals
 
@@ -2738,11 +2739,16 @@ def test_second_migration_waits_for_character_backup_handover(tmp_path):
     create_pending_storage_migration(manager, source_root=first, target_root=current, selection_source="recommended")
     result = run_pending_storage_migration(manager)
     assert result["completed"]
+    assert load_storage_migration(manager)["character_backup_handover_pending"] is True
     with patch.object(journals, "_publish_rescue", side_effect=PermissionError("busy")):
         launcher._carry_character_operation_journals(manager, result)
     current_manager = _make_real_config_manager(tmp_path)
     checkpoint = get_storage_migration_path(current_manager)
     before = checkpoint.read_bytes()
+    if offline:
+        disconnected = first.parent.rename(tmp_path / "disconnected")
+        launcher._carry_character_operation_journals(current_manager, {})
+        backup = disconnected / first.name / relative
     shutdown = Mock(return_value=None)
     request = {"selected_root": str(target), "selection_source": "recommended"}
     with _build_client(current_manager, request_app_shutdown=shutdown) as client:
@@ -2754,9 +2760,16 @@ def test_second_migration_waits_for_character_backup_handover(tmp_path):
             assert backup.read_bytes() == b"only copy"
             assert current_manager.load_root_state()["mode"] != ROOT_MODE_MAINTENANCE_READONLY
         shutdown.assert_not_called()
+        if offline:
+            disconnected.rename(first.parent)
+            backup = first / relative
         launcher._carry_character_operation_journals(current_manager, {})
         assert (current / relative).read_bytes() == b"only copy"
         assert not backup.exists()
+        assert load_storage_migration(current_manager)["character_backup_handover_pending"] is False
+        if offline:
+            # Losing access to a verified clean source must not block B -> C.
+            first.parent.rename(disconnected)
         response = client.post("/api/storage/location/restart", json=request)
         assert response.status_code == 200, response.json()
         shutdown.assert_called_once()
@@ -2765,6 +2778,34 @@ def test_second_migration_waits_for_character_backup_handover(tmp_path):
     assert next_result["completed"]
     launcher._carry_character_operation_journals(current_manager, next_result)
     assert (target / relative).read_bytes() == b"only copy"
+    assert load_storage_migration(current_manager)["character_backup_handover_pending"] is False
+
+
+@pytest.mark.unit
+def test_character_backup_handover_updates_legacy_checkpoint_but_not_a_newer_migration(tmp_path):
+    from launcher_core import runtime as launcher
+    from services import character_operation_journal as journals
+    from utils.storage.migration import record_character_backup_handover
+
+    manager = _DummyConfigManager(tmp_path)
+    source = tmp_path / "previous" / "N.E.K.O"
+    backup = source / journals.BACKUP_ROOT_DIRNAME / "neko-rename-character-legacy" / "YUI.png"
+    backup.parent.mkdir(parents=True)
+    backup.write_bytes(b"only copy")
+    save_storage_migration(manager, {
+        "status": "completed", "source_root": str(source), "target_root": str(manager.app_docs_dir),
+    })
+    with patch.object(journals, "_publish_rescue", side_effect=PermissionError("busy")):
+        launcher._carry_character_operation_journals(manager, {})
+    previous = load_storage_migration(manager)
+    assert previous["character_backup_handover_pending"] is True
+    launcher._carry_character_operation_journals(manager, {})
+    assert not backup.exists()
+    assert load_storage_migration(manager)["character_backup_handover_pending"] is False
+    newer = {"status": "pending", "source_root": str(manager.app_docs_dir), "target_root": str(tmp_path / "next")}
+    save_storage_migration(manager, newer)
+    record_character_backup_handover(manager, previous)
+    assert load_storage_migration(manager) == newer
 
 
 @pytest.mark.unit
@@ -3919,6 +3960,50 @@ def test_hobby_handoff_unreadable_checkpoint_is_not_discarded(tmp_path, monkeypa
     assert path.read_bytes() == before
     migration.delete_storage_migration(manager)
     assert manager.load_raw_root_state()["last_hobby_handoff"]["retained_hobby_paths"] == [str(kept)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("state", ["online", "offline", "legacy_offline"])
+def test_storage_location_restart_rebind_keeps_character_backup_handover(tmp_path, monkeypatch, state):
+    from launcher_core import runtime as launcher
+    from services import character_operation_journal as journals
+    from utils.storage_policy import save_storage_policy
+
+    manager = _make_real_config_manager(tmp_path)
+    source = tmp_path / "old" / "N.E.K.O"
+    target = tmp_path / "offline-selected" / "N.E.K.O"
+    save_storage_policy(manager, selected_root=target, selection_source="custom")
+    reloaded = _make_real_config_manager(tmp_path)
+    target.mkdir(parents=True)
+    relative = Path(journals.BACKUP_ROOT_DIRNAME) / "neko-rename-character-legacy" / "YUI.png"
+    (source / relative).parent.mkdir(parents=True)
+    (source / relative).write_bytes(b"only copy")
+    payload = {
+        "status": "completed", "source_root": str(source), "target_root": str(target),
+        "retained_source_mode": "manual_retention",
+    }
+    if state != "online":
+        disconnected = source.parent.rename(tmp_path / "disconnected")
+    if state != "legacy_offline":
+        payload["character_backup_handover_pending"] = state == "offline"
+    save_storage_migration(reloaded, payload)
+    checkpoint = get_storage_migration_path(reloaded)
+    before = checkpoint.read_bytes()
+    monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+    shutdown = Mock(return_value=None)
+    with _build_client(reloaded, request_app_shutdown=shutdown) as client:
+        response = client.post("/api/storage/location/restart", json={
+            "selected_root": str(target), "selection_source": "current",
+        })
+    assert response.status_code == 200, response.json()
+    assert response.json()["restart_mode"] == "rebind_only"
+    shutdown.assert_called_once()
+    assert checkpoint.read_bytes() == before
+    if state != "online":
+        disconnected.rename(source.parent)
+    launcher._carry_character_operation_journals(_make_real_config_manager(tmp_path), {})
+    assert (target / relative).read_bytes() == b"only copy"
+    assert not (source / relative).exists()
 
 
 @pytest.mark.unit
