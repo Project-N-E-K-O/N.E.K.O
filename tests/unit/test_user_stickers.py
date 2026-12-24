@@ -540,28 +540,33 @@ def test_sticker_catalog_distinguishes_temporary_fallback_from_empty_preferences
 @pytest.mark.parametrize(
     "unknown", ["builtin-cat-future", "sticker-00000000-0000-4000-8000-000000000001", {"invalid": True}]
 )
-def test_unknown_sticker_preference_marks_only_that_field_unavailable(tmp_path, field, unknown):
+def test_unknown_sticker_preference_keeps_known_preferences_usable(tmp_path, field, unknown):
     import json
 
     cm = _make_config_manager(tmp_path)
     store = UserStickerStore(cm)
-    store.update_preferences(order=["builtin-cat-sad"], hidden_builtins=["builtin-cat-calm"])
+    original = store.update_preferences(order=["builtin-cat-sad"], hidden_builtins=["builtin-cat-calm"])
     path = cm.user_stickers_dir / "manifest.json"
     raw = json.loads(path.read_text(encoding="utf-8"))
     raw[field].insert(0, unknown)
     path.write_text(json.dumps(raw), encoding="utf-8")
 
     catalog = store.list_stickers()
-    assert catalog["degraded"] is True
-    assert catalog["orderAvailable"] is (field != "order")
-    assert catalog["hiddenBuiltinsAvailable"] is (field != "hiddenBuiltins")
-    assert catalog["order"][0] == "builtin-cat-sad"
+    assert catalog["degraded"] is False
+    assert catalog["orderAvailable"] is True
+    assert catalog["hiddenBuiltinsAvailable"] is True
+    assert catalog["order"] == original["order"]
     assert catalog["hiddenBuiltins"] == ["builtin-cat-calm"]
+    assert catalog["items"] == original["items"]
     assert json.loads(path.read_text(encoding="utf-8")) == raw
 
-    # A strict write still normalizes the lists without persisting read-only flags.
-    store.update_preferences()
+    # The next write drops unknown IDs without changing the other preference.
+    if field == "order":
+        store.update_preferences(hidden_builtins=[])
+    else:
+        store.update_preferences(order=["builtin-cat-happy"])
     persisted = json.loads(path.read_text(encoding="utf-8"))
+    assert persisted[field] == original[field]
     assert not {"degraded", "orderAvailable", "hiddenBuiltinsAvailable"}.intersection(persisted)
 
 
