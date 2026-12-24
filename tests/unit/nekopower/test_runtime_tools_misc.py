@@ -161,17 +161,19 @@ def test_grep_respects_gitignore_inside_a_git_work_tree(tmp_path: Path) -> None:
 
 
 def _sessions_tree(root: Path) -> tuple[Path, set[str], set[str]]:
-    """Three sessions as the host keeps them, each file saying VALUE; the one that searches, its files, and the others' records."""
+    """Sessions as the host keeps them (one as it did before there were channels), each file saying VALUE; the one that searches, its files, and the others' records."""
     from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
     from nekopower.host.paths import DSH_SESSION_NAME, SYSTEM_SNAPSHOT_NAME, TRANSCRIPT_NAMES, HostPaths
 
     paths = HostPaths(root / "nekopower")
     own = paths.session_dir("0a", "Shop")
     others = [paths.session_dir("0b", "Shop"), paths.session_dir("0c"), paths.dialogue_session_dir("0d")]
+    others.append(paths.root() / "task_agents" / "dialogue" / "0f")
     records = [*TRANSCRIPT_NAMES, SYSTEM_SNAPSHOT_NAME, DSH_SESSION_NAME, f"{JOURNAL_DIR_NAME}/c-8-text.txt"]
     # Of the names of a record, where no session keeps one: among the files it works on, in its output, elsewhere.
     plain = [f"work/{records[0]}", f"work/{JOURNAL_DIR_NAME}/monday.txt", f"outputs/{records[0]}", "outputs/1.txt", "plan.md"]
     elsewhere = [root / "sessions" / "0e" / records[0], root / "task_agents" / JOURNAL_DIR_NAME / "tuesday.txt"]
+    elsewhere.append(paths.root() / "task_agents" / "projects" / "Shop" / JOURNAL_DIR_NAME / "wednesday.txt")
     seen = [own / name for name in (*records, *plain)] + [other / name for other in others for name in plain] + elsewhere
     kept = [other / name for other in others for name in records]
     for path in (*seen, *kept):
@@ -204,7 +206,10 @@ def test_grep_further_up_leaves_out_the_records_of_other_sessions_and_nothing_el
         # As it is written where case does not count.
         written = Path(str(tmp_path / "nekopower").upper()) / "TASK_AGENTS"
         assert len(found(written)) == len([path for path in seen if path.startswith("nekopower/task_agents/")])
-    # Searched by none of them: the fourth is another one as well.
+    # Kept as one was before there were channels, its own record is found as well.
+    old = tmp_path / "nekopower/task_agents/dialogue/0f"
+    assert found(old, old) == {path for path in seen | kept if path.startswith("nekopower/task_agents/dialogue/0f/")}
+    # Searched by none of them: the first is another one as well.
     assert found(tmp_path, None) == seen - {path.replace("/0b/", "/0a/") for path in kept}
     # Their names are listed as ever: listing reads no file.
     listed = {path.relative_to(tmp_path).as_posix() for path in search.glob_files(tmp_path, "**/*", _budget(), case_insensitive=False)}

@@ -300,6 +300,9 @@ class FullTexts:
             for key in done.result() or ():
                 self._used.pop(key, None)
 
+        # Until then as well: which two it is about is known on that thread only, so what any session
+        # holds is counted anew, and a count waits its turn after this.
+        self._used.clear()
         asyncio.get_running_loop().run_in_executor(self._pool(), carry).add_done_callback(counted)
 
     async def read(self, session_dir: Path | str, commission_id: str, seq: int, field: str, offset: int) -> dict[str, Any] | None:

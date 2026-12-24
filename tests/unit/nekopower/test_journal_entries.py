@@ -1035,6 +1035,45 @@ async def test_what_came_with_a_commission_counts_in_what_its_session_holds(tmp_
         texts.close()
 
 
+async def test_what_is_on_its_way_with_a_commission_counts_in_what_its_session_holds_already(tmp_path, monkeypatch):
+    from config import nekopower_settings
+    from nekopower.host.journal.fulltext import FullTexts
+
+    monkeypatch.setattr(nekopower_settings, "JOURNAL_SESSION_MAX_BYTES", 100)
+    texts = FullTexts()
+    held = threading.Event()
+    try:
+        was, now = tmp_path / "s1", tmp_path / "s2"
+        for place, seq in ((was, 3), (now, 4)):
+            assert await texts.keeps(place, "x" * 60)
+            texts.put(place, f"{CID}{seq}", seq, "args", "x" * 60)
+        await texts.written_out()
+        texts._pool().submit(held.wait)
+        # The writing thread is behind: what comes is not there yet, and no room is given away that it takes.
+        texts.move(f"{CID}3", lambda: (was, now))
+        asked = asyncio.ensure_future(texts.keeps(now, "y" * 30))
+        await asyncio.sleep(0)
+        assert not asked.done()
+        held.set()
+        assert not await asked
+        # One that was being counted as the commission moved was counted without what came: not gone by either.
+        held.clear()
+        there = tmp_path / "s3"
+        texts.put(there, f"{CID}5", 5, "args", "x" * 30)
+        texts._pool().submit(held.wait)
+        asked = asyncio.ensure_future(texts.keeps(there, "y" * 5))
+        await asyncio.sleep(0)
+        texts.move(f"{CID}3", lambda: (now, there))
+        held.set()
+        assert await asked
+        await texts.written_out()
+        await asyncio.sleep(0)
+        assert not await texts.keeps(there, "y" * 10)
+    finally:
+        held.set()
+        texts.close()
+
+
 async def test_one_known_to_be_there_in_part_is_not_taken_for_a_whole_where_its_commission_goes(tmp_path):
     from nekopower.host.journal import fulltext
     from nekopower.host.journal.fulltext import FullTexts

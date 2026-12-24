@@ -20,6 +20,7 @@ The host keeps each session in a directory of its own
 
     task_agents/projects/<project>/sessions/<session id>/
     task_agents/dialogue/<channel>/sessions/<session id>/
+    task_agents/dialogue/<session id>/                      (as before there were channels)
 
 What lies directly in it under one of ``RECORD_FILES``, and all of its
 ``journal/``, is the record of the session. A file of such a name anywhere else
@@ -73,8 +74,12 @@ class OthersRecords:
         return self._is_record(self._root + _parts(relative))
 
     def _is_record(self, parts: tuple[str, ...]) -> bool:
-        for at in range(3, len(parts) - 2):
-            if parts[at] != "sessions" or parts[at - 2] not in _KINDS or parts[at - 3] != "task_agents":
+        for at in range(1, len(parts) - 2):
+            # Whether what lies directly in this one are directories of sessions.
+            if parts[at] == "sessions":
+                if at < 3 or parts[at - 2] not in _KINDS or parts[at - 3] != "task_agents":
+                    continue
+            elif parts[at] != "dialogue" or parts[at - 1] != "task_agents":
                 continue
             kept = parts[at + 2 :]
             if kept[0] != JOURNAL_DIRECTORY and (len(kept) > 1 or kept[0] not in RECORD_FILES):
