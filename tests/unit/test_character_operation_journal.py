@@ -290,7 +290,7 @@ async def test_deferred_rollback_does_not_undo_a_subsequent_rename(stage, round_
     assert _journal_dirs(cm), "the previous backup is kept for manual recovery"
 
 
-async def _fail_rename_roster_rollback(stage, *, restore_files):
+async def _fail_rename_roster_rollback(stage, *, restore_files, old="Old", new="New"):
     cm, crud = stage.cm, stage.crud
     save = cm.save_characters
 
@@ -304,10 +304,75 @@ async def _fail_rename_roster_rollback(stage, *, restore_files):
         stack.enter_context(patch.object(cm, "save_characters", fail_rollback))
         if not restore_files:
             stack.enter_context(patch.object(crud, "_restore_snapshot_paths", side_effect=OSError("memory busy")))
-        response = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+        response = await crud.rename_catgirl(old, _DummyRequest({"new_name": new}))
     assert "characters restore failed" in json.loads(response.body)["error"]
     assert _journal(cm)["roster_restored"] is False
-    assert "New" in _roster_on_disk(cm)["猫娘"]
+    assert new in _roster_on_disk(cm)["猫娘"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asset", ["memory", "face", "metadata", "unchanged"])
+async def test_case_only_pending_rollback_checks_active_spelling(stage, asset):
+    cm = stage.cm
+    _add_character(cm, "YUI")
+    memory = Path(cm.memory_dir)
+    if not (memory / "Yui").exists():
+        pytest.skip("case-only rename must refer to one entry")
+    await _fail_rename_roster_rollback(stage, restore_files=False, old="YUI", new="Yui")
+    paths = [item["target"]["path"] for item in _journal(cm)["records"]]
+    assert "memory/YUI" in paths and "memory/Yui" not in paths
+    if asset == "unchanged":
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+        assert "YUI" in _roster_on_disk(cm)["猫娘"]
+        assert "YUI" in os.listdir(memory)
+        assert _facts(cm, "YUI") == {"note": "history"}
+        return
+    target = {
+        "memory": memory / "Yui" / "facts.json",
+        "face": cm.card_faces_dir / "Yui.png",
+        "metadata": cm.card_face_meta_path("Yui"),
+    }[asset]
+    target.write_bytes(b"x" * len(target.read_bytes()))
+    later = target.read_bytes()
+    assert recover_pending_character_operations(cm)[0]["outcome"] == "abandoned"
+    assert "Yui" in _roster_on_disk(cm)["猫娘"]
+    assert target.read_bytes() == later
+    assert _journal_dirs(cm)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["rename", "delete"])
+@pytest.mark.parametrize("asset", ["memory", "face", "empty"])
+async def test_pending_rollback_checks_writes_after_roster_returns(stage, operation, asset):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Keep")
+    _add_character(cm, "Old")
+    with (
+        patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=False)),
+        patch.object(crud, "_restore_snapshot_paths", side_effect=OSError("memory busy")),
+    ):
+        if operation == "rename":
+            response = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+        else:
+            response = await crud.delete_catgirl("Old")
+    assert "memory restore failed" in json.loads(response.body)["error"]
+    assert "Old" in _roster_on_disk(cm)["猫娘"]
+    old = Path(cm.memory_dir) / "Old"
+    assert not old.exists()
+    if asset in ("empty", "memory"):
+        old.mkdir()
+    if asset == "empty":
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+        assert _facts(cm, "Old") == {"note": "history"}
+        return
+    target = old / "facts.json" if asset == "memory" else cm.card_faces_dir / "Old.png"
+    target.write_bytes(b"saved after rollback")
+    assert recover_pending_character_operations(cm)[0]["outcome"] == "abandoned"
+    assert "Old" in _roster_on_disk(cm)["猫娘"]
+    assert target.read_bytes() == b"saved after rollback"
+    assert _journal_dirs(cm)
 
 
 @pytest.mark.unit
@@ -925,8 +990,8 @@ def test_cross_volume_memory_move_detaches_source_before_cleanup(tmp_path, monke
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unchanged", [True, False])
-async def test_locked_original_keeps_later_writes_only_when_snapshot_matches(stage, unchanged):
+@pytest.mark.parametrize(("unchanged", "later_write"), [(True, True), (False, True), (False, False)])
+async def test_locked_original_distinguishes_partial_move_from_later_writes(stage, unchanged, later_write):
     cm, crud = stage.cm, stage.crud
     _add_character(cm, "Old")
     source = Path(cm.memory_dir) / "Old"
@@ -944,12 +1009,15 @@ async def test_locked_original_keeps_later_writes_only_when_snapshot_matches(sta
     with patch.object(os, "rename", block_source):
         response = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
     assert "memory restore failed" in json.loads(response.body)["error"]
-    facts.write_bytes(b"days of chat")
-    assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
-    assert facts.read_bytes() == (b"days of chat" if unchanged else original)
-    if not unchanged:
-        kept, = (stage.root / BACKUP_ROOT_DIRNAME).glob("set-aside-*/memory/Old/facts.json")
-        assert kept.read_bytes() == b"days of chat"
+    if later_write:
+        facts.write_bytes(b"days of chat")
+    report, = recover_pending_character_operations(cm)
+    conflict = not unchanged and later_write
+    assert report["outcome"] == ("abandoned" if conflict else "rolled_back")
+    assert facts.read_bytes() == (b"days of chat" if later_write else original)
+    if conflict:
+        backup, = _journal_dirs(cm)[0].glob("*/Old/facts.json")
+        assert backup.read_bytes() == original
 
 
 @pytest.mark.unit
@@ -1045,6 +1113,20 @@ def test_defer_write_failure_without_published_paths_requires_roster_evidence(tm
         assert reports == []
         assert not (root / "memory" / "Old").exists()
         assert list((root / BACKUP_ROOT_DIRNAME).glob("*/00/Old/facts.json"))
+
+
+@pytest.mark.unit
+def test_roster_only_marker_does_not_replace_new_active_memory(tmp_path):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    journal.advance("rolling_back")
+    with patch.object(journal_module, "_write_journal", side_effect=OSError("no space")):
+        journal.defer_rollback([], roster_restored=True)
+    live = root / "memory" / "Old"
+    live.mkdir()
+    (live / "facts.json").write_bytes(b"later")
+    assert recover_pending_character_operations(cm)[0]["outcome"] == "abandoned"
+    assert (live / "facts.json").read_bytes() == b"later"
+    assert (journal.path / "00" / "Old" / "facts.json").read_bytes() == b"old"
 
 
 @pytest.mark.unit

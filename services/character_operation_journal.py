@@ -805,8 +805,7 @@ class CharacterOperationJournal:
                     if target is not None:
                         item["published"] = True
                         published.append((item, target))
-                if not roster_restored and payload["operation"] == OPERATION_RENAME:
-                    _Recovery(self._config_manager, self.path, payload)._record_pending_rename_targets()
+                _Recovery(self._config_manager, self.path, payload)._record_pending_targets()
                 _write_journal(self.path, payload)
                 self._payload = payload
             except Exception:
@@ -1201,57 +1200,84 @@ class _Recovery:
         )
         return candidate
 
-    def _new_name_paths(self) -> set[str]:
+    def _character_paths(self, name: str) -> set[str]:
         from utils.character_memory import list_character_memory_paths
 
-        # Compare the recorded spelling: a case-only rename may have just
-        # one snapshot, under the old name, which remains live after rollback.
-        targets = {str(path) for path in list_character_memory_paths(self.config_manager, self.new_name)}
+        targets = {str(path) for path in list_character_memory_paths(self.config_manager, name)}
         memory = getattr(self.config_manager, "memory_dir", None)
         if memory:
-            targets.add(str(Path(memory) / self.new_name))
+            targets.add(str(Path(memory) / name))
         faces = getattr(self.config_manager, "card_faces_dir", None)
         if faces:
-            targets.add(str(Path(faces) / f"{self.new_name}.png"))
-            targets.add(str(self.config_manager.card_face_meta_path(self.new_name)))
+            targets.add(str(Path(faces) / f"{name}.png"))
+            targets.add(str(self.config_manager.card_face_meta_path(name)))
         return targets
 
-    def _record_pending_rename_targets(self) -> None:
-        """Distinguish the move's own files from later writes while the new name stays live."""
+    def _record_pending_targets(self) -> None:
+        """Either name may be live after a failed rollback. Record even missing entries."""
+        from utils.character_memory import iter_character_memory_roots
         from utils.storage.migration import StorageMigrationError, snapshot_runtime_entry
 
-        targets = self._new_name_paths()
+        roots = set(iter_character_memory_roots(self.config_manager))
+        faces = getattr(self.config_manager, "card_faces_dir", None)
+        if faces:
+            roots.add(Path(faces))
         for item in self.payload["records"]:
             target = self._decode_target(item["target"])
-            if not item.get("published") and str(target) in targets:
+            if not item.get("published") and target.parent in roots:
                 try:
                     item["pending_snapshot"] = snapshot_runtime_entry(target)
                 except (OSError, StorageMigrationError):
                     # No reliable comparison is possible if a lock blocked the read.
                     item["pending_snapshot"] = None
 
-    def _check_rename_targets(self, records) -> list[Path]:
-        """Switching the roster back must not orphan writes made under the new name."""
+    def _check_active_targets(self, records, name: str) -> list[Path]:
+        """Do not replace new writes, even when the roster already has the original name."""
+        from utils.character_memory import paths_refer_to_same_directory_entry
         from utils.storage.migration import snapshot_runtime_entry
 
-        targets = self._new_name_paths()
+        if not _is_plain_name(name):
+            return []
+        targets = self._character_paths(name)
+        # A fallback marker confirms the roster but carries no file hashes.
+        # Restore missing originals, never assume a live copy is disposable.
+        roster_only = (self.directory / _ROSTER_RESTORED_NOTE).is_file()
         initialized = []
         for item, target, backup in records:
-            if str(target) not in targets or not os.path.lexists(target):
-                continue
-            if not item.get("published") and "pending_snapshot" not in item:
+            exact = str(target) in targets
+            if item.get("published"):
+                # Published originals stay in place. Only switching away from
+                # a separate new-name entry could orphan its later writes.
+                if name == self.old_name or not exact:
+                    continue
+            elif "pending_snapshot" not in item and not roster_only:
                 continue  # Legacy journal: keep the unverified entry aside.
-            if backup is None and target.name == self.new_name and _only_initial_memory(target):
-                initialized.append(target)
+            if not os.path.lexists(target):
+                continue
+            # A case-only rename can have one record under the old spelling.
+            # A case-sensitive volume can instead have two distinct entries.
+            if not exact and not any(
+                str(target).casefold() == path.casefold() and paths_refer_to_same_directory_entry(target, Path(path))
+                for path in targets
+            ):
+                continue
+            if (
+                (backup is None or not item.get("published"))
+                and target.name.casefold() == name.casefold()
+                and _only_initial_memory(target)
+            ):
+                if backup is None:
+                    initialized.append(target)
+                # With a backup, the normal restore itself sets this entry aside.
                 continue
             # An unregistered destination could already contain mergeable
             # memory. A published copy is safe only while it still matches.
-            if item.get("published"):
+            if item.get("published") or "pending_snapshot" not in item:
                 unchanged = backup is not None and _same_snapshot_contents(target, backup)
             else:
                 unchanged = item["pending_snapshot"] == snapshot_runtime_entry(target)
             if not unchanged:
-                raise _Unrecoverable("new data appeared under the renamed character")
+                raise _Unrecoverable("new data appeared under the active character")
         return initialized
 
     def _roll_back(self, characters_to_restore: dict[str, Any] | None) -> None:
@@ -1277,8 +1303,10 @@ class _Recovery:
             # A different character may have created this shared index since
             # rollback. It is neither evidence of new chats nor ours to move.
             records = [row for row in records if row[1] != index or row[2] is not None]
-            if self.operation == OPERATION_RENAME and characters_to_restore is not None:
-                initialized = self._check_rename_targets(records)
+            if characters_to_restore is None:
+                initialized = self._check_active_targets(records, self.old_name)
+            elif self.operation == OPERATION_RENAME:
+                initialized = self._check_active_targets(records, self.new_name)
 
         # A backup taken before the first destructive step has to be there.
         # When one is missing nothing at all is removed: what the operation
