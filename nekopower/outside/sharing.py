@@ -36,6 +36,8 @@ logger = logging.getLogger(__name__)
 
 # What a folder that was put aside is called from then on.
 KEPT = ".before-sharing"
+# How often a file is looked at anew that was written to as it was about to be copied over.
+_LOOKS = 5
 
 
 @dataclass(slots=True)
@@ -86,11 +88,29 @@ def _walk(source: Path) -> Iterator[tuple[Path, list[str], list[str]]]:
         yield here, folders, files
 
 
-def _copy(one: Path, other: Path) -> None:
-    """Copy a file: whole, or not there. It has another name until it is."""
+def _seen(path: Path) -> tuple[int, int] | None:
+    """How a file looks, to tell whether it was written to; None where there is none."""
+    try:
+        told = path.stat()
+    except FileNotFoundError:
+        return None
+    return told.st_size, told.st_mtime_ns
+
+
+def _copy(one: Path, other: Path, looked: tuple[int, int] | None = None) -> bool:
+    """Copy a file: whole, or not there. It has another name until it is.
+
+    ``looked``: how ``other`` was as it was decided to copy over it. A long
+    one takes a while: written to in the meantime, it is left as it is, and
+    False is returned.
+    """
     part = other.with_name(f"{other.name}.copying")
     shutil.copy2(one, part)
+    if _seen(other) != looked:
+        part.unlink()
+        return False
     os.replace(part, other)
+    return True
 
 
 def _goes_on(one: Path, other: Path) -> bool:
@@ -104,12 +124,7 @@ def _goes_on(one: Path, other: Path) -> bool:
     return True
 
 
-def _seen(path: Path) -> tuple[int, int]:
-    told = path.stat()
-    return told.st_size, told.st_mtime_ns
-
-
-def _copy_in(source: Path, target: Path, result: Shared, copied: dict[str, tuple[int, int]], *, again: bool = False) -> None:
+def _copy_in(source: Path, target: Path, result: Shared, copied: dict[str, tuple[int, int] | None], *, again: bool = False) -> None:
     """Copy what is below ``source`` and not below ``target`` there, and note it in ``copied``, with how the copy looks.
 
     ``again``: what was copied already is, once more, where it was written to
@@ -122,18 +137,25 @@ def _copy_in(source: Path, target: Path, result: Shared, copied: dict[str, tuple
         for name in files:
             one, other = here / name, there / name
             about = str(one.relative_to(source))
-            if other.exists():
-                # (A copy has the time of what it is a copy of.)
-                if filecmp.cmp(one, other, shallow=again):
-                    continue
-                # One that only goes on from what is there is the later of the two: it was copied before, and gone on
-                # with since. So is any where what is there is the copy itself, as it was made.
-                if copied.get(about) != _seen(other) and not _goes_on(one, other):
-                    if about not in result.differing and not _goes_on(other, one):
-                        result.differing.append(about)
-                    continue
-            _copy(one, other)
-            copied[about] = _seen(other)
+            for _ in range(_LOOKS):
+                looked = _seen(other)
+                if looked is not None:
+                    # (A copy has the time of what it is a copy of.)
+                    if filecmp.cmp(one, other, shallow=again):
+                        break
+                    # One that only goes on from what is there is the later of the two: it was copied before, and gone
+                    # on with since. So is any where what is there is the copy itself, as it was made.
+                    if copied.get(about) != looked and not _goes_on(one, other):
+                        if about not in result.differing and not _goes_on(other, one):
+                            result.differing.append(about)
+                        break
+                if _copy(one, other, looked):
+                    copied[about] = _seen(other)
+                    break
+            else:
+                # Written to each time: it stays, and so does the account's own in what is put aside.
+                if about not in result.differing:
+                    result.differing.append(about)
 
 
 def _free(path: Path, ending: str = KEPT) -> Path:
@@ -212,7 +234,7 @@ def _share(own: Path, home: Path, folders: Sequence[str], result: Shared) -> Non
         if elsewhere is not None:
             _unlink(link)
         aside: Path | None = None
-        copied: dict[str, tuple[int, int]] = {}
+        copied: dict[str, tuple[int, int] | None] = {}
         if link.exists():
             _copy_in(link, target, result, copied)
             aside = _free(link)
@@ -321,7 +343,7 @@ def _join_again(link: Path, target: Path) -> None:
             os.rename(aside, link)
             raise
         written: Shared = Shared()
-        copied: dict[str, tuple[int, int]] = {}
+        copied: dict[str, tuple[int, int] | None] = {}
         _copy_in(aside, target, written, copied, again=True)
         if copied or written.differing:
             logger.warning("a folder of sessions was written to as it was parted; what was in it is in %s", aside)

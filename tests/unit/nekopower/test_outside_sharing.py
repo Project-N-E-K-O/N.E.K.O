@@ -295,3 +295,39 @@ def test_where_the_host_went_away_before_there_was_a_link_what_was_put_aside_is_
     share(own, home, ("projects",))
     assert is_link(home / "projects")
     assert [(own / "projects" / name).read_text(encoding="utf-8") for name in ("s-1.jsonl", "s-2.jsonl")] == ["1\n2\n", "mine\n"]
+
+
+@pytest.mark.parametrize("same", [False, True])
+def test_what_is_written_to_the_shared_one_between_the_look_and_the_copy_is_not_written_over(tmp_path, monkeypatch, same):
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(own / "projects" / "s.jsonl", "1\n")
+    write(home / "projects" / "s.jsonl", "1\n2\n")
+    real, times = sharing.shutil.copy2, []
+
+    def slow(one, other, **more):
+        real(one, other, **more)
+        times.append(one)
+        if len(times) == 1:
+            # Long enough for a terminal to say something in the one that is about to be replaced.
+            with (own / "projects" / "s.jsonl").open("a", encoding="utf-8") as file:
+                file.write("2\n" if same else "theirs\n")
+
+    monkeypatch.setattr(sharing.shutil, "copy2", slow)
+    done = share(own, home, ("projects",))
+    told = (own / "projects" / "s.jsonl").read_text(encoding="utf-8")
+    assert told == ("1\n2\n" if same else "1\ntheirs\n")
+    # What came to be the same is no conflict; what did not is told of, and the account's own is kept.
+    assert done.differing == ([] if same else ["s.jsonl"])
+    assert (home / "projects.before-sharing" / "s.jsonl").read_text(encoding="utf-8") == "1\n2\n"
+    assert not list(own.rglob("*.copying"))
+
+
+def test_two_of_one_size_that_differ_are_both_kept(tmp_path):
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(own / "projects" / "s.jsonl", "1\na\n")
+    write(home / "projects" / "s.jsonl", "1\nb\n")
+    done = share(own, home, ("projects",))
+    assert done.differing == ["s.jsonl"] and (own / "projects" / "s.jsonl").read_text(encoding="utf-8") == "1\na\n"
+    assert (home / "projects.before-sharing" / "s.jsonl").read_text(encoding="utf-8") == "1\nb\n"
