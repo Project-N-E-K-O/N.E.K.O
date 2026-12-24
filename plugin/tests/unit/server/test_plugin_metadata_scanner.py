@@ -405,7 +405,8 @@ def test_metadata_scan_reaps_plugin_spawned_helpers(
         "import sys\n"
         "import time\n"
         f"child = subprocess.Popen([sys.executable, '-c', "
-        f"'import time; time.sleep(30)'])\n"
+        # Longer than any test may run: it must not end on its own before it is looked for.
+        f"'import time; time.sleep(600)'])\n"
         f"Path({str(child_pid_path)!r}).write_text(str(child.pid), encoding='utf-8')\n"
         f"{blocking_import}"
         "class Plugin:\n"

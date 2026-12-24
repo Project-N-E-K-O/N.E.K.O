@@ -27,7 +27,11 @@ _sleep = asyncio.sleep
 
 
 class WaitBudget:
-    """Time left for a polling loop. Ask ``spent()`` once a round."""
+    """Time left for a polling loop. Ask ``spent()`` once a round.
+
+    Keep a round within ``_ROUND_CHARGE_CAP_S``: a longer one is charged for no
+    more than that, so the loop would go on past the time it was given.
+    """
 
     def __init__(self, seconds: float) -> None:
         self._left = seconds

@@ -2921,7 +2921,7 @@ async def test_zmq_pubsub_roundtrip(monkeypatch):
             await main_br.publish_session_event({"event_type": "turn_end", "data": 42})
             if await _wait_until(
                 lambda: any(e.get("event_type") == "turn_end" for e in received),
-                timeout_s=0.25,
+                timeout_s=0.1,  # No longer than what the budget charges a round.
             ):
                 delivered = True
                 break

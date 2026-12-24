@@ -218,8 +218,11 @@ async def test_full_audio_to_text_start(monkeypatch, slow_worker, delayed_config
             monkeypatch.setattr(manager._config_manager, 'aget_core_config', controlled_config_read)
         handoff = asyncio.create_task(manager._rebuild_offline_session_for_text_input('text'))
         tasks.append(handoff)
-        await wait_until(lambda: manager._session_retirements, 3, poll=0)
-        await wait_until(manager._session_retirements[-1].handoff_safe.is_set, 3, poll=0)
+        await wait_until(
+            lambda: manager._session_retirements and manager._session_retirements[-1].handoff_safe.is_set(),
+            3,
+            poll=0,
+        )
         assert client.closed.is_set()
         assert runtime.retired and runtime.thread.is_alive()
         assert manager._live_tts_runtime_count() == 1
