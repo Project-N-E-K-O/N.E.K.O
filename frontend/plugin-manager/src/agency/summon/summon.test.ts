@@ -489,6 +489,24 @@ describe('whom a familiar may call in', () => {
     expect(host.list()).toEqual(['builtin', 'codex'])
     expect(ticks()).toEqual(['builtin', 'codex'])
   })
+  it('is not put back by what was read before it, though it is kept by then', async () => {
+    const host = hosted()
+    const { live } = show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    live.modelValue = false
+    await settle()
+    // Opened again: whom it may call in is there at once, the kinds take their time.
+    let kindsCome: () => void = () => {}
+    vi.mocked(listKinds).mockReturnValueOnce(new Promise((done) => { kindsCome = () => done({ default: 'builtin', runtimes: ROWS }) }))
+    live.modelValue = true
+    await settle()
+    await tick('codex')
+    await settle()
+    expect(host.list()).toEqual(['claude-code', 'builtin', 'codex'])
+    kindsCome()
+    await settle()
+    expect(ticks()).toEqual(['builtin', 'codex', 'claude-code'])
+  })
   it('is through with what one drawer had still to keep before the next one for the same familiar reads', async () => {
     const host = hosted()
     let go: () => void = () => {}

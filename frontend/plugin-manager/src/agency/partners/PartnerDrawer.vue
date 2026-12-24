@@ -64,10 +64,13 @@ function take(mates: Partners) {
 }
 /** What the user changed here and is not kept yet: its note, or null where the tick was taken away. */
 const changes = new Map<string, string | null>()
+/** How many there were, kept or not: a reading that was asked for before the last one says nothing of it. */
+let made = 0
 function change(kind: string, to: string | null) {
   if (to === null) picked.delete(kind)
   else picked.set(kind, to)
   changes.set(kind, to)
+  made += 1
   keep()
 }
 const toggle = (kind: string) => change(kind, picked.has(kind) ? null : '')
@@ -101,7 +104,8 @@ let readings = 0
 async function read() {
   const mine = ++readings
   await inTurn(props.session, async () => {})
-  const stale = () => mine !== readings || changes.size > 0
+  const before = made
+  const stale = () => mine !== readings || before !== made
   try {
     const [kinds, mates] = await Promise.all([listKinds(), readPartners(props.session)])
     if (stale()) return
