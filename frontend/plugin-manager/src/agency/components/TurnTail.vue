@@ -77,7 +77,7 @@ const stuck = computed(() => {
 /** Why, in the page's own words where it has some; what the host wrote is for people who know its names. */
 const whyOf = (code: string | null | undefined, reason: string) => (code && has(`trouble.why.${code}`) ? t(`trouble.why.${code}`) : reason)
 const asked = computed(() => props.view.briefs[props.view.briefs.length - 1]?.text.trim() ?? '')
-interface Trouble { kind: string; what: string; why: string; how: string; acts: { id: 'act' | 'signin' | 'another'; word: string; main?: boolean }[] }
+interface Trouble { kind: string; what: string; why: string; how: string; acts: { id: 'act' | 'signin' | 'another' | 'house'; word: string; main?: boolean }[] }
 /**
  * Its sign-in stands in the way: what of it, and the ways on. All of them are the user's to take, and
  * none stands out where another sign-in would do: we never change to one, nor say that it is what to do.
@@ -97,9 +97,11 @@ function ofAccount(): Trouble | null {
   const carry = asked.value && stop !== 'gone' ? [{ id: 'act' as const, word: t('kinds.stuck.carry') }] : []
   // One that another sent out is that one's to give to somebody else.
   const another = asked.value && !props.row.parent_id ? [{ id: 'another' as const, word: t('kinds.stuck.another'), main: stop === 'gone' }] : []
+  // Not of what was only out of its quota for now: then it is to go on where it was.
+  const house = stop === 'gone' && stuck.value?.builtin ? [{ id: 'house' as const, word: t('trouble.useHouse') }] : []
   return {
     kind: 'account', what: t(`kinds.stuck.${stop}.what`), why: [which, back].filter(Boolean).join(' · '), how: t(`kinds.stuck.${stop}.how`),
-    acts: stop === 'login' ? [{ id: 'signin', word: t('kinds.stuck.signin'), main: true }, ...carry] : [...carry, ...another],
+    acts: stop === 'login' ? [{ id: 'signin', word: t('kinds.stuck.signin'), main: true }, ...carry] : [...carry, ...another, ...house],
   }
 }
 const trouble = computed((): Trouble | null => {
@@ -147,8 +149,8 @@ async function act(what: Trouble['acts'][number]['id']) {
   said.value = ''
   wait.value = ''
   try {
-    if (stopped.value && (wait.value = await stillStopped())) return
-    if (trouble.value?.kind === 'stuck') {
+    if (what === 'act' && stopped.value && (wait.value = await stillStopped())) return
+    if (trouble.value?.kind === 'stuck' || what === 'house') {
       await useBuiltin(props.view.commission ?? '')
       if (!store.live) await store.loadSessions()
     } else {

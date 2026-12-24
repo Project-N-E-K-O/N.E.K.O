@@ -13,7 +13,7 @@
           <span class="alist__about">{{ aboutWords(each) }}</span>
         </div>
         <span v-if="asking.has(each.id)" class="alist__state" role="status">{{ t('kinds.page.asking') }}</span>
-        <span v-else-if="stateWords(each)" class="alist__state" :class="{ 'is-warn': isAmiss(each) }"><i class="nk-status-dot" :class="{ 'nk-status-dot--warn': isAmiss(each) }" />{{ stateWords(each) }}</span>
+        <span v-else-if="stateWords(each)" class="alist__state" :class="{ 'is-warn': isAmiss(each) }"><i class="nk-status-dot" :class="{ 'nk-status-dot--warn': isAmiss(each) }" />{{ stateWords(each) }}<button v-if="each.code === 'account_unconfirmed' && each.can.check" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" data-testid="account-check" @click="emit('act', 'check', each)"><span>{{ t('kinds.page.menu.check') }}</span></button></span>
         <div v-else class="alist__meters">
           <span v-for="meter in metersOf(each)" :key="meter.id" class="alist__meter">
             <small>{{ windowWords(meter, words) }}</small><LeftBar :left="leftIn(meter)" :low="meter.status === 'warning' || meter.status === 'exceeded'" /><b class="nk-num">{{ leftIn(meter) }}%</b>
@@ -56,6 +56,8 @@ function stateWords(each: KindAccount): string {
   if (spent && each.state === 'ok') return spent.at ? t('kinds.account.out', { when: backWords(spent.at, words) }) : t('kinds.account.outNow')
   if (each.state === 'signing_in') return t('kinds.account.signingIn')
   if (each.state === 'needs_login' && each.code === 'account_other_person') return t('kinds.page.otherPerson')
+  // Signed in to again a moment ago: to say that it has to be would be wrong.
+  if (each.state === 'needs_login' && each.code === 'account_unconfirmed') return t('kinds.page.unconfirmed')
   if (each.state === 'needs_login') return t(each.can.sign_in ? 'kinds.account.signin' : 'kinds.page.ownSignin')
   const twin = each.state === 'refused' ? props.accounts.find((one) => one.id === each.same_as) : null
   if (each.state === 'refused') return twin ? t('kinds.page.same', { name: accountName(twin, words) }) : t('kinds.account.signin')

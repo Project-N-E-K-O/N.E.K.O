@@ -24,6 +24,7 @@
             <el-select v-if="field.choices" v-model="key[field.name]" :aria-label="t(`kinds.desk.fields.${field.name}`)"><el-option v-for="choice in field.choices" :key="choice" :value="choice" :label="has(`kinds.desk.regions.${choice}`) ? t(`kinds.desk.regions.${choice}`) : choice" /></el-select>
             <el-input v-else v-model="key[field.name]" :show-password="field.name === 'key'" autocomplete="off" :placeholder="hintOf(field)" />
           </label>
+          <p class="desk__note" data-testid="account-key-note">{{ t('kinds.desk.keyNote') }}</p>
         </template>
         <label v-if="task !== 'key'" class="desk__field" data-field="name"><span>{{ t('kinds.desk.name') }}</span><el-input v-model="name" maxlength="60" :placeholder="t(task === 'add' && way === 'key' ? 'kinds.desk.nameHint' : 'kinds.desk.nameEmpty')" /></label>
         <section v-if="warned" class="desk__again" data-testid="account-second">
@@ -204,5 +205,6 @@ defineExpose({
 .desk__dot { width: 5px; height: 5px; margin: 10px 4px 0; border-radius: 50%; background: var(--nk-ink-3); }
 .desk__heed { display: flex; align-items: center; gap: 10px; margin: 0; padding: 12px 16px; border-radius: var(--nk-r-ctl); background: var(--nk-warn-soft); color: var(--nk-warn); font: var(--nk-type-hint); line-height: 1.6; letter-spacing: var(--nk-type-hint-track); }
 .desk__heed .nk-icon { flex: none; }
+.desk__note { margin: -4px 0 0; padding-inline-start: 112px; color: var(--nk-ink-2); font: var(--nk-type-note); line-height: 1.6; letter-spacing: var(--nk-type-note-track); }
 .desk__trouble { margin: 0; color: var(--nk-danger); font: var(--nk-type-hint); line-height: 1.6; letter-spacing: var(--nk-type-hint-track); }
 </style>

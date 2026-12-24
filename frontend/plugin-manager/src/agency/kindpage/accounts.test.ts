@@ -119,6 +119,8 @@ describe('adding a sign-in', () => {
     document.querySelector<HTMLElement>('[data-way="key"]')!.click()
     await settle()
     expect(document.querySelector('.el-dialog__title')!.textContent).toBe(title)
+    // Whom it is handed to is said where it is typed.
+    expect(at('account-key-note')!.textContent).toContain('它跑的命令也看得到')
     // It is covered as it is typed.
     expect(document.querySelector<HTMLInputElement>('.desk__field[data-field="key"] input')!.type).toBe('password')
     expect([...document.querySelectorAll<HTMLElement>('.desk__field')].map((one) => one.dataset.field)).toEqual(['key', 'base_url', 'model', 'name'])
@@ -231,5 +233,14 @@ describe('looking after one', () => {
     vi.mocked(listAccounts).mockResolvedValue({ accounts: [ACCOUNTS.codex![0]!, made({ state: 'needs_login', code: 'account_other_person', can: { rename: true, sign_in: true, delete: true, check: true } })], default: 'own' })
     await show('codex')
     expect(line('acc_new')!.textContent).toContain('登成了别的账号')
+  })
+  it('does not ask for a sign-in that was just made, only to look who it was', async () => {
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [ACCOUNTS.codex![0]!, made({ state: 'needs_login', code: 'account_unconfirmed', can: { rename: true, sign_in: true, delete: true, check: true } })], default: 'own' })
+    vi.mocked(checkAccount).mockResolvedValue({ account: made({ state: 'ok' }) })
+    await show('codex')
+    expect(line('acc_new')!.querySelector('.alist__state')!.textContent).toBe('还没认出登的是谁查一下')
+    await press('account-check')
+    expect(checkAccount).toHaveBeenCalledWith('codex', 'acc_new')
+    expect(line('acc_new')!.dataset.state).toBe('ok')
   })
 })
