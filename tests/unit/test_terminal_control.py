@@ -186,7 +186,13 @@ async def _close(*pairs) -> None:
         if not task.done():
             socket.hang_up()
     for _socket, task in pairs:
-        await _until(task.done)
+        try:
+            await _until(task.done)
+        except AssertionError:
+            # A stuck handler must not keep running behind the failure.
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
         await task
 
 
