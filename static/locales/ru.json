@@ -2003,6 +2003,7 @@
             "martllm": "MartLLM",
             "worldrouter": "WorldRouter",
             "nodecode": "Nodecode",
+            "aigrow": "AIGROW",
             "vllm_omni": "vLLM-Omni",
             "gptsovits": "GPT-SoVITS"
         },
@@ -2094,6 +2095,7 @@
             "martllm": "MartLLM",
             "worldrouter": "WorldRouter",
             "nodecode": "Nodecode",
+            "aigrow": "AIGROW",
             "vllm_omni": "vLLM-Omni"
         },
         "freeVersionNoApiKey": "Бесплатная версия — без ключа",

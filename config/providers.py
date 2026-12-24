@@ -653,6 +653,14 @@ _WORLDROUTER_REASONING = RouterReasoningConfig(
         "claude-sonnet-4-6:value-lite": "claude-sonnet-4-6",
     },
 )
+# AIGROW (aigrow.gg/v1). Observed (2026-12-24, gemini-3.8-flash, reasoning tokens on a short
+# arithmetic prompt; numbers in brackets are the calls made):
+#   - it thinks by default: 77-188 tokens (6). Google's thinking_config with thinking_level low is
+#     accepted and ignored: 81-224 (6). Top-level reasoning_effort low works: 52-73 (6).
+#   - none and minimal answer 200 but do not turn thinking off: 52-77, one of five calls each
+#     reported no reasoning tokens. So it sits on the upstream low floor, regular and Focus.
+#   - tools and image_url work with low; max_completion_tokens and max_tokens each cap the output.
+_AIGROW_REASONING = RouterReasoningConfig(efforts={"gemini-3.8-flash": ("low", "low")})
 # Subscription plan gateways that list upstream models under their own ids. They pass
 # the vendor's thinking knob through (assumed; not yet tested with real plan keys), so
 # only the ids are mapped onto registry entries; the body is sent unchanged.
@@ -683,6 +691,7 @@ ROUTER_REASONING: dict[str, RouterReasoningConfig] = {
     "atlascloud": _ATLASCLOUD_REASONING,
     "martllm": _MARTLLM_REASONING,
     "worldrouter": _WORLDROUTER_REASONING,
+    "aigrow": _AIGROW_REASONING,
     "tencent_token_plan": _TENCENT_TOKEN_PLAN_REASONING,
     "ollama_cloud": _LOWERCASE_MINIMAX_REASONING,
     "opencode_go": _LOWERCASE_MINIMAX_REASONING,
