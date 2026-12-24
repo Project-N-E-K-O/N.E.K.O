@@ -4920,6 +4920,8 @@ async def test_following_the_deletion_applies_only_the_answered_version_after_a_
     assert {row['id'] for row in read_views(owner.directory)['facts']} == {'f0', 'from-phone'}
     snap, = list_snapshots('Neko', memory_dir=owner.config.memory_dir)
     assert snap['reason'] == 'pre_sync_delete' and snap['stats']['facts_count'] == 10
+    meta = json.loads((owner.directory / 'browser_snapshots' / snap['snapshot_id'] / 'meta.json').read_text(encoding='utf-8'))
+    assert meta['sync'] == {'grant': [owner.binding['binding_id'], owner.binding['generation']], 'revision': server.revision}
     assert not inbox.exists()
     assert (await owner.runtime.status())['bindings'][0]['localMemoryDiagnostics'] == []
 

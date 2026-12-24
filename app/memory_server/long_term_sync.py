@@ -1160,7 +1160,7 @@ def _merge_views(name, held, binding, base, remote, incoming, *, explicit_clear=
     )
 
 
-def _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary):
+def _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary, *, binding, base):
     """Capture a browser safety snapshot before a sync merge removes local memory text for good.
 
     Entries that only move (cold storage, suppressed or dormant rows) keep
@@ -1180,6 +1180,11 @@ def _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary):
             memory_dir=directory.parent,
             reuse_if_holds=removal_summary['lost_entries'] if small else (),
             defer_rollout=True,
+            sync_for={
+                'grant': [binding['binding_id'], binding['generation']],
+                'revision': remote['revision'],
+                'confirmed': base['revision'] if base else None,
+            },
         )
     except OSError as error:
         raise ValueError('long_term_memory_save_failed') from error
@@ -1312,7 +1317,8 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
                         # leaves no event behind that every retry would repeat.
                         assert_cloudsave_writable(runtime._config_manager, operation='sync', target=f'memory/{name}')
                         _create_pre_sync_delete_snapshot(
-                            name, Path(runtime._config_manager.memory_dir) / name, remote, removal_summary)
+                            name, Path(runtime._config_manager.memory_dir) / name, remote, removal_summary,
+                            binding=binding, base=base)
             return True
         operation = f'download:{remote["revision"]}'
         if applied:
@@ -1374,7 +1380,8 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             if unpublished:
                 _unpublished_after_apply.add(name)
             # A replay may run long after the check that took the backup.
-            backup = _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary)
+            backup = _create_pre_sync_delete_snapshot(
+                name, directory, remote, removal_summary, binding=binding, base=base)
             # Journal every new shard and every retired file (including a
             # pre-migration flat source and its receipt) before publishing.
             # A retry after index failure restores the entire previous set.

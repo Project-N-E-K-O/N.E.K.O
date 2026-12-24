@@ -771,6 +771,39 @@ def test_a_new_backup_survives_its_own_rollout_after_the_clock_is_set_back(tmp_p
     assert kept == {latest, *earlier[1:]}
 
 
+def test_backups_of_deletions_that_never_happened_cost_no_older_one(tmp_path):
+    import config
+    from memory.analytics.snapshots import create_snapshot_sync, finish_sync_delete_rollout, list_snapshots
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+    grant = ["d" * 32, 3]
+
+    def back_up(text, revision, confirmed, grant=grant):
+        _write_json(char_dir / "facts.json", [{"id": "f", "entity": "master", "text": text}])
+        return create_snapshot_sync(
+            NAME, reason="pre_sync_delete", memory_dir=tmp_path, defer_rollout=True,
+            sync_for={"grant": grant, "revision": revision, "confirmed": confirmed})["snapshot_id"]
+
+    def kept():
+        return {snap["snapshot_id"] for snap in list_snapshots(NAME, memory_dir=tmp_path)}
+
+    limit = config.MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP
+    # Applied one after the other. The last one was applied too, but the process stopped before its rollout.
+    used = [back_up(f"state {revision}", revision, revision - 1) for revision in range(1, limit + 1)]
+    assert kept() == set(used)
+    # Given up twice in a row, for two versions and with edits in between, then the same version once more.
+    for text, revision in (("edited", limit + 1), ("edited again", limit + 2), ("and again", limit + 2)):
+        pending = back_up(text, revision, limit)
+        assert kept() == {*used, pending}
+    # The deletion went through: only now does the oldest one make room.
+    finish_sync_delete_rollout(NAME, pending, memory_dir=tmp_path)
+    assert kept() == {*used[1:], pending}
+
+    # A new grant numbers its versions from the start. That says nothing about the older backups.
+    first = back_up("after pairing again", 2, 1, ["e" * 32, 1])
+    assert kept() == {*used[1:], pending, first}
+
+
 def test_a_sync_backup_never_rolls_out_a_restore_point_of_another_bucket(tmp_path):
     from memory.analytics.snapshots import create_snapshot_sync, list_snapshots
 

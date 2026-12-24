@@ -316,6 +316,30 @@ def _prune_old_snapshots_sync(
             logger.debug("[MemorySnapshots] failed to prune %s: %s", stale_dir, exc)
 
 
+def _drop_unused_sync_backups(root: Path, sync_for: dict, newest: str, protect: Iterable[str]) -> None:
+    """Remove backups taken for a synced version this device never applied.
+
+    Such a deletion was given up (the user changed their mind, a newer version
+    replaced it, or the write failed), so the state it saved lived on. Leaving
+    it in the bucket would cost an older backup its place. What was applied is
+    read from the confirmed base rather than from a mark set afterwards, which a
+    crash could leave unset on a backup that is needed. Another grant numbers its
+    versions on its own, so its backups count as used.
+    """
+    confirmed = sync_for.get("confirmed")
+    if confirmed is None:
+        return
+    needed = _snapshots_needed_by_journaled_restores(root.parent)
+    if needed is None:
+        return
+    keep = {newest, *protect, *needed}
+    for child, meta in _read_metas(root):
+        taken_for = meta.get("sync") if meta.get("reason") == SYNC_DELETE_REASON else None
+        if (child.name not in keep and isinstance(taken_for, dict) and taken_for.get("grant") == sync_for["grant"]
+                and type(taken_for.get("revision")) is int and taken_for["revision"] > confirmed):
+            shutil.rmtree(child, ignore_errors=True)
+
+
 def finish_sync_delete_rollout(character_name: str, snapshot_id: str, *, memory_dir: Path) -> None:
     """Bring the sync-deletion bucket back to its quota once the deletion is on disk."""
     try:
@@ -477,6 +501,7 @@ def create_snapshot_sync(
     protect: Iterable[str] = (),
     reuse_if_holds: Iterable[tuple[str, str, str, str]] = (),
     defer_rollout: bool = False,
+    sync_for: dict | None = None,
 ) -> dict[str, Any]:
     """Synchronously create a safety snapshot of core long-term memory JSON files.
 
@@ -491,6 +516,9 @@ def create_snapshot_sync(
     deletion is about to remove, it also
     reuses one from the last ``SYNC_DELETE_REUSE_SECONDS`` that holds them all,
     so routine deletions do not roll out the backup of a larger loss.
+    ``sync_for`` names the version the deletion comes from (``grant``,
+    ``revision``) and the last one this device ``confirmed``; backups of
+    versions given up in between make room first.
     ``protect`` names snapshot ids pruning must leave alone (the one a restore
     is reading).
     """
@@ -553,12 +581,15 @@ def create_snapshot_sync(
             "format": _STORAGE_FORMAT,
             "files": copied_files,
             "stats": _count_snapshot_stats(char_dir),
+            **({"sync": {key: sync_for[key] for key in ("grant", "revision")}} if sync_for else {}),
         }
         atomic_write_json(str(snap_dir / "meta.json"), meta, indent=2, ensure_ascii=False)
     except BaseException:
         # Callers retry on their own; a failed attempt must leave nothing behind.
         shutil.rmtree(snap_dir, ignore_errors=True)
         raise
+    if sync_for:
+        _drop_unused_sync_backups(root, sync_for, snap_id, protect)
     _prune_old_snapshots_sync(root, max_keep=max_keep, auto_max_keep=auto_max_keep, protect=protect,
                               bucket=_snapshot_bucket(clean_reason), newest=snap_id, spare=int(defer_rollout))
     return meta
