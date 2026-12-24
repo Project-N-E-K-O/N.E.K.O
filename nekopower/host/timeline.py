@@ -698,7 +698,7 @@ def read_before(conn: sqlite3.Connection, *, after: str, limit: int, count_most:
     # Counted back from the place, as far as is wanted: not every row before it.
     counted = conn.execute(
         "SELECT COUNT(*) FROM (SELECT 1 FROM events e WHERE e.rowid <= ? "
-        f"AND e.type IN ({types}) {_SHOWN_EVENTS} ORDER BY e.rowid DESC LIMIT ?)",
+        f"AND e.type IN ({types}) AND e.commission_id NOT GLOB 'outside:*' {_SHOWN_EVENTS} ORDER BY e.rowid DESC LIMIT ?)",
         [events, *_EVENT_TYPES, most],
     ).fetchone()[0]
     counted += conn.execute(

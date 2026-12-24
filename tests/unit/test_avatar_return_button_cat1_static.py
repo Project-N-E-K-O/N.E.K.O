@@ -1,3 +1,4 @@
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -6,7 +7,7 @@ import pytest
 from tests.static_app_parts import read_js_parts
 
 from main_routers import pages_router
-from tests.unit.avatar_ui_buttons_source import read_avatar_ui_buttons_source
+from tests.unit.avatar_ui_buttons_source import avatar_function_source, read_avatar_ui_buttons_source
 
 from tests.node_harness import run_node_script
 
@@ -52,7 +53,7 @@ def test_cat1_return_button_visual_contract_is_present():
     assert "data-neko-idle-tier" in source
     assert "/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1.webp" in source
 
-    create_return_block = source.split("ManagerPrototype.createReturnButton = function()", 1)[1].split(
+    create_return_block = source.split("ManagerPrototype.createReturnButton = function(this: any)", 1)[1].split(
         "ManagerPrototype._setupReturnButtonDrag",
         1,
     )[0]
@@ -62,7 +63,10 @@ def test_cat1_return_button_visual_contract_is_present():
 
 
 def test_cat1_return_button_assets_are_version_tracked():
-    assert set(AVATAR_UI_BUTTONS_DIR.glob("*.js")) <= set(pages_router._YUI_GUIDE_ASSET_VERSION_PATHS)
+    assert not AVATAR_UI_BUTTONS_DIR.exists()
+    assert set(pages_router._APP_SHELL_ASSET_VERSION_PATHS) <= set(
+        pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
+    )
     assert tuple(sorted(CAT_RESOURCE_ROOT.rglob("*")))
     assert all(
         path in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
@@ -90,16 +94,16 @@ def test_cat1_play_action_module_is_independent_from_eat_action():
     chat_source = read_js_parts(APP_REACT_CHAT_WINDOW_PATH)
     interpage_source = read_js_parts(APP_INTERPAGE_PATH)
 
-    assert "_NEKO_IDLE_CAT1_PLAY_ASSET_URL = _getNekoCatAppearanceUrl('action.cat1.play_yarn', { random: false })" in source
+    assert "avatarBaseState.playAssetUrl = _getNekoCatAppearanceUrl('action.cat1.play_yarn', { random: false })" in source
     assert "_getNekoCatVoiceUrl('cat1.play_yarn')" in source
-    assert "function _playNekoIdleCat1PlayAction(button)" in source
+    assert "function _playNekoIdleCat1PlayAction(button?: any, ..._extraArgs: any[])" in source
 
-    play_block = source.split("function _playNekoIdleCat1PlayAction(button)", 1)[1].split(
+    play_block = source.split("function _playNekoIdleCat1PlayAction(button?: any, ..._extraArgs: any[])", 1)[1].split(
         "function _clearNekoIdleThoughtBubble",
         1,
     )[0]
     assert "_cancelNekoIdleCat1EatAction(button, { restoreArt: false });" in play_block
-    assert "_NEKO_IDLE_CAT1_PLAY_ASSET_URL" in play_block
+    assert "avatarBaseState.playAssetUrl" in play_block
     assert "_getNekoCatVoiceUrl('cat1.play_yarn')" in play_block
     assert "'cat1-play-action'" in play_block
     assert "let audioDone" not in play_block
@@ -107,8 +111,8 @@ def test_cat1_play_action_module_is_independent_from_eat_action():
     assert "if (!gifDone) return;" in play_block
     assert "_playNekoIdleSound(" in play_block
     assert "_getNekoCatVoiceUrl('cat1.play_yarn')" in play_block
-    finish_play_block = source.split("function _finishNekoIdleCat1PlayAction(button, token)", 1)[1].split(
-        "function _playNekoIdleCat1PlayAction(button)",
+    finish_play_block = source.split("function _finishNekoIdleCat1PlayAction(button?: any, token?: any)", 1)[1].split(
+        "function _playNekoIdleCat1PlayAction(button?: any, ..._extraArgs: any[])",
         1,
     )[0]
     assert "animate: true" in finish_play_block
@@ -181,10 +185,7 @@ def test_cat1_play_action_module_is_independent_from_eat_action():
 def test_cat1_walk_finish_keeps_legacy_probability_branch_outside_cat_mind():
     source = _read_avatar_ui_buttons_source()
 
-    finish_block = source.split("function _finishNekoIdleCat1Walk", 1)[1].split(
-        "function _finishNekoIdleCat1CompactTopEdgeWalk",
-        1,
-    )[0]
+    finish_block = avatar_function_source(source, "_finishNekoIdleCat1Walk")
     assert "targetKind === _NEKO_IDLE_CAT1_TARGET_KIND_MINIMIZED_SIDE" in finish_block
     assert "CAT1_WALK_DONE_NEAR_CHAT" in finish_block
     assert "CAT1_PLAY_YARN_WAKEUP" not in finish_block
@@ -192,9 +193,9 @@ def test_cat1_walk_finish_keeps_legacy_probability_branch_outside_cat_mind():
     assert "state.walkFinishResolution = walkFinishResolution" in finish_block
     assert "state.walkFinishResolution = 'stretch';" in finish_block
     assert "if (targetKind === _NEKO_IDLE_CAT1_TARGET_KIND_MINIMIZED_SIDE && state.walkFinishResolution)" in finish_block
-    assert "_playNekoIdleCat1PlayAction(button, {" in finish_block
+    assert "journeyActions.playYarn(button, {" in finish_block
     assert "source: 'cat1-journey-local'" in finish_block
-    assert "_playNekoIdleCat1StretchAction(button, {" in finish_block
+    assert "journeyActions.stretch(button, {" in finish_block
     assert "_setNekoIdleCat1Substate(button, state.profile.finishingSubstate" not in finish_block
 
     walk_start_block = source.split("function _startNekoIdleCat1Walk", 1)[1].split(
@@ -207,15 +208,13 @@ def test_cat1_walk_finish_keeps_legacy_probability_branch_outside_cat_mind():
 def test_cat1_stretch_action_has_an_independent_runner():
     source = _read_avatar_ui_buttons_source()
 
-    state_block = source.split("function _getNekoIdleCat1StretchActionState(button)", 1)[1].split(
+    state_block = source.split("function _getNekoIdleCat1StretchActionState(button?: any)", 1)[1].split(
         "function _isNekoIdleCat1StretchActionActive",
         1,
     )[0]
-    play_block = source.split("function _playNekoIdleCat1StretchAction(button, options = {})", 1)[1].split(
-        "function _getNekoIdleCat1PlayActionState",
-        1,
-    )[0]
-    cancel_block = source.split("function _cancelNekoIdleCat1StretchAction(button, options = {})", 1)[1].split(
+    play_block = avatar_function_source(source, "_playNekoIdleCat1StretchAction")
+    hiss_block = avatar_function_source(source, "_requestNekoIdleCat1HissStretchPresentation")
+    cancel_block = source.split("function _cancelNekoIdleCat1StretchAction(button?: any, options: any = {})", 1)[1].split(
         "function _finishNekoIdleCat1StretchAction",
         1,
     )[0]
@@ -235,29 +234,29 @@ def test_cat1_stretch_action_has_an_independent_runner():
     assert "_NEKO_IDLE_CAT1_SUBSTATE_STRETCH" not in source
     assert "function _settleNekoIdleReturnSubactionToIdle" not in source
     assert "function _scheduleNekoIdleReturnSubactionSettle" not in source
-    assert "function _requestNekoIdleCat1HissStretchPresentation()" in play_block
-    assert "_getNekoCatVoiceUrl('cat1.hiss')" in play_block
-    assert "requestCat1HissStretch: _requestNekoIdleCat1HissStretchPresentation" in play_block
+    assert "function _requestNekoIdleCat1HissStretchPresentation()" in hiss_block
+    assert "_getNekoCatVoiceUrl('cat1.hiss')" in hiss_block
+    assert "requestCat1HissStretch: _requestNekoIdleCat1HissStretchPresentation" in source
 
 
 def test_cat1_pair_move_is_adapter_only_small_move_runner():
     source = _read_avatar_ui_buttons_source()
 
     takeover_helper = source.split(
-        "function _shouldResumeNekoIdleJourneyAfterActionTakeover(art, journey)",
+        "function _shouldResumeNekoIdleJourneyAfterActionTakeover(art?: any, journey?: any)",
         1,
     )[1].split("const _NEKO_IDLE_CAT1_VISUAL_ACTION_PROFILES", 1)[0]
     assert "journey.substate === journey.profile.walkingSubstate" in takeover_helper
     assert "journey.profile.finishingSubstate" not in takeover_helper
 
-    play_block = source.split("function _playNekoIdleCat1PlayAction(button)", 1)[1].split(
+    play_block = source.split("function _playNekoIdleCat1PlayAction(button?: any, ..._extraArgs: any[])", 1)[1].split(
         "function _clearNekoIdleThoughtBubble",
         1,
     )[0]
     assert "_shouldResumeNekoIdleJourneyAfterActionTakeover(art, journey)" in play_block
     assert "journey.profile.finishingSubstate" not in play_block
 
-    pair_move_start_block = source.split("function _startNekoIdleCat1PairMove(button)", 1)[1].split(
+    pair_move_start_block = source.split("function _startNekoIdleCat1PairMove(button?: any, ..._extraArgs: any[])", 1)[1].split(
         "function _refreshNekoIdleCat1Observer",
         1,
     )[0]
@@ -265,7 +264,7 @@ def test_cat1_pair_move_is_adapter_only_small_move_runner():
     assert "if (!isCatMindRun) return false;" in pair_move_start_block
     assert "_NEKO_CAT_MIND_ACTION_IDS.CAT1_SMALL_MOVE" in pair_move_start_block
     assert "_playNekoIdleCat1PlayAction(button)" not in pair_move_start_block
-    finish_pair_move_block = source.split("function _finishNekoIdleCat1PairMove(button)", 1)[1].split(
+    finish_pair_move_block = source.split("function _finishNekoIdleCat1PairMove(button?: any)", 1)[1].split(
         "function _stepNekoIdleCat1PairMove",
         1,
     )[0]
@@ -314,9 +313,9 @@ def test_cat1_native_wayland_yarn_corrections_are_direction_and_state_specific()
     assert "window.__NEKO_MULTI_WINDOW__ === true" in native_runtime_block
     assert "runtime.isWayland === true" in native_runtime_block
     assert "runtime.isNiriWayland !== true" in source
-    assert "function _usesNekoIdleCat1NativeYarnVisualAnchor(chatRect)" in source
+    assert "function _usesNekoIdleCat1NativeYarnVisualAnchor(chatRect?: any)" in source
     assert "Number.isFinite(width) && width > 0 && width <= 60" in source
-    assert "function _getNekoIdleCat1NativeYarnSide(container, chatRect)" in source
+    assert "function _getNekoIdleCat1NativeYarnSide(container?: any, chatRect?: any)" in source
 
     side_block = source.split(
         "function _getNekoIdleCat1NativeYarnSide",
@@ -486,14 +485,17 @@ def test_cat1_compact_top_edge_to_minimized_side_transition_forces_walk():
 
 
 def test_cat1_regular_walk_start_distance_uses_cat_and_yarn_centers():
-    source = _read_avatar_ui_buttons_source()
-    helper_source = "function _getNekoIdleRectCenterDistancePx" + source.split(
-        "function _getNekoIdleRectCenterDistancePx",
-        1,
-    )[1].split("function _makeNekoIdleCat1CurrentSideTarget", 1)[0]
+    helper_path = json.dumps(str(PROJECT_ROOT / "tests" / "frontend" / "_avatar_base_vm_helper.cjs"))
     script = f"""
         const assert = require('node:assert/strict');
-        {helper_source}
+        const vm = require('node:vm');
+        const {{ readAvatarPartSource, extractFunctionSource }} = require({helper_path});
+        const journeySource = readAvatarPartSource('idle-journey-and-presentation.js');
+        const helperSource = extractFunctionSource(journeySource, '_getNekoIdleRectCenterDistancePx');
+        const ctx = {{ Math, Number }};
+        vm.createContext(ctx);
+        vm.runInContext(helperSource, ctx);
+        const _getNekoIdleRectCenterDistancePx = ctx._getNekoIdleRectCenterDistancePx;
 
         const yarnRect = {{ left: 470, top: 300, width: 51, height: 51 }};
         const overlappingCatRect = {{ left: 364.5, top: 264.5, width: 122, height: 122 }};
@@ -548,7 +550,7 @@ def test_cat1_settled_minimized_side_uses_center_distance_for_regular_walk_delay
 def test_cat1_settled_minimized_side_bypasses_small_desktop_move_filter():
     source = _read_avatar_ui_buttons_source()
 
-    assert "function _isNekoIdleCat1SettledOnMinimizedSide(state, profile)" in source
+    assert "function _isNekoIdleCat1SettledOnMinimizedSide(state?: any, profile?: any)" in source
     minimized_state_block = source.split("window.addEventListener('neko:idle-chat-minimized-state'", 1)[1].split(
         "window.addEventListener('neko:idle-chat-compact-surface-state'",
         1,

@@ -333,8 +333,7 @@ describe('market install task store — tracking', () => {
   })
 
   it.each(['http', 'transport', 'body'])('releases an unreachable handoff without reporting host failure: %s', async (fault) => {
-    vi.mocked(fetchBridge).mockImplementation(async (_, init) => {
-      expect(init?.signal).toBeInstanceOf(AbortSignal)
+    vi.mocked(fetchBridge).mockImplementation(async () => {
       if (fault === 'transport') throw new TypeError('offline')
       if (fault === 'body') return new Response('{')
       return new Response(null, { status: 503 })
@@ -348,6 +347,9 @@ describe('market install task store — tracking', () => {
     expect(store.task).toBeNull()
     expect(store.reserve('panel')).toBe(true)
     expect(fetchBridge).toHaveBeenCalledTimes(5)
+    for (const [, init] of vi.mocked(fetchBridge).mock.calls) {
+      expect(init?.signal).toBeInstanceOf(AbortSignal)
+    }
   })
 
   it('resets missed updates whenever the handoff is still progressing', async () => {

@@ -15,7 +15,7 @@ Client                         Main Server                    LLM client
   │── start_session(audio|text) ──>│── create/connect ───────────>│
   │<─ session_preparing / started ─│                              │
   │── stream_data ────────────────>│── text or PCM input ────────>│
-  │<─ gemini_response deltas ──────│<─ text/output callbacks ─────│
+  │<─ assistant_response deltas ───│<─ text/output callbacks ─────│
   │<─ audio_chunk header ──────────│<─ native or external TTS ────│
   │<─ binary PCM frame ────────────│                              │
   │<─ system: turn end ────────────│<─ response completion ───────│
@@ -53,7 +53,7 @@ Client                         Main Server                    LLM client
 | Type | 用途 |
 |---|---|
 | `session_preparing`、`session_started`、`session_failed` | `input_mode` 付き起動状態 |
-| `gemini_response` | ストリーミング assistant text。歴史的な名前を provider 間で維持 |
+| `assistant_response` | 全 provider のストリーミング assistant text |
 | `user_transcript` | 認識されたユーザー音声 |
 | `audio_chunk` | `speech_id` を持つ header。次フレームが binary PCM |
 | `system` + `turn end` / `turn end agent_callback` | ターン完了 |
@@ -85,21 +85,21 @@ Router は `main_routers/shared_state.py` の getter から長寿命 manager を
 main dialogue model
         │ dispatch_task / query_tasks (tool call)
         ▼
-tool_calling.py ── HTTP :48915 /nekopower/* ──> NekoPower host ──> receipt back to the model
+tool_calling.py ── ASGI / HTTP /nekopower/* ──> NekoPower host ──> receipt back to the model
 
 cross_server turn end without a tool call that acts
         │ user's words + the character's reply
         ▼
-MainServerAgentBridge ── ZMQ :48963 ──> AgentServerEventBridge ──> turn check
+MainServerAgentBridge ── local / ZMQ ──> AgentServerEventBridge ──> turn check
         ▲                                      │
         │ ACK / task_update / reports          ▼
-        └──────────── ZMQ :48962 ───── NekoPower host (outbox)
+        └──────────── local / ZMQ ───── NekoPower host (outbox)
         │
         ├─ task_update ──> WebSocket ──> Task HUD
         └─ task_result / proactive_message ──> LLMSessionManager callback queue ──> chat delivery
 ```
 
-dispatch と query は、Main Server から Agent Server への通常の HTTP 呼び出しです。セッション broadcast は別の 48961 PUB/SUB を使います。ターン後チェックの要求は 48963 の信頼性付き PUSH/PULL queue を使い、48962 の Agent → Main channel で ACK されます。ホストが受け取った後の処理は [Agent システム](/ja/architecture/agent-system)を参照してください。
+[単一プロセス](/ja/architecture/three-servers)ではタスクツールが通常 Agent の ASGI ルートを直接呼び出し、イベントはプロセス内で配信されます。複数プロセスでは HTTP と ZeroMQ を使います。ホストの処理は [Agent システム](/ja/architecture/agent-system)を参照してください。
 
 ## TTS データフロー
 

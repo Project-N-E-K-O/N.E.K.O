@@ -36,6 +36,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../../'
 # ConfigManager/core_config; mixing import and from-import triggers static style checks.
 import utils.config_manager as config_manager_pkg  # noqa: E402
 
+from scripts.source_words import may_name  # noqa: E402
 from tests.repo_ast_cache import parse_source_file
 
 ConfigManager = config_manager_pkg.ConfigManager
@@ -372,11 +373,11 @@ def test_one_config_snapshot_uses_one_region_verdict(config_manager, monkeypatch
     cfg = config_manager.get_core_config()
 
     assert calls['n'] == 1, f'一次快照内判定了 {calls["n"]} 次，各 URL 可能不一致'
-    lanlan = [v for k, v in cfg.items()
+    character = [v for k, v in cfg.items()
               if k.endswith('_URL') and isinstance(v, str) and 'lanlan.' in v]
-    assert lanlan, '前置条件：配置必须处于免费路由'
-    hosts = {'lanlan.app' if 'lanlan.app' in v else 'lanlan.tech' for v in lanlan}
-    assert len(hosts) == 1, f'同一份快照指向了两个区域: {lanlan}'
+    assert character, '前置条件：配置必须处于免费路由'
+    hosts = {'lanlan.app' if 'lanlan.app' in v else 'lanlan.tech' for v in character}
+    assert len(hosts) == 1, f'同一份快照指向了两个区域: {character}'
 
 
 # ---------------------------------------------------------------------------
@@ -1698,7 +1699,10 @@ def test_paths_that_pick_a_voice_and_build_a_tts_url_settle_first():
     for base in ('plugin', 'main_routers'):
         for source in (root / base).rglob('*.py'):
             try:
-                tree = ast.parse(source.read_text(encoding='utf-8'))
+                text = source.read_text(encoding='utf-8')
+                if not may_name(text, 'get_voices_for_current_api') or not may_name(text, '_adjust_free_tts_url'):
+                    continue  # a match calls both
+                tree = ast.parse(text)
             except (SyntaxError, UnicodeDecodeError):
                 continue
             for node in ast.walk(tree):

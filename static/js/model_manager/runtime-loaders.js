@@ -1,3 +1,9 @@
+// /model_manager 入口本身按路径跳过 VRM/MMD 浮动按钮初始化；共享锚定脚本作为可选增强模块，
+// 正常加载时优先注册 window.NekoAvatar3DUIAnchor，加载失败仅记 warning，绝不阻断模型预览。
+const MODEL_MANAGER_OPTIONAL_ANCHOR_MODULES = new Set([
+    '/static/avatar/avatar-3d-ui-anchor.js'
+]);
+
 (async function initVRMModules() {
     const loadModules = async () => {
         console.log(window.t ? window.t('modelManager.vrmLoadingDependencies') : '[VRM] 开始加载依赖模块');
@@ -25,6 +31,7 @@
             '/static/vrm/vrm-interaction.js',
             '/static/vrm/vrm-cursor-follow.js',
             '/static/vrm/vrm-manager.js',
+            '/static/avatar/avatar-3d-ui-anchor.js',
             '/static/vrm/vrm-ui-buttons.js',
             '/static/vrm/vrm-init.js'
         ];
@@ -36,12 +43,17 @@
             // 幂等短路，这里只是不做无用功。
             if (document.querySelector(`script[src^="${moduleSrc}"]`)) continue;
             const script = document.createElement('script');
-            script.src = `${moduleSrc}?v=${Date.now()}`;
+            const baseSrc = moduleSrc.split('?')[0];
+            script.src = `${baseSrc}?v=${Date.now()}`;
             await new Promise((resolve) => {
                 script.onload = resolve;
                 script.onerror = () => {
-                    console.error(`[VRM] 模块加载失败: ${moduleSrc}`);
-                    failedModules.push(moduleSrc);
+                    if (MODEL_MANAGER_OPTIONAL_ANCHOR_MODULES.has(baseSrc)) {
+                        console.warn(`[VRM] 可选浮动控件锚定模块加载失败（不阻断预览）: ${moduleSrc}`);
+                    } else {
+                        console.error(`[VRM] 模块加载失败: ${moduleSrc}`);
+                        failedModules.push(moduleSrc);
+                    }
                     resolve(); // 即使失败也继续，防止死锁
                 };
                 document.body.appendChild(script);
@@ -86,6 +98,7 @@
             '/static/mmd/mmd-interaction.js',
             '/static/mmd/mmd-cursor-follow.js',
             '/static/mmd/mmd-manager.js',
+            '/static/avatar/avatar-3d-ui-anchor.js',
             '/static/mmd/mmd-ui-buttons.js'
         ];
 
@@ -101,8 +114,12 @@
             await new Promise((resolve) => {
                 script.onload = resolve;
                 script.onerror = () => {
-                    console.error(`[MMD] 模块加载失败: ${moduleSrc}`);
-                    failedModules.push(moduleSrc);
+                    if (MODEL_MANAGER_OPTIONAL_ANCHOR_MODULES.has(baseSrc)) {
+                        console.warn(`[MMD] 可选浮动控件锚定模块加载失败（不阻断预览）: ${moduleSrc}`);
+                    } else {
+                        console.error(`[MMD] 模块加载失败: ${moduleSrc}`);
+                        failedModules.push(moduleSrc);
+                    }
                     resolve();
                 };
                 document.body.appendChild(script);

@@ -4,11 +4,12 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
-const script = fs.readFileSync(path.join(root, 'static/app/app-storage-location.js'), 'utf8');
+const script = flatDomainScript('static/app/app-storage-location.js');
 
 function loadStorageLocation(locale) {
   const messages = JSON.parse(fs.readFileSync(path.join(root, `static/locales/${locale}.json`), 'utf8'));
@@ -32,6 +33,58 @@ function loadStorageLocation(locale) {
     dismissKey: window.appStorageLocation.buildCompletionNoticeDismissKey,
     messages,
   };
+}
+
+for (const locale of ['en', 'es', 'ja', 'ko', 'pt', 'ru', 'zh-CN', 'zh-TW']) {
+  test(`${locale}: a mismatched work staging copy identifies the transaction for review`, () => {
+    const { model, messages } = loadStorageLocation(locale);
+    const migration = {
+      status: 'rollback_required',
+      error_code: 'migration_hobby_stage_review',
+      transaction_root: 'E:/new/N.E.K.O/.smtx/0123456789ab',
+    };
+    const notice = messages.storage.progressHobbyStageReview;
+    assert.ok(notice && notice !== messages.storage.progressFailed);
+    const progress = model({ lifecycle_state: 'maintenance', migration });
+    assert.strictEqual(progress.hasError, true);
+    assert.strictEqual(progress.label, notice + ' ' + migration.transaction_root);
+    assert.strictEqual(model({ migration: { ...migration, status: 'failed' } }).label, messages.storage.progressFailed);
+    assert.strictEqual(model({ migration: { ...migration, error_code: 'migration_rollback_required' } }).label,
+      messages.storage.progressFailed);
+  });
+
+  test(`${locale}: retained copies name the server directories and a failed save identifies the transaction`, () => {
+    const { model, messages } = loadStorageLocation(locale);
+    const migration = { status: 'failed', error_code: 'migration_requires_newer_version' };
+    const locations = ['D:/copies/one, two', '/home/test/作品 #2'];
+    const kept = { ...migration, retained_hobby_paths: [...locations, null, '', {}, locations[0]] };
+    assert.ok(messages.storage.retainedHobbyPaths && messages.storage.progressHobbyKeepFailed);
+    assert.strictEqual(model({ migration: kept }).label,
+      [messages.storage.migrationRequiresNewerVersion, messages.storage.retainedHobbyPaths, ...locations].join('\n'));
+    assert.strictEqual(model({ migration: { ...migration, retained_hobby_paths: 'invalid' } }).label,
+      messages.storage.migrationRequiresNewerVersion);
+    const failed = { status: 'rollback_required', error_code: 'migration_hobby_keep_failed',
+      transaction_root: '/saved/transaction-a', target_root: '/not-this-folder' };
+    assert.strictEqual(model({ migration: failed }).label,
+      messages.storage.progressHobbyKeepFailed + '\n' + failed.transaction_root);
+    assert.strictEqual(model({ migration: { ...failed, transaction_root: '' } }).label,
+      messages.storage.progressHobbyKeepFailed);
+    assert.strictEqual(model({ migration: { ...failed, status: 'failed' } }).label, messages.storage.progressFailed);
+  });
+
+  test(`${locale}: the upgrade notice applies only after the migration has stopped safely`, () => {
+    const { model, messages } = loadStorageLocation(locale);
+    const migration = { status: 'failed', error_code: 'migration_requires_newer_version' };
+    const notice = messages.storage.migrationRequiresNewerVersion;
+    assert.ok(notice.includes(messages.storage.useCurrent));
+    assert.strictEqual(model({ migration }).label, notice);
+    assert.strictEqual(model({ migration: { ...migration, source_root: '/old' }, effective_root: '/new' }).label,
+      messages.storage.progressFailed);
+    assert.strictEqual(model({ migration: { ...migration, status: 'rollback_required' } }).label,
+      messages.storage.progressFailed);
+    assert.strictEqual(model({ migration: { status: 'failed', error_code: 'other' } }).label,
+      messages.storage.progressFailed);
+  });
 }
 
 for (const locale of ['en', 'zh-CN']) {

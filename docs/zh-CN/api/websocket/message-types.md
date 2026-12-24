@@ -112,13 +112,13 @@
 
 ### 文本、音频与恢复
 
-#### `gemini_response`
+#### `assistant_response`
 
-名称是历史遗留，现在用于多个 provider 的流式助手文本：
+所有 provider 的流式助手文本。
 
 ```json
 {
-  "type": "gemini_response",
+  "type": "assistant_response",
   "text": "你好",
   "isNewMessage": true,
   "turn_id": "server-turn-id",

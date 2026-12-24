@@ -1,562 +1,280 @@
-# LLM ツール呼び出し（Tool Calling）の登録
+# キャラクターが呼べるツール
 
-LLM が会話中にプラグインの機能を「呼び出せる」ようにします。例えば
-プラグインが `get_weather` を提供している場合、ユーザーが「東京の
-天気は？」と聞いたときに LLM が自動的に呼び出し、結果を待って最終
-応答を生成します。
+`@llm_tool` を付けると、キャラクターがチャットの途中でプラグインのメソッドを呼び出せるようになります。たとえば、答える前に天気を調べられます。同じ返信の中でプラグインの結果が必要なら、このページを読んでください。
 
 ## `@plugin_entry` と `@llm_tool` の選び方 {#choosing-an-entry-type}
 
 | | `@plugin_entry` | `@llm_tool` |
 |---|---|---|
-| 何か | プラグインのランタイムエントリー | メインの対話モデルのツール一覧に入るツール（main_server の `/api/tools` registry） |
-| 誰が使うか | Plugin Manager、他のプラグイン、Hosted UI のアクション、Agent（にゃんパワー、NekoPower）の plugin 選択（Agent 側のモデルが選んで呼び出す） | メインの対話モデル（会話中に直接呼び出す） |
-| いつ使うか | **既定の、推奨される形**。プラグインの機能はこれで公開する | **控えめに**。メインの対話モデルが直接呼び出す必要がある少数の機能だけ |
+| 呼び出すのは | Agent（タスクを実行する N.E.K.O の機能）、プラグイン管理画面、自分のパネル、ほかのプラグイン | チャットのモデル。キャラクターが話している最中に直接呼び出します。Agent には見えません |
+| 結果の行き先 | 呼び出した相手。タスクの中で呼ばれたときは、Agent がキャラクターに報告します | キャラクターが書いている途中の返信に、そのまま入ります |
+| 向いているもの | **ほとんどの機能。** 時間がかかるもの、ファイルを変更するもの、タスクの一部になるもの | 話しながら使う、短い呼び出しを少しだけ。調べもの、ゲームで自分の番を進めるなど |
 
-登録された LLM tool の schema はすべてリクエストと一緒にモデルへ送られるため、
-ツールが増えるほどモデルのツール一覧が長くなります。1 つのプラグインに必要な
-LLM tool は通常ごく少数です。`@plugin_entry` で表現できる機能は plugin entry の
-ままにしてください。SDK 内部は IPC reuse のため LLM tool の handler を reserved
-dynamic entry（`__llm_tool__...`）として保持しますが、この prefix を持つ entry は
-Agent の plugin 選択にも task agent にも渡されないため、2 つの API は混ざりません。
+- 迷ったらエントリーにしてください。それでもキャラクターは使えます。キャラクターが Agent にタスクを任せ、Agent がエントリーを選びます。[Agent がエントリーを呼ぶしくみ](./entries#how-the-agent-calls-an-entry)を参照してください。
+- どのツールも、説明とパラメーターがチャットのリクエストのたびに送られます。ツールが一つ増えるごとにトークンがかかり、正しいツールを選ぶのも難しくなります。
+- 同じ機能を両方の形で出したいときは、小さなメソッドを二つ書いて、共通の処理を一つにまとめてください。
 
-このメカニズムは `main_logic/tool_calling.py` の `ToolRegistry` に
-よって支えられ、ツール呼び出しをサポートする全ての provider
-（OpenAI / Gemini / GLM / Qwen Omni / StepFun など）に対して統一的に
-抽象化されています。
+## いちばん小さな例 {#smallest-example}
 
-## ツールをモデルに公開するとき：`@llm_tool` を使う（生の HTTP 登録は使わない）
-
-通常の `NekoPluginBase` プラグインがツールを対話モデルに公開するときは、**SDK の `@llm_tool`
-デコレーターを使ってください**。登録 / 解除 / コールバックルーティング /
-shutdown クリーンアップを SDK が肩代わりするので、ボイラープレートはゼロ：
+プラグインの `__init__.py` はこれで全部です。まだプラグインがないなら、先に[クイックスタート](./quick-start)を読んでください。
 
 ```python
-from plugin.sdk.plugin import neko_plugin, NekoPluginBase, llm_tool, lifecycle, Ok
+import random
+
+from plugin.sdk.plugin import NekoPluginBase, llm_tool, neko_plugin
+
 
 @neko_plugin
-class WeatherPlugin(NekoPluginBase):
-    @lifecycle(id="startup")
-    async def startup(self, **_):
-        return Ok({"status": "ready"})
-
+class DicePlugin(NekoPluginBase):
     @llm_tool(
-        name="get_weather",
-        description="指定都市の天気を検索する。",
+        name="dice_roll",
+        description="サイコロを一つ振る。サイコロを振ってほしい、ランダムな数がほしい、と頼まれたときに使う。",
         parameters={
             "type": "object",
             "properties": {
-                "city": {"type": "string", "description": "都市名（例: '東京'）"},
+                "sides": {"type": "integer", "description": "面の数。たとえば 6 や 20"},
             },
-            "required": ["city"],
         },
     )
-    async def get_weather(self, *, city: str):
-        return {"city": city, "temp_c": 22, "weather": "晴れ"}
+    async def roll(self, sides: int = 6, **_):
+        if not isinstance(sides, int) or not 2 <= sides <= 1000:
+            return {
+                "output": {"message": "振れませんでした。面の数は 2 から 1000 までです。"},
+                "is_error": True,
+                "error": "bad_sides",
+            }
+        return {"sides": sides, "result": random.randint(1, sides)}
 ```
 
-統合作業はこれだけです。デコレーターはプラグイン構築時に SDK 基底クラスに
-よって自動発見され、プラグインサーバーが `main_server` に HTTP で登録し、
-モデルからの dispatch は既存 IPC 経由でプラグインプロセスへ戻されます。
-プラグインが停止すると、登録済みの全ツールは `main_server` から best-effort
-で除去されます。
+プラグインを起動して、チャットで「20 面のサイコロを振って」と頼んでみてください。ツールは、プラグインの起動時に SDK が登録し、停止時に取り除きます。`plugin.toml` に足すものはありません。N.E.K.O のローカルサーバーを自分で呼び出さないでください。
 
-helper が **やらない** こと：`main_server` の再起動や初回起動レースからの
-自動復旧。登録はプラグインスタートアップ時に一度だけ発火し、その瞬間
-`main_server` が到達不能ならツールはモデルから不可視のままです —
-プラグインを reload するか、ツールを登録し直すまで復活しません。安全な手順は
-本ページ末尾の「main_server 再起動時の挙動」を参照してください。
+そもそも動くかどうかは、次の二つで決まります。
 
-このドキュメントの残りは、プラグインサーバーが代わりに使う下層の HTTP
-コントラクトを説明します。
+- メソッドは必ず `async def` にします。普通の `def` でも登録され、キャラクターにも見えますが、呼び出すたびに `Entry must be 'async def'` で失敗します。
+- メソッドはプラグインクラスに置きます。`PluginRouter` のメソッドに `@llm_tool` を付けても何も起こらず、メッセージも出ません。プラグインクラスに短い `@llm_tool` メソッドを書いて、そこからルーターを呼んでください。
 
-呼び出し前の任意のひとことや実際の結果の返し方については、[キャラクター向けのツール説明とプッシュ通知](./character-dialogue.md)を参照してください。
+## パラメーター {#parameters}
 
-## アーキテクチャ
+| `@llm_tool` の引数 | 既定値 | 意味 |
+|---|---|---|
+| `name` | メソッド名 | モデルに見える名前。[名前](#names)を参照 |
+| `description` | `""` | ツールが何をするか、いつ使うか。モデルはこの文章だけを見て判断します |
+| `parameters` | パラメーターなし | 引数の JSON Schema。いちばん外側は object にします |
+| `timeout` | `30.0` | 呼び出し一回にかけてよい秒数。0 より大きく 300 以下。[制限](#limits)を参照 |
+| `role` | `None` | 一人のキャラクターだけに渡します。[ツールを使えるキャラクター](#which-character-gets-the-tool)を参照 |
+| `reply_tail` | `False` | 返信のあとに、ツールから画像を付けられるようにします。[返信のあとに画像を出す](./reply-tail)を参照 |
+| `permissions` | 宣言した権限すべて | `plugin.toml` の権限のうち、このツールで使うものだけに絞り込みます。[エントリーやツールの権限を絞り込む](./permissions#narrow-one-entry-or-tool)を参照 |
 
-統合は 2 層に分かれます：
+JSON Schema は自分で書きます。`@plugin_entry` と違って、`@llm_tool` はメソッドのシグネチャを読みません。`parameters` を書かないと、モデルには「引数のないツール」と伝わります。
 
-### 第 1 層 — プラグインサーバーから main_server への HTTP（内部）
+スキーマは簡単な形にしてください。ユーザーが使っているモデルのプロバイダーに、そのまま送られるからです。プロバイダーが受け付けないスキーマが一つあるだけで、すべてのツールが使えなくなることもあります。使ってよいのは `type`、`description`、文字列の `enum`、`format`、`nullable`、`properties`、`items`、`required` だけです。`$ref`、`oneOf`、`anyOf`、数値の `enum`、型を並べたリストは避けてください。
 
-```text
-┌──────────────────┐  HTTP /api/tools/register   ┌──────────────────────┐
-│  Plugin server   │ ───────────────────────────▶│  Main Server         │
-│                  │  + registration credential  │  - ToolRegistry      │
-│  callback_url    │ ◀──── HTTP POST tool ──────│  - Realtime / Offline│
-│  /api/llm-tools/ │       call invocation      │    LLM clients       │
-└──────────────────┘                             └──────────────────────┘
-```
+### 自動では検証されないもの {#what-is-not-checked-for-you}
 
-- プラグインサーバーが起動ごとのツール登録認証情報を付けて **HTTP でツールを登録**
-  します（`LLMSessionManager.tool_registry` に格納）
-- LLM がツール呼び出しを発火すると、main_server が **`callback_url` に POST**
-  します。これはプラグインサーバー上のルートです
-- プラグインサーバーが IPC で呼び出しをプラグインに渡し、その JSON 結果を
-  main_server に返し、main_server が LLM にフィードバックして生成を続行
+スキーマは、モデルに形を伝えるだけのものです。メソッドが動く前に、引数がスキーマどおりか調べることはありません。
 
-この層はホスト内部の契約です。これらのエンドポイントを呼ぶのはプラグインサーバー
-だけで、それ以外の呼び出し元には HTTP `403` が返ります。モデルにツールを提供する
-場合は、プラグインとして第 2 層を使ってください。
-
-### 第 2 層 — `@llm_tool` SDK helper（プラグインの推奨）
-
-```text
-                 (1) IPC: LLM_TOOL_REGISTER
-                          ┌──────────────────────────────┐
-                          ▼                              │
-┌────────────────────┐         ┌──────────────────────┐  │  ┌─────────────────┐
-│ Plugin process     │         │ user_plugin_server   │──┼─▶│  Main Server    │
-│  @llm_tool methods │         │ /api/llm-tools/      │  │  │  ToolRegistry   │
-│                    │◀────────│  callback/{pid}/{n}  │◀─┼──│ POSTs callback  │
-│  IPC trigger       │  (3)    │ POST main_server     │  │  │ when LLM picks  │
-└────────────────────┘  via    └──────────────────────┘  │  │ the tool        │
-                       host.trigger      ▲               │  └─────────────────┘
-                                          │              │           │
-                                          └──────────────┘           │
-                                              (2) HTTP /api/tools/register
-                                                  with callback_url pointing
-                                                  back at user_plugin_server
-```
-
-プラグインプロセスは `main_server` と直接 HTTP で話しません。IPC を 1 本
-発行するだけで、ホストがそれを第 1 層の HTTP 呼び出しに翻訳します。
-main_server からの dispatch も同じ IPC trigger 配管（`@plugin_entry`
-と完全に同じ）でプラグインへ戻ります。
-
-## 登録エンドポイント
-
-::: warning プラグインサーバー専用
-`POST /api/tools/register`、`/unregister`、`/clear`、`/release-host`
-はプラグインサーバーからのリクエストだけを受け付けます。プラグインサーバーは
-起動ごとの認証情報を `X-Neko-Tool-Registration-Token` ヘッダーで送ります。
-それ以外の呼び出し元には HTTP `403` が返ります。プラグインは `@llm_tool` または
-`self.register_llm_tool(...)` でツールを登録します。`GET /api/tools` には
-ツール登録の認証情報は不要です。
-:::
-
-::: warning プラグインのコード向けではない
-プラグインプロセスから `main_server`（や localhost 上の他の N.E.K.O サーバー）を
-直接呼んだり、コールバック受信用に独自の HTTP server を立てたりしないでください。
-ポートやアドレスはインストールや開発インスタンスごとに異なり、これらのエンド
-ポイントは内部用で予告なく変わり、SDK の権限チェックも迂回してしまいます。
-プラグインでは `@llm_tool` か `self.register_llm_tool(...)` を使ってください。
-以下はプラグインサーバーが使う内部契約の説明です。
-:::
-
-すべてのエンドポイントは `MAIN_SERVER_PORT`（デフォルト `48911`）に
-マウントされ、`verify_local_access` がループバック（`127.0.0.1` / `::1` /
-`localhost`）のみを許可します（`NEKO_BEHIND_PROXY` 有効時は `X-Forwarded`、
-`X-Forwarded-*`、`X-Real-IP`、`Forwarded` などの転送ヘッダーなしで直接ループバック
-接続する必要があります。有効なインスタンス認証情報がないリクエストはまずインスタンス認証
-ミドルウェアにより HTTP `401` で拒否され、認証通過後も転送ヘッダーが残っているリクエストは
-`verify_local_access` により HTTP `403` で拒否されます）。
-`NEKO_BEHIND_PROXY` または `NEKO_ACTIVITY_TRACKER_REMOTE` が有効な場合は、
-ループバック上の外部連携でも有効なインスタンス認証情報（`NEKO_INSTANCE_ACCESS_KEY`
-または `instance_access.key` 由来の `Authorization: Bearer <instance_key>` など）を
-送信する必要があり、未認証のリクエストには HTTP `401` が返ります。さらに
-`NEKO_REQUIRE_HTTPS` も有効な場合は、有効なキーがあっても平文の `http://`
-リクエストは HTTP `401` で拒否されるため、HTTPS で接続する必要があります（平文
-`http://` が許可されるのは、`NEKO_BEHIND_PROXY` が有効で外層 TLS ゲートウェイが
-TLS を終端し、非公開の HTTP アップストリームが信頼できないクライアントに公開されていない
-構成で、`Host` が `https://` の `NEKO_INSTANCE_PUBLIC_ORIGIN` に一致し、かつ転送ヘッダーなしの
-直接ループバック接続である場合のみです）。
-
-### `POST /api/tools/register`
-
-```json
-{
-  "name": "get_weather",
-  "description": "指定都市の天気を検索する",
-  "parameters": {
-    "type": "object",
-    "properties": {
-      "city": {"type": "string", "description": "都市名（例: '東京'）"}
-    },
-    "required": ["city"]
-  },
-  "callback_url": "http://127.0.0.1:<plugin_server_port>/api/llm-tools/callback/<plugin_id>/<tool_name>",
-  "role": null,
-  "source": "my_plugin",
-  "timeout_seconds": 30
-}
-```
-
-| フィールド | 説明 |
+| モデルが送ってきたもの | メソッドに届くもの |
 |---|---|
-| `name` | ツール名（≤64 文字）。LLM が見るのはこの名前 |
-| `description` | LLM 向けの説明。いつ呼ぶかを決定する |
-| `parameters` | JSON Schema（OpenAI スタイル） |
-| `callback_url` | LLM が呼び出したとき main_server が POST する先 |
-| `role` | `null` = 全猫娘に登録 / 名前指定 = 特定猫娘のみ |
-| `source` | カスタム送信元タグ。後でまとめて `clear` するときに便利 |
-| `timeout_seconds` | 1 回の呼び出しタイムアウト（≤300、デフォルト 30） |
+| `required` のキーに値がない | その引数のない呼び出し。Python 側に既定値がなければ `TypeError` になります |
+| 宣言していないキー | そのキーも届きます。`**_` がなければ `TypeError` になります |
+| 違う型。たとえば `20` のはずが `"20"` | 違う型のまま届きます |
+| 壊れた JSON | `_raw` という引数一つに、元の文字列が入ります |
+| object ではない JSON | `value` という引数一つ |
 
-レスポンス：
+ですから、どの引数にも既定値を付け、`**_` を受け取り、値は自分で確かめてください。上の例もそうしています。
 
-```json
-{ "ok": true, "registered": "get_weather", "affected_roles": ["小八"], "failed_roles": [] }
-```
+引数には、ユーザーの会話の内容が入ります。ログに書かないでください。
 
-`affected_roles` が空のとき `ok=false` となり、`failed_roles[*].error`
-に詳細が入ります。
+## 何を返すか {#what-to-return}
 
-### `POST /api/tools/unregister`
+`str`、数値、`bool`、`list`、`dict` といった、普通の JSON の値を返します。`tuple`、`set`、自作のオブジェクトが入っていると、呼び出しは失敗します（`Plugin result is not MessagePack-serializable`）。返した値は丸ごとキャラクターのコンテキストに入るので、短くまとめてください。
 
-```json
-{ "name": "get_weather", "role": null }
-```
+| メソッドがすること | キャラクターに届くもの |
+|---|---|
+| 値か `Ok(value)` を返す | その値 |
+| `{"output": X, "is_error": True, "error": "code"}` を返す | `X` だけ |
+| `{"output": X, "images": [...]}` を返す | `X` と画像 |
+| 例外を送出するか、`Err(...)` を返す | 書いたメッセージが、技術的な文に埋め込まれて届きます（`Plugin '...' entry '...' execution failed: ...`）。例外のクラス名は消えます |
+| `timeout` より長くかかる | タイムアウトのエラー |
 
-任意フィールド：`expected_source`（その source のツールだけを削除し、他の所有者のものは `refused_roles` に入れる）と
-`expected_registration_id`（`/register` が返した `registration_id` の登録だけを削除し、同じ名前の別の登録は
-`"reason": "different registration"` とその登録の `registration_id` 付きで `refused_roles` に入れる。この 2 つのフィールドは、`expected_source` が指定されツールの source と一致し、`expected_host_instance_id` を指定した場合はそれも一致するときだけ付きます）。`/register` は任意の `registration_id` を
-受け付け、実際に保存した ID を常に返します。これらのフィールドがなければ動作は変わりません。
+- 何が起きたかを必ず伝えてください。`None` を返すとキャラクターには `null` と見え、推測するしかなくなります。
+- 秘密の情報は、戻り値にも例外にも入れないでください。結果もエラー文も、ユーザーが使っているモデルのプロバイダーに送られます。
+- 文章の書き方は、[キャラクターのための文章](./character-dialogue)を参照してください。
 
-### `POST /api/tools/clear`
+### エラー {#errors}
 
-```json
-{ "role": null, "source": "my_plugin" }
-```
+説明は `output` の中に書きます。
 
-`source` は **必須**（≥1 文字）。HTTP エンドポイントは source 指定での
-クリアのみサポート、空値は 422 で拒否されます。「全部クリア」が
-必要な場合は source ごとに繰り返すか、インプロセスの
-`mgr.clear_tools()`（`source=None` 可）を直接呼んでください。
-
-### `GET /api/tools[?role=<name>]`
-
-現在登録されているツールリストを返します。
-
-## callback_url プロトコル
-
-LLM がツール呼び出しを発火すると、main_server が `callback_url` に
-`POST` します：
-
-**リクエストボディ**：
-
-```json
-{
-  "name": "get_weather",
-  "arguments": {"city": "東京"},
-  "call_id": "call_abc123",
-  "raw_arguments": "{\"city\":\"東京\"}"
+```python
+return {
+    "output": {"message": "その名前の都市は見つかりませんでした。"},
+    "is_error": True,
+    "error": "city_not_found",
 }
 ```
 
-`arguments` は JSON パース済み dict、`raw_arguments` は元の文字列
-（LLM が無効な JSON を生成したまれな場合に使えます）。
+`is_error` と `error` は、呼び出しが失敗したことを N.E.K.O に知らせる印です。`output` があるとき、キャラクターにはどちらも見えません。`"output": None` にすると、キャラクターが読むのは `null` だけになります。
 
-**レスポンスボディ**：
+起こりうるとわかっている失敗では、例外を送出せずに、この形で返してください。そうすれば、キャラクターが読む言葉を自分で決められます。
 
-```json
-{ "output": {"temp_c": 22, "weather": "晴れ"}, "is_error": false }
-```
+`is_error` というキーがある dict と、`output` と `images` の両方がある dict は、いつでもこの形として読まれます。普通のデータにこれらのキーを使わないでください。`output` だけ、または `images` だけの dict は普通のデータとみなされ、丸ごとキャラクターに届きます。ですから、成功した結果を `output` で包む必要はありません。
 
-または失敗時：
+### 画像 {#pictures}
 
-```json
-{ "output": null, "is_error": true, "error": "city not found" }
-```
-
-**`output` 抽出ルール**：main_server は `body.get("output", body)` を
-呼び出します — レスポンスボディに `output` キーがあればその値を LLM
-に渡し、なければボディ全体を output として扱います。**常に
-`{"output": ...}` で明示的にラップ** することを推奨します。そうしない
-と `is_error` / `error` などのメタデータが実結果と同列に並び、モデル
-が混乱します。
-
-`output` 自体は任意の JSON（dict / list / 文字列 / 数値）が可能。
-`is_error: true` の場合、LLM は呼び出し失敗を認識してスキップしたり
-別のツールを選んだりします。
-
-`callback_url` はループバックアドレス上の任意のパスで OK。`@llm_tool` を使う
-場合、このルートはプラグインサーバーが提供します
-（`/api/llm-tools/callback/{plugin_id}/{tool_name}`）。
-
-## main_server 再起動時の挙動
-
-⚠️ **重要**：`tool_registry` は `LLMSessionManager` のインメモリ属性
-なので、**main_server 再起動で全部失われます**。
-
-`@llm_tool` を使うプラグインの復旧は、ユーザー（またはユーザーが呼ぶエントリー）
-が起点になります。プラグインには main_server の再起動を検知する正規の手段がなく、
-main_server を自分でポーリングしてもいけません。
-
-- 推奨：プラグインを再読み込みする。新しいプロセスがすべての `@llm_tool` を
-  登録し直します。
-- 再読み込みしない場合：`self.unregister_llm_tool(name)` の後に
-  `self.register_llm_tool(...)` を呼ぶ（ローカルに同名ツールが残ったまま
-  登録すると、ホストへ通知する前に `EntryConflictError` になります）。元の
-  登録時の引数はすべて渡し直してください。特に `role` と `reply_tail` は、
-  省略するとデフォルトの `role=None`（全キャラクターから見える）と
-  `reply_tail=False` になります。
-
-どちらの方法でも、ホストが登録を記録するのは、登録が届いた時点で該当する
-キャラクターのセッションマネージャーが少なくとも 1 つ存在する場合だけです
-（`role=None` なら任意のキャラクター、それ以外は `role` のキャラクター）。記録された
-登録はそれらのキャラクターに反映され、後から作られる該当キャラクターにも自動で
-復元されます。該当するキャラクターがまだない場合（キャラクターが未読み込み、または
-`role` のキャラクターが利用できない）、登録は記録されず、後からツールが自動で
-出てくることもありません。キャラクターが利用可能になってから復旧してください。
-
-main_server とプラグインサーバーは同じツール登録認証情報を持つ必要があります。
-`uv run python launcher.py`、マージモード、Docker は 2 つを一緒に起動するので、
-main_server はプラグインサーバーと一緒にしか再起動しません。別々のコマンドで
-起動している場合は、新しい認証情報ファイルのペアで両方を再起動してください
-（CONTRIBUTING を参照）。main_server だけを再起動すると別の認証情報を持つため、
-実行中のプラグインサーバーからの登録は、プラグインサーバーも再起動するまで
-HTTP `403` になります。プラグインの再読み込みでは解決しません。
-
-## 猫娘切り替え
-
-各猫娘は独立した `LLMSessionManager` インスタンスを持ちますが、
-プラグインで登録されたツールは（`role` フィールドにより）共有可能：
-
-- `role: null` で全猫娘に登録 → 切り替え時に再登録不要
-- `role: "小八"` で特定猫娘のみ登録 → 別の猫娘ではそのツールは使えず、
-  別途その猫娘にも登録する必要あり
-
-猫娘切り替えは main_server を **再起動しません** ので、registry は
-保持されます。
-
-## 同プロセス登録（高度な使い方）
-
-コードが同じ Python process で動く場合（組み込み機能など）は、HTTP をバイパスして `LLMSessionManager.register_tool(...)`
-を直接呼び、`handler` をローカルの callable にできます：
+ツールは、キャラクターに画像を見せられます。次のメソッドには `import asyncio` と `import base64` が必要です。
 
 ```python
-from main_logic.tool_calling import ToolDefinition
-
-async def handle_get_weather(args: dict) -> dict:
-    return {"temp_c": 22, "weather": "晴れ"}
-
-mgr.register_tool(ToolDefinition(
-    name="get_weather",
-    description="指定都市の天気を検索する",
-    parameters={...},
-    handler=handle_get_weather,             # in-process callable
-    metadata={"source": "builtin_weather"}, # source タグは metadata へ
-))
+@llm_tool(name="chess_look_at_board", description="チェス盤の今の様子を見る。")
+async def look_at_board(self, **_):
+    jpeg = await asyncio.to_thread(self._render_board)  # bytes を返す
+    return {
+        "output": {"move": 12, "to_move": "white"},
+        "images": [
+            {
+                "data_b64": base64.b64encode(jpeg).decode("ascii"),
+                "mime": "image/jpeg",
+                "vision_prompt": "白の側から見た、今の盤面。",
+            }
+        ],
+    }
 ```
 
-wire 同期完了まで `await` したい場合は
-`await mgr.register_tool_and_sync(...)` を使用。
+| 制限 | 値 |
+|---|---|
+| 形式 | JPEG か PNG。`mime` はデータと一致させます。省略してもかまいません |
+| `data_b64` | `data:` の付かない base64。最大 2 MiB。500 KiB を超えると、縮小して JPEG で送られます |
+| 大きさ | 幅 × 高さが 8,294,400 ピクセルまで。3840 × 2160 と同じ |
+| 枚数 | 一回の呼び出しで 2 枚まで。一回の返信でも、全ツール合わせて 2 枚まで |
+| `vision_prompt` | 画像の説明文。2000 文字で切られます |
 
-## 注意事項
+- `output` は、画像がなくても意味が通るように書いてください。音声セッションではキャラクターに画像が見えません。画像を読めないモデルもあります。
+- 捨てられた画像、縮小された画像、表示されなかった画像は、結果の `_image_warnings` でキャラクターに伝わります。呼び出し自体は失敗しません。
+- キャラクターが画像を見られるのは、ツールが画像を返した、その返信の間だけです。あとでまた必要になりそうなら、`output` に ID を入れておき、その ID の画像を返すツールを用意してください。
+- ここで返す画像は、キャラクターが見るためのものです。ユーザーに画像を見せるには、[返信のあとに画像を出す](./reply-tail)方法か [push_message](./push-message) を使ってください。
 
-- **ツール名に機密情報を含めない**：LLM が `tool_calls` にツール名を
-  書き込み、最終的に会話履歴に永続化されます
-- **secret を return/raise しない**：tool output と error text は LLM に戻され、conversation history に残る場合があります。redacted stable error code を返し、raw private payload を logger に書かないでください。
-- **`callback_url` はローカル loopback でなければならない**：サーバー
-  は `urlparse` + `ipaddress.ip_address` で host が `127.0.0.0/8` /
-  `::1` / 字面 `localhost` の範囲内かを検証し、それ以外は 422 で
-  拒否します。これは **2 つの独立したゲート**：
-  - `verify_local_access` は誰が `/api/tools/register` を呼べるかを
-    制限（呼び出し元）
-  - `callback_url` host ホワイトリストは登録される callback アドレス
-    を制限（ローカル caller が main_server を SSRF 出口プロキシとして
-    悪用するのを防ぐ）
-  クロスホストの正当ユースケースは独立した reverse proxy + 明示的
-  認可フローを通すべき
-- **`timeout_seconds ≤ 300`**：5 分を超える同期ツールは「即座に返し、
-  プラグイン独自のイベント機構で非同期にプッシュ」に再設計すべき。
-  そうしないと会話全体が固まります
-- **失敗時は明確なエラーを返す**：`is_error: true` ＋ 人間可読な
-  `error` で LLM に状況を伝えること。空結果を黙って返すと LLM が
-  混乱します
-- **重複 `register` は上書き意味論**：同名ツールは新しいもので
-  上書きされ、パラメータ schema のホット更新に使えます
+## 名前 {#names}
 
-## SDK Helper リファレンス（`@llm_tool`）
+- 使える文字は英数字、`_`、`-`、`.` で、長さは 1 から 64 文字です。`.` だけの名前は使えません。この決まりに合わない名前は `ValueError` になり、`@llm_tool` の場合はプラグイン自体が読み込まれません。`.` は受け付けないプロバイダーがあるかもしれないので、避けてください。
+- 名前は、すべてのプラグインと組み込みツールの間で重複できません。早い者勝ちで、あとから同じ名前を登録しても拒否されます。`@llm_tool` では、プラグインにエラーも届きません。`roll` ではなく `dice_roll` のように、自分のプラグインだとわかる言葉を先頭に付けてください。
+- 一つのプラグインに同じ名前の `@llm_tool` メソッドが二つあると、片方は何のメッセージもなく無視されます。
 
-### `@llm_tool` デコレーター
+## 実行時に登録する {#register-at-run-time}
 
-`plugin/sdk/plugin/llm_tool.py` で定義。SDK トップレベルから import：
-`from plugin.sdk.plugin import llm_tool`。
+名前やパラメーターが[設定](./storage#settings)によって変わるときに使います。次の例では、ユーザーのラジオ局が、`[radio]` テーブルに名前のリストとして入っています。
 
 ```python
-@llm_tool(
-    *,
-    name: str | None = None,        # デフォルトはメソッドの __name__
-    description: str = "",          # LLM に見せる説明
-    parameters: dict | None = None, # JSON Schema、デフォルトは引数なし
-    timeout: float = 30.0,          # 1 回の呼び出しタイムアウト（秒、≤ 300）
-    role: str | None = None,        # None = 全グローバル、または特定キャラ名
-    reply_tail: bool = False,       # 元の返信の画像コンテキスト（_ctx.host_reply）を受け取る
-)
+from plugin.sdk.plugin import NekoPluginBase, lifecycle, neko_plugin
+
+
+@neko_plugin
+class RadioPlugin(NekoPluginBase):
+    @lifecycle(id="startup")
+    async def startup(self, **_):
+        stations = await self.config.get("radio.stations", [])
+        if not stations:
+            return
+        self.register_llm_tool(
+            name="radio_play",
+            description="ユーザーが登録したラジオ局を一つ流す。",
+            parameters={
+                "type": "object",
+                "properties": {"station": {"type": "string", "enum": stations}},
+                "required": ["station"],
+            },
+            handler=self._play,
+        )
+
+    async def _play(self, station: str = "", **_):
+        return {"playing": station}
 ```
 
-`reply_tail=True` にすると、元の返信の画像コンテキストが `_ctx.host_reply`
-としてハンドラーに渡されるため、ハンドラーは `_ctx` か `**kwargs` を受け取る
-必要があります。リアルタイム音声と古いフロントエンドでは提供されません。
-[元の返信の末尾画像](/plugin-reply-tail)を参照してください。
+`name`、`description`、`parameters`（`None` でもよい）、`handler` は必須です。`timeout`、`role`、`reply_tail`、`permissions` は、デコレーターと同じように使えます。ハンドラーは `async def` でなければならないので、`lambda` は使えません。
 
-デコレートされたメソッドは、解析済み JSON 引数を kwargs として受け取ります。
-シグネチャに `*` を入れて keyword-only を強制すると、誤って位置引数で
-呼ばれた時に即エラーになります：
+| 呼び出し | 働き |
+|---|---|
+| `register_llm_tool(...)` | 登録を送り、すぐに `True` を返します。ツールが受け付けられたかどうかはわかりません |
+| `unregister_llm_tool(name)` | ツールを取り除きます。その名前のツールがプラグインになければ `False` |
+| `list_llm_tools()` | プラグインが持っているツール。受け付けられたかどうかはわかりません |
+| `await register_llm_tool_async(...)` | 結果が出るまで待って、それを返します |
+| `await unregister_llm_tool_async(name)` | 取り除くときに、同じことをします |
 
-```python
-@llm_tool(name="search", parameters={...})
-async def search(self, *, query: str, limit: int = 10):
-    ...
-```
+設定が変わったときなど、説明やパラメーターを変えたいときは、いったん登録を解除し、すべての引数を渡して登録し直します。`role` や `timeout` などは引き継がれません。プラグインがすでに持っている名前で登録しようとすると、エラーになります。
 
-`name` は `[A-Za-z0-9_.\-]{1,64}` にマッチする必要があります — エンコード
-無しでコールバック URL のパスセグメントに直接埋め込めるようにするためです。また、点だけの名前
-（`.`、`..`）は使えません。URL のパスで正規化されて消えるため、そのツールは決して呼び出せません。
-デコレーター、同期版と async 版、ホストのすべてがこの名前を拒否します（プラグインでは `ValueError`、
-ホストはその登録・解除を破棄します）。
-
-### `NekoPluginBase` インスタンスメソッド
-
-スキーマがランタイムにしか決まらないツール（設定駆動など）は命令的 API を
-使ってください：
-
-```python
-self.register_llm_tool(
-    name="custom_tool",
-    description="...",
-    parameters={"type": "object", "properties": {...}},
-    handler=my_async_callable,
-    timeout=30.0,
-    role=None,
-    reply_tail=False,
-)
-```
-
-`unregister_llm_tool(name)` が逆操作。`list_llm_tools()` は現在登録中の
-ツールを dict のリストで返します。重複名は `EntryConflictError` を投げます。
-
-この 2 つの同期呼び出しは送りっぱなしです。`True` はプラグイン側で登録してホストへ通知した
-という意味で、`main_server` が受け付けたことは意味しません。実際の結果が必要なら async 版を使います：
+### うまく登録できたか確かめる {#find-out-whether-it-worked}
 
 ```python
 result = await self.register_llm_tool_async(
-    name="custom_tool",
-    description="...",
-    parameters={"type": "object", "properties": {...}},
-    handler=my_async_callable,
-    request_timeout=40.0,  # 待つ秒数、最大 60（既定 40）
+    name="radio_play",
+    description="ユーザーが登録したラジオ局を一つ流す。",
+    parameters=schema,
+    handler=self._play,
 )
 if not result["ok"]:
-    self.logger.warning("tool not registered: {} {}", result["error"], result["failed_roles"])
-
-result = await self.unregister_llm_tool_async("custom_tool")
+    self.logger.warning("radio_play を登録できませんでした: %s %s", result["error"], result["message"])
 ```
 
-ホストは通知と同じ `main_server` 呼び出しを行い、`main_server` の応答を返します：
+見るのは `ok` です。`False` なら、ツールはもうプラグインから取り除かれています。あとで同じ名前を登録し直せます。`error` のうち、対処できるのは次のコードです。
 
-| フィールド | `register_llm_tool_async` | `unregister_llm_tool_async` |
+| `error` | 意味 | どうするか |
 |---|---|---|
-| `ok` | 少なくとも 1 つの role がツールを受け付けた | このプラグインのツールを持つ role がもう残っていない |
-| `removed` | — | `main_server` が実際に何かを削除した |
-| `affected_roles` | 現在ツールを持つ role | 削除された role |
-| `failed_roles` | `[{"role", "error"}]` 受け付けなかった role（部分成功時も含む） | `[{"role", "error"}]` 削除に失敗した role |
-| `refused_roles` | — | `[{"role", "owned_by"}]` 同名ツールが別 source のもの、または（`"reason": "different registration"` 付きで）このプラグインの別の登録のもので、触れなかった role |
-| `error` | `None` または下記のコード | `None` または下記のコード |
-| `message` | 人が読める説明、または `None` | 人が読める説明、または `None` |
-| `cleanup` | `None`、または登録失敗後の後片付けとして送った解除の結果（下記） | — |
+| `rejected` | その名前をほかのプラグインか組み込みツールが使っています。またはキャラクターが一人も読み込まれていません | `failed_roles` を見ます。別の名前にするか、あとでもう一度試します |
+| `in_development` | プラグイン工房で、プロジェクトが「開発中」になっています | スイッチをオフにします |
+| `main_server_unavailable`、`busy` | 何も登録されませんでした | あとでもう一度試します |
+| `main_server_error` | リクエストが拒否されました。たとえば、`role` のキャラクターが存在しません | `message` を読んで、引数を直します |
+| `timeout` | 応答がありませんでした。ツールは登録されたかもしれないし、されていないかもしれません | `unregister_llm_tool_async(name)` を呼んでから、登録し直します |
+| `not_registered` | 取り除くときだけ。取り除くものがありませんでした | 何もしなくてかまいません |
+| `partial_failure` | 取り除くときだけ。まだツールが残っているキャラクターがいます | もう一度呼びます |
 
-`error` コード：`rejected`（登録：どの role も受け付けなかった。例：名前が別 source に使われている）、
-`in_development`（登録：プラグインが開発中のワークベンチプロジェクトに属しており、そのツールはメイン対話に提供されない。何も送られておらず `cleanup` は `None`）、
-`plugin_stopped`（登録：リクエストの処理中にプラグインが停止された。`main_server` に保存された可能性のある登録は登録 id でベストエフォートで取り消す。取り消しに失敗した場合、そのプラグインの次のクリーンアップまで残ることがある）、
-`partial_failure`（解除：一部の role が失敗）、`main_server_unavailable`（リクエストが `main_server` に届かず、何も適用されていない）、
-`main_server_error`（HTTP ステータス >= 400。例：存在しない role）、`timeout`（使える応答がなかった：`request_timeout` 内にホストが応答しなかった、
-リクエスト送信後に `main_server` が応答しなかった、または応答が JSON オブジェクトでなかった。結果は不明）、`host_unavailable`（リクエストがホストに届かなかった）、
-`busy`（同じ名前の先行呼び出しが予算を使い切った、またはエントリの残り時間が送信前に尽きたため、この呼び出しは送られなかった。何も送られておらず `cleanup` は `None`。登録後の後片付けの解除がエントリの時間切れで送られなかった場合は、その `cleanup` の結果が `busy` になります。解除または `cleanup` で送信済みのリクエストが予算を使い、それらが報告した古い登録（後述）を削除するだけの予算が残っていない場合も `busy`：その削除は送られておらず、その登録は `refused_roles` に残ります）、`not_registered`（解除：プラグイン側にその名前の記録がなく、`main_server` 上でもこのプラグインのその名前の
-ツールが何も削除されなかった。ローカルに記録がある場合、同じ応答は `ok=True, removed=False` となりローカルのハンドラを外します）、
-`invalid_request`。
+ほかのコード（`plugin_stopped`、`host_unavailable`、`invalid_request`）は、ログに残すためのものです。
 
-ローカル状態は `ok` に従うので、プラグインとホストの状態が一致します：
+- 登録に失敗したあと、SDK が自分で後始末をすることがあります。`result["cleanup"]` が `None` ではなく、その `ok` が `False` なら、あとで `unregister_llm_tool_async(name)` を呼んでください。
+- どちらの呼び出しも、最長で `request_timeout` 秒待ちます（既定は 40、最大 60）。後始末で、さらに 15 秒かかることがあります。プラグインの起動に使える時間はこれより短いので、`startup` では `_async` の付かないほうを使ってください。[タイムアウト](./runtime-model#timeouts)を参照してください。
+- 同じ名前に対する呼び出しは、一つずつ順番に実行されます。一つの名前で二つの方法を混ぜないでください。
+- 引数が間違っていると例外になります。`ValueError`（名前、`timeout`、`request_timeout`）、`TypeError`（`handler` が呼び出せない）、`PermissionDeniedError`（`permissions` に `plugin.toml` で宣言していないものがある）、`SdkError`（プラグインがすでにその名前を持っている）です。`register_llm_tool` も同じ例外を送出しますが、`timeout` は調べません。
 
-- `register_llm_tool_async` はホストに問い合わせる前にハンドラを設置し（`main_server` が登録した
-  瞬間からモデルが呼べるため）、`ok` が偽のとき、または呼び出しがキャンセルされたときに取り消します。
-  その後、同じ名前を再登録できます。
-- 登録の失敗は `main_server` 上で何も起きなかったことを意味するとは限りません。`main_server` はツールを
-  保存してから role ごとに同期し、全 role の同期が失敗してもツールは残ります。`timeout` も何が適用された
-  かは分かりません。そのため登録が `rejected`、`timeout`、`host_unavailable`、`plugin_stopped`（ホスト自身の取り消しが失敗している可能性がある）で失敗すると、SDK はその名前の
-  解除を 1 回送り（同じ名前の他の async 呼び出しと順番に実行）、結果を `cleanup` に入れます（呼び出しが
-  最大 15 秒延びることがあります）。それ以外のエラーは何も保存されていないので `cleanup` は `None` です。
-  `cleanup["ok"]` が偽なら、後で `unregister_llm_tool_async(name)` を呼んでください。`timeout` 後の解除は
-  ベストエフォートです。ホストが登録を送ったのに `main_server` の応答を受け取れなかった場合、ホストが先に登録 ID で
-  取り消しを試みているため、解除は `removed=False` になることがよくあります。また `main_server` がまだ登録を処理中で、解除の後にツールを保存することがあるため、
-  `removed=False` は何も残っていないことの証明になりません。重要なら少し後でもう一度
-  `unregister_llm_tool_async(name)` を呼んでください。キャンセルされた登録はローカルを取り消すだけで、解除は送りません。
-- `register_llm_tool_async` の呼び出しごとに専用の登録 ID が付き、その後片付けと後の
-  `unregister_llm_tool_async` はその登録だけを削除します。そのため、タイムアウトしたがまだ `main_server` 上で
-  実行中の後片付けや解除が、同じ名前の新しい登録を消すことはありません。その role は
-  `"reason": "different registration"` 付きで `refused_roles` に入ります。そうした登録は古いもの（例：タイムアウトした登録が
-  後から届いたもの）なので、後片付けと `unregister_llm_tool_async` はどちらも `main_server` が報告した ID を指定して
-  それも削除し（ID なしの広い解除は送りません）、報告された登録がすべて消えてから `ok` を返します。
-  ただし後片付けの時点でプラグイン側にその名前のハンドラが再び登録されている場合（例：別スレッドが同期版で登録した）、
-  報告された登録はその使用中のものかもしれないため、後片付けはそれを削除せず、`refused_roles` に残します。同期版や `@llm_tool` で登録したツール、
-  ローカルにもう無い名前は、従来どおり ID なし（このプラグインのどの登録でも）で解除されます。
-- `unregister_llm_tool_async` は `ok` が真のときだけハンドラを外します。それ以外ではホスト側と同様に
-  プラグイン側でも登録が残り、まだツールを持つ role は動き続け、再度呼べばリトライになります。
-- ホストは解除時に常に `expected_source=plugin:{plugin_id}`（plugin_id はプラグインの接続から取得）
-  を付けるため、プラグインが別 source の同名ツールを消すことはできません。
-- `unregister_llm_tool_async(name)` はローカルにない名前にも使えます。ホストへ送られ、全 role を対象に
-  解除されるため、`main_server` 上の残留は削除されます。プラグイン停止時にもこのプラグインのツールの消去を
-  試みますが、ベストエフォートです。その時点で `main_server` に接続できないとツールが残ることがあるため、
-  復旧後に確認（または手動で消去）してください。
-- 同じ名前の async 呼び出しは呼び出し順に 1 つずつ実行され、それぞれ前の呼び出しの応答を待ちます。
-  異なるイベントループ（例：エントリとインターバルタイマー）からの呼び出しも同様です。
-  例えば `gather(register_llm_tool_async("t", ...), unregister_llm_tool_async("t"))` では、解除は登録の応答が
-  返ってから送られます。保証されるのは順序だけなので、それぞれの呼び出しの結果を確認してください（解除が
-  `ok=False` を返した場合、ローカルのハンドラは残ります）。異なる名前同士は待ち合わせません。`request_timeout` は呼び出し全体に
-  適用され、同じ名前の先行呼び出しを待つ時間も含みます。リクエストを送るのに残りが足りない場合（5 秒未満、
-  予算が小さいときはその半分未満）は `busy` となり、ホストには何も送られていません。期限のあるエントリから
-  呼んだ場合、各リクエスト（後片付けの解除を含む）の実際の予算は自身の予算とエントリの残り時間の短い方です。
-  エントリの時間を使い切ってリクエストが送られなかった場合は `busy` です（ホストには何も届いていません。後片付けの解除が送られなかった場合 `cleanup` は `busy`）。送信済みで時間内に応答がなかった場合は従来どおり `timeout` です。ホストに届いたもののホストのキューで待っている間に期限が切れた場合も `timeout` です（ホストはほかの期限切れと同じ応答を返します）。
+## ツールを使えるキャラクター {#which-character-gets-the-tool}
 
-引数エラーは同期版と同じく例外になります（`ValueError`、`TypeError`、`EntryConflictError`。点だけの名前を
-含む不正な名前はどちらでも `ValueError`）。async 版はさらに、`request_timeout` が (0, 60] の範囲外（ホストの上限）、
-登録時の `timeout` が (0, 300] の範囲外（`main_server` の上限）の場合にも `ValueError` を投げます。
-ホストと `main_server` の失敗は例外になりません。同じツール名には一方の書き方だけを使ってください。同期版は
-名前ごとの順序付けに参加せず、別の IPC チャネルを通るため、混在させると順序は保証されません。
-`@llm_tool` で装飾したメソッドは起動時にこの通知チャネルで登録されます。起動直後に
-`unregister_llm_tool_async` で解除する可能性があるなら、デコレーターではなく `register_llm_tool_async` で登録してください。
+`role=None` なら、すべてのキャラクターがツールを使えます。あとから読み込まれたキャラクターも同じです。`role="Ling"` なら、その名前のキャラクターだけが使えます。実在するキャラクターの名前を書いてください。存在しないと、ツールは登録されません。ユーザーがそのキャラクターの名前を変えたり削除したりすると、ツールもなくなります。
 
-### エラーの返し方
+一つのプラグインは、同じ名前のツールを一つしか持てません。三人のうち二人だけに使わせたいときは、名前の違うツールを二つ登録してください。
 
-普通の値（`str` / `dict` / `int` 等）を返せば成功扱いで LLM に返ります。
-例外を投げずに LLM へツールレベルのエラーを通知したい場合は、この shape
-の dict を返してください：
+どのキャラクターが呼び出したかは、メソッドには伝わりません。それを知る必要があるなら、キャラクターごとに、名前と `role` を変えたツールを一つずつ登録します。`reply_tail=True` のツールには、追加の引数 `_ctx` が届きます。ただし、ユーザーが入力したメッセージにキャラクターが答えているときだけです。名前は `(_ctx or {}).get("lanlan_name")` で読みます。音声セッションのときと、キャラクターが自分から話しているときは入っていません。
 
-```python
-return {"output": {"reason": "city not found"}, "is_error": True, "error": "CITY_NOT_FOUND"}
-```
+## ツールが出てこないとき {#why-the-tool-does-not-show-up}
 
-handler 内で `raise` した場合も LLM にエラーが返されます（例外クラス名 +
-メッセージが error として転送される）。プラグインはクラッシュしません —
-そのツール呼び出しだけが失敗扱いになります。
+`@llm_tool` が登録されるのは、プラグインが起動するときの一度だけです。失敗してもやり直しはなく、プラグインにエラーも届きません。原因を調べるには、**開発者センター > サーバーログ**を開いて、ツール名で検索します。`LLM tool registered with main_server` があれば、登録は成功しています。コードの中では、`register_llm_tool_async` で同じことがわかります。
 
-### ライフサイクルと順序
-
-- `@llm_tool` 付きメソッドは `NekoPluginBase.__init__` の末尾、つまり
-  `super().__init__(ctx)` がリターンした直後に自動登録されます。handler
-  自体は LLM がツールを選ぶまで実行されないので、サブクラスの `__init__`
-  が完了する前に登録される時点で安全です（config dict、サービス
-  クライアント等は handler 初実行までに揃っています）。
-- IPC 通知（`LLM_TOOL_REGISTER`）はプラグインホストキューに buffer
-  されます。通知到着時 `main_server` がまだ起動していない場合、登録呼び
-  出しは失敗してホスト側で warning ログが出ます — `main_server` が
-  起動した後に「main_server 再起動時の挙動」の手順で復旧してください。
-- プラグイン停止時、`lifecycle_service.stop_plugin` が
-  `plugin/server/messaging/llm_tool_registry.py::clear_plugin_tools` を
-  呼び、`POST /api/tools/clear` をボディ
-  `{"source": "plugin:{plugin_id}", "role": null}` で送信して、その
-  プラグインが登録した全ツールを 1 往復で削除します。クリーンアップは
-  best-effort：その瞬間 `main_server` が到達不能ならログだけ残して
-  処理続行 — プロセス再起動か手動 `clear` で reconcile されます。
-
-### コードの所在
-
-| ファイル | 役割 |
+| 原因 | どうするか |
 |---|---|
-| `plugin/sdk/plugin/llm_tool.py` | `@llm_tool` デコレーター、`LlmToolMeta`、name バリデーション、メソッドコレクター、async 結果型（`LlmToolRegisterResult` / `LlmToolUnregisterResult`） |
-| `plugin/sdk/plugin/base.py` | `NekoPluginBase.register_llm_tool` / `unregister_llm_tool` / `list_llm_tools` インスタンスメソッドとその `_async` 版 + `__init__` 末尾の自動登録 |
-| `plugin/core/communication.py` | ホスト側 IPC ハンドラ `_handle_llm_tool_register` / `_handle_llm_tool_unregister`（`_MESSAGE_ROUTING` でメッセージタイプから dispatch） |
-| `plugin/server/messaging/handlers/llm_tools.py` | `_async` 版の裏側にあるホスト側リクエスト／レスポンスハンドラ `LLM_TOOL_REGISTER_REQUEST` / `LLM_TOOL_UNREGISTER_REQUEST` |
-| `plugin/server/messaging/llm_tool_registry.py` | プロセスレベルの (plugin_id → tool 名集合) インデックス + main_server の `/api/tools/{register,unregister,clear}` を叩く httpx ラッパー |
-| `plugin/server/routes/llm_tools.py` | `/api/llm-tools/callback/{plugin_id}/{tool_name}` ルート、main_server の dispatch を `host.trigger` で対応プラグインへ転送 |
-| `plugin/server/application/plugins/lifecycle_service.py` | プラグイン停止時に `clear_plugin_tools` を呼ぶ |
+| プラグインが動いていない | 起動します。ツールのあるプラグインは待機しないので、`activation = "on_demand"` は効きません |
+| プロジェクトが「開発中」になっている（**プラグイン工房**にあるスイッチ。N.E.K.O のタスクエージェントである使い魔が書いたプロジェクトでは、最初からオン）。ログ：`the plugin is in development` | オフにします。動いているプラグインはリロードされ、ツールが登録されます |
+| その名前を、ほかのプラグインか組み込みツールが使っている。ログ：`cross-source overwrite refused` | 別の名前にします |
+| `timeout` が 300 を超えている。`@llm_tool` と `register_llm_tool` は、何も言わずに受け付ける。ログ：`status=422` | 300 以下にします |
+| `role` のキャラクターが存在しない。ログ：`status=404` | 名前を直します |
+| N.E.K.O がまだ起動中だった、またはキャラクターが一人も読み込まれていなかった。ログ：`register_remote_tool HTTP error`、または `failed_roles=[]` の付いた `rejected` | プラグインをリロードする：**その他 > リロード** |
+| `@llm_tool` が `PluginRouter` のメソッドに付いている | プラグインクラスに移します |
+| `permissions` に、`plugin.toml` で宣言していないものがある。プラグインのログに `Entry not registered` と出る | 宣言するか、取り除きます |
+| 音声セッションがすでに始まっていた。Gemini Live では、使えるツールが開始時に決まる | 音声セッションを始め直します |
+| チャットのモデルがツールに対応していない | 別のモデルを選びます |
+
+普通の `def` と 300 を超える `timeout` は、`neko-plugin check` がエラーとして知らせます。ルーターに付けたツールは知らせません。
+
+**登録されているのに、使ってくれないとき：** `description` を見直します。いつ使うのかを、ユーザーが使いそうな言葉で書いてください。
+
+**使ってくれるのに、毎回失敗するとき：** ログでは、ツールは `__llm_tool__` のあとに名前を付けた形で出てきます。プラグインのログ（**プラグイン診断 > ログ**）に出るのは、`error_type=TypeError` のようなエラーの種類だけです。メッセージは、**開発者センター > サーバーログ** の `llm_tool_callback exception` のあとにあります。
+
+## 制限 {#limits}
+
+| 制限 | 値 |
+|---|---|
+| `timeout` | 0 より大きく 300 秒以下。既定は 30 |
+| テキストチャット | 一回の返信につき、ツールの呼び出しは 3 ラウンドまで。同時に行った複数の呼び出しは、合わせて 1 ラウンドと数えます。そのあとは、ツールなしで答えることになります |
+| 音声セッション | 全ツール合わせて、15 秒間に 4 回まで。それを超えた呼び出しは実行されず、キャラクターには呼び出しをやめるよう伝わります |
+
+- 一度の呼び出しで十分な情報を返してください。小さな呼び出しを何度も重ねると、途中で打ち切られます。
+- ツールが動いている間、キャラクターは待っています。時間切れになるとメソッドはキャンセルされるので、後始末は `finally` で行ってください。
+- 時間のかかる作業は[バックグラウンド処理](./runtime-model#background-work)として始め、`{"status": "started"}` のような値を返しておき、結果は [push_message](./push-message) で知らせます。メソッドにはキャラクターがわからないので、[プッシュが誰に届くか](./push-message#who-receives-it)を確認してください。
+- そうしたプッシュから始まった返信で、キャラクターが既定で使えるのは、自分のプラグインのツールと、組み込みの検索ツール二つだけです。[プッシュで使えるツール](./push-message#which-tools-a-push-may-use)を参照してください。
+- メソッドの中で処理をブロックしないでください。[イベントループとブロッキング呼び出し](./runtime-model#event-loops-and-blocking-calls)を参照してください。
+
+N.E.K.O のサーバー間の HTTP の取り決めは、[ランタイムツール API](/ja/api/rest/tools)にあります。プラグインからは使えません。リクエストは拒否されます。

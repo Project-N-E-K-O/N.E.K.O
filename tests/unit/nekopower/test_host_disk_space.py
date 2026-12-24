@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI
 
@@ -649,3 +649,15 @@ async def test_the_console_is_told_which_disks_are_low(hosts, tmp_path, disks):
             {"disk": "D:", "free": GIB, "level": "blocked", "data": False, "projects": ["shop"]},
             {"disk": "C:", "free": 4 * GIB, "level": "low", "data": True, "projects": []},
         ]
+
+
+async def test_work_said_in_the_agency_without_room_fails_there_and_she_is_not_told(hosts, tmp_path, disks):
+    host = _host(hosts, tmp_path, lambda spec: ScriptedLLM([_report()]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    disks.data = 2 * GIB
+    # The user is told, as what they sent is refused: not she, and not by nothing.
+    with pytest.raises(ValueError, match="no_room"):
+        await host.commission_in_session(sid, "sort the list by weight")
+    (ended,) = await host.ledger.select(session_id=sid)
+    assert ended.status == "failed" and ended.status_reason == "nothing can do this: too little room on C:"
+    assert await outbox(host, "correction") == []

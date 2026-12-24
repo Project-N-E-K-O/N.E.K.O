@@ -395,6 +395,7 @@ def deliver_builtin_followup(
 
     ``created_at`` is when the check started (wall clock, as ``clock``).
     """
+    from config.prompts.prompts_sys import _loc
     from config.prompts.prompts_toolkit import (
         TOOLKIT_FOLLOWUP_TEXTS,
         TOOLKIT_SOURCE_NAME,
@@ -429,7 +430,7 @@ def deliver_builtin_followup(
     if reason is None:
         return "nothing_to_do"
     locale = toolkit_prompt_locale(lang)
-    text = TOOLKIT_FOLLOWUP_TEXTS[locale][reason]
+    text = _loc(TOOLKIT_FOLLOWUP_TEXTS, locale)[reason]
     coalesce_key = f"toolkit:turn_check:{user_turn_serial}"
     callback = {
         "event": "agent_task_callback",
@@ -475,8 +476,8 @@ async def handle_builtin_turn_check_event(
     session_manager_getter: Callable[[str], Any],
 ) -> str:
     """A ``builtin`` verdict the agent process handed back (NekoPower on)."""
-    lanlan_name = str(event.get("lanlan_name") or "")
-    mgr = session_manager_getter(lanlan_name) if lanlan_name else None
+    character_name = str(event.get("lanlan_name") or "")
+    mgr = session_manager_getter(character_name) if character_name else None
     raw_created = event.get("created_at")
     try:
         created_at = float(raw_created) if raw_created is not None else None
@@ -489,5 +490,5 @@ async def handle_builtin_turn_check_event(
         user_turn_serial=event.get("user_turn_serial"),
         created_at=created_at,
     )
-    logger.info("[ToolkitTurnCheck] handoff lanlan=%s outcome=%s", lanlan_name, outcome)
+    logger.info("[ToolkitTurnCheck] handoff lanlan=%s outcome=%s", character_name, outcome)
     return outcome

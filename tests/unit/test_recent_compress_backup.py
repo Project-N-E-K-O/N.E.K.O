@@ -18,6 +18,7 @@ import pytest
 
 from utils.llm_client import AIMessage, HumanMessage, SystemMessage, messages_from_dict
 from tests.fastapi_routes import iter_routes
+from tests.support.loop_waits import wait_until
 
 
 def _history(n: int):
@@ -168,11 +169,7 @@ async def test_release_drains_inflight_process_and_fences_engine_recreation():
                 )
             )
 
-            async def _wait_for_hold():
-                while not memory_server.review.is_character_publication_held(name):
-                    await asyncio.sleep(0)
-
-            await asyncio.wait_for(_wait_for_hold(), timeout=1)
+            await wait_until(lambda: memory_server.review.is_character_publication_held(name), 1, poll=0)
             assert memory_server.runtime._is_character_engine_admitted(name)
             assert "disposed" not in order
             finish_write.set()
@@ -332,7 +329,7 @@ async def test_admission_lease_survives_a_hold_flip_through_the_real_middleware(
     own task, so it cannot show whether Starlette's middleware task spawn
     carries the lease downstream. Drive a real ASGI stack instead.
     """
-    import httpx
+    import httpx2 as httpx
     from fastapi import FastAPI
 
     from app import memory_server
@@ -579,18 +576,30 @@ def test_every_memory_server_background_spawn_is_drainable():
         # Process-lifetime loops + embedding bootstrap belong to no character;
         # release must not and cannot cancel them.
         ("runtime.py", "ensure_memory_server_runtime_initialized"),
-        # Register by character in compress_backup_tasks for cancel_character_derived_tasks to drain.
+    }
+    expected_registry_spawns = {
+        # Background recent-history review: registered in correction_tasks and
+        # drained by CharacterTaskRegistry.cancel_and_drain.
+        ("review.py", "maybe_spawn_review"),
+        # Background compression: registered in compress_backup_tasks and
+        # drained by CharacterTaskRegistry.cancel_and_drain.
         ("review.py", "_on_compress_done"),
-        # Weekly introspection: registered by character in review.introspection_tasks,
-        # drained the same way (test_character_release_cancels_a_running_introspection).
+        # Weekly introspection: registered in introspection_tasks and drained
+        # the same way (test_character_release_cancels_a_running_introspection).
         ("refine_loops.py", "_run_introspection_tick"),
-        # Periodic persona/reflection/scoped refine runs: registered by character in
-        # their respective refine task registries, drained by cancel_character_derived_tasks.
+        # Periodic persona/reflection/scoped refine runs: registered via
+        # CharacterTaskKind in their respective single-slot task maps.
         ("refine_loops.py", "_run_tracked_refine_character"),
-        # Daily pinned-section check: registered by character in
-        # review.pinned_review_tasks, drained the same way
-        # (test_a_release_cancels_a_check_waiting_on_the_model).
+        # Daily pinned-section check: registered in pinned_review_tasks and
+        # drained by CharacterTaskRegistry.cancel_and_drain.
         ("evidence_loops.py", "_review_pinned_facts"),
+    }
+    no_raw_create_task_modules = {
+        "review.py",
+        "post_turn.py",
+        "refine_loops.py",
+        "evidence_loops.py",
+        "long_term_sync.py",
     }
 
     def _callee_name(node):
@@ -600,6 +609,9 @@ def test_every_memory_server_background_spawn_is_drainable():
     tracked: set[tuple[str, str]] = set()
     untracked: set[tuple[str, str]] = set()
     durable_callers: set[tuple[str, str]] = set()
+    registry_spawned: set[tuple[str, str]] = set()
+    detached_spawners: set[tuple[str, str]] = set()
+    raw_create_tasks_in_character_modules: set[tuple[str, str]] = set()
     for source_path in sorted(Path(memory_server_package.__file__).parent.glob("*.py")):
         tree = ast.parse(source_path.read_text(encoding="utf-8"))
         parents: dict[ast.AST, ast.AST] = {}
@@ -621,9 +633,16 @@ def test_every_memory_server_background_spawn_is_drainable():
             if not isinstance(node, ast.Call):
                 continue
             key = (source_path.name, enclosing.get(node, "<module>"))
-            if _callee_name(node) == "_spawn_outbox_op":
+            callee = _callee_name(node)
+            if callee == "_spawn_outbox_op":
                 durable_callers.add(key)
-            if _callee_name(node) != "_spawn_background_task":
+            elif callee == "spawn_for_character":
+                registry_spawned.add(key)
+            elif callee == "spawn_detached_task":
+                detached_spawners.add(key)
+            elif callee == "create_task" and source_path.name in no_raw_create_task_modules:
+                raw_create_tasks_in_character_modules.add(key)
+            if callee != "_spawn_background_task":
                 continue
             parent = parents.get(node)
             if isinstance(parent, ast.Call) and _callee_name(parent) == (
@@ -634,6 +653,12 @@ def test_every_memory_server_background_spawn_is_drainable():
                 untracked.add(key)
 
     assert untracked == covered_elsewhere
+    assert registry_spawned == expected_registry_spawns
+    assert detached_spawners == {
+        ("runtime.py", "_spawn_background_task"),
+        ("task_registry.py", "_spawn_detached"),
+    }
+    assert raw_create_tasks_in_character_modules == set()
     assert ("routes.py", "api_reflect") in tracked
     assert ("outbox_infra.py", "_spawn_outbox_op") in tracked
     assert ("outbox_infra.py", "_schedule_resumed_outbox_replay") in tracked
@@ -906,7 +931,7 @@ async def test_release_gives_up_when_the_settle_lock_is_held_too_long():
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_release_without_a_hold_keeps_post_turn_work_alive():
-    """Cloudsave / unsubscribe leave the character alive and take no hold.
+    """Cloud downloads leave the character alive and take no publication hold.
 
     Cancelling its background work there buys nothing (nothing stops the next
     one from spawning) and can cut an outbox op short before its done marker.
@@ -1103,11 +1128,7 @@ async def test_release_cancels_post_turn_tasks_before_draining_requests():
                 )
             )
 
-            async def _wait_for_post_turn_cancel():
-                while not post_turn_task.cancelled():
-                    await asyncio.sleep(0)
-
-            await asyncio.wait_for(_wait_for_post_turn_cancel(), timeout=1)
+            await wait_until(post_turn_task.cancelled, 1, poll=0)
             # Background tasks are dead, but foreground writes still run and the engine is unreleased.
             assert memory_server.runtime._active_character_requests.get(name) == 1
             fake_time_manager.dispose_engine.assert_not_called()
@@ -1177,7 +1198,7 @@ async def test_release_gives_up_instead_of_disposing_after_the_caller_timeout():
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_release_without_a_publication_hold_never_waits_for_new_writes():
-    """Cloudsave / unsubscribe take no hold, so nothing stops new admissions.
+    """Cloud downloads take no publication hold, so new requests can enter.
 
     Draining there would just burn the whole budget and report failure while the
     caller goes on deleting storage — worse than releasing the handles at once.
@@ -1248,11 +1269,7 @@ async def test_release_skips_dispose_when_claim_withdrawn_while_draining():
                 )
             )
 
-            async def _wait_for_hold():
-                while not memory_server.review.is_character_publication_held(name):
-                    await asyncio.sleep(0)
-
-            await asyncio.wait_for(_wait_for_hold(), timeout=1)
+            await wait_until(lambda: memory_server.review.is_character_publication_held(name), 1, poll=0)
             # Compensation after main-process 5s timeout: retract the declaration and reopen admission.
             await memory_server.review.release_character_derived_task_admission_claim(
                 name, claim_token,
@@ -1805,7 +1822,7 @@ def deferred_history(tmp_path, monkeypatch):
     monkeypatch.setattr(gates, "_persist_maint_state_locked", MagicMock())
     monkeypatch.setattr(long_term_sync, "queue_capture", MagicMock())
     settle = partial(
-        manager.update_history, lanlan_name=name, defer_summary=True,
+        manager.update_history, character_name=name, defer_summary=True,
         on_compress_done=review._on_compress_done,
     )
     return name, manager, settle
@@ -2992,9 +3009,9 @@ async def test_stale_deadletter_callback_does_not_trim_new_identity(tmp_path):
     }
     real_amutate = memory_server.gates._amutate_maint_state
 
-    async def _switch_identity_before_locked_mutation(lanlan_name, mutator):
+    async def _switch_identity_before_locked_mutation(character_name, mutator):
         recent_file.activate_recent_paths([recent_path])
-        return await real_amutate(lanlan_name, mutator)
+        return await real_amutate(character_name, mutator)
 
     fake_mgr = MagicMock()
     fake_mgr.enforce_hard_cap = AsyncMock()
@@ -3036,13 +3053,13 @@ async def test_stale_failure_cannot_overwrite_new_generation_backoff(tmp_path):
     real_amutate = memory_server.gates._amutate_maint_state
     calls = 0
 
-    async def _delay_first_write(lanlan_name, mutator):
+    async def _delay_first_write(character_name, mutator):
         nonlocal calls
         calls += 1
         if calls == 1:
             old_reached_write.set()
             await release_old_write.wait()
-        return await real_amutate(lanlan_name, mutator)
+        return await real_amutate(character_name, mutator)
 
     with patch.object(
         memory_server.gates, "_amutate_maint_state", side_effect=_delay_first_write,

@@ -38,16 +38,17 @@
                 <h2 class="nk-page-header__title" data-i18n="api.settings">AI 服务</h2>
                 <div class="neko-window-controls">
                     <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
-                        <span class="neko-window-pin-icon" aria-hidden="true"></span>
+                        <svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>
                     </button>
                     <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
-                        <span class="neko-window-minimize-icon"></span>
+                        <svg class="nk-icon nk-icon--sm neko-window-minimize-icon" data-nk-icon="win-min" aria-hidden="true"></svg>
                     </button>
                     <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
-                        <span class="neko-window-maximize-icon"></span>
+                        <span class="neko-window-maximize-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm neko-window-max-shape" data-nk-icon="win-max" aria-hidden="true"></svg><svg class="nk-icon nk-icon--sm neko-window-restore-shape" data-nk-icon="win-restore" aria-hidden="true"></svg></span>
                     </button>
-                    <button class="close-btn" onclick="closeSettingsPage()" data-i18n-title="common.close" data-i18n-aria="common.close" aria-label="关闭"><img
-                            src="/static/icons/close_button.png" data-i18n-alt="common.close" draggable="false"></button>
+                    <button class="close-btn" onclick="closeSettingsPage()" data-i18n-title="common.close" data-i18n-aria="common.close" aria-label="关闭">
+                        <svg class="nk-icon nk-icon--sm neko-window-close-icon" data-nk-icon="x" aria-hidden="true"></svg>
+                    </button>
                 </div>
             </div>
             <!-- 每一屏的标题行（返回、标题）：在滚动区外面，内容怎么滚它都在。首屏没有（api_key_home.js 往里放，样式表按现在是哪一屏藏） -->
@@ -72,7 +73,7 @@
                                 <span class="ai-block__icon" data-ai-icon="wave" aria-hidden="true"></span>
                                 <span id="ai-core-title" data-i18n="api.ai.card.voice">语音模型</span>
                                 <div class="tooltip-container">
-                                    <span class="tooltip-icon" tabindex="0" role="img" aria-labelledby="ai-core-title" aria-describedby="ai-core-tip">?</span>
+                                    <span class="tooltip-icon" tabindex="0" role="img" aria-labelledby="ai-core-title" aria-describedby="ai-core-tip"><svg class="nk-icon" data-nk-icon="help" aria-hidden="true"></svg></span>
                                     <div class="tooltip-content" popover="manual">
                                         <div id="ai-core-tip" class="tooltip-scroll-content">
                                             <strong data-i18n="api.coreApiTitle">语音模型供应商负责语音对话：</strong><br>
@@ -123,7 +124,7 @@
                             <span class="ai-block__icon" data-ai-icon="chat" aria-hidden="true"></span>
                             <span id="ai-assist-title" data-i18n="api.ai.card.general">通用模型</span>
                             <div class="tooltip-container">
-                                <span class="tooltip-icon" tabindex="0" role="img" aria-labelledby="ai-assist-title" aria-describedby="ai-assist-tip">?</span>
+                                <span class="tooltip-icon" tabindex="0" role="img" aria-labelledby="ai-assist-title" aria-describedby="ai-assist-tip"><svg class="nk-icon" data-nk-icon="help" aria-hidden="true"></svg></span>
                                 <div class="tooltip-content" popover="manual">
                                     <div id="ai-assist-tip" class="tooltip-scroll-content">
                                         <strong data-i18n="api.assistApiTitle">通用模型供应商负责聊天、记忆整理和使魔：</strong><br>
@@ -214,8 +215,8 @@
                     <!-- ============ Area 3: API Key Book (Collapsible) ============ -->
                     <div id="key-book-section" class="section nk-card ai-block ai-fold" data-ai-view="advanced">
                         <button id="key-book-toggle-btn" onclick="toggleKeyBook()">
-                            <img src="/static/icons/dropdown_arrow.png" data-i18n-alt="common.expand" class="dropdown-icon">
                             <span data-i18n="api.keyBookTitle">API 管理簿</span>
+                            <svg class="nk-icon ai-fold-caret" data-nk-icon="chev-down" aria-hidden="true"></svg>
                         </button>
                         <!-- 收着还是开着，api_key_settings.js 看的是这里内联的 display，不要换成 hidden 或类名 -->
                         <div id="key-book-options" style="display: none;">
@@ -230,8 +231,8 @@
 
                     <section id="subscriptions-settings" class="section nk-card ai-block ai-fold" aria-labelledby="subscriptions-toggle-btn" data-ai-view="plans">
                         <button type="button" id="subscriptions-toggle-btn" aria-expanded="false" aria-controls="subscriptions-options">
-                            <img src="/static/icons/dropdown_arrow.png" alt="" class="dropdown-icon">
                             <span data-i18n="api.subscriptions.title">订阅与套餐</span>
+                            <svg class="nk-icon ai-fold-caret" data-nk-icon="chev-down" aria-hidden="true"></svg>
                         </button>
                         <div id="subscriptions-options" hidden>
                             <p data-i18n="api.subscriptions.description">登录或填好一个订阅后，勾选要交给它的功能并打开开关，这些功能就改用订阅额度；关掉就回到原来的设置。原来的设置不会被改动。「按功能单独指定模型」里单独指定好的功能优先于订阅。</p>
@@ -262,9 +263,8 @@
                     <!-- ============ Area 4: Custom API Section ============ -->
                     <div id="custom-api-section" class="nk-card ai-block ai-fold" data-ai-view="advanced">
                         <button id="custom-api-toggle-btn" onclick="toggleCustomApiSection()">
-                            <img src="/static/icons/dropdown_arrow.png" data-i18n-alt="common.expand"
-                                class="dropdown-icon">
                             <span data-i18n="api.customApiConfig">按功能单独指定模型（进阶）</span>
+                            <svg class="nk-icon ai-fold-caret" data-nk-icon="chev-down" aria-hidden="true"></svg>
                         </button>
                         <!-- 同上：收着还是开着看的是内联的 display -->
                         <div id="custom-api-options" style="display: none;">
@@ -291,11 +291,14 @@
                             <!-- 自定义API折叠容器 -->
                             <div id="custom-api-container" class="custom-api-container" style="display: none;">
 
-                                <!-- 清空自定义API按钮 -->
-                                <div class="clear-custom-api-wrapper">
-                                    <button type="button" id="clearCustomApiBtn" class="clear-custom-api-btn" onclick="clearCustomApi()">
-                                        <span data-i18n="api.clearCustomApi">清空单独指定的模型</span>
-                                    </button>
+                                <!-- 最上面一行：脚本把「测试单独指定的模型」和十二个小灯插在「清空」前面 -->
+                                <div class="custom-api-actions">
+                                    <!-- 清空自定义API按钮 -->
+                                    <div class="clear-custom-api-wrapper">
+                                        <button type="button" id="clearCustomApiBtn" class="clear-custom-api-btn" onclick="clearCustomApi()">
+                                            <span data-i18n="api.clearCustomApi">清空单独指定的模型</span>
+                                        </button>
+                                    </div>
                                 </div>
 
                                 <!-- 聊天模型 -->
@@ -303,12 +306,9 @@
                                     <button type="button" class="model-header" onclick="toggleModelConfig('conversation')"
                                         aria-controls="conversation-model-content" aria-expanded="false">
                                         <span class="model-title">
-                                            <img src="/static/icons/correction_model_icon.png"
-                                                data-i18n-alt="api.conversationModelConfig"
-                                                class="model-title-icon">
                                             <span data-i18n="api.conversationModelConfig">聊天模型</span>
                                         </span>
-                                        <span class="toggle-icon">▼</span>
+                                        <span class="toggle-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
                                     </button>
                                     <div id="conversation-model-content" class="model-content">
                                         <div class="field-row">
@@ -352,11 +352,9 @@
                                     <button type="button" class="model-header" onclick="toggleModelConfig('memory')"
                                         aria-controls="memory-model-content" aria-expanded="false">
                                         <span class="model-title">
-                                            <img src="/static/icons/summary_model_icon.png"
-                                                data-i18n-alt="api.summaryModelConfig" class="model-title-icon">
                                             <span data-i18n="api.summaryModelConfig">记忆整理（大模型）</span>
                                         </span>
-                                        <span class="toggle-icon">▼</span>
+                                        <span class="toggle-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
                                     </button>
                                     <div id="memory-model-content" class="model-content">
                                         <div class="field-row">
@@ -390,11 +388,9 @@
                                     <button type="button" class="model-header" onclick="toggleModelConfig('recognition')"
                                         aria-controls="recognition-model-content" aria-expanded="false">
                                         <span class="model-title">
-                                            <img src="/static/icons/emotion_model_icon.png"
-                                                data-i18n-alt="api.emotionModelConfig" class="model-title-icon">
                                             <span data-i18n="api.emotionModelConfig">识别模型（小模型）</span>
                                         </span>
-                                        <span class="toggle-icon">▼</span>
+                                        <span class="toggle-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
                                     </button>
                                     <div id="recognition-model-content" class="model-content">
                                         <div class="field-row">
@@ -428,11 +424,9 @@
                                     <button type="button" class="model-header" onclick="toggleModelConfig('decision')"
                                         aria-controls="decision-model-content" aria-expanded="false">
                                         <span class="model-title">
-                                            <img src="/static/icons/model_type_icon.png"
-                                                data-i18n-alt="api.decisionModelConfig" class="model-title-icon">
                                             <span data-i18n="api.decisionModelConfig">决策模型（专用接口）</span>
                                         </span>
-                                        <span class="toggle-icon">▼</span>
+                                        <span class="toggle-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
                                     </button>
                                     <div id="decision-model-content" class="model-content">
                                         <div class="field-row">
@@ -450,7 +444,7 @@
                                             <label for="decisionModelId" data-i18n="api.modelId">模型ID</label>
                                             <input type="text" id="decisionModelId"
                                                 data-i18n-placeholder="api.modelExamplePlaceholder"
-                                                placeholder="e.g., decision-model, gemini-decision-1, gpt-6-luna" value="">
+                                                placeholder="e.g., decision-model, gemini-decision-2, gpt-6-luna" value="">
                                         </div>
                                         <div class="field-row">
                                             <label for="decisionModelApiKey" data-i18n="api.apiKey">API Key</label>
@@ -466,11 +460,9 @@
                                     <button type="button" class="model-header" onclick="toggleModelConfig('omni')"
                                         aria-controls="omni-model-content" aria-expanded="false">
                                         <span class="model-title">
-                                            <img src="/static/icons/omni_model_icon.png"
-                                                data-i18n-alt="api.realtimeModelConfig" class="model-title-icon">
                                             <span data-i18n="api.realtimeModelConfig">实时语音（本地）</span>
                                         </span>
-                                        <span class="toggle-icon">▼</span>
+                                        <span class="toggle-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
                                     </button>
                                     <div id="omni-model-content" class="model-content">
                                         <div class="field-row">
@@ -506,11 +498,9 @@
                                     <button type="button" class="model-header" onclick="toggleModelConfig('tts')"
                                         aria-controls="tts-model-content" aria-expanded="false">
                                         <span class="model-title">
-                                            <img src="/static/icons/tts_model_icon.png"
-                                                data-i18n-alt="api.ttsModelConfig" class="model-title-icon">
                                             <span data-i18n="api.ttsModelConfig">语音合成</span>
                                         </span>
-                                        <span class="toggle-icon">▼</span>
+                                        <span class="toggle-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
                                     </button>
                                     <div id="tts-model-content" class="model-content">
                                         <div id="tts-clone-providers-hint" class="ai-note tts-clone-providers-hint">
@@ -576,7 +566,7 @@
                                                     href="https://docs.qq.com/aio/DQ1dDcU9rdURQTWJE?p=RLq03bnCUOGEIa8YwBS58H&amp;client_hint=0"
                                                     target="_blank" rel="noopener noreferrer"
                                                     class="gsv-tutorial-link">
-                                                    📄 <span data-i18n="api.gptsovitsTutorialDoc">教程文档</span>
+                                                    <svg class="nk-icon nk-icon--sm" data-nk-icon="file" aria-hidden="true"></svg><span data-i18n="api.gptsovitsTutorialDoc">教程文档</span>
                                                 </a>
                                             </div>
 
@@ -622,11 +612,9 @@
                                     <button type="button" class="model-header" onclick="toggleModelConfig('asr')"
                                         aria-controls="asr-model-content" aria-expanded="false">
                                         <span class="model-title">
-                                            <img src="/static/icons/mic_icon_on.png"
-                                                data-i18n-alt="api.asrModelConfig" class="model-title-icon">
                                             <span data-i18n="api.asrModelConfig">语音识别</span>
                                         </span>
-                                        <span class="toggle-icon">▼</span>
+                                        <span class="toggle-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
                                     </button>
                                     <div id="asr-model-content" class="model-content">
                                         <div class="field-row">
@@ -671,11 +659,9 @@
                                     <button type="button" class="model-header" onclick="toggleModelConfig('agent-advanced')"
                                         aria-controls="agent-advanced-model-content" aria-expanded="false">
                                         <span class="model-title">
-                                            <img src="/static/icons/correction_model_icon.png"
-                                                data-i18n-alt="api.agentAdvancedApiConfigTitle" class="model-title-icon">
                                             <span data-i18n="api.agentAdvancedApiConfigTitle">使魔模型·高级</span>
                                         </span>
-                                        <span class="toggle-icon">▼</span>
+                                        <span class="toggle-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
                                     </button>
                                     <div id="agent-advanced-model-content" class="model-content">
                                         <div class="field-row">
@@ -712,11 +698,9 @@
                                     <button type="button" class="model-header" onclick="toggleModelConfig('agent')"
                                         aria-controls="agent-model-content" aria-expanded="false">
                                         <span class="model-title">
-                                            <img src="/static/icons/correction_model_icon.png"
-                                                data-i18n-alt="api.agentApiConfigTitle" class="model-title-icon">
                                             <span data-i18n="api.agentApiConfigTitle">使魔模型·通用</span>
                                         </span>
-                                        <span class="toggle-icon">▼</span>
+                                        <span class="toggle-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
                                     </button>
                                     <div id="agent-model-content" class="model-content">
                                         <div class="field-row">
@@ -753,11 +737,9 @@
                                     <button type="button" class="model-header" onclick="toggleModelConfig('agent-small')"
                                         aria-controls="agent-small-model-content" aria-expanded="false">
                                         <span class="model-title">
-                                            <img src="/static/icons/correction_model_icon.png"
-                                                data-i18n-alt="api.agentSmallApiConfigTitle" class="model-title-icon">
                                             <span data-i18n="api.agentSmallApiConfigTitle">使魔模型·小型</span>
                                         </span>
-                                        <span class="toggle-icon">▼</span>
+                                        <span class="toggle-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
                                     </button>
                                     <div id="agent-small-model-content" class="model-content">
                                         <div class="field-row">
@@ -793,12 +775,9 @@
                                 <div class="model-config-container">
                                     <button type="button" class="model-header" onclick="toggleModelConfig('game')" aria-expanded="false" aria-controls="game-model-content">
                                         <span class="model-title">
-                                            <img src="/static/icons/correction_model_icon.png"
-                                                data-i18n-alt="api.gameModelsConfig"
-                                                class="model-title-icon">
                                             <span data-i18n="api.gameModelsConfig">小游戏模型</span>
                                         </span>
-                                        <span class="toggle-icon">▼</span>
+                                        <span class="toggle-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
                                     </button>
                                     <div id="game-model-content" class="model-content">
                                         <div class="nested-model-config-container">
@@ -806,7 +785,7 @@
                                                 <span class="model-title">
                                                     <span data-i18n="api.gameMainModelConfig">小游戏聊天模型</span>
                                                 </span>
-                                                <span class="toggle-icon">▼</span>
+                                                <span class="toggle-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
                                             </button>
                                             <div id="game-main-model-content" class="model-content nested-model-content">
                                                 <div class="field-row">
@@ -839,7 +818,7 @@
                                                 <span class="model-title">
                                                     <span data-i18n="api.gameSummaryModelConfig">小游戏记忆模型</span>
                                                 </span>
-                                                <span class="toggle-icon">▼</span>
+                                                <span class="toggle-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
                                             </button>
                                             <div id="game-summary-model-content" class="model-content nested-model-content">
                                                 <div class="field-row">
@@ -872,7 +851,7 @@
                                                 <span class="model-title">
                                                     <span data-i18n="api.gameRecognitionModelConfig">小游戏识别模型</span>
                                                 </span>
-                                                <span class="toggle-icon">▼</span>
+                                                <span class="toggle-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
                                             </button>
                                             <div id="game-recognition-model-content" class="model-content nested-model-content">
                                                 <div class="field-row">
@@ -911,11 +890,9 @@
                                     <button type="button" class="model-header" onclick="toggleModelConfig('image')"
                                         aria-controls="image-model-content" aria-expanded="false">
                                         <span class="model-title">
-                                            <img src="/static/icons/vision_model_icon.png"
-                                                data-i18n-alt="api.imageModelConfig" class="model-title-icon">
                                             <span data-i18n="api.imageModelConfig">图片生成</span>
                                         </span>
-                                        <span class="toggle-icon">▼</span>
+                                        <span class="toggle-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="chev-down" aria-hidden="true"></svg></span>
                                     </button>
                                     <div id="image-model-content" class="model-content">
                                         <div class="field-row">
@@ -961,8 +938,7 @@
                     <!-- data-in-app-window：本地插件面板入口，由 api_key_settings.js 以应用内窗口
                          （neko_plugin_dashboard）打开，不走外链拦截器的系统浏览器路径 -->
                     <a class="plugin-model-settings-link" href="/api/agent/user_plugin/dashboard?page=model-api" target="_blank" rel="noopener"
-                        id="plugin-api-settings-link" data-in-app-window="true"
-                        data-i18n="api.pluginApiSettings">Plugin API 设置 ↗</a>
+                        id="plugin-api-settings-link" data-in-app-window="true"><span data-i18n="api.pluginApiSettings">Plugin API 设置</span><svg class="nk-icon nk-icon--sm" data-nk-icon="external" aria-hidden="true"></svg></a>
                         </div>
                     </div>
                 </div>
@@ -973,7 +949,7 @@
         <!-- 弹出式警告 -->
         <div id="warning-modal" class="modal-overlay" onclick="closeWarningModal()">
             <div class="modal-warning" onclick="event.stopPropagation()">
-                <h3 data-i18n="api.apiKeyChangeWarning.title">⚠️ 重要提醒</h3>
+                <h3 class="modal-warning__title"><svg class="nk-icon" data-nk-icon="warning" aria-hidden="true"></svg><span data-i18n="api.apiKeyChangeWarning.title">重要提醒</span></h3>
                 <div id="warning-modal-affected" hidden>
                     <p data-i18n="api.apiKeyChangeWarning.affectedVoices">保存后，这些角色现在的音色就用不了了，会被清空，需要重新选：</p>
                     <ul id="warning-modal-names" class="modal-warning__names"></ul>
@@ -1000,7 +976,7 @@
             <header class="api-guide-header">
                 <h2 data-i18n="api.newbieRecommendTitle">新手推荐</h2>
                 <form method="dialog">
-                    <button type="submit" class="api-guide-close" data-i18n-aria="common.close" aria-label="关闭" autofocus></button>
+                    <button type="submit" class="api-guide-close" data-i18n-aria="common.close" aria-label="关闭" autofocus><svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg></button>
                 </form>
             </header>
             <div class="api-guide-content">
@@ -1038,9 +1014,9 @@
         <!-- 清空自定义API确认弹窗 -->
         <div id="clear-custom-api-modal" class="modal-overlay" onclick="closeClearCustomApiModal()">
             <div class="modal-warning" onclick="event.stopPropagation()">
-                <h3 data-i18n="api.clearCustomApiConfirmTitle">⚠️ 确认清空</h3>
+                <h3 class="modal-warning__title"><svg class="nk-icon" data-nk-icon="warning" aria-hidden="true"></svg><span data-i18n="api.clearCustomApiConfirmTitle">确认清空</span></h3>
                 <p data-i18n="api.clearCustomApiConfirm">确定要清空所有按功能单独指定的模型吗？这会清除这里填写的所有 API Key、模型 ID、URL，并取消勾选 GPT-SoVITS。</p>
-                <p class="modal-warning__caution" data-i18n="api.clearCustomApiSaveHint">⚠ 此操作仅清空页面上的配置内容，保存清空结果仍需点击下方的「保存设置」按钮。</p>
+                <p class="modal-warning__caution" data-i18n="api.clearCustomApiSaveHint">此操作仅清空页面上的配置内容，保存清空结果仍需点击下方的「保存设置」按钮。</p>
                 <div class="modal-buttons">
                     <button type="button" class="btn secondary" onclick="closeClearCustomApiModal()"
                         data-i18n="common.cancel">取消</button>
@@ -1068,6 +1044,10 @@
 
     <!-- Independent revision forces existing clients off the previously cached
          API-key settings script after a settings-display behavior change. -->
+    <script src="/static/js/api_key_settings/provider-dropdowns.js?v={{ static_asset_version }}"></script>
+    <script src="/static/js/api_key_settings/model-panels.js?v={{ static_asset_version }}"></script>
+    <script src="/static/js/api_key_settings/tooltips.js?v={{ static_asset_version }}"></script>
+    <script src="/static/js/api_key_settings/connectivity-indicators.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/api_key_settings.js?v={{ static_asset_version }}-api-key-mask-v10"></script>
     <script src="/static/js/asr_slot_settings.js?v={{ static_asset_version }}"></script>
 
@@ -1101,6 +1081,7 @@
     <script src="/static/tutorial/visual/petal-transition-controller.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/visual/highlight-controller.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/visual/controllers.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/neko-guide-core.iife.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/visual/resistance-controllers.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/operation-registry.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/settings-tour-flow.js?v={{ static_asset_version }}"></script>

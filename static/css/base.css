@@ -60,8 +60,7 @@ button img,
 .close-btn img,
 .close-page-btn img,
 .panel-close-btn img,
-.touch-config-close img,
-.chat-export-preview-close img {
+.touch-config-close img {
     -webkit-user-drag: none;
     user-select: none;
 }

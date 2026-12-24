@@ -52,7 +52,7 @@
               class="authoring-mono-input"
               :readonly="step === 1 || busy"
             />
-            <el-button :icon="FolderOpened" :disabled="step === 1 || busy" @click="pickParent">{{
+            <el-button :icon="FolderIcon" :disabled="step === 1 || busy" @click="pickParent">{{
               t('authoring.chooseFolder')
             }}</el-button>
           </div>
@@ -125,7 +125,7 @@
 
       <aside class="authoring-source-preview">
         <div class="authoring-panel-title">
-          <el-icon aria-hidden="true"><FolderOpened /></el-icon>
+          <el-icon aria-hidden="true"><FolderIcon /></el-icon>
           <span class="nk-capbox">{{ t('authoring.files') }}</span>
         </div>
         <pre class="authoring-source-tree">{{ fileTree }}</pre>
@@ -163,7 +163,8 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useLocalizedError } from '@/composables/useLocalizedError'
-import { FolderOpened } from '@element-plus/icons-vue'
+import { iconFolder } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import {
   createPluginProject,
   previewPluginProject,
@@ -175,6 +176,7 @@ import {
   type PluginProjectRequest,
 } from '@/api/pluginProjects'
 import { useProjectErrorMessage } from '@/composables/useAuthoringProjects'
+const FolderIcon = nekoElIcon(iconFolder)
 
 const props = defineProps<{ visible: boolean }>()
 const emit = defineEmits<{

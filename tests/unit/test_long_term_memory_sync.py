@@ -10,7 +10,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from memory.long_term_merge import merge_documents
@@ -49,6 +49,16 @@ def as_older_document(value):
 
 def local_state(owner):
     return owner.adapter.read_local(owner.binding, owner.runtime.writer.epoch())
+
+
+def _published_view_bytes(owner, *extra):
+    """Cleanup must not recreate the legacy file or change the native file set."""
+    assert not (owner.directory / FILES['archive']).exists()
+    paths = [owner.directory / filename for key, filename in FILES.items() if key != 'archive']
+    paths.extend((owner.directory / 'fact_archive').glob('*.json'))
+    paths.extend(owner.directory / name for name in extra)
+    paths.append(owner.adapter.local_path(owner.binding))
+    return {path: path.read_bytes() for path in paths}
 
 
 def cold_views(views, **rows_by_kind):
@@ -891,14 +901,14 @@ async def test_obsolete_inbox_is_removed_without_appending_replacement_events(ow
     await stage(owner, revision=2)
     assert await owner.native.consume(UID)
     await stage(owner, revision=1, leftover=True)
-    before = {filename: (owner.directory / filename).read_bytes() for filename in FILES.values()}
+    before = _published_view_bytes(owner)
     events = owner.directory / 'events.ndjson'
     original_events = events.read_bytes() if events.exists() else b''
     for _ in range(3):
         assert not await owner.native.consume(UID)
     assert not owner.adapter.incoming_path(UID).exists()
     assert (events.read_bytes() if events.exists() else b'') == original_events
-    assert before == {filename: (owner.directory / filename).read_bytes() for filename in FILES.values()}
+    assert before == _published_view_bytes(owner)
 
 
 @pytest.mark.asyncio
@@ -1278,6 +1288,20 @@ async def test_character_release_drains_capture_and_removes_pending_request(owne
     assert 'Neko' not in owner.native._capture_tasks
     assert 'Neko' not in owner.native._capture_requests
     assert owner.adapter.read_local(owner.binding, owner.runtime.writer.epoch()) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('queue', ['queue_capture', 'queue_capture_after_extraction'])
+async def test_capture_registers_through_the_current_task_tracker(owner, monkeypatch, queue):
+    """long_term_sync is first imported on demand. A tracker that happens to be stubbed at that moment
+    must not stay bound afterwards, or later captures run where a character release cannot find them."""
+    from app.memory_server import post_turn
+    track, tracked = post_turn._track_character_post_turn_task, []
+    monkeypatch.setattr(post_turn, '_track_character_post_turn_task',
+                        lambda name, task: tracked.append(name) or track(name, task))
+    getattr(owner.native, queue)('Neko')
+    assert tracked == ['Neko']
+    assert await post_turn.cancel_character_post_turn_tasks('Neko') == 1
 
 
 @pytest.mark.asyncio
@@ -2014,12 +2038,12 @@ async def test_failed_rollback_retains_journal_without_masking_write_error(owner
             raise original_error
         return write(path, *args, **kwargs)
     monkeypatch.setattr(owner.native, 'atomic_write_json', fail_write)
-    restore = owner.native.atomic_write_text
+    restore = owner.native.atomic_write_bytes
     def fail_restore(path, *args, **kwargs):
         if path.name == 'facts.json':
             raise OSError('synthetic rollback failure')
         return restore(path, *args, **kwargs)
-    monkeypatch.setattr(owner.native, 'atomic_write_text', fail_restore)
+    monkeypatch.setattr(owner.native, 'atomic_write_bytes', fail_restore)
     with pytest.raises(ValueError) as raised:
         await owner.native.consume(UID)
     if isinstance(original_error, OSError):
@@ -2436,21 +2460,21 @@ async def test_failed_rollback_blocks_reads_and_recovers_without_sync_authority(
     for row in payload['head']['document']['entries']:
         row['text'] = 'new incoming ' + row['kind']
     inbox.write_text(json.dumps(payload))
-    original_json, original_text = owner.native.atomic_write_json, owner.native.atomic_write_text
+    original_json, original_bytes = owner.native.atomic_write_json, owner.native.atomic_write_bytes
     def fail_new(path, *args, **kwargs):
         if path.name == 'reflections.json': raise OSError('ongoing write failure')
         return original_json(path, *args, **kwargs)
     def fail_rollback(path, *args, **kwargs):
         if path.name == 'persona.json': raise OSError('rollback failure')
-        return original_text(path, *args, **kwargs)
+        return original_bytes(path, *args, **kwargs)
     monkeypatch.setattr(owner.native, 'atomic_write_json', fail_new)
-    monkeypatch.setattr(owner.native, 'atomic_write_text', fail_rollback)
+    monkeypatch.setattr(owner.native, 'atomic_write_bytes', fail_rollback)
     with pytest.raises(Exception, match='long_term_memory_recovery_required'):
         await owner.native.consume_for_name('Neko')
     with pytest.raises(Exception, match='long_term_memory_recovery_required'):
         read_views(owner.directory)
     monkeypatch.setattr(owner.native, 'atomic_write_json', original_json)
-    monkeypatch.setattr(owner.native, 'atomic_write_text', original_text)
+    monkeypatch.setattr(owner.native, 'atomic_write_bytes', original_bytes)
     monkeypatch.setattr(owner.native, '_authority', lambda: None)
     assert await owner.native.consume_for_name('Neko') is False
     assert read_views(owner.directory) == before
@@ -2657,9 +2681,7 @@ async def test_archive_notice_cleanup_failure_retries_durably_without_reapplying
     journal = owner.directory / JOURNAL
     assert json.loads(journal.read_text(encoding='utf-8'))['phase'] == 'closed'
     assert read_views(owner.directory)['facts'][0]['id'] == 'f1'
-    before = {path: path.read_bytes() for path in [
-        *(owner.directory / name for name in FILES.values()), owner.directory / 'events.ndjson',
-        owner.directory / 'events_applied.json', owner.adapter.local_path(owner.binding)]}
+    before = _published_view_bytes(owner, 'events.ndjson', 'events_applied.json')
     assert await owner.native.consume_for_name('Neko') is False
     assert journal.is_file()
     assert owner.runtime.scheduler.local_memory_diagnostics(DOMAIN.key()) == ['long_term_archive_subject_unavailable']
@@ -2670,7 +2692,7 @@ async def test_archive_notice_cleanup_failure_retries_durably_without_reapplying
     assert await owner.native.consume_for_name('Neko') is False
     assert not journal.exists()
     assert scheduler.local_memory_diagnostics(DOMAIN.key()) == []
-    assert before == {path: path.read_bytes() for path in before}
+    assert before == _published_view_bytes(owner, 'events.ndjson', 'events_applied.json')
     owner.runtime.writer.check()
 
 
@@ -2760,9 +2782,7 @@ async def test_repeated_snapshot_restores_cleanup_marker_before_removing_inbox(o
     owner.runtime.scheduler.record_long_term_capture_error(DOMAIN.key(), owner.binding['generation'],
                                                           'long_term_archive_subject_unavailable')
     monkeypatch.setattr(owner.native, '_capture_scheduler', lambda _: owner.runtime.scheduler)
-    before = {path: path.read_bytes() for path in [
-        *(owner.directory / name for name in FILES.values()), owner.directory / '.long_term_generation',
-        owner.adapter.local_path(owner.binding)]}
+    before = _published_view_bytes(owner, '.long_term_generation')
     attempts = []
     original_clear = owner.runtime.scheduler.clear_archive_subject_error
     def denied_clear(*args):
@@ -2793,7 +2813,7 @@ async def test_repeated_snapshot_restores_cleanup_marker_before_removing_inbox(o
     assert await owner.native.consume_for_name('Neko') is False
     assert not journal.exists()
     assert owner.runtime.scheduler.local_memory_diagnostics(DOMAIN.key()) == []
-    assert before == {path: path.read_bytes() for path in before}
+    assert before == _published_view_bytes(owner, '.long_term_generation')
 
 
 @pytest.mark.asyncio
@@ -2833,16 +2853,14 @@ async def test_committed_snapshot_cleanup_survives_crash_before_inbox_removal(ow
     owner.native._recover_snapshot('Neko')
     assert journal.is_file()
     assert owner.runtime.scheduler.local_memory_diagnostics(DOMAIN.key()) == ['long_term_archive_subject_unavailable']
-    before = {path: path.read_bytes() for path in [
-        *(owner.directory / name for name in FILES.values()), owner.directory / '.long_term_generation',
-        owner.adapter.local_path(owner.binding)]}
+    before = _published_view_bytes(owner, '.long_term_generation')
     def no_reapply(*args, **kwargs):
         pytest.fail('A committed snapshot must not be written again')
     monkeypatch.setattr(owner.native, 'atomic_write_json', no_reapply)
     assert await owner.native.consume(UID)
     assert not inbox.exists() and not journal.exists()
     assert owner.runtime.scheduler.local_memory_diagnostics(DOMAIN.key()) == []
-    assert before == {path: path.read_bytes() for path in before}
+    assert before == _published_view_bytes(owner, '.long_term_generation')
 
 
 @pytest.mark.asyncio
@@ -2989,6 +3007,163 @@ def test_archived_entries_of_an_older_snapshot_become_listings_without_shard_wri
     exported = export_document(result, 3000)
     assert exported['entries'] == []
     assert cold_ids(exported) == {f'archived-{i}' for i in range(ARCHIVE_FILE_MAX_ENTRIES + 1)} | {'old-private'}
+
+
+async def _stage_archived_facts(owner):
+    """A searchable age archive is distinct from a cold retirement."""
+    await stage(owner)
+    path = owner.adapter.incoming_path(UID)
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    fact = next(row for row in payload['head']['document']['entries'] if row['kind'] == 'fact')
+    fact['metadata'].update(archived=True, archivedAt=1500, absorbed=True)
+    atomic_write_json(path, payload)
+    return payload
+
+
+@pytest.mark.asyncio
+async def test_download_publishes_searchable_shards_before_recall_and_replay(owner):
+    from memory.archive_shards import fact_archive_file_paths, fact_archive_shard_relatives
+    from memory.hybrid_recall import _aload_archive_facts
+
+    flat = owner.directory / FILES['archive']
+    store = SimpleNamespace(_facts_archive_path=lambda _: str(flat))
+    assert await _aload_archive_facts(store, 'Neko') == []
+    staged = await _stage_archived_facts(owner)
+    # Same entry as a foreground context read, without restarting the owner.
+    assert await owner.native.consume_for_name('Neko')
+    assert not flat.exists()
+    shards = fact_archive_shard_relatives(str(owner.directory))
+    assert len(shards) == 1
+    assert fact_archive_file_paths(str(owner.directory)) == [str(owner.directory / shards[0])]
+    assert [row['id'] for row in await _aload_archive_facts(store, 'Neko')] == ['f1']
+    assert [row['id'] for row in read_views(owner.directory)['archive']] == ['f1']
+    assert not owner.native._capture('Neko', False)
+    original = (owner.directory / shards[0]).read_bytes()
+    # A lost response can replay an already committed inbox.
+    atomic_write_json(owner.adapter.incoming_path(UID), staged)
+    assert await owner.native.consume(UID)
+    assert fact_archive_shard_relatives(str(owner.directory)) == shards
+    assert (owner.directory / shards[0]).read_bytes() == original
+    assert not flat.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', ['shard', 'index'])
+async def test_download_restores_retired_files_and_discards_new_shards_on_failure(owner, monkeypatch, failure):
+    from memory.archive_shards import MIGRATION_SENTINEL_FILENAME, fact_archive_shard_relatives
+    from memory.long_term_sync import JOURNAL
+
+    folder = owner.directory / 'fact_archive'
+    old = folder / '2025-01-01_12345678.json'
+    marker = folder / MIGRATION_SENTINEL_FILENAME
+    flat = owner.directory / FILES['archive']
+    atomic_write_json(old, [{'id': 'local', 'entity': 'master', 'text': 'local fact', 'absorbed': True}])
+    atomic_write_json(marker, {'source': flat.name})
+    before = {path: path.read_bytes() for path in (old, marker, flat)}
+    await _stage_archived_facts(owner)
+    write = owner.native.atomic_write_json
+
+    def fail_shard(path, *args, **kwargs):
+        write(path, *args, **kwargs)
+        if path.parent == folder:
+            raise OSError('interrupted after writing a new shard')
+
+    def fail_index(_name, _views):
+        raise OSError('index unavailable')
+
+    with monkeypatch.context() as during_commit:
+        if failure == 'shard':
+            during_commit.setattr(owner.native, 'atomic_write_json', fail_shard)
+        else:
+            during_commit.setattr(owner.native, '_replace_fact_index', fail_index)
+        with pytest.raises(ValueError, match='long_term_memory_save_failed'):
+            await owner.native.consume(UID)
+    assert {path: path.read_bytes() for path in before} == before
+    assert fact_archive_shard_relatives(str(owner.directory)) == ['fact_archive/' + old.name]
+    assert owner.adapter.incoming_path(UID).is_file()
+    if failure == 'index':
+        # A persistent index outage also interrupted rollback. Recover it on retry.
+        assert (owner.directory / JOURNAL).is_file()
+    assert await owner.native.consume(UID)
+    assert not (owner.directory / JOURNAL).exists()
+    assert not old.exists() and not flat.exists() and not marker.exists()
+    assert {row['id'] for row in read_views(owner.directory)['archive']} == {'local', 'f1'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('newline', [b'\n', b'\r\n'], ids=['lf', 'crlf'])
+@pytest.mark.parametrize('committed', [True, False], ids=['retired-source', 'pending-source'])
+async def test_archive_replay_preserves_source_bytes_and_migration_receipt(owner, monkeypatch, newline, committed):
+    """A different newline invalidates an unlink-failure receipt and reintroduces retired facts."""
+    import hashlib
+    from memory.archive_shards import MIGRATION_SENTINEL_FILENAME
+    from memory.long_term_sync import JOURNAL
+    from utils.archive_layout import archive_source_stamp, pending_flat_archive
+
+    def encoded(data):
+        return json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8').replace(b'\n', newline)
+
+    folder = owner.directory / 'fact_archive'
+    folder.mkdir()
+    flat = owner.directory / FILES['archive']
+    marker = folder / MIGRATION_SENTINEL_FILENAME
+    shard = folder / '2025-01-01_12345678.json'
+    source = {'id': 'source', 'entity': 'master', 'text': '\u65e7\u6863\U0001f408', 'absorbed': True}
+    flat.write_bytes(encoded([source]))
+    shard.write_bytes(encoded([{**source, 'id': 'local', 'text': '\u672c\u5730\u5206\u7247'}]))
+    marker.write_bytes(encoded({
+        'source': flat.name,
+        'source_sha256': hashlib.sha256(flat.read_bytes() if committed else b'[]').hexdigest(),
+        'source_stamp': archive_source_stamp(flat) if committed else [],
+    }))
+    assert pending_flat_archive(flat, folder) is not committed
+    expected = {'local'} if committed else {'local', 'source'}
+    assert {row['id'] for row in read_views(owner.directory)['archive']} == expected
+
+    owner.adapter.write_local(owner.binding, owner.runtime.writer.epoch(), base=None, pending=None)
+    receipt = owner.adapter.local_path(owner.binding)
+    receipt.write_bytes(encoded(json.loads(receipt.read_bytes())))
+    staged = await _stage_archived_facts(owner)
+    before = {path: path.read_bytes() for path in (flat, shard, marker, receipt)}
+
+    def index_unavailable(*args):
+        raise OSError('index unavailable during commit and rollback')
+
+    with monkeypatch.context() as outage:
+        outage.setattr(owner.native, '_replace_fact_index', index_unavailable)
+        with pytest.raises(ValueError, match='long_term_memory_save_failed'):
+            await owner.native.consume(UID)
+    assert (owner.directory / JOURNAL).is_file()
+    assert {path: path.read_bytes() for path in before} == before
+    assert pending_flat_archive(flat, folder) is not committed
+    assert await owner.native.consume(UID)
+    assert not (owner.directory / JOURNAL).exists()
+    assert not flat.exists() and not marker.exists()
+    rows = read_views(owner.directory)['archive']
+    assert {row['id'] for row in rows} == expected | {'f1'}
+    published = _published_view_bytes(owner)
+    atomic_write_json(owner.adapter.incoming_path(UID), staged)
+    assert await owner.native.consume(UID)
+    assert _published_view_bytes(owner) == published
+
+
+@pytest.mark.asyncio
+async def test_download_never_retires_conflicting_mixed_archive(owner):
+    from memory.long_term_sync import JOURNAL
+
+    flat = owner.directory / FILES['archive']
+    shard = owner.directory / 'fact_archive' / '2025-01-01_12345678.json'
+    row = {'id': 'same', 'entity': 'master', 'text': 'old copy', 'absorbed': True}
+    atomic_write_json(flat, [row])
+    atomic_write_json(shard, [{**row, 'text': 'other copy'}])
+    before = flat.read_bytes(), shard.read_bytes()
+    await _stage_archived_facts(owner)
+    with pytest.raises(ValueError, match='conflicting archived fact'):
+        await owner.native.consume(UID)
+    assert before == (flat.read_bytes(), shard.read_bytes())
+    assert not (owner.directory / 'events.ndjson').exists()
+    assert owner.adapter.incoming_path(UID).is_file()
+    assert not (owner.directory / JOURNAL).exists()
 
 
 @pytest.mark.asyncio
@@ -3426,17 +3601,30 @@ async def test_repeated_conflicts_back_off_instead_of_spinning(owner):
     from services.chat_sync.long_term import MAX_CONSECUTIVE_CONFLICTS
     atomic_write_json(owner.directory / 'facts.json', [native_fact('mine', 'only on this device')])
     assert owner.native._capture('Neko', True)
+    server, theirs = PublishingServer(), []
+
+    def other_device_publishes_first():
+        theirs.append(native_fact(f't{len(theirs)}', f'other device {len(theirs)}'))
+        server.publish(export_document({'persona': {}, 'archive': [], 'reflections': [], 'facts': theirs},
+                                       1000 + len(theirs)))
+
+    for attempt in range(1, MAX_CONSECUTIVE_CONFLICTS + 1):
+        pending = local_state(owner)['pending']
+        other_device_publishes_first()
+        # Until the memory owner applies the newer revision, it is downloaded once
+        # and the upload that rests on the older one is refused once, not resent.
+        for _ in range(2):
+            result = await server.exchange(owner)
+            assert result['changed'] and local_state(owner)['pending'] == pending
+        assert (server.calls.count('PUT'), server.calls.count('GET')) == (attempt, attempt)
+        assert await owner.native.consume(UID)
+        assert owner.native._capture('Neko', False, UID, True)
     pending = local_state(owner)['pending']
-    server = PublishingServer()
-    server.publish(export_document({'persona': {}, 'archive': [], 'reflections': [], 'facts': []}, 1000))
-    for attempt in range(MAX_CONSECUTIVE_CONFLICTS):
-        result = await server.exchange(owner)
-        assert result['changed'] and local_state(owner)['pending'] == pending
-    # The published revision is downloaded once and then left for the memory owner.
-    assert server.calls.count('GET') == 1
+    other_device_publishes_first()
     with pytest.raises(OSError, match='^long_term_memory_conflict_unresolved$'):
         await server.exchange(owner)
-    assert local_state(owner)['pending'] == pending and local_state(owner)['base'] is None
+    assert local_state(owner)['pending'] == pending
+    assert 'mine' in {row['id'] for row in pending['document']['entries']}
 
 
 @pytest.mark.asyncio
@@ -3703,8 +3891,8 @@ async def test_a_merge_that_still_owes_an_upload_survives_a_process_exit(owner, 
     owner.native._unpublished_after_apply.clear()
     assert owner.republished == [] and local_state(owner)['republish'] is True
     queued = []
-    monkeypatch.setattr(owner.native, 'queue_capture', queued.append)
-    assert await owner.native.resume_owed_capture('Neko') is True and queued == ['Neko']
+    monkeypatch.setattr(owner.native, 'queue_capture', lambda name, *, force: queued.append((name, force)))
+    assert await owner.native.resume_owed_capture('Neko') is True and queued == [('Neko', None)]
     assert owner.native._capture('Neko', False)
     state = local_state(owner)
     assert state['republish'] is False and state['pending']['baseRevision'] == 2
@@ -3733,17 +3921,17 @@ async def test_a_capture_owed_after_extraction_survives_a_restart(owner, monkeyp
         spawned.append(coroutine)
         return asyncio.get_running_loop().create_future()
     monkeypatch.setattr(owner.native.runtime, '_spawn_background_task', spawn, raising=False)
-    monkeypatch.setattr(owner.native, '_track_character_post_turn_task', lambda name, task: task)
+    monkeypatch.setattr(owner.native.post_turn, '_track_character_post_turn_task', lambda name, task: task)
     monkeypatch.setattr(owner.native, '_extraction_captures', {})
     atomic_write_json(owner.directory / 'facts.json', [native_fact('mine', 'extracted just now')])
     assert await owner.native.resume_owed_capture('Neko') is False
-    owner.native.queue_capture_after_extraction('Neko')
+    await owner.native.aqueue_capture_after_extraction('Neko')
     assert len(spawned) == 1 and owner.adapter.owed_path(UID).exists()
     # After a restart nothing in memory remembers the delayed capture; the mark does.
     monkeypatch.setattr(owner.native, '_extraction_captures', {})
     queued = []
-    monkeypatch.setattr(owner.native, 'queue_capture', queued.append)
-    assert await owner.native.resume_owed_capture('Neko') is True and queued == ['Neko']
+    monkeypatch.setattr(owner.native, 'queue_capture', lambda name, *, force: queued.append((name, force)))
+    assert await owner.native.resume_owed_capture('Neko') is True and queued == [('Neko', None)]
     assert owner.native._capture('Neko', False)
     assert not owner.adapter.owed_path(UID).exists()
     assert await owner.native.resume_owed_capture('Neko') is False
@@ -4344,3 +4532,708 @@ async def test_detached_retirement_excludes_stale_feedback_from_rewrite(owner, l
         assert target['metadata']['userFactReinforceCount'] == 3
         assert target['metadata']['signalVotes'] == [{'subject': 'master', 'factId': 'rewrite', 'sourceMessageIds': ['same-turn']}]
         assert any(r['text'] == 'Prefers tea' and r['metadata'].get('retiredOriginalId') == 'r' for r in doc['entries'])
+
+
+async def _establish_synced_baseline(owner, *, facts=(), archived_facts=(), persona=(), reflections=()):
+    """Seed local long-term views and establish a confirmed revision-1 server baseline."""
+    from utils.archive_layout import plan_fact_archive_shards
+    from memory.facts._shared import _fact_scoped_identity
+
+    atomic_write_json(owner.directory / FILES['facts'], list(facts))
+    (owner.directory / FILES['archive']).unlink(missing_ok=True)
+    if archived_facts:
+        for relative, rows in plan_fact_archive_shards(list(archived_facts), identity_fn=_fact_scoped_identity).items():
+            atomic_write_json(owner.directory / relative, rows)
+    persona_doc = {'master': {'facts': list(persona)}} if persona else {}
+    atomic_write_json(owner.directory / FILES['persona'], persona_doc)
+    atomic_write_json(owner.directory / FILES['reflections'], list(reflections))
+
+    server = PublishingServer()
+    assert owner.native._capture('Neko', True)
+    await server.exchange(owner)
+    assert server.revision == 1 and local_state(owner)['base']['revision'] == 1
+    return server
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('deleted_kind', ['fact', 'archived_fact', 'persona', 'reflection'])
+async def test_normal_single_entry_merge_deletion_applies_and_creates_restorable_safety_snapshot(owner, monkeypatch, deleted_kind):
+    """Deleting one entry via sync succeeds and saves a restorable pre_sync_delete snapshot first."""
+    from memory.analytics import snapshots as snap_module
+    from memory.analytics.snapshots import arestore_snapshot, list_snapshots
+
+    monkeypatch.setattr(snap_module, 'assert_cloudsave_writable', lambda *a, **k: None)
+
+    facts = [native_fact('f1', 'Prefers oolong tea'), native_fact('f2', 'Lives near the park')]
+    archived_facts = [native_fact('fa1', 'Visited Kyoto in autumn', absorbed=True)]
+    persona = [
+        {'id': 'p1', 'text': 'Enjoys quiet evenings', 'created_at': '2026-11-01T00:00:00'},
+        {'id': 'p2', 'text': 'Likes warm lighting', 'created_at': '2026-11-02T00:00:00'},
+    ]
+    reflections = [
+        {'id': 'r1', 'entity': 'master', 'text': 'Values calm routines', 'status': 'confirmed',
+         'created_at': '2026-11-01T00:00:00', 'confirmed_at': '2026-11-02T00:00:00', 'source_fact_ids': ['f1']},
+        {'id': 'r2', 'entity': 'master', 'text': 'Appreciates thoughtful tea', 'status': 'confirmed',
+         'created_at': '2026-11-01T00:00:00', 'confirmed_at': '2026-11-02T00:00:00', 'source_fact_ids': ['f2']},
+    ]
+    server = await _establish_synced_baseline(
+        owner, facts=facts, archived_facts=archived_facts, persona=persona, reflections=reflections,
+    )
+    assert list_snapshots('Neko', memory_dir=owner.config.memory_dir) == []
+
+    # Additive-only update must not create spurious pre_sync_delete snapshots.
+    additive = deepcopy(server.document)
+    additive['completedAt'] += 10
+    additive['entries'].append({
+        'kind': 'fact', 'subject': 'master', 'id': 'f3', 'text': 'Collects ceramic mugs',
+        'metadata': {'createdAt': 1000, 'updatedAt': additive['completedAt'], 'importance': 6,
+                     'source': 'user_observation', 'absorbed': False, 'archived': False, 'signalJudged': True},
+    })
+    server.publish(additive)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID)
+    assert list_snapshots('Neko', memory_dir=owner.config.memory_dir) == []
+
+    # Remove exactly one entry on the remote side and sync down.
+    target_id = {'fact': 'f1', 'archived_fact': 'fa1', 'persona': 'p1', 'reflection': 'r1'}[deleted_kind]
+    target_kind = 'fact' if deleted_kind == 'archived_fact' else deleted_kind
+    remote_del = deepcopy(server.document)
+    remote_del['completedAt'] += 10
+    remote_del['entries'] = [
+        row for row in remote_del['entries']
+        if not (row['kind'] == target_kind and row['id'] == target_id)
+    ]
+    server.publish(remote_del)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID)
+
+    # Deletion took effect locally while other entries stayed intact.
+    after = read_views(owner.directory)
+    after_ids = (
+        {row['id'] for row in after['facts']}
+        | {row['id'] for row in after['archive']}
+        | {row['id'] for row in after['persona'].get('master', {}).get('facts', [])}
+        | {row['id'] for row in after['reflections']}
+    )
+    assert target_id not in after_ids
+    assert {'f2', 'f3', 'p2', 'r2'} <= after_ids
+    assert (await owner.runtime.status())['bindings'][0]['localMemoryDiagnostics'] == []
+
+    # Automatic pre_sync_delete safety snapshot exists and can one-click restore the deleted entry.
+    snaps = list_snapshots('Neko', memory_dir=owner.config.memory_dir)
+    assert len(snaps) == 1
+    assert snaps[0]['reason'] == 'pre_sync_delete'
+    assert 'rev 3' in snaps[0]['label']
+
+    await arestore_snapshot(
+        'Neko',
+        snaps[0]['snapshot_id'],
+        config_manager=owner.config,
+        memory_dir=owner.config.memory_dir,
+        persona_manager=owner.native.runtime.persona_manager,
+        fact_store=owner.native.runtime.fact_store,
+        reflection_engine=owner.native.runtime.reflection_engine,
+        directives_manager=SimpleNamespace(),
+        event_log=owner.native.runtime.event_log,
+    )
+    restored = read_views(owner.directory)
+    restored_ids = (
+        {row['id'] for row in restored['facts']}
+        | {row['id'] for row in restored['archive']}
+        | {row['id'] for row in restored['persona'].get('master', {}).get('facts', [])}
+        | {row['id'] for row in restored['reflections']}
+    )
+    assert target_id in restored_ids
+
+
+@pytest.mark.asyncio
+async def test_pre_sync_delete_snapshot_failure_aborts_before_modifying_local_memory(owner, monkeypatch):
+    """If the pre-delete safety snapshot cannot be persisted, local memory is not modified."""
+    from memory.analytics import snapshots as snap_module
+
+    facts = [native_fact('f1', 'Prefers oolong tea'), native_fact('f2', 'Lives near the park')]
+    server = await _establish_synced_baseline(owner, facts=facts)
+    before_bytes = (owner.directory / FILES['facts']).read_bytes()
+
+    remote_del = deepcopy(server.document)
+    remote_del['completedAt'] += 10
+    remote_del['entries'] = [row for row in remote_del['entries'] if row['id'] != 'f1']
+    server.publish(remote_del)
+    assert (await server.exchange(owner))['changed']
+
+    def fail_snapshot(*args, **kwargs):
+        raise OSError('disk full while saving safety snapshot')
+
+    monkeypatch.setattr(snap_module, 'create_snapshot_sync', fail_snapshot)
+    with pytest.raises(ValueError, match='^long_term_memory_save_failed$'):
+        await owner.native.consume(UID)
+    assert (owner.directory / FILES['facts']).read_bytes() == before_bytes
+    assert owner.adapter.incoming_path(UID).is_file()
+    # The backup comes before the event, so retries do not pile up events that never apply.
+    assert not (owner.directory / 'events.ndjson').exists()
+
+
+@pytest.mark.asyncio
+async def test_sync_total_wipe_without_explicit_clear_is_blocked_and_preserves_local_memory(owner, caplog):
+    """Same-lineage empty remote snapshot is blocked, keeps local memory intact, and recovers on a valid revision."""
+    from memory.event_log import EVT_FACT_ADDED
+    from memory.analytics.snapshots import list_snapshots
+
+    facts = [native_fact(f'f{i}', f'Private secret fact {i}') for i in range(4)]
+    archived_facts = [native_fact('fa1', 'Archived secret fact', absorbed=True)]
+    persona = [{'id': 'p1', 'text': 'Private persona trait', 'created_at': '2026-11-01T00:00:00'}]
+    reflections = [
+        {'id': 'r1', 'entity': 'master', 'text': 'Private reflection', 'status': 'confirmed',
+         'created_at': '2026-11-01T00:00:00', 'confirmed_at': '2026-11-02T00:00:00', 'source_fact_ids': ['f0']},
+    ]
+    server = await _establish_synced_baseline(
+        owner, facts=facts, archived_facts=archived_facts, persona=persona, reflections=reflections,
+    )
+    before_files = _published_view_bytes(owner)
+
+    # Buggy peer uploads an empty snapshot on the same lineage without clear authorization.
+    wiped = deepcopy(server.document)
+    wiped['completedAt'] += 10
+    wiped['entries'] = []
+    server.publish(wiped)
+    assert (await server.exchange(owner))['changed']
+
+    with caplog.at_level('WARNING'):
+        assert await owner.native.consume(UID) is False
+
+    # Local memory files and fact_archive shards are byte-for-byte untouched; nothing journaled.
+    assert _published_view_bytes(owner) == before_files
+    assert not (owner.directory / 'events.ndjson').exists()
+    assert owner.adapter.incoming_path(UID).is_file()
+    assert list_snapshots('Neko', memory_dir=owner.config.memory_dir) == []
+
+    # Diagnostic is surfaced without blocking transport, and warning log leaks no user text.
+    binding, = (await owner.runtime.status())['bindings']
+    assert binding['lastSyncError'] is None
+    assert binding['localMemoryDiagnostics'] == ['long_term_memory_wipe_blocked', 'long_term_memory_incoming_pending']
+    warning_text = '\n'.join(rec.getMessage() for rec in caplog.records if rec.levelname == 'WARNING')
+    assert 'total_wipe' in warning_text
+    assert 'Private secret fact' not in warning_text
+    assert 'Private persona trait' not in warning_text
+
+    # Direct replay of the blocked payload also refuses without stalling later local events.
+    payload = json.loads(owner.adapter.incoming_path(UID).read_text(encoding='utf-8'))
+    assert owner.native._write_snapshot('Neko', payload) is False
+    assert _published_view_bytes(owner) == before_files
+    log = owner.native.runtime.event_log
+    final_id = log.append('Neko', EVT_FACT_ADDED, {'fact_id': 'local-after-block'})
+    applied = []
+    owner.replay.register(EVT_FACT_ADDED, lambda _name, row: (applied.append(row['fact_id']) or True))
+    assert await owner.replay.areconcile('Neko') == 1
+    assert applied == ['local-after-block']
+    assert log.read_sentinel('Neko') == final_id
+
+    # A subsequent valid revision applies cleanly and clears the wipe-blocked diagnostic.
+    recovered = deepcopy(wiped)
+    recovered['completedAt'] += 10
+    recovered['entries'] = export_document(read_views(owner.directory), recovered['completedAt'])['entries']
+    server.publish(recovered)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID) is True
+    assert not owner.adapter.incoming_path(UID).exists()
+    assert (await owner.runtime.status())['bindings'][0]['localMemoryDiagnostics'] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('scenario', ['mass_drop_partial', 'mass_drop_replaced', 'category_wipe'])
+async def test_sync_sudden_drop_or_category_wipe_is_blocked_and_preserves_local_memory(owner, scenario):
+    """Unexplained mass drops (>=70% with >=5 removed) and full category wipes are blocked."""
+    facts = [native_fact(f'f{i}', f'Fact {i}') for i in range(10)]
+    persona = (
+        [{'id': f'p{i}', 'text': f'Trait {i}', 'created_at': '2026-11-01T00:00:00'} for i in range(10)]
+        if scenario == 'category_wipe'
+        else []
+    )
+    server = await _establish_synced_baseline(owner, facts=facts, persona=persona)
+    before_files = _published_view_bytes(owner)
+
+    incoming = deepcopy(server.document)
+    incoming['completedAt'] += 10
+    if scenario == 'mass_drop_partial':
+        # Drops 8 of 10 facts silently (80% drop).
+        incoming['entries'] = [row for row in incoming['entries'] if row['id'] in {'f0', 'f1'}]
+    elif scenario == 'mass_drop_replaced':
+        # Drops all 10 local facts and introduces 1 brand-new remote fact.
+        incoming['entries'] = [{
+            'kind': 'fact', 'subject': 'master', 'id': 'brand-new', 'text': 'Fresh mobile fact',
+            'metadata': {'createdAt': 1000, 'updatedAt': incoming['completedAt'], 'importance': 5,
+                         'source': 'user_observation', 'absorbed': False, 'archived': False, 'signalJudged': True},
+        }]
+    else:
+        # Keeps all 10 persona entries but wipes all 10 facts to 0 silently.
+        incoming['entries'] = [row for row in incoming['entries'] if row['kind'] != 'fact']
+
+    server.publish(incoming)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID) is False
+    assert _published_view_bytes(owner) == before_files
+    assert not (owner.directory / 'events.ndjson').exists()
+    assert (await owner.runtime.status())['bindings'][0]['localMemoryDiagnostics'] == [
+        'long_term_memory_wipe_blocked', 'long_term_memory_incoming_pending',
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mechanism', ['cold_archive', 'explicit_retirements'])
+async def test_explained_bulk_transitions_pass_wipe_guard_and_snapshot_only_what_is_lost(owner, mechanism):
+    """Explicit cold-archival or fact-retirement evidence is not false-blocked.
+
+    A row moved to cold storage keeps its text on this device; a retired one does not.
+    """
+    from memory.analytics.snapshots import list_snapshots
+
+    facts = [
+        native_fact(f'f{i}', f'Fact {i}', source_message_ids=[f'msg-{i}'])
+        for i in range(6)
+    ]
+    server = await _establish_synced_baseline(owner, facts=facts)
+
+    incoming = deepcopy(server.document)
+    incoming['completedAt'] += 10
+    incoming['entries'] = []
+    if mechanism == 'cold_archive':
+        incoming['cold'] = [
+            {'kind': 'fact', 'subject': 'master', 'id': f'f{i}', 'status': 'retracted', 'archivedAt': incoming['completedAt']}
+            for i in range(6)
+        ]
+    else:
+        incoming['evidence'] = {
+            'retirements': [
+                {'id': f'f{i}', 'subject': 'master', 'sourceMessageIds': [f'msg-{i}']}
+                for i in range(6)
+            ],
+            'confirmations': [],
+        }
+
+    server.publish(incoming)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID) is True
+    after = read_views(owner.directory)
+    assert after['facts'] == []
+    snaps = list_snapshots('Neko', memory_dir=owner.config.memory_dir)
+    if mechanism == 'cold_archive':
+        assert len(after['coldStubs']['fact']) == 6
+        assert snaps == []
+    else:
+        assert len(snaps) == 1 and snaps[0]['reason'] == 'pre_sync_delete'
+
+
+@pytest.mark.asyncio
+async def test_unpublished_local_entries_do_not_hide_an_empty_snapshot(owner, caplog):
+    """100 synced facts and 50 new local ones: the publisher never knew the 50, so they excuse nothing."""
+    synced = [native_fact(f'f{i}', f'Synced fact {i}') for i in range(100)]
+    server = await _establish_synced_baseline(owner, facts=synced)
+    atomic_write_json(owner.directory / FILES['facts'],
+                      synced + [native_fact(f'n{i}', f'New fact {i}') for i in range(50)])
+    before_files = _published_view_bytes(owner)
+
+    wiped = deepcopy(server.document)
+    wiped['completedAt'] += 10
+    wiped['entries'] = []
+    server.publish(wiped)
+    assert (await server.exchange(owner))['changed']
+    with caplog.at_level('WARNING'):
+        assert await owner.native.consume(UID) is False
+    assert 'total_wipe' in caplog.text
+    assert _published_view_bytes(owner) == before_files
+
+
+@pytest.mark.asyncio
+async def test_a_category_emptied_partly_by_cold_storage_is_not_a_wipe(owner):
+    """10 facts and 10 persona entries: 5 facts go cold and 5 are deleted, a quarter of the memory."""
+    facts = [native_fact(f'f{i}', f'Fact {i}') for i in range(10)]
+    persona = [{'id': f'p{i}', 'text': f'Trait {i}', 'created_at': '2026-11-01T00:00:00'} for i in range(10)]
+    server = await _establish_synced_baseline(owner, facts=facts, persona=persona)
+
+    incoming = deepcopy(server.document)
+    incoming['completedAt'] += 10
+    incoming['entries'] = [row for row in incoming['entries'] if row['kind'] != 'fact']
+    incoming['cold'] = [
+        {'kind': 'fact', 'subject': 'master', 'id': f'f{i}', 'status': 'retracted', 'archivedAt': incoming['completedAt']}
+        for i in range(5)
+    ]
+    server.publish(incoming)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID) is True
+    assert read_views(owner.directory)['facts'] == []
+
+
+async def _blocked_drop(owner):
+    """Another device drops 8 of 10 facts silently, retires one, edits one and adds one."""
+    facts = [native_fact(f'f{i}', f'Fact {i}', source_message_ids=[f'msg-{i}']) for i in range(10)]
+    server = await _establish_synced_baseline(owner, facts=facts)
+    incoming = deepcopy(server.document)
+    incoming['completedAt'] += 10
+    incoming['entries'] = [row for row in incoming['entries'] if row['id'] == 'f0']
+    incoming['entries'][0]['metadata']['importance'] = 9
+    incoming['entries'].append({
+        'kind': 'fact', 'subject': 'master', 'id': 'from-phone', 'text': 'Learned on the phone',
+        'metadata': {'createdAt': 1000, 'updatedAt': incoming['completedAt'], 'importance': 5,
+                     'source': 'user_observation', 'absorbed': False, 'archived': False, 'signalJudged': True},
+    })
+    incoming['evidence'] = {
+        'retirements': [{'id': 'f9', 'subject': 'master', 'sourceMessageIds': ['msg-9']}], 'confirmations': [],
+    }
+    server.publish(incoming)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID) is False
+    return server, incoming
+
+
+@pytest.mark.asyncio
+async def test_following_the_deletion_applies_only_the_answered_version_after_a_backup(owner):
+    from memory.analytics.snapshots import list_snapshots
+
+    server, incoming = await _blocked_drop(owner)
+    adapter, epoch = owner.adapter, owner.runtime.writer.epoch()
+    inbox = adapter.incoming_path(UID)
+
+    # An answer about another version, or another grant of the same account, is refused.
+    assert not adapter.decide_wipe(owner.binding, server.revision - 1, incoming['completedAt'], 'apply')
+    assert not adapter.decide_wipe({**owner.binding, 'generation': 99}, server.revision, incoming['completedAt'], 'apply')
+    assert adapter.decide_wipe(owner.binding, server.revision, incoming['completedAt'], 'apply')
+    payload = json.loads(inbox.read_text(encoding='utf-8'))
+    forged = deepcopy(payload)
+    forged['wipeDecision']['generation'] += 1
+    atomic_write_json(inbox, forged)
+    assert await owner.native.consume(UID) is False
+    assert len(read_views(owner.directory)['facts']) == 10
+    atomic_write_json(inbox, payload)
+
+    # The same version fetched again for a renewed login keeps the answer; a newer one asks again.
+    base = adapter.base_revision(owner.binding, epoch)
+    newer = {**payload['head'], 'revision': server.revision + 1}
+    assert adapter.stage_remote(owner.binding, newer, epoch, base, payload['sessionFingerprint'])
+    assert adapter.wipe_prompt(owner.binding) == {
+        'bindingId': owner.binding['binding_id'], 'generation': owner.binding['generation'],
+        'revision': server.revision + 1, 'completedAt': incoming['completedAt'], 'choice': None}
+    atomic_write_json(inbox, payload)
+    assert adapter.stage_remote(owner.binding, payload['head'], epoch, base, payload['sessionFingerprint'])
+    assert adapter.wipe_prompt(owner.binding)['choice'] == 'apply'
+
+    assert await owner.native.consume(UID) is True
+    assert {row['id'] for row in read_views(owner.directory)['facts']} == {'f0', 'from-phone'}
+    snap, = list_snapshots('Neko', memory_dir=owner.config.memory_dir)
+    assert snap['reason'] == 'pre_sync_delete' and snap['stats']['facts_count'] == 10
+    assert not inbox.exists()
+    assert (await owner.runtime.status())['bindings'][0]['localMemoryDiagnostics'] == []
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_event_still_carries_the_approval(owner):
+    """The process may stop after the event is journaled and before any file is written."""
+    server, incoming = await _blocked_drop(owner)
+    assert owner.adapter.decide_wipe(owner.binding, server.revision, incoming['completedAt'], 'apply')
+    text = owner.adapter.incoming_path(UID).read_text(encoding='utf-8')
+    owner.native.runtime.event_log.append('Neko', owner.native._EVENT, {
+        'characterSyncId': UID, 'inboxSha256': owner.native._inbox_digest(text)})
+    assert await owner.replay.areconcile('Neko') == 1
+    assert {row['id'] for row in read_views(owner.directory)['facts']} == {'f0', 'from-phone'}
+    # The inbox outlived the crash; it is too late to answer, and the next wake only clears it.
+    assert not owner.adapter.decide_wipe(owner.binding, server.revision, incoming['completedAt'], 'keep')
+    assert await owner.native.consume(UID) is True
+    assert not owner.adapter.incoming_path(UID).exists()
+
+
+@pytest.mark.asyncio
+async def test_keeping_local_memory_rejects_only_the_silent_deletions_and_publishes_them_back(owner):
+    server, incoming = await _blocked_drop(owner)
+    kept = {f'f{i}' for i in range(9)} | {'from-phone'}
+    assert owner.adapter.decide_wipe(owner.binding, server.revision, incoming['completedAt'], 'keep')
+    assert await owner.native.consume(UID) is True
+
+    # Everything else that version said still applies: the edit, the new fact and the explicit retirement.
+    facts = {row['id']: row for row in read_views(owner.directory)['facts']}
+    assert set(facts) == kept
+    assert facts['f0']['importance'] == 9
+    assert facts['f5']['text'] == 'Fact 5'
+    assert not owner.adapter.incoming_path(UID).exists()
+    assert local_state(owner)['base']['revision'] == server.revision
+    assert (await owner.runtime.status())['bindings'][0]['localMemoryDiagnostics'] == []
+
+    # The answered version never asks again, and uploads resume on top of it.
+    assert owner.republished == ['Neko']
+    assert owner.native._capture('Neko', False, UID, True)
+    await server.exchange(owner)
+    assert server.revision == 3 and published_facts(server) == kept
+    assert not (await server.exchange(owner))['changed']
+
+    # On the device that deleted them they come back as ordinary remote additions.
+    phone = merge_documents({'document': incoming, 'nativeEntries': incoming['entries']}, incoming,
+                            server.document, server.document['completedAt'])
+    assert {row['id'] for row in phone['entries']} == kept
+
+
+@pytest.mark.asyncio
+async def test_keep_holds_when_local_changes_leave_too_few_deletions_to_block(owner):
+    facts = [native_fact(f'f{i}', f'Fact {i}') for i in range(10)]
+    server = await _establish_synced_baseline(owner, facts=facts)
+    incoming = deepcopy(server.document)
+    incoming['completedAt'] += 10
+    incoming['entries'] = [row for row in incoming['entries'] if row['id'] in {'f0', 'f1'}]
+    server.publish(incoming)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID) is False
+
+    # While the question is open the user deletes four of them here: only four silent deletions are left.
+    atomic_write_json(owner.directory / FILES['facts'], [row for row in facts if row['id'] not in {'f2', 'f3', 'f4', 'f5'}])
+    assert owner.adapter.decide_wipe(owner.binding, server.revision, incoming['completedAt'], 'keep')
+    assert await owner.native.consume(UID) is True
+    assert {row['id'] for row in read_views(owner.directory)['facts']} == {'f0', 'f1', 'f6', 'f7', 'f8', 'f9'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('choice', ['keep', 'apply'])
+async def test_an_old_peer_never_deletes_the_unconfirmed_reflections_it_cannot_carry(owner, choice):
+    """Schema 1 has no unconfirmed reflections, so their absence is no deletion, whatever the answer."""
+    atomic_write_json(owner.directory / FILES['reflections'], [
+        {'id': 'r1', 'entity': 'master', 'text': 'Maybe prefers quiet mornings', 'status': 'pending',
+         'created_at': '2026-11-01T00:00:00', 'source_fact_ids': []}])
+    old = {'schemaVersion': 1, 'completedAt': 2000, 'entries': [
+        {'kind': 'fact', 'subject': 'master', 'id': f'f{i}', 'text': f'Fact {i}',
+         'metadata': {'createdAt': 1000, 'importance': 5}} for i in range(10)]}
+    server = PublishingServer()
+    server.publish(old)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID) is True
+    assert local_state(owner)['base']['document']['schemaVersion'] == 1
+
+    server.publish({**old, 'completedAt': 3000, 'entries': old['entries'][:2]})
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID) is False
+    assert owner.adapter.decide_wipe(owner.binding, server.revision, 3000, choice)
+    assert await owner.native.consume(UID) is True
+    views = read_views(owner.directory)
+    assert {row['id'] for row in views['facts']} == {f'f{i}' for i in range(10 if choice == 'keep' else 2)}
+    assert [row['id'] for row in views['reflections']] == ['r1']
+
+
+@pytest.mark.asyncio
+async def test_an_answer_changed_before_the_files_are_written_wins(owner, monkeypatch):
+    server, incoming = await _blocked_drop(owner)
+    def answer(choice):
+        return owner.adapter.decide_wipe(owner.binding, server.revision, incoming['completedAt'], choice)
+
+    assert answer('apply')
+    log = owner.native.runtime.event_log
+    record, changed = log.record_and_save, []
+
+    def change_answer_first(*args, **kwargs):
+        if not changed:
+            changed.append(answer('keep'))
+        return record(*args, **kwargs)
+
+    monkeypatch.setattr(log, 'record_and_save', change_answer_first)
+    assert await owner.native.consume(UID) is False
+    assert changed == [True]
+    assert len(read_views(owner.directory)['facts']) == 10
+    assert await owner.native.consume(UID) is True
+    assert {row['id'] for row in read_views(owner.directory)['facts']} == {f'f{i}' for i in range(9)} | {'from-phone'}
+
+
+@pytest.mark.asyncio
+async def test_a_withdrawn_answer_stays_withdrawn_when_a_newer_version_replaces_the_inbox(owner, monkeypatch):
+    server, incoming = await _blocked_drop(owner)
+    def answer(choice):
+        return owner.adapter.decide_wipe(owner.binding, server.revision, incoming['completedAt'], choice)
+
+    assert answer('apply')
+    log = owner.native.runtime.event_log
+    record, staged = log.record_and_save, []
+
+    def withdraw_then_replace(*args, **kwargs):
+        if not staged:
+            assert answer('keep')
+            waiting = json.loads(owner.adapter.incoming_path(UID).read_text(encoding='utf-8'))
+            epoch = owner.runtime.writer.epoch()
+            staged.append(owner.adapter.stage_remote(
+                owner.binding, {**waiting['head'], 'revision': server.revision + 1}, epoch,
+                owner.adapter.base_revision(owner.binding, epoch), waiting['sessionFingerprint']))
+        return record(*args, **kwargs)
+
+    monkeypatch.setattr(log, 'record_and_save', withdraw_then_replace)
+    assert await owner.native.consume(UID) is False
+    assert staged == [True]
+    assert len(read_views(owner.directory)['facts']) == 10
+    # The newer version asks again.
+    assert await owner.native.consume(UID) is False
+    assert owner.adapter.wipe_prompt(owner.binding)['choice'] is None
+    assert len(read_views(owner.directory)['facts']) == 10
+
+
+@pytest.mark.asyncio
+async def test_a_failed_deletion_costs_no_older_sync_backup(owner, monkeypatch):
+    from config import MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP
+    from memory.analytics.snapshots import create_snapshot_sync, list_snapshots
+
+    def kept():
+        return {snap['snapshot_id'] for snap in list_snapshots('Neko', memory_dir=owner.config.memory_dir)}
+
+    older = []
+    for index in range(MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP):
+        atomic_write_json(owner.directory / FILES['facts'], [native_fact('old', f'Older state {index}')])
+        older.append(create_snapshot_sync('Neko', reason='pre_sync_delete', memory_dir=owner.config.memory_dir)['snapshot_id'])
+    server, incoming = await _blocked_drop(owner)
+    assert owner.adapter.decide_wipe(owner.binding, server.revision, incoming['completedAt'], 'apply')
+
+    index_facts, failures = owner.native._replace_fact_index, []
+
+    def fail_once(*args):
+        if not failures:
+            failures.append(1)
+            raise OSError('index busy')
+        return index_facts(*args)
+
+    monkeypatch.setattr(owner.native, '_replace_fact_index', fail_once)
+    with pytest.raises(ValueError, match='^long_term_memory_save_failed$'):
+        await owner.native.consume(UID)
+    assert len(read_views(owner.directory)['facts']) == 10
+    after_failure = kept()
+    assert set(older) < after_failure
+
+    # The retry reuses the backup of the failed attempt; only its success rolls out the oldest one.
+    assert await owner.native.consume(UID) is True
+    assert kept() == after_failure - {older[0]}
+
+
+def test_removal_summary_reads_the_active_copy_of_a_fact_left_in_both_files():
+    from memory.long_term_sync import summarize_sync_removals
+
+    empty = {'persona': {}, 'facts': [], 'archive': [], 'reflections': []}
+    held = {**empty, 'facts': [native_fact('f1', 'Edited wording')],
+            'archive': [native_fact('f1', 'Older wording'), native_fact('f2', 'Only archived')]}
+    assert summarize_sync_removals(held, empty)['lost_entries'] == [
+        ('fact', 'master', 'f1', 'Edited wording'), ('fact', 'master', 'f2', 'Only archived')]
+
+
+@pytest.mark.asyncio
+async def test_a_retraction_that_also_rewrites_the_text_is_backed_up(owner):
+    """The dormant record keeps only the new wording, so the old one would be gone."""
+    from memory.analytics.snapshots import list_snapshots
+
+    server = await _establish_synced_baseline(
+        owner, facts=[native_fact('f1', 'Original wording'), native_fact('f2', 'Lives near the park')])
+    incoming = deepcopy(server.document)
+    incoming['completedAt'] += 10
+    row = next(row for row in incoming['entries'] if row['id'] == 'f1')
+    row['text'] = 'Rewritten wording'
+    row['metadata']['status'] = 'retracted'
+    server.publish(incoming)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID) is True
+    views = read_views(owner.directory)
+    assert {row['id'] for row in views['facts']} == {'f2'}
+    assert [row['text'] for row in views['sync']['dormantEntries']] == ['Rewritten wording']
+    snap, = list_snapshots('Neko', memory_dir=owner.config.memory_dir)
+    assert snap['reason'] == 'pre_sync_delete'
+
+
+@pytest.mark.asyncio
+async def test_waiting_for_the_answer_neither_merges_again_nor_warns_again(owner, monkeypatch, caplog):
+    await _blocked_drop(owner)
+    merges, merge = [], owner.native._merge_views
+
+    def counted(*args, **kwargs):
+        merges.append(1)
+        return merge(*args, **kwargs)
+
+    monkeypatch.setattr(owner.native, '_merge_views', counted)
+    caplog.clear()
+    with caplog.at_level('WARNING'):
+        for _ in range(3):
+            assert await owner.native.consume(UID) is False
+    assert merges == [] and caplog.records == []
+
+    # A change of the local views can change the outcome, so it is judged once more.
+    atomic_write_json(owner.directory / FILES['facts'], [
+        *read_views(owner.directory)['facts'], native_fact('new', 'Learned here while waiting')])
+    for _ in range(2):
+        assert await owner.native.consume(UID) is False
+    assert merges == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_queued_upload_is_not_sent_again_until_the_answer_and_then_loses_nothing(owner, monkeypatch):
+    from services.chat_sync.scheduler import PULL_INTERVAL_MS
+
+    facts = [native_fact(f'f{i}', f'Fact {i}') for i in range(6)]
+    server = await _establish_synced_baseline(owner, facts=facts)
+    # Queued before the other device's mass deletion is known here.
+    atomic_write_json(owner.directory / FILES['facts'], [*facts, native_fact('queued', 'Learned here, not sent yet')])
+    assert owner.native._capture('Neko', False)
+    server.publish({**server.document, 'completedAt': server.document['completedAt'] + 10, 'entries': []})
+    server.calls.clear()
+
+    async def request(value):
+        if value.url.path == '/v1/chat-sync/identity':
+            return httpx.Response(200, json={'ownerId': OWNER})
+        assert value.url.path.endswith('/long-term-memory')
+        path = value.url.path + ('?metadataOnly=true' if value.url.query else '')
+        return httpx.Response(200, json=await server.request(value.method, path, value.content))
+
+    await owner.runtime.http.aclose()
+    owner.runtime.http = httpx.AsyncClient(transport=httpx.MockTransport(request))
+    monkeypatch.setattr(owner.adapter, 'flush', owner.native.consume)
+    presence = await owner.runtime.session_presence_provider()
+
+    async def run_pass():
+        return await owner.runtime._channel_pass(UID, 'long_term', presence=presence)
+
+    # One refused upload reveals the newer version. It then waits for the user.
+    await run_pass()
+    assert server.calls == ['PUT', 'HEAD', 'GET']
+    for _ in range(3):
+        assert await run_pass() is None
+    assert server.calls == ['PUT', 'HEAD', 'GET']
+    # The periodic check still looks for a newer version, without the document.
+    owner.runtime.test_clock[0] += PULL_INTERVAL_MS
+    await run_pass()
+    assert server.calls == ['PUT', 'HEAD', 'GET', 'HEAD']
+    assert local_state(owner)['pending'] is not None
+
+    prompt = (await owner.runtime.status())['bindings'][0]['longTermWipe']
+    assert (await owner.runtime.decide_long_term_wipe(
+        UID, 'keep', prompt['revision'], prompt['completedAt'],
+        binding_id=prompt['bindingId'], generation=prompt['generation']))['applied']
+    assert owner.native._capture('Neko', False, UID, True)
+    # No clock change: the new upload goes out at once.
+    await run_pass()
+    assert server.calls[4:] == ['PUT', 'HEAD']
+    assert published_facts(server) == {f'f{i}' for i in range(6)} | {'queued'}
+    assert local_state(owner)['pending'] is None
+
+
+@pytest.mark.asyncio
+async def test_a_capture_waits_for_the_answer_without_a_retry_timer_and_then_runs(owner, monkeypatch):
+    server, incoming = await _blocked_drop(owner)
+    native = owner.native
+    native._queue_capture_with_uid('Neko', UID, force=True)
+    await asyncio.wait_for(native._capture_tasks['Neko'], 5)
+    await asyncio.sleep(0)
+    assert 'Neko' not in native._capture_tasks and 'Neko' not in native._capture_requests
+    grant = (owner.binding['binding_id'], owner.binding['generation'])
+    assert native._held_captures == {UID: (grant, True)}
+    # The force lives only there, or a capture under a later grant would inherit it.
+    assert UID not in native._capture_intents
+
+    monkeypatch.setattr(owner.adapter, 'flush', native.consume)
+    prompt = (await owner.runtime.status())['bindings'][0]['longTermWipe']
+    assert prompt == {'bindingId': grant[0], 'generation': grant[1], 'revision': server.revision,
+                      'completedAt': incoming['completedAt'], 'choice': None}
+    shown = {'binding_id': grant[0], 'generation': grant[1]}
+    # Another version, or the same version shown under an earlier grant of this role.
+    for revision, seen in ((prompt['revision'] + 1, shown), (prompt['revision'], {**shown, 'generation': grant[1] - 1})):
+        with pytest.raises(ValueError, match='^long_term_memory_wipe_changed$'):
+            await owner.runtime.decide_long_term_wipe(UID, 'keep', revision, prompt['completedAt'], **seen)
+    assert owner.adapter.wipe_prompt(owner.binding)['choice'] is None
+    assert await owner.runtime.decide_long_term_wipe(UID, 'keep', prompt['revision'], prompt['completedAt'], **shown) == {
+        'accepted': True, 'applied': True}
+    assert 'longTermWipe' not in (await owner.runtime.status())['bindings'][0]
+    await asyncio.wait_for(native._capture_tasks['Neko'], 5)
+    assert native._held_captures == {}
+    assert local_state(owner)['pending']['baseRevision'] == server.revision

@@ -40,8 +40,14 @@ const colorVar = computed(() => {
   font-weight: 500;
   letter-spacing: var(--nk-type-note-track);
   line-height: 1.4;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   min-width: 0;
+}
+
+/* Two lines where the column is too narrow for one, broken between words only. Japanese has no spaces to break at:
+   whole, its longest state would leave the entry's name no room on a phone. */
+.run-status:not(:lang(ja)) {
+  word-break: keep-all;
 }
 
 .run-status::before {

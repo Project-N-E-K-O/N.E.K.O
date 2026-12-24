@@ -106,7 +106,37 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // #4827 (TitlebarPower refresh guard), and #4830 (~998.3 KB JS / ~136.6 KB
   // CSS measured), while RemoteUnlockCard, ChannelsTab, SettingChangesTab,
   // AskBox, RuntimeScheduler, DeveloperAdvisoryList, and the authoring
-  // dependency page stay lazy-loaded.
+  // dependency page stay lazy-loaded. The stylesheet budget is raised to
+  // 140_000 (+2.0 KB) with the shared icon registry (static/avatar/
+  // avatar-ui-icons.js, read at build time into virtual:neko-icons and drawn by
+  // NekoIcon.vue): measured before / after, entry 38_710 / 39_025 JS and
+  // 58_590 / 61_343 CSS, whole route 1_000_655 / 986_036 JS (-14.6 KB: the
+  // @element-plus/icons-vue components gone, each icon carried by the chunk of
+  // the file drawing it) and 136_604 / 138_789 CSS (+2.2 KB: the base .nk-icon
+  // rules and the entry icon's two layers, cut-paper and line, which the
+  // sidebar's entry icons need on the first screen). The icon motion section
+  // of neko-ui.css (~10.7 KB) waits for the first pointer move or key press
+  // (src/main.ts) and stays off the first screen. The stylesheet budget is
+  // raised to 142_000 (+2.0 KB) after #5154 (140_079 CSS measured on main): the
+  // shared Element Plus skins, the sidebar and the home page's familiar cards
+  // gained rules that fit long translated labels.
   expect(scriptBytes).toBeLessThan(1_005_000)
-  expect(stylesheetBytes).toBeLessThan(138_000)
+  expect(stylesheetBytes).toBeLessThan(142_000)
+})
+
+test('leaves the icon motion styles out until the pointer really moves', async ({ page }) => {
+  await stubCorePluginManagerApis(page)
+  const iconMotion = () => page.evaluate(() =>
+    performance.getEntriesByType('resource').some((entry) => entry.name.includes('icon-motion')))
+
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await expect(page.locator('.power-home')).toBeVisible()
+  // Chromium sends this by itself when the page is laid out under a pointer at rest
+  // (always on headless Linux), so it says nothing about the person using the page.
+  await page.locator('.power-home').dispatchEvent('pointerover')
+  await page.waitForTimeout(300)
+  expect(await iconMotion()).toBe(false)
+
+  await page.mouse.move(200, 200)
+  await expect.poll(iconMotion).toBe(true)
 })

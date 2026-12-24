@@ -13,7 +13,7 @@ import time
 from urllib.parse import urlencode
 
 import anyio
-import httpx
+import httpx2 as httpx
 
 from config.network import resolve_user_plugin_base
 from utils.character_memory import character_config_mutation_lock

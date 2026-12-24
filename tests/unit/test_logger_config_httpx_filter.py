@@ -2,7 +2,7 @@ import asyncio
 import base64
 import logging
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from utils.logger_config import (
@@ -149,8 +149,9 @@ def test_visit_actions_stay_visible(url):
 
 
 @pytest.mark.unit
-def test_install_httpx_filter_is_idempotent(monkeypatch):
-    httpx_logger = logging.getLogger("httpx")
+@pytest.mark.parametrize("logger_name", ["httpx2", "httpx"])
+def test_install_httpx_filter_is_idempotent(monkeypatch, logger_name):
+    httpx_logger = logging.getLogger(logger_name)
     monkeypatch.setattr(httpx_logger, "filters", [])
     # setattr (not delattr) so the marker is removed again on undo when absent.
     monkeypatch.setattr(httpx_logger, "_neko_httpx_filter_installed", False, raising=False)
@@ -176,7 +177,7 @@ def test_install_httpx_filter_redacts_real_httpx_credentials_and_preserves_query
     monkeypatch,
     request,
 ):
-    httpx_logger = logging.getLogger("httpx")
+    httpx_logger = logging.getLogger(httpx.__name__)
     monkeypatch.setattr(httpx_logger, "filters", [])
     monkeypatch.setattr(httpx_logger, "handlers", [])
     monkeypatch.setattr(httpx_logger, "propagate", False)
@@ -322,3 +323,42 @@ def test_httpx_filter_redacts_preformatted_record_with_single_quote_in_path():
     assert "SEC4" not in rendered
     assert "https://host/o'hare?token=***" in rendered
     assert rendered.endswith('"HTTP/1.1 200 OK"')
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_service_httpx_filter_install.py
+# ---------------------------------------------------------------------------
+
+# Agent and Memory install the httpx log filter in their own processes.
+
+import importlib
+import sys
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("module_name", ["app.agent_server._shared", "app.memory_server._shared"])
+@pytest.mark.parametrize("logger_name", ["httpx2", "httpx"])
+def test_service_logging_setup_installs_httpx_filter(monkeypatch, module_name, logger_name):
+    # Agent and Memory run in their own processes, so their logging setup must
+    # attach the filter itself instead of relying on Main having done it.
+    httpx_logger = logging.getLogger(logger_name)
+    monkeypatch.setattr(httpx_logger, "filters", [])
+    monkeypatch.setattr(httpx_logger, "_neko_httpx_filter_installed", False, raising=False)
+
+    # Re-run the module body, then put the original module back (in sys.modules
+    # and on the parent package) so other tests keep the shared state they use.
+    package_name, _, attr = module_name.rpartition(".")
+    package = importlib.import_module(package_name)
+    original = importlib.import_module(module_name)
+    monkeypatch.setattr(package, attr, original)
+    # The re-run must not set logging up again: that would close and replace the
+    # service's handlers and write the start banner to the user's log directory.
+    monkeypatch.setattr(
+        "utils.logger_config.setup_logging",
+        lambda *args, **kwargs: (original.logger, original.log_config),
+    )
+    monkeypatch.delitem(sys.modules, module_name)
+    importlib.import_module(module_name)
+
+    installed = [f for f in httpx_logger.filters if isinstance(f, RateLimitedEndpointFilter)]
+    assert len(installed) == 1

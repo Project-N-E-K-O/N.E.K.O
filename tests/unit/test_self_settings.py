@@ -78,8 +78,8 @@ class _FakeWebSocket:
 class _FakeManager:
     """Minimal session manager double for service and card tests."""
 
-    def __init__(self, lanlan_name: str = "Lanlan", *, lang: str = "zh-CN") -> None:
-        self.lanlan_name = lanlan_name
+    def __init__(self, character_name: str = "Lanlan", *, lang: str = "zh-CN") -> None:
+        self.lanlan_name = character_name
         self.user_language = lang
         self.websocket = _FakeWebSocket()
         self.is_active = False
@@ -923,7 +923,7 @@ async def test_low_tier_auto_applies_only_when_user_requested_this_change(isolat
         ),
     )
     text_card, acted_card = await execute_tool_call(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="zh",
         arguments={"action": "set", "request": "turn off proactive chat"},
         raw_user_text="I am tired today",
@@ -955,7 +955,7 @@ async def test_low_tier_auto_applies_only_when_user_requested_this_change(isolat
         ),
     )
     text_ok, acted_ok = await execute_tool_call(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="zh",
         arguments={"action": "set", "request": "turn on subtitles"},
         raw_user_text="please turn on subtitles",
@@ -994,7 +994,7 @@ async def test_pr2_confirmation_card_payloads_carry_structured_diffs_flags_and_e
         ),
     )
     res_prof = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="update hobby and city",
@@ -1029,7 +1029,7 @@ async def test_pr2_confirmation_card_payloads_carry_structured_diffs_flags_and_e
         ),
     )
     res_rename = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="zh",
         action="set",
         request="call me AMing",
@@ -1058,7 +1058,7 @@ async def test_pr2_confirmation_card_payloads_carry_structured_diffs_flags_and_e
         ),
     )
     res_preset = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request=f"switch preset to {preset_id}",
@@ -1093,7 +1093,7 @@ async def test_pr2_confirmation_card_payloads_carry_structured_diffs_flags_and_e
         ),
     )
     res_clang = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="zh",
         action="set",
         request="switch character language to ja",
@@ -1124,7 +1124,7 @@ async def test_pr2_confirmation_card_payloads_carry_structured_diffs_flags_and_e
         ),
     )
     res_uilang = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="switch UI language to English",
@@ -1155,7 +1155,7 @@ async def test_pr2_confirmation_card_payloads_carry_structured_diffs_flags_and_e
         ),
     )
     res_voice = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="switch voice to warm",
@@ -1196,7 +1196,7 @@ async def test_action_get_never_mutates_and_unrecognized_undo_never_degrades(iso
     # Seed one applied change in ledger.
     prefs.settings["subtitleEnabled"] = True
     await ledger.record_change(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -1207,7 +1207,7 @@ async def test_action_get_never_mutates_and_unrecognized_undo_never_degrades(iso
 
     # Exact-key get runs 0-LLM, returns current value, does not mutate or emit cards.
     get_res = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="get",
         request="subtitleEnabled",
@@ -1221,7 +1221,7 @@ async def test_action_get_never_mutates_and_unrecognized_undo_never_degrades(iso
     # Targeted undo with unrecognized target key returns invalid and leaves ledger untouched!
     _mock_extractor(monkeypatch, None)
     bad_undo = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="undo",
         request="some nonexistent knob",
@@ -1235,7 +1235,7 @@ async def test_action_get_never_mutates_and_unrecognized_undo_never_degrades(iso
 
     # Empty-target undo takes 0-LLM fast path and opens a confirmation card (not silent auto-apply).
     empty_undo = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="undo",
         request="",
@@ -1268,7 +1268,7 @@ async def test_targeted_low_undo_with_user_requested_true_auto_reverts(isolated_
     # Apply two changes: subtitleEnabled then focusModeEnabled.
     prefs.settings["subtitleEnabled"] = True
     c_sub = await ledger.record_change(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -1278,7 +1278,7 @@ async def test_targeted_low_undo_with_user_requested_true_auto_reverts(isolated_
     )
     prefs.settings["focusModeEnabled"] = True
     c_focus = await ledger.record_change(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         setting_key="focusModeEnabled",
         target_scope="global",
         risk="low",
@@ -1298,7 +1298,7 @@ async def test_targeted_low_undo_with_user_requested_true_auto_reverts(isolated_
         ),
     )
     rb = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="undo",
         request="undo subtitles",
@@ -1310,6 +1310,76 @@ async def test_targeted_low_undo_with_user_requested_true_auto_reverts(isolated_
     assert prefs.settings["focusModeEnabled"] is True
     assert (await ledger.get_change(c_sub["change_id"]))["status"] == "reverted"
     assert (await ledger.get_change(c_focus["change_id"]))["status"] == "applied"
+
+
+@pytest.mark.asyncio
+async def test_role_settings_undo_retry_depends_on_config_write(isolated_env, monkeypatch):
+    """A retry may reselect the latest change only if the first attempt never wrote."""
+    from main_logic.role_runtime import actions, composition
+    from main_logic.role_runtime.execution import capture_tool_action, tool_action
+    from utils.config_manager.reserved_schema import set_reserved
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    mgr, prefs, ledger = isolated_env["mgr"], isolated_env["prefs"], isolated_env["ledger"]
+    profile = {}
+    set_reserved(profile, "character_uid", "a" * 32)
+    mgr.character_basic_config = {"Lanlan": profile}
+    mgr.session = object()
+    outcomes = []
+    finish = actions.Ticket.finish
+
+    def record(ticket, outcome):
+        if ticket.capability == "self_settings.undo":
+            outcomes.append(outcome)
+        finish(ticket, outcome)
+
+    monkeypatch.setattr(actions.Ticket, "finish", record)
+
+    async def invoke(action, call_id):
+        _mock_extractor(monkeypatch, ExtractedIntent(
+            action=action, key="subtitleEnabled", value=True if action == "set" else None,
+            user_requested_this_change=True,
+        ))
+        ticket = capture_tool_action(mgr, SimpleNamespace(call_id=call_id), f"self_settings.{action}")
+        token = tool_action.set(ticket)
+        try:
+            return await service.execute_tool_call(
+                character_name="Lanlan", lang="en", arguments={"action": action, "request": "subtitles"},
+                raw_user_text="subtitles", session_manager=isolated_env["sm"], return_result=True,
+            )
+        finally:
+            tool_action.reset(token)
+
+    async def fail(*args, **kwargs):
+        raise RuntimeError("synthetic ledger failure")
+
+    first = await invoke("set", "enable-1")
+    assert first["status"] == "applied"
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger, "begin_change", fail)
+        before = await invoke("undo", "undo-1")
+    assert before["status"] == "failed" and not before["acted"]
+    assert prefs.settings["subtitleEnabled"] is True
+    assert not await ledger.has_pending_reconciliation()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger, "finalize_change", fail)
+        after = await invoke("undo", "undo-1")
+    assert after["status"] == "failed" and not after["acted"]
+    assert prefs.settings["subtitleEnabled"] is False
+    pending, = await ledger.list_pending_reconciliation(exclude_owner_id="next-proc")
+    assert pending["reverts_change_id"] == first["change"]["change_id"]
+
+    later = await invoke("set", "enable-2")
+    assert later["status"] == "applied"
+    replay = await invoke("undo", "undo-1")
+    assert replay["status"] == "stale" and not replay["acted"]
+    assert prefs.settings["subtitleEnabled"] is True
+    assert (await ledger.get_change(later["change"]["change_id"]))["status"] == "applied"
+    assert (await invoke("undo", "undo-2"))["status"] == "rolled_back"
+    assert prefs.settings["subtitleEnabled"] is False
+    assert outcomes == ["failed", "unknown", "done"]
 
 
 # ---------------------------------------------------------------------------
@@ -1343,7 +1413,7 @@ async def test_invariant_1_cancellation_shielded_persist_and_ledger_unit(isolate
         service._apply_setting_mutation(
             spec,
             True,
-            lanlan_name="Lanlan",
+            character_name="Lanlan",
             lang="zh",
             via="tool",
             session_manager=sm,
@@ -1398,7 +1468,7 @@ async def test_invariant_1_broadcast_and_nr_hook_run_strictly_after_lock_release
     res = await service._apply_setting_mutation(
         SETTING_SPECS["noiseReductionEnabled"],
         False,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="zh",
         via="tool",
         session_manager=sm,
@@ -1419,7 +1489,7 @@ async def test_invariant_1_ledger_atomic_reverts_change_id_and_real_config_manag
     # Part A: Atomic single-transaction reverts_change_id.
     lgr = SelfSettingsLedger(tmp_path / "atomic.db")
     orig = await lgr.record_change(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -1428,7 +1498,7 @@ async def test_invariant_1_ledger_atomic_reverts_change_id_and_real_config_manag
         new_value=True,
     )
     rb = await lgr.record_change(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -1442,7 +1512,7 @@ async def test_invariant_1_ledger_atomic_reverts_change_id_and_real_config_manag
 
     with pytest.raises(RuntimeError, match="revert_target_not_applied"):
         await lgr.record_change(
-            lanlan_name="Lanlan",
+            character_name="Lanlan",
             setting_key="subtitleEnabled",
             target_scope="global",
             risk="low",
@@ -1465,7 +1535,7 @@ async def test_invariant_1_ledger_atomic_reverts_change_id_and_real_config_manag
     expected_db = Path(real_cm.app_docs_dir) / ledger_mod.LEDGER_FILENAME
     assert real_ledger.resolve_db_path() == expected_db
     saved = await real_ledger.record_change(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -1504,7 +1574,7 @@ async def test_persona_backup_failure_settles_clear_and_warns(isolated_env, monk
     monkeypatch.setattr(recent_file, "_clear_recovery_backups_unlocked", busy)
     preset_id = list_persona_presets()[0]["preset_id"]
     _, card = cards.create_card(
-        lanlan_name="Lanlan", lang="en", setting_key="character.persona_preset",
+        character_name="Lanlan", lang="en", setting_key="character.persona_preset",
         risk="persona", via="tool", target_name="Lanlan",
         target_value=preset_id, old_value=None,
         restarts_session=True, clears_recent_history=True, conflict_warnings=[],
@@ -1629,7 +1699,7 @@ async def test_persona_timeout_isolates_old_lane_after_backup_failure(isolated_e
                         patch.setattr(recent_file, "_clear_recovery_backups_unlocked", busy)
                     result = await service._apply_setting_mutation(
                         SETTING_SPECS["character.persona_preset"], target,
-                        lanlan_name="Lan", lang="en", via="tool", session_manager={"Lan": mgr},
+                        character_name="Lan", lang="en", via="tool", session_manager={"Lan": mgr},
                     )
                 assert result["success"]
                 assert result.get("recovery_backup_cleanup_failed", False) is (mode != "clean")
@@ -1704,7 +1774,7 @@ async def test_persona_cleanup_retries_only_original_backups(isolated_env, monke
             patch.setattr(recent_file, "_clear_recovery_backups_unlocked", busy)
         result = await service._apply_setting_mutation(
             SETTING_SPECS["character.persona_preset"], list_persona_presets()[0]["preset_id"],
-            lanlan_name="Lanlan", lang="en", via="tool", session_manager=isolated_env["sm"],
+            character_name="Lanlan", lang="en", via="tool", session_manager=isolated_env["sm"],
         )
     assert result["success"] and result["recovery_backup_cleanup_failed"]
     assert json.loads(path.read_bytes()) == [] and old.exists()
@@ -1812,7 +1882,7 @@ async def test_invariant_2_persona_preset_memory_settlement_active_idle_and_init
     res_active = await service._apply_setting_mutation(
         spec,
         valid_preset_id,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="zh",
         via="tool",
         session_manager=sm,
@@ -1843,7 +1913,7 @@ async def test_invariant_2_persona_preset_memory_settlement_active_idle_and_init
     res_idle = await service._apply_setting_mutation(
         spec,
         None,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="zh",
         via="tool",
         session_manager=sm,
@@ -1880,7 +1950,7 @@ async def test_invariant_2_persona_preset_memory_settlement_active_idle_and_init
     res_fail = await service._apply_setting_mutation(
         spec,
         valid_preset_id,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="zh",
         via="tool",
         session_manager=sm,
@@ -1915,7 +1985,7 @@ async def test_invariant_3_ui_language_lock_order_compensation_raw_override_and_
     r1 = await service._apply_setting_mutation(
         spec,
         "ja",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="zh",
         via="tool",
         session_manager=sm,
@@ -1923,7 +1993,7 @@ async def test_invariant_3_ui_language_lock_order_compensation_raw_override_and_
     r2 = await service._apply_setting_mutation(
         spec,
         "es",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="zh",
         via="tool",
         session_manager=sm,
@@ -1940,7 +2010,7 @@ async def test_invariant_3_ui_language_lock_order_compensation_raw_override_and_
     prefs.ui_language = "ja"
     isolated_env["char_langs"]["Lanlan"] = "ja"
     rec = await ledger.record_change(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         setting_key="ui.language",
         target_scope="global",
         risk="medium",
@@ -1974,7 +2044,7 @@ async def test_invariant_3_ui_language_lock_order_compensation_raw_override_and_
     # Drift check for ui.language unconditionally compares raw_override (None != "zh-CN").
     prefs.ui_language = None
     rec_zh = await ledger.record_change(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         setting_key="ui.language",
         target_scope="global",
         risk="medium",
@@ -2000,7 +2070,7 @@ async def test_invariant_4_card_reuse_keys_and_cas_409_rereads_fresh_value(isola
 
     # Card reuse requires matching (target_value, cas_revision, cas_hash, rollback_change_id).
     base_kwargs = dict(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",
@@ -2037,7 +2107,7 @@ async def test_invariant_4_card_reuse_keys_and_cas_409_rereads_fresh_value(isola
     # CAS 409 during rollback re-reads fresh current_value instead of returning stale initial read.
     prefs.settings["subtitleEnabled"] = True
     rec = await ledger.record_change(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -2076,7 +2146,7 @@ async def test_proactive_mode_custom_interval_rollback_and_screenshot_remote_gua
     r_normal = await service._apply_setting_mutation(
         SETTING_SPECS["proactive.mode"],
         "normal",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="zh",
         via="tool",
         session_manager=sm,
@@ -2104,7 +2174,7 @@ async def test_proactive_mode_custom_interval_rollback_and_screenshot_remote_gua
         ),
     )
     r_remote = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="enable local screenshot saving",
@@ -2129,7 +2199,7 @@ async def test_persona_user_profile_read_merge_cas_and_user_rename_with_rest_rou
     res_prof = await service._apply_setting_mutation(
         SETTING_SPECS["user.profile"],
         {"city": "Kyoto"},
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         cas_hash=state["cas_hash"],
@@ -2144,7 +2214,7 @@ async def test_persona_user_profile_read_merge_cas_and_user_rename_with_rest_rou
     res_stale = await service._apply_setting_mutation(
         SETTING_SPECS["user.profile"],
         {"city": "Osaka"},
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         cas_hash=state["cas_hash"],
@@ -2157,7 +2227,7 @@ async def test_persona_user_profile_read_merge_cas_and_user_rename_with_rest_rou
     res_rename = await service._apply_setting_mutation(
         SETTING_SPECS["user.rename"],
         "AMing",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -2176,7 +2246,7 @@ async def test_persona_user_profile_read_merge_cas_and_user_rename_with_rest_rou
     res_sub = await service._apply_setting_mutation(
         SETTING_SPECS["subtitleEnabled"],
         True,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -2208,7 +2278,7 @@ async def test_cards_persona_forbids_empty_diffs_and_answer_catches_unexpected_e
 
     with pytest.raises(ValueError, match="non-empty diffs"):
         cards.create_card(
-            lanlan_name="Lanlan",
+            character_name="Lanlan",
             lang="en",
             setting_key="user.profile",
             risk="persona",
@@ -2224,7 +2294,7 @@ async def test_cards_persona_forbids_empty_diffs_and_answer_catches_unexpected_e
         )
 
     _, card = cards.create_card(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",
@@ -2306,7 +2376,7 @@ async def test_persona_preset_sends_reload_page_persona_code_for_non_chinese_loc
         res = await service._apply_setting_mutation(
             spec,
             target,
-            lanlan_name="Lanlan",
+            character_name="Lanlan",
             lang=locale,
             via="tool",
             session_manager=sm,
@@ -2328,7 +2398,7 @@ async def test_persona_preset_sends_reload_page_persona_code_for_non_chinese_loc
     res_stub = await service._apply_setting_mutation(
         spec,
         None,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -2345,7 +2415,7 @@ async def test_persona_preset_sends_reload_page_persona_code_for_non_chinese_loc
     res_fb = await service._apply_setting_mutation(
         spec,
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="ja",
         via="tool",
         session_manager=sm,
@@ -2426,7 +2496,7 @@ async def test_persona_preset_websocket_lock_and_fast_reconnect_preserved(isolat
     res_a = await service._apply_setting_mutation(
         spec,
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -2469,7 +2539,7 @@ async def test_persona_preset_websocket_lock_and_fast_reconnect_preserved(isolat
     res_b = await service._apply_setting_mutation(
         spec,
         p2,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -2496,7 +2566,7 @@ async def test_persona_preset_websocket_lock_and_fast_reconnect_preserved(isolat
     res_c = await service._apply_setting_mutation(
         spec,
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -2557,7 +2627,7 @@ async def test_persona_preset_late_settlement_ownership_surgical_rollback_and_ca
     res_a = await service._apply_setting_mutation(
         spec,
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -2572,7 +2642,7 @@ async def test_persona_preset_late_settlement_ownership_surgical_rollback_and_ca
     res_b = await service._apply_setting_mutation(
         spec,
         p2,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -2609,7 +2679,7 @@ async def test_persona_preset_late_settlement_ownership_surgical_rollback_and_ca
     res_fail = await service._apply_setting_mutation(
         spec,
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -2637,7 +2707,7 @@ async def test_persona_preset_late_settlement_ownership_surgical_rollback_and_ca
         service._apply_setting_mutation(
             spec,
             p1,
-            lanlan_name="Lanlan",
+            character_name="Lanlan",
             lang="en",
             via="tool",
             session_manager=sm,
@@ -2681,7 +2751,7 @@ async def test_concurrent_force_rollback_does_not_mutate_disk_or_hooks_for_loser
     res_conv = await service._apply_setting_mutation(
         SETTING_SPECS["subtitleEnabled"],
         True,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -2771,7 +2841,7 @@ async def test_concurrent_force_rollback_does_not_mutate_disk_or_hooks_for_loser
     res_lang = await service._apply_setting_mutation(
         SETTING_SPECS["character.language_preference"],
         "ja-JP",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -2840,7 +2910,7 @@ async def test_concurrent_force_rollback_does_not_mutate_disk_or_hooks_for_loser
     res_p = await service._apply_setting_mutation(
         SETTING_SPECS["character.persona_preset"],
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -2924,7 +2994,7 @@ async def test_codex_p2_1_cancellation_completes_post_lock_noise_reduction_and_b
         service._apply_setting_mutation(
             SETTING_SPECS["noiseReductionEnabled"],
             True,
-            lanlan_name="Lanlan",
+            character_name="Lanlan",
             lang="en",
             via="tool",
             session_manager=sm,
@@ -3036,7 +3106,7 @@ async def test_codex_p2_2_character_language_atomic_cas_against_racing_endpoint_
     res_drifted = await service._apply_setting_mutation(
         spec,
         "ja-JP",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         cas_hash=state_before["cas_hash"],
@@ -3054,7 +3124,7 @@ async def test_codex_p2_2_character_language_atomic_cas_against_racing_endpoint_
     res_force = await service._apply_setting_mutation(
         spec,
         "ja",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         cas_hash=None,
@@ -3127,7 +3197,7 @@ async def test_codex_p2_3_persona_preset_rejects_when_session_is_starting(isolat
     res_busy = await service._apply_setting_mutation(
         spec,
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -3140,7 +3210,7 @@ async def test_codex_p2_3_persona_preset_rejects_when_session_is_starting(isolat
 
     # (b) Card approval while is_starting=True cleanly reports FAILED/session_starting and delivers callback.
     _, card = cards.create_card(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         setting_key="character.persona_preset",
         risk="persona",
@@ -3170,7 +3240,7 @@ async def test_codex_p2_3_persona_preset_rejects_when_session_is_starting(isolat
     res_ok = await service._apply_setting_mutation(
         spec,
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -3253,7 +3323,7 @@ async def test_coderabbit_extractor_truncation_forces_card_and_missing_value_vs_
         }
     )
     res_card = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="turn on subtitles",
@@ -3329,7 +3399,7 @@ async def test_coderabbit_persona_preset_surgical_rollback_preserves_concurrent_
     res_a = await service._apply_setting_mutation(
         spec,
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -3348,7 +3418,7 @@ async def test_coderabbit_persona_preset_surgical_rollback_preserves_concurrent_
     res_b = await service._apply_setting_mutation(
         spec,
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -3371,7 +3441,7 @@ async def test_coderabbit_emit_card_withdraws_on_supersede_close_cancellation(is
     state1 = await service._read_current_setting_state(spec, "Lanlan", session_manager=sm)
     _txt1, emitted1, card1 = await service._emit_confirmation_card(
         spec=spec,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         target_value=False,
@@ -3395,7 +3465,7 @@ async def test_coderabbit_emit_card_withdraws_on_supersede_close_cancellation(is
     task = asyncio.create_task(
         service._emit_confirmation_card(
             spec=spec,
-            lanlan_name="Lanlan",
+            character_name="Lanlan",
             lang="en",
             via="tool",
             target_value=True,
@@ -3443,7 +3513,7 @@ async def test_coderabbit_answer_card_decouples_closed_frame_from_claimed_approv
 
     mgr.websocket = _SlowCloseWs()
     _, card_a = cards.create_card(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",
@@ -3490,7 +3560,7 @@ async def test_coderabbit_answer_card_decouples_closed_frame_from_claimed_approv
 
     mgr.websocket = _BrokenWs()
     _, card_b = cards.create_card(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",
@@ -3516,7 +3586,7 @@ async def test_coderabbit_answer_card_decouples_closed_frame_from_claimed_approv
 
     # (c) Deny never mutates even when WS closed-frame send fails.
     _, card_c = cards.create_card(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",
@@ -3574,7 +3644,7 @@ async def test_coderabbit_ledger_failure_compensates_persisted_mutation_safely(
     res_conv = await service._apply_setting_mutation(
         SETTING_SPECS["subtitleEnabled"],
         True,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -3593,7 +3663,7 @@ async def test_coderabbit_ledger_failure_compensates_persisted_mutation_safely(
     res_fin = await service._apply_setting_mutation(
         SETTING_SPECS["subtitleEnabled"],
         True,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -3620,7 +3690,7 @@ async def test_coderabbit_ledger_failure_compensates_persisted_mutation_safely(
     res_prof = await service._apply_setting_mutation(
         SETTING_SPECS["user.profile"],
         {"hobby": "sailing"},
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -3644,7 +3714,7 @@ async def test_coderabbit_confirmation_card_binds_explicit_ledger_instance(isola
     res_apply = await service._apply_setting_mutation(
         SETTING_SPECS["subtitleEnabled"],
         True,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -3656,7 +3726,7 @@ async def test_coderabbit_confirmation_card_binds_explicit_ledger_instance(isola
 
     # Empty-target undo creates a confirmation card bound to custom_ledger.
     res_undo = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="undo",
         request="",
@@ -3725,7 +3795,7 @@ async def test_coderabbit_ui_language_metadata_restores_distinct_character_langu
     res_fwd = await service._apply_setting_mutation(
         spec,
         "ja",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -3802,7 +3872,7 @@ async def test_round2_ui_language_rollback_restores_recorded_char_even_after_cha
     res_fwd = await service._apply_setting_mutation(
         spec,
         "ja",
-        lanlan_name="CharA",
+        character_name="CharA",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -3864,7 +3934,7 @@ async def test_round2_persona_preset_ledger_failure_restores_disk_and_resyncs_in
     res = await service._apply_setting_mutation(
         spec,
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -3880,7 +3950,7 @@ async def test_round2_persona_preset_ledger_failure_restores_disk_and_resyncs_in
     res = await service._apply_setting_mutation(
         spec,
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -3939,7 +4009,7 @@ async def test_round2_user_rename_dual_lock_serializes_with_profile_and_avoids_a
         service._apply_setting_mutation(
             SETTING_SPECS["user.rename"],
             "NewName",
-            lanlan_name="Lanlan",
+            character_name="Lanlan",
             lang="en",
             via="tool",
             session_manager=sm,
@@ -3953,7 +4023,7 @@ async def test_round2_user_rename_dual_lock_serializes_with_profile_and_avoids_a
             service._apply_setting_mutation(
                 SETTING_SPECS["user.profile"],
                 {"hobby": "stargazing"},
-                lanlan_name="Lanlan",
+                character_name="Lanlan",
                 lang="en",
                 via="tool",
                 session_manager=sm,
@@ -3998,7 +4068,7 @@ async def test_round2_user_rename_dual_lock_serializes_with_profile_and_avoids_a
     r_alias = await service._apply_setting_mutation(
         SETTING_SPECS["user.rename"],
         "AliasSafeName",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -4074,7 +4144,7 @@ async def test_round2_noop_set_short_circuits_for_persona_rename_and_low_setting
         ),
     )
     res_p = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request=f"set persona to {p1}",
@@ -4102,7 +4172,7 @@ async def test_round2_noop_set_short_circuits_for_persona_rename_and_low_setting
         ),
     )
     res_ren = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="call me XiaoMing",
@@ -4129,7 +4199,7 @@ async def test_round2_noop_set_short_circuits_for_persona_rename_and_low_setting
         ),
     )
     res_low = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="turn off subtitles",
@@ -4165,7 +4235,7 @@ async def test_round2_post_commit_runtime_sync_errors_preserve_success_and_flag(
     # 1. character.voice_id via approved card: refresh failure still reports ACCEPTED and keeps applied ledger row.
     state_v = await service._read_current_setting_state(SETTING_SPECS["character.voice_id"], "Lanlan", session_manager=sm)
     _, card_v = cards.create_card(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         setting_key="character.voice_id",
         risk="medium",
@@ -4193,7 +4263,7 @@ async def test_round2_post_commit_runtime_sync_errors_preserve_success_and_flag(
     res_v_direct = await service._apply_setting_mutation(
         SETTING_SPECS["character.voice_id"],
         "voice-gentle",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -4206,7 +4276,7 @@ async def test_round2_post_commit_runtime_sync_errors_preserve_success_and_flag(
     res_prof = await service._apply_setting_mutation(
         SETTING_SPECS["user.profile"],
         {"hobby": "origami"},
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -4220,7 +4290,7 @@ async def test_round2_post_commit_runtime_sync_errors_preserve_success_and_flag(
     res_ren = await service._apply_setting_mutation(
         SETTING_SPECS["user.rename"],
         "RenamedUser",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -4240,7 +4310,7 @@ async def test_round2_ledger_corrupt_metadata_and_concurrent_alter_table_toleran
     db_path = tmp_path / "tolerant_ledger.db"
     lgr = SelfSettingsLedger(db_path)
     rec = await lgr.record_change(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         setting_key="ui.language",
         target_scope="global",
         risk="medium",
@@ -4310,7 +4380,7 @@ async def test_round2_ledger_corrupt_metadata_and_concurrent_alter_table_toleran
     )
     mig_ledger = SelfSettingsLedger(db_path_mig)
     saved = await mig_ledger.record_change(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -4357,7 +4427,7 @@ async def test_round2_character_language_unset_compensation_and_slow_close_frame
     res_unset = await service._apply_setting_mutation(
         SETTING_SPECS["character.language_preference"],
         "ja",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -4372,7 +4442,7 @@ async def test_round2_character_language_unset_compensation_and_slow_close_frame
     res_unset = await service._apply_setting_mutation(
         SETTING_SPECS["character.language_preference"],
         "ja",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -4401,7 +4471,7 @@ async def test_round2_character_language_unset_compensation_and_slow_close_frame
     try:
         mgr.websocket = _SlowValidWs()
         _, card_slow = cards.create_card(
-            lanlan_name="Lanlan",
+            character_name="Lanlan",
             lang="en",
             setting_key="autoMemoryRecallEnabled",
             risk="medium",
@@ -4500,7 +4570,7 @@ async def test_round3_ui_language_rollback_checks_synced_character_drift_and_all
     res_fwd = await service._apply_setting_mutation(
         spec,
         "ja",
-        lanlan_name="CharA",
+        character_name="CharA",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -4533,7 +4603,7 @@ async def test_round3_ui_language_rollback_checks_synced_character_drift_and_all
 
     # Tool-side undo also detects synced-character drift before emitting a doomed card.
     undo_res = await service.handle_self_settings_action(
-        lanlan_name="CharA",
+        character_name="CharA",
         lang="en",
         action="undo",
         request="",
@@ -4555,7 +4625,7 @@ async def test_round3_ui_language_rollback_checks_synced_character_drift_and_all
     res_fwd2 = await service._apply_setting_mutation(
         spec,
         "ja",
-        lanlan_name="CharA",
+        character_name="CharA",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -4636,7 +4706,7 @@ async def test_round3_persona_preset_preserves_recent_history_when_ledger_commit
     res = await service._apply_setting_mutation(
         spec,
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -4679,7 +4749,7 @@ async def test_round3_card_runtime_sync_failed_and_words_cancellation_safety(
         SETTING_SPECS["character.voice_id"], "Lanlan", session_manager=sm
     )
     _, card_v = cards.create_card(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         setting_key="character.voice_id",
         risk="medium",
@@ -4716,7 +4786,7 @@ async def test_round3_card_runtime_sync_failed_and_words_cancellation_safety(
         SETTING_SPECS["character.voice_id"], "Lanlan", session_manager=sm
     )
     _, card_v2 = cards.create_card(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         setting_key="character.voice_id",
         risk="medium",
@@ -4757,7 +4827,7 @@ async def test_round3_card_runtime_sync_failed_and_words_cancellation_safety(
         mgr.websocket = _BlockingCloseWs()
         mgr.callbacks.clear()
         _, card_w = cards.create_card(
-            lanlan_name="Lanlan",
+            character_name="Lanlan",
             lang="en",
             setting_key="autoMemoryRecallEnabled",
             risk="medium",
@@ -4933,7 +5003,7 @@ async def test_round3_ui_language_missing_metadata_rollback_and_raw_override_noo
         apply_character_language_preference=_spy_char_apply,
     )
     legacy_rec = await ledger.record_change(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         setting_key="ui.language",
         target_scope="global",
         risk="medium",
@@ -4968,7 +5038,7 @@ async def test_round3_ui_language_missing_metadata_rollback_and_raw_override_noo
 
     # Pinning explicit "zh-CN" when raw_override is None MUST proceed (emit confirmation card), not unchanged!
     res_pin = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="zh-CN",
@@ -4984,7 +5054,7 @@ async def test_round3_ui_language_missing_metadata_rollback_and_raw_override_noo
     for existing_override in ("zh-CN", "zh"):
         prefs.ui_language = existing_override
         res_same_noop = await service.handle_self_settings_action(
-            lanlan_name="Lanlan",
+            character_name="Lanlan",
             lang="en",
             action="set",
             request="zh-CN",
@@ -5009,7 +5079,7 @@ async def test_round3_superseded_card_does_not_send_stale_frame_over_successor(
 
     # Seed initial Card A.
     _, card_a = cards.create_card(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         setting_key=spec.key,
         risk="medium",
@@ -5052,7 +5122,7 @@ async def test_round3_superseded_card_does_not_send_stale_frame_over_successor(
     task_b = asyncio.create_task(
         service._emit_confirmation_card(
             spec=spec,
-            lanlan_name="Lanlan",
+            character_name="Lanlan",
             lang="en",
             via="tool",
             target_value=False,
@@ -5072,7 +5142,7 @@ async def test_round3_superseded_card_does_not_send_stale_frame_over_successor(
         task_c = asyncio.create_task(
             service._emit_confirmation_card(
                 spec=spec,
-                lanlan_name="Lanlan",
+                character_name="Lanlan",
                 lang="en",
                 via="tool",
                 target_value=False,
@@ -5118,7 +5188,7 @@ async def test_round4_rollback_forwards_runtime_sync_failed_and_honors_abort_if_
     fwd = await service._apply_setting_mutation(
         spec,
         False,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -5146,7 +5216,7 @@ async def test_round4_rollback_forwards_runtime_sync_failed_and_honors_abort_if_
     fwd2 = await service._apply_setting_mutation(
         spec,
         False,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -5162,7 +5232,7 @@ async def test_round4_rollback_forwards_runtime_sync_failed_and_honors_abort_if_
     fwd3 = await service._apply_setting_mutation(
         spec,
         False,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -5191,7 +5261,7 @@ async def test_round4_rollback_forwards_runtime_sync_failed_and_honors_abort_if_
     monkeypatch.setattr(ledger, "get_change", _get_change_and_turn_stale)
 
     undo_res = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="undo",
         request="undo noise reduction",
@@ -5244,7 +5314,7 @@ async def test_round4_persona_recent_clear_read_error_vs_ownership_loss_and_card
     res_read_err = await service._apply_setting_mutation(
         spec_p,
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -5273,7 +5343,7 @@ async def test_round4_persona_recent_clear_read_error_vs_ownership_loss_and_card
     res_lost_own = await service._apply_setting_mutation(
         spec_p,
         p2,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -5305,7 +5375,7 @@ async def test_round4_persona_recent_clear_read_error_vs_ownership_loss_and_card
         _txt, emitted_hung, card_hung = await asyncio.wait_for(
             service._emit_confirmation_card(
                 spec=spec_m,
-                lanlan_name="Lanlan",
+                character_name="Lanlan",
                 lang="en",
                 via="tool",
                 target_value=False,
@@ -5325,7 +5395,7 @@ async def test_round4_persona_recent_clear_read_error_vs_ownership_loss_and_card
         _txt2, emitted_ok, card_ok = await asyncio.wait_for(
             service._emit_confirmation_card(
                 spec=spec_m,
-                lanlan_name="Lanlan",
+                character_name="Lanlan",
                 lang="en",
                 via="tool",
                 target_value=False,
@@ -5404,7 +5474,7 @@ async def test_round4_ui_language_drift_compensation_failure_returns_error_not_c
     fwd = await service._apply_setting_mutation(
         spec,
         "ja",
-        lanlan_name="CharA",
+        character_name="CharA",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -5492,7 +5562,7 @@ async def test_round5_persona_preset_lossless_rollback_preserves_chat_sync_overr
     res_fwd = await service._apply_setting_mutation(
         spec,
         p2,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -5561,7 +5631,7 @@ async def test_round5_low_write_waiting_on_lock_aborts_cleanly_when_turn_turns_s
     try:
         write_task = asyncio.create_task(
             service.handle_self_settings_action(
-                lanlan_name="Lanlan",
+                character_name="Lanlan",
                 lang="en",
                 action="set",
                 request="turn on subtitles",
@@ -5628,7 +5698,7 @@ async def test_round5_character_uid_identity_guards_cards_and_rollback(
     assert state_p["character_uid"] == "uid-1"
     _txt, emitted, card = await service._emit_confirmation_card(
         spec=spec_p,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         target_value=p1,
@@ -5665,7 +5735,7 @@ async def test_round5_character_uid_identity_guards_cards_and_rollback(
     res_v = await service._apply_setting_mutation(
         spec_v,
         "voice-warm",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -5724,7 +5794,7 @@ async def test_language_backup_warning_on_confirmation_and_rollback(
     )
     spec = SETTING_SPECS[key]
     _, emitted, card = await service._emit_confirmation_card(
-        spec=spec, lanlan_name="Lanlan", lang="en", via="tool", target_value="ja",
+        spec=spec, character_name="Lanlan", lang="en", via="tool", target_value="ja",
         state=await service._read_current_setting_state(spec, "Lanlan", session_manager=sm),
         conflict_warnings=[], websocket=mgr.websocket, session_manager=sm, ledger=ledger,
     )
@@ -5785,7 +5855,7 @@ async def test_round5_char_language_partial_success_and_low_tool_undo_runtime_sy
     mgr.callbacks.clear()
     _txt, emitted, card = await service._emit_confirmation_card(
         spec=spec_cl,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         target_value="ja",
@@ -5823,7 +5893,7 @@ async def test_round5_char_language_partial_success_and_low_tool_undo_runtime_sy
     fwd_nr = await service._apply_setting_mutation(
         spec_nr,
         False,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -5847,7 +5917,7 @@ async def test_round5_char_language_partial_success_and_low_tool_undo_runtime_sy
     monkeypatch.setattr(service, "extract_self_settings_intent", _extract_undo_nr)
 
     undo_warn = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="undo",
         request="undo noise reduction",
@@ -5868,7 +5938,7 @@ async def test_round5_char_language_partial_success_and_low_tool_undo_runtime_sy
     fwd_nr2 = await service._apply_setting_mutation(
         spec_nr,
         False,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -5876,7 +5946,7 @@ async def test_round5_char_language_partial_success_and_low_tool_undo_runtime_sy
     )
     assert fwd_nr2["success"] is True
     undo_ok = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="undo",
         request="undo noise reduction",
@@ -5959,7 +6029,7 @@ async def test_round6_ui_language_partial_sync_propagates_runtime_sync_failed_fo
     state = await service._read_current_setting_state(spec_ui, "Lanlan", session_manager=sm)
     _txt, emitted, card = await service._emit_confirmation_card(
         spec=spec_ui,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         target_value="ja",
@@ -5996,7 +6066,7 @@ async def test_round6_ui_language_partial_sync_propagates_runtime_sync_failed_fo
     fwd_clean = await service._apply_setting_mutation(
         spec_ui,
         "ko",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -6061,7 +6131,7 @@ async def test_round6_persona_preset_rollback_detects_full_override_payload_drif
     fwd = await service._apply_setting_mutation(
         spec_p,
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -6105,7 +6175,7 @@ async def test_round6_persona_preset_rollback_detects_full_override_payload_drif
 
     monkeypatch.setattr(service, "extract_self_settings_intent", _extract_undo_p)
     undo_res = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="undo",
         request="undo persona preset",
@@ -6122,7 +6192,7 @@ async def test_round6_persona_preset_rollback_detects_full_override_payload_drif
     direct_drifted = await service._apply_setting_mutation(
         spec_p,
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="rollback",
         cas_hash=None,
@@ -6184,7 +6254,7 @@ async def test_round6_explicit_json_null_resets_writable_bool_settings_to_defaul
         }
     )
     res_missing = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="change subtitles",
@@ -6208,7 +6278,7 @@ async def test_round6_explicit_json_null_resets_writable_bool_settings_to_defaul
         }
     )
     res_reset_sub = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="reset subtitles to default",
@@ -6232,7 +6302,7 @@ async def test_round6_explicit_json_null_resets_writable_bool_settings_to_defaul
         }
     )
     res_noop_sub = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="reset subtitles to default",
@@ -6256,7 +6326,7 @@ async def test_round6_explicit_json_null_resets_writable_bool_settings_to_defaul
         }
     )
     res_med_card = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="reset memory recall to default",
@@ -6281,7 +6351,7 @@ async def test_round6_explicit_json_null_resets_writable_bool_settings_to_defaul
         }
     )
     res_shot = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="reset screenshot local save to default",
@@ -6306,7 +6376,7 @@ async def test_round6_explicit_json_null_resets_writable_bool_settings_to_defaul
         }
     )
     res_int_null = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="set proactive interval to 5 lightyears",
@@ -6349,7 +6419,7 @@ async def test_round6_stale_turn_rechecked_inside_shielded_commit_units_before_d
     res_conv = await service._apply_setting_mutation(
         spec_sub,
         True,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -6368,7 +6438,7 @@ async def test_round6_stale_turn_rechecked_inside_shielded_commit_units_before_d
     res_shot = await service._apply_setting_mutation(
         spec_shot,
         True,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -6393,7 +6463,7 @@ async def test_round6_stale_turn_rechecked_inside_shielded_commit_units_before_d
     res_lang = await service._apply_setting_mutation(
         spec_lang,
         "ja",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -6503,7 +6573,7 @@ async def test_round6_expected_character_uid_forwarded_on_char_lang_write_compen
     fail_res = await service._apply_setting_mutation(
         spec_lang,
         "ja",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -6531,7 +6601,7 @@ async def test_round6_expected_character_uid_forwarded_on_char_lang_write_compen
     ui_fwd = await service._apply_setting_mutation(
         spec_ui,
         "ja",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -6577,7 +6647,7 @@ async def test_round6_expected_character_uid_forwarded_on_char_lang_write_compen
 
     monkeypatch.setattr(service, "extract_self_settings_intent", _extract_undo_ui)
     undo_ui = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="undo",
         request="undo ui language",
@@ -6631,7 +6701,7 @@ async def test_round7_low_direct_apply_surfaces_runtime_sync_failed_and_warning_
     monkeypatch.setattr(service, "extract_self_settings_intent", _extract_nr_off)
 
     res_warn = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="turn off noise reduction",
@@ -6664,7 +6734,7 @@ async def test_round7_low_direct_apply_surfaces_runtime_sync_failed_and_warning_
     monkeypatch.setattr(service, "extract_self_settings_intent", _extract_nr_on)
 
     res_ok = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="turn on noise reduction",
@@ -6730,7 +6800,7 @@ async def test_round7_character_language_pin_when_inherited_opens_card_with_diff
 
     # 1. durable_value=None while effective=zh-CN -> NOT unchanged; emits confirmation card with non-empty diff.
     res_card = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="pin character language to zh-CN",
@@ -6766,7 +6836,7 @@ async def test_round7_character_language_pin_when_inherited_opens_card_with_diff
 
     # 3. Requesting zh-CN again now that durable_value == "zh-CN" -> unchanged no-op.
     res_noop = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="pin character language to zh-CN",
@@ -6806,7 +6876,7 @@ async def test_round7_noop_set_withdraws_stale_pending_card_for_same_slot_unless
 
     monkeypatch.setattr(service, "extract_self_settings_intent", _extract_sub_off_unverified)
     res_open = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="turn off subtitles",
@@ -6832,7 +6902,7 @@ async def test_round7_noop_set_withdraws_stale_pending_card_for_same_slot_unless
 
     monkeypatch.setattr(service, "extract_self_settings_intent", _extract_sub_on)
     res_stale_noop = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="keep subtitles on",
@@ -6848,7 +6918,7 @@ async def test_round7_noop_set_withdraws_stale_pending_card_for_same_slot_unless
     # 3. An active turn hitting no-op withdraws the pending card and emits a closed frame.
     sent_before = len(mgr.websocket.sent)
     res_noop = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="set",
         request="keep subtitles on",
@@ -6929,7 +6999,7 @@ async def test_round7_ui_language_rollback_fails_closed_when_read_hook_raises_an
     fwd = await service._apply_setting_mutation(
         spec_ui,
         "ja",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=sm,
@@ -6960,7 +7030,7 @@ async def test_round7_ui_language_rollback_fails_closed_when_read_hook_raises_an
 
     monkeypatch.setattr(service, "extract_self_settings_intent", _extract_undo_ui)
     undo_fail = await service.handle_self_settings_action(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         action="undo",
         request="undo ui language",
@@ -7069,7 +7139,7 @@ async def test_card_frames_are_locale_invariant_and_preserve_raw_diff_types_acro
             cards.reset_for_tests()
             mgr.websocket.sent.clear()
             res = await service.handle_self_settings_action(
-                lanlan_name="Lanlan",
+                character_name="Lanlan",
                 lang=char_lang,
                 action="set",
                 request="test change",
@@ -7170,7 +7240,7 @@ async def test_persona_reload_notice_uses_message_code_and_single_language_fallb
         res = await service._apply_setting_mutation(
             SETTING_SPECS["character.persona_preset"],
             target_preset,
-            lanlan_name="Lanlan",
+            character_name="Lanlan",
             lang=char_lang,
             via="tool",
             session_manager=sm,
@@ -7193,7 +7263,7 @@ async def test_persona_reload_notice_uses_message_code_and_single_language_fallb
     res_ws = await service._apply_setting_mutation(
         SETTING_SPECS["character.persona_preset"],
         p1,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="ko",
         via="tool",
         session_manager=sm,
@@ -7230,7 +7300,7 @@ async def test_persona_preset_v2_custom_prompt_guard_and_joint_version_rollback(
     res_reject = await service._apply_setting_mutation(
         spec,
         "natural_chat",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="zh-CN",
         via="tool",
         session_manager=sm,
@@ -7263,7 +7333,7 @@ async def test_persona_preset_v2_custom_prompt_guard_and_joint_version_rollback(
     res_clear = await service._apply_setting_mutation(
         spec,
         None,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="zh-CN",
         via="tool",
         session_manager=sm,
@@ -7272,3 +7342,130 @@ async def test_persona_preset_v2_custom_prompt_guard_and_joint_version_rollback(
     assert res_clear["success"] is False and res_clear["error"] == "persona_preset_apply_failed"
     assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_prompt_version") == "v2"
     assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override", default=None) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "has_init,replacement_generation",
+    [(False, None), (True, None), (True, 19), (True, 2)],
+    ids=["no-init", "same", "newer", "older"],
+)
+async def test_persona_reload_expires_old_opening_if_end_session_fails(
+    isolated_env, monkeypatch, has_init, replacement_generation,
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from main_logic.proactive_chat.attention import Opportunity
+    from main_logic.role_runtime import composition, runtime
+    from utils.persona_presets import list_persona_presets
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    sm = isolated_env["sm"]
+    mgr = sm["Lanlan"]
+    peer = sm["B"] = _FakeManager("B")
+    for role, key in ((mgr, "a"), (peer, "b")):
+        role.character_basic_config = {role.lanlan_name: {"_reserved": {"character_uid": key * 32}}}
+        role._reload_generation = 4
+    mgr.is_active = True
+    session = mgr.session = object()
+    observed_at_end = []
+    init_calls = []
+
+    async def fail_end_session(**kwargs):
+        observed_at_end.append((mgr._reload_generation, mgr._reload_pending))
+        raise RuntimeError("synthetic session end failure")
+
+    mgr.end_session = AsyncMock(side_effect=fail_end_session)
+
+    async def init_one(name, **kwargs):
+        init_calls.append(name)
+        assert kwargs["reload_pending"]
+        if replacement_generation is not None:
+            sm[name] = SimpleNamespace(
+                lanlan_name=name, character_basic_config=mgr.character_basic_config,
+                _reload_pending=kwargs["reload_pending"], _reload_generation=replacement_generation,
+            )
+
+    configure_host(
+        send_reload_page_notice=AsyncMock(return_value=True),
+        get_init_one_catgirl=lambda: init_one if has_init else None,
+        clear_character_recent_history=AsyncMock(),
+    )
+    before, other = Opportunity.capture(mgr), Opportunity.capture(peer)
+    try:
+        assert before.allowed() and other.allowed()
+        result = await service._apply_setting_mutation(
+            SETTING_SPECS["character.persona_preset"], list_persona_presets()[0]["preset_id"],
+            character_name="Lanlan", lang="en", via="tool", session_manager=sm, ledger=isolated_env["ledger"],
+        )
+        assert result["success"]
+        mgr.end_session.assert_awaited_once()
+        assert observed_at_end == [(5, True)]
+        assert init_calls == (["Lanlan"] if has_init else [])
+        assert mgr.is_active and mgr.session is session
+        active = sm["Lanlan"]
+        if replacement_generation is None:
+            assert active is mgr
+        else:
+            assert active is not mgr and active._reload_pending
+            assert active._reload_generation == max(5, replacement_generation)
+        assert mgr._reload_pending
+        # No poll of this manager while pending. The generation must survive the flag.
+        mgr._reload_pending = False
+        assert not before.current() and not before.allowed()
+        assert mgr._reload_generation == 5
+        active._reload_pending = False
+        fresh = Opportunity.capture(active)
+        assert fresh.allowed()
+        if active is mgr:
+            assert fresh.owner is before.owner
+        assert sm["B"] is peer and runtime.get_runtime(peer) is other.owner
+        assert other.current() and other.allowed()
+        assert peer._reload_generation == 4 and not peer._reload_pending
+    finally:
+        await runtime.close_all([mgr, peer] if sm["Lanlan"] is mgr else [mgr, sm["Lanlan"], peer])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("key", "value"), [
+    ("user.profile", {"hobby": "music"}),
+    ("user.rename", "NewName"),
+    ("ui.language", "ja"),
+])
+async def test_role_settings_card_invalidated_during_ledger_begin(isolated_env, monkeypatch, key, value):
+    from main_logic.role_runtime import composition
+    from utils.config_manager.reserved_schema import set_reserved
+
+    env = isolated_env
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    mgr = env["mgr"]
+    profile = {}
+    set_reserved(profile, "character_uid", "a" * 32)
+    mgr.character_basic_config = {"Lanlan": profile}
+    mgr.session = object()
+    original = copy.deepcopy(env["cm"].characters)
+    original_lang = env["prefs"].ui_language
+    _mock_extractor(monkeypatch, ExtractedIntent(action="set", key=key, value=value, user_requested_this_change=True))
+    result = await service.execute_tool_call(
+        character_name="Lanlan", lang="en", arguments={"action": "set", "request": "change"},
+        raw_user_text="change", session_manager=env["sm"], return_result=True,
+    )
+    assert result["status"] == "card_sent"
+    ledger = env["ledger"]
+    begin = ledger.begin_change
+
+    async def switch_during_begin(**kwargs):
+        row = await begin(**kwargs)
+        mgr.session = object()
+        return row
+
+    monkeypatch.setattr(ledger, "begin_change", switch_during_begin)
+    answer = await cards.answer_card(result["card"].task_id, choice="once", session_manager=env["sm"])
+    assert answer["outcome"] == cards.STALE and not answer["success"]
+    assert env["cm"].characters == original and env["prefs"].ui_language == original_lang
+    assert not mgr.callbacks
+    assert not await ledger.list_changes()
+    assert not await ledger.has_pending_reconciliation()

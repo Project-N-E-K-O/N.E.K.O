@@ -44,6 +44,7 @@ import pytest
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_realtime_client import _response_arbiter as _arbiter_module
 from main_logic.omni_realtime_client import _transport as _transport_module
+from main_logic.omni_realtime_client._arbiter_types import _EventExpiredBeforeWrite
 from main_logic.omni_realtime_client._response_arbiter import RealtimeResponseArbiter
 from main_logic.omni_realtime_client._shared import (
     _IMAGE_ANALYSIS_PENDING_DESCRIPTION,
@@ -177,6 +178,56 @@ async def test_native_turns_serialize_in_submission_order():
 
     _complete_turn(arbiter, "resp-2")
     await asyncio.wait_for(second.done, timeout=1)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [{"id": "resp-live"}, {}], ids=["named", "idless"])
+@pytest.mark.parametrize(
+    "error, already_done",
+    [(ConnectionError, False), (_EventExpiredBeforeWrite, False), (ConnectionError, True)],
+)
+async def test_created_before_trigger_failure_holds_lane_until_done(
+    response, error, already_done
+):
+    socket = _RecordingSocket()
+    arbiter = RealtimeResponseArbiter(socket.send)
+    terminal = {"type": "response.done", "response": response}
+
+    async def fail_create(event):
+        # The provider can start answering the item while the explicit create waits.
+        if event["type"] == "conversation.item.create":
+            await socket.send(event)
+            return
+        assert event["type"] == "response.create"
+        arbiter.notify_response_created({"type": "response.created", "response": response})
+        if already_done:
+            arbiter.notify_response_terminal(terminal)
+        raise error("trigger failed")
+
+    item = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]}
+    try:
+        first = await arbiter.enqueue(
+            source="native-1",
+            events_before_response=({"type": "conversation.item.create", "item": item},),
+            event_sender=fail_create,
+        )
+        await asyncio.wait_for(first.started, timeout=1)
+        with pytest.raises(error, match="trigger failed"):
+            await asyncio.wait_for(first.done, timeout=1)
+
+        second = await arbiter.enqueue(source="native-2")
+        if not already_done:
+            await _settle()
+            assert socket.types == ["conversation.item.create"]
+            arbiter.notify_response_terminal(terminal)
+        await asyncio.wait_for(second.sent, timeout=1)
+        assert socket.types == ["conversation.item.create", "response.create"]
+        _complete_turn(arbiter, "resp-next")
+        await asyncio.wait_for(second.done, timeout=1)
+        await arbiter.wait_until_idle(timeout=1)
+    finally:
+        await arbiter.shutdown()
 
 
 @pytest.mark.unit

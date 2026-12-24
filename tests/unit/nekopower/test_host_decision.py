@@ -504,10 +504,7 @@ def test_fixed_part_of_the_fine_selection_is_no_longer_than_the_analyzers_was(la
 def test_every_system_prompt_of_the_task_brain_opens_as_the_analyzers_did(table, lang):
     from config.prompts import prompts_nekopower_brain
 
-    # The phrase the analyzer's prompts opened with in every language, untranslated;
-    # the paired block markers of the other prompts would do as well. The free tier
-    # takes the phrase only with the comma after it: the Spanish coarse screen,
-    # which had none, was turned away on every request (2026-11-26).
+    # The phrase the analyzer's prompts opened with.
     phrase = "automation assessment agent, "
     prompts = getattr(prompts_nekopower_brain, table)
 
@@ -538,17 +535,15 @@ def test_every_prompt_table_sent_to_a_model_is_under_that_check():
     }
 
 
-def test_the_orchestrator_prompt_opens_as_the_free_tier_takes_it():
-    # One text for every language. Measured on the built-in free tier
-    # (2026-11-23): it takes the phrase followed by a comma, and turns away
-    # a prompt that ends the phrase with a full stop.
+def test_the_orchestrator_prompt_opens_as_the_analyzers_did():
+    # One text for every language.
     from config.prompts.prompts_nekopower_brain import ORCHESTRATOR_PROMPT
 
     assert "automation assessment agent, " in ORCHESTRATOR_PROMPT.splitlines()[0]
 
 
-def test_the_prompt_that_reads_a_sentence_against_the_work_opens_as_the_free_tier_takes_it():
-    # One text for every language, like the orchestrator's, with the comma the free tier asks for.
+def test_the_prompt_that_reads_a_sentence_against_the_work_opens_as_the_analyzers_did():
+    # One text for every language, like the orchestrator's.
     from config.prompts.prompts_nekopower_brain import TASK_BRAIN_UNDER_WAY_PROMPT
 
     assert "automation assessment agent, " in TASK_BRAIN_UNDER_WAY_PROMPT.splitlines()[0]
@@ -562,22 +557,21 @@ def test_the_short_description_prompt_opens_as_the_analyzers_did():
     assert "automation assessment agent" in PLUGIN_SHORT_DESCRIPTION_SYSTEM_PROMPT.splitlines()[0]
 
 
-def test_the_prompt_that_reads_what_an_answer_chose_opens_as_the_free_tier_takes_it():
+def test_the_prompt_that_reads_what_an_answer_chose_opens_as_the_analyzers_did():
     from config.prompts.prompts_nekopower_brain import TASK_BRAIN_ANSWER_PROMPT
 
     assert "automation assessment agent, " in TASK_BRAIN_ANSWER_PROMPT.splitlines()[0]
 
 
-def test_the_side_question_prompt_opens_as_the_free_tier_takes_it():
-    # One text for every language, like the short description's. Measured on the built-in free tier
-    # (2026-11-26): with a full stop after the phrase, every request was turned away; with the comma, taken.
+def test_the_side_question_prompt_opens_as_the_analyzers_did():
+    # One text for every language, like the short description's.
     from config.prompts.prompts_nekopower_brain import TASK_BRAIN_SIDE_QUESTION_PROMPT
 
     assert "automation assessment agent, " in TASK_BRAIN_SIDE_QUESTION_PROMPT.splitlines()[0]
 
 
-def test_the_prompt_of_whether_work_goes_on_with_a_busy_member_opens_as_the_free_tier_takes_it():
-    # One text for every language, like the side question's, on the same small model and measured the same day.
+def test_the_prompt_of_whether_work_goes_on_with_a_busy_member_opens_as_the_analyzers_did():
+    # One text for every language, like the side question's.
     from config.prompts.prompts_nekopower_brain import TASK_BRAIN_BESIDE_PROMPT
 
     assert "automation assessment agent, " in TASK_BRAIN_BESIDE_PROMPT.splitlines()[0]
@@ -1751,7 +1745,7 @@ async def test_what_an_answer_to_a_request_for_approval_chose_is_read_apart(choo
         # The words the command decides on, without the command.
         (
             {"category": "run_command", "detail": {"command": "neko-dsh-plugin add ./p"}},
-            "run the command, which lets dsh load a plugin: it runs inside dsh with all its rights, no sandbox",
+            "run the command, which lets DSH load a plugin: it runs inside DSH with all its rights, no sandbox",
         ),
         # The host's own count stays.
         (
@@ -2329,7 +2323,7 @@ def test_fixed_part_of_the_turn_check_stays_small(lang):
     assert count_tokens(TURN_CHECK_PROMPT[lang]) <= _TURN_CHECK_PROMPT_MAX_TOKENS_BY_LANG[lang]
 
 
-async def test_under_way_and_answer_prompts_stay_closed_set_and_keep_watermarks():
+async def test_under_way_and_answer_prompts_stay_closed_set_and_keep_their_opening():
     from config.prompts.prompts_nekopower_brain import (
         TASK_BRAIN_ANSWER_PROMPT,
         TASK_BRAIN_UNDER_WAY_PROMPT,

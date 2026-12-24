@@ -2,6 +2,7 @@
 routes (design doc §5 PR-02 / OD-24)."""
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,12 +12,14 @@ from main_routers import icebreaker_router
 from main_routers.game_router import runtime as gr_runtime
 from main_routers.game_router.route_lifecycle import (
     _TAKEOVER_CALLBACK_INBOX_KEY,
+    _TAKEOVER_LEASE_KEY,
     _TAKEOVER_TOKEN_KEY,
 )
 from main_routers.system_router import AUTOSTART_CSRF_TOKEN
 from utils import external_route_registry as registry
 from utils import icebreaker_route_state
 from utils.external_route_registry import ExternalRouteKind
+from utils.takeover_lease import get_takeover_lease_registry
 
 from .game_route_test_helpers import (
     TakeoverManagerDouble,
@@ -114,6 +117,164 @@ async def test_game_route_start_ignores_kinds_that_are_neither_active_nor_locked
         assert manager.takeover_owner() == "game"
         # The inbox sink went in through the route's own token.
         assert manager._takeover_callback_sink.__self__ is state[_TAKEOVER_CALLBACK_INBOX_KEY]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
+@pytest.mark.parametrize(
+    ("stage", "reason"),
+    [
+        ("acquire", "takeover_acquire_failed"),
+        ("bind", "takeover_bind_failed"),
+        ("inbox", "takeover_inbox_failed"),
+        ("sink", "takeover_inbox_failed"),
+        ("speech", "speech_takeover_failed"),
+    ],
+)
+async def test_game_route_start_rolls_back_before_unlocking(monkeypatch, stage, reason, failure):
+    game_type = "watch-together"
+    manager = TakeoverManagerDouble()
+    release = manager.release_takeover
+    releases = []
+    push = AsyncMock()
+    gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": manager})
+    gr_patch_all(monkeypatch, "_push_game_window_state_change", push)
+
+    def fail(*args, **kwargs):
+        raise failure("startup interrupted")
+
+    def observe_release(token, **kwargs):
+        releases.append((
+            token is manager._takeover_token,
+            gr_runtime._get_supersede_lock("Lan").locked(),
+            gr_runtime._get_route_lock("Lan", game_type).locked(),
+        ))
+        return release(token, **kwargs)
+
+    manager.release_takeover = observe_release
+    if stage == "acquire":
+        manager.acquire_takeover = fail
+    elif stage == "bind":
+        gr_patch_all(monkeypatch, "bind_session_manager_takeover_lease", fail)
+    elif stage == "inbox":
+        gr_patch_all(monkeypatch, "_new_takeover_inbox", fail)
+    elif stage == "sink":
+        manager.set_takeover_callback_sink = fail
+    else:
+        manager.interrupt_ordinary_speech_for_takeover = AsyncMock(side_effect=fail)
+
+    with reset_game_route_state():
+        with pytest.raises(failure, match="startup interrupted"):
+            await _start(game_type)
+        state = gr_runtime._game_route_states[gr_runtime._route_state_key("Lan", game_type)]
+        assert state["exit_reason"] == reason
+        assert not state["game_route_active"] and not state["heartbeat_enabled"]
+        assert _TAKEOVER_TOKEN_KEY not in state and _TAKEOVER_LEASE_KEY not in state
+        assert get_takeover_lease_registry().get_exclusive_lease("Lan") is None
+        assert manager.takeover_owner() is None and manager._takeover_callback_sink is None
+        assert releases == ([] if stage == "acquire" else [(True, True, True)])
+        if stage in {"sink", "speech"}:
+            assert state[_TAKEOVER_CALLBACK_INBOX_KEY]._closed
+        push.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_game_start_does_not_publish_opened_after_losing_lease_during_speech(monkeypatch):
+    async def revoke():
+        lease = get_takeover_lease_registry().get_exclusive_lease("Lan")
+        assert lease is not None
+        lease.release()
+
+    manager = TakeoverManagerDouble(interrupt_ordinary_speech_for_takeover=revoke)
+    push = AsyncMock()
+    gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": manager})
+    gr_patch_all(monkeypatch, "_push_game_window_state_change", push)
+    with reset_game_route_state():
+        result = await _start("watch-together")
+        assert result == {"ok": False, "reason": "route_owned_by_external"}
+        assert manager.takeover_owner() is None
+        assert gr_runtime._get_active_game_route_state("Lan") is None
+        push.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_start_cancellation_keeps_a_failed_release_for_the_next_start(monkeypatch):
+    manager = TakeoverManagerDouble()
+    release = manager.release_takeover
+    set_sink = manager.set_takeover_callback_sink
+    push = AsyncMock()
+    gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": manager})
+    gr_patch_all(monkeypatch, "_push_game_window_state_change", push)
+
+    def fail_release(_token):
+        raise RuntimeError("retry later")
+
+    def cancel(token, sink):
+        set_sink(token, sink)
+        raise asyncio.CancelledError("cancel startup")
+
+    manager.release_takeover = fail_release
+    manager.set_takeover_callback_sink = cancel
+    with reset_game_route_state():
+        with pytest.raises(asyncio.CancelledError, match="cancel startup"):
+            await _start()
+        previous = gr_runtime._game_route_states[gr_runtime._route_state_key("Lan", "drawing_guess")]
+        assert previous[_TAKEOVER_TOKEN_KEY] is manager._takeover_token
+        assert not previous["game_route_active"]
+        push.assert_not_awaited()
+        manager.release_takeover = release
+        manager.set_takeover_callback_sink = set_sink
+        assert (await _start(session_id="retry"))["ok"] is True
+        current = gr_runtime._get_active_game_route_state("Lan", "drawing_guess")
+        try:
+            assert current is not previous and current[_TAKEOVER_TOKEN_KEY] is manager._takeover_token
+            assert _TAKEOVER_TOKEN_KEY not in previous and _TAKEOVER_LEASE_KEY not in previous
+            assert previous[_TAKEOVER_CALLBACK_INBOX_KEY]._closed
+        finally:
+            gr_runtime._release_route_takeover(current, manager)
+
+
+@pytest.mark.asyncio
+async def test_start_rejected_by_a_stale_sink_leaves_the_replacement_owner_untouched(monkeypatch):
+    manager = TakeoverManagerDouble()
+    set_sink = manager.set_takeover_callback_sink
+    replacement = AsyncMock()
+    push = AsyncMock()
+
+    def supersede(token, sink):
+        manager.acquire_takeover("game", replacement)
+        return set_sink(token, sink)
+
+    manager.set_takeover_callback_sink = supersede
+    gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": manager})
+    gr_patch_all(monkeypatch, "_push_game_window_state_change", push)
+    with reset_game_route_state():
+        assert await _start() == {"ok": False, "reason": "route_owned_by_external"}
+        assert manager._takeover_input_dispatcher is replacement
+        assert manager.takeover_owner() == "game"
+        assert gr_runtime._get_active_game_route_state("Lan") is None
+        assert get_takeover_lease_registry().get_exclusive_lease("Lan") is None
+        push.assert_not_awaited()
+        manager.release_takeover(manager._takeover_token)
+
+
+@pytest.mark.asyncio
+async def test_game_start_dispatcher_uses_latest_voice_adapter_and_captured_route(monkeypatch):
+    manager = TakeoverManagerDouble()
+    gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": manager})
+    gr_patch_all(monkeypatch, "_push_game_window_state_change", AsyncMock())
+    with reset_game_route_state():
+        assert (await _start())["ok"] is True
+        state = gr_runtime._get_active_game_route_state("Lan", "drawing_guess")
+        try:
+            handler = AsyncMock(return_value=True)
+            gr_patch_all(monkeypatch, "route_external_voice_transcript", handler)
+            assert await manager._takeover_input_dispatcher("Lan", "test", request_id="r")
+            handler.assert_awaited_once_with(
+                "Lan", "test", request_id="r", game_type="drawing_guess", session_id="dg-1", expected_state=state,
+            )
+        finally:
+            gr_runtime._release_route_takeover(state, manager)
 
 
 @pytest.mark.asyncio
@@ -318,7 +479,7 @@ async def test_a_failing_expired_route_state_is_kept_and_does_not_stop_the_other
     Mutation: dropping the state before releasing, removing the token before
     the release succeeds, or letting the error escape the loop turns this red.
     """
-    flaky = TakeoverManagerDouble(lanlan_name="Flaky")
+    flaky = TakeoverManagerDouble(character_name="Flaky")
     flaky_token = flaky.acquire_takeover("game", AsyncMock())
     real_release = flaky.release_takeover
     flaky.release_takeover = lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom"))
@@ -326,9 +487,9 @@ async def test_a_failing_expired_route_state_is_kept_and_does_not_stop_the_other
     gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Flaky": flaky, "Lan": healthy})
     healthy_token = healthy.acquire_takeover("game", AsyncMock())
     with reset_game_route_state():
-        for lanlan, token in (("Flaky", flaky_token), ("Lan", healthy_token)):
-            gr_runtime._game_route_states[(lanlan, "drawing_guess")] = {
-                "lanlan_name": lanlan,
+        for character, token in (("Flaky", flaky_token), ("Lan", healthy_token)):
+            gr_runtime._game_route_states[(character, "drawing_guess")] = {
+                "lanlan_name": character,
                 "game_type": "drawing_guess",
                 "game_route_active": False,
                 "exit_started_at": 0.0,
@@ -359,7 +520,7 @@ async def test_a_state_replaced_during_the_sweep_is_left_alone(_icebreaker_clean
     Mutation: re-reading the state by key instead of using the one found
     expired turns this red.
     """
-    first = TakeoverManagerDouble(lanlan_name="First", _voice_lease_owner="game")
+    first = TakeoverManagerDouble(character_name="First", _voice_lease_owner="game")
     second = TakeoverManagerDouble()
     first_token = first.acquire_takeover("game", AsyncMock())
     old_second_token = second.acquire_takeover("game", AsyncMock())
@@ -376,9 +537,9 @@ async def test_a_state_replaced_during_the_sweep_is_left_alone(_icebreaker_clean
 
     first._resume_independent_voice_input_after_game = _new_route_starts_meanwhile
     with reset_game_route_state():
-        for lanlan, token in (("First", first_token), ("Lan", old_second_token)):
-            gr_runtime._game_route_states[(lanlan, "drawing_guess")] = {
-                "lanlan_name": lanlan,
+        for character, token in (("First", first_token), ("Lan", old_second_token)):
+            gr_runtime._game_route_states[(character, "drawing_guess")] = {
+                "lanlan_name": character,
                 "game_type": "drawing_guess",
                 "game_route_active": False,
                 "exit_started_at": 0.0,

@@ -1,7 +1,7 @@
 """Memory-owner capture and replay of completed learned-memory snapshots."""
 
 import asyncio
-from contextlib import asynccontextmanager, closing, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, closing, contextmanager
 from copy import deepcopy
 from functools import lru_cache
 import hashlib
@@ -12,23 +12,24 @@ import sqlite3
 import time
 from uuid import uuid4
 
-from memory.long_term_sync import DesktopLongTermAdapter, JOURNAL, LongTermMemoryRecoveryRequired, advance_view_generation, managed_path, view_files, export_document, import_document, read_views
-from memory.long_term_sync import LongTermArchiveSubjectUnavailable, LongTermMemoryCapacityExceeded, RetirementSubjectConflict, retirement_evidence, validate_retirement_subjects
+from memory.long_term_sync import DesktopLongTermAdapter, FILES, JOURNAL, SYNC_WIPE_MASS_DROP_MIN_REMOVED, LongTermMemoryRecoveryRequired, advance_view_generation, managed_path, view_files, export_document, import_document, read_views
+from memory.long_term_sync import LongTermArchiveSubjectUnavailable, LongTermMemoryCapacityExceeded, LongTermMemoryWipeBlocked, RetirementSubjectConflict, check_sync_wipe_guard, retirement_evidence, validate_retirement_subjects
 from memory.long_term_sync import LongTermEvidenceCapacityExceeded
-from memory.long_term_sync import accepted_upload_base, acknowledge_fact_votes, merge_reconciled_fact_votes
-from memory.long_term_merge import EVIDENCE_MAX, coldened, prune_cold, prune_evidence, same_content, upgraded
+from memory.long_term_sync import accepted_upload_base, acknowledge_fact_votes, merge_reconciled_fact_votes, wipe_decision
+from memory.long_term_merge import EVIDENCE_MAX, coldened, prune_cold, prune_evidence, rejecting_deletions, same_content, upgraded
 from utils.long_term_memory_protocol import MAX_ENTRIES, MAX_INTEGER
 from memory.recent import _await_recent_mutation_to_completion as _complete_file_commit
 from services.chat_sync.long_term_protocol import head
 from services.chat_sync.long_term_events import changed
-from services.chat_sync.writer import ChatSyncWriter, registered_writer, store_connection
+from services.chat_sync.writer import ChatSyncWriter, WriterBusy, registered_writer, store_connection
+from utils.asyncio_retirement import await_retirement
 from utils.config_manager.reserved_schema import get_character_uid
-from utils.file_utils import atomic_write_json, atomic_write_text
+from utils.file_utils import atomic_write_bytes, atomic_write_json, atomic_write_text
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 
-from . import review, runtime
-from ._shared import logger, validate_lanlan_name
-from .post_turn import _track_character_post_turn_task
+from . import post_turn, review, runtime
+from ._shared import logger, validate_character_name_param
+from .loop_scheduler import PollingLoopSpec, default_loop_scheduler
 
 
 _EVENT = 'memory.long_term_replaced'
@@ -39,6 +40,10 @@ _extraction_captures = {}
 # Several extraction windows in a row publish one snapshot, not one each.
 EXTRACTION_CAPTURE_DELAY_SECONDS = 60
 _unpublished_after_apply = set()
+# Inboxes whose deletions wait for the user's answer: uid -> (inbox digest, view stamp).
+_wipe_waiting = {}
+# Captures parked until such an inbox is applied: uid -> (grant, force).
+_held_captures = {}
 
 
 @contextmanager
@@ -130,15 +135,39 @@ def _publishable(uid):
 
 @asynccontextmanager
 async def _views_locked(name):
-    admission = runtime._begin_character_request(name)
-    if admission is None:
-        raise ValueError('character_release_in_progress')
+    with runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
+        if not admitted:
+            raise ValueError('character_release_in_progress')
+        while True:
+            async with runtime._get_settle_lock(name), runtime._reload_lock, AsyncExitStack() as held:
+                for lock in (runtime.fact_store._get_persist_alock(name), runtime.reflection_engine._get_alock(name),
+                             runtime.persona_manager._get_alock(name)):
+                    try:
+                        # A just-woken FIFO waiter can own the next turn even
+                        # while locked() says False. Only take the immediate path.
+                        async with asyncio.timeout(0):
+                            await held.enter_async_context(lock)
+                    except TimeoutError:
+                        break
+                else:
+                    yield
+                    return
+            # Release every foreground lock before waiting on the busy store,
+            # then resolve all locks afresh in the original order after a reload.
+            async with lock:
+                pass
+
+
+def _journal_before_image(path):
+    """Keep v1 journal strings and the exact UTF-8 bytes, including line endings.
+
+    Text-mode newline conversion invalidates a migration receipt's source
+    digest, making a retained, already retired flat file readable on replay.
+    """
     try:
-        async with runtime._get_settle_lock(name), runtime._reload_lock:
-            async with runtime.fact_store._get_persist_alock(name), runtime.reflection_engine._get_alock(name), runtime.persona_manager._get_alock(name):
-                yield
-    finally:
-        runtime._end_character_request(name, admission)
+        return path.read_bytes().decode('utf-8')
+    except FileNotFoundError:
+        return None
 
 
 def _recover_snapshot(name):
@@ -172,7 +201,7 @@ def _recover_snapshot(name):
                 if original is None:
                     target.unlink(missing_ok=True)
                 else:
-                    atomic_write_text(target, original)
+                    atomic_write_bytes(target, original.encode('utf-8'))
             except OSError as error:
                 errors.append(error)
         if errors:
@@ -216,7 +245,7 @@ def _retry_archive_diagnostic_cleanup(name, path, cleanup):
         writer = _authority()
         if writer is None:
             return
-        with writer.locked():
+        with writer.locked(blocking=False):
             try:
                 adapter = DesktopLongTermAdapter(runtime._config_manager)
                 if _uid(name) != uid or _binding(uid) != binding or writer.epoch() != epoch:
@@ -232,13 +261,15 @@ def _retry_archive_diagnostic_cleanup(name, path, cleanup):
                     read_views(path.parent)
                 from services.chat_sync.ledger import ChatDomain
                 domain = ChatDomain(binding['owner_id'], uid).key()
-                _capture_scheduler(writer.directory).clear_archive_subject_error(domain, binding['generation'])
+                scheduler = _capture_scheduler(writer.directory)
+                scheduler.clear_archive_subject_error(domain, binding['generation'])
+                scheduler.clear_wipe_blocked_error(domain, binding['generation'])
                 path.unlink(missing_ok=True)
                 return
             except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
                 # Diagnostic I/O must not quarantine an otherwise healthy writer.
                 pass
-    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, WriterBusy):
         pass
     logger.warning('[LongTermSync] archive diagnostic cleanup deferred')
 
@@ -286,14 +317,15 @@ def _read_native_views(name):
 
 
 def _capture(name, force, expected_uid=None, require_consumed=False):
-    _recover_snapshot(name)
-    writer = _authority()
     uid = _uid(name)
     if expected_uid is not None and uid != expected_uid:
         return None
+    _recover_snapshot(name)
+    writer = _authority()
     if writer is None or uid is None:
         return False
-    with writer.locked():
+    # The capture queue retries transient contention outside the view locks.
+    with writer.locked(blocking=False):
         binding = _binding(uid)
         if binding is None:
             return False
@@ -302,6 +334,14 @@ def _capture(name, force, expected_uid=None, require_consumed=False):
         if require_consumed and adapter.incoming_path(uid).is_file():
             raise ValueError('long_term_memory_incoming_pending')
         local = adapter.read_local(binding, epoch) or {'base': None, 'pending': None, 'unseenRevision': False, 'sent': [], 'republish': False}
+        if force is None and not local['republish']:
+            # A delayed request can outlive its grant. Local marker I/O errors
+            # are retryable and must not quarantine the writer authority.
+            try:
+                if not adapter.capture_owed(binding, epoch):
+                    return False
+            except OSError as error:
+                raise ValueError('long_term_memory_save_failed') from error
         base, pending = local['base'], local['pending']
         newest = max([part['document']['completedAt'] for part in (base, pending) if part and part['document']] or [0])
         completed = max(time.time_ns() // 1_000_000, newest + 1)
@@ -343,12 +383,12 @@ def _capture(name, force, expected_uid=None, require_consumed=False):
                     # The dropped snapshot may still be in flight, so it stays recognizable.
                     adapter.write_local(binding, epoch, base=base, pending=None,
                                         sent=[pending, *local['sent']] if pending else local['sent'])
-                adapter.owed_path(uid).unlink(missing_ok=True)
+                adapter.settle_capture(binding, epoch)
                 return False
             if (not force and pending is not None and pending['baseRevision'] == revision
                     and same_content(pending['document'], document)):
                 # The frozen operation keeps retrying with identical bytes.
-                adapter.owed_path(uid).unlink(missing_ok=True)
+                adapter.settle_capture(binding, epoch)
                 return False
             document = _renewed_with(name, document, base, _device_id(writer), completed)
             # The replaced snapshot may be on its way to the server right now; it is kept
@@ -357,7 +397,7 @@ def _capture(name, force, expected_uid=None, require_consumed=False):
                                 pending={'operationId': uuid4().hex, 'baseRevision': revision, 'document': document,
                                          **({'synthesisSeeds': projected_seeds} if projected_seeds else {})})
             # Everything saved so far is in a snapshot (or needs none), so nothing is owed.
-            adapter.owed_path(uid).unlink(missing_ok=True)
+            adapter.settle_capture(binding, epoch)
         except OSError as error:
             raise ValueError('long_term_memory_save_failed') from error
     changed()
@@ -519,15 +559,22 @@ def _queue_capture_with_uid(name, uid, *, force=False, verify_uid=False):
     """Enqueue a local snapshot capture using a known ``uid``, or ``None`` to
     resolve ``uid`` asynchronously inside the worker task.
 
+    A forced capture supersedes a normal comparison. Both supersede the
+    ``force=None`` wake-up, which may only service a durable outstanding intent.
+
     When ``verify_uid`` is True (callers that read an unvalidated in-memory
     character cache), ``run()`` re-verifies the UID via ``_auid`` before
     publishing so cross-process delete+recreate picks up the new UID.
     """
-    if uid is not None:
+    if force is None:
+        # Owed-only requests have their own durable replay. They must not replace
+        # a real (possibly forced) capture or follow the name to another UID.
+        _capture_requests.setdefault(name, None)
+    elif uid is not None:
         _capture_intents[uid] = force or _capture_intents.get(uid, False)
-        _capture_requests[name] = _capture_intents[uid] or _capture_requests.get(name, False)
+        _capture_requests[name] = _capture_intents[uid] or bool(_capture_requests.get(name))
     else:
-        _capture_requests[name] = force or _capture_requests.get(name, False)
+        _capture_requests[name] = force or bool(_capture_requests.get(name))
     if name in _capture_tasks:
         return
     resolved = [uid]
@@ -549,20 +596,18 @@ def _queue_capture_with_uid(name, uid, *, force=False, verify_uid=False):
                             continue
                         return
                     if fresh_uid != resolved_uid:
-                        prev_force = (
-                            _capture_intents.pop(resolved_uid, False)
-                            if resolved_uid is not None
-                            else False
-                        )
-                        resolved_uid = fresh_uid
-                        resolved[0] = fresh_uid
-                        _capture_intents[resolved_uid] = (
-                            requested
-                            or prev_force
-                            or _capture_requests.get(name, False)
-                            or _capture_intents.get(resolved_uid, False)
-                        )
-                        requested = _capture_intents[resolved_uid]
+                        if requested is None and resolved_uid is not None:
+                            delay = 0.2
+                            continue
+                        if requested is None:
+                            resolved_uid = resolved[0] = fresh_uid
+                        else:
+                            prev_force = _capture_intents.pop(resolved_uid, False) if resolved_uid is not None else False
+                            resolved_uid = resolved[0] = fresh_uid
+                            _capture_intents[resolved_uid] = bool(
+                                requested or prev_force or _capture_requests.get(name) or _capture_intents.get(resolved_uid)
+                            )
+                            requested = _capture_intents[resolved_uid]
                 if not await asyncio.to_thread(_publishable, resolved_uid):
                     # Unsynced characters must not queue behind the owner locks;
                     # _capture would reach the same verdict after taking them.
@@ -572,6 +617,16 @@ def _queue_capture_with_uid(name, uid, *, force=False, verify_uid=False):
                     continue
                 # Incorporate downloaded facts before timestamping a new local view.
                 await consume(resolved_uid)
+                if resolved_uid in _wipe_waiting and await asyncio.to_thread(
+                        _awaiting_wipe_decision, name, resolved_uid):
+                    # Only the user can unblock the inbox, so retrying on a timer is
+                    # useless. Applying the inbox queues this capture again.
+                    await _hold_capture(resolved_uid, requested)
+                    if name not in _capture_requests:
+                        # The parked request alone keeps the force, tied to its grant.
+                        _capture_intents.pop(resolved_uid, None)
+                    delay = 0.2
+                    continue
                 async with _views_locked(name):
                     captured = await _complete_file_commit(_capture, name, requested, resolved_uid, True)
                 if captured is not None and name not in _capture_requests:
@@ -584,7 +639,10 @@ def _queue_capture_with_uid(name, uid, *, force=False, verify_uid=False):
                     _capture_intents.pop(resolved_uid, None)
                 delay = 0.2
             except Exception:
-                _capture_requests[name] = requested or _capture_requests.get(name, False)
+                if requested is None:
+                    _capture_requests.setdefault(name, None)
+                else:
+                    _capture_requests[name] = requested or bool(_capture_requests.get(name))
                 delay = min(delay * 2, 30)
                 logger.warning('[LongTermSync] local snapshot staging deferred')
 
@@ -597,8 +655,8 @@ def _queue_capture_with_uid(name, uid, *, force=False, verify_uid=False):
                 _capture_requests.pop(name, None)
                 logger.warning('[LongTermSync] capture task stopped after unhandled error')
             elif name in _capture_requests:
-                _queue_capture_with_uid(name, resolved[0], verify_uid=verify_uid)
-    task = _track_character_post_turn_task(name, runtime._spawn_background_task(run()))
+                _queue_capture_with_uid(name, resolved[0], force=_capture_requests[name], verify_uid=verify_uid)
+    task = post_turn._track_character_post_turn_task(name, runtime._spawn_background_task(run()))
     _capture_tasks[name] = task
     task.add_done_callback(finished)
 
@@ -621,55 +679,95 @@ async def aqueue_capture(name, *, force=False):
     _queue_capture_with_uid(name, uid, force=force)
 
 
-def _touch_owed_mark(name, uid):
-    """Persist the owed-capture sentinel file for ``uid`` (sync disk IO)."""
+def _maintenance_domain(name) -> str | None:
+    """A contention with an in-flight rebind must not borrow the next grant."""
+    from .extraction_handoff import current_grant
+    with current_grant(name, blocking=False) as grant:
+        return grant.domain if grant else None
+
+
+async def begin_maintenance_capture(name) -> str | None:
+    """Pin the grant before reading a ledger, checking confirmation or restoring rows.
+
+    Propagate WriterBusy so callers can retry before changing local state.
+    """
+    from .extraction_handoff import ExtractionDeferred
     try:
-        # The facts and progress are on disk but their snapshot is a minute away. The
-        # mark outlives a shutdown in that minute, so the capture is made after restart
-        # instead of leaving other devices to extract the same messages again.
-        owed = DesktopLongTermAdapter(runtime._config_manager).owed_path(uid)
-        owed.parent.mkdir(parents=True, exist_ok=True)
-        owed.touch()
-    except OSError:
-        logger.debug(f'[LongTermSync] {name}: capture mark not saved')
+        return await asyncio.to_thread(_maintenance_domain, name)
+    except (OSError, ValueError, sqlite3.Error, ExtractionDeferred):
+        # Continue local maintenance offline. Neither a failed lookup nor a
+        # disabled binding can authorize a capture after a subsequent enable.
+        return None
+
+
+def _touch_owed_mark(name, expected_domain):
+    """Register non-extraction maintenance under the grant it started with."""
+    from .extraction_handoff import current_grant, ExtractionDeferred
+    try:
+        with current_grant(name) as grant:
+            if grant is not None and grant.domain == expected_domain:
+                uid = grant.binding['character_uid']
+                if (grant.adapter.owed_path(uid).is_file()
+                        and not grant.adapter.capture_owed(grant.binding, grant.epoch)):
+                    # A compatibility request carries no authority of its own.
+                    # Never re-label a previous grant's work after a rebind.
+                    return None
+                grant.mark()
+                return uid
+    except (OSError, ValueError, sqlite3.Error, ExtractionDeferred):
+        logger.debug('[LongTermSync] capture mark not saved')
+    return None
 
 
 def _spawn_extraction_capture(name, uid=None):
-    if name in _extraction_captures:
+    pending = _extraction_captures.get(name)
+    if pending is not None and not pending.done():
         return
 
-    async def run():
-        try:
-            await asyncio.sleep(EXTRACTION_CAPTURE_DELAY_SECONDS)
-        finally:
+    def finished(task):
+        # A character release can cancel the task before run() even starts.
+        if _extraction_captures.get(name) is task:
             _extraction_captures.pop(name, None)
-        if uid is not None:
-            _queue_capture_with_uid(name, uid, verify_uid=True)
-        else:
-            await aqueue_capture(name)
 
-    _extraction_captures[name] = _track_character_post_turn_task(name, runtime._spawn_background_task(run()))
+    async def run():
+        await asyncio.sleep(EXTRACTION_CAPTURE_DELAY_SECONDS)
+        if uid is not None:
+            _queue_capture_with_uid(name, uid, verify_uid=True, force=None)
+        else:
+            await aqueue_capture(name, force=None)
+
+    task = post_turn._track_character_post_turn_task(name, runtime._spawn_background_task(run()))
+    _extraction_captures[name] = task
+    task.add_done_callback(finished)
 
 
 def queue_capture_after_extraction(name):
     """Publish what extraction just saved, once the burst of windows settles."""
-    has_cache, uid = _cached_uid(name)
-    if not has_cache or uid is None:
-        uid = _uid(name)
-    if uid is None:
-        return
-    _touch_owed_mark(name, uid)
+    # A synchronous wake-up can only schedule an existing durable intent. A
+    # task that first discovers the grant next tick might mark another account.
+    _, uid = _cached_uid(name)
     _spawn_extraction_capture(name, uid)
 
 
-async def aqueue_capture_after_extraction(name):
-    """Async twin of ``queue_capture_after_extraction`` that keeps UID lookup
-    and owed-mark file IO off the event loop."""
-    uid = await _auid(name)
-    if uid is None:
-        return
-    await asyncio.to_thread(_touch_owed_mark, name, uid)
-    _spawn_extraction_capture(name, uid)
+_CURRENT_GRANT = object()
+
+
+async def aqueue_capture_after_extraction(name, *, expected_domain=_CURRENT_GRANT):
+    """Register the original grant, including an explicitly offline start."""
+    with runtime.lifecycle_gate.periodic_write(name) as admitted:
+        if not admitted:
+            return
+        # Only a standalone request starts here. A maintenance operation that
+        # already read local data must carry the domain it saw at entry.
+        if expected_domain is _CURRENT_GRANT:
+            try:
+                expected_domain = await begin_maintenance_capture(name)
+            except WriterBusy:
+                return  # A standalone wake-up has no ledger or grant to retry.
+        if expected_domain is not None:
+            uid = await _complete_file_commit(_touch_owed_mark, name, expected_domain)
+            if uid is not None:
+                _spawn_extraction_capture(name, uid)
 
 
 def _now_ms():
@@ -823,8 +921,20 @@ async def tend_organizer(name):
         return False
     async with _views_locked(name):
         def step():
-            with runtime.fact_store._get_lock(name):
-                return _tend_organizer_state(name, rank)
+            writer = _authority()
+            if writer is None:
+                return False
+            try:
+                with writer.locked(blocking=False):
+                    try:
+                        if _uid(name) != uid:
+                            return False
+                        with runtime.fact_store._get_lock(name):
+                            return _tend_organizer_state(name, rank)
+                    except OSError as error:
+                        raise ValueError('long_term_organizer_unavailable') from error
+            except WriterBusy:
+                return False  # The next organizer pass will retry.
         due = await _complete_file_commit(step)
     if due:
         _queue_capture_with_uid(name, uid)
@@ -833,22 +943,21 @@ async def tend_organizer(name):
 
 def _capture_owed(name):
     """Whether an applied merge or an adopted revision left content here that no snapshot carries yet."""
-    writer, uid = _authority(), _uid(name)
-    binding = _binding(uid) if writer is not None and uid is not None else None
-    if binding is None:
-        return False
-    adapter = DesktopLongTermAdapter(runtime._config_manager)
-    if adapter.owed_path(uid).exists():
-        return True
-    local = adapter.read_local(binding, writer.epoch())
-    return bool(local and local['republish'])
+    from .extraction_handoff import current_grant
+    with current_grant(name) as grant:
+        if grant is None:
+            return False
+        if grant.adapter.capture_owed(grant.binding, grant.epoch):
+            return True
+        local = grant.adapter.read_local(grant.binding, grant.epoch)
+        return bool(local and local['republish'])
 
 
 async def resume_owed_capture(name):
     """Queue the capture a merge still owes, for example after the process exited before queueing it."""
     owed = await asyncio.to_thread(_capture_owed, name)
     if owed:
-        queue_capture(name)
+        queue_capture(name, force=None)
     return owed
 
 
@@ -856,23 +965,42 @@ ORGANIZER_CHECK_INTERVAL_SECONDS = 5 * 60
 _ORGANIZER_INITIAL_DELAY_SECONDS = 120
 
 
+async def _sleep(delay: float) -> None:
+    await asyncio.sleep(delay)
+
+
+async def _run_organizer_round() -> None:
+    try:
+        if getattr(runtime._config_manager, 'app_docs_dir', None):
+            characters = (await runtime._config_manager.aload_characters()).get('猫娘', {})
+            for name in list(characters):
+                if not await review.ais_character_periodic_write_admitted(name):
+                    continue
+                try:
+                    await resume_owed_capture(validate_character_name_param(name))
+                    await tend_organizer(validate_character_name_param(name))
+                except Exception as error:
+                    logger.debug(f'[LongTermSync] {name}: organizer check skipped: {error}')
+    except Exception as error:
+        logger.debug(f'[LongTermSync] organizer check skipped: {error}')
+
+
 async def _periodic_organizer_loop():
-    await asyncio.sleep(_ORGANIZER_INITIAL_DELAY_SECONDS)
-    while True:
-        try:
-            if getattr(runtime._config_manager, 'app_docs_dir', None):
-                characters = (await runtime._config_manager.aload_characters()).get('猫娘', {})
-                for name in list(characters):
-                    if not await review.ais_character_periodic_write_admitted(name):
-                        continue
-                    try:
-                        await resume_owed_capture(validate_lanlan_name(name))
-                        await tend_organizer(validate_lanlan_name(name))
-                    except Exception as error:
-                        logger.debug(f'[LongTermSync] {name}: organizer check skipped: {error}')
-        except Exception as error:
-            logger.debug(f'[LongTermSync] organizer check skipped: {error}')
-        await asyncio.sleep(ORGANIZER_CHECK_INTERVAL_SECONDS)
+    await default_loop_scheduler.run_loop("organizer")
+
+
+default_loop_scheduler.register(
+    PollingLoopSpec(
+        name="organizer",
+        tick=lambda: _run_organizer_round(),
+        initial_delay=lambda: _ORGANIZER_INITIAL_DELAY_SECONDS,
+        interval=lambda: ORGANIZER_CHECK_INTERVAL_SECONDS,
+        sleep_fn=_sleep,
+        log_tag="LongTermSync",
+        loop_factory=lambda: _periodic_organizer_loop(),
+    ),
+    replace=True,
+)
 
 
 def resume_captures(characters):
@@ -883,9 +1011,190 @@ def resume_captures(characters):
         if uid not in names:
             _capture_intents.pop(uid, None)
             continue
-        name = validate_lanlan_name(names[uid])
+        name = validate_character_name_param(names[uid])
         if name not in _capture_tasks and runtime._is_character_publication_admitted(name):
             _queue_capture_with_uid(name, uid, force=force)
+
+
+def _view_stamp(name, uid):
+    """Cheap identity of everything besides the inbox that decides whether a merge is blocked."""
+    directory = Path(runtime._config_manager.memory_dir) / name
+    paths = [directory / filename for filename in FILES.values()]
+    paths += sorted((directory / 'fact_archive').glob('*.json'))
+    paths += sorted(DesktopLongTermAdapter(runtime._config_manager).directory.glob(f'{uid}-*.json'))
+    stamps = []
+    for path in paths:
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        stamps.append((path.name, stat.st_mtime_ns, stat.st_size))
+    return tuple(stamps)
+
+
+def _awaiting_wipe_decision(name, uid):
+    """Whether this exact inbox is already known to need the user's answer.
+
+    Nothing but an answer, a newer revision or a change of the local views can
+    alter the outcome, so the merge is not repeated and not reported again.
+    """
+    known = _wipe_waiting.get(uid)
+    if known is None:
+        return False
+    try:
+        text = DesktopLongTermAdapter(runtime._config_manager).incoming_path(uid).read_text(encoding='utf-8')
+    except (OSError, ValueError):
+        _wipe_waiting.pop(uid, None)
+        return False
+    return known == (_inbox_digest(text), _view_stamp(name, uid))
+
+
+def _grant_key(uid):
+    binding = _binding(uid)
+    return (binding['binding_id'], binding['generation']) if binding else None
+
+
+async def _hold_capture(uid, force):
+    """Park a capture until the wipe question is settled; ``None`` never downgrades a real request."""
+    grant = await asyncio.to_thread(_grant_key, uid)
+    held_grant, held = _held_captures.get(uid, (grant, None))
+    if held_grant == grant and held is not None:
+        force = bool(force) or held
+    _held_captures[uid] = (grant, force)
+
+
+async def _release_held_capture(name, uid):
+    if uid not in _held_captures:
+        return
+    try:
+        current = await asyncio.to_thread(_grant_key, uid)
+    except (OSError, ValueError, sqlite3.Error):
+        return  # Still parked; the next consumed inbox tries again.
+    grant, force = _held_captures.pop(uid, (None, None))
+    # A request made under another grant must not publish for the current one;
+    # work that is still owed has its own durable mark.
+    _queue_capture_with_uid(name, uid, force=force if grant == current else None, verify_uid=True)
+
+
+def _prepare_merged_views(name, held, binding, base, remote, *, choice=None):
+    """Run in-memory merge, import translation, capacity check, and wipe-protection guard.
+
+    ``choice`` is the user's answer for this revision. ``apply`` lets a blocked
+    deletion through; ``keep`` merges again as if the publisher had not dropped
+    those entries, so they stay here and differ from the new base, and the next
+    capture publishes them like any other local addition. That holds even when
+    local changes made since the question leave too few deletions to block.
+    """
+    result = _merge_views(name, held, binding, base, remote, remote['document'], explicit_clear=choice is not None)
+    *_, summary = result
+    if choice != 'keep' or not summary['unexplained_removed_total']:
+        return result
+    reinstated = rejecting_deletions(base['document'] if base else None, remote['document'],
+                                     aliases=summary['reflection_aliases'] or ())
+    return _merge_views(name, held, binding, base, remote, reinstated)
+
+
+def _merge_views(name, held, binding, base, remote, incoming, *, explicit_clear=False):
+    """Merge ``incoming``: the published document, or the same one with its deletions rejected."""
+    existing = _mergeable(held)
+    source_evidence = _snapshot_source_evidence(name, existing, remote['document'])
+    # What this device holds, the base both sides started from and the
+    # published document become one document; an upload the server never
+    # accepted is part of what this device holds, never of the base.
+    base_document = base['document'] if base else None
+    vote_binding = _vote_binding_key(binding)
+    current = export_document(
+        existing,
+        remote['completedAt'],
+        source_evidence=source_evidence,
+        binding_key=vote_binding,
+        base_document=base_document if base_document
+        and base_document.get('lineage', 0) == remote['document'].get('lineage', 0) else None,
+    )
+    repriced = {}
+    report = {}
+    merged = merge_reconciled_fact_votes(
+        current, existing, base, incoming, remote['completedAt'],
+        repriced=repriced, report=report,
+    )
+    if len(merged['entries']) > MAX_ENTRIES:
+        raise LongTermMemoryCapacityExceeded()
+    unpublished = not same_content(merged, remote['document'])
+    withdrawals = {}
+    base_seeds = base.get('synthesisSeeds') if base else None
+    views = import_document(
+        merged,
+        existing,
+        merged=True,
+        source_evidence=source_evidence,
+        published=incoming,
+        base_document=base_document,
+        base_seeds=base_seeds,
+        binding_key=vote_binding,
+        scoped_withdrawals=withdrawals,
+        merged_seeds=report.get('synthesisSeeds'),
+        reflection_aliases=report.get('reflectionAliases'),
+    )
+    removal_summary = check_sync_wipe_guard(
+        existing,
+        views,
+        merged=merged,
+        remote_document=incoming,
+        base_document=base_document,
+        reflection_aliases=report.get('reflectionAliases'),
+        explicit_clear=explicit_clear,
+    )
+    return (
+        existing,
+        source_evidence,
+        base_document,
+        vote_binding,
+        repriced,
+        report,
+        merged,
+        unpublished,
+        withdrawals,
+        base_seeds,
+        views,
+        removal_summary,
+    )
+
+
+def _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary):
+    """Capture a browser safety snapshot before a sync merge removes local memory text for good.
+
+    Entries that only move (cold storage, suppressed or dormant rows) keep
+    their text on this device and need no backup. A small deletion may share an
+    earlier backup that already holds everything it removes.
+    """
+    if not removal_summary['lost_total']:
+        return None
+    from memory.analytics.snapshots import create_snapshot_sync
+
+    small = removal_summary['lost_total'] < SYNC_WIPE_MASS_DROP_MIN_REMOVED
+    try:
+        meta = create_snapshot_sync(
+            name,
+            label=f"Before sync delete (rev {remote['revision']})",
+            reason='pre_sync_delete',
+            memory_dir=directory.parent,
+            reuse_if_holds=removal_summary['lost_entries'] if small else (),
+            defer_rollout=True,
+        )
+    except OSError as error:
+        raise ValueError('long_term_memory_save_failed') from error
+    logger.info(
+        '[LongTermSync] %s: saved pre_sync_delete safety snapshot %s before removing %d entries '
+        '(facts=%d persona=%d reflections=%d) at rev %s',
+        name,
+        meta.get('snapshot_id'),
+        removal_summary['removed_total'],
+        removal_summary['removed_by_kind']['fact'],
+        removal_summary['removed_by_kind']['persona'],
+        removal_summary['removed_by_kind']['reflection'],
+        remote.get('revision'),
+    )
+    return meta
 
 
 def _write_snapshot(name, payload, *, check_only=False):
@@ -901,6 +1210,38 @@ def _write_snapshot(name, payload, *, check_only=False):
     try:
         with _session_guard(fingerprint):
             return _write_snapshot_locked(name, payload, check_only=check_only)
+    except LongTermMemoryWipeBlocked as error:
+        binding = payload['binding']
+        summary = error.summary
+        # The caller completes this mark with the inbox and views it checked.
+        _wipe_waiting[binding['character_uid']] = None
+        logger.warning(
+            '[LongTermSync] %s: blocked %s from remote revision %s '
+            '(before=%d after=%d removed=%d unexplained=%d '
+            'facts=%d->%d persona=%d->%d reflections=%d->%d); '
+            'local memory preserved until the user decides',
+            name,
+            summary.get('guard_reason'),
+            payload.get('head', {}).get('revision'),
+            summary.get('before_total', 0),
+            summary.get('after_total', 0),
+            summary.get('removed_total', 0),
+            summary.get('unexplained_removed_total', 0),
+            summary.get('before_by_kind', {}).get('fact', 0),
+            summary.get('after_by_kind', {}).get('fact', 0),
+            summary.get('before_by_kind', {}).get('persona', 0),
+            summary.get('after_by_kind', {}).get('persona', 0),
+            summary.get('before_by_kind', {}).get('reflection', 0),
+            summary.get('after_by_kind', {}).get('reflection', 0),
+        )
+        try:
+            if _uid(name) == binding['character_uid'] and _binding(binding['character_uid']) == binding:
+                writer = _authority()
+                if writer is not None:
+                    _record_capture_diagnostic(writer.directory, binding, str(error))
+        except (OSError, ValueError, sqlite3.Error):
+            logger.warning('[LongTermSync] wipe-block diagnostic recording deferred')
+        return False
     except LongTermArchiveSubjectUnavailable as error:
         binding = payload['binding']
         try:
@@ -921,6 +1262,8 @@ def _write_snapshot(name, payload, *, check_only=False):
 
 
 def _write_snapshot_locked(name, payload, *, check_only=False):
+    from memory.archive_shards import fact_archive_replacement_paths
+
     writer = _authority()
     if writer is None:
         return False
@@ -929,7 +1272,9 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
     remote = head(payload['head'], binding['owner_id'], uid)
     if remote.get('document') is None:
         raise ValueError('invalid_long_term_memory')
-    with writer.locked():
+    # Read from the inbox itself, so replay after a crash sees the same answer.
+    choice = wipe_decision(payload)
+    with writer.locked(blocking=False):
         try:
             writer.require_epoch(epoch)
         except ValueError:
@@ -937,16 +1282,37 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
         if _uid(name) != uid or _binding(uid) != binding:
             return False
         adapter = DesktopLongTermAdapter(runtime._config_manager)
+        if adapter.wipe_answer_changed(payload, choice):
+            # Answered again since this copy was read. The writer lock is held until
+            # the files are written, so a later answer cannot slip past this check.
+            return False
         local = adapter.read_local(binding, epoch) or {'base': None, 'pending': None, 'unseenRevision': False, 'sent': [], 'republish': False}
         base = local['base']
         applied = bool(base and base['revision'] == remote['revision'] and base['document'] == remote['document'])
         if base and base['revision'] >= remote['revision'] and not applied:
             return False
+        own = None if applied else next(
+            (item for item in [*([local['pending']] if local['pending'] else []), *local['sent']]
+             if same_content(item['document'], remote['document'])),
+            None,
+        )
         if check_only:
             validate_retirement_subjects(retirement_evidence(Path(runtime._config_manager.memory_dir) / name),
                                          remote['document'].get('evidence', {}).get('retirements', []))
             with runtime.fact_store._get_lock(name):
-                _read_native_views(name)
+                held = _read_native_views(name)
+                # Avoid journaling a replacement which cannot safely retire
+                # the existing archive or violates the wipe-protection guard.
+                # The original inbox can be retried or inspected.
+                if not applied:
+                    fact_archive_replacement_paths(str(Path(runtime._config_manager.memory_dir) / name))
+                    if own is None:
+                        *_, removal_summary = _prepare_merged_views(name, held, binding, base, remote, choice=choice)
+                        # Backed up before the event is journaled: a full disk then
+                        # leaves no event behind that every retry would repeat.
+                        assert_cloudsave_writable(runtime._config_manager, operation='sync', target=f'memory/{name}')
+                        _create_pre_sync_delete_snapshot(
+                            name, Path(runtime._config_manager.memory_dir) / name, remote, removal_summary)
             return True
         operation = f'download:{remote["revision"]}'
         if applied:
@@ -955,8 +1321,6 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             with runtime.fact_store._get_lock(name):
                 _replace_fact_index(name, read_views(Path(runtime._config_manager.memory_dir) / name))
             return True
-        own = next((item for item in [*([local['pending']] if local['pending'] else []), *local['sent']]
-                    if same_content(item['document'], remote['document'])), None)
         if own is not None:
             # The published revision is a snapshot this device uploaded and never saw
             # accepted (a lost reply, or a capture that replaced it mid-upload). It is
@@ -970,28 +1334,20 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
         assert_cloudsave_writable(runtime._config_manager, operation='sync', target=f'memory/{name}')
         with runtime.fact_store._get_lock(name):
             held = _read_native_views(name)
-            existing = _mergeable(held)
-            source_evidence = _snapshot_source_evidence(name, existing, remote['document'])
-            # What this device holds, the base both sides started from and the
-            # published document become one document; an upload the server never
-            # accepted is part of what this device holds, never of the base.
-            base_document = base['document'] if base else None
-            vote_binding = _vote_binding_key(binding)
-            current = export_document(existing, remote['completedAt'], source_evidence=source_evidence, binding_key=vote_binding,
-                                      base_document=base_document if base_document and
-                                      base_document.get('lineage', 0) == remote['document'].get('lineage', 0) else None)
-            repriced = {}
-            report = {}
-            merged = merge_reconciled_fact_votes(current, existing, base, remote['document'], remote['completedAt'],
-                                                 repriced=repriced, report=report)
-            if len(merged['entries']) > MAX_ENTRIES:
-                raise LongTermMemoryCapacityExceeded()
-            unpublished = not same_content(merged, remote['document'])
-            withdrawals = {}
-            base_seeds = base.get('synthesisSeeds') if base else None
-            views = import_document(merged, existing, merged=True, source_evidence=source_evidence,
-                                    published=remote['document'], base_document=base_document, base_seeds=base_seeds, binding_key=vote_binding,
-                                    scoped_withdrawals=withdrawals, merged_seeds=report.get('synthesisSeeds'), reflection_aliases=report.get('reflectionAliases'))
+            (
+                existing,
+                source_evidence,
+                base_document,
+                vote_binding,
+                repriced,
+                report,
+                merged,
+                unpublished,
+                withdrawals,
+                base_seeds,
+                views,
+                removal_summary,
+            ) = _prepare_merged_views(name, held, binding, base, remote, choice=choice)
             acknowledge_fact_votes(views, remote['document'], repriced, base_document=base_document,
                                    retained_document=merged, scoped_withdrawals=withdrawals)
             # The base keeps the published entries as this device would export them,
@@ -1017,24 +1373,19 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
                         unpublished |= key in withdrawals
             if unpublished:
                 _unpublished_after_apply.add(name)
-            from memory.archive_shards import (
-                FACT_ARCHIVE_DIRNAME,
-                MIGRATION_SENTINEL_FILENAME,
-                fact_archive_shard_paths,
-            )
-
-            files = view_files(views)
-            old_fact_archive_relatives = [
-                f"{FACT_ARCHIVE_DIRNAME}/{Path(shard_path).name}"
-                for shard_path in fact_archive_shard_paths(str(directory))
-            ]
-            before = {relative: (directory / relative).read_text(encoding='utf-8')
-                      if (directory / relative).is_file() else None
+            # A replay may run long after the check that took the backup.
+            backup = _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary)
+            # Journal every new shard and every retired file (including a
+            # pre-migration flat source and its receipt) before publishing.
+            # A retry after index failure restores the entire previous set.
+            old_fact_archive_relatives = fact_archive_replacement_paths(str(directory))
+            files = view_files(views, occupied=old_fact_archive_relatives)
+            before = {relative: _journal_before_image(directory / relative)
                       for relative in [*files, *old_fact_archive_relatives]}
             receipt_path = adapter.local_path(binding)
             journal = {'version': 1, 'phase': 'pending', 'before': before,
                        'receipt': {'filename': receipt_path.name,
-                                   'before': receipt_path.read_text(encoding='utf-8') if receipt_path.is_file() else None}}
+                                   'before': _journal_before_image(receipt_path)}}
             atomic_write_json(directory / JOURNAL, journal, ensure_ascii=False)
             try:
                 advance_view_generation(directory)
@@ -1042,8 +1393,6 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
                     atomic_write_json(directory / relative, value, ensure_ascii=False, indent=2)
                 for relative in old_fact_archive_relatives:
                     (directory / relative).unlink(missing_ok=True)
-                sentinel_path = directory / FACT_ARCHIVE_DIRNAME / MIGRATION_SENTINEL_FILENAME
-                sentinel_path.unlink(missing_ok=True)
                 # The mark is saved with the new base: if the process exits before the
                 # capture below is queued, the periodic check still finds it.
                 adapter.write_local(binding, epoch, pending=None, republish=unpublished, base={
@@ -1066,6 +1415,10 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             finally:
                 runtime.fact_store._facts.pop(name, None)
                 runtime.persona_manager._personas.pop(name, None)
+            if backup is not None:
+                # Only now is an older backup worth giving up for this one.
+                from memory.analytics.snapshots import finish_sync_delete_rollout
+                finish_sync_delete_rollout(name, backup['snapshot_id'], memory_dir=directory.parent)
         if existing is not held or report['localEvidenceDropped']:
             try:
                 # The oldest records this device held are gone, some perhaps never
@@ -1136,16 +1489,24 @@ async def consume(uid):
                  if isinstance(profile, dict) and get_character_uid(profile) == uid), None)
     if name is None:
         return False
-    name = validate_lanlan_name(name)
+    name = validate_character_name_param(name)
+    if uid in _wipe_waiting and await asyncio.to_thread(_awaiting_wipe_decision, name, uid):
+        return False
     if ((name in _capture_tasks and _capture_tasks[name] is not asyncio.current_task())
             or name in _capture_requests):
         return False
     from . import review
-    if any(name in tasks and not tasks[name].done() for tasks in (review.correction_tasks, review.compress_backup_tasks)):
+    from .task_registry import CharacterTaskKind
+    if review.task_registry.has_active(
+        name,
+        kinds=(CharacterTaskKind.CORRECTION, CharacterTaskKind.COMPRESS_BACKUP),
+    ):
         return False
     async with _views_locked(name):
         await _complete_file_commit(_recover_snapshot, name)
-        await runtime.reconciler.areconcile(name)
+        # Replaying a journaled snapshot can already be writing in a worker.
+        # Keep foreground admission and the view locks until it actually stops.
+        await await_retirement(runtime.reconciler.areconcile(name))
         def commit():
             text = path.read_text(encoding='utf-8')
             payload = json.loads(text)
@@ -1155,14 +1516,18 @@ async def consume(uid):
                 return False
             writer = _authority()
             if writer is not None:
-                with writer.locked():
+                with writer.locked(blocking=False):
                     if adapter.base_revision(payload['binding'], tuple(payload['epoch'])) > payload['head']['revision']:
                         if path.is_file() and json.loads(path.read_text(encoding='utf-8')) == payload:
                             path.unlink()
                         return False
             # An inbox waiting for login, a binding or an epoch stays staged without
             # a journal entry; only an inbox that can apply now is journaled.
+            _wipe_waiting.pop(uid, None)
+            stamp = _view_stamp(name, uid)
             if not _write_snapshot(name, payload, check_only=True):
+                if uid in _wipe_waiting:
+                    _wipe_waiting[uid] = (_inbox_digest(text), stamp)
                 return False
             applied = [False]
             def save(_name, frozen):
@@ -1173,7 +1538,7 @@ async def consume(uid):
             # Never delete a replacement inbox installed while this event was committing.
             writer = _authority()
             if writer is not None:
-                with writer.locked():
+                with writer.locked(blocking=False):
                     if applied[0] and path.is_file() and json.loads(path.read_text(encoding='utf-8')) == payload:
                         journal = Path(runtime._config_manager.memory_dir) / name / JOURNAL
                         closed = _archive_cleanup_journal(payload['binding'], payload['epoch'],
@@ -1186,10 +1551,17 @@ async def consume(uid):
                         path.unlink()
                         _retry_archive_diagnostic_cleanup(name, journal, closed['archiveDiagnosticCleanup'])
             return applied[0]
-        applied = await _complete_file_commit(commit)
+        try:
+            applied = await _complete_file_commit(commit)
+        except WriterBusy:
+            # Keep the inbox and any journal event for the next reconciliation.
+            return False
     if applied and name in _unpublished_after_apply:
         _unpublished_after_apply.discard(name)
         _publish_merge(name)
+    if uid not in _wipe_waiting:
+        # Applied, or no longer waiting for the user: ordinary retries take over.
+        await _release_held_capture(name, uid)
     return applied
 
 
@@ -1243,3 +1615,5 @@ async def close():
     _capture_requests.clear()
     _capture_intents.clear()
     _extraction_captures.clear()
+    _wipe_waiting.clear()
+    _held_captures.clear()

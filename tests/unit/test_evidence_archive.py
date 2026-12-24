@@ -806,6 +806,33 @@ async def test_aarchive_persona_entry_protected_skipped(tmp_path):
     )
 
 
+@pytest.mark.asyncio
+async def test_persona_aincrement_sub_zero_protected_returns_none(tmp_path):
+    """Protected persona entry: aincrement_sub_zero returns None across a week of ticks."""
+    _ev, _fs, pm, _re, _rec, _cm = _install(str(tmp_path))
+    base = datetime(2026, 4, 23, 12, 0, 0)
+    persona = await pm.aensure_persona("小天")
+    persona.setdefault("master", {}).setdefault("facts", []).append({
+        "id": "card_protected_inc", "text": "user is 主人",
+        "source": "character_card", "protected": True,
+        "reinforcement": 0.0, "disputation": 100.0,
+        "disp_last_signal_at": base.isoformat(),
+        "sub_zero_days": 0,
+    })
+    await pm.asave_persona("小天", persona)
+
+    for d in range(7):
+        result = await pm.aincrement_sub_zero(
+            "小天", "master", "card_protected_inc", base + timedelta(days=d),
+        )
+        assert result is None
+
+    persona = await pm.aensure_persona("小天")
+    facts = persona.get("master", {}).get("facts", [])
+    entry = next(f for f in facts if f.get("id") == "card_protected_inc")
+    assert entry.get("sub_zero_days", 0) == 0
+
+
 # ── sweep loop end-to-end ───────────────────────────────────────────
 
 
@@ -815,7 +842,7 @@ async def test_sub_zero_increment_reaches_archive_threshold(tmp_path):
     simulated days via aincrement_sub_zero, then verify aarchive_reflection
     moves it. End-to-end stand-in for `_periodic_archive_sweep_loop`
     minus the asyncio.sleep + per-character iteration boilerplate."""
-    _ev, _fs, _pm, re, _rec, _cm = _install(str(tmp_path))
+    ev, _fs, _pm, re, rec, _cm = _install(str(tmp_path))
     rid = "ref_sweep"
     base = datetime(2026, 4, 23, 12, 0, 0)
     # Seed with disputation high enough to keep score < 0 indefinitely.
@@ -862,6 +889,31 @@ async def test_sub_zero_increment_reaches_archive_threshold(tmp_path):
             found = True
             break
     assert found
+
+    # Reconciler replay from sentinel=None must walk through the archive event
+    # without reintroducing the entry or duplicating it in the archive shard.
+    from memory.event_log import EVT_REFLECTION_STATE_CHANGED
+
+    events = ev.read_since("小天", None)
+    assert events
+    assert events[-1]["type"] == EVT_REFLECTION_STATE_CHANGED
+    tail_evt_id = events[-1]["event_id"]
+
+    await ev.aadvance_sentinel("小天", None)
+    assert ev.read_sentinel("小天") is None
+    await rec.areconcile("小天")
+    assert ev.read_sentinel("小天") == tail_evt_id
+
+    remaining = await re.aload_reflections("小天", include_archived=True)
+    assert all(r.get("id") != rid for r in remaining)
+    archived_count = 0
+    for fn in os.listdir(archive_dir):
+        if not fn.endswith(".json"):
+            continue
+        with open(os.path.join(archive_dir, fn), encoding="utf-8") as f:
+            data = json.load(f)
+        archived_count += sum(1 for e in data if e.get("id") == rid)
+    assert archived_count == 1
 
 
 @pytest.mark.asyncio

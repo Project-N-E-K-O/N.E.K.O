@@ -22,6 +22,8 @@ from urllib.parse import urlparse
 import pytest
 from playwright.sync_api import Page
 
+from tests.static_app_parts import add_js_parts
+
 ROOT = Path(__file__).resolve().parents[2]
 
 UPGRADED_CSS_FILES = (
@@ -282,10 +284,10 @@ def test_survey_modal_stellar_three_palettes_and_interactions(page: Page, theme:
     _mount_host(page, theme=theme, palette=palette)
     page.evaluate(
         """() => {
-            window.appUIInternal = { mod: {} };
+            window.appState = window.appState || { dom: {} };
         }"""
     )
-    page.add_script_tag(url="http://neko.test/static/app/app-ui/bootstrap-goodbye-and-toasts.js")
+    add_js_parts(page, ROOT / "static/app/app-ui")
     page.wait_for_function("() => typeof window.showSurveyModal === 'function'", timeout=5000)
     tokens = page.evaluate(READ_TOKENS_JS)
 
@@ -761,6 +763,7 @@ def test_visit_cat_scene_and_social_embed_stellar_three_palettes(page: Page, the
     _mount_host(page, theme=theme, palette=palette)
     tokens = page.evaluate(READ_TOKENS_JS)
 
+    page.add_script_tag(url="http://neko.test/static/avatar/avatar-ui-icons.js")
     page.add_script_tag(url="http://neko.test/static/visit/cat-scene.js")
     page.add_script_tag(url="http://neko.test/static/social-embed.js")
     page.wait_for_function("() => typeof window.openSocialEmbed === 'function'", timeout=5000)
@@ -819,7 +822,7 @@ def test_visit_cat_scene_and_social_embed_stellar_three_palettes(page: Page, the
                 maxCenterDelta: Math.max(...centers) - Math.min(...centers),
                 ownerFontSize: parseFloat(getComputedStyle(owner).fontSize),
                 retBtnSec: retBtn.classList.contains('nk-btn--secondary') && retBtn.classList.contains('nk-btn--sm'),
-                hasReturnIcon: !!retBtn.querySelector('.neko-visit-cat-return-icon'),
+                hasReturnIcon: !!retBtn.querySelector('svg.neko-visit-cat-return-icon[data-nk-icon="return"] > path'),
             };
         }"""
     )

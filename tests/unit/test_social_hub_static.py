@@ -1,22 +1,24 @@
 from pathlib import Path
+from tests.support.shell_template import expand_init_domains
+from tests.static_app_parts import read_path_or_parts, read_visit_chat_sources
 
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_social_hub_assets_are_loaded_before_primary_click_handler():
-    template = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+    template = expand_init_domains((ROOT / "templates" / "index.html").read_text(encoding="utf-8"))
     assert "/static/css/social-hub.css" in template
     assert "/static/social-hub.js" in template
     assert template.index("/static/social-hub.js") < template.index(
-        "/static/app/app-ui/surface-floating-controls.js"
+        'data-init-domain="ui"'
     )
 
 
 def test_community_button_prefers_hub_and_keeps_full_community_bypass():
-    source = (
+    source = read_path_or_parts(
         ROOT / "static" / "app" / "app-ui" / "surface-floating-controls.js"
-    ).read_text(encoding="utf-8")
+    )
     assert "window.nekoSocialHub.handlePrimaryClick" in source
     assert "window.electronShell.openSocialHub" in source
     assert source.index("window.nekoSocialHub.handlePrimaryClick") < source.index(
@@ -95,9 +97,7 @@ def test_hub_has_targeted_friend_flow_without_invite_code_entry():
 
 def test_incoming_friend_invitation_is_asked_by_the_current_catgirl_in_chat():
     hub = (ROOT / "static" / "social-hub.js").read_text(encoding="utf-8")
-    chat = (
-        ROOT / "static" / "app" / "app-react-chat-window" / "visit-chat.js"
-    ).read_text(encoding="utf-8")
+    chat = read_visit_chat_sources()
 
     assert "deliverIncomingToChat" in hub
     assert "visit.presentDirectInvitation" in hub
@@ -153,7 +153,7 @@ def test_incoming_friend_invitation_is_asked_by_the_current_catgirl_in_chat():
     assert present_direct.index("/question?catgirl=") < present_direct.rindex("await deliverLegacyInvitationQuestion(presentation")
     assert "directInvitationExpired(payload)" in direct_action
     assert "connectInvitationInvalid(result)" in direct_action
-    invalid_result = chat.split("function connectInvitationInvalid(result)", 1)[1].split(
+    invalid_result = chat.split("function connectInvitationInvalid(result:", 1)[1].split(
         "async function decideDirectInvitation", 1
     )[0]
     assert "result.status === 404 || result.status === 410" in invalid_result
@@ -161,11 +161,11 @@ def test_incoming_friend_invitation_is_asked_by_the_current_catgirl_in_chat():
     assert "try {\n            result = await joinDirect(visitId, true, payload.visit_mode);" in direct_action
     assert "pending.busy = false" in direct_action
     assert "resolvedDirectInvitationIds.has(notificationId)" in present_direct
-    assert "!releaseEnabled || !userSwitchOn()" in present_direct
+    assert "!session.releaseEnabled || !userSwitchOn()" in present_direct
     assert "if (inVisit())" in present_direct
-    assert "if (visit.visitId === visitId)" in present_direct
+    assert "if (session.visit.visitId === visitId)" in present_direct
     poll_direct = chat[chat.index("async function pollDirectInvitations") : chat.index(
-        "async function startJoin"
+        "function closeInviteDialog"
     )]
     assert "result.body.notifications_ok === true" in poll_direct
     assert "incoming_invite_ids" in poll_direct
@@ -175,9 +175,7 @@ def test_incoming_friend_invitation_is_asked_by_the_current_catgirl_in_chat():
 
 def test_friend_invitation_status_follows_the_real_visit_lifecycle():
     hub = (ROOT / "static" / "social-hub.js").read_text(encoding="utf-8")
-    chat = (
-        ROOT / "static" / "app" / "app-react-chat-window" / "visit-chat.js"
-    ).read_text(encoding="utf-8")
+    chat = read_visit_chat_sources()
 
     assert "invitations: new Map()" in hub
     assert "'neko-visit-status-change'" in hub
@@ -187,16 +185,14 @@ def test_friend_invitation_status_follows_the_real_visit_lifecycle():
     for copy in ("正在准备邀请", "等待回应", "正在连接", "等待接待", "正在串门", "正在道别", "正在收尾"):
         assert copy in hub
 
-    assert "visit_id: visit.visitId || null" in chat
+    assert "visit_id: session.visit.visitId || null" in chat
     assert "dispatchVisitStatus(frame);" in chat
     assert "getState: publicVisitState" in chat
     assert "new CustomEvent('neko-visit-status-change'" in chat
 
 
 def test_invite_code_join_is_a_public_visit_chat_capability():
-    source = (
-        ROOT / "static" / "app" / "app-react-chat-window" / "visit-chat.js"
-    ).read_text(encoding="utf-8")
+    source = read_visit_chat_sources()
     export_start = source.index("window.nekoVisitChat = {")
     public_exports = source[export_start : export_start + 700]
     assert "joinWithCode: joinWithCode" in public_exports
@@ -260,13 +256,15 @@ def test_social_hub_renders_own_community_identity_and_presence_picker():
     assert ".neko-social-hub-presence-menu" in styles
     assert "neko-social-hub-self-title-row" in source
     assert "titleRow.appendChild(toggle)" in source
-    assert "document.createElementNS('http://www.w3.org/2000/svg', 'svg')" in source
-    assert "arrow.setAttribute('aria-hidden', 'true')" in source
-    assert "arrowPath.setAttribute('d', 'M3 6 L8 11 L13 6')" in source
+    # The presence arrow is the shared icon-registry chev-down (aria-hidden comes from the registry / fallback).
+    assert "toggle.appendChild(hubIcon('chev-down', 'nk-icon--xs neko-social-hub-presence-arrow'))" in source
+    assert "svg.setAttribute('aria-hidden', 'true')" in source
     assert ".neko-social-hub-self-title-row" in styles
-    assert ".neko-social-hub-presence-arrow path" in styles
+    assert ".neko-social-hub-presence-arrow {" in styles
     assert ".neko-social-hub-presence-toggle" in styles
-    assert "transform: translateY(-4px)" in styles
+    # The registry arrow is drawn centred in its box, so the toggle no longer needs a hand-tuned optical nudge.
+    toggle_rule = styles[styles.index(".neko-social-hub-presence-toggle {"):]
+    assert "translateY" not in toggle_rule[:toggle_rule.index("}")]
     assert ".neko-social-hub-presence-picker.is-open .neko-social-hub-presence-arrow" not in styles
     assert ".neko-social-hub-status-dot.away" in styles
     assert ".neko-social-hub-status-dot.invisible" in styles
@@ -434,15 +432,13 @@ def test_hub_preserves_friend_scroll_and_focus_across_renders():
 
 def test_waiting_direct_invitation_can_be_cancelled():
     hub = (ROOT / "static" / "social-hub.js").read_text(encoding="utf-8")
-    chat = (
-        ROOT / "static" / "app" / "app-react-chat-window" / "visit-chat.js"
-    ).read_text(encoding="utf-8")
+    chat = read_visit_chat_sources()
 
     assert "canCancel: true" in hub
     assert "async function cancelInvitation(friendId, invitation)" in hub
     assert "bridge.cancelDirectInvite(visitId)" in hub
     assert "visit.cancelDirectInvitation(visitId)" in hub
-    assert "async function cancelDirectInvitation(visitId)" in chat
+    assert "async function cancelDirectInvitation(visitId:" in chat
     assert "cancelDirectInvitation: cancelDirectInvitation" in chat
     assert "await cancelDirectVisit(createdVisitId)" in hub
     assert "!restoredVisitId" in hub
@@ -473,7 +469,9 @@ def test_local_visual_preview_uses_the_production_hub_assets():
     assert "/static/avatar/avatar-popup-common.js" in preview
     assert "/static/social-hub.js" in preview
     assert 'id="preview-btn-social"' in preview
-    assert "window.nekoSocialHub.toggle()" in preview
+    assert preview.index('/static/social-hub.js') < preview.index('src="social-hub-preview.js')
+    activation = (ROOT / "static" / "social-hub-preview.js").read_text(encoding="utf-8")
+    assert "window.nekoSocialHub.toggle()" in activation
 
 
 def test_empty_states_offer_a_next_step_and_header_names_community_features():
@@ -510,9 +508,11 @@ def test_header_link_hidden_without_bridge_and_network_errors_are_localized():
     assert "if (canOpenCommunity()) header.appendChild(focusKey(communityLink, 'open-community'))" in source
     # 只有服务端给出的原因原样显示；网络异常用本地化的“连不上”文案。
     assert "serverError.fromServer = true" in source
-    assert "error && error.fromServer && error.message" in source
-    # 网络异常时回退到本地化的 communityUnavailable，而不是浏览器原文。
+    # 存的是原因代码、显示时才译：失败常早于语言包到位，存译好的字符串会一直停在中文。
+    # 网络异常算作 community_unavailable，不带浏览器原文。
     assignment = source[source.index("state.loadError = error && error.fromServer"):]
     assignment = assignment[:assignment.index(";")]
-    assert "tr('visit.socialHub.communityUnavailable'" in assignment
-    assert "error.message || " not in assignment
+    assert assignment.endswith("? error.detail || '' : 'community_unavailable'")
+    assert "error.message" not in assignment
+    assert "hint = detailText({ detail: state.loadError }" in source
+    assert "body.detail === 'community_unavailable') return tr('visit.socialHub.communityUnavailable'" in source

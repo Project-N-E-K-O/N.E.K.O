@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from config.nekopower_settings import (
+    GATEWAY_CALL_ID_META_KEY,
     GATEWAY_COMMISSION_TOOL_META_KEY,
     GATEWAY_COMPACTIONS_META_KEY,
     GATEWAY_DEVICE_INTENT_META_KEY,
@@ -77,7 +78,7 @@ async def _tls() -> Any:
     """
     global _TLS
     if _TLS is None:
-        import httpx
+        import httpx2 as httpx
 
         _TLS = await asyncio.to_thread(httpx.create_ssl_context, trust_env=False)
     return _TLS
@@ -150,7 +151,7 @@ class GatewayClient:
             return self._client
         async with self._client_lock:
             if self._client is None:
-                import httpx
+                import httpx2 as httpx
 
                 # The gateway is on the loopback address: no proxy, no environment.
                 self._client = httpx.AsyncClient(
@@ -189,7 +190,7 @@ class GatewayClient:
         read_timeout: float | None,
         retry_on_transport: bool = False,
     ) -> Any:
-        import httpx
+        import httpx2 as httpx
 
         timeout = httpx.Timeout(read_timeout, connect=CONNECT_TIMEOUT_SECONDS)
         payload = json.dumps(message)
@@ -326,12 +327,15 @@ class GatewayClient:
         """
         self._reply += 1
 
-    async def call(self, name: str, arguments: dict[str, Any]) -> GatewayResult:
+    async def call(self, name: str, arguments: dict[str, Any], call_id: str = "") -> GatewayResult:
         """Call one tool and return its text and pictures; waits for completion or cancellation."""
         params = {
             "name": name,
             "arguments": arguments,
-            "_meta": {GATEWAY_REPLY_META_KEY: self._reply, GATEWAY_COMPACTIONS_META_KEY: self.compactions},
+            "_meta": {
+                GATEWAY_REPLY_META_KEY: self._reply, GATEWAY_COMPACTIONS_META_KEY: self.compactions,
+                **({GATEWAY_CALL_ID_META_KEY: call_id} if call_id else {}),
+            },
         }
         # Keep read_timeout=None so long-running plugins and unbounded host-side
         # approval prompts never diverge between runtime and host (cancellation
@@ -444,7 +448,7 @@ def _forwarder(client: GatewayClient, name: str) -> Any:
     async def forward(args: dict[str, Any], call: ToolCallInfo) -> str | AgentToolResult:
         try:
             # Aborting the run drops the request; the gateway then stops the work.
-            result = await run_cancellable(client.call(name, args), call)
+            result = await run_cancellable(client.call(name, args, call.id), call)
         except GatewayError as exc:
             raise ToolError(f"{name} failed: {exc}") from exc
         if result.is_error:

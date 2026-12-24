@@ -40,18 +40,23 @@
       :srcdoc="hostedDocument"
       :title="surfaceTitle"
       class="hosted-surface-frame__iframe"
-      sandbox="allow-scripts"
+      :sandbox="surface.mode === 'hosted-tsx' ? HOSTED_TSX_SANDBOX : HOSTED_MARKDOWN_SANDBOX"
       @load="handleLoad"
       @error="handleError"
     />
 
     <!-- A replacement load starts at the top instead of inheriting the previous wait's scroll position. -->
     <div v-else :key="currentLoadId" class="hosted-surface-frame__placeholder" :class="{ 'is-unavailable': surface.available === false }" data-testid="surface-placeholder" :data-load-phase="loadPhase">
-      <el-icon :size="42" class="hosted-surface-frame__icon">
-        <Loading v-if="loading" class="is-loading" />
-        <WarningFilled v-else-if="surface.available === false || error" />
-        <Document v-else />
+      <el-icon v-if="loading" :size="42" class="hosted-surface-frame__icon is-loading">
+        <SpinnerIcon />
       </el-icon>
+      <NekoIcon
+        v-else
+        :icon="surface.available === false || error ? iconWarningEntry : iconPanelEntry"
+        :size="42"
+        class="hosted-surface-frame__icon"
+        :class="{ 'nk-icon--mono': surface.available === false || error }"
+      />
       <h3 aria-live="polite" aria-atomic="true">{{ placeholderTitle }}</h3>
       <p>{{ placeholderText }}</p>
       <p v-if="loading" class="hosted-surface-frame__slow-message" aria-live="polite">
@@ -123,9 +128,12 @@
 import { getActivePinia } from 'pinia'
 import { computed, onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Document, Loading, WarningFilled } from '@element-plus/icons-vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
+import { iconPanelEntry, iconSpinner, iconWarningEntry } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { callPluginHostedSurfaceAction, getPluginHostedSurfaceContext, getPluginHostedSurfaceSource, parseHostedDocument } from '@/api/plugins'
 import { loadTsxRenderer, loadMarkdownRenderer } from '@/components/plugin/hosted/rendererModules'
+import { HOSTED_MARKDOWN_SANDBOX, HOSTED_TSX_SANDBOX } from '@/components/plugin/hosted/hostedSandbox'
 import {
   MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE,
   PARSE_DOCUMENT_COLLECT_MS,
@@ -141,6 +149,7 @@ import { displayRevision } from '@/composables/usePluginDisplayDialog'
 import { usePluginStartGate } from '@/composables/usePluginStartGate'
 import { showActionError } from '@/composables/usePluginStopAction'
 import { usePluginStore } from '@/stores/plugin'
+const SpinnerIcon = nekoElIcon(iconSpinner)
 
 const props = withDefaults(defineProps<{
   pluginId: string
@@ -814,8 +823,10 @@ function handleMessage(event: MessageEvent) {
   })) return
   if (data && typeof data === 'object' && data.type === 'neko-hosted-surface-error') {
     const message = typeof data.payload?.message === 'string' ? data.payload.message : t('plugins.ui.loadError')
+    // The same failure in the panel's language; the log keeps the stable `message`.
+    const shown = typeof data.payload?.displayMessage === 'string' ? data.payload.displayMessage : message
     const fatal = data.payload?.fatal !== false
-    runtimeError.value = message
+    runtimeError.value = shown
     runtimeErrorFatal.value = fatal
     console.error('[HostedSurfaceFrame] plugin UI error', {
       pluginId: props.pluginId,
@@ -825,7 +836,7 @@ function handleMessage(event: MessageEvent) {
       details: data.payload?.details,
       message,
     })
-    if (fatal) error.value = message
+    if (fatal) error.value = shown
     emit('error', message)
     return
   }

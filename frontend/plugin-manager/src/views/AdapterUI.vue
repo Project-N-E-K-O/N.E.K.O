@@ -2,7 +2,7 @@
   <div class="adapter-ui" :class="{ 'adapter-ui--focused': displayFocused }">
     <!-- Loading 状态 -->
     <div v-if="loading" class="loading-container">
-      <el-icon class="is-loading" :size="32"><Loading /></el-icon>
+      <el-icon class="is-loading" :size="32"><SpinnerIcon /></el-icon>
       <span>{{ $t('common.loading') }}</span>
     </div>
 
@@ -14,7 +14,7 @@
       <template #header>
         <div class="card-header">
           <div class="header-left">
-            <el-button :icon="ArrowLeft" @click="goBack">{{ $t('common.back') }}</el-button>
+            <el-button :icon="ChevLeftIcon" @click="goBack">{{ $t('common.back') }}</el-button>
             <h2>
               <span class="nk-capbox">{{ adapter.name }}</span>
             </h2>
@@ -56,7 +56,8 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { ArrowLeft, Loading } from '@element-plus/icons-vue'
+import { iconChevLeft, iconSpinner } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { usePluginStore } from '@/stores/plugin'
 import { getPluginUiSurfaceInfo } from '@/api/plugins'
 import PluginUIFrame from '@/components/plugin/PluginUIFrame.vue'
@@ -72,6 +73,8 @@ import type { PluginUiSurface } from '@/types/api'
 import { PANEL_HOST_MIN_HEIGHT } from '@/utils/constants'
 import { providePluginDisplayPage } from '@/composables/usePluginDisplay'
 import { useWorkspaceFocusOwner } from '@/composables/useWorkspaceFocus'
+const ChevLeftIcon = nekoElIcon(iconChevLeft)
+const SpinnerIcon = nekoElIcon(iconSpinner)
 
 const route = useRoute()
 const router = useRouter()

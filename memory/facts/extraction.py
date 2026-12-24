@@ -35,7 +35,7 @@ from ._shared import (
 
 class ExtractionMixin:
     async def _allm_call_with_retries(
-        self, prompt: str, lanlan_name: str, tier: str, call_type: str,
+        self, prompt: str, character_name: str, tier: str, call_type: str,
         max_retries: int = 3,
         timeout: float = 60,
         thinking: bool = False,
@@ -97,7 +97,7 @@ class ExtractionMixin:
                         await before_attempt()
                     resp, _ = await ainvoke_thinking(
                         api_config, prompt, timeout=timeout,
-                        call_label=f"{lanlan_name} {call_type}",
+                        call_label=f"{character_name} {call_type}",
                     )
                 else:
                     from config import LLM_OUTPUT_GUARD_MAX_TOKENS
@@ -123,7 +123,7 @@ class ExtractionMixin:
                 retries += 1
                 last_failure = "transport"
                 _facts_facade.logger.warning(
-                    f"[FactStore] {lanlan_name}: {call_type} 网络错误 {type(e).__name__}, "
+                    f"[FactStore] {character_name}: {call_type} 网络错误 {type(e).__name__}, "
                     f"重试 {retries}/{max_retries}"
                 )
                 if retries < max_retries:
@@ -134,7 +134,7 @@ class ExtractionMixin:
                 parse_failures += 1
                 last_failure = "parse"
                 _facts_facade.logger.warning(
-                    f"[FactStore] {lanlan_name}: {call_type} JSON 解析失败 "
+                    f"[FactStore] {character_name}: {call_type} JSON 解析失败 "
                     f"(重试 {retries}/{max_retries}): {e} ({describe_output(resp)})"
                 )
                 if parse_max_retries is not None and parse_failures >= parse_max_retries:
@@ -146,7 +146,7 @@ class ExtractionMixin:
                 retries += 1
                 last_failure = "transport"
                 _facts_facade.logger.warning(
-                    f"[FactStore] {lanlan_name}: {call_type} 失败 "
+                    f"[FactStore] {character_name}: {call_type} 失败 "
                     f"(重试 {retries}/{max_retries}): {type(e).__name__}: {e}"
                 )
                 if retries < max_retries:
@@ -154,14 +154,14 @@ class ExtractionMixin:
                 continue
 
         _facts_facade.logger.warning(
-            f"[FactStore] {lanlan_name}: {call_type} 达到最大重试 {max_retries}，放弃"
+            f"[FactStore] {character_name}: {call_type} 达到最大重试 {max_retries}，放弃"
         )
         if failure_info is not None:
             failure_info["reason"] = last_failure
         return None
 
     async def _allm_extract_facts(
-        self, lanlan_name: str, messages: list,
+        self, character_name: str, messages: list,
         *, treat_malformed_as_failure: bool = False,
         speaker_label: str | None = None,
         parse_max_retries: int | None = None,
@@ -170,6 +170,7 @@ class ExtractionMixin:
         label_own_words: bool = False,
         per_message_max_tokens: int | None = None,
         conversation_max_tokens: int | None = None,
+        private_dialogue: bool = False,
     ) -> list[dict] | None:
         """Stage-1: pure extraction. Prompt carries no existing observations
         to avoid self-cycling (the LLM quoting an existing reflection back as a
@@ -213,7 +214,7 @@ class ExtractionMixin:
         With no timed line it is the wall clock."""
         _, _, _, _, name_mapping, _, _, _, _ = await self._config_manager.aget_character_data()
         name_mapping = dict(name_mapping or {})
-        name_mapping['ai'] = lanlan_name
+        name_mapping['ai'] = character_name
         prompt_lang = _detect_fact_extraction_prompt_language(
             self._messages_locale_text(
                 messages,
@@ -234,7 +235,7 @@ class ExtractionMixin:
         wall_clock = datetime.now()
         now = conversation_present(messages, wall_clock) or wall_clock
         conversation_text, source_instruction = retirement_source_prompt(
-            os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None,
+            os.path.join(self._config_manager.memory_dir, character_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None,
             messages,
             "",
             name_mapping,
@@ -242,6 +243,7 @@ class ExtractionMixin:
             per_message_max_tokens=per_message_max_tokens,
             total_max_tokens=conversation_max_tokens,
             now=now,
+            private_dialogue=private_dialogue and not speaker_label and not label_own_words,
         )
 
         template = _facts_facade.get_fact_extraction_prompt(prompt_lang)
@@ -260,7 +262,7 @@ class ExtractionMixin:
             template,
             {
                 'CONVERSATION': fence_safe(conversation_text),
-                'LANLAN_NAME': lanlan_name,
+                'LANLAN_NAME': character_name,
                 'MASTER_NAME': master_name,
                 'NOW': render_prompt_now(now, prompt_lang),
             },
@@ -269,7 +271,7 @@ class ExtractionMixin:
         prompt += source_instruction
 
         extracted = await self._allm_call_with_retries(
-            prompt, lanlan_name,
+            prompt, character_name,
             tier=EVIDENCE_EXTRACT_FACTS_MODEL_TIER,
             call_type="memory_fact_extraction",
             parse_max_retries=parse_max_retries,
@@ -296,21 +298,21 @@ class ExtractionMixin:
         if not isinstance(extracted, list):
             if treat_malformed_as_failure:
                 _facts_facade.logger.warning(
-                    f"[FactStore] {lanlan_name}: Stage-1 返回非数组 "
+                    f"[FactStore] {character_name}: Stage-1 返回非数组 "
                     f"{type(extracted).__name__}，当作抽取失败（可重试，不 checkpoint）"
                 )
                 if failure_info is not None:
                     failure_info["reason"] = "schema"
                 return None
             _facts_facade.logger.warning(
-                f"[FactStore] {lanlan_name}: Stage-1 返回非数组 "
+                f"[FactStore] {character_name}: Stage-1 返回非数组 "
                 f"{type(extracted).__name__}，当作空列表处理"
             )
             return []
         return extracted
 
     async def _allm_extract_facts_batch(
-        self, lanlan_name: str, segments: list[dict],
+        self, character_name: str, segments: list[dict],
     ) -> list | None:
         """Stage-1 batch: one LLM call over multiple single-speaker segments.
 
@@ -338,7 +340,7 @@ class ExtractionMixin:
         prompt = render_prompt_template(
             _facts_facade.get_fact_extraction_batch_prompt(lang),
             {
-                'LANLAN_NAME': lanlan_name,
+                'LANLAN_NAME': character_name,
                 'SEGMENT_NONCE': nonce,
                 'SEGMENTS': fence_safe(rendered_segments),
                 # The segments carry no per-message time; the clock offsets count from.
@@ -346,7 +348,7 @@ class ExtractionMixin:
             },
         )
         extracted = await self._allm_call_with_retries(
-            prompt, lanlan_name,
+            prompt, character_name,
             tier=EVIDENCE_EXTRACT_FACTS_MODEL_TIER,
             call_type="memory_fact_extraction_batch",
         )
@@ -354,7 +356,7 @@ class ExtractionMixin:
             return None
         if not isinstance(extracted, list):
             _facts_facade.logger.warning(
-                f"[FactStore] {lanlan_name}: 批抽取返回非数组 "
+                f"[FactStore] {character_name}: 批抽取返回非数组 "
                 f"{type(extracted).__name__}，当作抽取失败（可重试）"
             )
             return None
@@ -396,7 +398,7 @@ class ExtractionMixin:
     # to inspect _apersist_new_facts_locked; forgetting to update this list after new fields
     # fails that test instead of looping in production.
     _PERSISTED_FACT_FIELDS = frozenset({
-        'text', 'importance', 'entity', 'source', 'event_when',
+        'text', 'importance', 'entity', 'source', 'event_when', 'pin',
         '_external_import',
     })
 
@@ -652,7 +654,7 @@ class ExtractionMixin:
         )
 
     async def extract_facts_batch(
-        self, segments: list[dict], lanlan_name: str,
+        self, segments: list[dict], character_name: str,
     ) -> list[dict]:
         """Multi-segment scoped extraction: one LLM call, per-segment dispatch.
 
@@ -690,17 +692,17 @@ class ExtractionMixin:
 
         segment_generations = [
             (
-                self._subject_forget_generation(lanlan_name, memory_subject)
+                self._subject_forget_generation(character_name, memory_subject)
                 if (memory_subject := coerce_subject(segment.get('subject')))
                 is not None
                 else None
             )
             for segment in segments
         ]
-        extracted = await self._allm_extract_facts_batch(lanlan_name, segments)
+        extracted = await self._allm_extract_facts_batch(character_name, segments)
         if extracted is None:
             raise FactExtractionFailed(
-                f"batch Stage-1 LLM call failed for {lanlan_name!r} "
+                f"batch Stage-1 LLM call failed for {character_name!r} "
                 f"({len(segments)} segments, fail_closed caller)"
             )
         # None = segment absent from output (distinct from no facts, represented by empty list).
@@ -723,7 +725,7 @@ class ExtractionMixin:
         if unplaceable:
             raise FactExtractionFailed(
                 f"batch Stage-1 returned {unplaceable}/{len(extracted)} "
-                f"unplaceable entries for {lanlan_name!r} (fail_closed caller)"
+                f"unplaceable entries for {character_name!r} (fail_closed caller)"
             )
         if not extracted:
             # Empty array = model concludes no facts worth remembering for the entire batch; every segment answered.
@@ -733,7 +735,7 @@ class ExtractionMixin:
                 i + 1 for i, facts in enumerate(per_segment) if facts is None
             ]
             _facts_facade.logger.warning(
-                f"[FactStore] {lanlan_name}: 批抽取输出缺段 {missing}（共 "
+                f"[FactStore] {character_name}: 批抽取输出缺段 {missing}（共 "
                 f"{len(segments)} 段）——按失败保留重试，绝不当成「本段无事实」"
             )
 
@@ -749,7 +751,7 @@ class ExtractionMixin:
                 # segment after an earlier one failed would give the retry of
                 # that predecessor a newer created_at and invert chronology.
                 _facts_facade.logger.warning(
-                    f"[FactStore] {lanlan_name}: 批抽取第 {position} 段因前序段"
+                    f"[FactStore] {character_name}: 批抽取第 {position} 段因前序段"
                     "失败而保留重试（未持久化）"
                 )
                 results.append(
@@ -764,7 +766,7 @@ class ExtractionMixin:
                 continue
             if dropped:
                 _facts_facade.logger.warning(
-                    f"[FactStore] {lanlan_name}: 批抽取第 {position} 段丢弃 "
+                    f"[FactStore] {character_name}: 批抽取第 {position} 段丢弃 "
                     f"{dropped} 条无内容的垃圾条目（归属由段对象给定，"
                     f"丢弃不损失内容）"
                 )
@@ -774,7 +776,7 @@ class ExtractionMixin:
                 # Persist recognized entries normally; retries re-extract them, with SHA-256
                 # deduplication covering repeats, while preserving them even if retries never succeed.
                 _facts_facade.logger.warning(
-                    f"[FactStore] {lanlan_name}: 批抽取第 {position} 段有 "
+                    f"[FactStore] {character_name}: 批抽取第 {position} 段有 "
                     f"{suspect} 条形状看不懂但带文字的条目——按失败保留重试"
                 )
                 status = 'failed'
@@ -783,7 +785,7 @@ class ExtractionMixin:
             if segment_facts:
                 try:
                     created = await self._apersist_new_facts(
-                        lanlan_name,
+                        character_name,
                         segment_facts,
                         subject=segment.get('subject'),
                         speaker_provenance=self._speaker_provenance_of(segment),
@@ -794,7 +796,7 @@ class ExtractionMixin:
                     )
                 except Exception as exc:
                     _facts_facade.logger.error(
-                        f"[FactStore] {lanlan_name}: 批抽取第 "
+                        f"[FactStore] {character_name}: 批抽取第 "
                         f"{position} 段持久化失败（后序段保留重试）: {exc}"
                     )
                     results.append(

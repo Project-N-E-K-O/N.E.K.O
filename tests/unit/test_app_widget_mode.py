@@ -9,11 +9,14 @@ import pytest
 from tests.node_harness import run_node_script
 
 
+from tests.support.shell_template import expand_init_domains
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-APP_WIDGET_MODE_PATH = PROJECT_ROOT / "static" / "app" / "app-widget-mode.js"
+APP_WIDGET_MODE_PATH = PROJECT_ROOT / "frontend/app-shell/src/foundation/app-widget-mode.ts"
 APP_WIDGET_INTERACTION_PATH = (
-    PROJECT_ROOT / "static" / "app" / "app-widget-interaction.js"
+    PROJECT_ROOT / "frontend/app-shell/src/foundation/app-widget-interaction.ts"
 )
+FOUNDATION_HELPER = PROJECT_ROOT / "tests/frontend/foundation-source.cjs"
 INDEX_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "index.html"
 CHAT_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "chat.html"
 
@@ -36,9 +39,8 @@ def _run_node_harness(script: str) -> subprocess.CompletedProcess[str]:
 def test_widget_mode_browser_client_syncs_minimal_state_and_event() -> None:
     script = textwrap.dedent(
         f"""
-        const fs = require('fs');
         const vm = require('vm');
-        const source = fs.readFileSync({json.dumps(str(APP_WIDGET_MODE_PATH))}, 'utf8');
+        const source = require({json.dumps(str(FOUNDATION_HELPER))}).foundationScript('app-widget-mode');
         const listeners = new Map();
         const stateEvents = [];
         const fetchCalls = [];
@@ -101,7 +103,7 @@ def test_widget_mode_browser_client_syncs_minimal_state_and_event() -> None:
           JSON,
         }};
         vm.createContext(context);
-        vm.runInContext(source, context, {{ filename: 'app-widget-mode.js' }});
+        vm.runInContext(source, context, {{ filename: 'app-widget-mode.ts' }});
 
         const flush = async () => {{
           await new Promise((resolve) => setImmediate(resolve));
@@ -193,17 +195,16 @@ def test_widget_mode_browser_client_has_no_lifecycle_or_polling_protocol() -> No
 def test_app_widget_mode_is_home_only_and_versioned() -> None:
     from main_routers import pages_router
 
-    index_source = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
-    chat_source = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
-    assert '/static/app/app-widget-mode.js?v={{ static_asset_version }}' in index_source
-    assert '/static/app/app-widget-mode.js?v={{ static_asset_version }}' not in chat_source
-    interaction_script = (
-        '/static/app/app-widget-interaction.js?v={{ static_asset_version }}"'
-    )
-    assert interaction_script in index_source
-    assert interaction_script in chat_source
-    assert APP_WIDGET_MODE_PATH in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
-    assert APP_WIDGET_INTERACTION_PATH in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
+    index_source = expand_init_domains(INDEX_TEMPLATE_PATH.read_text(encoding="utf-8"))
+    chat_source = expand_init_domains(CHAT_TEMPLATE_PATH.read_text(encoding="utf-8"))
+    assert 'data-init-domain="app-widget-mode"' in index_source
+    assert 'data-init-domain="app-widget-mode"' not in chat_source
+    assert APP_WIDGET_MODE_PATH.is_file() and APP_WIDGET_INTERACTION_PATH.is_file()
+    for shell, source in (("pet", index_source), ("chat", chat_source)):
+        bundle = f"static/dist/app-shell/neko-{shell}-shell.iife.js"
+        assert f'/{bundle}?v={{{{ static_asset_version }}}}' in source
+        assert PROJECT_ROOT / bundle in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
+        assert 'data-init-domain="app-widget-interaction"' in source
 
 
 def test_widget_mode_status_keys_are_removed_from_all_web_locales() -> None:
@@ -273,9 +274,8 @@ def _run_first_peek_notice_harness(
         drop_toasts = 1
     script = textwrap.dedent(
         f"""
-        const fs = require('fs');
         const vm = require('vm');
-        const source = fs.readFileSync({json.dumps(str(APP_WIDGET_MODE_PATH))}, 'utf8');
+        const source = require({json.dumps(str(FOUNDATION_HELPER))}).foundationScript('app-widget-mode');
 
         let dropToasts = {json.dumps(drop_toasts)};
         const toastKind = {json.dumps(toast_kind)};
@@ -425,7 +425,7 @@ def _run_first_peek_notice_harness(
           }};
           vm.createContext(context);
           if (bridgeReceipt === 'ack') context.BroadcastChannel = FakeBroadcastChannel;
-          vm.runInContext(source, context, {{ filename: 'app-widget-mode.js' }});
+          vm.runInContext(source, context, {{ filename: 'app-widget-mode.ts' }});
           const dispatchPeek = (detail) => {{
             win.dispatchEvent(new CustomEventLike('neko:live2d-peek-changed', {{ detail }}));
           }};
@@ -688,11 +688,13 @@ def test_toast_window_posts_a_receipt_for_each_shown_status_notice() -> None:
 
 
 def test_page_status_toast_is_marked_as_the_dom_implementation() -> None:
-    source = (
+    from tests.static_app_parts import read_path_or_parts
+
+    source = read_path_or_parts(
         PROJECT_ROOT / "static" / "app" / "app-ui" / "bootstrap-goodbye-and-toasts.js"
-    ).read_text(encoding="utf-8")
-    marker = "Object.defineProperty(I.showStatusToast, '__nekoDomStatusToast'"
+    )
+    marker = "Object.defineProperty(rt.showStatusToast, '__nekoDomStatusToast'"
     assert marker in source
     assert source.index(marker) < source.index(
-        "window.showStatusToast = I.showStatusToast;"
+        "window.showStatusToast = rt.showStatusToast;"
     )

@@ -1,13 +1,14 @@
 'use strict';
 
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const sourcePath = path.resolve(__dirname, '../../static/app/app-ui/bootstrap-goodbye-and-toasts.js');
-const source = fs.readFileSync(sourcePath, 'utf8');
+const repoRoot = path.resolve(__dirname, '../..');
+const { readMigratedPartSource, runMigratedPartInContext } = require(path.join(repoRoot, 'static/app-part-test-utils.cjs'));
 
 function createElement(tagName) {
   return {
@@ -19,6 +20,7 @@ function createElement(tagName) {
     innerHTML: '',
     appendChild(child) { this.childNodes.push(child); return child; },
     setAttribute() {},
+    removeAttribute() {},
     addEventListener() {},
   };
 }
@@ -44,14 +46,13 @@ function createHarness() {
   };
   const window = {
     appUi: {},
-    __appUiParts: {},
     appState: { localAsrPreparingMessage: null },
     appConst: {},
     t(_key, options) { return options && options.defaultValue ? options.defaultValue : ''; },
     addEventListener() {},
     dispatchEvent() {},
   };
-  vm.runInNewContext(source, {
+  const ctx = vm.createContext({
     window,
     document,
     navigator: {},
@@ -66,12 +67,14 @@ function createHarness() {
     CustomEvent: class CustomEvent {
       constructor(type, init) { this.type = type; this.detail = init && init.detail; }
     },
-  }, { filename: sourcePath });
-  const I = window.__appUiParts;
+  });
+  const mod = runMigratedPartInContext('static/app/app-ui/bootstrap-goodbye-and-toasts.js', ctx, { repoRoot });
+  const rt = mod.createUiRuntime();
+  mod.initBootstrapGoodbyeAndToasts(rt);
   return {
     S: window.appState,
-    show: (message) => I.showVoicePreparingToast(message),
-    hide: (options) => I.hideVoicePreparingToast(options),
+    show: (message) => rt.showVoicePreparingToast(message),
+    hide: (options) => rt.hideVoicePreparingToast(options),
     toast: () => document.getElementById('voice-preparing-toast'),
     runTimers() {
       for (const [id, timer] of Array.from(timers.entries())) {
@@ -116,8 +119,8 @@ test('the voice start flow can hide its own toast and keep the local-model notic
 test('only the successful-start hides keep the local-model notice', () => {
   const read = (name) => fs.readFileSync(path.resolve(__dirname, '../../static/app', name), 'utf8');
   const keeps = (text) => (text.match(/hideVoicePreparingToast\(\{ keepLocalAsrNotice: true \}\)/g) || []).length;
-  const buttons = read('app-buttons.js');
-  const websocket = read('app-websocket.js');
+  const buttons = readMigratedPartSource('static/app/app-buttons.js', { transpile: false });
+  const websocket = readWebSocketSource();
   assert.equal(keeps(buttons), 1);
   assert.equal(keeps(websocket), 1);
   // The start succeeded: the preparing toast gives way to "ready".
@@ -127,7 +130,7 @@ test('only the successful-start hides keep the local-model notice', () => {
 });
 
 test('local ASR fallback guidance remains actionable without translations', () => {
-  const websocket = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-websocket.js'), 'utf8');
+  const websocket = readWebSocketSource();
   const helper = websocket.match(/function independentAsrReasonToastText\(reason\) \{[\s\S]*?\n    \}/)[0];
   const context = vm.createContext({ window: {} });
   vm.runInContext(helper, context);
@@ -142,7 +145,7 @@ test('local ASR fallback guidance remains actionable without translations', () =
 });
 
 test('ASR blocked and dependency notices keep the existing toast durations', () => {
-  const websocket = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-websocket.js'), 'utf8');
+  const websocket = readWebSocketSource();
   const helpers = ['independentAsrReasonToastText', 'independentAsrFailureToastText'].map(name =>
     websocket.match(new RegExp('function ' + name + '\\(reason\\) \\{[\\s\\S]*?\\n    \\}'))[0]
   ).join('\n');

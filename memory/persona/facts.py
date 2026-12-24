@@ -16,8 +16,8 @@
 
 from __future__ import annotations
 
-
 import asyncio
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 import hashlib
 import json
@@ -535,6 +535,7 @@ class FactsMixin:
     async def aapply_signal(
         self, name: str, entity_key: str, entry_id: str,
         delta: dict, source: str,
+        *, commit=None,
     ) -> bool:
         """Mutate an entry's evidence counters via EVT_PERSONA_EVIDENCE_UPDATED.
 
@@ -547,12 +548,13 @@ class FactsMixin:
         (unknown entry — migration marker case handled by caller).
         """
         from memory.event_log import EVT_PERSONA_EVIDENCE_UPDATED
+        from memory.evidence import signal_target_lock
         if self._event_log is None:
             raise RuntimeError(
                 "[Persona.aapply_signal] event_log 未注入；PersonaManager() 构造时须传入 event_log"
             )
 
-        async with self._get_alock(name):
+        async with signal_target_lock(self._get_alock(name), defer_if_busy=commit is not None):
             persona = await self._aensure_persona_locked(name)
             section = persona.get(entity_key)
             if not isinstance(section, dict):
@@ -616,6 +618,7 @@ class FactsMixin:
                 sync_load_view=_sync_load,
                 sync_mutate_view=_sync_mutate,
                 sync_save_view=_sync_save,
+                **({'commit': commit} if commit is not None else {}),
             )
             return True
 
@@ -1109,6 +1112,7 @@ class FactsMixin:
 
     async def aincrement_sub_zero(
         self, name: str, entity_key: str, entry_id: str, now: datetime,
+        *, view_current: Callable[[], Awaitable[bool]] | None = None,
     ) -> int | None:
         """Increment one persona entry's `sub_zero_days` via EVT_PERSONA_EVIDENCE_UPDATED.
 
@@ -1124,6 +1128,8 @@ class FactsMixin:
             )
 
         async with self._get_alock(name):
+            if view_current is not None and not await view_current():
+                return None
             persona = await self._aensure_persona_locked(name)
             section = persona.get(entity_key)
             if not isinstance(section, dict):
@@ -1186,6 +1192,7 @@ class FactsMixin:
 
     async def aarchive_persona_entry(
         self, name: str, entity_key: str, entry_id: str, *, skip_pinned: bool = False,
+        view_current: Callable[[], Awaitable[bool]] | None = None,
     ) -> bool:
         """Move one persona entry from main view to a sharded archive file.
 
@@ -1211,6 +1218,8 @@ class FactsMixin:
             )
 
         async with self._get_alock(name):
+            if view_current is not None and not await view_current():
+                return False
             persona = await self._aensure_persona_locked(name)
             section = persona.get(entity_key)
             if not isinstance(section, dict):
@@ -2005,19 +2014,19 @@ class FactsMixin:
         entry.update(subject.as_entry_fields())
         return entry
 
-    def _get_entity_stop_names(self, lanlan_name: str | None = None) -> list[str]:
-        """Return master + lanlan names + their nicknames (``昵称``) — used to strip
+    def _get_entity_stop_names(self, character_name: str | None = None) -> list[str]:
+        """Return master + character names + their nicknames (``昵称``) — used to strip
         stop-names before any keyword/BM25/extraction step in the memory pipeline.
 
-        ``lanlan_name`` defaults to the currently active neko. When given,
+        ``character_name`` defaults to the currently active neko. When given,
         use that character's own ``昵称`` — on this path ``aadd_fact`` etc.
         explicitly know the target character, avoiding misuse of the active
         character's nicknames in multi-character setups.
         """  # noqa: DOCSTRING_CJK
-        return collect_stop_names(self._config_manager, lanlan_name)
+        return collect_stop_names(self._config_manager, character_name)
 
-    async def _aget_entity_stop_names(self, lanlan_name: str | None = None) -> list[str]:
-        return await acollect_stop_names(self._config_manager, lanlan_name)
+    async def _aget_entity_stop_names(self, character_name: str | None = None) -> list[str]:
+        return await acollect_stop_names(self._config_manager, character_name)
 
     @staticmethod
     def _texts_may_contradict(old_text: str, new_text: str,
@@ -2025,7 +2034,7 @@ class FactsMixin:
         """Lightweight keyword-overlap heuristic for contradiction detection.
 
         Uses the same CJK-aware tokenization as ``_is_mentioned``.
-        ``stop_names`` — master/lanlan + their nicknames — are substring-replaced
+        ``stop_names`` — master/character + their nicknames — are substring-replaced
         out of the texts first, before cutting n-grams, so shared entity names
         can't single-handedly inflate the overlap ratio into false positives.
         """

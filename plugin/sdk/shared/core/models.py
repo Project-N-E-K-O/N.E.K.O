@@ -8,7 +8,7 @@ from collections import Counter
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
-import httpx
+import httpx2 as httpx
 
 from plugin.sdk.shared.models.exceptions import CapabilityUnavailableError
 
@@ -34,9 +34,9 @@ def _detect_platform() -> object:
     """Run the OpenAI SDK's platform detection (blocking; in a worker thread).
 
     ``openai._base_client.get_platform`` and ``AsyncAPIClient._platform`` are
-    private (checked against openai 2.x). If a later release renames the
+    private (checked against openai 3.x). If a later release renames the
     detector, still warm the caches of what the detection reads
-    (``platform`` and ``distro`` keep their results), so the client's own
+    (``platform`` caches the OS name and Linux release data), so the client's own
     detection does no new I/O. If it renames the attribute, ``_prime_platform``
     still runs this, for the warm caches alone.
 
@@ -56,9 +56,8 @@ def _detect_platform() -> object:
 
         platform.platform()
         if platform.system().lower() == "linux":
-            import distro
-
-            distro.id()
+            # OpenAI 3.x reads the stdlib cache, not the separate distro cache.
+            platform.freedesktop_os_release()
     except Exception:
         return _UNDETECTED  # nothing warmed: a later client tries again
     return None

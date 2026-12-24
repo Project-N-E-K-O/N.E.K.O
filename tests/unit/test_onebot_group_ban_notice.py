@@ -28,6 +28,8 @@ import json
 
 from utils.connection.onebot.onebot_client import OneBotClient
 
+from tests.support.loop_waits import wait_until
+
 GROUP = "1048307485"
 ALICE = "1782348687"
 ADMIN = "10001"
@@ -212,9 +214,7 @@ def test_the_normalized_notice_reaches_the_registered_sink():
 
     async def scenario():
         notice = await client.receive_message(timeout=1.0)
-        async with asyncio.timeout(2.0):
-            while not seen:
-                await asyncio.sleep(0.01)  # the sink runs on its own task
+        await wait_until(lambda: seen, 2.0)  # the sink runs on its own task
         return notice
 
     notice = asyncio.run(scenario())
@@ -242,9 +242,7 @@ def test_a_poke_notice_reaches_the_sink_too():
 
     async def scenario():
         await client.receive_message(timeout=1.0)
-        async with asyncio.timeout(2.0):
-            while not seen:
-                await asyncio.sleep(0.01)
+        await wait_until(lambda: seen, 2.0)
         return seen
 
     seen = asyncio.run(scenario())

@@ -19,7 +19,6 @@
 
 .neko-visit-cat-scene {
   --vc-refract: var(--nk-menu-refract-opacity, calc(var(--nk-refract-opacity, 0) * .26));
-  --vc-return-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 14L4 9l5-5'/%3E%3Cpath d='M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/%3E%3C/svg%3E");
   position: fixed;
   inset: 0;
   z-index: 100040;
@@ -216,7 +215,7 @@
   text-overflow: ellipsis;
 }
 
-/* 返回模型按钮：小号次要胶囊 + 细线返回箭头 */
+/* 返回模型按钮：小号次要胶囊 + 登记表 return（16px，颜色跟按钮文字） */
 :root .neko-visit-cat-return {
   flex: none;
   gap: 6px;
@@ -225,15 +224,8 @@
   pointer-events: auto;
 }
 
-:root .neko-visit-cat-return-icon {
-  flex: none;
-  display: inline-block;
-  width: 13px;
-  height: 13px;
-  background: currentColor;
-  -webkit-mask: var(--vc-return-mask) center / contain no-repeat;
-          mask: var(--vc-return-mask) center / contain no-repeat;
-}
+/* dark-mode.css 夜里会把类名带「-icon」的元素压暗两成，图标就和旁边的字不是一个颜色了 */
+:root .neko-visit-cat-return-icon { filter: none; }
 
 :root .neko-visit-cat-return:focus-visible {
   outline: 2px solid var(--nk-primary-ink);

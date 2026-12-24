@@ -3,11 +3,11 @@ import io
 import json
 import wave
 
-import httpx
+import httpx2 as httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
-from httpx import AsyncClient
+from httpx2 import AsyncClient
 
 from tests.unit.test_voice_management_service import (
     fixture as management_fixture, payload,

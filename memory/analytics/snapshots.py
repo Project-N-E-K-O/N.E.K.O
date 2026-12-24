@@ -30,8 +30,9 @@ Restores go through the event log as one ``memory.snapshot_restored`` event
 whose file swap runs inside the same ``record_and_save`` critical section, so
 a crash halfway through the swap is finished on the next replay.
 
-Manual snapshots and automatic ones (``pre_merge`` / ``pre_restore``) are
-pruned separately, each bucket rolling out its oldest entries.
+Manual snapshots, automatic ones (``pre_merge`` / ``pre_restore``) and the
+backups taken before a sync deletion (``pre_sync_delete``) are pruned
+separately, each bucket rolling out its oldest entries.
 """
 from __future__ import annotations
 
@@ -49,9 +50,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
-from config import MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP, MEMORY_BROWSER_SNAPSHOT_MAX_KEEP
+from config import (
+    MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP,
+    MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
+    MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP,
+)
 from memory import cold_store
+from memory.archive_shards import LEGACY_ARCHIVE_RECEIPTS
 from memory.event_log import EVT_MEMORY_SNAPSHOT_RESTORED
+from utils.archive_layout import safe_to_export_flat_archive
 from utils.cloudsave_runtime import assert_cloudsave_writable
 from utils.config_manager import get_config_manager
 from utils.file_utils import atomic_write_bytes, atomic_write_json
@@ -80,8 +87,11 @@ _SAFE_SNAPSHOT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 _STORAGE_FORMAT = 2
 _COMPRESSED_SUFFIX = ".gz"
 AUTO_SNAPSHOT_REASONS: frozenset[str] = frozenset({"pre_merge", "pre_restore"})
+SYNC_DELETE_REASON = "pre_sync_delete"
 # Several merges in a row share the backup taken before the first one.
 PRE_MERGE_REUSE_SECONDS = 600
+# Small sync deletions share an earlier backup that still holds every deleted text.
+SYNC_DELETE_REUSE_SECONDS = 24 * 60 * 60
 
 _VECTOR_KEYS: tuple[str, ...] = ("embedding", "embedding_text_sha256", "embedding_model_id")
 _LEGACY_VECTOR_KEYS: tuple[str, ...] = ("embedding_model", "embedding_text_hash")
@@ -244,8 +254,12 @@ def _count_snapshot_stats(char_dir: Path) -> dict[str, int]:
     }
 
 
-def _is_auto_reason(reason: object) -> bool:
-    return str(reason or "") in AUTO_SNAPSHOT_REASONS
+def _snapshot_bucket(reason: object) -> str:
+    """The quota a snapshot counts against: ``manual``, ``auto`` or ``sync``."""
+    text = str(reason or "")
+    if text == SYNC_DELETE_REASON:
+        return "sync"
+    return "auto" if text in AUTO_SNAPSHOT_REASONS else "manual"
 
 
 def _read_metas(root: Path) -> list[tuple[Path, dict]]:
@@ -266,25 +280,52 @@ def _prune_old_snapshots_sync(
     *,
     auto_max_keep: int = MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP,
     protect: Iterable[str] = (),
+    bucket: str,
+    newest: str,
+    spare: int = 0,
 ) -> None:
-    """Roll out the oldest manual and automatic snapshots, each bucket on its own."""
+    """Roll out the oldest snapshots of the bucket that just grew, and of no other.
+
+    ``newest`` is the backup the caller relies on. It always stays, even when
+    the clock was set back and its time sorts before the others. ``spare``
+    lets the bucket hold that many more for now.
+
+    A directory without readable metadata is a leftover of an interrupted
+    write, not a backup: it takes no quota slot from the real ones.
+    """
     protected = set(protect)
-    buckets: dict[bool, list[tuple[str, Path]]] = {False: [], True: []}
+    limit = {"manual": max_keep, "auto": auto_max_keep, "sync": MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP}[bucket]
+    if limit <= 0:
+        return
+    if bucket == "sync":
+        needed = _snapshots_needed_by_journaled_restores(root.parent)
+        if needed is None:
+            return  # Unknown, so nothing is rolled out this time.
+        protected |= needed
+    entries: list[tuple[str, Path]] = []
     for child, meta in _read_metas(root):
-        created_at = str(meta.get("created_at") or "")
-        buckets[_is_auto_reason(meta.get("reason"))].append((created_at or child.name, child))
-    for is_auto, entries in buckets.items():
-        limit = auto_max_keep if is_auto else max_keep
-        if limit <= 0:
+        if meta and child.name != newest and _snapshot_bucket(meta.get("reason")) == bucket:
+            entries.append((str(meta.get("created_at") or "") or child.name, child))
+    entries.sort(key=lambda pair: pair[0], reverse=True)
+    for _, stale_dir in entries[limit + spare - 1:]:
+        if stale_dir.name in protected:
             continue
-        entries.sort(key=lambda pair: pair[0], reverse=True)
-        for _, stale_dir in entries[limit:]:
-            if stale_dir.name in protected:
-                continue
-            try:
-                shutil.rmtree(stale_dir, ignore_errors=True)
-            except Exception as exc:
-                logger.debug("[MemorySnapshots] failed to prune %s: %s", stale_dir, exc)
+        try:
+            shutil.rmtree(stale_dir, ignore_errors=True)
+        except Exception as exc:
+            logger.debug("[MemorySnapshots] failed to prune %s: %s", stale_dir, exc)
+
+
+def finish_sync_delete_rollout(character_name: str, snapshot_id: str, *, memory_dir: Path) -> None:
+    """Bring the sync-deletion bucket back to its quota once the deletion is on disk."""
+    try:
+        _prune_old_snapshots_sync(
+            _snapshots_root(Path(memory_dir) / character_name), MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
+            bucket="sync", newest=snapshot_id,
+        )
+    except OSError as exc:
+        # One backup too many is harmless; the next deletion rolls it out.
+        logger.debug("[MemorySnapshots] sync backup rollout deferred: %s", exc)
 
 
 def list_snapshots(
@@ -334,7 +375,7 @@ def list_snapshots(
     return out
 
 
-def _recent_snapshot_meta(root: Path, reason: str, now: datetime, within_seconds: int) -> dict | None:
+def _recent_snapshot_meta(root: Path, reason: str, now: datetime, within_seconds: float) -> dict | None:
     """Newest snapshot of ``reason`` created less than ``within_seconds`` ago."""
     best: tuple[datetime, dict] | None = None
     for child, meta in _read_metas(root):
@@ -354,6 +395,77 @@ def _recent_snapshot_meta(root: Path, reason: str, now: datetime, within_seconds
     return best[1] if best else None
 
 
+def _snapshot_matches_live_files(char_dir: Path, snapshot_id: str, managed: list[str]) -> bool:
+    """True when ``snapshot_id`` already captures the exact current content of ``managed``."""
+    try:
+        _meta, recorded_files, staged = _load_snapshot_source(char_dir, snapshot_id)
+    except (FileNotFoundError, ValueError, OSError):
+        return False
+    if set(recorded_files) != set(managed):
+        return False
+    try:
+        return all(
+            content_fingerprint(staged[relpath]) == content_fingerprint((char_dir / relpath).read_bytes())
+            for relpath in managed
+        )
+    except OSError:
+        return False
+
+
+def _snapshot_entries(staged: dict[str, bytes]) -> set[tuple[str, str, str, str]]:
+    """``(kind, subject, id, text)`` of every entry in the active files of a stored snapshot.
+
+    Rows from before entries had ids are named the way sync names them.
+    """
+    from memory.archive_shards import is_fact_archive_relative
+    from memory.long_term_sync import _entry_id
+
+    rows: list[tuple[str, Any, Any]] = []
+    for relpath, raw in staged.items():
+        if relpath == "persona.json":
+            data = json.loads(raw.decode("utf-8"))
+            for subject, section in (data.items() if isinstance(data, dict) else ()):
+                facts = section.get("facts") if isinstance(section, dict) else None
+                rows += [("persona", subject, row if isinstance(row, dict) else {"text": str(row)})
+                         for row in (facts if isinstance(facts, list) else ())]
+        elif relpath in ("reflections.json", "facts.json", "facts_archive.json") or is_fact_archive_relative(relpath):
+            data = json.loads(raw.decode("utf-8"))
+            kind = "reflection" if relpath == "reflections.json" else "fact"
+            rows += [(kind, row.get("entity"), row) for row in (data if isinstance(data, list) else ())
+                     if isinstance(row, dict)]
+    return {
+        (kind, subject, _entry_id(subject, row), row["text"]) for kind, subject, row in rows
+        if isinstance(subject, str) and isinstance(row.get("text"), str) and isinstance(row.get("id") or "", str)
+    }
+
+
+def _snapshot_holding_entries(
+    char_dir: Path, root: Path, now: datetime, entries: Iterable[tuple[str, str, str, str]],
+) -> dict | None:
+    """The oldest recent sync-deletion backup that can bring back every one of ``entries``."""
+    wanted = set(entries)
+    if not wanted:
+        return None
+    recent: list[tuple[datetime, dict]] = []
+    for child, meta in _read_metas(root):
+        if meta.get("reason") != SYNC_DELETE_REASON or str(meta.get("snapshot_id") or "") != child.name:
+            continue
+        try:
+            created = datetime.fromisoformat(str(meta.get("created_at") or ""))
+        except ValueError:
+            continue
+        if 0 <= (now - created).total_seconds() < SYNC_DELETE_REUSE_SECONDS:
+            recent.append((created, meta))
+    for _created, meta in sorted(recent, key=lambda item: item[0]):
+        try:
+            _meta, _files, staged = _load_snapshot_source(char_dir, meta["snapshot_id"])
+        except (FileNotFoundError, ValueError, OSError):
+            continue
+        if wanted <= _snapshot_entries(staged):
+            return meta
+    return None
+
+
 def create_snapshot_sync(
     character_name: str,
     *,
@@ -363,12 +475,24 @@ def create_snapshot_sync(
     max_keep: int = MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
     auto_max_keep: int = MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP,
     protect: Iterable[str] = (),
+    reuse_if_holds: Iterable[tuple[str, str, str, str]] = (),
+    defer_rollout: bool = False,
 ) -> dict[str, Any]:
     """Synchronously create a safety snapshot of core long-term memory JSON files.
 
     A ``pre_merge`` request within ``PRE_MERGE_REUSE_SECONDS`` of the previous
-    one returns that snapshot instead of taking a new one. ``protect`` names
-    snapshot ids pruning must leave alone (the one a restore is reading).
+    one returns that snapshot instead of taking a new one. A
+    ``pre_sync_delete`` request reuses the last one of its kind when every
+    live managed file still matches it (ignoring vectors), so retries take no
+    new slot. ``defer_rollout``
+    keeps one snapshot over the quota until ``finish_sync_delete_rollout``,
+    so a write that fails afterwards costs no older backup. With
+    ``reuse_if_holds``, the entries (``(kind, subject, id, text)``) a small
+    deletion is about to remove, it also
+    reuses one from the last ``SYNC_DELETE_REUSE_SECONDS`` that holds them all,
+    so routine deletions do not roll out the backup of a larger loss.
+    ``protect`` names snapshot ids pruning must leave alone (the one a restore
+    is reading).
     """
     base = Path(memory_dir) if memory_dir is not None else Path(get_config_manager().memory_dir)
     char_dir = base / character_name
@@ -383,36 +507,60 @@ def create_snapshot_sync(
         if recent is not None:
             return recent
 
+    # Compression changes the source bytes. Resolve retirement before
+    # creating any output so an unreadable receipt cannot revive old rows
+    # or leave a partially written snapshot behind.
+    managed = []
+    for relpath in _collect_managed_relpaths(char_dir):
+        receipt = LEGACY_ARCHIVE_RECEIPTS.get(relpath)
+        if receipt and not safe_to_export_flat_archive(char_dir / relpath, (char_dir / receipt).parent):
+            continue
+        managed.append(relpath)
+
+    if clean_reason == SYNC_DELETE_REASON:
+        # An identical state needs no second backup, however long a failed write keeps retrying.
+        recent = _recent_snapshot_meta(root, clean_reason, now, float("inf"))
+        if recent is not None and _snapshot_matches_live_files(char_dir, recent["snapshot_id"], managed):
+            return recent
+        holding = _snapshot_holding_entries(char_dir, root, now, reuse_if_holds)
+        if holding is not None:
+            return holding
+
     snap_id = f"snap_{now.strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
     snap_dir = root / snap_id
-    snap_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        copied_files: list[str] = []
+        for relpath in managed:
+            src = char_dir / relpath
+            if src.is_file():
+                data = src.read_bytes()
+                dst = snap_dir / (relpath + _COMPRESSED_SUFFIX)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_bytes(str(dst), _encode_for_storage(data))
+                copied_files.append(relpath)
 
-    copied_files: list[str] = []
-    for relpath in _collect_managed_relpaths(char_dir):
-        src = char_dir / relpath
-        if src.is_file():
-            data = src.read_bytes()
-            dst = snap_dir / (relpath + _COMPRESSED_SUFFIX)
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_bytes(str(dst), _encode_for_storage(data))
-            copied_files.append(relpath)
+        clean_label = str(label or "").strip()[:80]
+        if not clean_label:
+            clean_label = now.strftime("%Y-%m-%d %H:%M")
 
-    clean_label = str(label or "").strip()[:80]
-    if not clean_label:
-        clean_label = now.strftime("%Y-%m-%d %H:%M")
-
-    meta = {
-        "snapshot_id": snap_id,
-        "character_name": character_name,
-        "label": clean_label,
-        "reason": clean_reason,
-        "created_at": now.isoformat(),
-        "format": _STORAGE_FORMAT,
-        "files": copied_files,
-        "stats": _count_snapshot_stats(char_dir),
-    }
-    atomic_write_json(str(snap_dir / "meta.json"), meta, indent=2, ensure_ascii=False)
-    _prune_old_snapshots_sync(root, max_keep=max_keep, auto_max_keep=auto_max_keep, protect=protect)
+        meta = {
+            "snapshot_id": snap_id,
+            "character_name": character_name,
+            "label": clean_label,
+            "reason": clean_reason,
+            "created_at": now.isoformat(),
+            "format": _STORAGE_FORMAT,
+            "files": copied_files,
+            "stats": _count_snapshot_stats(char_dir),
+        }
+        atomic_write_json(str(snap_dir / "meta.json"), meta, indent=2, ensure_ascii=False)
+    except BaseException:
+        # Callers retry on their own; a failed attempt must leave nothing behind.
+        shutil.rmtree(snap_dir, ignore_errors=True)
+        raise
+    _prune_old_snapshots_sync(root, max_keep=max_keep, auto_max_keep=auto_max_keep, protect=protect,
+                              bucket=_snapshot_bucket(clean_reason), newest=snap_id, spare=int(defer_rollout))
     return meta
 
 
@@ -435,6 +583,25 @@ def _unfinished_restore_snapshot_ids(char_dir: Path, records: Iterable[dict]) ->
         if pre_id not in settled:
             needed.update(item for item in (payload.get("snapshot_id"), pre_id) if isinstance(item, str))
     return needed
+
+
+def _snapshots_needed_by_journaled_restores(char_dir: Path) -> set[str] | None:
+    """Snapshots any unsettled restore in the event journal refers to; None if it is unreadable.
+
+    Reads without the event-log lock, which a sync write already holds here,
+    and covers the whole journal: a later write can move the sentinel past a
+    restore that never finished.
+    """
+    from memory.event_log import _EVENTS_FILENAME, _iter_journal_lines
+
+    path = char_dir / _EVENTS_FILENAME
+    if not path.is_file():
+        return set()
+    try:
+        records = [rec for _lineno, _raw, rec in _iter_journal_lines(str(path)) if rec is not None]
+    except (OSError, UnicodeDecodeError):
+        return None
+    return _unfinished_restore_snapshot_ids(char_dir, records)
 
 
 def _delete_snapshot_sync(character_name: str, snapshot_id: str, *, memory_dir: Path, event_log) -> bool:
@@ -642,6 +809,14 @@ def _restore_snapshot_files_sync(
                 protect=(snapshot_id,),
             )
             current_managed = _collect_managed_relpaths(char_dir)
+            # An explicit restore of an old archive supersedes the matching
+            # migration receipt, even when the restored bytes are identical.
+            # Journal the deletion for rollback and replay. A snapshot is
+            # never allowed to supply a receipt of its own.
+            current_managed.extend(
+                receipt for source, receipt in LEGACY_ARCHIVE_RECEIPTS.items()
+                if source in recorded_files and (char_dir / receipt).is_file()
+            )
             orig_bytes = {rel: (char_dir / rel).read_bytes() for rel in current_managed}
             donors = _vector_donors(orig_bytes.values())
             target_bytes = {rel: _materialize(staged[rel], donors) for rel in recorded_files}
@@ -687,7 +862,7 @@ def _restore_snapshot_files_sync(
                 # write after this callback fails.
                 progress["swapped"] = True
             view["restored_files"] = restored
-            view["removed_files"] = removed
+            view["removed_files"] = [name for name in removed if name not in LEGACY_ARCHIVE_RECEIPTS.values()]
             _record_restore_outcome(char_dir, payload, _COMPLETED_RESTORES_FILENAME)
             _drop_thread_locked_caches(character_name, fact_store, directives_manager)
 
@@ -937,6 +1112,13 @@ _RESTORE_INTERRUPTED = "interrupted"  # each file at target or pre, not all targ
 _RESTORE_CHANGED = "changed"        # some file at neither: changed after the restore
 
 
+def _retired_archive_receipts(target: dict) -> set[str]:
+    return {
+        receipt for source, receipt in LEGACY_ARCHIVE_RECEIPTS.items()
+        if target.get(source) is not None and receipt in target and target[receipt] is None
+    }
+
+
 def _restore_payload_parts(payload: dict) -> tuple[str, dict, dict] | None:
     snapshot_id = payload.get("snapshot_id")
     target = payload.get("target_files")
@@ -945,8 +1127,11 @@ def _restore_payload_parts(payload: dict) -> tuple[str, dict, dict] | None:
         not isinstance(snapshot_id, str)
         or not isinstance(target, dict)
         or not isinstance(pre, dict)
-        or not all(_is_allowed_snapshot_relpath(rel) for rel in (*target, *pre))
     ):
+        return None
+    receipts = _retired_archive_receipts(target)
+    if not all(_is_allowed_snapshot_relpath(rel) or (rel in receipts and isinstance(pre.get(rel), str))
+               for rel in (*target, *pre)):
         return None
     return snapshot_id, target, pre
 
@@ -954,6 +1139,9 @@ def _restore_payload_parts(payload: dict) -> tuple[str, dict, dict] | None:
 def _compare_with_restore(char_dir: Path, target: dict, pre: dict):
     """``(state, live bytes, current fingerprints, relpaths)`` of the managed files."""
     live = {rel: (char_dir / rel).read_bytes() for rel in _collect_managed_relpaths(char_dir)}
+    for receipt in _retired_archive_receipts(target):
+        if (char_dir / receipt).is_file():
+            live[receipt] = (char_dir / receipt).read_bytes()
     relpaths = set(live) | set(target) | set(pre)
     current = {rel: content_fingerprint(live[rel]) if rel in live else None for rel in relpaths}
     if any(current[rel] not in (target.get(rel), pre.get(rel)) for rel in relpaths):

@@ -95,7 +95,11 @@
   height: 67%;
   aspect-ratio: auto;
 }
-.shared-court .gesture-guide { max-width: 155%; font-size: 9px; bottom: 8px; }
+/* Stays over the player's half: longer translations take a second line instead of running under the opponent's status. */
+.shared-court .gesture-guide { width: max-content; max-width: 107%; font-size: 9px; bottom: 8px; white-space: normal; }
+.shared-court .gesture-guide span { flex: none; }
+.shared-court .gesture-guide b { text-wrap: balance; word-break: auto-phrase; }
+.shared-court .gesture-guide b:lang(ko) { word-break: keep-all; }
 .shared-court .neko-status { bottom: 8px; font-size: 9px; }
 .shared-court :is(.gesture-guide, .neko-status) { pointer-events: none; }
 .shot-hint {

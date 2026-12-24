@@ -913,6 +913,15 @@ def _voice_activation_capture_watermark(self) -> float | None:
     return min(self._voice_activation_pending_capture.values(), default=None)
 
 
+def detach_failed_activation(host) -> None:
+    """Reconcile the Live connection against the terminal state, not the failed scorer."""
+    from .live_activation import schedule_live_standby
+
+    host._voice_session_activation_runtime = None
+    host._voice_session_activation_degraded = True
+    schedule_live_standby(host, getattr(host, "session", None))
+
+
 async def _prepare_voice_session_activation_runtime(
     self,
     runtime: VoiceSessionActivationRuntime,
@@ -940,11 +949,8 @@ async def _prepare_voice_session_activation_runtime(
                 # Detach before close so CLOSED cannot supersede the
                 # terminal UNAVAILABLE decision or trigger an immediate
                 # retry on the next microphone frame.
-                self._voice_session_activation_runtime = None
-                self._voice_session_activation_degraded = True
-                await runtime.close()
-            else:
-                await runtime.close()
+                detach_failed_activation(self)
+            await runtime.close()
         return
     if (
         self._voice_session_activation_runtime is not runtime
@@ -1018,6 +1024,10 @@ def _on_voice_session_activation_status(
             generation.route,
         )
     self._voice_session_activation_status = status
+    if decision.state in (ActivationState.WAITING, ActivationState.UNAVAILABLE):
+        from .live_activation import schedule_live_standby
+
+        schedule_live_standby(self, getattr(self, "session", None))
     self._voice_session_activation_status_revision += 1
     status_revision = self._voice_session_activation_status_revision
     _asr_facade.AsrRuntimeMixin._schedule_core_asr_cleanup(

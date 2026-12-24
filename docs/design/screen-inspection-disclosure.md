@@ -71,7 +71,7 @@ budget and documentation link checks passed on the PR worktree.
 
 Real provider requests ran through the production offline client and registry in
 independent sessions. Models were deepseek-flash, qwen3.8-flash and gpt-6.1-sol;
-personas were brief, talkative and catgirl. Capture and memory handlers were
+personas were brief, talkative and neko. Capture and memory handlers were
 synthetic: rendered 2560x1440 document images and a fixed memory fact. Production
 image decode, original-pixel crop, snapshot validation, image delivery, release
 and streaming paths were used. No test conversation was written to app memory.
@@ -139,7 +139,7 @@ This verifies the installed macOS path; it does not establish Windows/Linux/Taur
 support or eliminate the model-level failure observed in the Qwen experiment.
 
 
-The failed Qwen catgirl session was followed by three additional six-turn sessions;
+The failed Qwen neko session was followed by three additional six-turn sessions;
 all 18 follow-up turns passed. Across the compact visual runs this is 125/126
 turns, with the original failure retained. Sanitized questions, answers, calls,
 timings and manual adjudication are in
@@ -167,9 +167,10 @@ findings are checked against the current single-tool implementation here.
   cleanup completes. Same-turn selection still receives the inventory. User
   messages and the assistant's visible answers are retained, so this does not
   promise to erase screen facts already discussed in conversation.
-- Only actual tool image slots relax the pipe guard. A failed screen call's text
-  receipt does not. Ordinary attachments, proactive images and plugin attachments
-  retain their existing guard. There is still no recurring visual system notice.
+- Window titles and code with literal pipes pass in every turn: a reply is only
+  ended where a line opens with the user's `Name |` label
+  (`main_logic/omni_offline_client/_reply_lines.py`). There is still no recurring
+  visual system notice.
 - Sending the capture request and receiving the response share one timeout.
   Cache ownership includes connection identity and the vision revocation epoch;
   consent is checked before capture and after preview encoding. Revoke/re-enable
@@ -219,7 +220,7 @@ change upstream memory maintenance or claim that failure is fixed.
 ### Validation scope of this follow-up
 
 The automated regression command covers screen capture, single-tool disclosure,
-OpenAI and Gemini tool loops, ordinary attachment/proactive/plugin pipe guards,
+OpenAI and Gemini tool loops, literal pipes in ordinary/attachment/proactive/plugin turns,
 other-tool history, cancellation, provider frame delivery, screenshot routes,
 shared Node launcher contracts, screen-history request projection and Chromium
 screen-source workflows. Provider responses and native capture bridges are test

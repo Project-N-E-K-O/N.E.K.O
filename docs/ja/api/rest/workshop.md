@@ -62,9 +62,15 @@ macOS arm64 は現 Steamworks binding に callback crash risk があるため na
 | `GET /api/steam/workshop/meta/{character_name}` | card の local `.workshop_meta.json` snapshot と upload 状態。 |
 | `POST /api/steam/workshop/sync-characters` | subscribed/installed item を scan して card を sync。 |
 | `POST /api/steam/workshop/sync-character/{item_id}` | 1 item の card を sync。 |
-| `POST /api/steam/workshop/unsubscribe` | body `item_id` を unsubscribe し、関連 character/asset を guarded cleanup。 |
+| `POST /api/steam/workshop/unsubscribe` | リクエスト本文で `item_id` を指定します。関連するキャラクターを安全に削除できるか確認してから、登録解除をリクエストします。 |
 
 Sync は skip/conflict、missing install、storage write fence を JSON で報告する場合があります。Unsubscribe は origin metadata と保守的 disk check を使い、Workshop folder に同名 card があるだけで local character を削除しません。
+
+`status` が `accepted` の場合、登録解除のリクエストは送信済みです。最終結果は Steam から非同期で届きます。メモリサービスが関連する全キャラクターの書き込み終了を確認できない場合も、登録解除をリクエストします。関連するキャラクターと記憶はすべて保持され、後で手動で削除できます。`cleanup_summary.release_warnings` は解放を確認できなかったキャラクター、`cleanup_summary.retained_characters` は保持した全キャラクターを示します。バックグラウンド処理が再試行するのは今回の解放要求の取り消しだけです。アプリはインストールフォルダーを削除しませんが、Steam が管理する素材は Steam が削除する場合があります。
+
+関連するキャラクターがいて Steam がすでに登録解除済みの場合、`status` は `already_unsubscribed` です。キャラクターを保持し、登録解除は再送しません。登録状態を確認できない場合もローカルデータを保持したまま登録解除を送信します。
+
+キャラクターを保持したまま応答を待っている間、別のウィンドウから 5 秒以内に同じアイテムを指定しても、最初のリクエストが使われます。その後に再送する場合もキャラクターを保持します。再送後は Steam の登録解除を確認するまで保護が続きます。
 
 ## Reference voice packaging
 

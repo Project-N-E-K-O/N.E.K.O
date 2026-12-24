@@ -59,6 +59,7 @@ from nekopower.runtime.loop.messages import (
     UserMessage,
 )
 from nekopower.runtime.precompact import PrecompactSidecar, read_precompact, write_precompact
+from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.fakes import ScriptedLLM, allow_all, call, finish, make_spec, open_session, say
 from utils import token_tracker as tt
 from utils.llm_client.messages import LLMStreamChunk
@@ -1965,9 +1966,9 @@ async def test_terminal_fallback_error_attributes_to_fallback_model_not_primary(
         session._model.complete = fail_ephem  # type: ignore[method-assign]
         recorder.events.clear()
         session.ask_ephemeral("ask-fb-1", "quick status?")
-        deadline = asyncio.get_running_loop().time() + 2.0
+        budget = WaitBudget(2.0)
         ephem: list[dict[str, Any]] = []
-        while asyncio.get_running_loop().time() < deadline:
+        while not budget.spent():
             ephem = [
                 e for e in recorder.events if e.get("type") == "ephemeral_answer" and e.get("ask_id") == "ask-fb-1"
             ]
@@ -2515,9 +2516,9 @@ async def test_summarize_and_ephemeral_project_withdrawn_notes_after_quota_check
         recorder.events.clear()
         calls_before_ephem = len(captured)
         session.ask_ephemeral("ask-race-1", "What is in the note?")
-        deadline = asyncio.get_running_loop().time() + 2.0
+        budget = WaitBudget(2.0)
         ephem_events: list[dict[str, Any]] = []
-        while asyncio.get_running_loop().time() < deadline:
+        while not budget.spent():
             ephem_events = [
                 e for e in recorder.events if e.get("type") == "ephemeral_answer" and e.get("ask_id") == "ask-race-1"
             ]

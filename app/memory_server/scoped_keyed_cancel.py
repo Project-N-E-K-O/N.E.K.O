@@ -20,7 +20,7 @@ from utils.cloudsave_runtime import MaintenanceModeError
 
 from . import routes as _routes
 
-async def _fenced_segments(lanlan_name: str, staging: dict) -> set[int]:
+async def _fenced_segments(character_name: str, staging: dict) -> set[int]:
     """Segment indexes a forget fenced off: dropped items, a segment drop mark, or a newer tombstone."""
     from . import idempotency
 
@@ -38,7 +38,7 @@ async def _fenced_segments(lanlan_name: str, staging: dict) -> set[int]:
         if isinstance(item, dict) and item.get("seq") in dropped_seqs
     }
     try:
-        tombstones = await idempotency.read_tombstones(lanlan_name)
+        tombstones = await idempotency.read_tombstones(character_name)
         epochs = staging.get("epochs") or {}
         for index, segment in enumerate(segments):
             if not isinstance(segment, dict):
@@ -65,7 +65,7 @@ def _without_trust_mutation(state: dict) -> dict:
 
 
 def _mark_items_forgotten_during_generation(
-    lanlan_name: str, staging: dict, contexts: list[dict], generations: dict[int, int] | None,
+    character_name: str, staging: dict, contexts: list[dict], generations: dict[int, int] | None,
 ) -> set[int]:
     """Journal as dropped every item of a subject whose forget generation moved.
 
@@ -86,8 +86,8 @@ def _mark_items_forgotten_during_generation(
         index for index, subject in enumerate(_routes._staged_segment_subjects(staging, contexts))
         if index in generations
         and (
-            fact_store._subject_forget_generation(lanlan_name, subject) != generations[index]
-            or fact_store._subject_forget_is_active(lanlan_name, subject)
+            fact_store._subject_forget_generation(character_name, subject) != generations[index]
+            or fact_store._subject_forget_is_active(character_name, subject)
         )
     }
     if not changed:
@@ -134,13 +134,13 @@ def _fingerprint_of_staging(document: dict) -> dict | None:
     }
 
 
-async def _drop_leftover_staging(lanlan_name: str, key: str) -> None:
+async def _drop_leftover_staging(character_name: str, key: str) -> None:
     from . import idempotency
 
     try:
-        await idempotency.delete_staging(lanlan_name, key)
+        await idempotency.delete_staging(character_name, key)
     except Exception as exc:  # noqa: BLE001 - Space reclamation only: leave deletion failures to startup cleanup; duplicate response is unaffected.
-        _routes.logger.warning(f"[scoped_history] {lanlan_name}: 终态键的残留暂存删不掉，留给启动清理: {exc}")
+        _routes.logger.warning(f"[scoped_history] {character_name}: 终态键的残留暂存删不掉，留给启动清理: {exc}")
 
 
 def _staging_identity(document: dict) -> dict:
@@ -472,7 +472,7 @@ def _cancelled_staging_marker(document: dict) -> dict:
 
 
 async def _cancel_staged_writes_for_subjects(
-    lanlan_name: str,
+    character_name: str,
     subject_keys: set[str],
     *,
     request_subject_key: str | None = None,
@@ -507,7 +507,7 @@ async def _cancel_staged_writes_for_subjects(
         if not isinstance(document, dict):
             # Unreadable staging hides its subjects; without an owning key record, record-based cancellation misses it too.
             # Retaining could preserve cleared source text, later claimed by same-key retry after repair. Delete it.
-            if await idempotency.drop_unreadable_orphan_staging(lanlan_name, path):
+            if await idempotency.drop_unreadable_orphan_staging(character_name, path):
                 cancelled += 1
             return
         key = document.get("key")
@@ -517,23 +517,23 @@ async def _cancel_staged_writes_for_subjects(
         # could claim orphan staging and restore pre-clear facts.
         if not subject_keys.intersection(_staged_subject_keys(document)):
             return
-        if not isinstance(key, str) or not key or not idempotency.is_staging_path_of(lanlan_name, key, path):
+        if not isinstance(key, str) or not key or not idempotency.is_staging_path_of(character_name, key, path):
             # Embedded key differs from filename: never follow an untrusted key to another staging path.
             # Erase this file in place into a cancellation marker (retain mismatched key, so retries still fail closed),
             # leaving no cleared subject extraction source on disk.
             await idempotency.scrub_misplaced_staging(
-                lanlan_name, path, _cancelled_staging_marker,
+                character_name, path, _cancelled_staging_marker,
             )
             cancelled += 1
             return
-        async with idempotency.key_lock(lanlan_name, key):
-            current = await idempotency.read_staging(lanlan_name, key)
+        async with idempotency.key_lock(character_name, key):
+            current = await idempotency.read_staging(character_name, key)
             if current is None or _staged_after_forget(current, subject_keys, fences):
                 return
             if _drop_forgotten_segments(current, subject_keys, fences):
                 # Multi-segment batch with only some subjects cleared: discard only those unapplied items,
                 # erase their extraction source, retain pending key/staging; retry writes remaining segments normally.
-                await idempotency.write_staging(lanlan_name, key, current)
+                await idempotency.write_staging(character_name, key, current)
                 cancelled += 1
                 return
             identity = _staging_identity(document)
@@ -547,22 +547,22 @@ async def _cancel_staged_writes_for_subjects(
                 return idempotency.transition(idempotency.KEY_STATE_CANCELLED, request=request)(old)
 
             try:
-                await idempotency.update_key(lanlan_name, key, _cancel)
+                await idempotency.update_key(character_name, key, _cancel)
             except idempotency.IdempotencyStateError as exc:
                 # Unreadable key file: corrupt auxiliary data must not block privacy clear, but cancellation cannot be recorded there.
                 # Deleting staging lets retries after key-file repair see pending/no-staging and re-extract with
                 # post-clear generation (and no tombstone without forget_epoch), restoring content.
                 # Instead retain cancellation in staging: retry repairs cancelled record and returns duplicate.
                 _routes.logger.warning(
-                    f"[scoped_forget] {lanlan_name}: 幂等键文件不可读，取消改记在暂存里: {exc}"
+                    f"[scoped_forget] {character_name}: 幂等键文件不可读，取消改记在暂存里: {exc}"
                 )
                 # Retain only identity needed to recognize cancellation; erase extracted fact text and display names together.
-                await idempotency.write_staging(lanlan_name, key, _cancelled_staging_marker(current))
+                await idempotency.write_staging(character_name, key, _cancelled_staging_marker(current))
                 cancelled += 1
                 return
-            await idempotency.delete_staging(lanlan_name, key)
+            await idempotency.delete_staging(character_name, key)
             cancelled += 1
-    for path, document, _mtime in await idempotency.list_staging(lanlan_name):
+    for path, document, _mtime in await idempotency.list_staging(character_name):
         try:
             await _cancel_one_document(path, document)
         except MaintenanceModeError:
@@ -571,18 +571,18 @@ async def _cancel_staged_writes_for_subjects(
             if not best_effort:
                 raise
             # Best-effort pass: failure in one staging file skips only it; cancel others normally (post-erasure pass is fallback).
-            _routes.logger.warning(f"[scoped_forget] {lanlan_name}: 取消暂存 {os.path.basename(path)} 失败，跳过: {exc}")
+            _routes.logger.warning(f"[scoped_forget] {character_name}: 取消暂存 {os.path.basename(path)} 失败，跳过: {exc}")
     # Pending precedes staging: a crash between leaves only records, invisible to the scan above.
     # Claim by recorded request identity and mark cancelled too, preventing later same-key retries regenerating
     # with post-clear generation and writing back.
     try:
         records = await _routes.asyncio.to_thread(
-            idempotency._read_json_object, idempotency.keys_path(lanlan_name),
+            idempotency._read_json_object, idempotency.keys_path(character_name),
         )
     except idempotency.IdempotencyCorruptError as exc:
         # Corrupt key-file content: keyed requests already fail closed (503), writing nothing;
         # auxiliary corruption must not block privacy clear; log, skip claiming, and continue clearing.
-        _routes.logger.warning(f"[scoped_forget] {lanlan_name}: 幂等键文件已损坏，跳过 pending 认领: {exc}")
+        _routes.logger.warning(f"[scoped_forget] {character_name}: 幂等键文件已损坏，跳过 pending 认领: {exc}")
         records = {}
     except Exception as exc:  # noqa: BLE001
         # Temporary unreadability (sharing retries exhausted/permissions) may resolve for next same-key retry. Skipping claiming
@@ -590,7 +590,7 @@ async def _cancel_staged_writes_for_subjects(
         # logs only (post-erasure pass covers it); post-erasure pass raises for clear retry (tombstones persisted, retry safe).
         if not best_effort:
             raise
-        _routes.logger.warning(f"[scoped_forget] {lanlan_name}: 幂等键文件一时读不出，本遍跳过 pending 认领: {exc}")
+        _routes.logger.warning(f"[scoped_forget] {character_name}: 幂等键文件一时读不出，本遍跳过 pending 认领: {exc}")
         records = {}
     async def _cancel_one_record(key, record) -> None:
         nonlocal cancelled
@@ -607,7 +607,7 @@ async def _cancel_staged_writes_for_subjects(
         # key locks while awaiting LLM; privacy clear must not queue behind them. Re-read/recheck relevant keys under lock.
         peek_unreadable = False
         try:
-            peek = await idempotency.read_staging(lanlan_name, key)
+            peek = await idempotency.read_staging(character_name, key)
         except idempotency.IdempotencyStateError:
             peek = None
             peek_unreadable = True
@@ -648,19 +648,19 @@ async def _cancel_staged_writes_for_subjects(
 
             return _mark
 
-        if peek is None and not peek_unreadable and idempotency.key_lock(lanlan_name, key).locked():
+        if peek is None and not peek_unreadable and idempotency.key_lock(character_name, key).locked():
             # No staging and key lock busy: owning request awaits LLM; do not queue behind it. Durably record cleared subjects
             # only on the record (atomic single-record rewrite under character lock). Before staging after generation, or regenerating
             # after failure/process kill, retries use this to discard segments rather than restore old content with post-clear generation.
             if not stale_marks:
                 return
-            await idempotency.update_key(lanlan_name, key, _mark_forgotten(stale_marks))
+            await idempotency.update_key(character_name, key, _mark_forgotten(stale_marks))
             cancelled += 1
             return
-        async with idempotency.key_lock(lanlan_name, key):
+        async with idempotency.key_lock(character_name, key):
             unreadable = None
             try:
-                staged = await idempotency.read_staging(lanlan_name, key)
+                staged = await idempotency.read_staging(character_name, key)
             except idempotency.IdempotencyStateError as exc:
                 staged = None
                 unreadable = exc
@@ -671,13 +671,13 @@ async def _cancel_staged_writes_for_subjects(
                 # Pending record with unreadable staging is invisible to content scans above. It must neither block
                 # clear with repeated 500 nor remain for same-key retries to fail closed then apply after repair.
                 # Claim by record, mark cancelled, then delete corrupt staging.
-                _routes.logger.warning(f"[scoped_forget] {lanlan_name}: 暂存不可读，按键记录取消: {unreadable}")
+                _routes.logger.warning(f"[scoped_forget] {character_name}: 暂存不可读，按键记录取消: {unreadable}")
             if staged is not None and _staged_after_forget(staged, subject_keys, fences):
                 # New request carrying post-clear generation: output is valid new memory; do not cancel.
                 return
             if staged is not None and _drop_forgotten_segments(staged, subject_keys, fences):
                 # Like staging scan above: discard only cleared-subject segments, retaining others for retry.
-                await idempotency.write_staging(lanlan_name, key, staged)
+                await idempotency.write_staging(character_name, key, staged)
                 cancelled += 1
                 return
             if staged is None and unreadable is None and (
@@ -688,16 +688,16 @@ async def _cancel_staged_writes_for_subjects(
                 # those segments alone. Whole-key cancellation permanently loses others (client gets duplicate, never resends).
                 if not stale_marks:
                     return
-                await idempotency.update_key(lanlan_name, key, _mark_forgotten(stale_marks))
+                await idempotency.update_key(character_name, key, _mark_forgotten(stale_marks))
                 cancelled += 1
                 return
             # Cancel under key lock regardless of staging presence: scan above is a snapshot; staging written afterward
             # (failed request released lock) also needs cancellation, or same-key retries between erasure and second scan
             # could apply it using post-clear generation.
             await idempotency.update_key(
-                lanlan_name, key, idempotency.transition(idempotency.KEY_STATE_CANCELLED),
+                character_name, key, idempotency.transition(idempotency.KEY_STATE_CANCELLED),
             )
-            await idempotency.delete_staging(lanlan_name, key)
+            await idempotency.delete_staging(character_name, key)
             cancelled += 1
     for key, record in records.items():
         try:
@@ -707,5 +707,5 @@ async def _cancel_staged_writes_for_subjects(
         except Exception as exc:
             if not best_effort:
                 raise
-            _routes.logger.warning(f"[scoped_forget] {lanlan_name}: 按记录取消键失败，跳过: {exc}")
+            _routes.logger.warning(f"[scoped_forget] {character_name}: 按记录取消键失败，跳过: {exc}")
     return cancelled

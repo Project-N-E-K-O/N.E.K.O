@@ -89,7 +89,9 @@ USER = {
 
 
 @pytest.fixture(autouse=True)
-def _isolated_git(tmp_path: Path, monkeypatch: Any) -> None:
+def _isolated_git(tmp_path: Path, monkeypatch: Any) -> str | None:
+    """Isolate Git and return the inherited count before clearing it."""
+    inherited_count = os.environ.get("GIT_CONFIG_COUNT")
     empty = tmp_path / "empty-gitconfig"
     empty.write_text("", encoding="utf-8")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
@@ -105,6 +107,7 @@ def _isolated_git(tmp_path: Path, monkeypatch: Any) -> None:
         monkeypatch.delenv(name, raising=False)
     # Some tests write object names of 40 hex digits.
     monkeypatch.setenv("GIT_DEFAULT_HASH", "sha1")
+    return inherited_count
 
 
 def git(cwd: Path, *args: str, check: bool = True, input: bytes | None = None) -> str:
@@ -1231,10 +1234,19 @@ async def test_probe_work_tree_elsewhere(repo: Path, tmp_path: Path, manager: Wo
     assert (await manager.probe(repo)).reason == NOT_A_REPOSITORY
 
 
-async def test_configuration_from_the_environment_is_not_taken(repo: Path, manager: WorktreeManager, monkeypatch: Any) -> None:
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.bare")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
+async def test_configuration_from_the_environment_is_not_taken(
+    repo: Path, manager: WorktreeManager, monkeypatch: Any, _isolated_git: str | None
+) -> None:
+    # Append so monkeypatch never needs to restore an inherited empty value,
+    # which would remove it from the native process environment on Windows.
+    index = int(_isolated_git or "0")
+    monkeypatch.setenv(f"GIT_CONFIG_KEY_{index}", "core.bare")
+    monkeypatch.setenv(f"GIT_CONFIG_VALUE_{index}", "true")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", str(index + 1))
+    native = await asyncio.to_thread(
+        subprocess.run, ["git", "config", "--bool", "--get", "core.bare"], cwd=repo, capture_output=True, check=True,
+    )
+    assert native.stdout.strip() == b"true"
     assert (await manager.probe(repo)).usable
 
 

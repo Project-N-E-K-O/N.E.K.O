@@ -7,6 +7,7 @@ import pickle
 import sys
 import threading
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,11 +23,14 @@ from main_logic.asr_client.speaker_shadow.contracts import (
 from main_logic.asr_client.speaker_shadow.runtime import (
     SpeakerShadowRuntime,
     _AudioFrame,
+    _BackendHostProcess,
     _BackendProcessHost,
     _CandidateFinished,
     _CandidateToken,
     _backend_host_main,
 )
+
+from tests.support.loop_waits import WaitBudget
 
 
 @dataclass(slots=True)
@@ -136,11 +140,51 @@ def _speaker_host_pids() -> set[int]:
 
 
 async def _wait_until(predicate: Any, timeout: float = 2.0) -> None:
-    deadline = asyncio.get_running_loop().time() + timeout
+    budget = WaitBudget(timeout)
     while not predicate():
-        if asyncio.get_running_loop().time() >= deadline:
+        if budget.spent():
             raise AssertionError("condition did not become true")
         await asyncio.sleep(0.005)
+
+
+# A spawned interpreter imports the ASR package and this module before run().
+# Give only that cold start its own budget. All backend calls and shutdown
+# still use their original deadlines, including the 100 ms timeout cases.
+_SPAWN_TIMEOUT_SECONDS = 20.0
+_WaitForHost = Callable[[], Awaitable[None]]
+
+
+class _SignallingHostProcess(_BackendHostProcess):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.ready = _spawn_event()
+
+    def run(self) -> None:
+        self.ready.set()
+        super().run()
+
+
+@pytest.fixture(autouse=True)
+def wait_for_host(monkeypatch: pytest.MonkeyPatch) -> _WaitForHost:
+    from main_logic.asr_client.speaker_shadow import runtime as runtime_module
+
+    first_host = asyncio.Event()
+    original_load = _BackendProcessHost.load
+
+    async def load(host: _BackendProcessHost, *, timeout_seconds: float) -> bool:
+        process = host._process
+        if isinstance(process, _SignallingHostProcess):
+            # A reload has its own child and cannot reuse a previous signal.
+            await _wait_until(process.ready.is_set, timeout=_SPAWN_TIMEOUT_SECONDS)
+            first_host.set()
+        return await original_load(host, timeout_seconds=timeout_seconds)
+
+    async def wait() -> None:
+        await asyncio.wait_for(first_host.wait(), _SPAWN_TIMEOUT_SECONDS)
+
+    monkeypatch.setattr(runtime_module, "_BackendHostProcess", _SignallingHostProcess)
+    monkeypatch.setattr(_BackendProcessHost, "load", load)
+    return wait
 
 
 class _InspectingHostConnection:
@@ -460,7 +504,9 @@ async def test_checkpoint_callback_failure_does_not_block_confirmation() -> None
     await runtime.close()
 
 
-async def test_checkpoint_accepts_pcm_while_intermediate_score_is_running() -> None:
+async def test_checkpoint_accepts_pcm_while_intermediate_score_is_running(
+    wait_for_host: _WaitForHost,
+) -> None:
     score_started = _spawn_event()
     score_release = _spawn_event()
     observations: list[SpeakerShadowObservation] = []
@@ -488,6 +534,7 @@ async def test_checkpoint_accepts_pcm_while_intermediate_score_is_running() -> N
         sample_rate_hz=SPEAKER_SHADOW_SAMPLE_RATE_HZ,
         candidate=candidate,
     )
+    await wait_for_host()
     await _wait_until(score_started.is_set)
     for _ in range(250):
         assert runtime.submit(
@@ -869,7 +916,9 @@ async def test_failures_stay_inside_shadow_and_have_one_terminal_state(
     assert runtime.snapshot()["backend_process_count"] == 0
 
 
-async def test_reset_discards_in_flight_result_by_generation() -> None:
+async def test_reset_discards_in_flight_result_by_generation(
+    wait_for_host: _WaitForHost,
+) -> None:
     started = _spawn_event()
     release = _spawn_event()
     observations: list[SpeakerShadowObservation] = []
@@ -894,6 +943,7 @@ async def test_reset_discards_in_flight_result_by_generation() -> None:
         sample_rate_hz=SPEAKER_SHADOW_SAMPLE_RATE_HZ,
         candidate=before,
     )
+    await wait_for_host()
     await _wait_until(started.is_set)
     old_generation = runtime.generation
     await runtime.reset()
@@ -913,7 +963,9 @@ async def test_reset_discards_in_flight_result_by_generation() -> None:
     await runtime.close()
 
 
-async def test_reset_cancels_stale_observation_delivery() -> None:
+async def test_reset_cancels_stale_observation_delivery(
+    wait_for_host: _WaitForHost,
+) -> None:
     callback_started = asyncio.Event()
     callback_release = asyncio.Event()
     observations: list[SpeakerShadowObservation] = []
@@ -934,6 +986,7 @@ async def test_reset_cancels_stale_observation_delivery() -> None:
         sample_rate_hz=SPEAKER_SHADOW_SAMPLE_RATE_HZ,
         candidate=candidate,
     )
+    await wait_for_host()
     await asyncio.wait_for(callback_started.wait(), 2.0)
 
     await runtime.reset()
@@ -1114,9 +1167,11 @@ def test_failed_spawn_payload_reaps_the_half_started_child(
 @pytest.mark.parametrize("blocked_stage", ["load", "score"])
 async def test_backend_operation_timeout_is_fail_open_and_reaps_host(
     blocked_stage: str,
+    wait_for_host: _WaitForHost,
 ) -> None:
+    started = _spawn_event()
     runtime = SpeakerShadowRuntime(
-        backend_factory=_BackendFactory(block_stage=blocked_stage),
+        backend_factory=_BackendFactory(block_stage=blocked_stage, stage_started=started),
         config=_config(
             minimum_audio_ms=10,
             backend_load_timeout_seconds=0.1,
@@ -1130,7 +1185,9 @@ async def test_backend_operation_timeout_is_fail_open_and_reaps_host(
         candidate=_candidate(40 + (blocked_stage == "score")),
     )
 
+    await wait_for_host()
     await asyncio.wait_for(runtime.wait_idle(), 3.0)
+    assert started.is_set(), f"{blocked_stage} was never entered"
 
     metrics = runtime.snapshot()
     assert metrics["failed_candidate_count"] == 1
@@ -1168,7 +1225,9 @@ async def test_backend_invalid_results_fail_open(
     assert runtime.snapshot()["backend_process_count"] == 0
 
 
-async def test_close_cancels_in_flight_observation_and_reaps_host() -> None:
+async def test_close_cancels_in_flight_observation_and_reaps_host(
+    wait_for_host: _WaitForHost,
+) -> None:
     callback_started = asyncio.Event()
 
     async def observe(_observation: SpeakerShadowObservation) -> None:
@@ -1185,6 +1244,7 @@ async def test_close_cancels_in_flight_observation_and_reaps_host() -> None:
         sample_rate_hz=SPEAKER_SHADOW_SAMPLE_RATE_HZ,
         candidate=_candidate(43),
     )
+    await wait_for_host()
     await asyncio.wait_for(callback_started.wait(), 2.0)
 
     await asyncio.wait_for(runtime.close(), 2.0)
@@ -1195,7 +1255,9 @@ async def test_close_cancels_in_flight_observation_and_reaps_host() -> None:
     assert metrics["backend_process_count"] == 0
 
 
-async def test_close_retries_after_callback_consumes_first_cancellation() -> None:
+async def test_close_retries_after_callback_consumes_first_cancellation(
+    wait_for_host: _WaitForHost,
+) -> None:
     callback_started = asyncio.Event()
     first_cancellation_seen = asyncio.Event()
     force_release = asyncio.Event()
@@ -1224,6 +1286,7 @@ async def test_close_retries_after_callback_consumes_first_cancellation() -> Non
         sample_rate_hz=SPEAKER_SHADOW_SAMPLE_RATE_HZ,
         candidate=_candidate(47),
     )
+    await wait_for_host()
     await asyncio.wait_for(callback_started.wait(), 2.0)
 
     try:
@@ -1354,6 +1417,7 @@ async def test_close_tracks_cancelled_off_loop_host_start_without_leaks(
 @pytest.mark.parametrize("blocked_stage", ["load", "score", "close"])
 async def test_permanently_blocked_backend_close_is_bounded_and_leaves_no_resources(
     blocked_stage: str,
+    wait_for_host: _WaitForHost,
 ) -> None:
     started = _spawn_event()
     runtime = SpeakerShadowRuntime(
@@ -1377,6 +1441,7 @@ async def test_permanently_blocked_backend_close_is_bounded_and_leaves_no_resour
         sample_rate_hz=SPEAKER_SHADOW_SAMPLE_RATE_HZ,
         candidate=candidate,
     )
+    await wait_for_host()
     if blocked_stage == "close":
         await runtime.wait_idle()
         close_task = asyncio.create_task(runtime.close())

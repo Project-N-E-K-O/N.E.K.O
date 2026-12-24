@@ -7,7 +7,6 @@ import io
 import itertools
 import json
 import sqlite3
-import time
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -30,6 +29,7 @@ from nekopower.host.governance_schema import NON_RAISABLE_LIMITS, ULTRA_HIGH_RIS
 from nekopower.host.memory_bridge import MemoryBridge
 from nekopower.host.service import NekoPowerHost
 from nekopower.host.shared_artifacts import SharedArtifactStore
+from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.messenger_dispatch_helpers import (
     dispatch_now,
     lease_reservation_rows,
@@ -1211,12 +1211,12 @@ async def test_round1_coderabbit_and_cloud_review_regressions(tmp_path: Path) ->
         renew_task: asyncio.Task[Any] | None = None
         try:
             # Wait with a hard deadline and surface early failures instead of hanging.
-            deadline = asyncio.get_running_loop().time() + 5.0
+            budget = WaitBudget(5.0)
             while not entered_unlink.is_set():
                 if reap_task.done():
                     reap_task.result()
                     raise AssertionError("reap_task finished before entering os.unlink")
-                if asyncio.get_running_loop().time() >= deadline:
+                if budget.spent():
                     raise TimeoutError("timed out waiting for reap_task to enter os.unlink")
                 await asyncio.sleep(0.01)
             reap_task.cancel()
@@ -1852,12 +1852,12 @@ async def test_codex_round3_and_coderabbit_followup_regressions(
     resolve_task = asyncio.create_task(host.governance.resolve_approval_desktop(q_shut, "once"))
     shutdown_task: asyncio.Task[Any] | None = None
     try:
-        deadline = asyncio.get_running_loop().time() + 5.0
+        budget = WaitBudget(5.0)
         while not entered_commit.is_set():
             if resolve_task.done():
                 resolve_task.result()
                 raise AssertionError("resolve_task exited before entering cas_work")
-            if asyncio.get_running_loop().time() >= deadline:
+            if budget.spent():
                 raise TimeoutError("timed out waiting for cas_work")
             await asyncio.sleep(0.01)
         resolve_task.cancel()
@@ -1867,12 +1867,12 @@ async def test_codex_round3_and_coderabbit_followup_regressions(
 
         # Trigger host.shutdown() concurrently while the shielded CAS task is waiting on release_commit.
         shutdown_task = asyncio.create_task(host.shutdown())
-        close_deadline = asyncio.get_running_loop().time() + 5.0
+        close_budget = WaitBudget(5.0)
         while not host.channel_adapter._closed:
             if shutdown_task.done():
                 shutdown_task.result()
                 break
-            if asyncio.get_running_loop().time() >= close_deadline:
+            if close_budget.spent():
                 raise TimeoutError("timed out waiting for channel_adapter._closed")
             await asyncio.sleep(0.01)
         assert host.channel_adapter._closed is True
@@ -2713,12 +2713,12 @@ async def test_codex_round4_unwired_keys_usage_keys_root_escape_cancel_compensat
             )
         )
         try:
-            tx_wait_deadline = time.monotonic() + 5.0
+            tx_wait_budget = WaitBudget(5.0)
             while not in_tx_ev.is_set():
                 if pol_task.done():
                     await pol_task
                     raise AssertionError("pol_task finished before entering ledger transaction")
-                if time.monotonic() >= tx_wait_deadline:
+                if tx_wait_budget.spent():
                     raise TimeoutError("timed out waiting for pol_task to enter ledger transaction")
                 await asyncio.sleep(0.01)
             pol_task.cancel()
@@ -5436,9 +5436,9 @@ async def test_governance_round18_concurrent_turn_admission_reserves_and_settles
             },
         )
         assert acc2["accepted"] is True
-        deadline = time.monotonic() + 5.0
+        budget = WaitBudget(5.0)
         while (await state_by_external(host.ledger, "M_conc_2"))["status"] != "done":
-            assert time.monotonic() < deadline, "second admission did not close"
+            assert not budget.spent(), "second admission did not close"
             await asyncio.sleep(0.01)
         s_conc2 = await state_by_external(host.ledger, "M_conc_2")
         assert s_conc2["outcome"] == "budget_exceeded"
@@ -7389,7 +7389,7 @@ async def test_channel_adapter_round27_owner_notice_filters_and_unbind_outbox(tm
             peer_sender_id="10001",
             text="Normal authorized DM reply",
             semantic_key="norm_dm_after_unbind_1",
-            expected_lanlan_name="Xiao8",
+            expected_character_name="Xiao8",
         )
         assert norm_dm_enq["queued"] is True
         # Owner unbinds while DM policy stays authorized: expire_outbox_for_owner_unbind expires ONLY notice!

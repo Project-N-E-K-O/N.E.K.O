@@ -12,7 +12,7 @@ import hashlib
 import io
 import json
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from tests.nekobox import keys

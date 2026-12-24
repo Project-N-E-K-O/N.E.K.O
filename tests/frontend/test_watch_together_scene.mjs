@@ -9,7 +9,7 @@ async function waitFor(predicate, diagnostics=()=> '') {
   }
 }
 
-async function fixture(confirm, afterDownload=false, usage=null, discover=null, ui=undefined, failures={}) {
+async function fixture(confirm, afterDownload=false, usage=null, discover=null, ui=undefined, options={}) {
   const elements = new Map();
   globalThis.document = {createElement(){return {};},getElementById(id) {
     if (!elements.has(id)) elements.set(id,{value:'',textContent:'',disabled:false,children:[],replaceChildren(){this.children=[];},append(child){this.children.push(child);}});
@@ -29,9 +29,9 @@ async function fixture(confirm, afterDownload=false, usage=null, discover=null, 
     speech:{onState(){}},voice:{onState(){},onTranscript(){}},events:{on(name,fn){handlers[name]=fn;}},
     media:{async mount(options){record=options.onEvent;return {async play(){},dispose(){}};},async request(action,payload) {
       calls.push({action,payload});
-      if(action==='character'){if(failures.character)throw Error('character down');return {lanlan_name:'cat'};}
+      if(action==='character'){if(options.character)throw Error('character down');return options.lookup ?? {lanlan_name:'cat'};}
       if(action==='history'){
-        if(failures.history>0){failures.history--;throw Error('history down');}
+        if(options.history>0){options.history--;throw Error('history down');}
         return {analyses:usage?[{job:'selected',version:'v',status:'ready'}]:[],watches};
       }
       if(action==='watches')return {watches};
@@ -50,9 +50,57 @@ async function fixture(confirm, afterDownload=false, usage=null, discover=null, 
       throw Error(action);
     }}
   };
-  await run(game,'cat',ui);
+  const boot = run(game,options.name ?? 'cat',ui);
+  if(options.duringBoot)await options.duringBoot(game,elements);
+  await boot;
   return {game,elements,calls,prompts,handlers,record:event=>record(event)};
 }
+// The library can render before /character returns. A late reply must not move
+// heartbeats away from a route already opened for a different default role.
+for (const mode of ['manual', 'automatic', 'explicit', 'lookup-failed', 'closed', 'stopped']) {
+  let resolveName, rejectName, finishAvatar;
+  const lookup = new Promise((resolve,reject)=>{resolveName=resolve;rejectName=reject;});
+  const starts = [];
+  const name = mode==='explicit' ? 'Fern' : '';
+  const {calls,handlers}=await fixture(false,false,{total_tokens:1},null,undefined,{
+    name,lookup,
+    async duringBoot(game,elements) {
+      const mounting=new Promise(resolve=>{finishAvatar=resolve;});
+      game.avatar={mount:()=>mounting};
+      game.dispose=()=>{game.disposed=true;};
+      game.runtime.start=async ({lanlan_name})=>{
+        starts.push(lanlan_name || 'Pine');
+        game.runtime.state='running';
+        return {ok:true};
+      };
+      await waitFor(()=>elements.get('history')?.children.length);
+      await elements.get('history').children[0].onclick();
+      let play;
+      if(mode==='automatic' || mode==='stopped') {
+        const toggle=elements.get('automatic-enabled');
+        toggle.checked=true;toggle.onchange();
+        await new Promise(resolve=>setTimeout(resolve,0));
+      } else play=elements.get('play').onclick();
+      if(mode==='closed')await window.nekoBeforeWindowClose();
+      if(mode==='stopped')await elements.get('watch-stop').onclick();
+      assert.deepEqual(starts,name ? ['Fern'] : [],mode);
+      if(mode==='lookup-failed')rejectName(Error('character down'));
+      else resolveName({lanlan_name:'Fern',model_type:'vrm',vrm_path:'/avatar'});
+      if(mode!=='closed' && mode!=='stopped') {
+        await waitFor(()=>elements.get('play').hidden);
+        assert.deepEqual(starts,[mode==='lookup-failed' ? 'Pine' : 'Fern'],mode);
+      }
+      finishAvatar({});
+      await play;
+    },
+  });
+  handlers['runtime-inactive']();
+  assert.equal(calls.filter(call=>call.action==='character').length,1,mode);
+  if(mode==='closed' || mode==='stopped')assert.deepEqual(starts,[],mode);
+  if(mode==='closed')assert.ok(!calls.some(call=>call.action==='watches'),'no refresh after close');
+}
+console.log('watch-together scene: early Play and automatic start share the role lookup; exit cancels both');
+
 const cancel = await fixture(false);
 cancel.elements.get('url').value='BV1GJ411x7h7';
 await cancel.elements.get('prepare').onsubmit({preventDefault(){}});
@@ -655,6 +703,76 @@ await waitFor(()=>autoLoads===2 && autoPlays===2);
 assert.equal(autoLoads,2,'first completion must load another item instead of replaying the first');
 assert.deepEqual(automaticLoadedJobs,['candidate-1','candidate-2']);
 await emptyAutomatic.elements.get('watch-stop').onclick();
+
+// A slow start may lose its turn to browser viewing before the library replies.
+// Keep the selection for a fresh Play, but only retry genuine playback failures.
+for (const mode of ['manual','automatic','cleanup-timeout','cleanup-twice','cleanup-refused','ordinary-error']) {
+  const {game,elements}=await fixture(false,false,{total_tokens:1});
+  const toggle=elements.get('automatic-enabled'), button=elements.get('play');
+  const request=game.media.request, starts=[];
+  let reply, mounts=0, plays=0, discoveries=0, releases=0;
+  const failures=mode==='cleanup-timeout'?1:mode.startsWith('cleanup-')?2:0;
+  const start=game.runtime.start.bind(game.runtime);
+  game.runtime.start=async payload=>{
+    // The SDK retains the established route after a rejected end.
+    if(game.runtime.state==='degraded')throw Error('previous route still active');
+    return start(payload);
+  };
+  game.runtime.end=async()=>{
+    if(++releases<=failures) {
+      game.runtime.state='degraded';
+      if(mode==='cleanup-refused' && releases===2)return {ok:false,data:{reason:'stop refused'}};
+      throw Error('stop timed out');
+    }
+    game.runtime.state='ended';
+  };
+  game.media.request=async(action,payload)=>{
+    if(action==='discover')discoveries++;
+    if(action==='watch' && payload.action==='start') {
+      starts.push(payload);
+      if(starts.length===1) {
+        if(mode==='ordinary-error')throw Error('temporary start failure');
+        return new Promise(resolve=>{reply=resolve;});
+      }
+    }
+    return request(action,payload);
+  };
+  game.media.mount=async()=>{mounts++;return {async play(){plays++;},dispose(){}};};
+  const timer=globalThis.setTimeout;
+  try {
+    if(mode==='ordinary-error')globalThis.setTimeout=(fn,ms,...args)=>timer(fn,Math.min(ms,10),...args);
+    if(mode==='manual')void button.onclick();
+    else {toggle.checked=true;toggle.onchange();}
+    if(mode==='ordinary-error') {
+      await waitFor(()=>discoveries>0);
+      assert.equal(toggle.checked,true,'ordinary failures still advance to another candidate');
+      continue;
+    }
+    await waitFor(()=>!!reply);
+    reply({status:'superseded'});
+    await waitFor(()=>releases===1 && !toggle.disabled);
+    assert.equal(button.disabled,false,mode);
+    assert.deepEqual([mounts,plays,discoveries,toggle.checked],[0,0,0,false],mode);
+    assert.equal(starts[0].report_superseded,true);
+    assert.equal(releases,1,'release playback before the next explicit Play');
+    assert.equal(!!button.hidden,false);
+    assert.equal(elements.get('status').textContent,failures?'stop timed out':'watchTogether.ready');
+    if(failures===2) {
+      await button.onclick();
+      assert.equal(elements.get('status').textContent,mode==='cleanup-refused'?'stop refused':'stop timed out');
+      assert.deepEqual([starts.length,mounts,plays,discoveries],[1,0,0,0]);
+      assert.equal(button.disabled,false,'a failed retry must leave Play usable');
+    }
+    // Another explicit Play can still receive an ordinary {id} from an older host.
+    await button.onclick();
+    assert.deepEqual(starts.map(s=>[s.job,s.automatic]),[['selected',mode!=='manual'],['selected',false]]);
+    assert.equal(releases,failures+1,'only a manual retry should repair failed cleanup');
+    assert.deepEqual([mounts,plays],[1,1]);
+  } finally {
+    globalThis.setTimeout=timer;
+    await elements.get('watch-stop').onclick();
+  }
+}
 
 // A failed current item is skipped, even if it failed before starting prefetch.
 const realTimeout=globalThis.setTimeout;

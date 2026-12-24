@@ -243,6 +243,43 @@ async def test_default_read_cannot_publish_switch_revision(tmp_path, monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('settings', 'legacy', 'expected'), [
+    ({'idle_animation': [None, 42, '  ', '/first.vmd', '/second.vmd']}, {}, '/first.vmd'),
+    ({'idle_animation': '/single.vmd'}, {}, '/single.vmd'),
+    ({'idle_animation': None}, {'mmd_idle_animation': '/stale.vmd'}, ''),
+    ({}, {'mmd_idle_animations': ['/list.vmd'], 'mmd_idle_animation': '/old.vmd'}, '/list.vmd'),
+    ({}, {'mmd_idle_animation': '/old.vmd'}, '/old.vmd'),
+    ({}, {}, ''),
+])
+async def test_named_mmd_page_returns_only_the_requested_models_first_idle(monkeypatch, settings, legacy, expected):
+    page = importlib.import_module('main_routers.config_router.page_config')
+    roles = {
+        'A': {'model_type': 'live3d', '_reserved': {'avatar': {
+            'mmd': {'model_path': '/A.pmx', 'idle_animation': ['/A.vmd']},
+        }}},
+        'B': {'model_type': 'live3d', **legacy, '_reserved': {'avatar': {
+            'mmd': {'model_path': '/B.pmx', **settings},
+        }}},
+        'C': {'model_type': 'live3d', 'live3d_sub_type': 'vrm', 'vrm': '/C.vrm',
+              'mmd_idle_animation': '/stale.vmd'},
+    }
+    snapshot = (('master', 'A', {}, roles), 'A', 5, 0)
+    monkeypatch.setattr(page, 'get_config_manager', lambda: SimpleNamespace())
+    monkeypatch.setattr(page, 'read_current_catgirl_snapshot', AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(page, '_resolve_mmd_path', lambda path, *_args: path)
+    monkeypatch.setattr(page, '_resolve_vrm_path', lambda path, *_args: path)
+
+    named = await page.get_page_config(SimpleNamespace(headers={}), lanlan_name='B')
+    assert (named['model_path'], named['mmd_idle_animation']) == ('/B.pmx', expected)
+    assert 'mmd_idle_animations' not in named
+    assert '/A.vmd' not in json.dumps(named)
+    for name, path in [('', '/A.pmx'), ('C', '/C.vrm')]:
+        other = await page.get_page_config(SimpleNamespace(headers={}), lanlan_name=name)
+        assert other['model_path'] == path
+        assert 'mmd_idle_animation' not in other
+
+
+@pytest.mark.asyncio
 async def test_page_snapshot_rereads_config_after_revision_changes_during_read(monkeypatch):
     page_config = importlib.import_module('main_routers.config_router.page_config')
     lock = asyncio.Lock()

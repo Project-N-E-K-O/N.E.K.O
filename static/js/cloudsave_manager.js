@@ -147,6 +147,10 @@
             key: 'cloudsave.error.cloudCharacterNotFound',
             fallback: 'The cloud character could not be found.',
         },
+        LOCAL_CHARACTER_CHANGED: {
+            key: 'cloudsave.error.localCharacterChanged',
+            fallback: 'The local character changed. Refresh the list and try again.',
+        },
         LOCAL_CHARACTER_EXISTS: {
             key: 'cloudsave.error.localCharacterExists',
             fallback: 'A local character with the same name already exists.',
@@ -195,9 +199,9 @@
 
     function getPreferredCharacterName() {
         const params = new URLSearchParams(window.location.search);
-        const lanlanNameFromQuery = params.get('lanlan_name');
-        if (lanlanNameFromQuery) {
-            return lanlanNameFromQuery;
+        const characterNameFromQuery = params.get('lanlan_name');
+        if (characterNameFromQuery) {
+            return characterNameFromQuery;
         }
 
         const hiddenInput = document.getElementById('lanlan_name');
@@ -1487,6 +1491,8 @@
 
         const header = document.createElement('div');
         header.className = 'cloudsave-item-header';
+        // Hovering anywhere on the row scrolls a name that does not fit (static/neko-ui.js).
+        header.dataset.nkHoverRow = '.cloudsave-item-title';
 
         const headerMain = document.createElement('div');
         headerMain.className = 'cloudsave-item-main';
@@ -1495,11 +1501,10 @@
         expandButton.type = 'button';
         expandButton.className = 'cloudsave-item-expand';
 
-        const expandIcon = document.createElement('img');
-        expandIcon.className = 'cloudsave-item-expand-icon';
-        expandIcon.src = '/static/icons/dropdown_arrow.png';
-        expandIcon.alt = '';
-        expandButton.appendChild(expandIcon);
+        // Expand arrow: registry icon chev-down (static/avatar/avatar-ui-icons.js); CSS rotates it 180deg when open.
+        if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+            expandButton.appendChild(window.NekoIcons.create('chev-down', { className: 'cloudsave-item-expand-icon' }));
+        }
 
         const titleGroup = document.createElement('div');
         titleGroup.className = 'cloudsave-item-copy';
@@ -1507,14 +1512,15 @@
         const title = document.createElement('h2');
         title.className = 'cloudsave-item-title';
         title.textContent = displayName;
-        const subtitle = document.createElement('p');
-        subtitle.className = 'cloudsave-item-subtitle';
-        const relationText = summarizeRelationState(item.relation_state);
-        subtitle.textContent = displayName !== item.character_name
-            ? `${item.character_name} - ${relationText}`
-            : relationText;
         titleGroup.appendChild(title);
-        titleGroup.appendChild(subtitle);
+        // The relation state is already one of the badges on the right, so the second line only carries the
+        // profile name, and only when it differs from the name shown above it.
+        if (displayName !== item.character_name) {
+            const subtitle = document.createElement('p');
+            subtitle.className = 'cloudsave-item-subtitle';
+            subtitle.textContent = item.character_name;
+            titleGroup.appendChild(subtitle);
+        }
         headerMain.appendChild(titleGroup);
 
         const headerRight = document.createElement('div');
@@ -1544,37 +1550,37 @@
 
         const noValueText = translate('cloudsave.metaNoValue', 'None');
         const localMetaEntries = [
-            [translate('cloudsave.meta.localAssetState', 'Local asset state'), summarizeAssetState(item.local_asset_state)],
-            [translate('cloudsave.meta.localAssetSource', 'Local asset source'), summarizeAssetSource(item.local_asset_source)],
+            [translate('cloudsave.meta.localAssetState', 'Asset state'), summarizeAssetState(item.local_asset_state)],
+            [translate('cloudsave.meta.localAssetSource', 'Asset source'), summarizeAssetSource(item.local_asset_source)],
         ];
         if (isWorkshopSource(item.local_asset_source)) {
-            localMetaEntries.push([translate('cloudsave.meta.localWorkshopStatus', 'Local current status'), formatWorkshopStatus(item, 'local')]);
+            localMetaEntries.push([translate('cloudsave.meta.localWorkshopStatus', 'Current status'), formatWorkshopStatus(item, 'local')]);
         }
         if (item.local_origin_source) {
-            localMetaEntries.push([translate('cloudsave.meta.localCharacterOrigin', 'Local character origin'), summarizeAssetSource(item.local_origin_source)]);
+            localMetaEntries.push([translate('cloudsave.meta.localCharacterOrigin', 'Character origin'), summarizeAssetSource(item.local_origin_source)]);
         }
         if (isWorkshopSource(item.local_origin_source)) {
-            localMetaEntries.push([translate('cloudsave.meta.localOriginWorkshopStatus', 'Local character origin and current status'), formatWorkshopStatus(item, 'local_origin')]);
+            localMetaEntries.push([translate('cloudsave.meta.localOriginWorkshopStatus', 'Origin and current status'), formatWorkshopStatus(item, 'local_origin')]);
         }
         localMetaEntries.push(
-            [translate('cloudsave.meta.localUpdatedAt', 'Local updated at'), formatUtcTimestamp(item.local_updated_at_utc) || noValueText],
+            [translate('cloudsave.meta.localUpdatedAt', 'Updated at'), formatUtcTimestamp(item.local_updated_at_utc) || noValueText],
         );
 
         const cloudMetaEntries = [
-            [translate('cloudsave.meta.cloudAssetState', 'Cloud asset state'), summarizeAssetState(item.cloud_asset_state)],
-            [translate('cloudsave.meta.cloudAssetSource', 'Cloud asset source'), summarizeAssetSource(item.cloud_asset_source)],
+            [translate('cloudsave.meta.cloudAssetState', 'Asset state'), summarizeAssetState(item.cloud_asset_state)],
+            [translate('cloudsave.meta.cloudAssetSource', 'Asset source'), summarizeAssetSource(item.cloud_asset_source)],
         ];
         if (isWorkshopSource(item.cloud_asset_source)) {
-            cloudMetaEntries.push([translate('cloudsave.meta.cloudWorkshopStatus', 'Cloud current status'), formatWorkshopStatus(item, 'cloud')]);
+            cloudMetaEntries.push([translate('cloudsave.meta.cloudWorkshopStatus', 'Current status'), formatWorkshopStatus(item, 'cloud')]);
         }
         if (item.cloud_origin_source) {
-            cloudMetaEntries.push([translate('cloudsave.meta.cloudCharacterOrigin', 'Cloud character origin'), summarizeAssetSource(item.cloud_origin_source)]);
+            cloudMetaEntries.push([translate('cloudsave.meta.cloudCharacterOrigin', 'Character origin'), summarizeAssetSource(item.cloud_origin_source)]);
         }
         if (isWorkshopSource(item.cloud_origin_source)) {
-            cloudMetaEntries.push([translate('cloudsave.meta.cloudOriginWorkshopStatus', 'Cloud character origin and current status'), formatWorkshopStatus(item, 'cloud_origin')]);
+            cloudMetaEntries.push([translate('cloudsave.meta.cloudOriginWorkshopStatus', 'Origin and current status'), formatWorkshopStatus(item, 'cloud_origin')]);
         }
         cloudMetaEntries.push(
-            [translate('cloudsave.meta.cloudUpdatedAt', 'Cloud updated at'), formatUtcTimestamp(item.cloud_updated_at_utc) || noValueText],
+            [translate('cloudsave.meta.cloudUpdatedAt', 'Updated at'), formatUtcTimestamp(item.cloud_updated_at_utc) || noValueText],
         );
 
         const metaSections = document.createElement('div');

@@ -22,11 +22,6 @@ PLUGIN_USER_CONTEXT_MAX_ITEMS = 200
 - Upstream: sequence of user-plugin interaction events."""
 
 # ---- Utils: translation / vision / connectivity test / MCP ----
-TRANSLATION_OUTPUT_MAX_TOKENS = 1000
-"""Translation LLM max_completion_tokens.
-- Purpose: output limit for translating one chunk.
-- Upstream: LLM output."""
-
 TRANSLATION_CHUNK_MAX_TOKENS_SHORT = 2000
 """Chunk token limit for the short-text translation path.
 - Purpose: input tokens per translation call; long texts are split into chunks translated sequentially.

@@ -43,8 +43,10 @@ import charset_normalizer
 from fastapi import APIRouter, File, Request, UploadFile
 from fastapi.responses import JSONResponse
 
+from .model_file_errors import model_file_error
 from .shared_state import get_config_manager
 from .workshop_router import get_subscribed_workshop_items
+from utils.asyncio_executor import to_thread_through_cancellation
 from utils.file_utils import atomic_write_json_async
 from utils.logger_config import get_module_logger
 from utils.url_utils import is_utf8_text
@@ -354,32 +356,42 @@ async def _handle_mmd_file_upload(
     """Common streaming logic for handling MMD file uploads."""
     try:
         if not file:
-            return JSONResponse(status_code=400, content={"success": False, "error": "没有上传文件"})
+            return model_file_error("no_file", "没有上传文件")
 
         filename = file.filename
         if not filename:
-            return JSONResponse(status_code=400, content={"success": False, "error": "文件名为空"})
+            return model_file_error("no_file", "文件名为空")
 
         ext = Path(filename).suffix.lower()
         if ext not in allowed_extensions:
-            return JSONResponse(status_code=400, content={
-                "success": False,
-                "error": f"文件必须是 {', '.join(allowed_extensions)} 格式"
-            })
+            return model_file_error(
+                "wrong_format",
+                f"文件必须是 {', '.join(allowed_extensions)} 格式",
+                formats=', '.join(sorted(allowed_extensions)),
+            )
 
         filename = Path(filename).name
 
         target_file_path, path_error = safe_mmd_path(target_dir, filename, subdir)
         if target_file_path is None:
             logger.warning(f"路径穿越尝试被阻止: {filename!r} - {path_error}")
-            return JSONResponse(status_code=400, content={"success": False, "error": path_error})
+            return model_file_error("invalid_path", path_error)
 
         # Ensure parent directory exists.
-        target_file_path.parent.mkdir(parents=True, exist_ok=True)
+        await to_thread_through_cancellation(target_file_path.parent.mkdir, parents=True, exist_ok=True)
 
         total_size = 0
+        opened_file = None
+        opened_holder: list = []
+
+        def _open_exclusive():
+            fh = open(target_file_path, 'xb')
+            opened_holder.append(fh)
+            return fh
+
         try:
-            with open(target_file_path, 'xb') as f:
+            try:
+                opened_file = await to_thread_through_cancellation(_open_exclusive)
                 while True:
                     chunk = await file.read(CHUNK_SIZE)
                     if not chunk:
@@ -387,30 +399,45 @@ async def _handle_mmd_file_upload(
                     total_size += len(chunk)
                     if total_size > MAX_FILE_SIZE:
                         raise ValueError("FILE_TOO_LARGE")
-                    f.write(chunk)
+                    await to_thread_through_cancellation(opened_file.write, chunk)
+            finally:
+                fh = opened_file if opened_file is not None else (opened_holder[0] if opened_holder else None)
+                if fh is not None:
+                    await to_thread_through_cancellation(fh.close)
         except FileExistsError:
-            return JSONResponse(status_code=400, content={
-                "success": False,
-                "error": f"{file_type_name} {filename} 已存在，请先删除或重命名"
-            })
+            return model_file_error("already_exists", f"{file_type_name} {filename} 已存在，请先删除或重命名", name=filename)
         except ValueError as ve:
             if str(ve) == "FILE_TOO_LARGE":
                 try:
-                    target_file_path.unlink(missing_ok=True)
+                    await to_thread_through_cancellation(target_file_path.unlink, missing_ok=True)
                 except Exception:
                     pass
-                return JSONResponse(status_code=400, content={
-                    "success": False,
-                    "error": f"文件过大，最大允许 {MAX_FILE_SIZE // (1024 * 1024)}MB"
-                })
+                return model_file_error(
+                    "too_large",
+                    f"文件过大，最大允许 {MAX_FILE_SIZE // (1024 * 1024)}MB",
+                    max_mb=MAX_FILE_SIZE // (1024 * 1024),
+                )
+            if opened_holder:
+                try:
+                    await to_thread_through_cancellation(target_file_path.unlink, missing_ok=True)
+                except Exception:
+                    pass
             raise
         except Exception as e:
             logger.error(f"文件上传写入失败: {e}")
-            try:
-                target_file_path.unlink(missing_ok=True)
-            except Exception:
-                pass
-            return JSONResponse(status_code=500, content={"success": False, "error": f"保存文件失败: {str(e)}"})
+            if opened_holder:
+                try:
+                    await to_thread_through_cancellation(target_file_path.unlink, missing_ok=True)
+                except Exception:
+                    pass
+            return model_file_error("save_failed", f"保存文件失败: {str(e)}", status_code=500, detail=str(e))
+        except BaseException:
+            if opened_holder:
+                try:
+                    await to_thread_through_cancellation(target_file_path.unlink, missing_ok=True)
+                except Exception:
+                    pass
+            raise
         finally:
             try:
                 await file.close()
@@ -450,7 +477,7 @@ async def upload_mmd_model(file: UploadFile = File(...)):
     config_mgr = get_config_manager()
     mmd_dir = _ensure_mmd_directory(config_mgr)
     if not mmd_dir:
-        return JSONResponse(status_code=500, content={"success": False, "error": "MMD 目录创建失败"})
+        return model_file_error("folder_unavailable", "MMD 目录创建失败", status_code=500)
 
     return await _handle_mmd_file_upload(file, mmd_dir, ALLOWED_MODEL_EXTENSIONS, 'MMD 模型')
 
@@ -461,7 +488,7 @@ async def upload_mmd_animation(file: UploadFile = File(...)):
     config_mgr = get_config_manager()
     mmd_dir = _ensure_mmd_directory(config_mgr)
     if not mmd_dir:
-        return JSONResponse(status_code=500, content={"success": False, "error": "MMD 目录创建失败"})
+        return model_file_error("folder_unavailable", "MMD 目录创建失败", status_code=500)
 
     return await _handle_mmd_file_upload(file, mmd_dir, ALLOWED_ANIMATION_EXTENSIONS, 'VMD 动画', 'animation')
 
@@ -472,13 +499,13 @@ async def upload_mmd_zip(file: UploadFile = File(...)):
     config_mgr = get_config_manager()
     mmd_dir = _ensure_mmd_directory(config_mgr)
     if not mmd_dir:
-        return JSONResponse(status_code=500, content={"success": False, "error": "MMD 目录创建失败"})
+        return model_file_error("folder_unavailable", "MMD 目录创建失败", status_code=500)
 
     if not file or not file.filename:
-        return JSONResponse(status_code=400, content={"success": False, "error": "没有上传文件"})
+        return model_file_error("no_file", "没有上传文件")
 
     if not file.filename.lower().endswith('.zip'):
-        return JSONResponse(status_code=400, content={"success": False, "error": "请上传 .zip 文件"})
+        return model_file_error("wrong_format", "请上传 .zip 文件", formats=".zip")
 
     # Write upload to temporary file before extraction, avoiding memory explosion.
     tmp_path = None
@@ -500,141 +527,163 @@ async def upload_mmd_zip(file: UploadFile = File(...)):
             # Do not turn an absent/replaced directory into broader cleanup.
             logger.warning("MMD upload cleanup skipped: %s", cleanup_error)
     try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix='.zip') as tmp:
+        tmp_holder: list = []
+
+        def _create_temp_zip():
+            fh = tempfile.NamedTemporaryFile(delete=False, suffix='.zip')
+            tmp_holder.append(fh)
+            return fh
+
+        tmp = None
+        total_size = 0
+        try:
+            tmp = await to_thread_through_cancellation(_create_temp_zip)
             tmp_path = Path(tmp.name)
-            total_size = 0
             while True:
                 chunk = await file.read(CHUNK_SIZE)
                 if not chunk:
                     break
                 total_size += len(chunk)
                 if total_size > MAX_FILE_SIZE:
-                    return JSONResponse(status_code=400, content={
-                        "success": False,
-                        "error": f"文件过大，最大允许 {MAX_FILE_SIZE // (1024 * 1024)}MB"
-                    })
-                tmp.write(chunk)
+                    return model_file_error(
+                        "too_large",
+                        f"文件过大，最大允许 {MAX_FILE_SIZE // (1024 * 1024)}MB",
+                        max_mb=MAX_FILE_SIZE // (1024 * 1024),
+                    )
+                await to_thread_through_cancellation(tmp.write, chunk)
+        finally:
+            fh = tmp if tmp is not None else (tmp_holder[0] if tmp_holder else None)
+            if fh is not None:
+                tmp_path = Path(fh.name)
+                await to_thread_through_cancellation(fh.close)
 
-        # Validate ZIP integrity and find PMX/PMD.
-        if not zipfile.is_zipfile(str(tmp_path)):
-            return JSONResponse(status_code=400, content={"success": False, "error": "无效的 ZIP 文件"})
+        def _inspect_mmd_zip(zip_file_path: Path):
+            # Validate ZIP integrity and find PMX/PMD.
+            if not zipfile.is_zipfile(str(zip_file_path)):
+                return None, model_file_error("invalid_zip", "无效的 ZIP 文件")
 
-        with zipfile.ZipFile(str(tmp_path), 'r') as zf:
-            # Build corrected-encoding map for non-UTF-8 names, e.g. Japanese Shift-JIS / Chinese GBK.
-            name_map = _build_zip_name_map(zf)
-            decoded_names = list(name_map.values())
+            with zipfile.ZipFile(str(zip_file_path), 'r') as zf:
+                # Build corrected-encoding map for non-UTF-8 names, e.g. Japanese Shift-JIS / Chinese GBK.
+                name_map = _build_zip_name_map(zf)
+                decoded_names = list(name_map.values())
 
-            # Security: ZIP-bomb protection.
-            info_list = zf.infolist()
-            if len(info_list) > MAX_ZIP_ENTRIES:
-                return JSONResponse(status_code=400, content={
-                    "success": False,
-                    "error": f"ZIP 内文件数 {len(info_list)} 超过上限 {MAX_ZIP_ENTRIES}"
-                })
-            total_uncompressed = sum(i.file_size for i in info_list)
-            if total_uncompressed > MAX_ZIP_UNCOMPRESSED:
-                return JSONResponse(status_code=400, content={
-                    "success": False,
-                    "error": f"ZIP 解压后大小 {total_uncompressed // (1024 * 1024)}MB 超过上限 {MAX_ZIP_UNCOMPRESSED // (1024 * 1024)}MB"
-                })
+                # Security: ZIP-bomb protection.
+                info_list = zf.infolist()
+                if len(info_list) > MAX_ZIP_ENTRIES:
+                    return None, model_file_error(
+                        "zip_too_many_files",
+                        f"ZIP 内文件数 {len(info_list)} 超过上限 {MAX_ZIP_ENTRIES}",
+                        files=len(info_list),
+                        max_files=MAX_ZIP_ENTRIES,
+                    )
+                total_uncompressed = sum(i.file_size for i in info_list)
+                if total_uncompressed > MAX_ZIP_UNCOMPRESSED:
+                    return None, model_file_error(
+                        "zip_too_large",
+                        f"ZIP 解压后大小 {total_uncompressed // (1024 * 1024)}MB "
+                        f"超过上限 {MAX_ZIP_UNCOMPRESSED // (1024 * 1024)}MB",
+                        size_mb=total_uncompressed // (1024 * 1024),
+                        max_mb=MAX_ZIP_UNCOMPRESSED // (1024 * 1024),
+                    )
 
-            # Security: forbid absolute paths or ..
-            for name in decoded_names:
-                if name.startswith('/') or '..' in name:
-                    return JSONResponse(status_code=400, content={
-                        "success": False, "error": "ZIP 包含不安全的路径"
-                    })
+                # Security: forbid absolute paths or ..
+                for name in decoded_names:
+                    if name.startswith('/') or '..' in name:
+                        return None, model_file_error("invalid_path", "ZIP 包含不安全的路径")
 
-            # Find PMX/PMD using decoded names.
-            model_entries = [
-                n for n in decoded_names
-                if Path(n).suffix.lower() in ALLOWED_MODEL_EXTENSIONS and not n.endswith('/')
-            ]
-            if not model_entries:
-                return JSONResponse(status_code=400, content={
-                    "success": False, "error": "ZIP 中未找到 .pmx 或 .pmd 模型文件"
-                })
+                # Find PMX/PMD using decoded names.
+                model_entries = [
+                    n for n in decoded_names
+                    if Path(n).suffix.lower() in ALLOWED_MODEL_EXTENSIONS and not n.endswith('/')
+                ]
+                if not model_entries:
+                    return None, model_file_error("no_model_in_zip", "ZIP 中未找到 .pmx 或 .pmd 模型文件")
 
-            # Pick first model, using its filename as subdirectory name.
-            model_entry = model_entries[0]
-            model_stem = Path(model_entry).stem
+                # Pick first model, using its filename as subdirectory name.
+                model_entry = model_entries[0]
+                model_stem = Path(model_entry).stem
 
-            # Detect common ZIP outer directory using decoded names.
-            all_decoded_files = [n for n in decoded_names if not n.endswith('/')]
-            top_level_items = {n.split('/')[0] for n in all_decoded_files}
-            if len(top_level_items) == 1:
-                zip_root_dir = top_level_items.pop()
-                # Confirm directory rather than single file:
-                # directory entry ends '/' or child paths share its prefix.
-                is_dir = any(
-                    n == f"{zip_root_dir}/" or n.startswith(f"{zip_root_dir}/")
+                # Detect common ZIP outer directory using decoded names.
+                all_decoded_files = [n for n in decoded_names if not n.endswith('/')]
+                top_level_items = {n.split('/')[0] for n in all_decoded_files}
+                if len(top_level_items) == 1:
+                    zip_root_dir = top_level_items.pop()
+                    # Confirm directory rather than single file:
+                    # directory entry ends '/' or child paths share its prefix.
+                    is_dir = any(
+                        n == f"{zip_root_dir}/" or n.startswith(f"{zip_root_dir}/")
+                        for n in decoded_names
+                    )
+                    if is_dir:
+                        # ZIP already has "model_name/..." layout.
+                        extract_dir_name = zip_root_dir
+                    else:
+                        # Single-file ZIP: create model-named subdirectory.
+                        extract_dir_name = model_stem
+                else:
+                    # Flat ZIP: create model-named subdirectory.
+                    extract_dir_name = model_stem
+
+                extract_into_mmd_dir = all(
+                    n.startswith(extract_dir_name + '/') or n == extract_dir_name
                     for n in decoded_names
                 )
-                if is_dir:
-                    # ZIP already has "model_name/..." layout.
-                    extract_dir_name = zip_root_dir
-                else:
-                    # Single-file ZIP: create model-named subdirectory.
-                    extract_dir_name = model_stem
+                return (name_map, model_stem, extract_dir_name, extract_into_mmd_dir), None
+
+        zip_meta, inspect_error = await to_thread_through_cancellation(_inspect_mmd_zip, tmp_path)
+        if inspect_error is not None:
+            return inspect_error
+
+        name_map, model_stem, extract_dir_name, extract_into_mmd_dir = zip_meta
+
+        target_dir = (mmd_dir / extract_dir_name).resolve()
+        if not target_dir.is_relative_to(mmd_dir.resolve()):
+            return model_file_error("invalid_path", "路径越界")
+
+        if extract_dir_name.lower() in RESERVED_DIRS:
+            return model_file_error("reserved_name", f"目录名 '{extract_dir_name}' 是保留名称，不能用作模型目录", name=extract_dir_name)
+
+        # Managed residue belongs to its recorded transaction, even when
+        # its entrypoint is missing. The legacy upload cannot reclaim it.
+        from services.model_workshop.runtime import reject_managed_upload
+        await _drain_sync(lambda: reject_managed_upload(config_mgr, target_dir))
+
+        def _check_existing_target() -> tuple[bool, bool]:
+            if not target_dir.exists():
+                return False, False
+            return True, any(_iter_model_files(target_dir))
+
+        target_exists, has_valid_model = await to_thread_through_cancellation(_check_existing_target)
+        if target_exists:
+            # Check valid model files; absent means leftover empty directory, automatically clean up.
+            if has_valid_model:
+                return model_file_error("already_exists", f"目录 {extract_dir_name} 已存在，请先删除旧模型", name=extract_dir_name)
             else:
-                # Flat ZIP: create model-named subdirectory.
-                extract_dir_name = model_stem
+                logger.info(f"清理残留的无效模型目录: {extract_dir_name}")
+                await to_thread_through_cancellation(shutil.rmtree, target_dir, ignore_errors=True)
 
-            target_dir = (mmd_dir / extract_dir_name).resolve()
-            if not target_dir.is_relative_to(mmd_dir.resolve()):
-                return JSONResponse(status_code=400, content={
-                    "success": False, "error": "路径越界"
-                })
+        await _drain_sync(reserve_target)
 
-            if extract_dir_name.lower() in RESERVED_DIRS:
-                return JSONResponse(status_code=400, content={
-                    "success": False, "error": f"目录名 '{extract_dir_name}' 是保留名称，不能用作模型目录"
-                })
+        def _extract_and_scan_mmd_zip() -> tuple[Path | None, int]:
+            extract_root = mmd_dir if extract_into_mmd_dir else target_dir
+            with zipfile.ZipFile(str(tmp_path), 'r') as zf:
+                _extract_zip_with_encoding(zf, extract_root, name_map)
+            # Only a checked file can be returned as model_url for the frontend to load.
+            pmx_candidates = [p for p in _iter_model_files(target_dir) if _file_check(p)]
+            if not pmx_candidates:
+                return None, 0
+            file_count = sum(1 for path in target_dir.rglob('*') if _file_check(path))
+            return pmx_candidates[0], file_count
 
-            # Managed residue belongs to its recorded transaction, even when
-            # its entrypoint is missing. The legacy upload cannot reclaim it.
-            from services.model_workshop.runtime import reject_managed_upload
-            await _drain_sync(lambda: reject_managed_upload(config_mgr, target_dir))
-            if target_dir.exists():
-                # Check valid model files; absent means leftover empty directory, automatically clean up.
-                has_valid_model = any(_iter_model_files(target_dir))
-                if has_valid_model:
-                    return JSONResponse(status_code=400, content={
-                        "success": False,
-                        "error": f"目录 {extract_dir_name} 已存在，请先删除旧模型"
-                    })
-                else:
-                    logger.info(f"清理残留的无效模型目录: {extract_dir_name}")
-                    await asyncio.to_thread(shutil.rmtree, target_dir, ignore_errors=True)
-
-            await _drain_sync(reserve_target)
-
-            # Extract using corrected filenames.
-            if all(
-                n.startswith(extract_dir_name + '/') or n == extract_dir_name
-                for n in decoded_names
-            ):
-                # ZIP already contains matching directory: extract directly into mmd_dir.
-                await asyncio.to_thread(_extract_zip_with_encoding, zf, mmd_dir, name_map)
-            else:
-                # Extract into target_dir.
-                await asyncio.to_thread(_extract_zip_with_encoding, zf, target_dir, name_map)
-
-        # Find extracted PMX path.
-        # Only a checked file can be returned as model_url for the frontend to load.
-        pmx_candidates = [p for p in _iter_model_files(target_dir) if _file_check(p)]
-        if not pmx_candidates:
+        pmx_file, file_count = await to_thread_through_cancellation(_extract_and_scan_mmd_zip)
+        if pmx_file is None:
             await _drain_sync(cleanup_owned_target)
-            return JSONResponse(status_code=500, content={
-                "success": False, "error": "解压后未找到模型文件"
-            })
+            return model_file_error("no_model_in_zip", "解压后未找到模型文件", status_code=500)
 
-        pmx_file = pmx_candidates[0]
         # target_dir is resolved; resolve mmd_dir too, or a link or relative part
         # in mmd_dir makes relative_to raise and the import cleanup delete the model.
         rel_path = pmx_file.relative_to(mmd_dir.resolve())
         model_url = f"{MMD_USER_PATH}/{rel_path.as_posix()}"
-        file_count = sum(1 for path in target_dir.rglob('*') if _file_check(path))
 
         logger.info(f"成功解压 MMD 模型包: {extract_dir_name} ({file_count} 个文件, {total_size / (1024*1024):.1f}MB)")
 
@@ -654,15 +703,18 @@ async def upload_mmd_zip(file: UploadFile = File(...)):
             "error": "Model Workshop rejected this upload; check the installation state and try again."})
     except zipfile.BadZipFile:
         await _drain_sync(cleanup_owned_target)
-        return JSONResponse(status_code=400, content={"success": False, "error": "ZIP 文件损坏"})
+        return model_file_error("invalid_zip", "ZIP 文件损坏")
     except Exception as e:
         await _drain_sync(cleanup_owned_target)
         logger.error(f"上传 MMD ZIP 包失败: {e}", exc_info=True)
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
+    except BaseException:
+        await _drain_sync(cleanup_owned_target)
+        raise
     finally:
-        if tmp_path and tmp_path.exists():
+        if tmp_path:
             try:
-                tmp_path.unlink()
+                await to_thread_through_cancellation(tmp_path.unlink, missing_ok=True)
             except Exception:
                 pass
         try:
@@ -1256,20 +1308,20 @@ async def delete_mmd_model(request: Request):
         model_url = data.get('url', '').strip()
 
         if not model_url:
-            return JSONResponse(status_code=400, content={"success": False, "error": "缺少模型 URL"})
+            return model_file_error("invalid_path", "缺少模型 URL")
 
         config_mgr = get_config_manager()
         mmd_dir = _ensure_mmd_directory(config_mgr)
         if not mmd_dir:
-            return JSONResponse(status_code=500, content={"success": False, "error": "MMD 目录不可用"})
+            return model_file_error("folder_unavailable", "MMD 目录不可用", status_code=500)
 
         # Extract relative path from URL.
         if model_url.startswith(MMD_USER_PATH + '/'):
             rel_path = model_url[len(MMD_USER_PATH) + 1:]
         elif model_url.startswith(MMD_STATIC_PATH + '/'):
-            return JSONResponse(status_code=400, content={"success": False, "error": "不能删除项目内置模型"})
+            return model_file_error("builtin_protected", "不能删除项目内置模型")
         else:
-            return JSONResponse(status_code=400, content={"success": False, "error": "无效的模型路径"})
+            return model_file_error("invalid_path", "无效的模型路径")
 
         # Validate safe path.
         safe_path, error = safe_mmd_path(mmd_dir, rel_path)
@@ -1286,9 +1338,7 @@ async def delete_mmd_model(request: Request):
                 has_model = any(_iter_model_files(candidate))
                 if has_model:
                     # Valid models present: delete by model URL, never directory path.
-                    return JSONResponse(status_code=400, content={
-                        "success": False, "error": "该目录包含模型文件，请通过模型 URL 删除"
-                    })
+                    return model_file_error("folder_has_model", "该目录包含模型文件，请通过模型 URL 删除")
                 # Incomplete directory without model files: permit deletion.
                 managed = await _delete_managed_mmd(config_mgr, candidate, candidate.name)
                 if managed is not None:
@@ -1300,14 +1350,14 @@ async def delete_mmd_model(request: Request):
                     "message": f"已删除残缺模型目录 {rel_path}",
                     "deleted_files": deleted_files
                 })
-            return JSONResponse(status_code=400, content={"success": False, "error": error})
+            return model_file_error("invalid_path", error)
 
         if not safe_path.exists():
             if safe_path.suffix.lower() in ALLOWED_MODEL_EXTENSIONS:
                 managed = await _delete_managed_mmd(config_mgr, safe_path, safe_path.stem, missing=True)
                 if managed is not None:
                     return JSONResponse(content=managed)
-            return JSONResponse(status_code=404, content={"success": False, "error": "模型文件不存在"})
+            return model_file_error("model_missing", "模型文件不存在", status_code=404)
 
         model_parent = safe_path.parent
         model_name = safe_path.stem
@@ -1317,14 +1367,14 @@ async def delete_mmd_model(request: Request):
             # Model in subdirectory: delete entire directory, including textures/associated resources.
             # First verify requested path actually identifies model file.
             if safe_path.suffix.lower() not in ALLOWED_MODEL_EXTENSIONS:
-                return JSONResponse(status_code=400, content={"success": False, "error": "只能删除模型文件"})
+                return model_file_error("invalid_path", "只能删除模型文件")
             # Find immediate child directory of mmd_dir.
             rel_to_mmd = model_parent.resolve().relative_to(mmd_dir.resolve())
             top_subdir = mmd_dir / rel_to_mmd.parts[0]
             if not top_subdir.resolve().is_relative_to(mmd_dir.resolve()):
-                return JSONResponse(status_code=400, content={"success": False, "error": "路径越界"})
+                return model_file_error("invalid_path", "路径越界")
             if top_subdir.name.lower() in RESERVED_DIRS:
-                return JSONResponse(status_code=400, content={"success": False, "error": "不能删除保留目录"})
+                return model_file_error("invalid_path", "不能删除保留目录")
             managed = await _delete_managed_mmd(config_mgr, safe_path, model_name)
             if managed is not None:
                 return JSONResponse(content=managed)
@@ -1333,7 +1383,7 @@ async def delete_mmd_model(request: Request):
         else:
             # Top-level model: delete model file only.
             if safe_path.suffix.lower() not in ALLOWED_MODEL_EXTENSIONS:
-                return JSONResponse(status_code=400, content={"success": False, "error": "只能删除模型文件"})
+                return model_file_error("invalid_path", "只能删除模型文件")
             safe_path.unlink()
             deleted_files = 1
             logger.info(f"删除 MMD 模型文件: {safe_path.name}")

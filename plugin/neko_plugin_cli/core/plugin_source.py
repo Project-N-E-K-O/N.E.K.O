@@ -21,7 +21,7 @@ def load_plugin_source(plugin_dir: str | Path) -> PluginSource:
             f"plugin.toml not found in '{plugin_dir}'.\n"
             f"Every neko plugin directory must contain a plugin.toml file that "
             f"declares the plugin id, name, version, and other metadata. "
-            f"See the package-format documentation for the required schema."
+            f"See https://project-neko.online/plugins/plugin-toml for the keys."
         )
 
     plugin_toml = load_toml(plugin_toml_path)

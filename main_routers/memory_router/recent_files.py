@@ -513,15 +513,16 @@ async def save_recent_file(request: Request):
         
         if catgirl_name:
             # Interrupt memory_server review tasks.
-            import httpx
+            import httpx2 as httpx
             from config import MEMORY_SERVER_PORT
             # Per-call AsyncClient: cold path triggered by manually saving recent conversations.
             try:
-                from utils.internal_http_client import internal_service_event_hooks
+                from utils.internal_http_client import internal_service_event_hooks, internal_service_transport
 
                 async with httpx.AsyncClient(
                     proxy=None,
                     trust_env=False,
+                    transport=internal_service_transport(trust_env=False),
                     event_hooks=internal_service_event_hooks(),
                 ) as client:
                     await client.post(

@@ -1594,7 +1594,7 @@
             const turnTo = function (step, labelKey, labelFallback, className) {
                 const target = pages[(index + step + pages.length) % pages.length];
                 const star = pointByUid[target.medoidUid] || target.members[0];
-                return nkButton('secondary', target.label, {
+                const button = nkButton('secondary', target.label, {
                     size: 'sm',
                     className: 'nk-btn nk-btn--secondary nk-btn--sm ' + className,
                     'aria-label': tr(labelKey, labelFallback, { name: target.label }),
@@ -1604,6 +1604,10 @@
                         selectStarOnMap(star.uid);
                     },
                 });
+                // 「‹ 上一团」「下一团 ›」：箭头是登记表的 chev-left / chev-right
+                if (step < 0) button.prepend(profileIcon('back'));
+                else button.append(profileIcon('next'));
+                return button;
             };
             body.appendChild(el('footer', { className: 'cluster-page-pager' }, [
                 turnTo(-1, 'memory.clusterPagePrev', '上一个星团：{{name}}', 'cluster-page-prev'),
@@ -1953,6 +1957,18 @@
         ]);
     }
 
+    // 雷达两侧的维度名有多长，按字母数估（一个汉字、假名、谚文算 1.7 个字母）；上下两个居中写，不往两边伸。
+    function radarSideLabelLength(dimensions) {
+        const middle = dimensions.length / 2;
+        return dimensions.reduce(function (longest, dim, i) {
+            if (i === 0 || i === middle) return longest;
+            const letters = Array.from(tr('memory.dim_' + dim.key, dim.key)).reduce(function (sum, char) {
+                return sum + (char.codePointAt(0) >= 0x1100 ? 1.7 : 1);
+            }, 0);
+            return Math.max(longest, letters);
+        }, 0);
+    }
+
     // 4. 维度一节：左边雷达看形状，右边按条数从多到少排一列看数；标题行右端是「刻进心里的了解」的条数。
     function renderDimsSection(imprint) {
         const dimensions = imprint.dimensions || [];
@@ -1971,7 +1987,7 @@
                 ])
             ),
             el('div', { className: 'imprint-dims' }, [
-                el('div', { className: 'imprint-radar-wrap' }, [renderRadarSvg(dimensions)]),
+                el('div', { className: 'imprint-radar-wrap', style: '--radar-label: ' + radarSideLabelLength(dimensions) }, [renderRadarSvg(dimensions)]),
                 el('ol', { className: 'imprint-dims-list' }, ranked.map(function (dim) {
                     const share = Math.max(0, Math.min(1, Number(dim.ratio || 0)));
                     return el('li', { className: 'imprint-dims-row' }, [
@@ -2362,10 +2378,8 @@
     const ASK_NEXT_ROWS = 3;
     const KEEPSAKE_ROWS = 4;
     const PROFILE_GROUPS = ['about_you', 'relationship', 'growth'];
-    const PROFILE_ICONS = {
-        search: ['M4.5 11a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0', 'M16 16l4.5 4.5'],
-        pencil: ['M4.5 19.5l.9-4.2L16.2 4.5a1.6 1.6 0 0 1 2.3 0l1 1a1.6 1.6 0 0 1 0 2.3L8.7 18.6l-4.2.9z', 'M14.5 6.2l3.3 3.3'],
-    };
+    // 这两页用到的图标在登记表（static/avatar/avatar-ui-icons.js）里的名字；调用处沿用原来的叫法
+    const PROFILE_ICON_NAMES = { search: 'search', pencil: 'edit', lock: 'lock', caret: 'chev-down', next: 'chev-right', back: 'chev-left' };
 
     // 舞台上现在是哪一样：'ask' 一次确认一件（没有待确认时是那一屏空的样子）、'list' 清单、'health' 完整诊断。
     let profileView = 'ask';
@@ -2404,30 +2418,30 @@
         }
     }
 
-    function profileIcon(name) {
-        return drawIcon(PROFILE_ICONS[name]);
-    }
-
-    function drawIcon(paths) {
+    // 图标走登记表（16px 细线）；登记表还没加载时先放占位，登记表加载完自己填
+    function profileIcon(name, className) {
+        const registryName = PROFILE_ICON_NAMES[name] || name;
+        const cls = 'nk-icon--sm' + (className ? ' ' + className : '');
+        if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+            return window.NekoIcons.create(registryName, { className: cls });
+        }
         const svg = document.createElementNS(SVG_NS, 'svg');
         svg.setAttribute('viewBox', '0 0 24 24');
-        svg.setAttribute('class', 'nk-icon nk-icon--sm');
+        svg.setAttribute('class', 'nk-icon ' + cls);
         svg.setAttribute('aria-hidden', 'true');
-        paths.forEach(function (d) {
-            const path = document.createElementNS(SVG_NS, 'path');
-            path.setAttribute('d', d);
-            svg.appendChild(path);
-        });
+        svg.setAttribute('data-nk-icon', registryName);
         return svg;
     }
 
-    // 只有字和一个小箭头的入口（「先跳过这一件 ›」「完整诊断 ›」「‹ 返回」）：箭头由样式表画。
+    // 只有字和一个小箭头的入口（「先跳过这一件 ›」「完整诊断 ›」「‹ 返回」）：箭头是登记表的 chev-right / chev-left。
     function profileLink(className, label, onClick, attrs) {
+        const back = /(^|\s)profile-back(\s|$)/.test(className);
+        const text = el('span', { textContent: label });
         return el('button', Object.assign({
             type: 'button',
             className: 'profile-link ' + className,
             onClick: onClick,
-        }, attrs || {}), [el('span', { textContent: label })]);
+        }, attrs || {}), back ? [profileIcon('back'), text] : [text, profileIcon('next')]);
     }
 
     // 一段话大概有几个汉字宽：全角的算一个，半角的字母数字算半个。用来定她的话用大字还是小一档。
@@ -3229,7 +3243,7 @@
                 el('span', {
                     textContent: tr('memory.viewHistoryVersions', '查看历史版本 ({{count}})', { count: versions.length }),
                 }),
-                el('i', { className: 'profile-caret', 'aria-hidden': 'true' }),
+                profileIcon('caret', 'profile-caret'),
             ]),
             list,
         ]);
@@ -3976,7 +3990,7 @@
                         if (next) next.focus({ preventScroll: true });
                     }
                 },
-            }, [el('i', { className: 'profile-caret', 'aria-hidden': 'true' })]),
+            }, [profileIcon('caret', 'profile-caret')]),
         ]);
         const card = el('aside', {
             id: 'memory-health-card',
@@ -4554,11 +4568,6 @@
 
     // ── 边窗「角色初始设定」：只能看的几行 ──
 
-    const SIDE_LOCK_ICON = [
-        'M8 10.5h8a2.5 2.5 0 0 1 2.5 2.5v4.5a2.5 2.5 0 0 1-2.5 2.5H8a2.5 2.5 0 0 1-2.5-2.5V13A2.5 2.5 0 0 1 8 10.5Z',
-        'M8.500 10.500V8a3.500 3.500 0 0 1 7 0v2.500',
-    ];
-
     function renderCharacterCardPanel() {
         const host = document.getElementById('memory-character-card-content');
         const items = characterCardItems();
@@ -4568,7 +4577,7 @@
         const day = sharedDay(items, 'created_at');
         host.appendChild(el('div', { className: 'memory-card-facts' }, [
             el('p', { className: 'memory-card-locked' }, [
-                drawIcon(SIDE_LOCK_ICON),
+                profileIcon('lock'),
                 el('span', { className: 'memory-panel-hint', textContent: tr('memory.characterCardReadOnly', '受保护，只能看') }),
                 day ? el('span', {
                     className: 'memory-panel-note',
@@ -4736,9 +4745,10 @@
             }),
             vaultMaxKeep ? el('p', {
                 className: 'memory-panel-note',
-                textContent: tr('memory.vaultKeepNote', '手动的留最近 {{manual}} 份，自动的留最近 {{auto}} 份', {
+                textContent: tr('memory.vaultKeepNote', '手动的留最近 {{manual}} 份，自动的留最近 {{auto}} 份，同步删除前的留最近 {{sync}} 份', {
                     manual: vaultMaxKeep.manual,
                     auto: vaultMaxKeep.auto,
+                    sync: vaultMaxKeep.sync,
                 }),
             }) : null,
         ]));

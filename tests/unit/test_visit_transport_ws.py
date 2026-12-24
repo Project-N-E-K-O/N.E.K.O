@@ -33,6 +33,7 @@ from main_routers.visit_router import local_guard
 from main_routers.visit_router import transport_ws as tw
 from main_routers.visit_router.credentials import VisitCredentials
 from tests.fastapi_routes import effective_path, iter_routes
+from tests.support.loop_waits import WaitBudget
 from utils import visit_route_state as vrs
 
 VISIT_ID = "AbCdEfGhIjKlMnOpQrStUv"
@@ -123,7 +124,7 @@ def _creds(side: str = "guest") -> VisitCredentials:
 class FakeSession(tw.VisitTransportSession):
     def __init__(self, side: str = "guest") -> None:
         self.log: list = []
-        super().__init__(visit_id=VISIT_ID, side=side, lanlan_name=LANLAN, liveness=_Liveness(),
+        super().__init__(visit_id=VISIT_ID, side=side, character_name=LANLAN, liveness=_Liveness(),
                          outbox=_Outbox(self.log))
         self.preflights: list[dict] = []
         self.sdk: list[dict] = []
@@ -217,9 +218,9 @@ def _wait_page_lost(session, count: int) -> None:
     """
     import time as _t
 
-    deadline = _t.monotonic() + 5
+    budget = WaitBudget(5)
     while session.liveness.events.count("page_lost") < count:
-        if _t.monotonic() > deadline:
+        if budget.spent():
             raise AssertionError(f"page_lost #{count} never happened: {session.liveness.events}")
         _t.sleep(0.01)
 
@@ -231,9 +232,9 @@ def _barrier(ws, session) -> None:
 
     marker = {"t": "barrier", "n": len(session.recvs)}
     ws.send_text(json.dumps({"type": "recv", "from_vid": PEER_VID, "cmd": 3, "payload": marker}))
-    deadline = _t.monotonic() + 5
+    budget = WaitBudget(5)
     while not any(r["payload"] == marker for r in session.recvs):
-        if _t.monotonic() > deadline:
+        if budget.spent():
             raise AssertionError("barrier frame never reached the runtime")
         _t.sleep(0.01)
 
@@ -1408,9 +1409,9 @@ def test_credentials_message_forwards_the_voice_gate_strictly():
 def _wait_until(pred, timeout: float = 5.0) -> None:
     import time as _t
 
-    deadline = _t.monotonic() + timeout
+    budget = WaitBudget(timeout)
     while not pred():
-        if _t.monotonic() > deadline:
+        if budget.spent():
             raise AssertionError("condition never became true")
         _t.sleep(0.01)
 

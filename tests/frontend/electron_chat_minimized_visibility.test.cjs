@@ -4,10 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(
-  path.resolve(__dirname, '../../static/app/app-react-chat-window/minimize-and-idle-dock.js'),
-  'utf8',
-);
+const { chatHostContext, runMigratedPartInContext } = require(path.resolve(__dirname, '../../static/app-part-test-utils.cjs'));
 
 function createDeferred() {
   let resolve;
@@ -63,7 +60,6 @@ function createHarness({
   };
   const window = {
     __NEKO_DESKTOP_RUNTIME__: desktopRuntime,
-    __appReactChatWindowParts: parts,
     reactChatWindowHost: {},
     nekoChatWindow: bridge,
     innerWidth: 1280,
@@ -94,7 +90,7 @@ function createHarness({
     }
   }
 
-  vm.runInNewContext(source, {
+  const hostContext = {
     window,
     document,
     CustomEvent,
@@ -108,7 +104,9 @@ function createHarness({
     String,
     Boolean,
     JSON,
-  }, { filename: 'minimize-and-idle-dock.js' });
+  };
+  chatHostContext(hostContext, parts);
+  runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', hostContext).initMinimizeAndIdleDock();
 
   return {
     parts,

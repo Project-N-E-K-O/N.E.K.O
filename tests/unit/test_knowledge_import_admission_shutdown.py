@@ -182,7 +182,7 @@ async def test_cancelled_initial_zip_write_is_cleaned_only_after_the_real_writer
 
 async def test_cancelled_http_zip_keeps_its_external_path_until_the_owner_finishes(tmp_path, monkeypatch):
     """The existing HTTP file owner drains the full service Path input chain."""
-    import httpx
+    import httpx2 as httpx
     from fastapi import FastAPI
     from app.memory_server import knowledge_routes
 

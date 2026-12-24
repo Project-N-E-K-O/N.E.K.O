@@ -21,7 +21,7 @@ import types
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from nekopower.host.permissions import (
@@ -33,6 +33,8 @@ from nekopower.host.permissions import (
     PermissionStore,
 )
 from nekopower.host.plugin_dev import DEPENDENCIES_PENDING, PluginDesk, Workbench, WorkbenchError
+
+from tests.support import loop_waits
 
 pytestmark = pytest.mark.unit
 
@@ -1253,9 +1255,7 @@ async def test_a_check_left_when_its_commission_is_over_is_given_up_and_lets_its
     )
     assert setup.gate._loans
     setup.desk.forget("c9")
-    async with asyncio.timeout(2.0):
-        while setup.desk._checks or setup.gate._loans:
-            await asyncio.sleep(0.01)
+    await loop_waits.wait_until(lambda: not setup.desk._checks and not setup.gate._loans, 2.0)
     assert setup.desk._checks == {} and not setup.gate._loans
 
 
@@ -1307,9 +1307,7 @@ async def test_a_check_still_running_is_kept_while_its_session_only_leaves_the_r
     hold.clear()
     assert "still running" in await setup.desk.carry_out(commission, "plugin_check", args, project="Weather", workdir=str(setup.mine))
     setup.desk.forget_all()
-    async with asyncio.timeout(2.0):
-        while setup.desk._checks or setup.gate._loans:
-            await asyncio.sleep(0.01)
+    await loop_waits.wait_until(lambda: not setup.desk._checks and not setup.gate._loans, 2.0)
     assert setup.desk._checks == {} and not setup.gate._loans
 
 

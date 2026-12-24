@@ -206,6 +206,38 @@ location ~ /\. {
 REQUIRED
 [ "$missing_route" = "0" ] && pass "必需路由全部在位（静态别名 / 健康检查 / 记忆 / Agent / CSRF 引导）"
 
+# 仅在 /static/ 内部改写旧桌面脚本。整条指令都要匹配，避免放宽到子路径、
+# 改成外部跳转，或在目标末尾加 ? 丢掉客户端的版本参数。
+static_rules=$(awk '
+    /^location \/static\/ \{/ { in_static=1; next }
+    /^\}/ { in_static=0 }
+    in_static && NF && $1 !~ /^#/ { $1=$1; print }
+' "$WORK/snap-http/etc/nginx/neko/locations.conf")
+static_rewrites=$(grep '^rewrite ' <<< "$static_rules" || true)
+expected_rewrites='rewrite ^/static/app/app-crop\.js$ /static/dist/app-shell/neko-crop-overlay.iife.js last;
+rewrite ^/static/app/app-screen-inspection\.js$ /static/dist/app-shell/neko-screen-inspection.js last;'
+if [ "$static_rewrites" = "$expected_rewrites" ]; then
+    pass "旧桌面裁剪与屏幕检查脚本精确改写到 app-shell，保留查询参数"
+else
+    fail "旧桌面脚本改写不符合约定：$static_rewrites"
+fi
+
+# 版本化资源及其他静态文件保留 30 天缓存，重验证只能用于预览页与同步脚本的裸 URL。
+cache_rules=$(grep -E '^(set |if |expires |add_header Cache-Control )' <<< "$static_rules" || true)
+expected_cache='set $neko_static_key "$uri$is_args";
+set $neko_static_ttl 30d;
+set $neko_static_cache "public, immutable";
+if ($neko_static_key ~ ^/static/(?:minimized-chat-message-preview\.html|dist/app-shell/(?:neko-minimized-preview\.iife|init)\.js)$) {
+set $neko_static_ttl off;
+set $neko_static_cache "public, no-cache";
+expires $neko_static_ttl;
+add_header Cache-Control $neko_static_cache;'
+if [ "$cache_rules" = "$expected_cache" ]; then
+    pass "只有预览页和两个同步脚本的裸 URL 需要重新验证"
+else
+    fail "预览页缓存规则不符合约定：$cache_rules"
+fi
+
 echo
 echo "== T6 路由表契约：每个 location 要么反代，要么在直出白名单 =="
 # 实例访问门禁做在应用层，所以 nginx 直出的路径天然在门禁之外。中枢会不断新增

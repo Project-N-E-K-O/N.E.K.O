@@ -56,12 +56,12 @@ class _FakeWebSocket:
 class _FakeManager:
     def __init__(
         self,
-        lanlan_name: str = "Lan",
+        character_name: str = "Lan",
         *,
         conversation_id: str = "conv-live-1",
         is_active: bool = True,
     ) -> None:
-        self.lanlan_name = lanlan_name
+        self.lanlan_name = character_name
         self.conversation_id = conversation_id
         self.is_active = is_active
         self.user_language = "zh"
@@ -215,7 +215,7 @@ async def test_ledger_has_recent_applied_change_scopes_rollbacks_and_window(tmp_
 
     # Character-scoped change matches that character only.
     c1 = await led.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="character.voice_id",
         target_scope="character",
         risk="medium",
@@ -228,7 +228,7 @@ async def test_ledger_has_recent_applied_change_scopes_rollbacks_and_window(tmp_
 
     # Global-scoped change matches any character.
     await led.record_change(
-        lanlan_name="Other",
+        character_name="Other",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -241,7 +241,7 @@ async def test_ledger_has_recent_applied_change_scopes_rollbacks_and_window(tmp_
     # Rollback record (via='rollback', status='applied') counts as recent applied change,
     # while the reverted original change no longer has status='applied'.
     await led.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="character.voice_id",
         target_scope="character",
         risk="medium",
@@ -338,7 +338,7 @@ async def test_promised_low_apply_undo_medium_card_invalid_value_and_unavailable
         {"action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
     )
     out_low = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="打开字幕",
         user_text="帮我打开字幕",
@@ -365,7 +365,7 @@ async def test_promised_low_apply_undo_medium_card_invalid_value_and_unavailable
         {"action": "undo", "key": "subtitleEnabled", "user_requested_this_change": True},
     )
     out_undo = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="恢复字幕设置",
         user_text="帮我恢复刚才的字幕设置",
@@ -388,7 +388,7 @@ async def test_promised_low_apply_undo_medium_card_invalid_value_and_unavailable
         {"action": "set", "key": "autoMemoryRecallEnabled", "value": False, "user_requested_this_change": True},
     )
     out_med = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="关闭记忆自动召回",
         user_text="帮我关掉记忆自动召回",
@@ -411,7 +411,7 @@ async def test_promised_low_apply_undo_medium_card_invalid_value_and_unavailable
         {"action": "set", "key": "proactiveChatInterval", "value": 99999, "user_requested_this_change": True},
     )
     out_bad_val = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="把主动搭话间隔改成99999秒",
         user_text="把主动搭话间隔改成99999秒",
@@ -431,7 +431,7 @@ async def test_promised_low_apply_undo_medium_card_invalid_value_and_unavailable
     # (5) Unavailable extractor -> proactive promised_failed, NEVER falls back to external!
     _mock_extractor_llm(monkeypatch, "llm_call_failed")
     out_unavail = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="打开字幕",
         user_text="帮我打开字幕",
@@ -450,7 +450,7 @@ async def test_promised_low_apply_undo_medium_card_invalid_value_and_unavailable
     # (6) Parseable JSON with unmatched key -> triggers external fallback iff allow_external_fallback=True!
     _mock_extractor_llm(monkeypatch, {"action": "set", "key": "obs_noise_suppression", "value": True})
     out_fb = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="打开OBS降噪",
         user_text="帮我打开OBS降噪",
@@ -482,7 +482,7 @@ async def test_unable_accepts_denied_guided_remote_c4_and_corrects_writable_only
     # (1) DENIED setting (privacy mode) -> accepted silently (can_do = 0!).
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "proactiveVisionEnabled"})
     out_denied = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="unable",
         task="关掉隐私模式",
         user_text="帮我关掉隐私模式",
@@ -501,7 +501,7 @@ async def test_unable_accepts_denied_guided_remote_c4_and_corrects_writable_only
     # (2) GUIDED setting (core_api) -> accepted silently.
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "core_api"})
     out_guided = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="unable",
         task="切换对话模型",
         user_text="帮我切换对话模型",
@@ -519,7 +519,7 @@ async def test_unable_accepts_denied_guided_remote_c4_and_corrects_writable_only
     # (3) Unavailable extractor on unable -> silent, NEVER fallback!
     _mock_extractor_llm(monkeypatch, "invalid_json")
     out_unavail = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="unable",
         task="打开字幕",
         user_text="帮我打开字幕",
@@ -537,7 +537,7 @@ async def test_unable_accepts_denied_guided_remote_c4_and_corrects_writable_only
     # (4) Writable setting without blocks -> proactive can_do pointing at self_settings!
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled"})
     out_can = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="unable",
         task="打开字幕",
         user_text="帮我打开字幕",
@@ -562,7 +562,7 @@ async def test_claimed_done_checks_non_writable_waiting_cards_filtered_by_charac
     # (1) Claimed done on DENIED setting -> proactive claimed_not_writable with UI menu location.
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "proactiveVisionEnabled"})
     out_denied = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="关掉隐私模式",
         user_text="关掉隐私模式",
@@ -578,7 +578,7 @@ async def test_claimed_done_checks_non_writable_waiting_cards_filtered_by_charac
 
     # (2) Pending confirmation card for ANOTHER character does NOT suppress no_record for "Lan".
     cards.create_card(
-        lanlan_name="OtherCat",
+        character_name="OtherCat",
         lang="zh",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",
@@ -594,7 +594,7 @@ async def test_claimed_done_checks_non_writable_waiting_cards_filtered_by_charac
     )
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "autoMemoryRecallEnabled"})
     out_no_rec = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="关闭记忆自动召回",
         user_text="关掉记忆自动召回",
@@ -610,7 +610,7 @@ async def test_claimed_done_checks_non_writable_waiting_cards_filtered_by_charac
 
     # (3) Pending confirmation card for "Lan" -> proactive still_waiting (not no_record!).
     cards.create_card(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="zh",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",
@@ -625,7 +625,7 @@ async def test_claimed_done_checks_non_writable_waiting_cards_filtered_by_charac
         short_summary="autoMemoryRecallEnabled: on -> off",
     )
     out_wait = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="关闭记忆自动召回",
         user_text="关掉记忆自动召回",
@@ -645,7 +645,7 @@ async def test_claimed_done_checks_non_writable_waiting_cards_filtered_by_charac
     )
     assert save_sub.success is True
     await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -656,7 +656,7 @@ async def test_claimed_done_checks_non_writable_waiting_cards_filtered_by_charac
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled"})
     before_count = len(env.mgr.proactive_callbacks)
     out_ok = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="打开字幕",
         user_text="字幕开了吗",
@@ -680,7 +680,7 @@ async def test_claimed_done_checks_non_writable_waiting_cards_filtered_by_charac
 async def test_late_sidecar_supersession_generation_conversation_ttl_and_dedup(env, monkeypatch) -> None:
     # (a) Expired (>60s) -> aborted_stale=True.
     out_exp = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="打开字幕",
         user_text="帮我打开字幕",
@@ -696,7 +696,7 @@ async def test_late_sidecar_supersession_generation_conversation_ttl_and_dedup(e
 
     # (b) Mismatched conversation_id -> aborted_stale=True.
     out_conv = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="打开字幕",
         user_text="帮我打开字幕",
@@ -720,7 +720,7 @@ async def test_late_sidecar_supersession_generation_conversation_ttl_and_dedup(e
 
     _mock_extractor_llm(monkeypatch, _bump_during_extract)
     out_gen = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="打开字幕",
         user_text="帮我打开字幕",
@@ -736,7 +736,7 @@ async def test_late_sidecar_supersession_generation_conversation_ttl_and_dedup(e
 
     # (d) Duplicate event_id is ignored on replay.
     out_dup = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="打开字幕",
         user_text="帮我打开字幕",
@@ -773,7 +773,7 @@ async def test_pending_card_drift_before_approve_regression(env, monkeypatch) ->
         {"action": "set", "key": "autoMemoryRecallEnabled", "value": False, "user_requested_this_change": True},
     )
     out = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="关闭记忆自动召回",
         user_text="帮我关掉记忆自动召回",
@@ -831,7 +831,7 @@ async def test_turn_check_routing_logs_never_leak_raw_user_or_reply_text(env, mo
         secret_reply = "SECRET_REPLY_UTTERANCE_54321 好的这就开"
         secret_task = "SECRET_TASK_PHRASE_11223 打开字幕"
         await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="promised",
             task=secret_task,
             user_text=secret_user,
@@ -928,8 +928,8 @@ async def test_real_zmq_roundtrip_turn_check_settings_fallback_to_external(
     async def _agent_send(event: dict[str, Any]) -> bool:
         return await agent_bridge.emit_to_main(event)
 
-    async def _agent_emit(event_type: str, lanlan_name: Any, **payload: Any) -> None:
-        await agent_bridge.emit_to_main({"event_type": event_type, "lanlan_name": lanlan_name, **payload})
+    async def _agent_emit(event_type: str, character_name: Any, **payload: Any) -> None:
+        await agent_bridge.emit_to_main({"event_type": event_type, "lanlan_name": character_name, **payload})
 
     monkeypatch.setattr(results, "_send_main_event", _agent_send)
     monkeypatch.setattr(nekopower_mount, "_send_main_event", _agent_send)
@@ -970,7 +970,7 @@ async def test_real_zmq_roundtrip_turn_check_settings_fallback_to_external(
         await asyncio.sleep(0.05)
 
         acked = await bus.publish_turn_check_reliably(
-            lanlan_name="Lan",
+            character_name="Lan",
             user_text="帮我查一下上海明天的天气",
             reply_text="好的，我这就去查",
             conversation_id="conv-live-1",
@@ -1029,7 +1029,7 @@ async def test_promised_failed_superseded_conversation_marks_aborted_stale(env, 
 
     monkeypatch.setattr(service, "handle_self_settings_action", _swap_conv_during_action)
     out = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="关掉视觉搭话",
         user_text="帮我关掉视觉搭话",
@@ -1115,7 +1115,7 @@ async def test_unable_no_setting_match_suppresses_external_fallback_for_neko_set
     # 1. Extractor returns key: null on DENIED permission setting ("把使魔权限全打开") -> MUST stay silent, NEVER fallback!
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": None})
     out_perm = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="unable",
         task="把使魔权限全打开",
         user_text="把使魔权限全打开",
@@ -1197,7 +1197,7 @@ async def test_cross_process_settings_write_generation_aborts_stale_handoff(env,
 
     # Before the handoff returns from agent_server, a setting write succeeds in the same conversation.
     apply_res = await service.handle_self_settings_action(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="zh",
         action="set",
         request="帮我打开字幕",
@@ -1411,7 +1411,7 @@ async def test_abort_if_stale_rechecks_ttl_after_slow_extraction(env, monkeypatc
 
     monkeypatch.setattr(ss_turn_check, "extract_turn_check_promised_intent", _slow_extract)
     out = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="打开字幕",
         user_text="帮我打开字幕",
@@ -1440,7 +1440,7 @@ async def test_r2_1_promised_word_document_stays_external_and_never_mutates_sett
         turn=[{"verdict": "promised", "scope": "external", "task": "change the language of my Word document to French"}]
     )
     out = await ss_turn_check.run_local_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         user_text="change the language of my Word document to French",
         reply_text="Sure, I will change the language of your Word document right away.",
         lang="en",
@@ -1460,7 +1460,7 @@ async def test_r2_1_promised_word_document_stays_external_and_never_mutates_sett
 async def test_a_builtin_verdict_is_left_alone_with_nekopower_off(env) -> None:
     llm = FakeDecisionLLM(turn=[{"verdict": "promised", "scope": "builtin", "task": "放一首晴天"}])
     out = await ss_turn_check.run_local_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         user_text="放一首晴天，顺便把字幕打开",
         reply_text="好呀，我这就放",
         lang="zh",
@@ -1487,7 +1487,7 @@ async def test_a_gated_builtin_verdict_wakes_her_with_nekopower_off(env, setting
     env.mgr._toolkit_followup_grant = None
     llm = FakeDecisionLLM(turn=[{"verdict": "unable", "scope": "builtin", "task": "放一首晴天"}])
     out = await ss_turn_check.run_local_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         user_text="放一首晴天",
         reply_text="我放不了歌呢",
         lang="zh",
@@ -1515,7 +1515,7 @@ async def test_a_settings_verdict_on_a_turn_only_the_builtin_gate_let_in_is_left
     env.mgr._user_turn_serial = 4
     llm = FakeDecisionLLM(turn=[{"verdict": "promised", "scope": "settings", "task": "打开悬浮字幕"}])
     out = await ss_turn_check.run_local_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         user_text="放首歌然后开字幕",
         reply_text="好的",
         lang="zh",
@@ -1538,7 +1538,7 @@ async def test_r2_3_claimed_done_120s_window_rollback_drift_and_target_value_che
     # Record a real applied change for subtitleEnabled=True and align stored value.
     await env.prefs.asave_global_conversation_settings({"subtitleEnabled": True})
     change = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -1551,7 +1551,7 @@ async def test_r2_3_claimed_done_120s_window_rollback_drift_and_target_value_che
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled"})
     env.mgr.proactive_callbacks.clear()
     out_old = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="打开字幕",
         user_text="你刚才帮我打开字幕了吗",
@@ -1572,7 +1572,7 @@ async def test_r2_3_claimed_done_120s_window_rollback_drift_and_target_value_che
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled"})
     env.mgr.proactive_callbacks.clear()
     out_drifted = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="打开字幕",
         user_text="字幕打开了吗",
@@ -1590,7 +1590,7 @@ async def test_r2_3_claimed_done_120s_window_rollback_drift_and_target_value_che
 
     # 3. Rollback record (via="rollback") under non-undo claim -> no_record; under undo claim -> recent_ledger_match!
     await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -1603,7 +1603,7 @@ async def test_r2_3_claimed_done_120s_window_rollback_drift_and_target_value_che
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled"})
     env.mgr.proactive_callbacks.clear()
     out_rb_non_undo = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="打开字幕",
         user_text="帮我打开字幕",
@@ -1621,7 +1621,7 @@ async def test_r2_3_claimed_done_120s_window_rollback_drift_and_target_value_che
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled", "operation_kind": "undo"})
     env.mgr.proactive_callbacks.clear()
     out_rb_undo = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="撤销字幕修改",
         user_text="帮我撤销刚才的字幕修改",
@@ -1640,7 +1640,7 @@ async def test_r2_3_claimed_done_120s_window_rollback_drift_and_target_value_che
     # 4. Adjacent turn claimed a DIFFERENT target value (stored=120, claimed=300) -> no_record!
     await env.prefs.asave_global_conversation_settings({"proactiveChatInterval": 120})
     await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="proactiveChatInterval",
         target_scope="global",
         risk="low",
@@ -1651,7 +1651,7 @@ async def test_r2_3_claimed_done_120s_window_rollback_drift_and_target_value_che
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "proactiveChatInterval", "value": 300})
     env.mgr.proactive_callbacks.clear()
     out_mismatch = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="把主动搭话间隔改成300秒",
         user_text="帮我把搭话间隔改成300秒",
@@ -1685,7 +1685,7 @@ async def test_r2_3_claimed_done_120s_window_rollback_drift_and_target_value_che
 
     env.mgr.proactive_callbacks.clear()
     out_omitted = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="搭话间隔",
         user_text="搭话间隔改好了吗",
@@ -1728,9 +1728,9 @@ def test_r2_6_get_live_conversation_id_uses_opaque_token_without_memory_address(
     class _ReadOnlyMgr:
         __slots__ = ("is_active", "lanlan_name", "session_start_time")
 
-        def __init__(self, lanlan_name: str, stamp: str) -> None:
+        def __init__(self, character_name: str, stamp: str) -> None:
             self.is_active = True
-            self.lanlan_name = lanlan_name
+            self.lanlan_name = character_name
             self.session_start_time = stamp
 
     ro = _ReadOnlyMgr("Lan", "2026-12-03T12:00:00Z")
@@ -1745,7 +1745,7 @@ def test_r2_6_get_live_conversation_id_uses_opaque_token_without_memory_address(
 async def test_r2_6_per_character_write_generation_isolates_character_scope_from_other_characters(
     env, monkeypatch
 ) -> None:
-    mgr_b = _FakeManager(lanlan_name="NekoB", conversation_id="conv-b-1")
+    mgr_b = _FakeManager(character_name="NekoB", conversation_id="conv-b-1")
     env.managers["NekoB"] = mgr_b
 
     gen_a0 = service.get_settings_write_generation("Lan")
@@ -1834,7 +1834,7 @@ async def test_r2_6_per_character_write_generation_isolates_character_scope_from
 
     # An authoritative global via="tool" write advances settings_write_generation for BOTH Lan and NekoB.
     tool_res = await service.handle_self_settings_action(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="zh",
         action="set",
         request="关闭字幕",
@@ -1888,7 +1888,7 @@ async def test_r3_4_write_generation_bumps_once_inside_shielded_commit_and_not_o
     # 1. Direct apply bumps generation exactly ONCE (no double-bump).
     g0 = service.get_settings_write_generation("Lan")
     res_apply = await service.handle_self_settings_action(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="zh",
         action="set",
         request="帮我打开字幕",
@@ -1929,7 +1929,7 @@ async def test_r3_4_write_generation_bumps_once_inside_shielded_commit_and_not_o
     with monkeypatch.context() as patch:
         patch.setattr(env.ledger, "begin_change", _fail_begin_change)
         res_fail = await service.handle_self_settings_action(
-            lanlan_name="Lan",
+            character_name="Lan",
             lang="zh",
             action="set",
             request="帮我打开字幕",
@@ -1966,7 +1966,7 @@ async def test_r3_4_write_generation_bumps_once_inside_shielded_commit_and_not_o
         g_before_cancel = service.get_settings_write_generation("Lan")
         task = asyncio.create_task(
             service.handle_self_settings_action(
-                lanlan_name="Lan",
+                character_name="Lan",
                 lang="zh",
                 action="set",
                 request="帮我打开字幕",
@@ -2013,7 +2013,7 @@ async def test_r3_6_low_confidence_untargeted_undo_emits_promised_failed_never_f
         {"action": "undo", "key": None, "user_requested_this_change": True, "confidence": 0.2},
     )
     out = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="撤销刚才的设置",
         user_text="帮我撤销刚才的设置",
@@ -2037,7 +2037,7 @@ async def test_r3_6_low_confidence_untargeted_undo_emits_promised_failed_never_f
 async def test_r3_7_latest_recent_applied_change_excludes_records_newer_than_now_ts(env) -> None:
     before_ts = time.time() - 5.0
     await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -2084,7 +2084,7 @@ async def test_r3_8_passive_notices_skipped_when_conversation_switches_during_ap
         {"action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
     )
     out_applied = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="打开字幕",
         user_text="帮我打开字幕",
@@ -2112,7 +2112,7 @@ async def test_r3_8_passive_notices_skipped_when_conversation_switches_during_ap
         {"action": "set", "key": "autoMemoryRecallEnabled", "value": False, "user_requested_this_change": True},
     )
     out_card = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="关闭记忆自动召回",
         user_text="帮我关掉记忆自动召回",
@@ -2136,7 +2136,7 @@ async def test_r4_1_authoritative_noop_set_bumps_write_generation_and_fences_old
 
     # Authoritative tool set confirming subtitleEnabled=False returns status="unchanged" AND bumps generation!
     noop_res = await service.handle_self_settings_action(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="zh",
         action="set",
         request="保持关闭字幕",
@@ -2188,7 +2188,7 @@ async def test_r4_1_authoritative_noop_set_bumps_write_generation_and_fences_old
     # Sidecar via="turn_check" unchanged MUST NOT bump generation.
     gen_after_noop = service.get_settings_write_generation("Lan")
     sidecar_noop = await service.handle_self_settings_action(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="zh",
         action="set",
         request="关闭字幕",
@@ -2225,14 +2225,14 @@ async def test_r4_3_claimed_done_resolves_voice_and_persona_preset_display_names
     monkeypatch.setattr(service, "_collect_available_voices", _fake_collect_voices)
     monkeypatch.setattr(env.cm, "validate_voice_id", lambda vid: vid in fake_catalog)
 
-    async def _fake_read_voice(spec: Any, lanlan_name: str, *, session_manager: Any = None) -> tuple[bool, Any]:
+    async def _fake_read_voice(spec: Any, character_name: str, *, session_manager: Any = None) -> tuple[bool, Any]:
         if spec.key == "character.voice_id":
             return True, "voice_warm_01"
-        return await orig_read_val(spec, lanlan_name, session_manager=session_manager)
+        return await orig_read_val(spec, character_name, session_manager=session_manager)
 
     orig_read_val = service.read_current_setting_value
     voice_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="character.voice_id",
         target_scope="character:Lan",
         risk="medium",
@@ -2247,7 +2247,7 @@ async def test_r4_3_claimed_done_resolves_voice_and_persona_preset_display_names
         _mock_extractor_llm(monkeypatch, {"action": "get", "key": "character.voice_id", "value": "温柔女声"})
         env.mgr.proactive_callbacks.clear()
         out_voice_ok = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task="换成温柔女声音色",
             user_text="帮我换成温柔女声",
@@ -2266,7 +2266,7 @@ async def test_r4_3_claimed_done_resolves_voice_and_persona_preset_display_names
         # Claimed DIFFERENT valid display name "元气少女" -> resolves to "voice_bright_02" != "voice_warm_01" -> no_record!
         _mock_extractor_llm(monkeypatch, {"action": "get", "key": "character.voice_id", "value": "元气少女"})
         out_voice_mismatch = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task="换成元气少女音色",
             user_text="帮我换成元气少女",
@@ -2284,7 +2284,7 @@ async def test_r4_3_claimed_done_resolves_voice_and_persona_preset_display_names
         # Unresolvable prose value fails soft -> preserves recent_ledger_match instead of false no_record!
         _mock_extractor_llm(monkeypatch, {"action": "get", "key": "character.voice_id", "value": "更温柔一点"})
         out_voice_ambig = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task="换温柔一点的音色",
             user_text="帮我换个温柔点的声音",
@@ -2306,13 +2306,13 @@ async def test_r4_3_claimed_done_resolves_voice_and_persona_preset_display_names
     preset_a_name = str(presets[0]["display_name"])
     preset_b_name = str(presets[1]["display_name"])
 
-    async def _fake_read_preset(spec: Any, lanlan_name: str, *, session_manager: Any = None) -> tuple[bool, Any]:
+    async def _fake_read_preset(spec: Any, character_name: str, *, session_manager: Any = None) -> tuple[bool, Any]:
         if spec.key == "character.persona_preset":
             return True, preset_a_id
-        return await orig_read_val(spec, lanlan_name, session_manager=session_manager)
+        return await orig_read_val(spec, character_name, session_manager=session_manager)
 
     preset_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="character.persona_preset",
         target_scope="character:Lan",
         risk="persona",
@@ -2326,7 +2326,7 @@ async def test_r4_3_claimed_done_resolves_voice_and_persona_preset_display_names
         _mock_extractor_llm(monkeypatch, {"action": "get", "key": "character.persona_preset", "value": preset_a_name})
         env.mgr.proactive_callbacks.clear()
         out_preset_ok = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task=f"切换成{preset_a_name}人设",
             user_text=f"帮我切到{preset_a_name}人设预设",
@@ -2345,7 +2345,7 @@ async def test_r4_3_claimed_done_resolves_voice_and_persona_preset_display_names
         # Claimed DIFFERENT preset display name -> no_record!
         _mock_extractor_llm(monkeypatch, {"action": "get", "key": "character.persona_preset", "value": preset_b_name})
         out_preset_mismatch = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task=f"切换成{preset_b_name}人设",
             user_text=f"帮我切到{preset_b_name}人设预设",
@@ -2381,7 +2381,7 @@ async def test_r4_4_omitted_conversation_id_captures_live_id_and_skips_passive_n
             {"action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
         )
         out_omitted = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="promised",
             task="打开字幕",
             user_text="帮我打开字幕",
@@ -2396,7 +2396,7 @@ async def test_r4_4_omitted_conversation_id_captures_live_id_and_skips_passive_n
     assert env.mgr.passive_callbacks == []
 
     # 2. Manager with NO conversation_id and NO session_start_time: mutation still applies, passive notice skipped.
-    anon_mgr = _FakeManager(lanlan_name="Lan", conversation_id="")
+    anon_mgr = _FakeManager(character_name="Lan", conversation_id="")
     env.managers["Lan"] = anon_mgr
     with monkeypatch.context() as patch:
         _mock_extractor_llm(
@@ -2404,7 +2404,7 @@ async def test_r4_4_omitted_conversation_id_captures_live_id_and_skips_passive_n
             {"action": "set", "key": "subtitleEnabled", "value": False, "user_requested_this_change": True},
         )
         out_anon = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="promised",
             task="关闭字幕",
             user_text="帮我关闭字幕",
@@ -2437,7 +2437,7 @@ async def test_r5_1_noop_set_bumps_write_generation_before_withdrawing_pending_c
     with monkeypatch.context() as patch:
         patch.setattr(service, "_withdraw_pending_cards_for_slot", _observe_withdraw)
         tool_noop = await service.handle_self_settings_action(
-            lanlan_name="Lan",
+            character_name="Lan",
             lang="zh",
             action="set",
             request="关闭字幕",
@@ -2461,7 +2461,7 @@ async def test_r5_1_noop_set_bumps_write_generation_before_withdrawing_pending_c
 
         # Sidecar via="turn_check" no-op still must NOT bump generation before card withdrawal.
         sidecar_noop = await service.handle_self_settings_action(
-            lanlan_name="Lan",
+            character_name="Lan",
             lang="zh",
             action="set",
             request="关闭字幕",
@@ -2490,7 +2490,7 @@ async def test_r5_2_local_turn_check_snapshots_conversation_id_before_judge_awai
 
     # 1a. Manager starts with NO conversation_id ("") and gains "conv-B" while judge_turn_with_llm awaits:
     # transition "" -> "conv-B" MUST abort as superseded_conversation (0 writes, 0 passive/proactive notices).
-    anon_mgr = _FakeManager(lanlan_name="Lan", conversation_id="")
+    anon_mgr = _FakeManager(character_name="Lan", conversation_id="")
     env.managers["Lan"] = anon_mgr
 
     async def _judge_binds_new_conv(*args: Any, **kwargs: Any) -> TurnVerdict:
@@ -2504,7 +2504,7 @@ async def test_r5_2_local_turn_check_snapshots_conversation_id_before_judge_awai
             {"action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
         )
         out_anon = await ss_turn_check.run_local_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             user_text="帮我打开字幕",
             reply_text="好，这就打开字幕",
             lang="zh",
@@ -2524,7 +2524,7 @@ async def test_r5_2_local_turn_check_snapshots_conversation_id_before_judge_awai
 
     # 1b. Same "" -> "conv-B" transition with unavailable extractor (proactive promised_failed path)
     # MUST also abort as superseded_conversation with 0 proactive notices into "conv-B".
-    anon_mgr_unavail = _FakeManager(lanlan_name="Lan", conversation_id="")
+    anon_mgr_unavail = _FakeManager(character_name="Lan", conversation_id="")
     env.managers["Lan"] = anon_mgr_unavail
 
     async def _judge_binds_for_unavail(*args: Any, **kwargs: Any) -> TurnVerdict:
@@ -2535,7 +2535,7 @@ async def test_r5_2_local_turn_check_snapshots_conversation_id_before_judge_awai
         patch.setattr(ss_turn_check, "judge_turn_with_llm", _judge_binds_for_unavail)
         _mock_extractor_llm(patch, "llm_call_failed")
         out_unavail = await ss_turn_check.run_local_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             user_text="帮我打开字幕",
             reply_text="好，这就打开字幕",
             lang="zh",
@@ -2552,7 +2552,7 @@ async def test_r5_2_local_turn_check_snapshots_conversation_id_before_judge_awai
 
     # 1c. Manager stays "" during judge_turn_with_llm, then enters "conv-B" DURING extractor await
     # (unavailable extractor) -> _abort_if_stale() catches "" -> "conv-B", 0 proactive notices into "conv-B".
-    anon_mgr_mid = _FakeManager(lanlan_name="Lan", conversation_id="")
+    anon_mgr_mid = _FakeManager(character_name="Lan", conversation_id="")
     env.managers["Lan"] = anon_mgr_mid
 
     async def _judge_keeps_empty(*args: Any, **kwargs: Any) -> TurnVerdict:
@@ -2566,7 +2566,7 @@ async def test_r5_2_local_turn_check_snapshots_conversation_id_before_judge_awai
         patch.setattr(ss_turn_check, "judge_turn_with_llm", _judge_keeps_empty)
         patch.setattr(extractor, "_call_extractor_llm", _extract_switches_to_conv_b)
         out_mid = await ss_turn_check.run_local_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             user_text="帮我打开字幕",
             reply_text="好，这就打开字幕",
             lang="zh",
@@ -2583,7 +2583,7 @@ async def test_r5_2_local_turn_check_snapshots_conversation_id_before_judge_awai
 
     # 2. Manager starts with "conv-A" and switches to "conv-B" while judge_turn_with_llm awaits:
     # snapshot "conv-A" MUST trigger superseded_conversation and abort without mutating settings.
-    live_mgr = _FakeManager(lanlan_name="Lan", conversation_id="conv-A")
+    live_mgr = _FakeManager(character_name="Lan", conversation_id="conv-A")
     env.managers["Lan"] = live_mgr
 
     async def _judge_switches_conv(*args: Any, **kwargs: Any) -> TurnVerdict:
@@ -2597,7 +2597,7 @@ async def test_r5_2_local_turn_check_snapshots_conversation_id_before_judge_awai
             {"action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True},
         )
         out_switched = await ss_turn_check.run_local_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             user_text="帮我打开字幕",
             reply_text="好，这就开字幕",
             lang="zh",
@@ -2623,7 +2623,7 @@ async def test_r5_3_claimed_done_aborts_stale_after_resolve_claimed_value_even_i
     )
     assert save_res.success is True
     rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -2645,7 +2645,7 @@ async def test_r5_3_claimed_done_aborts_stale_after_resolve_claimed_value_even_i
         _mock_extractor_llm(patch, {"action": "get", "key": "subtitleEnabled", "value": True})
         env.mgr.proactive_callbacks.clear()
         out = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task="打开字幕",
             user_text="字幕开了吗",
@@ -2713,7 +2713,7 @@ async def test_r6_1_sidecar_noop_turn_watermark_ordering_and_key_isolation(env, 
 
         older_task = asyncio.create_task(
             ss_turn_check.handle_self_settings_turn_check(
-                lanlan_name="Lan",
+                character_name="Lan",
                 verdict="promised",
                 task="打开字幕",
                 user_text="帮我打开字幕",
@@ -2731,7 +2731,7 @@ async def test_r6_1_sidecar_noop_turn_watermark_ordering_and_key_isolation(env, 
             await asyncio.wait_for(older_paused.wait(), timeout=5.0)
 
             newer_noop = await ss_turn_check.handle_self_settings_turn_check(
-                lanlan_name="Lan",
+                character_name="Lan",
                 verdict="promised",
                 task="关闭字幕",
                 user_text="算了别开字幕",
@@ -2763,7 +2763,7 @@ async def test_r6_1_sidecar_noop_turn_watermark_ordering_and_key_isolation(env, 
         # rather than emitting a noisy promised_failed proactive notice.
         env.mgr.proactive_callbacks.clear()
         older_invalid = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="promised",
             task="改一下字幕设置",
             user_text="帮我调一下字幕",
@@ -2785,7 +2785,7 @@ async def test_r6_1_sidecar_noop_turn_watermark_ordering_and_key_isolation(env, 
         older_paused.clear()
         resume_older.set()
         earlier_noop = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="promised",
             task="关闭字幕",
             user_text="先保持关闭字幕",
@@ -2801,7 +2801,7 @@ async def test_r6_1_sidecar_noop_turn_watermark_ordering_and_key_isolation(env, 
         assert earlier_noop.reason == "unchanged"
 
         newer_enable = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="promised",
             task="打开字幕",
             user_text="还是帮我打开字幕吧",
@@ -2831,7 +2831,7 @@ async def test_r6_1_sidecar_noop_turn_watermark_ordering_and_key_isolation(env, 
 
         older_sub_task = asyncio.create_task(
             ss_turn_check.handle_self_settings_turn_check(
-                lanlan_name="Lan",
+                character_name="Lan",
                 verdict="promised",
                 task="打开字幕",
                 user_text="帮我打开字幕",
@@ -2849,7 +2849,7 @@ async def test_r6_1_sidecar_noop_turn_watermark_ordering_and_key_isolation(env, 
             await asyncio.wait_for(older_paused.wait(), timeout=5.0)
 
             other_key_noop = await ss_turn_check.handle_self_settings_turn_check(
-                lanlan_name="Lan",
+                character_name="Lan",
                 verdict="promised",
                 task="保持主动搭话间隔15分钟",
                 user_text="主动搭话间隔保持15分钟就好",
@@ -2891,7 +2891,7 @@ async def test_r6_2_unable_validates_requested_voice_before_can_do(env, monkeypa
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "character.voice_id", "value": "ghost_voice"})
     env.mgr.proactive_callbacks.clear()
     out_invalid = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="unable",
         task="把音色换成 ghost_voice",
         user_text="帮我换成 ghost_voice 音色",
@@ -2910,7 +2910,7 @@ async def test_r6_2_unable_validates_requested_voice_before_can_do(env, monkeypa
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "character.voice_id", "value": "Puck"})
     env.mgr.proactive_callbacks.clear()
     out_valid = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="unable",
         task="把音色换成 Puck",
         user_text="帮我换成 Puck 音色",
@@ -2929,7 +2929,7 @@ async def test_r6_2_unable_validates_requested_voice_before_can_do(env, monkeypa
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "character.voice_id", "value": None})
     env.mgr.proactive_callbacks.clear()
     out_generic = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="unable",
         task="切换音色",
         user_text="你能帮我换个音色吗",
@@ -2962,7 +2962,7 @@ class _ObservableSlotLock(asyncio.Lock):
 async def test_r7_1_concurrent_duplicate_confirmation_card_waits_for_slot_lock(env) -> None:
     # Pre-seed an older pending card on MEDIUM setting autoMemoryRecallEnabled so A sends a closed_frame first.
     _, old_card = cards.create_card(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="zh",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",
@@ -3010,7 +3010,7 @@ async def test_r7_1_concurrent_duplicate_confirmation_card_waits_for_slot_lock(e
     # returning WAITING early and bumping generation before A sends its card_frame!
     task_a = asyncio.create_task(
         service.handle_self_settings_action(
-            lanlan_name="Lan",
+            character_name="Lan",
             lang="zh",
             action="set",
             request="关闭记忆自动召回",
@@ -3029,7 +3029,7 @@ async def test_r7_1_concurrent_duplicate_confirmation_card_waits_for_slot_lock(e
 
         task_b = asyncio.create_task(
             service.handle_self_settings_action(
-                lanlan_name="Lan",
+                character_name="Lan",
                 lang="zh",
                 action="set",
                 request="关闭记忆自动召回",
@@ -3084,7 +3084,7 @@ async def test_r7_2_stale_card_caller_preserves_existing_and_closes_superseded_w
 
     # 1. Card A is active for autoMemoryRecallEnabled; already-stale B MUST NOT remove Card A.
     _, card_a = cards.create_card(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="zh",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",
@@ -3099,7 +3099,7 @@ async def test_r7_2_stale_card_caller_preserves_existing_and_closes_superseded_w
         short_summary="card A",
     )
     res_already_stale = await service.handle_self_settings_action(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="zh",
         action="set",
         request="关闭记忆自动召回",
@@ -3128,7 +3128,7 @@ async def test_r7_2_stale_card_caller_preserves_existing_and_closes_superseded_w
     # closed_frame for Card A MUST still be sent, Card B's frame MUST NOT be sent, and Card B MUST be withdrawn.
     gen_before = service.get_settings_write_generation("Lan")
     res_mid_stale = await service.handle_self_settings_action(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="zh",
         action="set",
         request="关闭记忆自动召回",
@@ -3172,7 +3172,7 @@ async def test_r7_3_proactive_mode_and_field_level_noop_watermark_overlap(env, m
         {"action": "set", "key": "proactive.mode", "value": "off", "user_requested_this_change": True},
     )
     out_off_noop = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="关闭主动搭话模式",
         user_text="把主动搭话模式设为关闭",
@@ -3193,7 +3193,7 @@ async def test_r7_3_proactive_mode_and_field_level_noop_watermark_overlap(env, m
         {"action": "set", "key": "proactiveChatEnabled", "value": True, "user_requested_this_change": True},
     )
     out_older_bool = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="开启主动搭话",
         user_text="帮我开启主动搭话",
@@ -3217,7 +3217,7 @@ async def test_r7_3_proactive_mode_and_field_level_noop_watermark_overlap(env, m
         {"action": "set", "key": "proactiveChatInterval", "value": 30, "user_requested_this_change": True},
     )
     out_older_interval = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="把主动搭话间隔改成30分钟",
         user_text="帮我把主动搭话间隔改成30分钟",
@@ -3242,7 +3242,7 @@ async def test_r7_3_proactive_mode_and_field_level_noop_watermark_overlap(env, m
         {"action": "set", "key": "proactiveChatEnabled", "value": False, "user_requested_this_change": True},
     )
     out_field_noop = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="关闭主动搭话",
         user_text="主动搭话保持关闭",
@@ -3262,7 +3262,7 @@ async def test_r7_3_proactive_mode_and_field_level_noop_watermark_overlap(env, m
         {"action": "set", "key": "proactive.mode", "value": "frequent", "user_requested_this_change": True},
     )
     out_older_preset = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="切换为高频主动搭话模式",
         user_text="帮我把主动搭话模式改成高频",
@@ -3287,7 +3287,7 @@ async def test_r7_4_untargeted_undo_drift_returns_setting_key_and_suppresses_sup
 ) -> None:
     # Record a ledger change subtitleEnabled: False -> True while disk stays False (drifted).
     await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -3306,7 +3306,7 @@ async def test_r7_4_untargeted_undo_drift_returns_setting_key_and_suppresses_sup
     )
     env.mgr.proactive_callbacks.clear()
     out_drift = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="撤销刚才改的设置",
         user_text="帮我撤销刚才改的设置",
@@ -3330,7 +3330,7 @@ async def test_r7_4_untargeted_undo_drift_returns_setting_key_and_suppresses_sup
         {"action": "set", "key": "subtitleEnabled", "value": False, "user_requested_this_change": True},
     )
     out_noop = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="关闭字幕",
         user_text="字幕保持关闭就好",
@@ -3351,7 +3351,7 @@ async def test_r7_4_untargeted_undo_drift_returns_setting_key_and_suppresses_sup
     )
     env.mgr.proactive_callbacks.clear()
     out_superseded = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="promised",
         task="撤销刚才改的设置",
         user_text="帮我撤销刚才改的设置",
@@ -3405,7 +3405,7 @@ async def test_r7_5_stale_cross_value_turn_check_waits_for_slot_lock_and_preserv
     # Authoritative tool A (abort_if_stale=None, value="Puck") holds slot_lock awaiting card_frame(A).
     task_a = asyncio.create_task(
         service.handle_self_settings_action(
-            lanlan_name="Lan",
+            character_name="Lan",
             lang="zh",
             action="set",
             request="把音色换成 Puck",
@@ -3438,7 +3438,7 @@ async def test_r7_5_stale_cross_value_turn_check_waits_for_slot_lock_and_preserv
         # B MUST block on slot_lock WITHOUT calling create_card or removing Tool A's card!
         task_b = asyncio.create_task(
             service.handle_self_settings_action(
-                lanlan_name="Lan",
+                character_name="Lan",
                 lang="zh",
                 action="set",
                 request="把音色换成 Leda",
@@ -3496,7 +3496,7 @@ async def test_r8_1_claimed_done_undo_requires_actual_rollback_record(env, monke
         audit_origin="user",
     ).success is True
     fwd_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -3509,7 +3509,7 @@ async def test_r8_1_claimed_done_undo_requires_actual_rollback_record(env, monke
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled", "operation_kind": "undo"})
     env.mgr.proactive_callbacks.clear()
     out_hallucinated = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="撤销字幕设置",
         user_text="帮我撤销刚才的字幕设置",
@@ -3532,7 +3532,7 @@ async def test_r8_1_claimed_done_undo_requires_actual_rollback_record(env, monke
         audit_origin="user",
     ).success is True
     rb_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -3545,7 +3545,7 @@ async def test_r8_1_claimed_done_undo_requires_actual_rollback_record(env, monke
 
     env.mgr.proactive_callbacks.clear()
     out_real_undo = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="撤销字幕设置",
         user_text="帮我撤销刚才的字幕设置",
@@ -3567,7 +3567,7 @@ async def test_r9_1_claimed_done_ui_language_reset_checks_raw_override(env, monk
     # 1. Ledger has recent ui.language reset (new_value=None), panel override is "ja" -> MUST emit no_record!
     await env.prefs.asave_ui_language_override("ja")
     reset_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="ui.language",
         target_scope="global",
         risk="medium",
@@ -3580,7 +3580,7 @@ async def test_r9_1_claimed_done_ui_language_reset_checks_raw_override(env, monk
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language"})
     env.mgr.proactive_callbacks.clear()
     out_still_ja = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="把界面语言改成跟随系统默认",
         user_text="帮我把界面语言设为跟随系统默认",
@@ -3600,7 +3600,7 @@ async def test_r9_1_claimed_done_ui_language_reset_checks_raw_override(env, monk
     await env.prefs.asave_ui_language_override(None)
     env.mgr.proactive_callbacks.clear()
     out_genuinely_reset = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="把界面语言改成跟随系统默认",
         user_text="帮我把界面语言设为跟随系统默认",
@@ -3618,7 +3618,7 @@ async def test_r9_1_claimed_done_ui_language_reset_checks_raw_override(env, monk
 
     # 3. Ledger has recent ui.language explicit "ja" (new_value="ja"), panel override is None -> MUST emit no_record!
     ja_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="ui.language",
         target_scope="global",
         risk="medium",
@@ -3630,7 +3630,7 @@ async def test_r9_1_claimed_done_ui_language_reset_checks_raw_override(env, monk
 
     env.mgr.proactive_callbacks.clear()
     out_explicit_but_none = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="把界面语言改成日语",
         user_text="帮我把界面语言改成日语",
@@ -3654,7 +3654,7 @@ async def test_r9_1_claimed_done_ui_language_reset_checks_raw_override(env, monk
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled", "operation_kind": "undo"})
     env.mgr.proactive_callbacks.clear()
     out_bool_undo = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="撤销字幕设置",
         user_text="帮我撤销刚才的字幕设置",
@@ -3726,7 +3726,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
         patch.setattr(extractor, "_call_extractor_llm", _boom_llm)
         env.mgr.proactive_callbacks.clear()
         out_exact_denied = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task="proactiveVisionEnabled",
             user_text="关掉隐私模式",
@@ -3745,7 +3745,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     # Writable exact canonical key with a pending confirmation card still emits still_waiting
     # even when the classification LLM call fails with a network/timeout error.
     waiting_card = cards.create_card(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="zh",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",
@@ -3768,7 +3768,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
             patch.setattr(extractor, "_call_extractor_llm", _failed_llm)
             env.mgr.proactive_callbacks.clear()
             out_exact_waiting = await ss_turn_check.handle_self_settings_turn_check(
-                lanlan_name="Lan",
+                character_name="Lan",
                 verdict="claimed_done",
                 task="autoMemoryRecallEnabled",
                 user_text="关掉记忆自动召回",
@@ -3790,7 +3790,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     #    and via="rollback" new_value=None + live None + operation_kind="restore_default" -> recent_ledger_match.
     await env.prefs.asave_ui_language_override(None)
     ui_tool_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="ui.language",
         target_scope="global",
         risk="medium",
@@ -3805,7 +3805,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     )
     env.mgr.proactive_callbacks.clear()
     out_ui_tool = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="把界面语言恢复默认",
         user_text="帮我把界面语言恢复默认",
@@ -3822,7 +3822,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     assert env.mgr.proactive_callbacks == []
 
     ui_rb_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="ui.language",
         target_scope="global",
         risk="medium",
@@ -3832,7 +3832,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     )
     ui_rb_ts = datetime.fromisoformat(ui_rb_rec["created_at"].replace("Z", "+00:00")).timestamp()
     out_ui_rb = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="把界面语言恢复默认",
         user_text="帮我把界面语言恢复默认",
@@ -3854,13 +3854,13 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     assert presets
     preset_a_id = str(presets[0]["preset_id"])
 
-    async def _fake_read_preset_none(spec: Any, lanlan_name: str, *, session_manager: Any = None) -> tuple[bool, Any]:
+    async def _fake_read_preset_none(spec: Any, character_name: str, *, session_manager: Any = None) -> tuple[bool, Any]:
         if spec.key == "character.persona_preset":
             return True, None
-        return await orig_read_val(spec, lanlan_name, session_manager=session_manager)
+        return await orig_read_val(spec, character_name, session_manager=session_manager)
 
     preset_reset_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="character.persona_preset",
         target_scope="character:Lan",
         risk="persona",
@@ -3877,7 +3877,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
         )
         env.mgr.proactive_callbacks.clear()
         out_preset_reset = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task="Restore the default personality preset",
             user_text="Restore the default personality preset",
@@ -3899,7 +3899,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
         audit_origin="user",
     ).success is True
     sub_def_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -3914,7 +3914,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     )
     env.mgr.proactive_callbacks.clear()
     out_sub_def = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="把字幕恢复默认",
         user_text="帮我把字幕恢复默认",
@@ -3930,7 +3930,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     assert out_sub_def.reason == "recent_ledger_match"
 
     pm_def_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="proactive.mode",
         target_scope="global",
         risk="low",
@@ -3944,7 +3944,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
         {"action": "get", "key": "proactive.mode", "value": None, "operation_kind": "restore_default"},
     )
     out_pm_def = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="把主动搭话模式恢复默认",
         user_text="帮我把主动搭话模式恢复默认",
@@ -3963,7 +3963,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     #    -> ALL MUST return no_record!
     await env.prefs.asave_ui_language_override("ja")
     ui_ja_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="ui.language",
         target_scope="global",
         risk="medium",
@@ -3985,7 +3985,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     ):
         env.mgr.proactive_callbacks.clear()
         out_false_reset = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task=u_text,
             user_text=u_text,
@@ -4003,13 +4003,13 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
 
     # 5. character.persona_preset recently wrote non-default preset + live still that preset + value: None
     #    + "Restore the default personality preset" -> MUST return no_record!
-    async def _fake_read_preset_a(spec: Any, lanlan_name: str, *, session_manager: Any = None) -> tuple[bool, Any]:
+    async def _fake_read_preset_a(spec: Any, character_name: str, *, session_manager: Any = None) -> tuple[bool, Any]:
         if spec.key == "character.persona_preset":
             return True, preset_a_id
-        return await orig_read_val(spec, lanlan_name, session_manager=session_manager)
+        return await orig_read_val(spec, character_name, session_manager=session_manager)
 
     preset_a_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="character.persona_preset",
         target_scope="character:Lan",
         risk="persona",
@@ -4026,7 +4026,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
         )
         env.mgr.proactive_callbacks.clear()
         out_preset_false = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task="Restore the default personality preset",
             user_text="Restore the default personality preset",
@@ -4050,7 +4050,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
         )
         env.mgr.proactive_callbacks.clear()
         out_preset_plain = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task="人设预设改好了吗",
             user_text="人设预设改好了吗",
@@ -4069,7 +4069,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language", "value": None})
     env.mgr.proactive_callbacks.clear()
     out_ui_plain = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="界面语言改好了吗",
         user_text="界面语言改好了吗",
@@ -4089,7 +4089,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     #    AND setting with no default (character.voice_id + "把音色恢复默认") still require via=="rollback"!
     await env.prefs.asave_ui_language_override(None)
     ui_tool_rec2 = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="ui.language",
         target_scope="global",
         risk="medium",
@@ -4104,7 +4104,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     )
     env.mgr.proactive_callbacks.clear()
     out_nested_zh = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="撤销刚才恢复默认的操作",
         user_text="撤销刚才恢复默认的操作",
@@ -4120,7 +4120,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     assert out_nested_zh.reason == "no_record"
 
     preset_reset_rec2 = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="character.persona_preset",
         target_scope="character:Lan",
         risk="persona",
@@ -4137,7 +4137,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
         )
         env.mgr.proactive_callbacks.clear()
         out_restore_en_ok = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task="Restore the default personality preset",
             user_text="Restore the default personality preset",
@@ -4158,7 +4158,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
             {"action": "get", "key": "character.persona_preset", "value": None, "operation_kind": "undo"},
         )
         out_nested_en = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task="Undo restoring the default personality preset",
             user_text="Undo restoring the default personality preset",
@@ -4174,13 +4174,13 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     assert out_nested_en.reason == "no_record"
 
     # character.voice_id has NO canonical default -> "把音色恢复默认" still requires via=="rollback" (rejects via="tool")!
-    async def _fake_read_voice(spec: Any, lanlan_name: str, *, session_manager: Any = None) -> tuple[bool, Any]:
+    async def _fake_read_voice(spec: Any, character_name: str, *, session_manager: Any = None) -> tuple[bool, Any]:
         if spec.key == "character.voice_id":
             return True, "Puck"
-        return await orig_read_val(spec, lanlan_name, session_manager=session_manager)
+        return await orig_read_val(spec, character_name, session_manager=session_manager)
 
     voice_tool_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="character.voice_id",
         target_scope="character:Lan",
         risk="medium",
@@ -4196,7 +4196,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
             {"action": "get", "key": "character.voice_id", "value": None, "operation_kind": "restore_default"},
         )
         out_voice_def = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task="把音色恢复默认",
             user_text="帮我把音色恢复默认",
@@ -4214,7 +4214,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     # 8. Extractor returns explicit default token ("default" / "系统默认") when live ui.language is "ja" -> no_record!
     await env.prefs.asave_ui_language_override("ja")
     ui_ja_rec2 = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="ui.language",
         target_scope="global",
         risk="medium",
@@ -4227,7 +4227,7 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
         _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language", "value": token})
         env.mgr.proactive_callbacks.clear()
         out_token = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task="界面语言设置",
             user_text="界面语言改好了吗",
@@ -4278,7 +4278,7 @@ async def test_r11_1_panel_save_invalidates_pending_turn_check_sidecar(env, monk
         env.mgr.passive_callbacks.clear()
         env.mgr.proactive_callbacks.clear()
         out_panel = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="promised",
             task="把主动搭话间隔改成60分钟",
             user_text="帮我把主动搭话间隔改成60分钟",
@@ -4324,7 +4324,7 @@ async def test_r11_1_panel_save_invalidates_pending_turn_check_sidecar(env, monk
             {"action": "set", "key": "proactiveChatInterval", "value": 60, "user_requested_this_change": True},
         )
         out_local = await ss_turn_check.run_local_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             user_text="帮我把主动搭话间隔改成60分钟",
             reply_text="好，这就改成60分钟",
             lang="zh",
@@ -4357,7 +4357,7 @@ async def test_r11_1_panel_save_invalidates_pending_turn_check_sidecar(env, monk
     with monkeypatch.context() as patch:
         patch.setattr(extractor, "_call_extractor_llm", _extract_while_panel_resaves_30)
         out_resave = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="promised",
             task="把主动搭话间隔改成60分钟",
             user_text="帮我把主动搭话间隔改成60分钟",
@@ -4389,7 +4389,7 @@ async def test_r11_1_panel_save_invalidates_pending_turn_check_sidecar(env, monk
     with monkeypatch.context() as patch:
         patch.setattr(extractor, "_call_extractor_llm", _extract_while_panel_saves_ui_lang)
         out_ui = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="promised",
             task="把界面语言改成英文",
             user_text="帮我把界面语言改成英文",
@@ -4421,7 +4421,7 @@ async def test_r11_1_panel_save_invalidates_pending_turn_check_sidecar(env, monk
     with monkeypatch.context() as patch:
         patch.setattr(extractor, "_call_extractor_llm", _extract_while_panel_toggles_screenshot)
         out_shot = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="promised",
             task="关闭截图本地保存",
             user_text="帮我关掉截图本地保存",
@@ -4598,8 +4598,8 @@ async def test_r12_1_concurrent_sidecar_promises_preserve_originating_turn_order
     resume_t2 = asyncio.Event()
     pause_first_read = [True]
 
-    async def _pausing_read_state(spec: Any, lanlan_name: str, *, session_manager: Any = None):
-        state = await orig_read_state(spec, lanlan_name, session_manager=session_manager)
+    async def _pausing_read_state(spec: Any, character_name: str, *, session_manager: Any = None):
+        state = await orig_read_state(spec, character_name, session_manager=session_manager)
         if pause_first_read[0] and spec.key == "proactiveChatInterval":
             pause_first_read[0] = False
             t2_read_done.set()
@@ -4687,8 +4687,8 @@ async def test_r12_1_concurrent_sidecar_promises_preserve_originating_turn_order
     resume_t2_same = asyncio.Event()
     pause_same_read = [True]
 
-    async def _pausing_read_same(spec: Any, lanlan_name: str, *, session_manager: Any = None):
-        state = await orig_read_state(spec, lanlan_name, session_manager=session_manager)
+    async def _pausing_read_same(spec: Any, character_name: str, *, session_manager: Any = None):
+        state = await orig_read_state(spec, character_name, session_manager=session_manager)
         if pause_same_read[0] and spec.key == "proactiveChatInterval":
             pause_same_read[0] = False
             t2_read_done_same.set()
@@ -5013,7 +5013,7 @@ async def test_r12_1_concurrent_sidecar_promises_preserve_originating_turn_order
     assert service.get_settings_write_generation("Lan") == gen6a
 
     tool_auth = await service.handle_self_settings_action(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="zh",
         action="set",
         request="把主动搭话间隔改成 90 秒",
@@ -5304,7 +5304,7 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
     with monkeypatch.context() as patch:
         patch.setattr(env.ledger, "begin_change", _fail_ledger_call)
         res_1a = await service.handle_self_settings_action(
-            lanlan_name="Lan",
+            character_name="Lan",
             lang="zh",
             action="set",
             request="打开字幕",
@@ -5329,7 +5329,7 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
     with monkeypatch.context() as patch:
         patch.setattr(env.ledger, "finalize_change", _fail_ledger_call)
         res_1b = await service.handle_self_settings_action(
-            lanlan_name="Lan",
+            character_name="Lan",
             lang="zh",
             action="set",
             request="打开字幕",
@@ -5359,7 +5359,7 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
     with monkeypatch.context() as patch:
         patch.setattr(env.ledger, "finalize_change", _fail_ledger_call)
         res_1c = await service.handle_self_settings_action(
-            lanlan_name="Lan",
+            character_name="Lan",
             lang="zh",
             action="set",
             request="开启本地保存截图",
@@ -5393,7 +5393,7 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
         res_1d = await service._apply_setting_mutation(
             ui_spec,
             "ja",
-            lanlan_name="Lan",
+            character_name="Lan",
             lang="zh",
             via="card",
             session_manager=env.managers,
@@ -5576,7 +5576,7 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
         audit_origin="user",
     )
     off_res = await service.handle_self_settings_action(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="zh",
         action="set",
         request="关闭主动搭话",
@@ -5623,7 +5623,7 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
     )
     env.mgr.proactive_callbacks.clear()
     out_3_match = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="撤销刚才关闭主动搭话",
         user_text="撤销刚才关闭主动搭话",
@@ -5645,7 +5645,7 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
         audit_origin="user",
     )
     out_3_drift = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="撤销刚才关闭主动搭话",
         user_text="撤销刚才关闭主动搭话",
@@ -5665,7 +5665,7 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
     #    extractor mistakenly outputs a non-default claimed_value matching disk/ledger.
     await env.prefs.asave_ui_language_override("ja")
     ui_ja_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="ui.language",
         target_scope="global",
         risk="medium",
@@ -5680,7 +5680,7 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
     )
     env.mgr.proactive_callbacks.clear()
     out_4_restore_mis = await ss_turn_check.handle_self_settings_turn_check(
-        lanlan_name="Lan",
+        character_name="Lan",
         verdict="claimed_done",
         task="把界面语言从日语恢复成系统默认",
         user_text="把界面语言从日语恢复成系统默认",
@@ -5716,7 +5716,7 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
         env.mgr.proactive_callbacks.clear()
         _mock_extractor_llm(monkeypatch, {"action": "get", "key": key, "value": bad_val})
         out_bad = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="unable",
             task=user_text,
             user_text=user_text,
@@ -5746,7 +5746,7 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
         env.mgr.proactive_callbacks.clear()
         _mock_extractor_llm(monkeypatch, {"action": "get", "key": key, "value": good_val})
         out_ok = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="unable",
             task=user_text,
             user_text=user_text,
@@ -5806,7 +5806,7 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
         res_ui_fail = await service._apply_setting_mutation(
             ui_spec,
             "ja",
-            lanlan_name="Lan",
+            character_name="Lan",
             lang="zh",
             via="card",
             session_manager=env.managers,
@@ -5825,15 +5825,15 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
     # 3. CodeRabbit Minor (4784814830): proactive.mode restore-default fallback when live read fails
     #    MUST reject a 10-key partial rollback dict (no_record) while accepting a full 12-key
     #    PROACTIVE_PRESETS["normal"] dict and named preset string "normal" (recent_ledger_match).
-    async def _fail_proactive_snap(_lanlan_name: str, *, session_manager: Any = None):
+    async def _fail_proactive_snap(_character_name: str, *, session_manager: Any = None):
         return False, None, None
 
-    async def _fail_read_val(_spec: Any, _lanlan_name: str, *, session_manager: Any = None):
+    async def _fail_read_val(_spec: Any, _character_name: str, *, session_manager: Any = None):
         return False, None
 
     # 3a. 10-key partial rollback dict (missing proactiveChatInterval & proactiveVisionInterval) -> no_record
     partial_10_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="proactive.mode",
         target_scope="global",
         risk="low",
@@ -5851,7 +5851,7 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
         )
         env.mgr.proactive_callbacks.clear()
         out_partial = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task="把主动搭话恢复默认",
             user_text="把主动搭话恢复默认",
@@ -5869,7 +5869,7 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
 
     # 3b. Full 12-key PROACTIVE_PRESETS["normal"] dict -> recent_ledger_match
     full_12_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="proactive.mode",
         target_scope="global",
         risk="low",
@@ -5887,7 +5887,7 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
         )
         env.mgr.proactive_callbacks.clear()
         out_full = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task="把主动搭话恢复默认",
             user_text="把主动搭话恢复默认",
@@ -5905,7 +5905,7 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
 
     # 3c. Named preset string "normal" -> recent_ledger_match
     str_normal_rec = await env.ledger.record_change(
-        lanlan_name="Lan",
+        character_name="Lan",
         setting_key="proactive.mode",
         target_scope="global",
         risk="low",
@@ -5923,7 +5923,7 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
         )
         env.mgr.proactive_callbacks.clear()
         out_str = await ss_turn_check.handle_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             verdict="claimed_done",
             task="把主动搭话恢复默认",
             user_text="把主动搭话恢复默认",
@@ -5963,7 +5963,7 @@ async def test_r15_1_cross_server_local_turn_check_lifecycle_and_tool_card_preem
     done_events: list[asyncio.Event] = []
 
     async def _spy_local_turn_check(
-        lanlan_name: str,
+        character_name: str,
         *,
         user_text: str,
         reply_text: str,
@@ -5977,7 +5977,7 @@ async def test_r15_1_cross_server_local_turn_check_lifecycle_and_tool_card_preem
         idx = len(calls)
         calls.append({
             "idx": idx,
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "user_text": user_text,
             "reply_text": reply_text,
             "language": language,
@@ -6031,7 +6031,7 @@ async def test_r15_1_cross_server_local_turn_check_lifecycle_and_tool_card_preem
 
             # 1a: turn end -> renew session must NOT cancel the running local check.
             queue.put_nowait({"type": "user", "data": {"data": "帮我打开悬浮字幕", "input_type": "transcript"}})
-            queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "好的我这就帮你打开悬浮字幕", "isNewMessage": True}})
+            queue.put_nowait({"type": "json", "data": {"type": "assistant_response", "text": "好的我这就帮你打开悬浮字幕", "isNewMessage": True}})
             queue.put_nowait({"type": "system", "data": "turn end"})
             await asyncio.wait_for(started_events[0].wait(), timeout=5.0)
 
@@ -6046,7 +6046,7 @@ async def test_r15_1_cross_server_local_turn_check_lifecycle_and_tool_card_preem
 
             # 1b: turn end -> session end must NOT cancel the running local check.
             queue.put_nowait({"type": "user", "data": {"data": "帮我关闭悬浮字幕", "input_type": "transcript"}})
-            queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "好的我这就帮你关闭悬浮字幕", "isNewMessage": True}})
+            queue.put_nowait({"type": "json", "data": {"type": "assistant_response", "text": "好的我这就帮你关闭悬浮字幕", "isNewMessage": True}})
             queue.put_nowait({"type": "system", "data": "turn end"})
             await asyncio.wait_for(started_events[1].wait(), timeout=5.0)
 
@@ -6060,7 +6060,7 @@ async def test_r15_1_cross_server_local_turn_check_lifecycle_and_tool_card_preem
 
             # 1c: session end hitting cut_off_mid_turn (no preceding turn end) starts local check.
             queue.put_nowait({"type": "user", "data": {"data": "帮我把主动搭话间隔改成 30 秒", "input_type": "transcript"}})
-            queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "好的我这就改成 30 秒", "isNewMessage": True}})
+            queue.put_nowait({"type": "json", "data": {"type": "assistant_response", "text": "好的我这就改成 30 秒", "isNewMessage": True}})
             settle_2 = loop.create_future()
             queue.put_nowait({"type": "system", "data": "session end", "_memory_settlement_done": settle_2})
             await asyncio.wait_for(started_events[2].wait(), timeout=5.0)
@@ -6093,7 +6093,7 @@ async def test_r15_1_cross_server_local_turn_check_lifecycle_and_tool_card_preem
 
     cards.reset_for_tests()
     _, seed_card = cards.create_card(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="zh",
         setting_key="character.voice_id",
         risk="medium",
@@ -6128,7 +6128,7 @@ async def test_r15_1_cross_server_local_turn_check_lifecycle_and_tool_card_preem
 
     sidecar_task = asyncio.create_task(
         service.handle_self_settings_action(
-            lanlan_name="Lan",
+            character_name="Lan",
             lang="zh",
             action="set",
             request="把音色换成 Puck",
@@ -6155,7 +6155,7 @@ async def test_r15_1_cross_server_local_turn_check_lifecycle_and_tool_card_preem
         # abort_if_stale=_is_turn_stale preempts the slot outside slot_lock!
         tool_task = asyncio.create_task(
             service.handle_self_settings_action(
-                lanlan_name="Lan",
+                character_name="Lan",
                 lang="zh",
                 action="set",
                 request="把音色换成 Leda",
@@ -6252,7 +6252,7 @@ async def test_r16_1_ui_lang_sync_compensation_fence_and_prelock_cancel_cleanup(
         res_comp_fail = await service._apply_setting_mutation(
             ui_spec,
             None,
-            lanlan_name="Lan",
+            character_name="Lan",
             lang="zh",
             via="card",
             session_manager=env.managers,
@@ -6271,7 +6271,7 @@ async def test_r16_1_ui_lang_sync_compensation_fence_and_prelock_cancel_cleanup(
         res_comp_ok = await service._apply_setting_mutation(
             ui_spec,
             None,
-            lanlan_name="Lan",
+            character_name="Lan",
             lang="zh",
             via="card",
             session_manager=env.managers,
@@ -6305,7 +6305,7 @@ async def test_r16_1_ui_lang_sync_compensation_fence_and_prelock_cancel_cleanup(
     async with slot_lock:
         task_cancel_own = asyncio.create_task(
             service.handle_self_settings_action(
-                lanlan_name="Lan",
+                character_name="Lan",
                 lang="zh",
                 action="set",
                 request="把音色换成 Puck",
@@ -6347,7 +6347,7 @@ async def test_r16_1_ui_lang_sync_compensation_fence_and_prelock_cancel_cleanup(
     async with slot_lock_2:
         task_cancel_superseded = asyncio.create_task(
             service.handle_self_settings_action(
-                lanlan_name="Lan",
+                character_name="Lan",
                 lang="zh",
                 action="set",
                 request="把音色换成 Puck",
@@ -6375,7 +6375,7 @@ async def test_r16_1_ui_lang_sync_compensation_fence_and_prelock_cancel_cleanup(
 
             # Successor replaces old_card in the same slot before task_cancel_superseded is cancelled.
             _, successor = cards.create_card(
-                lanlan_name="Lan",
+                character_name="Lan",
                 lang="zh",
                 setting_key="character.voice_id",
                 risk="medium",
@@ -6403,3 +6403,380 @@ async def test_r16_1_ui_lang_sync_compensation_fence_and_prelock_cancel_cleanup(
     assert surviving is not None
     assert surviving.question_id == successor.question_id
     assert surviving.target_value == "Leda"
+
+
+@pytest.fixture
+def action_env(env, monkeypatch):
+    from main_logic.role_runtime import composition, runtime
+    from utils.config_manager.reserved_schema import set_reserved
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    profile = {}
+    set_reserved(profile, "character_uid", "a" * 32)
+    env.mgr.character_basic_config = {"Lan": profile}
+    env.mgr.session = object()
+    assert runtime.get_runtime(env.mgr) is not None
+    return env
+
+
+async def _settings_tool(env, call_id, *, action="set", request="subtitles"):
+    from main_logic.role_runtime.execution import capture_tool_action, tool_action
+
+    ticket = capture_tool_action(env.mgr, SimpleNamespace(call_id=call_id), f"self_settings.{action}")
+    token = tool_action.set(ticket)
+    try:
+        return await service.execute_tool_call(
+            character_name="Lan", lang="en", arguments={"action": action, "request": request},
+            raw_user_text=request, session_manager=env.managers, return_result=True,
+        )
+    finally:
+        tool_action.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_after_commit", [False, True])
+async def test_role_settings_redelivered_undo_cannot_revert_two_changes(action_env, monkeypatch, cancel_after_commit):
+    env = action_env
+    for index, value in enumerate((True, False)):
+        _mock_extractor_llm(monkeypatch, {
+            "action": "set", "key": "subtitleEnabled", "value": value, "user_requested_this_change": True,
+        })
+        assert (await _settings_tool(env, f"set-{index}"))["status"] == "applied"
+    _mock_extractor_llm(monkeypatch, {
+        "action": "undo", "key": "subtitleEnabled", "user_requested_this_change": True,
+    })
+    if cancel_after_commit:
+        notified = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def notify(*args, **kwargs):
+            notified.set()
+            await asyncio.wait_for(resume.wait(), 3)
+
+        monkeypatch.setattr(service, "_notify_settings_changed", notify)
+        task = asyncio.create_task(_settings_tool(env, "undo-1", action="undo"))
+        await asyncio.wait_for(notified.wait(), 3)
+        task.cancel()
+        resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        assert (await _settings_tool(env, "undo-1", action="undo"))["status"] == "rolled_back"
+    retry = await _settings_tool(env, "undo-1", action="undo")
+    assert retry["status"] == "stale" and not retry["acted"]
+    assert len(await env.ledger.list_changes()) == 3
+    assert (await env.prefs.aload_global_conversation_settings_snapshot()).settings["subtitleEnabled"] is True
+    assert (await _settings_tool(env, "undo-2", action="undo"))["status"] == "rolled_back"
+
+
+@pytest.mark.asyncio
+async def test_role_settings_declined_card_not_reissued_by_replayed_sidecar(action_env, monkeypatch):
+    env = action_env
+    _mock_extractor_llm(monkeypatch, {
+        "action": "set", "key": "autoMemoryRecallEnabled", "value": False, "user_requested_this_change": True,
+    })
+
+    async def check(event_id, source):
+        return await ss_turn_check.handle_self_settings_turn_check(
+            character_name="Lan", verdict="promised", task="disable automatic recall",
+            user_text="disable automatic recall", event_id=event_id, source_message_ref=source,
+            ledger=env.ledger, config_manager=env.cm,
+        )
+
+    assert (await check("ev-a", "chat_original:1")).action == "card_sent"
+    answer = await cards.answer_card(cards.waiting_rows()[0]["task_id"], choice="deny", session_manager=env.managers)
+    assert answer["outcome"] == cards.DECLINED
+    assert (await check("ev-b", "chat_original:1")).aborted_stale
+    assert cards.waiting_rows() == [] and len(env.mgr.passive_callbacks) == 1
+    assert (await check("ev-c", "chat_original:2")).action == "card_sent"
+    assert not await env.ledger.list_changes()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["send", "waiting", "accepted"])
+async def test_role_settings_confirmation_never_crosses_sessions(action_env, monkeypatch, when):
+    env = action_env
+    _mock_extractor_llm(monkeypatch, {
+        "action": "set", "key": "autoMemoryRecallEnabled", "value": False, "user_requested_this_change": True,
+    })
+    original = env.mgr.websocket.send_json
+
+    async def send(frame):
+        await original(frame)
+        if when == "send" and frame.get("question"):
+            env.mgr.session = object()
+
+    monkeypatch.setattr(env.mgr.websocket, "send_json", send)
+    result = await _settings_tool(env, "card-a")
+    task_id = env.mgr.websocket.sent[0]["task_id"]
+    if when == "send":
+        assert result["status"] == "stale" and not result["acted"]
+        assert env.mgr.websocket.sent[-1]["question"] is None
+    elif when == "waiting":
+        env.mgr.session = object()
+        assert not cards.waiting_rows() and not cards.card_frames_for("Lan")
+    else:
+        original_apply = service._apply_setting_mutation
+
+        async def swap(*args, **kwargs):
+            env.mgr.session = object()
+            return await original_apply(*args, **kwargs)
+
+        monkeypatch.setattr(service, "_apply_setting_mutation", swap)
+    answer = await cards.answer_card(task_id, choice="once", session_manager=env.managers)
+    assert answer["outcome"] == cards.STALE and not answer["success"]
+    assert not await env.ledger.list_changes()
+    assert not env.mgr.proactive_callbacks
+
+
+@pytest.mark.asyncio
+async def test_role_settings_card_survives_ordinary_input_and_only_executes_once(action_env, monkeypatch):
+    from main_logic.role_runtime import runtime
+
+    env = action_env
+    _mock_extractor_llm(monkeypatch, {
+        "action": "set", "key": "autoMemoryRecallEnabled", "value": False, "user_requested_this_change": True,
+    })
+    result = await _settings_tool(env, "card-a")
+    assert result["status"] == "card_sent" and not await env.ledger.list_changes()
+    runtime.interrupt(env.mgr)
+    task_id = cards.waiting_rows()[0]["task_id"]
+    assert (await cards.answer_card(task_id, choice="once", session_manager=env.managers))["outcome"] == cards.ACCEPTED
+    assert (await cards.answer_card(task_id, choice="once", session_manager=env.managers))["outcome"] == cards.STALE
+    assert len(await env.ledger.list_changes()) == 1
+
+
+@pytest.mark.asyncio
+async def test_role_settings_cancelled_before_commit_releases_request(action_env, monkeypatch):
+    env = action_env
+    started = asyncio.Event()
+
+    async def blocked(**kwargs):
+        started.set()
+        await asyncio.sleep(5)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "extract_self_settings_intent", blocked)
+        task = asyncio.create_task(_settings_tool(env, "retry-me"))
+        await asyncio.wait_for(started.wait(), 3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert not await env.ledger.list_changes()
+    _mock_extractor_llm(monkeypatch, {
+        "action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True,
+    })
+    assert (await _settings_tool(env, "retry-me"))["status"] == "applied"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["judge", "extract", "write"])
+@pytest.mark.parametrize("transition", ["renew", "replace", "restart", "reload"])
+async def test_role_settings_pending_promise_survives_only_host_renewal(
+    action_env, monkeypatch, phase, transition,
+):
+    from utils.turn_check import TurnVerdict
+
+    env = action_env
+    mgr = env.mgr
+    mgr.conversation_id = ""
+    mgr._session_generation = 1
+    mgr._turn_context_conversation_started_at = mgr.session_start_time = datetime(2026, 1, 1)
+    original = ss_turn_check.get_live_conversation_id(mgr)
+    loop = asyncio.get_running_loop()
+    mgr.final_swap_task = loop.create_future()
+    if transition != "renew" or phase != "judge":
+        # A previous completed renewal cannot explain a later bare replacement.
+        mgr.final_swap_task.set_result(None)
+
+    def replace_session():
+        mgr.session = object()
+        if transition == "replace":
+            return
+        mgr.session_start_time = datetime(2026, 1, 1, 0, 1)
+        if mgr.final_swap_task.done():
+            mgr.final_swap_task = loop.create_future()
+        mgr.final_swap_task.set_result(None)
+        if transition == "restart":
+            mgr._session_generation += 1
+            mgr._turn_context_conversation_started_at = mgr.session_start_time
+            # Even an explicit ID reused by the new start cannot transfer the promise.
+            mgr.conversation_id = original
+        if transition == "reload":
+            mgr._reload_generation = 1
+        assert ss_turn_check.get_live_conversation_id(mgr) == original
+
+    async def judge(*args):
+        if phase == "judge":
+            replace_session()
+        return TurnVerdict(
+            kind="promised", task="enable subtitles", model_calls=1, scope="settings", raw_scope="settings",
+        )
+
+    def extract(kwargs):
+        if phase == "extract":
+            replace_session()
+        return {
+            "action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True,
+        }, "", False, kwargs["raw_user_text"]
+
+    original_apply = service._apply_setting_mutation
+
+    async def apply(*args, **kwargs):
+        if phase == "write":
+            replace_session()
+        return await original_apply(*args, **kwargs)
+
+    monkeypatch.setattr(ss_turn_check, "judge_turn_with_llm", judge)
+    monkeypatch.setattr(service, "_apply_setting_mutation", apply)
+    _mock_extractor_llm(monkeypatch, extract)
+    outcome = await ss_turn_check.run_local_self_settings_turn_check(
+        character_name="Lan", user_text="enable subtitles", reply_text="I will enable subtitles",
+        llm=object(), ledger=env.ledger, config_manager=env.cm,
+    )
+    applied = transition == "renew" and phase != "write"
+    assert outcome.aborted_stale is not applied
+    assert outcome.action == ("applied" if applied else "")
+    assert len(await env.ledger.list_changes()) == int(applied)
+    assert len(mgr.passive_callbacks) == int(applied)
+    assert not mgr.proactive_callbacks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["judge", "extract"])
+@pytest.mark.parametrize("finish", [
+    "promote", "restart", "reload", "write", "cancel", "timeout", "replace", "swap", "manager", "failed",
+])
+async def test_role_settings_during_provider_promotion(action_env, monkeypatch, phase, finish):
+    from utils.turn_check import TurnVerdict
+
+    env = action_env
+    mgr = env.mgr
+    mgr._session_generation = 1
+    promoted = asyncio.Event()
+    swap = asyncio.get_running_loop().create_future()
+    calls = []
+    now = 100.0
+
+    def promote():
+        nonlocal now
+        if finish == "timeout":
+            now += ss_turn_check.SELF_SETTINGS_TURN_CHECK_TTL_SECONDS - 0.1
+        mgr.final_swap_task = swap
+        mgr.session = object()  # published, but the final TTS/ASR handoff is pending
+        promoted.set()
+
+    async def judge(*args):
+        calls.append("judge")
+        if phase == "judge":
+            promote()
+        return TurnVerdict(
+            kind="promised", task="enable subtitles", model_calls=1, scope="settings", raw_scope="settings",
+        )
+
+    def extract(kwargs):
+        calls.append("extract")
+        if phase == "extract":
+            promote()
+        return {
+            "action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True,
+        }, "", False, kwargs["raw_user_text"]
+
+    monkeypatch.setattr(ss_turn_check, "judge_turn_with_llm", judge)
+    _mock_extractor_llm(monkeypatch, extract)
+    task = asyncio.create_task(ss_turn_check.run_local_self_settings_turn_check(
+        character_name="Lan", user_text="enable subtitles", reply_text="I will enable subtitles",
+        llm=object(), ledger=env.ledger, config_manager=env.cm, clock=lambda: now,
+    ))
+    try:
+        await asyncio.wait_for(promoted.wait(), 3)
+        assert not task.done()
+        assert not await env.ledger.list_changes()
+        if finish == "cancel":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            if finish == "restart":
+                mgr._session_generation += 1
+            elif finish == "reload":
+                mgr._reload_generation = 1
+            elif finish == "write":
+                service.bump_settings_write_generation()
+            elif finish == "replace":
+                mgr.session = object()
+            elif finish == "swap":
+                mgr.final_swap_task = asyncio.get_running_loop().create_future()
+                mgr.final_swap_task.set_result(None)
+            elif finish == "manager":
+                env.managers["Lan"] = _FakeManager("Lan", conversation_id=mgr.conversation_id)
+            if finish == "failed":
+                swap.set_exception(RuntimeError("provider handoff failed"))
+            elif finish != "timeout":
+                swap.set_result(None)
+            outcome = await asyncio.wait_for(task, 3)
+            assert outcome.aborted_stale == (finish != "promote")
+        applied = finish == "promote"
+        assert len(await env.ledger.list_changes()) == int(applied)
+        assert len(mgr.passive_callbacks) == int(applied)
+        assert not mgr.proactive_callbacks
+        assert calls == (["judge", "extract"] if applied or phase == "extract" else ["judge"])
+        if finish in ("cancel", "timeout"):
+            assert not swap.done()
+    finally:
+        if not swap.done():
+            swap.cancel()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_role_settings_one_renewal_cannot_transfer_a_promise_twice(action_env):
+    mgr = action_env.mgr
+    mgr._session_generation = 1
+    promise = ss_turn_check._PendingPromise(mgr, mgr.conversation_id)
+    mgr.session = object()
+    mgr.final_swap_task = asyncio.get_running_loop().create_future()
+    mgr.final_swap_task.set_result(None)
+    assert await promise.ready(time.time(), time.time)
+    assert promise.current()
+    mgr.session = object()
+    assert not await promise.ready(time.time(), time.time)
+
+
+@pytest.mark.asyncio
+async def test_role_settings_sidecar_rechecks_session_after_extraction(action_env, monkeypatch):
+    env = action_env
+
+    def extract(kwargs):
+        env.mgr.session = object()
+        return {
+            "action": "set", "key": "subtitleEnabled", "value": True, "user_requested_this_change": True,
+        }, "", False, kwargs["raw_user_text"]
+
+    _mock_extractor_llm(monkeypatch, extract)
+    outcome = await ss_turn_check.handle_self_settings_turn_check(
+        character_name="Lan", verdict="promised", task="enable subtitles",
+        user_text="enable subtitles", event_id="ev-a", ledger=env.ledger, config_manager=env.cm,
+    )
+    assert outcome.aborted_stale and not outcome.action
+    assert not await env.ledger.list_changes()
+    assert not env.mgr.passive_callbacks and not env.mgr.proactive_callbacks
+
+
+@pytest.mark.asyncio
+async def test_role_settings_read_only_requests_skip_admission(action_env, monkeypatch):
+    from main_logic.role_runtime import actions
+
+    def unexpected_claim(*args, **kwargs):
+        pytest.fail("read-only actions must never claim a write")
+
+    monkeypatch.setattr(actions.Ticket, "claim", unexpected_claim)
+    for action, status in (("list", "listed"), ("get", "got")):
+        result = await service.execute_tool_call(
+            character_name="Lan", lang="en", arguments={"action": action, "request": "subtitleEnabled"},
+            raw_user_text="subtitles", session_manager=action_env.managers, return_result=True,
+        )
+        assert result["status"] == status and not result["acted"]

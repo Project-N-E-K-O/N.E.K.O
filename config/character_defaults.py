@@ -19,9 +19,9 @@ from copy import deepcopy
 from types import MappingProxyType
 
 from .prompts.prompts_chara import (
-    get_lanlan_prompt,
+    get_character_prompt,
     is_default_prompt as is_default_prompt,
-    lanlan_prompt,
+    character_prompt,
 )
 from .application import logger
 
@@ -33,6 +33,75 @@ CONFIG_FILES = [
     'workshop_config.json',
 ]
 
+# What config/characters/<locale>.json shipped before its current text, by position. Save recovery
+# rebuilds the earlier seed from this to recognize a profile nobody edited. When a seed changes,
+# record the replaced value here.
+_EARLIER_SEED_VALUES = {
+    "zh-CN": {
+        ("主人", "档案名"): "碳基生物",
+        ("猫娘", "YUI", "行为特点", 0): "喜欢待在碳基生物身边",
+        ("猫娘", "YUI", "一句话台词"): "哼，盯着碳基生物别乱来的，当然只有本喵啦~",
+    },
+    "zh-TW": {
+        ("主人", "档案名"): "碳基生物",
+        ("猫娘", "YUI", "行為特點", 0): "喜歡待在碳基生物身邊",
+        ("猫娘", "YUI", "一句話台詞"): "哼，盯著碳基生物別亂來的，當然只有本喵啦~",
+    },
+    "en": {
+        ("主人", "档案名"): "Carbon-Based Lifeform",
+        ("猫娘", "YUI", "Behavioral Traits", 0): "Loves staying close to Carbon-Based Lifeform",
+        ("猫娘", "YUI", "Signature Line"): "Hmph, obviously this kitty has to keep an eye on Carbon-Based Lifeform, meow~",
+    },
+    "ja": {
+        ("主人", "档案名"): "炭素生物",
+        ("猫娘", "YUI", "種族"): "猫娘",
+        ("猫娘", "YUI", "行動特徴", 0): "炭素生物のそばにいるのが好き",
+        ("猫娘", "YUI", "行動特徴", 2): "猫娘の好奇心で、周りを観察するのが好き",
+        ("猫娘", "YUI", "一言セリフ"): "ふん、炭素生物が変なことしないよう見てるのは本にゃんだけにゃん〜",
+    },
+    "ko": {
+        ("主人", "档案名"): "탄소 생물",
+        ("猫娘", "YUI", "행동 특징", 0): "탄소 생물 곁에 있는 걸 좋아함",
+        ("猫娘", "YUI", "대사 한마디"): "흥, 탄소 생물이 딴짓하지 않게 지켜보는 건 당연히 이 냥이다냥~",
+    },
+    "ru": {
+        ("主人", "档案名"): "Углеродная форма жизни",
+        ("猫娘", "YUI", "Особенности поведения", 0): "Не отходит от Углеродной формы жизни, хоть и делает вид, что это случайность",
+        ("猫娘", "YUI", "Коронная фраза"): "Хмф, следить, чтобы эта Углеродная форма жизни не натворила глупостей, конечно, должна я, мяу~",
+    },
+    "es": {
+        ("主人", "档案名"): "Forma de Vida Basada en Carbono",
+        ("猫娘", "YUI", "Rasgos de Comportamiento", 0): "Le encanta estar cerca de la Forma de Vida Basada en Carbono",
+        ("猫娘", "YUI", "Frase Característica"): "Hmf, está claro que esta gatita tiene que vigilar a la Forma de Vida Basada en Carbono, miau~",
+    },
+    "pt": {
+        ("主人", "档案名"): "Forma de Vida Baseada em Carbono",
+        ("猫娘", "YUI", "Traços de Comportamento", 0): "Adora ficar perto da Forma de Vida Baseada em Carbono",
+        ("猫娘", "YUI", "Frase Característica"): "Hmf, é claro que esta gatinha precisa ficar de olho na Forma de Vida Baseada em Carbono, miau~",
+    },
+}
+
+
+def get_earlier_seed_characters(locale: str, seed: dict) -> dict | None:
+    """Rebuild the seed an earlier release shipped for ``locale``, or None when there is none."""
+    values = _EARLIER_SEED_VALUES.get(locale)
+    if not values:
+        return None
+    earlier = deepcopy(seed)
+    try:
+        for path, value in values.items():
+            target = earlier
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+    except (KeyError, IndexError, TypeError):
+        # Not the bundled seed this table describes.
+        return None
+    return earlier
+
+
+# Fallback for an existing profile with a missing or damaged user entry. New installs are seeded
+# from config/characters/<locale>.json, so changing the names here would rename existing users.
 DEFAULT_MASTER_TEMPLATE = {
     "档案名": "哥哥",
     "性别": "男",
@@ -40,7 +109,7 @@ DEFAULT_MASTER_TEMPLATE = {
 }
 
 # Default Live2D model name (directory/file stem without extension).
-# DEFAULT_LANLAN_TEMPLATE.live2d.model_path and the 'no Live2D model configured' fallback in main_routers/characters_router.py
+# DEFAULT_CHARACTER_TEMPLATE.live2d.model_path and the 'no Live2D model configured' fallback in main_routers/characters_router.py
 # share this constant to prevent drift. Adding/replacing the default
 # model requires changing only this location.
 DEFAULT_LIVE2D_MODEL_NAME = "yui-lolita"
@@ -50,14 +119,14 @@ DEFAULT_LIVE2D_MODEL_PATH = f"{DEFAULT_LIVE2D_MODEL_NAME}/{DEFAULT_LIVE2D_MODEL_
 # Workshop uploads use this set to recognize models that are not user imports and need not be packaged.
 BUILTIN_LIVE2D_MODEL_NAMES = ("yui-lolita", "yui-origin", "yui-sister")
 
-DEFAULT_LANLAN_TEMPLATE = {
+DEFAULT_CHARACTER_TEMPLATE = {
     "test": {
         "性别": "女",
         "年龄": 15,
         "昵称": "T酱, 小T",
         "_reserved": {
             "voice_id": "",
-            "system_prompt": lanlan_prompt,
+            "system_prompt": character_prompt,
             "avatar": {
                 "model_type": "live2d",
                 "asset_source": "local",
@@ -182,8 +251,8 @@ def get_default_mmd_settings() -> dict:
 
 DEFAULT_CHARACTERS_CONFIG = {
     "主人": deepcopy(DEFAULT_MASTER_TEMPLATE),
-    "猫娘": deepcopy(DEFAULT_LANLAN_TEMPLATE),
-    "当前猫娘": next(iter(DEFAULT_LANLAN_TEMPLATE.keys()), "")
+    "猫娘": deepcopy(DEFAULT_CHARACTER_TEMPLATE),
+    "当前猫娘": next(iter(DEFAULT_CHARACTER_TEMPLATE.keys()), "")
 }
 
 
@@ -281,13 +350,35 @@ def get_character_field_value(payload: object, keys: tuple[str, ...]) -> str:
 
 
 def get_character_nickname(payload: object) -> str:
-    """Read localized nickname from a master or catgirl profile dict."""
+    """Read localized nickname from a master or neko profile dict."""
     return get_character_field_value(payload, CHARACTER_NICKNAME_FIELD_KEYS)
 
 
 def get_character_gender(payload: object) -> str:
-    """Read localized gender from a master or catgirl profile dict."""
+    """Read localized gender from a master or neko profile dict."""
     return get_character_field_value(payload, CHARACTER_GENDER_FIELD_KEYS)
+
+
+def get_character_gender_kind(payload: object) -> str:
+    """Return ``"male"`` / ``"female"`` when the gender field is exactly a shipped value, else ``""``.
+
+    Only the values the localized default profiles write are recognized; free
+    text a user typed instead is never interpreted.
+    """
+    value = get_character_gender(payload).casefold()
+    if not value:
+        return ""
+    for source, kind in (("男", "male"), ("女", "female")):
+        shipped = {source, *(table[source] for table in _VALUE_TRANSLATIONS.values())}
+        if value in {item.casefold() for item in shipped}:
+            return kind
+    return ""
+
+
+def get_shipped_gender_values(language: str) -> tuple[str, str]:
+    """The ``(male, female)`` words the default cards of a full locale code are written with."""
+    table = _VALUE_TRANSLATIONS.get(language) or {}
+    return table.get("男", "男"), table.get("女", "女")
 
 
 def resolve_master_display_name(master_basic_config: object, fallback_name: str = "") -> str:
@@ -362,7 +453,7 @@ def get_localized_default_characters(language: str | None = None) -> dict:
         for char_config in result.get('猫娘', {}).values():
             reserved = char_config.get('_reserved')
             if isinstance(reserved, dict) and 'system_prompt' in reserved:
-                reserved['system_prompt'] = get_lanlan_prompt(language)
+                reserved['system_prompt'] = get_character_prompt(language)
         return result
 
     def translate_value(val):
@@ -382,7 +473,7 @@ def get_localized_default_characters(language: str | None = None) -> dict:
     result['主人'] = localized_master
 
     # Localize the neko template
-    catgirl_data = deepcopy(DEFAULT_LANLAN_TEMPLATE)
+    catgirl_data = deepcopy(DEFAULT_CHARACTER_TEMPLATE)
     localized_catgirl = {}
     for char_name, char_config in catgirl_data.items():
         localized_config = {}
@@ -390,7 +481,7 @@ def get_localized_default_characters(language: str | None = None) -> dict:
             localized_config[key] = translate_value(value)
         reserved = localized_config.get('_reserved')
         if isinstance(reserved, dict) and 'system_prompt' in reserved:
-            reserved['system_prompt'] = get_lanlan_prompt(language)
+            reserved['system_prompt'] = get_character_prompt(language)
         localized_catgirl[char_name] = localized_config
     result['猫娘'] = localized_catgirl
 

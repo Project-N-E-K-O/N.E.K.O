@@ -173,3 +173,148 @@ async def test_explicit_stale_provider_end_preserves_live_connection_and_input()
     assert manager.pending_input_data == pending
     assert live.close_count == 0
     assert manager.sync_message_queue.empty()
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_session_handoff_failure_terminal.py
+# ---------------------------------------------------------------------------
+
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_unsafe_retirement_reports_failure_to_all_waiters(monkeypatch):
+    manager = make_manager()
+    manager._init_session_lifecycle_state()
+    client = manager.session
+    client.allow_close.set()
+    attempts = 0
+    async def fail_once(**kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError('controlled isolation failure')
+    monkeypatch.setattr(manager, '_close_independent_asr', fail_once)
+    ending = manager.request_end_session(by_server=True)
+    record = manager._session_retirements[-1]
+    with pytest.raises(RuntimeError, match='handoff failed'):
+        await asyncio.wait_for(asyncio.shield(ending), 2)
+    assert record.handoff_finished.is_set()
+    assert record.handoff_safe.is_set()
+    assert isinstance(record.handoff_error, RuntimeError)
+    with pytest.raises(RuntimeError, match='handoff failed'):
+        await manager._wait_session_end(ending)
+    manager.send_session_failed = AsyncMock()
+    manager._session_start_circuit_open = True
+    await LLMSessionManager.start_session(manager, manager.websocket, request_id='failed-start')
+    manager.send_session_failed.assert_not_awaited()
+    successor = manager.request_end_session(by_server=True)
+    assert successor is not ending
+    await asyncio.wait_for(asyncio.shield(successor), 2)
+    assert record not in manager._session_retirements
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_session_retirement_dedup.py
+# ---------------------------------------------------------------------------
+
+# Repeated end requests share the retirement accepted for their target.
+
+
+
+from main_logic import cross_server
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_duplicate_memory_end_during_input_lock_wait_runs_callback_once():
+    manager = make_manager()
+    client = manager.session
+    client.allow_close.set()
+    calls = []
+
+    async def callback():
+        calls.append("settled")
+
+    await manager.input_cache_lock.acquire()
+    first = manager.request_end_session(by_server=True, after_memory_settlement=callback)
+    tasks = [first]
+    consumer = None
+
+    async def consume():
+        while True:
+            message = await asyncio.to_thread(manager.sync_message_queue.get)
+            if message is None:
+                return
+            if "_memory_settlement_done" in message:
+                await cross_server._complete_session_end_memory_barrier(message, manager.lanlan_name)
+
+    try:
+        await asyncio.wait_for(client.close_entered.wait(), 1)
+        assert manager.session is None
+        assert manager._session_retirements[0].memory_completion is None
+        second = manager.request_end_session(by_server=True, after_memory_settlement=callback)
+        tasks.append(second)
+        manager.input_cache_lock.release()
+        consumer = asyncio.create_task(consume())
+        await asyncio.wait_for(asyncio.gather(*tasks), 2)
+        assert calls == ["settled"]
+        assert second is first
+    finally:
+        if manager.input_cache_lock.locked():
+            manager.input_cache_lock.release()
+        if consumer is None:
+            consumer = asyncio.create_task(consume())
+        await asyncio.gather(*tasks, return_exceptions=True)
+        manager.sync_message_queue.put(None)
+        await consumer
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_session_end_dedup_intent.py
+# ---------------------------------------------------------------------------
+
+# Duplicate cleanup must still accept a user's cancellation of a waiting start.
+
+
+
+from tests.unit.session_handoff_harness import drain_manager, make_full_manager
+
+
+@pytest.mark.asyncio
+async def test_user_end_during_server_cleanup_abandons_waiting_start(monkeypatch):
+    manager, created, clients = await make_full_manager(monkeypatch)
+    starting = asyncio.create_task(manager.start_session(manager.websocket, request_id="old"))
+    entered, release = asyncio.Event(), asyncio.Event()
+    ending = waiting = None
+
+    async def close_asr():
+        entered.set()
+        await release.wait()
+
+    try:
+        client = await asyncio.wait_for(created.get(), 1)
+        client.allow_connect.set()
+        await starting
+        manager._asr_runtime._asr_session = SimpleNamespace(close=close_asr)
+        manager._asr_runtime._asr_provider = "dummy"
+        manager._asr_runtime._asr_runtime_close_task = None
+        ending = manager.request_end_session(by_server=True)
+        await asyncio.wait_for(entered.wait(), 1)
+        waiting = asyncio.create_task(manager.start_session(manager.websocket, request_id="abandoned"))
+        await asyncio.sleep(0)
+        assert not waiting.done()
+        assert created.empty()
+        # Resource teardown stays idempotent, but the user's end is accepted.
+        assert manager.request_end_session(by_server=False) is ending
+        release.set()
+        await asyncio.wait_for(asyncio.shield(ending), 1)
+        done, _ = await asyncio.wait({waiting}, timeout=0.3)
+        assert waiting in done, "user end was swallowed and the queued start connected"
+        await waiting
+        assert created.empty()
+        assert not any(m.get("request_id") == "abandoned" and m.get("type") == "session_started"
+                       for m in manager.websocket.messages)
+    finally:
+        release.set()
+        await drain_manager(manager, clients, starting, *(t for t in (ending, waiting) if t))

@@ -1,7 +1,11 @@
-import {readFile} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {test} from 'node:test';
+import testUtils from '../../static/app-part-test-utils.cjs';
+import flatDomains from '../helpers/flat-domain-source.cjs';
+
+const { readMigratedPartSource } = testUtils;
+const { flatDomainScript } = flatDomains;
 let completed = false;
 process.on('exit', () => {
     if (!completed) {
@@ -9,7 +13,7 @@ process.on('exit', () => {
         process.exitCode = 1;
     }
 });
-const code = await readFile(new URL('../../static/app/app-screen-inspection.js', import.meta.url),'utf8');
+const code = readMigratedPartSource('static/app/app-screen-inspection.js', { transpile: true, format: 'esm' });
 const {handleScreenInspection: run} = await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
 global.WebSocket = {OPEN:1};
 function fixture() {
@@ -233,7 +237,7 @@ for (const [width,height,iccBytes] of [[7680,4320,0],[1920,1080,0],[7680,4320,80
 // Legacy Linux bridges must use the shared portal-risk inference.
 {
     const f=fixture(); delete window.electronDesktopCapturer.sourceEnumerationMayPrompt;
-    const helpers=await readFile(new URL('../../static/app/desktop-capture-provider.js',import.meta.url),'utf8');
+    const helpers = flatDomainScript('static/app/desktop-capture-provider.js');
     const savedNavigator=Object.getOwnPropertyDescriptor(globalThis,'navigator');
     Object.defineProperty(globalThis,'navigator',{configurable:true,value:{userAgent:'Linux'}});
     try {
@@ -452,8 +456,8 @@ for (const setup of ['restricted', 'remembered', 'window-op', 'empty']) {
 console.log('Frontend gate, mask and backend fallback scenarios passed');
 
 // Load the real source-selection and manual-sharing module for cross-module contracts.
-const appScreenCode = await readFile(new URL('../../static/app/app-screen.js', import.meta.url), 'utf8');
-const providerCode = await readFile(new URL('../../static/app/desktop-capture-provider.js', import.meta.url), 'utf8');
+const appScreenCode = flatDomainScript('static/app/app-screen.js');
+const providerCode = flatDomainScript('static/app/desktop-capture-provider.js');
 function sharingFixture({prompting = false, storage = {}, sources} = {}) {
     const f = fixture();
     const values = new Map(Object.entries(storage));
@@ -813,5 +817,52 @@ await test('a cached-only picker stream that ends sends the invalidate notice', 
     assert.equal(f.state.screenCaptureStream, null);
     assert.equal(f.sent.filter(m => m.action === 'proactive_vision_invalidate').length, 1);
     assert.equal(f.sent.filter(m => m.action === 'screen_share_stopped').length, 0);
+});
+await test('1B-B1c isolated-partition screen inspection trusts NekoSettingsStore + sharedSwitchRevokedElsewhere over stale localStorage', async () => {
+    const prevStorage = global.localStorage;
+    try {
+        let storeVision = true;
+        let revoked = false;
+        global.localStorage = {
+            getItem: (k) => (k === 'project_neko_settings' ? JSON.stringify({ proactiveVisionChatEnabled: false }) : null),
+        };
+        const installStoreAndAppSettings = () => {
+            window.NekoSettingsStore = {
+                get: (k) => (k === 'proactiveVisionChatEnabled' ? storeVision : undefined),
+            };
+            window.appSettings = {
+                sharedSwitchRevokedElsewhere: (k) => k === 'proactiveVisionChatEnabled' && revoked,
+            };
+            window.appScreen = {
+                fetchBackendScreenshot: async () => ({ dataUrl: 'data:image/jpeg;base64,backend-ok' }),
+            };
+            delete window.electronDesktopCapturer;
+        };
+
+        const f = fixture();
+        installStoreAndAppSettings();
+        f.state.proactiveVisionChatEnabled = true;
+        await run({ operation: 'overview', request_id: 'b1c-store-true' }, f.state, f.socket);
+        assert.equal(f.sent[0].success, true, 'store=true & !revoked must allow inspection even if isolated localStorage is stale false');
+
+        storeVision = false;
+        const fOff = fixture();
+        installStoreAndAppSettings();
+        fOff.state.proactiveVisionChatEnabled = true;
+        await run({ operation: 'overview', request_id: 'b1c-store-false' }, fOff.state, fOff.socket);
+        assert.equal(fOff.sent[0].success, false, 'store=false must reject inspection');
+        assert.equal(fOff.sent[0].error, 'disabled');
+
+        storeVision = true;
+        revoked = true;
+        const fRevoked = fixture();
+        installStoreAndAppSettings();
+        fRevoked.state.proactiveVisionChatEnabled = true;
+        await run({ operation: 'overview', request_id: 'b1c-revoked' }, fRevoked.state, fRevoked.socket);
+        assert.equal(fRevoked.sent[0].success, false, 'sharedSwitchRevokedElsewhere=true must reject inspection');
+        assert.equal(fRevoked.sent[0].error, 'disabled');
+    } finally {
+        if (prevStorage === undefined) delete global.localStorage; else global.localStorage = prevStorage;
+    }
 });
 completed = true;

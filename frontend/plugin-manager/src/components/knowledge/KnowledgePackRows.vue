@@ -10,6 +10,9 @@
       <template v-if="lineOf(pack)" #sub>{{ lineOf(pack) }}</template>
       <template #meta>
         <span class="pack-row__meta">
+          <span v-if="updates?.running[pack.pack_id]">{{ t('knowledge.updatingPack') }}</span>
+          <el-button v-else-if="updates?.find(pack.pack_id)" class="pack-row__switch" link type="primary"
+            @click.stop="updates.manual(pack.pack_id)">{{ t(updates.failed[pack.pack_id] ? 'common.retry' : 'knowledge.availableUpdates') }}</el-button>
           <StateDot v-if="stateOf(pack)" :kind="stateOf(pack)!.kind" :text="stateOf(pack)!.text" :title="stateOf(pack)!.hint" />
           <span class="pack-row__count">{{ countOf(pack) }}</span>
         </span>
@@ -31,8 +34,10 @@
 
 <script setup lang="ts">
 /** Presentation only: admission and consent stay on the page (views/KnowledgeManager.vue). */
+import { useKnowledgeUpdates } from '@/composables/useKnowledgeUpdates'
 import { useI18n } from 'vue-i18n'
 import type { KnowledgePack } from '@/api/knowledge'
+import { vectorModelIssue } from '@/utils/knowledgeDisplay'
 import ListRow from '@/components/console/ListRow.vue'
 import StateDot, { type StateKind } from '@/components/console/StateDot.vue'
 import { useKnowledgeWords } from './words'
@@ -40,6 +45,7 @@ import { useKnowledgeWords } from './words'
 defineProps<{ packs: readonly KnowledgePack[]; pendingPacks: ReadonlySet<string> }>()
 const emit = defineEmits<{ enabled: [pack: KnowledgePack, enabled: boolean]; 'open-pack': [pack: KnowledgePack] }>()
 const { t } = useI18n()
+const updates = useKnowledgeUpdates()
 const { w } = useKnowledgeWords()
 
 const nameOf = (pack: KnowledgePack) => pack.source?.name || pack.pack_id
@@ -54,6 +60,8 @@ function lineOf(pack: KnowledgePack): string {
 function stateOf(pack: KnowledgePack): { kind: StateKind; text: string; hint?: string } | null {
   if (pack.broken) return { kind: 'error', text: t('knowledge.brokenTag') }
   if (pack.retained) return null
+  const issue = vectorModelIssue(pack.vector_state)
+  if (issue) return { kind: pack.vector_state === 'model_disabled' ? 'off' : 'error', text: t(issue.label), hint: t(issue.hint) }
   const index = t('knowledge.vectorCounts', { ready: pack.chunks_ready, total: pack.chunks_total })
   if (pack.vector_state === 'building') return { kind: 'update', text: t('knowledge.vectorBuilding'), hint: index }
   if (pack.vector_state === 'partial') return { kind: 'wait', text: t('knowledge.vectorPartial'), hint: index }

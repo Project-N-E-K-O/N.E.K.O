@@ -291,7 +291,7 @@ async def test_keyword_recall_never_returns_cold_text(canary):
     with p1, p2, p3, p4:
         for query in queries:
             outputs.append(await hybrid_recall(
-                lanlan_name=NAME, query=query, fact_store=canary.fs,
+                character_name=NAME, query=query, fact_store=canary.fs,
                 reflection_engine=canary.re, config_manager=canary.cm,
                 persona_manager=canary.pm,
             ))
@@ -313,7 +313,7 @@ async def test_recall_by_time_never_returns_cold_text(canary):
 
     outputs = [
         await recall_by_time(
-            lanlan_name=NAME, time_spec=spec, fact_store=canary.fs,
+            character_name=NAME, time_spec=spec, fact_store=canary.fs,
             reflection_engine=canary.re,
         )
         for spec in ("2026-05-01", "2025-01-01")
@@ -356,7 +356,7 @@ async def test_passive_retrieval_context_never_shows_cold_text(canary):
          patch("memory.stop_names.collect_stop_names", return_value=[]):
         for text in (TEXT_COLD, TEXT_LEGACY, TEXT_REFL_COLD, TEXT_PERSONA_COLD, TEXT_LIVE):
             results.append(await mtc.amemory_turn_context(
-                lanlan_name=NAME, text=text, fact_store=canary.fs,
+                character_name=NAME, text=text, fact_store=canary.fs,
                 reflection_engine=canary.re, persona_manager=canary.pm,
                 config_manager=canary.cm, budget_ms=2000, language="zh",
             ))

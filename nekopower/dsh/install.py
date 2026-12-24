@@ -28,8 +28,11 @@ it lives below one directory in the data root::
     ├─ bin/                   ``neko-dsh-plugin``, the command a task agent
     │                         adds plugins with (``plugin_command``)
     ├─ pnpm/                  the pnpm that adds plugins (``pnpm.py``), and its store
-    ├─ plugins.json           the plugins the user confirmed (``plugins.py``)
-    └─ settings.json          which runtime task agents use (``PREFERENCES``)
+    └─ plugins.json           the plugins the user confirmed (``plugins.py``)
+
+(A ``settings.json`` there is an earlier build's, which kept in it whether dsh
+took new work. It is not read: that is the host's to know,
+``nekopower.host.runtime_settings``.)
 
 One exact version is used (``DSH_VERSION``): dsh is a developer preview whose
 releases break compatibility. The program is one file of a PyPI release, a
@@ -69,9 +72,6 @@ from utils.asyncio_executor import to_thread_through_cancellation
 
 logger = logging.getLogger(__name__)
 
-# What ``settings.json`` may say under "use": dsh whenever it is installed, or
-# the built-in runtime although it is.
-PREFERENCES: tuple[str, ...] = ("auto", "builtin")
 INSTALLED_FILE = "installed.json"
 # Where the program lies inside the release file.
 _ARCHIVE_PREFIX = "deepseek_harness_runtime/runtime/"
@@ -154,9 +154,6 @@ class DshInstallation:
     def home(self) -> Path:
         return self.root() / "home"
 
-    def settings_file(self) -> Path:
-        return self.root() / "settings.json"
-
     # -- state ------------------------------------------------------------
 
     def _executable(self) -> Path | None:
@@ -192,7 +189,7 @@ class DshInstallation:
         """Blocking: return what a dsh process is started with; raises ``DshUnavailable``."""
         executable = self._executable()
         if executable is None:
-            raise DshUnavailable("dsh is not installed")
+            raise DshUnavailable("DSH is not installed")
         home = self.home()
         home.mkdir(parents=True, exist_ok=True)
         from nekopower.dsh.plugin_command import write_command
@@ -204,29 +201,6 @@ class DshInstallation:
             logger.warning("could not write the command that adds dsh plugins", exc_info=True)
             path = ()
         return DshLaunch(executable=executable, home=home, path=path, registry=self.root() / REGISTRY_FILE)
-
-    def preference(self) -> str:
-        """Blocking: return which runtime the user wants task agents to use."""
-        try:
-            data = json.loads(self.settings_file().read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return PREFERENCES[0]
-        value = data.get("use") if isinstance(data, dict) else None
-        return value if value in PREFERENCES else PREFERENCES[0]
-
-    def set_preference(self, value: str) -> None:
-        """Blocking: store which runtime task agents use; raises ValueError for an unknown one."""
-        if value not in PREFERENCES:
-            raise ValueError(f"unknown runtime preference {value!r}")
-        path = self.settings_file()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"use": value}), encoding="utf-8")
-        os.replace(temporary, path)
-
-    def wanted(self) -> bool:
-        """Blocking: return whether new commissions are to run on dsh: installed, and not switched off."""
-        return self.installed() and self.preference() == "auto"
 
     def status(self) -> dict[str, Any]:
         """Blocking: return what a page about the runtime shows."""
@@ -255,8 +229,6 @@ class DshInstallation:
             "downloading": progress is not None,
             "downloaded_bytes": progress[0] if progress is not None else None,
             "last_error": self._last_error,
-            "preference": self.preference(),
-            "in_use": installed and self.preference() == "auto",
         }
 
     def plugins(self) -> list[dict[str, Any]]:
@@ -331,7 +303,7 @@ class DshInstallation:
             # Both may read files (the system's version, the storage settings).
             tag = await asyncio.to_thread(platform_tag)
             if tag is None:
-                raise DshUnavailable("dsh is not released for this platform")
+                raise DshUnavailable("DSH is not released for this platform")
             root = await asyncio.to_thread(self.root)
             wheel = DSH_WHEELS[tag]
             # From here on it counts as downloading, till the ``finally`` below.
@@ -353,7 +325,7 @@ class DshInstallation:
                 raise
             except Exception as exc:  # noqa: BLE001 - told to whoever asked, with the reason
                 self._last_error = f"{type(exc).__name__}: {exc}"
-                raise DshUnavailable(f"dsh could not be installed: {self._last_error}") from exc
+                raise DshUnavailable(f"DSH could not be installed: {self._last_error}") from exc
             finally:
                 self._progress = None
                 await to_thread_through_cancellation(_remove, archive)

@@ -44,7 +44,7 @@ import time
 from pathlib import Path
 from typing import Annotated, Any
 
-import httpx
+import httpx2 as httpx
 from pydantic import Field
 
 from tests.nekobox import keys, loops, paths, records, runctl, snapshots

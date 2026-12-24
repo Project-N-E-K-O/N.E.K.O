@@ -6,6 +6,10 @@ import pytest
 
 from main_routers import pages_router
 
+from tests.static_app_parts import resolve_migrated_part_path
+
+
+from tests.support.shell_template import expand_init_domains
 
 ROOT = Path(__file__).resolve().parents[2]
 DRAWING_GUESS_TEMPLATE = ROOT / "templates" / "drawing_guess.html"
@@ -279,8 +283,8 @@ def test_drawing_guess_static_route_contract():
     assert "var GAME_TYPE = 'drawing_guess';" in script
     assert "ROUND_API" not in script
     assert "ROUTE_API" not in script
-    assert "lanlan_name: queryLanlan || ''" in html
-    assert "lanlan_name: queryLanlan || 'drawing_guess_demo'" not in html
+    assert "lanlan_name: queryCharacterName || ''" in html
+    assert "lanlan_name: queryCharacterName || 'drawing_guess_demo'" not in html
     assert "source: 'drawing_guess_demo'" not in html
     assert "source: 'drawing_guess_demo'" not in script
     assert "client.avatar.getCurrentCharacter()" in script
@@ -403,10 +407,15 @@ def test_drawing_guess_static_route_contract():
     assert 'id="model-y-control"' not in html
     assert 'id="model-reset-control"' in html
     assert "/static/live2d/live2d-core.js" in html
-    assert html.index('/static/avatar/avatar-ui-buttons/core.js') < html.index('/static/vrm/vrm-init.js')
-    assert html.index('/static/avatar/avatar-ui-buttons/methods-state-and-cleanup.js') < html.index('/static/mmd/mmd-init.js')
-    assert "/static/app/app-state.js" in html
-    assert "/static/app/app-audio-playback.js" in html
+    assert (
+        html.index("/static/dist/app-shell/neko-avatar-buttons-base.iife.js")
+        < html.index('data-init-domain="avatar-ui-buttons-base"')
+        < html.index("/static/vrm/vrm-init.js")
+    )
+    assert html.index('data-init-domain="avatar-ui-buttons-base"') < html.index("/static/mmd/mmd-init.js")
+    assert "/static/dist/app-shell/neko-drawing-guess.iife.js?v=" in html
+    expanded = expand_init_domains(html)
+    assert expanded.index("neko-drawing-guess.iife.js") < expanded.index('data-init-domain="app-state"') < expanded.index('data-init-domain="app-audio-playback"')
     assert "/static/live2d/live2d-emotion.js" in html
     assert "/static/live2d/live2d-interaction.js" in html
     assert "/static/live2d/live2d-model.js" in html
@@ -587,7 +596,7 @@ def test_drawing_guess_static_route_contract():
     # (COMMAND_TIMEOUT_MS, which only begins once the command arrives) plus
     # the reply's way back, or the SDK rejects before a start_pending reply can
     # land and the catch reports a failure.
-    host_bridge = (ROOT / "static" / "app" / "app-game-voice-control.js").read_text(encoding="utf-8")
+    host_bridge = resolve_migrated_part_path(ROOT / "static" / "app" / "app-game-voice-control.js").read_text(encoding="utf-8")
     host_wait = int(re.search(r"var COMMAND_TIMEOUT_MS = (\d+);", host_bridge).group(1))
     toggle_budget = int(script.split("client.voice.toggle({ timeoutMs: ", 1)[1].split(" ", 1)[0])
     assert toggle_budget >= host_wait + 2000, (toggle_budget, host_wait)
@@ -807,7 +816,7 @@ def test_drawing_guess_static_route_contract():
     assert "stopThinkingEventMessage()" in script
     assert "setChatPlaceholder('drawingGuess.input.summaryPlaceholder'" in script
     assert "startCountdown(ROUND_FALLBACK_SECONDS, handleAiGuessTimeout)" in script
-    assert "postVisionGuess('', { first_guess: true, image_data_url: commandImage })" in script
+    assert "postVisionGuess('', { first_guess: true, isUserReply: manual, image_data_url: commandImage })" in script
     assert "if (!manual) {\n        setPhase('ai_guessing');\n        settleAiGuessTimeout();" in script
     assert "function addAiGuessOutcomeMessage" in script
     assert "drawingGuess.messages.aiGuessCorrect" in script
@@ -823,7 +832,7 @@ def test_drawing_guess_static_route_contract():
     assert "persistCurrentUserCanvasSnapshot();\n    setPhase('summary');" in script
     assert "state.pendingSupplementImage = commandImage" in script
     assert "boundedVisionCommandImage(imageDataUrl) || captureVisionCommandImage()" in script
-    assert "postVisionGuess('', { supplement: true, image_data_url: commandImage })" in script
+    assert "postVisionGuess('', { supplement: true, isUserReply: true, image_data_url: commandImage })" in script
     assert "state.pendingSupplementGuess = true" in script
     assert "scheduleNextRandomAiGuess()" in script
     assert "state.pendingAutoGuess = true" in script

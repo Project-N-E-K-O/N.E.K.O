@@ -194,7 +194,8 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
       }
       try {
         // Bound the whole queue of pending writes as well as each preference request.
-        await waitForSharedRequest(ensureDownloadPreferences(), AbortSignal.timeout(8000))
+        // Initialization can read, seed and save in sequence. Each request has its own 8 s timeout.
+        await waitForSharedRequest(ensureDownloadPreferences(), AbortSignal.timeout(30000))
       } catch {
         ElMessage.error(t('mirrorSource.saveFailed'))
         return
@@ -231,8 +232,7 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
           ElMessage.warning(t('market.confirmationChanged'))
           options.onPlanChanged(context)
         } else {
-          ElMessage.error(code === 'market_install_conflict'
-            ? t('market.installAlreadyRunning') : await resolveApiErrorMessage(data))
+          ElMessage.error(await resolveApiErrorMessage(data))
         }
         return
       }

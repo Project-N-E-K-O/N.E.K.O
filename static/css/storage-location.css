@@ -138,8 +138,8 @@ body.storage-location-modal-open {
 }
 
 :root .storage-location-close svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   display: block;
   pointer-events: none;
 }
@@ -239,6 +239,15 @@ body.storage-location-modal-open {
   border-radius: 50%;
   background: var(--sl-warn);
   box-shadow: 0 0 0 3px var(--sl-warn-soft);
+}
+
+.storage-location-banner,
+.storage-location-progress-label,
+.storage-location-completion-skipped {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .storage-location-banner[hidden] {
@@ -414,6 +423,7 @@ body.storage-location-modal-open {
   font-family: var(--sl-font);
   color: var(--sl-ink-3);
   opacity: 1;
+  text-overflow: ellipsis;
 }
 
 :root .storage-location-input:hover:not(:disabled),
@@ -833,6 +843,8 @@ body.storage-location-modal-open {
 
 .storage-location-completion-skipped {
   display: flex;
+  max-height: 42vh;   /* 清理旧数据没清完时的说明最长，俄语、西语有十几行 */
+  overflow-y: auto;
   align-items: flex-start;
   gap: 8px;
   margin: 0;

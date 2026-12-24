@@ -27,7 +27,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 
 from main_logic.visit.spool import VisitSpool, new_state
 from main_logic.visit.subjects import (

@@ -21,13 +21,15 @@
     // 命中的字离开头太远时，结果里从它前面这么多个字开始摆
     const SNIPPET_LEAD = 12;
     const SVG_NS = 'http://www.w3.org/2000/svg';
-    const ICONS = {
-        search: ['M4.5 11a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0', 'M16 16l4.5 4.5'],
-        sliders: ['M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1', 'M13 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0', 'M7 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0', 'M15 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0'],
-        calendar: ['M7 5.5h10a3 3 0 0 1 3 3V17a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V8.5a3 3 0 0 1 3-3Z', 'M4 10.3h16M8.5 3.5v4M15.5 3.5v4'],
-        close: ['M7 7l10 10M17 7L7 17'],
-        left: ['M14.5 6l-6 6 6 6'],
-        right: ['M9.5 6l6 6-6 6'],
+    // 这一页签用到的图标在登记表（static/avatar/avatar-ui-icons.js）里的名字；调用处沿用原来的叫法
+    const ICON_NAMES = {
+        search: 'search',
+        sliders: 'sliders',
+        calendar: 'calendar',
+        close: 'x',
+        left: 'chev-left',
+        right: 'chev-right',
+        caret: 'chev-down',
     };
 
     let panelEl = null;
@@ -121,26 +123,28 @@
         return node;
     }
 
-    function icon(name) {
+    // 图标走登记表；登记表还没加载时先放占位，登记表加载完自己填
+    function icon(name, className) {
+        const registryName = ICON_NAMES[name] || name;
+        const cls = 'nk-icon--sm' + (className ? ' ' + className : '');
+        if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+            return window.NekoIcons.create(registryName, { className: cls });
+        }
         const svg = document.createElementNS(SVG_NS, 'svg');
         svg.setAttribute('viewBox', '0 0 24 24');
-        svg.setAttribute('class', 'nk-icon nk-icon--sm');
+        svg.setAttribute('class', 'nk-icon ' + cls);
         svg.setAttribute('aria-hidden', 'true');
-        ICONS[name].forEach(function (d) {
-            const path = document.createElementNS(SVG_NS, 'path');
-            path.setAttribute('d', d);
-            svg.appendChild(path);
-        });
+        svg.setAttribute('data-nk-icon', registryName);
         return svg;
     }
 
-    // 只有字和一个小箭头的入口：「回到最近 ›」「读这一整天 ›」
+    // 只有字和一个小箭头的入口：「回到最近 ›」「读这一整天 ›」（箭头是登记表 chev-right）
     function link(label, onClick, className) {
         return el('button', {
             type: 'button',
             className: 'history-link' + (className ? ' ' + className : ''),
             onClick: onClick,
-        }, [el('span', { textContent: label })]);
+        }, [el('span', { textContent: label }), icon('right', 'history-link-arrow')]);
     }
 
     function setLabel(node, text) {
@@ -699,7 +703,7 @@
                         othersOpen = !othersOpen;
                         paintDays();
                     },
-                }, [el('span', { textContent: htr('otherCharacters', '翻翻别的角色的') })]),
+                }, [el('span', { textContent: htr('otherCharacters', '翻翻别的角色的') }), icon('caret', 'history-caret')]),
                 !othersOpen ? null : el('ul', { className: 'history-others-list' }, others.map(function (name) {
                     return el('li', {}, [el('button', {
                         type: 'button',
@@ -818,7 +822,7 @@
                 'data-toc': 'older',
                 'aria-busy': feed.busy ? 'true' : 'false',
                 onClick: function () { if (!feed.busy) readOn(); },
-            }, [el('span', { textContent: olderText(feed.busy) })]));
+            }, [el('span', { textContent: olderText(feed.busy) }), icon('caret', 'history-caret')]));
         }
         const top = list.scrollTop;
         const left = list.scrollLeft;

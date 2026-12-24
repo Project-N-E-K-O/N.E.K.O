@@ -160,6 +160,79 @@ def test_grep_respects_gitignore_inside_a_git_work_tree(tmp_path: Path) -> None:
     assert {m.path.replace(os.sep, "/") for m in matches} == {"src/app.py"}
 
 
+def _sessions_tree(root: Path) -> tuple[Path, set[str], set[str]]:
+    """Sessions as the host keeps them (one as it did before there were channels), each file saying VALUE; the one that searches, its files, and the others' records."""
+    from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
+    from nekopower.host.paths import HostPaths
+    from nekopower.runtime.session_space import RECORD_FILES
+
+    paths = HostPaths(root / "nekopower")
+    own = paths.session_dir("0a", "Shop")
+    others = [paths.session_dir("0b", "Shop"), paths.session_dir("0c"), paths.dialogue_session_dir("0d")]
+    others += [paths.root() / "task_agents" / "dialogue" / "0f", paths.side_ask_temp_dir() / "neko-sideask-1f"]
+    # All a session keeps of itself, one of them while it is being written, and its journal.
+    records = ["transcript.jsonl", *sorted(RECORD_FILES - {"transcript.jsonl"}), "acp-session.json.0a1b.tmp", f"{JOURNAL_DIR_NAME}/c-8-text.txt"]
+    # Of the names of a record, where no session keeps one: among the files it works on, in its output, elsewhere.
+    plain = [f"work/{records[0]}", f"work/{JOURNAL_DIR_NAME}/monday.txt", f"outputs/{records[0]}", "outputs/1.txt", "plan.md", "tasks.json"]
+    elsewhere = [root / "sessions" / "0e" / records[0], root / "task_agents" / JOURNAL_DIR_NAME / "tuesday.txt"]
+    elsewhere.append(paths.root() / "task_agents" / "projects" / "Shop" / JOURNAL_DIR_NAME / "wednesday.txt")
+    seen = [own / name for name in (*records, *plain)] + [other / name for other in others for name in plain] + elsewhere
+    kept = [other / name for other in others for name in records]
+    for path in (*seen, *kept):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("VALUE" + chr(10), encoding="utf-8")
+    return own, {path.relative_to(root).as_posix() for path in seen}, {path.relative_to(root).as_posix() for path in kept}
+
+
+@pytest.mark.parametrize("in_git", [False, True])
+def test_grep_further_up_leaves_out_the_records_of_other_sessions_and_nothing_else(tmp_path: Path, in_git: bool) -> None:
+    own, seen, kept = _sessions_tree(tmp_path)
+    if in_git:
+        if search.shutil.which("git") is None:
+            pytest.skip("git is not installed")
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
+
+    def found(root: Path, own_session: Path | None = own) -> set[str]:
+        matches = search.grep_files(
+            root, regex.compile("VALUE"), None, tmp_path, _budget(), case_insensitive_globs=False, own_session=own_session
+        )
+        return {match.path.replace(os.sep, "/") for match in matches}
+
+    assert found(tmp_path) == seen
+    # From any directory on the way down, too: what a path is told by may lie above it.
+    for below in ("nekopower/task_agents", "nekopower/task_agents/projects/Shop/sessions", "nekopower/task_agents/projects/Shop/sessions/0b"):
+        assert found(tmp_path / below) == {path for path in seen if path.startswith(f"{below}/")}
+    assert found(own.parent / "0b" / "journal") == set()
+    assert found(own / "journal") == {(own / "journal" / "c-8-text.txt").relative_to(tmp_path).as_posix()}
+    if os.path.normcase("A") == "a":
+        # As it is written where case does not count.
+        written = Path(str(tmp_path / "nekopower").upper()) / "TASK_AGENTS"
+        assert len(found(written)) == len([path for path in seen if path.startswith("nekopower/task_agents/")])
+    # Kept as one was before there were channels, its own record is found as well.
+    old = tmp_path / "nekopower/task_agents/dialogue/0f"
+    assert found(old, old) == {path for path in seen | kept if path.startswith("nekopower/task_agents/dialogue/0f/")}
+    # Searched by none of them: the first is another one as well.
+    assert found(tmp_path, None) == seen - {path.replace("/0b/", "/0a/") for path in kept}
+    # Their names are listed as ever: listing reads no file.
+    listed = {path.relative_to(tmp_path).as_posix() for path in search.glob_files(tmp_path, "**/*", _budget(), case_insensitive=False)}
+    assert seen | kept <= listed
+
+
+def test_the_records_of_a_session_are_named_as_the_host_names_them() -> None:
+    from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
+    from nekopower.acp.provider import NOTE_FILE
+    from nekopower.host.paths import ACP_SESSION_NAME, DSH_SESSION_NAME, SYSTEM_SNAPSHOT_NAME, TRANSCRIPT_NAMES
+    from nekopower.runtime import session_space
+    from nekopower.runtime.precompact import PRECOMPACT_FILE
+
+    assert ACP_SESSION_NAME == NOTE_FILE
+    copied = f"{TRANSCRIPT_NAMES[0]}.partial"
+    assert session_space.RECORD_FILES == {
+        *TRANSCRIPT_NAMES, copied, PRECOMPACT_FILE, SYSTEM_SNAPSHOT_NAME, DSH_SESSION_NAME, ACP_SESSION_NAME,
+    }
+    assert session_space.JOURNAL_DIRECTORY == JOURNAL_DIR_NAME
+
+
 def test_grep_caps_inline_matches_and_long_lines(tmp_path: Path) -> None:
     matches = [search.GrepMatch("a.txt", n, f"hit {n}") for n in range(1, 301)]
     text = search.format_grep_output(matches, tmp_path / "full.txt")
@@ -640,7 +713,7 @@ async def test_a_direct_request_is_checked_and_pinned_whatever_the_environment_s
             return "127.0.0.1"
 
         monkeypatch.setattr(web, "resolve_public", checked_address)
-        import httpx
+        import httpx2 as httpx
 
         build_context = httpx.create_ssl_context
         context_options: list[dict] = []

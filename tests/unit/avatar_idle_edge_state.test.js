@@ -5,6 +5,10 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
+const {
+    readAvatarPartSource,
+    extractFunctionSource
+} = require(path.join(projectRoot, 'tests/frontend/_avatar_base_vm_helper.cjs'));
 const dragSourcePath = 'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js';
 const journeySourcePath = 'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js';
 const edgeClasses = [
@@ -19,6 +23,15 @@ const edgeClasses = [
 ];
 
 function readFunction(relativePath, name) {
+    if (relativePath.startsWith('static/avatar/avatar-ui-buttons/')) {
+        const source = readAvatarPartSource(path.basename(relativePath), { repoRoot: projectRoot });
+        const extracted = extractFunctionSource(source, name);
+        assert.doesNotThrow(
+            () => new vm.Script(`${extracted}\nvoid ${name};`),
+            `invalid extracted function ${name}`
+        );
+        return extracted;
+    }
     const source = fs.readFileSync(path.join(projectRoot, relativePath), 'utf8');
     const start = source.indexOf(`function ${name}`);
     assert.notEqual(start, -1, `missing function ${name}`);
@@ -299,6 +312,7 @@ function createDragEndHarness({ transferredAnchor = '' } = {}) {
         '_dispatchNekoIdleCat1EdgePeekAfterDragObservation',
         '_scheduleNekoIdleCat1JourneySyncForContainer'
     ]);
+    vm.runInContext(readFunction(journeySourcePath, 'observeIdleChatSurfaces'), context);
     vm.runInContext(readFunction(journeySourcePath, '_ensureNekoIdleReturnPresentationBridge'), context);
     vm.runInContext('_ensureNekoIdleReturnPresentationBridge()', context);
     context.targetContainer = fixture.container;
@@ -503,6 +517,10 @@ function createMovementHarness({ transferredAnchor = 'left' } = {}) {
         },
         _reclampNekoIdleCat1EdgePeekToViewport() {
             reclampCount += 1;
+        },
+        avatarBaseState: {
+            compactSurfaceDragging: false,
+            returnPresentationBridgeInstalled: false
         }
     });
     vm.createContext(context);

@@ -38,6 +38,8 @@ from main_routers.visit_router import credentials as cr
 from main_routers.visit_router import runtime as rtm
 from main_routers.visit_router.session_pool import VisitSession
 
+from tests.support.loop_waits import WaitBudget
+
 NOW = 1_800_000_000.0
 KID = "kt2026"
 VISIT_ID = "AbCdEfGhIjKlMnOpQrStUv"
@@ -145,8 +147,8 @@ class FakeStream:
 class FakeHost:
     """``VisitHost`` double recording everything the runtime asks of the session manager."""
 
-    def __init__(self, lanlan_name: str) -> None:
-        self.lanlan_name = lanlan_name
+    def __init__(self, character_name: str) -> None:
+        self.lanlan_name = character_name
         self.current = True
         self.precondition: Optional[str] = None
         self.precondition_allow_goodbye_silent: list[bool] = []
@@ -517,10 +519,9 @@ async def settle(rounds: int = 30) -> None:
 
 async def wait_for(pred: Callable[[], bool], timeout: float = 5.0, step: float = 0.01) -> None:
     """Wait (real time, bounded) until ``pred()``; fails the test on timeout."""
-    loop = asyncio.get_running_loop()
-    end = loop.time() + timeout
+    budget = WaitBudget(timeout)
     while not pred():
-        if loop.time() > end:
+        if budget.spent():
             raise AssertionError("condition not reached in time")
         await asyncio.sleep(step)
 
@@ -621,6 +622,10 @@ async def finish(rt: rtm.VisitRuntime, clock: Optional[FakeClock] = None, *, tim
 
 async def teardown(*sides: Side, wire: Optional[Wire] = None, clock: Optional[FakeClock] = None) -> None:
     """Finish every runtime still alive (no files or tasks left behind)."""
+    # A reply still held back would be waited for until the close wait runs out (8 s).
+    for side in sides:
+        if side.replies.gate is not None:
+            side.replies.gate.set()
     for side in sides:
         rt = side.rt
         if rt is None:

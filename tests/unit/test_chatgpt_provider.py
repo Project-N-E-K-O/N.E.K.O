@@ -7,7 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlsplit
 
-import httpx
+import httpx2 as httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -796,10 +796,12 @@ def test_response_params_preserve_tools_formats_without_unsupported_budget(store
 async def test_account_mutations_reject_pending_login_and_clear_stale_login_error(store, monkeypatch):
     import threading
     from types import SimpleNamespace
+    from unittest.mock import AsyncMock
     from fastapi import FastAPI
-    from main_routers.config_router import chatgpt
+    from main_routers.config_router import chatgpt, subscriptions
 
     monkeypatch.setattr(chatgpt, 'get_store', lambda: store)
+    monkeypatch.setattr(subscriptions, '_notify_memory_server', AsyncMock())
     attempt = SimpleNamespace(done=threading.Event(), status='pending', error='')
     monkeypatch.setattr(chatgpt, '_attempt', attempt)
     app = FastAPI()

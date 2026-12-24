@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI
 
@@ -20,6 +20,7 @@ from app.memory_server import outbox_infra, review, runtime
 from memory import recent as recent_module
 from memory.recent import CompressedRecentHistoryManager, RecentHistoryPendingError
 from tests.fake_clock import patch_module_clock
+from tests.support.loop_waits import wait_until
 from utils import recent_file
 from utils.llm_client import HumanMessage, SystemMessage, messages_from_dict, messages_to_dict
 
@@ -513,9 +514,7 @@ async def test_rename_flushes_a_batch_queued_while_draining_admitted_writes(rece
     assert lease is not None
     release = asyncio.create_task(_release("drain"))
     try:
-        async with asyncio.timeout(2):
-            while not review.is_character_publication_held("Old"):
-                await asyncio.sleep(0)
+        await wait_until(lambda: review.is_character_publication_held("Old"), 2, poll=0)
         assert not release.done()
         await _queue_settlement(monkeypatch, [HumanMessage("last")])
     finally:

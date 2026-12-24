@@ -4,7 +4,7 @@ from plugin.utils.http_imports import load_httpx
 
 import asyncio
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from plugin.server.routes import market_bridge

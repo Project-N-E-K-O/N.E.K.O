@@ -1,22 +1,14 @@
 from __future__ import annotations
+
 import asyncio
-import base64
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
-from urllib.parse import parse_qs, urlparse
-import pytest
+
+from tests.support.loop_waits import WaitBudget
+
 _END = object()
 _TIMEOUT = object()
-import main_logic.asr_client._infra as asr_infra
-from main_logic.asr_client._infra import (
-    AsrSessionConfig,
-    _AsrRequestQueue,
-    _AsrWorkerEvent,
-    _AsrWorkerRequest,
-    _RealtimeAsrSessionImpl,
-)
-from main_logic.asr_client.workers import gemini, grok, openai, qwen, soniox, step
 class _FakeWebSocket:
     def __init__(
         self,
@@ -89,8 +81,8 @@ async def _wait_until(
     *,
     timeout: float = 1.0,
 ) -> None:
-    deadline = asyncio.get_running_loop().time() + timeout
+    budget = WaitBudget(timeout)
     while not predicate():
-        if asyncio.get_running_loop().time() >= deadline:
+        if budget.spent():
             raise TimeoutError("condition was not reached")
         await asyncio.sleep(0)

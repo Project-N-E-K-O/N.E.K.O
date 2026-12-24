@@ -1,0 +1,54 @@
+{
+  "success": true,
+  "default": "builtin",
+  "runtimes": [
+    {
+      "name": "builtin",
+      "installed": true,
+      "default": true,
+      "capabilities": {
+        "owns_transcript": false,
+        "per_session_model": true,
+        "native_tools": false,
+        "counts_requests": true,
+        "redirect": true,
+        "ephemeral_ask": true,
+        "steer_mid_turn": true,
+        "host_compacts": true,
+        "images": true,
+        "resume": true,
+        "usage": "full",
+        "asks_before": "every_tool",
+        "model_route": "host"
+      },
+      "last_error": null,
+      "sessions": 5,
+      "installing": false,
+      "install_error": null
+    },
+    {
+      "name": "dsh",
+      "installed": true,
+      "default": false,
+      "capabilities": {
+        "owns_transcript": true,
+        "per_session_model": false,
+        "native_tools": true,
+        "counts_requests": false,
+        "redirect": false,
+        "ephemeral_ask": false,
+        "steer_mid_turn": true,
+        "host_compacts": false,
+        "images": false,
+        "resume": true,
+        "usage": "full",
+        "asks_before": "writes_and_commands",
+        "model_route": "forwarded"
+      },
+      "last_error": null,
+      "sessions": 1,
+      "installing": false,
+      "install_error": null
+    }
+  ]
+}

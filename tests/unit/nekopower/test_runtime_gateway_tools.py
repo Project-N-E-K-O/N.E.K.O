@@ -152,7 +152,7 @@ async def test_handshake_then_tool_list(gateway):
 async def test_every_request_is_made_with_the_one_tls_configuration_of_the_process(gateway, monkeypatch):
     import ssl
 
-    import httpx
+    import httpx2 as httpx
 
     given: list[Any] = []
     real_client = httpx.AsyncClient
@@ -464,7 +464,7 @@ class _Answers:
         self.result = result
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def call(self, name: str, arguments: dict[str, Any]) -> GatewayResult:
+    async def call(self, name: str, arguments: dict[str, Any], call_id: str = "") -> GatewayResult:
         self.calls.append((name, dict(arguments)))
         if isinstance(self.result, BaseException):
             raise self.result

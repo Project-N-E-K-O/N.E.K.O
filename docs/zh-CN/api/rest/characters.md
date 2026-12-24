@@ -8,7 +8,7 @@
 
 | 方法和路径 | 用途 |
 |---|---|
-| `GET /api/characters` | 列出角色档案；可根据请求语言本地化可编辑字段名。 |
+| `GET /api/characters` | 列出角色档案，返回存着的原文。字段内容不做翻译，读到的档案可以原样存回去。 |
 | `POST /api/characters/catgirl` | 从 JSON 档案创建角色。 |
 | `PUT /api/characters/catgirl/{name}` | 更新现有角色的可变字段。 |
 | `DELETE /api/characters/catgirl/{name}` | 按安全路径名删除角色。 |
@@ -18,6 +18,8 @@
 | `POST /api/characters/reload` | 从存储重新加载角色配置。 |
 | `POST /api/characters/master` | 更新主人档案。 |
 | `POST /api/characters/master/{old_name}/rename` | 重命名主人档案。 |
+| `GET`、`PUT /api/characters/master/avatar` | 读取用户自己的头像，或用 `{ "choice": "<预制 id>" \| "custom" \| "default" }` 选一张。返回的 `url` 是该显示的图；没选过、档案里的性别又看不出该用哪张默认头像时是 `""`。只存在本机、只用来显示，不进档案、提示词和云存档。 |
+| `GET`、`PUT`、`DELETE /api/characters/master/avatar/image` | 读取、替换、删除用户上传的头像。`PUT` 的请求体是 320 × 320、不超过 1 MiB 的 PNG。`DELETE` 要带上图片地址里的 `v` 参数，图已经被换掉时返回 `409`。 |
 | `POST`、`GET /api/characters/set_microphone`、`/get_microphone` | 保存或读取麦克风。POST 使用 `microphone_id`，`microphone_name` 可选。 |
 
 角色名会做路径安全与长度校验。大多数写接口返回 `{ "success": true }` 一类应用层信封；无效 JSON、非法名称、对象不存在、冲突或存储写入围栏会按操作返回 `400`、`404`、`409` 或 `503`。
@@ -107,6 +109,11 @@ POST   /api/characters/current_catgirl
 POST   /api/characters/reload
 POST   /api/characters/master
 POST   /api/characters/master/{old_name}/rename
+GET    /api/characters/master/avatar
+PUT    /api/characters/master/avatar
+GET    /api/characters/master/avatar/image
+PUT    /api/characters/master/avatar/image
+DELETE /api/characters/master/avatar/image
 POST   /api/characters/catgirl
 PUT    /api/characters/catgirl/{name}
 POST   /api/characters/catgirl/delete

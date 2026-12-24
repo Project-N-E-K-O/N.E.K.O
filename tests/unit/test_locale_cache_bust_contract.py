@@ -9,11 +9,11 @@ file, so i18next finds no entry and renders the raw token - "errors.SOMETHING"
 straight into the UI, which is exactly the class of bug the new keys were added
 to fix.
 
-What this module can and cannot enforce, stated plainly so nobody mistakes it
-for more than it is. A static test reads the working tree, and the working tree
-is entirely under the author's control, so no assertion here can force a human
-to bump a version they have decided not to bump. What it can do is remove every
-*silent* path to the bug:
+The signature covers locale key paths, including array indices. Editing only
+the wording of an existing translation leaves it unchanged. Authors who need
+those edits to reach cached clients immediately must bump LOCALE_VERSION too.
+
+The checks catch several ways a key change can leave clients with stale data.
 
   * change the locale key set and LOCALE_KEY_SIGNATURE goes red, which drags the
     author into this file and in front of the instruction to bump;
@@ -24,9 +24,8 @@ to bump a version they have decided not to bump. What it can do is remove every
   * drop the ?v= from a load site, or add a third load site without it, and the
     load-site assertion goes red.
 
-The hole left is an author who reads the failure message, refreshes the
-signature, and deliberately leaves the version alone. That is a decision rather
-than an oversight, and it is visible in the diff.
+An author can still refresh the signature without changing the version.
+Reviewers can spot that omission in the diff.
 
 A git-based ratchet ("locales changed versus merge-base, therefore
 LOCALE_VERSION must differ from merge-base") would close that hole, and it was
@@ -66,6 +65,39 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-24-neko-wording-partner-merge",
+        "2026-12-24-sticker-save-partner-merge",
+        "2026-12-24-neko-wording-main-merge",
+        "2026-12-24-partner-asked-in",
+        "2026-12-23-neko-wording",
+        "2026-12-23-acp-refused-stopped",
+        "2026-12-23-acp-work-limit-main-merge",
+        "2026-12-22-single-line-labels-leftover-text",
+        "2026-12-21-male-persona-character-terms-merge",
+        "2026-12-20-role-actions-card-panel-merge",
+        "2026-12-20-role-action-confirmations",
+        "2026-12-20-card-panel-follows-stored",
+        "2026-12-20-avatar-code-live-notices-merge",
+        "2026-12-20-task-hud-live-notices",
+        "2026-12-20-my-profile-avatar-long-code-merge",
+        "2026-12-20-live-plaintext-notice",
+        "2026-12-20-chat-sync-live-notice-merge",
+        "2026-12-20-bubble-live-notice-merge",
+        "2026-12-20-written-in-chat-task-hud-merge",
+        "2026-12-20-my-profile-avatar-hud-notices-merge",
+        "2026-12-20-task-hud-notices",
+        "2026-12-20-my-profile-avatar-one-style",
+        "2026-12-20-my-profile-avatar-chat-sync-merge",
+        "2026-12-20-my-profile-avatar",
+        "2026-12-20-head-words-code-and-tables",
+        "2026-12-20-chat-sync-delete-bubble-text-merge",
+        "2026-12-20-bubble-text-workshop-memory-merge",
+        "2026-12-19-status-text-icons-merge",
+        "2026-12-19-character-publication",
+        "2026-12-19-locale-icon-symbols",
+        "2026-12-18-browser-pairing-refresh",
+        "2026-12-14-memory-summary-failure-alerts",
+        "2026-12-14-chat-stickers",
         "2026-12-14-chat-toolbar-memory-recovery-merge",
         "2026-12-14-chat-toolbar-plugins",
         "2026-12-14-watch-together-memory-recovery-merge",
@@ -892,6 +924,75 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-13-chat-audio-close-preview",
         "2026-12-12-quick-panel-power-row",
         "2026-12-13-memory-profile-settlement-merge",
+        "2026-12-15-summary-alerts-chat-stickers-merge",
+        "2026-12-16-pinned-character-window",
+        "2026-12-16-work-timer-bookmarks",
+        "2026-12-17-hobby-migration-recovery",
+        "2026-12-17-hobby-stage-review",
+        "2026-12-17-retained-hobby-paths",
+        "2026-12-16-life-album-cards",
+        "2026-12-17-note-hobby-paths-before-confirm",
+        "2026-12-17-album-paths-before-confirm",
+        "2026-12-17-retained-work-receipt",
+        "2026-12-17-unverified-retained-work",
+        "2026-12-17-game-handbook",
+        "2026-12-17-game-handbook-route",
+        "2026-12-17-game-hint-feedback",
+        "2026-12-17-game-command-status",
+        "2026-12-17-album-work-handoff",
+        "2026-12-18-browser-pairing",
+        "2026-12-18-game-handbook-and-album",
+        "2026-12-18-browser-pairing-merge",
+        "2026-12-18-browser-pairing-retry",
+        "2026-12-18-browser-pairing-confirmation",
+        "2026-12-18-chat-sync-cloud-delete",
+        "2026-12-18-chat-sync-cloud-delete-merge",
+        "2026-12-19-publication-icon-merge",
+        "2026-12-19-status-text-without-icons",
+        "2026-12-19-chat-sync-cloud-delete-merge",
+        "2026-12-19-chat-sync-delete-and-icons-merge",
+        "2026-12-19-avatar-crop-workshop-memory",
+        "2026-12-20-bubble-text-setting",
+        "2026-12-20-chat-sync-delete-avatar-crop-merge",
+        "2026-12-21-pinned-role-persona-merge",
+        "2026-12-21-long-translations-fit",
+        "2026-12-21-pinned-role-reselection",
+        "2026-12-21-male-persona-copy",
+        "2026-12-21-legacy-lanlan-terms",
+        "2026-12-21-duplex-asr",
+        "2026-12-21-duplex-character-merge",
+        "2026-12-21-duplex-persona-merge",
+        "2026-12-21-duplex-pinned-role-merge",
+        "2026-12-21-duplex-translations-merge",
+        "2026-12-21-pinned-role-translations-merge",
+        "2026-12-21-duplex-handoffs",
+        "2026-12-22-untranslated-model-manager-text",
+        "2026-12-22-model-manager-text-duplex-merge",
+        "2026-12-22-single-line-labels",
+        "2026-12-22-single-line-labels-merge",
+        "2026-12-22-leftover-chinese-text",
+        "2026-12-22-single-line-labels-leftover-text",
+        "2026-12-22-model-preview-settings-skipped",
+        "2026-12-22-model-preview-translations-merge",
+        "2026-12-22-model-save-timeout",
+        "2026-12-22-model-write-confirmation",
+        "2026-12-22-model-write-confirmation-labels-merge",
+        "2026-12-23-acp-work-limit-notice",
+        "2026-12-23-acp-work-limit-main-merge",
+        "2026-12-23-sticker-upload-notices",
+        "2026-12-23-sticker-upload-acp-merge",
+        "2026-12-23-sticker-edit-conflict",
+        "2026-12-23-sticker-vision-notice",
+        "2026-12-23-sticker-save-confirmation",
+        "2026-12-23-acp-refused-stopped",
+        "2026-12-24-sticker-save-acp-merge",
+        "2026-12-24-partner-asked-in",
+        "2026-12-23-long-term-sync-wipe-guard",
+        "2026-12-23-long-term-sync-wipe-guard-merge",
+        "2026-12-23-long-term-wipe-decision",
+        "2026-12-24-long-term-wipe-main-merge",
+        "2026-12-24-long-term-wipe-partner-asked-in-merge",
+        "2026-12-24-neko-wording-after-partner",
     }
 )
 
@@ -904,7 +1005,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "0a9f376cfb8afc97ea1a06ef4c422d1f192f8adfb9a4b2e29bbb3654f0c20903"
+LOCALE_KEY_SIGNATURE = "a2de1ee5b2620553ac1d30efaeb43b5fa9965b3721cad9c374ac8b9efec91d28"
 
 
 _BUMP_INSTRUCTIONS = (

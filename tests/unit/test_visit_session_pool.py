@@ -64,7 +64,7 @@ async def test_session_is_isolated_toolless_and_short():
     session = await _session()
     kwargs = FakeClient.instances[0].kwargs
     assert kwargs["tool_definitions"] == [] and kwargs["max_response_length"] == VISIT_RESPONSE_MAX_TOKENS
-    assert kwargs["master_name"] == get_family_neutral_term("zh") and kwargs["lanlan_name"] == "Mimi"
+    assert kwargs["master_name"] == get_family_neutral_term("zh") and kwargs["character_name"] == "Mimi"
     assert session.client.max_response_rerolls == 0
     assert session.client.repetition_reset_enabled is False
     assert isinstance(session.history[0], SystemMessage) and session.history[0].content == "SYS"

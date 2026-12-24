@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 import threading
@@ -18,6 +19,7 @@ from main_logic.vmc_sender import VmcSender
 from main_routers import vmc_router
 from main_routers.system_router import _shared as system_router_shared
 from tests.fake_clock import patch_module_clock
+from tests.support.loop_waits import WaitBudget
 
 
 class _RecordingOscClient:
@@ -45,10 +47,10 @@ def _poll_until(predicate, *, timeout: float = 1.0, interval: float = 0.005):
     """Poll until predicate is truthy; on timeout hand the last value back to the caller."""
     # Windows event-loop clock resolution is only about 15 ms; fixed sleeps may wait zero or twice the intended time,
     # so they cannot deterministically prove background completion. Use polling with a deadline.
-    deadline = time.monotonic() + timeout
+    budget = WaitBudget(timeout)
     while True:
         value = predicate()
-        if value or time.monotonic() >= deadline:
+        if value or budget.spent():
             return value
         time.sleep(interval)
 
@@ -1553,9 +1555,10 @@ def test_vmc_frontend_node_suites(suite_name: str) -> None:
         pytest.skip("node not found")
 
     suite_path = Path(__file__).resolve().parents[2] / "tests" / "frontend" / suite_name
+    # Keep require('../support/...') relative to the suite, not the staged launcher.
     result = run_node_script(
         node_path,
-        suite_path.read_text(encoding="utf-8"),
+        f"require({json.dumps(str(suite_path))});",
         cwd=Path(__file__).resolve().parents[2],
         capture_output=True,
         check=False,

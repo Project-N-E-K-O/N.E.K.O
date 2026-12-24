@@ -31,7 +31,7 @@ Only the wording *family* is asserted, not the name after it. Several blocks
 # `以上为近期搭话记录（不可重复…）`, restating the constraint at both ends), so a
 name-equality assertion would fight the prompt design rather than catch drift.
 
-One closer is exempt: see `_WATERMARK_CLOSERS`.
+One closer is exempt: see `_FIXED_CLOSERS`.
 
 The markers quoted above are the literals under test, so this docstring cannot
 be written without them.
@@ -72,18 +72,16 @@ _CLOSERS = sorted(
 
 
 # CAT_GREETING_* keeps a localized opener but closes every locale with one fixed
-# Simplified string, on purpose: #2376 ("embed watermark in prompt templates")
-# replaced the per-locale closers with it so the marker the model must not emit
-# is byte-identical everywhere. That asymmetry is the design, not drift, and
+# string, on purpose. That asymmetry is the design, not drift, and
 # test_proactive_text_does_not_dehumanize.py pins it.
 #
 # The exemption is narrow: a foreign-language opener against such a closer is
 # accepted, but a *Chinese* opener is still checked, because there the two ends
 # The convention about pairs is: do read as a pair; the following "以下是" must match the preceding "以上为" exactly. This module
 # exists to catch. Script may differ (the zh-TW row opens Traditional against
-# the Simplified watermark); the wording may not.
+# the Simplified closer); the wording may not.
 _CHINESE_OPENERS = frozenset({"以下为", "以下是", "以下為"})
-_WATERMARK_CLOSERS = {
+_FIXED_CLOSERS = {
     # closer body -> Chinese openers that still count as paired with it
     "以上为环境提示": frozenset({"以下为", "以下為"}),
 }
@@ -122,7 +120,7 @@ def _pairs_in(text: str):
             stack.append((body, family, prefix))
         elif stack:
             opener_body, opener_family, opener_prefix = stack.pop()
-            allowed = _WATERMARK_CLOSERS.get(body)
+            allowed = _FIXED_CLOSERS.get(body)
             if allowed is not None:
                 if opener_prefix in _CHINESE_OPENERS:
                     yield opener_body, body, opener_prefix in allowed

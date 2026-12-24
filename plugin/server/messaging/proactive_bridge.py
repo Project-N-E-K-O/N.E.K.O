@@ -25,6 +25,7 @@ from typing import Any
 
 from plugin.logging_config import get_logger
 from plugin.sdk.shared.core.push_message_schema import AI_BEHAVIOR_VALUES
+from plugin.server.application.plugins.push_tool_scope import every_tool
 
 try:
     import zmq
@@ -51,6 +52,17 @@ def _resolve_delivery_mode(visibility: list[str], ai_behavior: str) -> str:
     if ai_behavior == "read":
         return "passive"
     return "silent"
+
+
+def _plugin_display_name(plugin_id: str) -> str:
+    """The plugin's name as the user knows it, or "" when it cannot be read now. Never blocks."""
+    try:
+        from plugin.core.read_facade import get_plugin_host_read_facade
+
+        return (get_plugin_host_read_facade().get_plugin_display_name_nowait(plugin_id) or "").strip()
+    except Exception as exc:
+        logger.debug("plugin display name unavailable: plugin={} error={}", plugin_id, type(exc).__name__)
+        return ""
 
 
 def _positive_finite_float(value: Any) -> float | None:
@@ -362,6 +374,11 @@ class ProactiveBridge:
             metadata.pop("expires_in_s", None)
         else:
             metadata["expires_in_s"] = expires_in_s
+        # The author's own statement that this push only asks for speech. Only
+        # a real boolean counts; the push's text is never inspected for it.
+        speech_only = metadata.get("speech_only") is True
+        if not speech_only:
+            metadata.pop("speech_only", None)
 
         # v2 fields are guaranteed by the SDK adapter's translate step,
         # but accept legacy shapes too for safety.
@@ -526,8 +543,24 @@ class ProactiveBridge:
                 "priority": priority,
                 "coalesce_key": coalesce_key,
             }
+            if "hud" in visibility and plugin_id:
+                # Who a text in the HUD is from, by the name the user knows.
+                label = _plugin_display_name(str(plugin_id))
+                if label:
+                    proactive_event["source_label"] = label
+                # Written with the old delivery="silent" / reply=False: the
+                # text goes to the HUD status line only, the task HUD does
+                # not pop it up (translate_push_message sets the flag).
+                if payload.get("legacy_silent") is True:
+                    proactive_event["legacy_silent"] = True
             if expires_in_s is not None:
                 proactive_event["expires_in_s"] = expires_in_s
+            if speech_only:
+                proactive_event["speech_only"] = True
+            # The user's setting, not the author's: read per push, so a change
+            # holds from the next one on.
+            if every_tool(str(plugin_id or "")):
+                proactive_event["every_tool"] = True
             # delivery_mode="silent" (ai_behavior=blind) tells the
             # proactive_message handler to skip the LLM injection. Whether a
             # HUD agent_notification still fires is decided separately, by

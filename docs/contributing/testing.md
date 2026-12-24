@@ -5,9 +5,13 @@
 ```bash
 uv sync
 uv run playwright install chromium
+npm ci
+npm run build --workspace=frontend/app-shell
 ```
 
-The root `tests/conftest.py` also attempts to install Chromium when unavailable, but explicit preparation is more predictable. Playwright and this Chromium are for the frontend and e2e tests only: Playwright is a development dependency, and the application's own browser control drives a browser installed on the machine without it. Never commit `tests/api_keys.json`; only create it from the template for tests that genuinely call external services.
+The root `tests/conftest.py` also attempts to install Chromium when unavailable, but explicit preparation is more predictable. Frontend/e2e browser tests that load migrated `app-shell` domains via `tests/static_app_parts.py` (`add_js_parts()` / `add_migrated_domain_bundle()`) also require the built `static/dist/app-shell/` bundles (`neko-pet-shell.iife.js`, `neko-chat-shell.iife.js`, `init.js`, etc.). Playwright and this Chromium are for the frontend and e2e tests only: Playwright is a development dependency, and the application's own browser control drives a browser installed on the machine without it. Never commit `tests/api_keys.json`; only create it from the template for tests that genuinely call external services.
+
+Run `npm test` at the repository root for all three frontend test suites, or `npm run test --workspace=frontend/app-shell` for the app shell alone. Run `npm run typecheck` to check types across the three applications.
 
 ## Common commands
 

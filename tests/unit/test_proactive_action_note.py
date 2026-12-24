@@ -6,7 +6,7 @@ Cover two contract layers:
    empty when material is missing, rather than fabricating unknown-unknown context noise. References to people
    always expand master_name, never objectifying owner labels.
 2. finish_proactive_delivery(action_note=...) adds annotations only to
-   _conversation_history (and thus memory_context), never send_lanlan_response
+   _conversation_history (and thus memory_context), never send_character_response
    or TTS.
 """
 import asyncio
@@ -153,7 +153,7 @@ async def test_music_delivery_reports_effective_source_mode(
     result = await _record_committed_delivery(
         mgr=SimpleNamespace(current_speech_id='turn-1'),
         delivery=delivery,
-        lanlan_name='Neko',
+        character_name='Neko',
         response_text='这首歌分享给你。',
         source_tag='CHAT',
         active_channels=['music'],
@@ -210,7 +210,7 @@ async def test_only_committed_visual_content_carries_a_screen_presentation(monke
                                  vision_screenshot_b64=screenshot)
     result = await _record_committed_delivery(
         mgr=SimpleNamespace(current_speech_id='visual-turn'), delivery=delivery,
-        lanlan_name='Neko', response_text=text, source_tag=source_tag, active_channels=['vision'],
+        character_name='Neko', response_text=text, source_tag=source_tag, active_channels=['vision'],
         has_unfinished_thread=False, surfaced_reflection_ids=[], selected_web_link=None,
         selected_web_topic_key=None, web_parsed=None, selected_music_link=None,
         selected_music_topic_key=None, selected_meme_link=None, selected_meme_topic_key=None,
@@ -549,7 +549,7 @@ def _make_mgr() -> LLMSessionManager:
     mgr._tts_bracket_stripper.feed.side_effect = lambda text: text
     mgr._tts_bracket_stripper.flush.return_value = ""
     mgr._tts_norm_speech_id = None
-    mgr.send_lanlan_response = AsyncMock()
+    mgr.send_character_response = AsyncMock()
     mgr.state = SessionStateMachine(lanlan_name="Test")
     mgr._activity_tracker = MagicMock()
     mgr._current_ai_turn_text = ''
@@ -558,7 +558,7 @@ def _make_mgr() -> LLMSessionManager:
 
 @pytest.mark.asyncio
 async def test_finish_proactive_delivery_appends_action_note_to_history():
-    """Nonempty action_note appends \\n + note to AIMessage content; send_lanlan_response
+    """Nonempty action_note appends \\n + note to AIMessage content; send_character_response
     still receives bare full_text, so frontend never displays metadata."""
     mgr = _make_mgr()
     mgr.current_speech_id = "s"
@@ -575,8 +575,8 @@ async def test_finish_proactive_delivery_appends_action_note_to_history():
     history_text = mgr.session._conversation_history[0].content
     assert "给你放首歌～" in history_text
     assert note in history_text
-    # Frontend never sees notes: send_lanlan_response receives full_text only.
-    sent_text = mgr.send_lanlan_response.call_args.args[0]
+    # Frontend never sees notes: send_character_response receives full_text only.
+    sent_text = mgr.send_character_response.call_args.args[0]
     assert sent_text == "给你放首歌～"
     assert note not in sent_text
 

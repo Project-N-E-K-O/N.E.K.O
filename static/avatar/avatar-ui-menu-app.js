@@ -6,7 +6,7 @@
  * 所以浏览器里「桌面」分区只剩「开机自启」一行（斜体写着只在桌面版里可用），「关于」不出现。
  *
  * 行都用 avatar-ui-menu.js 交出来的那套零件（NekoAvatarMenu.kit），控件都来自 NekoUI，这个文件不定义任何控件的样子。
- * 键名、动作名见 static/app/app-settings-desktop-keys.js。
+ * 键名、动作名见 frontend/app-shell/src/settings/app-settings-desktop-keys.ts。
  * 恢复默认、重新生成密钥、重启这些的确认框由壳自己弹，页面不弹；壳答复没成（用户点了取消也算），界面按原值画回去。
  */
 (function () {

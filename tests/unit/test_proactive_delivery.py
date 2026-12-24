@@ -23,6 +23,8 @@ from main_logic.proactive_delivery import (
     effective_priority,
 )
 
+from tests.support.loop_waits import WaitBudget
+
 pytestmark = pytest.mark.unit
 
 
@@ -45,10 +47,9 @@ async def _wait_until(predicate, *, timeout=5.0, what="condition"):
     # Poll until the condition holds, failing only on timeout. Fixed sleeps cannot reliably wait for background work:
     # Windows event-loop clocks have 15.625ms resolution; shorter sleeps return on the next iteration (effectively zero),
     # while longer sleeps overshoot in multiples. Actual delay depends on unrelated activity.
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
+    budget = WaitBudget(timeout)
     while not predicate():
-        if loop.time() >= deadline:
+        if budget.spent():
             raise AssertionError(f"{what} not satisfied within {timeout}s")
         await asyncio.sleep(0.005)
 
@@ -1153,6 +1154,114 @@ async def test_queue_depth_is_bounded_and_drops_are_acked():
     resolved = [f for f in acks if f.done()]
     assert len(resolved) == overflow
     assert all(f.result() is False for f in resolved)
+
+
+def _role_cue(deadline):
+    from types import SimpleNamespace
+
+    from main_logic.proactive_delivery import CALLBACK_ACTION_KEY
+
+    return {
+        CALLBACK_ACTION_KEY: SimpleNamespace(scope="role"),
+        CALLBACK_EXPIRES_AT_KEY: deadline,
+        DELIVERY_ACK_FUTURE_KEY: _FakeAckFuture(),
+    }
+
+
+@pytest.mark.parametrize("budget", ["depth", "bytes"])
+def test_role_deadlines_free_queue_budget_before_next_pump(monkeypatch, budget):
+    from main_logic import proactive_delivery as pd
+
+    now = 100.0
+    mgr = _make([], ttl_s=1)
+    mgr._now = lambda: now
+    mgr.on_playback_start()
+    count = pd.QUEUED_CUE_MAX_COUNT if budget == "depth" else 1
+    if budget == "bytes":
+        monkeypatch.setattr(pd, "QUEUED_IMAGE_MAX_TOTAL_BYTES", 3)
+    expired = [_role_cue(now + 2) for _ in range(count)]
+    fresh = {DELIVERY_ACK_FUTURE_KEY: _FakeAckFuture()}
+    if budget == "bytes":
+        for cue in [*expired, fresh]:
+            cue["media_images"] = ["AAAA"]
+    for i, cue in enumerate(expired):
+        mgr.submit(cue, priority=9, coalesce_key=f"old-{i}")
+
+    now += 2
+    dropped = mgr.submit(fresh, priority=0, coalesce_key="fresh")
+
+    assert mgr.drain_pending() == [fresh]
+    assert dropped == [f"old-{i}" for i in range(count)]
+    assert all(cue[DELIVERY_ACK_FUTURE_KEY].result is False for cue in expired)
+    assert not fresh[DELIVERY_ACK_FUTURE_KEY].done()
+
+
+def test_pump_honors_role_deadline_even_with_queue_ttl_disabled():
+    now = 100.0
+    mgr = _make([], ttl_s=0)
+    mgr._now = lambda: now
+    mgr.on_playback_start()
+    expired, owed = _role_cue(now + 1), _role_cue(now + 10)
+    mgr.submit(expired)
+    mgr.submit(owed)
+    now += 1
+    mgr._pump()
+
+    assert mgr.drain_pending() == [owed]
+    assert expired[DELIVERY_ACK_FUTURE_KEY].result is False
+    assert not owed[DELIVERY_ACK_FUTURE_KEY].done()
+
+
+@pytest.mark.parametrize("gate", ["busy", "playing", "unbounded_playback"])
+def test_pump_notifies_a_waiting_role_promise_once_without_settling_ack(monkeypatch, gate):
+    from unittest.mock import Mock
+
+    from main_logic import proactive_delivery as pd
+    from tests.fake_clock import patch_module_asyncio
+
+    loop = Mock()
+    patch_module_asyncio(monkeypatch, pd, get_running_loop=lambda: loop)
+    now = 100.0
+    mgr = _make([], ttl_s=1, max_play_s=0 if gate == "unbounded_playback" else 45,
+                can_release=lambda: False, busy_recheck_s=60)
+    mgr._now = lambda: now
+    if gate != "busy":
+        mgr.on_playback_start()
+    owed = _role_cue(now + 10)
+    notify = Mock()
+    mgr.submit(owed, on_wait_timeout=notify)
+    mgr._pump()
+
+    # The queue timer itself must wake up without another submit or gate change.
+    delay, pump = loop.call_later.call_args.args
+    assert delay == 1
+    notify.assert_not_called()
+    now += delay
+    pump()
+    notify.assert_called_once_with()
+    assert not owed[DELIVERY_ACK_FUTURE_KEY].done()
+
+    delay, pump = loop.call_later.call_args.args
+    assert delay == 9
+    now += delay
+    pump()
+    notify.assert_called_once_with()
+    assert owed[DELIVERY_ACK_FUTURE_KEY].result is False
+    assert not mgr.drain_pending()
+
+
+def test_already_expired_submission_cannot_replace_a_live_role_promise():
+    now = 100.0
+    mgr = _make([], ttl_s=1)
+    mgr._now = lambda: now
+    owed = _role_cue(now + 10)
+    mgr.submit(owed, coalesce_key="receipt")
+    now += 2
+    expired = _role_cue(now)
+    assert mgr.submit(expired, coalesce_key="receipt") == ["receipt"]
+    assert mgr.drain_pending() == [owed]
+    assert expired[DELIVERY_ACK_FUTURE_KEY].result is False
+    assert not owed[DELIVERY_ACK_FUTURE_KEY].done()
 
 
 def test_an_important_waiting_cue_survives_a_flood_of_trivial_ones():

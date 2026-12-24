@@ -13,7 +13,7 @@
 
 **第二层：帧率总闸（只在 Electron Pet 窗口）**
 
-- `static/frame-pacing.js` 只由 `templates/index.html` 加载，并且内部再判一次 `__LANLAN_IS_ELECTRON_PET__`。其它页面没有 `window.nekoFramePacing`，行为不变。
+- `static/frame-pacing.js` 只由 `templates/index.html` 加载，并且内部再判一次 `__NEKO_IS_ELECTRON_PET__`。其它页面没有 `window.nekoFramePacing`，行为不变。
 - 它用 rAF 时间戳间隔的中位数量显示器刷新率（加载完 1.5 秒后量，收到 `electron-display-changed` 重量）。量不出来（3 秒超时）就当「未知」，留在 rAF，并隔 5 秒重试，每块屏最多重试 2 次。卡顿只会让刷新率被低估：对 `activeTimerTickFps` 这是保守方向（更容易留在 rAF）；对 `rafCapFps` 会把上限抬高，由下面的 1.5 倍余量兜住。
 - `activeTimerTickFps()`：配置帧率低于「刷新率 × 0.9」时返回配置帧率，否则返回 null。含义是活动态也用定时器驱动、只是周期换成配置帧率。60 帧配置在 60Hz 屏上留在 rAF（和垂直同步对齐更顺，换定时器也省不了什么），在 120 / 144Hz 屏上切定时器。
 - `rafCapFps(fps)`：留在 rAF 时实际执行的软件上限。配置帧率 ≥「刷新率 × 0.9」（和 `activeTimerTickFps` 同一阈值，留在 rAF 就一定放宽，中间没有空档）时返回 `max(配置, round(刷新率 × 1.5))`，例如 60Hz 屏上是 90；其余情况原样返回。三个后端都经各自的 `_resolveRafCapFps` 用它：Live2D 写 `app.ticker` 和 Pet 下 `shared` / `system` 的 `maxFPS`（governor 每 300ms 按最新刷新率重判），MMD 算 `frameTime`，VRM 的 rAF 循环每帧重判（放宽时改走和 VMC 一样的累计截止时间，严格不超过放宽后的上限；原来非 VMC 分支 0.9 的间隔容差会让 90 的上限实际跑到 100）。
@@ -42,7 +42,7 @@
 
 ## 全局 ticker 的扣住与放开（Live2D）
 
-`PIXI.Ticker.shared` / `system` 是全局单例。相关不变式都有测试钉着（`tests/frontend/pet_frame_pacing_gate.test.cjs`）：
+`PIXI.Ticker.shared` / `system` 是全局单例。相关不变式都有测试钉着（`tests/unit/pet_frame_pacing_gate.test.js`）：
 
 - `initPIXI` 把 `ticker.stop` / `ticker.start` 包了一层：外部代码直接停、起 ticker 时先退出定时器模式。包装里有身份检查，PIXI 重建后旧 ticker 上残留的包装不能去动当前实例和全局 ticker。
 - 外部 `stop()`（切到 VRM / MMD、`pauseRendering`）退出定时器模式时**不**把全局 ticker 拉起来：Live2D 都不渲染了，拉起来只会让 PIXI 的 rAF 链空跑。之后的 `start()` 再放开。
@@ -74,11 +74,11 @@ if (pacing && typeof pacing.requestPacedFrame === 'function') {
 }
 ```
 
-静止挂机时真正每帧醒来的常驻循环应该只有渲染本身。其它 rAF 用法要么是一次性的延后，要么有会话期门控（只在说话、拖拽、气泡显示期间跑）。「轮询一个没有变更事件可订阅的连续状态」是唯一正当的常驻理由，这种也要在静止时降频。React 侧的例子：`frontend/react-neko-chat/src/useFocusGlow.ts` 在数值衰减到地板后停掉 rAF，下次有新值再启动——否则会每帧重写同一个 CSS 变量。
+静止挂机时真正每帧醒来的常驻循环应该只有渲染本身。其它 rAF 用法要么是一次性的延后，要么有会话期门控（只在说话、拖拽、气泡显示期间跑）。「轮询一个没有变更事件可订阅的连续状态」是唯一正当的常驻理由，这种也要在静止时降频。React 的 `frontend/react-neko-chat/src/ui/useFocusGlow.ts` 只在衰减或呼吸效果需要更新时用 `setTimeout` 调度下一次绘制，最高每秒 30 次。
 
 ## 排查入口
 
 - 「帧率调低了 CPU 没降」：Pet 窗口 DevTools 里看 `live2dManager._idleTickMode` 和 `live2dManager._idleTickFps`（VRM 是 `vrmManager`，MMD 是 `mmdManager.core`）。一直是 `false` 说明有东西在持续续命升帧，先查有没有新的「见到指针事件就升帧」的入口，再查有没有新加的裸 rAF 循环。`window.nekoFramePacing.getDisplayRefreshHz()` 返回 null 说明刷新率没量出来，会保守留在 rAF。
 - 「切角色后模型不动」：查全局 ticker 是不是被扣着没放（`PIXI.Ticker.shared.started`）。
 - 想看有多少活跃定时器：`localStorage.NEKO_DEBUG_HEALTH = 1` 后刷新，见 `static/debug-health.js`。
-- 测试：`tests/frontend/pet_frame_pacing_gate.test.cjs`（整文件加载三个后端和 `frame-pacing.js`，只需要 `window` 桩，不需要真的 PIXI / THREE；假定时器加手动推 rAF），pytest 入口是 `tests/unit/test_pet_frame_pacing_gate.py`。
+- 测试：`tests/unit/pet_frame_pacing_gate.test.js`（整文件加载三个后端和 `frame-pacing.js`，只需要 `window` 桩，不需要真的 PIXI / THREE；假定时器加手动推 rAF；CI 由 `unit-test-shards.yml` 直接通过 `node --test tests/unit/*.test.js` 运行）。

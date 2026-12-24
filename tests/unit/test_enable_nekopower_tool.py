@@ -15,12 +15,10 @@ with the session, the page and the agent process stood in for.
 from __future__ import annotations
 
 import asyncio
-import inspect
 import os
-import re
 import time
 
-import httpx
+import httpx2 as httpx
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -69,11 +67,11 @@ def _fresh_rules():
 # ---- the rules ---------------------------------------------------------------------------
 
 
-def _ask(now=0.0):
+def _ask(now=None):
     return nekopower_enable.ask(NAME, lang="zh", name=NAME, now=now)
 
 
-def _answer(question_id, choice="", text="", now=0.0):
+def _answer(question_id, choice="", text="", now=None):
     return nekopower_enable.answer(NAME, question_id, choice=choice, text=text, now=now)
 
 
@@ -162,7 +160,7 @@ def test_the_card_is_a_nekopower_confirmation_question_with_frontend_locale_keys
     frame = nekopower_enable.card_frame(NAME)
     assert frame["type"] == "nekopower_question"
     assert frame["task_id"] == nekopower_enable.TASK_ID_PREFIX + NAME
-    assert nekopower_enable.is_task_id(frame["task_id"]) and nekopower_enable.lanlan_of(frame["task_id"]) == NAME
+    assert nekopower_enable.is_task_id(frame["task_id"]) and nekopower_enable.character_of(frame["task_id"]) == NAME
     assert frame["title_key"] == "agent.ask.enableNekoPowerTitle"
     assert frame["question"]["id"] == card and frame["question"]["kind"] == "confirmation"
     assert frame["question"]["title_key"] == "agent.ask.enableNekoPowerTitle"
@@ -335,11 +333,11 @@ def test_a_tool_call_cancelled_while_the_card_is_sent_leaves_no_card_up():
 
 
 def test_a_card_nobody_answers_is_withdrawn_and_she_is_told(monkeypatch):
-    monkeypatch.setattr(nekopower_enable, "CARD_SECONDS", 0)
     page = _Page()
     manager = _session(page=page)
     asyncio.run(manager._handle_enable_nekopower_call({}))
     card = nekopower_enable.waiting_card(NAME)
+    monkeypatch.setattr(nekopower_enable, "CARD_SECONDS", 0)
     asyncio.run(manager.fired.pop())
     assert nekopower_enable.waiting_card(NAME) is None
     assert page.frames[-1] == nekopower_enable.closed_frame(NAME, card)
@@ -349,12 +347,13 @@ def test_a_card_nobody_answers_is_withdrawn_and_she_is_told(monkeypatch):
 
 
 def test_a_card_answered_before_it_expires_is_left_alone(monkeypatch):
-    monkeypatch.setattr(nekopower_enable, "CARD_SECONDS", 0)
     manager = _session(page=_Page())
     asyncio.run(manager._handle_enable_nekopower_call({}))
     expiry = manager.fired.pop()
     asyncio.run(manager.answer_enable_nekopower_card(nekopower_enable.waiting_card(NAME), choice="no"))
+    assert [report["summary"] for report in manager.reports] == [ENABLE_REPORT_DECLINED["zh"]]
     manager.reports.clear()
+    monkeypatch.setattr(nekopower_enable, "CARD_SECONDS", 0)
     asyncio.run(expiry)
     assert manager.reports == []
 
@@ -528,7 +527,7 @@ class _Renewing:
     def _can_release_proactive(self):
         return self.idle
 
-    async def _wait_queued_memory_writes(self, lanlan_name):
+    async def _wait_queued_memory_writes(self, character_name):
         self.calls.append("memory")
         return True
 
@@ -788,8 +787,8 @@ def _route_with(monkeypatch, manager, failure=""):
     monkeypatch.setattr(agent_router, "get_session_manager", lambda: {NAME: manager})
     switched = []
 
-    async def switch_on(mgr, lanlan):
-        switched.append(lanlan)
+    async def switch_on(mgr, character):
+        switched.append(character)
         return failure
 
     monkeypatch.setattr(agent_router, "_switch_nekopower_on", switch_on)
@@ -933,16 +932,47 @@ def test_a_page_that_connects_gets_the_waiting_card_whatever_the_agent_process_s
     asyncio.run(websocket_router._show_waiting_enable_card(_Page(fail=True), NAME))
 
 
-def test_the_card_is_sent_as_soon_as_the_page_is_the_session_s():
-    source = inspect.getsource(websocket_router.websocket_endpoint)
-    attaches = [
-        match.start()
-        for match in re.finditer(r"^\s+\w+\.websocket = websocket$", source, re.MULTILINE)
-    ]
-    assert attaches, "expected manager websocket assignment in websocket_endpoint"
-    shown = source.index("    await _show_waiting_enable_card(websocket, lanlan_name)\n")
-    assert all(pos < shown for pos in attaches)
-    assert shown < attaches[-1] + 300
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [False, True], ids=["ordinary", "fixed"])
+async def test_the_card_is_sent_as_soon_as_the_page_is_the_session_s(monkeypatch, pinned):
+    from config.session_settings import role_runtime_enabled
+    from tests.unit.test_terminal_control import _LiveSocket, _Manager
+
+    manager = _Manager()
+    manager.lanlan_name = NAME
+    uid = "a" * 32
+    manager.character_basic_config = {NAME: {"_reserved": {"character_uid": uid}}}
+    sessions, ids = {NAME: manager}, {}
+    monkeypatch.setattr(websocket_router, "get_config_manager", object)
+    monkeypatch.setattr(websocket_router, "get_session_manager", lambda: sessions)
+    monkeypatch.setattr(websocket_router, "get_session_id", lambda: ids)
+    monkeypatch.setattr(websocket_router._terminals, "_rosters", {})
+    monkeypatch.setattr(websocket_router, "_ws_disconnect_time", {})
+
+    _ask()
+    card = nekopower_enable.card_frame(NAME)
+    sent = []
+
+    class Page(_LiveSocket):
+        async def send_json(self, frame):
+            sent.append((manager.websocket is self, manager.websocket_lock.locked(), frame))
+            await super().send_json(frame)
+
+    page = Page("tab", "page")
+    if pinned:
+        page.query_params["character_uid"] = uid
+    connection = asyncio.create_task(websocket_router.websocket_endpoint(page, NAME))
+    try:
+        # With an uncontended slot, binding and sending the card must finish
+        # in the first loop turn, before the page sends any input.
+        await asyncio.sleep(0)
+        expected = [(True, False, card)]
+        if role_runtime_enabled():
+            expected.append((True, False, {"type": "role_action_state", "lanlan_name": NAME, "quiet": False}))
+        assert sent == expected
+    finally:
+        page.hang_up()
+        await asyncio.wait_for(connection, 2)
 
 
 # ---- switched on mid-session: the session is renewed (owner, 2026-11-27) -------------------
@@ -1249,7 +1279,7 @@ def test_a_turn_begun_during_the_memory_wait_ends_and_is_written_before_preparin
     fake = _Renewing()
     waits = []
 
-    async def memory_wait(lanlan_name):
+    async def memory_wait(character_name):
         fake.calls.append("memory")
         waits.append(True)
         if len(waits) == 1:

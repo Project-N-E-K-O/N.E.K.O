@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_logic.tool_calling import ToolDefinition, ToolRegistry
@@ -485,8 +485,8 @@ async def test_character_rebuild_replays_remote_tools(monkeypatch):
             return None
 
     class _NewManager(_Mgr):
-        def __init__(self, queue, lanlan_name, prompt):
-            super().__init__(lanlan_name)
+        def __init__(self, queue, character_name, prompt):
+            super().__init__(character_name)
             self.websocket_lock = None
 
     old_mgr = _OldManager(name)
@@ -510,7 +510,7 @@ async def test_character_rebuild_replays_remote_tools(monkeypatch):
         sync_message_queue=SimpleNamespace(empty=lambda: True),
     )
     monkeypatch.setitem(character_runtime.role_state, name, role)
-    monkeypatch.setattr(character_runtime, "lanlan_prompt", {name: "prompt"})
+    monkeypatch.setattr(character_runtime, "character_prompt", {name: "prompt"})
     monkeypatch.setattr(character_runtime, "master_name", "Master")
     monkeypatch.setattr(character_runtime.core, "LLMSessionManager", _NewManager)
     monkeypatch.setattr(character_runtime.cross_server, "run_sync_connector", _run_connector)
@@ -623,3 +623,28 @@ async def test_replay_after_a_newer_registration_keeps_refusing_the_old_id(monke
     ]
     assert fresh.tool_registry.get("minecraft_task").metadata["registration_id"] == "reg-2"
     assert tr.replay_remote_tools(_rebuilt("Alpha"), "Alpha") == ["minecraft_task"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial_role", [None, "Alpha"])
+async def test_live_registration_refused_before_mutating_or_replaying(monkeypatch, initial_role):
+    alpha, beta = _Mgr("Alpha"), _Mgr("Beta")
+    _use_managers(monkeypatch, alpha, beta)
+    accepted = await _register("kept", role=initial_role, description="original")
+    assert accepted["ok"]
+    alpha.session = SimpleNamespace(_is_openai_live=True)
+    denied = await _register("new", role="Alpha")
+    assert not denied["ok"] and denied["failed_roles"][0]["role"] == "Alpha"
+    assert alpha.tool_registry.get("new") is None
+    # A separate role can register. Rebuilding Alpha must not install Beta's tool.
+    shared = await _register("kept", description="replacement")
+    assert shared["affected_roles"] == ["Beta"]
+    assert shared["failed_roles"][0]["role"] == "Alpha"
+    rebuilt = _rebuilt("Alpha")
+    assert tr.replay_remote_tools(rebuilt, "Alpha") == ["kept"]
+    assert rebuilt.tool_registry.get("kept").description == "original"
+    assert alpha.tool_registry.get("kept").description == "original"
+    assert beta.tool_registry.get("kept").description == "replacement"
+    alpha.session = None
+    retried = await _register("new", role="Alpha")
+    assert retried["ok"]

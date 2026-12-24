@@ -9,7 +9,9 @@
 
     const PAGE_STORAGE_PREFIX = 'neko_tutorial_';
     function isClickGuideInspectingPage() {
-        if (window.__nekoClickGuideWindowInspection) return true;
+        // The native child preload shares the DOM but has an isolated window.
+        if (window.__nekoClickGuideWindowInspection
+            || document.documentElement?.hasAttribute('data-neko-click-guide-inspection')) return true;
         try { return window.opener?.isNekoClickGuideActive === true; }
         catch (_) { return false; }
     }
@@ -641,8 +643,8 @@
                 {
                     element: '#master-profile-section',
                     popover: {
-                        title: this.t('tutorial.chara_manager.step1.title', '主人档案'),
-                        description: this.t('tutorial.chara_manager.step1.desc', '这是您的主人档案。档案名是必填项，其他信息都是可选的，这些信息会影响猫娘对您的称呼和态度。')
+                        title: this.t('tutorial.chara_manager.step1.title', '我的档案'),
+                        description: this.t('tutorial.chara_manager.step1.desc', '这是您的档案，点开就能换头像、填信息。档案名是必填项，其他信息都是可选的，这些信息会影响猫娘对您的称呼和态度。')
                     }
                 },
                 {
@@ -667,7 +669,8 @@
                     }
                 },
                 {
-                    element: '.chara-card-item:first-child .card-action-btn.switch-btn, .chara-list-item:first-child .list-action-btn.switch-btn',
+                    // 当前角色的卡排在第一张，上面没有「切换角色」：指到下一张
+                    element: '.chara-card-item:not(.active) .card-action-btn.switch-btn, .chara-list-item:not(.active) .list-action-btn.switch-btn',
                     popover: {
                         title: this.t('tutorial.chara_manager.step11.title', '切换猫娘'),
                         description: this.t('tutorial.chara_manager.step11.desc', '点击此按钮可以将这个猫娘设为当前活跃角色。切换后主页会使用该角色的形象和性格。')

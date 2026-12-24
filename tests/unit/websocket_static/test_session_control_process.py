@@ -1,19 +1,19 @@
+import re
 from pathlib import Path
+
 import pytest
 
+from tests.static_app_parts import resolve_migrated_part_path
 from tests.unit.test_voice_start_failure_static import _mic_button_start_flow
-from tests.unit.websocket_static._scenarios import (
-    _block_after,
-)
+from tests.support.websocket_source_harness import _block_after, read_websocket_source
 
-APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-websocket.js"
 
-APP_STATE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-state.js"
+APP_STATE_PATH = Path(__file__).resolve().parents[3] / "frontend/app-shell/src/foundation/app-state.ts"
 
-APP_BUTTONS_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-buttons.js"
+APP_BUTTONS_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[3] / "static" / "app" / "app-buttons.js")
 
 APP_GAME_VOICE_CONTROL_PATH = (
-    Path(__file__).resolve().parents[3] / "static" / "app" / "app-game-voice-control.js"
+    resolve_migrated_part_path(Path(__file__).resolve().parents[3] / "static" / "app" / "app-game-voice-control.js")
 )
 
 pytestmark = pytest.mark.integration_serial
@@ -27,7 +27,7 @@ def test_every_start_session_send_carries_a_request_id():
     # a NEW send site cannot slip past this.
     sources = {
         "app-buttons.js": APP_BUTTONS_PATH.read_text(encoding="utf-8"),
-        "app-websocket.js": APP_WEBSOCKET_PATH.read_text(encoding="utf-8"),
+        "app-websocket.js": read_websocket_source(),
     }
     found = 0
     for name, source in sources.items():
@@ -49,8 +49,20 @@ def test_every_start_session_send_carries_a_request_id():
     # displaced during its reconnect await would otherwise stamp the newer
     # start's id onto its own stale request.
     state_source = APP_STATE_PATH.read_text(encoding="utf-8")
-    assert "window.sessionStartRequestId = function (owner) {" in state_source
+    assert re.search(r"window\.sessionStartRequestId = function \(owner(?:: [^)]+)?\) \{", state_source)
     assert "startRequestIdByOwner.get(owner)" in state_source
+
+
+def test_voice_timeout_and_failure_cleanup_name_their_own_start():
+    buttons = _mic_button_start_flow(APP_BUTTONS_PATH.read_text(encoding="utf-8"))
+    restart = read_websocket_source()
+    for source, owner in ((buttons, "micStartOwner"), (restart, "restartStartOwner")):
+        marker = f"failed_start_request_id: window.sessionStartRequestId({owner})"
+        # Both the deadline and the rejected-promise cleanup run after
+        # releasing the shared slot, so read from the original owner.
+        assert source.count(marker) == 2
+    failure = buttons.split("console.sessionStartFailedEndSession", 1)[1]
+    assert "window.stopRecording({ notifyServer: false });" in failure
 
 
 def test_pending_request_id_is_claimed_and_released_with_the_slot():
@@ -58,9 +70,9 @@ def test_pending_request_id_is_claimed_and_released_with_the_slot():
     # release, it would make the NEXT anonymous-or-foreign ack look mismatched
     # and strand a start that nothing else settles.
     state_source = APP_STATE_PATH.read_text(encoding="utf-8")
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
 
-    assert "_pendingSessionStartRequestId: null," in state_source
+    assert re.search(r"_pendingSessionStartRequestId: null(?: as [^,]+)?,", state_source)
     claim = state_source.split("window.claimSessionStart = function (", 1)[1].split(
         "\n    };", 1
     )[0]
@@ -82,7 +94,7 @@ def test_startup_failure_runs_the_same_teardown_as_a_runtime_failure():
     # the only emitter. So the terminal ASR_INDEPENDENT_* codes used to show a
     # toast and nothing else, while the browser kept the hardware microphone
     # open for the rest of the session.
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     status_block = source.split(
         "if (statusCode && statusCode.indexOf('ASR_INDEPENDENT_') === 0)", 1
@@ -130,7 +142,9 @@ def test_game_voice_command_commits_its_teardown_before_it_can_yield():
         "so it can land on a capture the command never opened"
     )
 
-    handler = _block_after(source, "async function handleRequest(request) {")
+    handler = _block_after(
+        source, "async function handleRequest(request: VoiceRequest | null | undefined) {"
+    )
     admit_at = handler.index("if (!routeMatches(request))")
     dispatch_at = handler.index("await startOfficialVoiceSession(startAttempt)")
     admitted_segment = handler[admit_at:dispatch_at]

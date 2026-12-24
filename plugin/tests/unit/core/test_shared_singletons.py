@@ -694,3 +694,147 @@ async def test_task_factory_tracks_pre_registration_and_shutdown_tasks_and_retai
     finally:
         loop.set_task_factory(prev_factory)
         multi.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["startup", "unfreeze"])
+async def test_shared_worker_rejects_sync_startup_and_unfreeze_before_execution(
+    tmp_path: Path,
+    phase: str,
+) -> None:
+    """Shared worker must reject sync startup/unfreeze before calling them, matching dedicated mode."""
+    import contextlib
+    from types import SimpleNamespace
+
+    from plugin.core.child_settings import STARTUP_RESULT_REQ_ID
+    from plugin.core.shared_worker import _SharedPluginTenant, _SharedWorkerRuntime
+    from plugin.core.system_audit import MultiPluginSystemAuditor
+    from plugin.core.zmq_transport import CH_CMD
+
+    multi = MultiPluginSystemAuditor(project_root=tmp_path)
+    runtime = _SharedWorkerRuntime(
+        pool_id="sync_lc_pool",
+        control_transport=MagicMock(),
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+
+    cfg = tmp_path / "plugin.toml"
+    cfg.write_text('[plugin]\nid = "sync_plug"\nversion = "1.0.0"\nentry = "x:Y"\n', encoding="utf-8")
+
+    side_effects: list[str] = []
+    sent_payloads: list[dict[str, object]] = []
+    logged_exceptions: list[str] = []
+
+    if phase == "startup":
+        def _startup() -> None:
+            side_effects.append("startup")
+
+        async def _unfreeze() -> None:
+            side_effects.append("unfreeze")
+    else:
+        async def _startup() -> None:
+            side_effects.append("startup")
+
+        def _unfreeze() -> None:
+            side_effects.append("unfreeze")
+
+    class _RecordingLogger:
+        def info(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def debug(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def warning(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def error(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def exception(self, msg: object, *args: object, **_kwargs: object) -> None:
+            rendered = str(msg)
+            if args:
+                try:
+                    rendered = rendered.format(*args)
+                except Exception:
+                    rendered = f"{rendered} {args!r}"
+            logged_exceptions.append(rendered)
+
+    class _Sender:
+        def put(self, payload: dict[str, object], timeout: float | None = None) -> None:
+            del timeout
+            sent_payloads.append(payload)
+
+    class _Transport:
+        async def recv_downlink(self, timeout_ms: int = 1000):
+            del timeout_ms
+            return (CH_CMD, {"type": "STOP"})
+
+        def close(self) -> None:
+            pass
+
+    ctx = SimpleNamespace(
+        _handler_scope=lambda _name: contextlib.nullcontext(),
+        _downlink_ready=MagicMock(),
+        _effective_config={},
+        _config_rev=1,
+        _service_enabled=False,
+        _restored_from_freeze=(phase == "unfreeze"),
+        _dispatch_rpc_response=lambda _msg: True,
+        close=lambda: None,
+    )
+    tenant = _SharedPluginTenant(
+        plugin_id="sync_plug",
+        service_name="Plugin_sync_plug",
+        entry_point="x:Y",
+        config_path=cfg,
+        logger=_RecordingLogger(),
+        ctx=ctx,
+        instance=SimpleNamespace(),
+        child_transport=_Transport(),
+        res_sender=_Sender(),
+        status_sender=MagicMock(),
+        message_sender=MagicMock(),
+        comm_sender=MagicMock(),
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={"lifecycle": {"startup": _startup, "unfreeze": _unfreeze}},
+        ui_context_map={},
+        freezable_keys=[],
+        persist_mode="off",
+        executor=MagicMock(),
+        load_gen=1,
+    )
+    runtime.tenants["sync_plug"] = tenant
+
+    try:
+        await runtime._run_tenant_startup_and_loops(
+            tenant,
+            load_gen=1,
+            startup_failure_policy="fail",
+            startup_config_fingerprint="fp-sync-test",
+        )
+        startup_payload = next(p for p in sent_payloads if p.get("req_id") == STARTUP_RESULT_REQ_ID)
+        if phase == "startup":
+            assert side_effects == []
+            assert startup_payload["success"] is False
+            assert "Lifecycle handler 'startup' must be 'async def'" in str(startup_payload["error"])
+            assert "sync_plug" not in runtime.tenants
+        else:
+            assert side_effects == ["startup"]
+            assert startup_payload["success"] is True
+            assert any(
+                "Error in lifecycle.unfreeze" in msg
+                and "Lifecycle handler 'unfreeze' must be 'async def'" in msg
+                for msg in logged_exceptions
+            )
+            if tenant.command_loop_task is not None:
+                await asyncio.wait_for(tenant.command_loop_task, timeout=2.0)
+    finally:
+        if "sync_plug" in runtime.tenants:
+            await runtime._cleanup_tenant(tenant, run_shutdown_hook=False, timeout=1.0)
+        multi.close()

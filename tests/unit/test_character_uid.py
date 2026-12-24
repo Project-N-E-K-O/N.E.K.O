@@ -224,7 +224,8 @@ def test_startup_backfills_after_cloudsave_bootstrap_and_before_character_init()
         assert lines, name
         return min(lines)
 
-    backfill = _first_call_line("abackfill_character_uids")
+    # The startup helper awaits the original backfill once, then refreshes existing managers.
+    backfill = _first_call_line("backfill_startup_character_uids")
     assert _first_call_line("bootstrap_local_cloudsave_environment") < backfill
     assert _first_call_line("_run_cloudsave_manager_action") < backfill
     # After initialize_character_data: on a fresh install it writes characters.json.
@@ -264,6 +265,7 @@ async def test_new_character_gets_a_fresh_id_even_when_copied_from_another(monke
 
     assert response["success"] is True
     uid = get_character_uid(saved["猫娘"]["Copy"])
+    assert response["character_uid"] == uid
     assert is_valid_character_uid(uid)
     assert uid != existing_uid
     assert get_character_uid(saved["猫娘"]["Source"]) == existing_uid

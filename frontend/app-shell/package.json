@@ -1,0 +1,29 @@
+{
+  "name": "neko-app-shell",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "engines": {
+    "node": "^22.12.0 || >=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "playground": "node scripts/build-playground.mjs",
+    "check:playground": "node scripts/build-playground.mjs --check",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@neko/shared-contracts": "0.0.1",
+    "@neko/shared-yui-guide": "0.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "esbuild": "^0.28.2",
+    "jsdom": "^27.0.0",
+    "typescript": "~5.9.0",
+    "vite": "8.4.0",
+    "vitest": "^4.1.12"
+  }
+}

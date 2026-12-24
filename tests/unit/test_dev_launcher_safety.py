@@ -17,8 +17,9 @@ from scripts.dev_launcher import __main__ as cli
 from scripts.dev_launcher import backend, frontend, gitops
 from scripts.dev_launcher.config import FastGithubConfig, FrontendConfig, LaunchConfig, UpdateConfig
 from scripts.dev_launcher.logbus import LogBus
-from scripts.dev_launcher.pipeline import KIND_CANCELLED, Pipeline, PipelineResult, RunReport
+from scripts.dev_launcher.pipeline import KIND_CANCELLED, KIND_FRONTEND, Pipeline, PipelineResult, RunReport
 from scripts.dev_launcher.state import LaunchState
+from tests.support.loop_waits import WaitBudget
 from tests.unit.test_dev_launcher import _commit_all, _config, _dev_config, _git
 
 
@@ -199,8 +200,8 @@ def test_build_timeout_stops_real_child_process(tmp_path):
         assert "前端构建超时" in bus.text()
         pids = [int(pid) for pid in pid_file.read_text(encoding="ascii").split()]
         assert len(pids) == 2
-        deadline = time.monotonic() + 2
-        while any(map(alive, pids)) and time.monotonic() < deadline:
+        budget = WaitBudget(2)
+        while any(map(alive, pids)) and not budget.spent():
             time.sleep(0.02)
         assert not any(map(alive, pids))
     finally:
@@ -384,7 +385,10 @@ def test_explicit_recovery_replaces_missing_base_with_durable_work(work, tmp_pat
     assert saved == []
     assert LaunchState.load(record).pending_update_base == missing
 
-    assert Pipeline(recovery, LogBus()).run().ok
+    result = Pipeline(recovery, LogBus()).run()
+    assert not result.ok
+    assert result.kind == KIND_FRONTEND
+    assert result.report.frontend_degraded is True
     assert saved[0].pending_update_base == missing
     assert saved[0].deps_pending and saved[0].frontend_pending
     assert saved[0].node_deps_pending == {"frontend/plugin-manager": True}

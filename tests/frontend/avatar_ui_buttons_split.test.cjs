@@ -6,6 +6,8 @@ const vm = require('node:vm');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const PARTS_DIR = path.join(PROJECT_ROOT, 'static', 'avatar', 'avatar-ui-buttons');
+const { loadDomainSourcesManifest } = require(path.join(PROJECT_ROOT, 'static', 'app-part-test-utils.cjs'));
+const { loadAvatarBasePartsIntoContext } = require('./_avatar_base_vm_helper.cjs');
 const PART_NAMES = [
     'cat-resource-registry.js',
     'core.js',
@@ -20,7 +22,7 @@ const PART_NAMES = [
     'methods-return.js',
     'methods-state-and-cleanup.js',
 ];
-const STANDALONE_PART_NAMES = [
+const MIGRATED_STANDALONE_PART_NAMES = [
     'cat-art-input.js',
     'cat-edge-lift.js',
     'collision-deformation.js',
@@ -83,10 +85,7 @@ function loadMixin() {
         requestAnimationFrame() { return 1; },
     });
 
-    for (const name of PART_NAMES) {
-        const source = fs.readFileSync(path.join(PARTS_DIR, name), 'utf8');
-        vm.runInContext(source, context, { filename: name });
-    }
+    loadAvatarBasePartsIntoContext(context, PART_NAMES);
     vm.runInContext('globalThis.__avatarButtonMixin = AvatarButtonMixin;', context);
     return { mixin: context.__avatarButtonMixin, cancelledAnimationFrames, window, listeners, context };
 }
@@ -126,10 +125,17 @@ test('provider itself rejects busy CAT1 presentation and allows it again after s
 });
 
 test('avatar button parts install the unchanged method contract for every backend', () => {
-    const discoveredParts = fs.readdirSync(PARTS_DIR)
-        .filter((name) => name.endsWith('.js'))
-        .sort();
-    assert.deepEqual(discoveredParts, [...PART_NAMES, ...STANDALONE_PART_NAMES].sort());
+    assert.equal(fs.existsSync(PARTS_DIR), false, `legacy directory should be completely removed: ${PARTS_DIR}`);
+
+    const manifest = loadDomainSourcesManifest({ repoRoot: PROJECT_ROOT });
+    assert.ok(manifest.directories['static/avatar/avatar-ui-buttons'], 'missing directory mapping for static/avatar/avatar-ui-buttons');
+    for (const migratedName of [...PART_NAMES, ...MIGRATED_STANDALONE_PART_NAMES]) {
+        const legacyRel = `static/avatar/avatar-ui-buttons/${migratedName}`;
+        assert.equal(fs.existsSync(path.join(PARTS_DIR, migratedName)), false, `legacy file should be deleted: ${legacyRel}`);
+        const mappedTs = manifest.files[legacyRel];
+        assert.equal(typeof mappedTs, 'string', `missing domain-sources.json files mapping for ${legacyRel}`);
+        assert.equal(fs.existsSync(path.join(PROJECT_ROOT, mappedTs)), true, `mapped TS source missing: ${mappedTs}`);
+    }
 
     const { mixin } = loadMixin();
     for (const prefix of ['live2d', 'vrm', 'mmd']) {
@@ -201,8 +207,6 @@ test('Cat Mind dry-run applies the resource preflight to every registered action
         'cat1_idle_random',
         'cat2_idle_random',
         'cat3_idle_random',
-        'cat1_inactive_sad',
-        'cat1_harass_hiss',
         'cat2_nap_feedback',
         'cat3_sleep_feedback',
         'cat1_happy',
@@ -462,7 +466,7 @@ test('CAT2 and CAT3 random requests use the matching provider, profile and Cat M
     }
 });
 
-test('inactive sad request runs the fixed sad profile with one Cat Mind lifecycle', () => {
+test('old inactivity requests cannot start a visual runner', () => {
     const { window, context, listeners } = loadMixin();
     const acknowledgements = [];
     const results = [];
@@ -512,199 +516,8 @@ test('inactive sad request runs the fixed sad profile with one Cat Mind lifecycl
         tier: 'cat1',
     }});
 
-    assert.equal(selectedKey, 'sad');
-    assert.equal(typeof terminal, 'function');
-    assert.deepEqual(acknowledgements.map(({ actionId, status }) => ({ actionId, status })), [
-        { actionId: 'cat1_inactive_sad', status: 'accepted' },
-        { actionId: 'cat1_inactive_sad', status: 'started' },
-    ]);
-    terminal('done', { reason: 'cat1-sad-action-finished' });
-    assert.equal(results.length, 1);
-    assert.equal(results[0].actionId, 'cat1_inactive_sad');
-    assert.equal(results[0].detail.actionKey, 'sad');
-});
-
-test('harassment hiss request runs the registry hiss profile with one Cat Mind lifecycle', () => {
-    for (const available of [true, false]) {
-        const { window, context, listeners } = loadMixin();
-        const acknowledgements = [];
-        const results = [];
-        let selectedKey = '';
-        let terminal = null;
-        let playbackStarted = null;
-        const button = { querySelector: () => ({}) };
-        Object.assign(context, {
-            CustomEvent: class {
-                constructor(type, init = {}) { this.type = type; this.detail = init.detail || {}; }
-            },
-            _findNekoCatMindVisibleButtonForTier: () => button,
-            _getActiveNekoIdleReturnTier: () => 'cat1',
-            _isNekoCatMindButtonContainerVisible: () => true,
-            _isNekoCatMindCat1PositionBusy: () => false,
-            _isAnyNekoCatMindReturnPending: () => false,
-            _isNekoCatMindTransitionActive: () => false,
-            _isNekoIdleCompactSurfaceDragging: () => false,
-            _isAnyNekoIdleCat1IndependentActionActive: () => false,
-            _isNekoIdleCat1IndependentActionActive: () => false,
-            _isNekoCatMindAudioActionActive: () => false,
-            _isNekoIdleCat1EdgePeekActive: () => false,
-            _isNekoIdleReturnDragActionBlocking: () => false,
-            _isAnyNekoIdleReturnDragActionBlocking: () => false,
-            _playNekoIdleCat1VisualAction: (_button, actionKey, options) => {
-                selectedKey = actionKey;
-                terminal = options.onTerminal;
-                playbackStarted = options.onPlaybackStarted;
-                return true;
-            },
-        });
-        window.NekoCatResourceRegistry = {
-            getActionCapabilities(actionId) {
-                return available && actionId === 'cat1_harass_hiss'
-                    ? { available: true, reason: '' }
-                    : { available: false, reason: 'appearance_unavailable' };
-            },
-        };
-        window.nekoCatMind = {
-            acknowledgeActionRequest(payload) {
-                acknowledgements.push(payload);
-                return true;
-            },
-        };
-        window.addEventListener('neko:cat-mind:action-result', (event) => results.push(event.detail));
-
-        const decision = window.NekoCatMindActionProviders.dryRun('cat1_harass_hiss');
-        assert.equal(decision.allowed, available);
-        listeners.get('neko:cat-mind:action-request')({ detail: {
-            source: 'cat_mind',
-            requestId: 'harass-hiss-request',
-            actionId: 'cat1_harass_hiss',
-            tier: 'cat1',
-        }});
-
-        if (!available) {
-            // Missing art or voice degrades to "no hiss": the request is
-            // rejected before any runner touches the cat.
-            assert.equal(selectedKey, '');
-            assert.deepEqual(acknowledgements.map(({ status, reason }) => ({ status, reason })), [
-                { status: 'rejected', reason: 'appearance_unavailable' },
-            ]);
-            assert.equal(results.length, 0);
-            continue;
-        }
-        assert.equal(selectedKey, 'hiss');
-        assert.deepEqual(acknowledgements.map(({ status }) => status), ['accepted'],
-            'the hiss reports started only from real playback, not from acceptance');
-        assert.equal(typeof playbackStarted, 'function');
-        playbackStarted();
-        assert.deepEqual(acknowledgements.map(({ actionId, status }) => ({ actionId, status })), [
-            { actionId: 'cat1_harass_hiss', status: 'accepted' },
-            { actionId: 'cat1_harass_hiss', status: 'started' },
-        ]);
-        terminal('done', { reason: 'cat1-hiss-action-finished' });
-        assert.equal(results.length, 1);
-        assert.equal(results[0].actionId, 'cat1_harass_hiss');
-        assert.equal(results[0].detail.actionKey, 'hiss');
-    }
-});
-
-test('a hiss whose art fails before playback never reports started', () => {
-    const { window, context, listeners } = loadMixin();
-    const acknowledgements = [];
-    const results = [];
-    let terminal = null;
-    const button = { querySelector: () => ({}) };
-    Object.assign(context, {
-        CustomEvent: class {
-            constructor(type, init = {}) { this.type = type; this.detail = init.detail || {}; }
-        },
-        _findNekoCatMindVisibleButtonForTier: () => button,
-        _getActiveNekoIdleReturnTier: () => 'cat1',
-        _isNekoCatMindButtonContainerVisible: () => true,
-        _isNekoCatMindCat1PositionBusy: () => false,
-        _isAnyNekoCatMindReturnPending: () => false,
-        _isNekoCatMindTransitionActive: () => false,
-        _isNekoIdleCompactSurfaceDragging: () => false,
-        _isAnyNekoIdleCat1IndependentActionActive: () => false,
-        _isNekoIdleCat1IndependentActionActive: () => false,
-        _isNekoCatMindAudioActionActive: () => false,
-        _isNekoIdleCat1EdgePeekActive: () => false,
-        _isNekoIdleReturnDragActionBlocking: () => false,
-        _isAnyNekoIdleReturnDragActionBlocking: () => false,
-        _playNekoIdleCat1VisualAction: (_button, _actionKey, options) => {
-            terminal = options.onTerminal;
-            return true;
-        },
-    });
-    window.NekoCatResourceRegistry = {
-        getActionCapabilities: () => ({ available: true, reason: '' }),
-    };
-    window.nekoCatMind = {
-        acknowledgeActionRequest(payload) {
-            acknowledgements.push(payload);
-            return true;
-        },
-    };
-    window.addEventListener('neko:cat-mind:action-result', (event) => results.push(event.detail));
-    listeners.get('neko:cat-mind:action-request')({ detail: {
-        source: 'cat_mind', requestId: 'hiss-load-fail', actionId: 'cat1_harass_hiss', tier: 'cat1',
-    }});
-    // The GIF fails to load (or times out) and the kernel cancels the run.
-    terminal('cancelled', { reason: 'cat1-hiss-action-cancelled' });
-    assert.deepEqual(acknowledgements.map(({ status }) => status), ['accepted']);
-    assert.equal(results.length, 1);
-    assert.equal(results[0].result, 'cancelled');
-});
-
-test('hiss poke preflight ignores only this button\'s own visual action', () => {
-    const { window, context } = loadMixin();
-    const button = { querySelector: () => ({}) };
-    const otherButton = { querySelector: () => ({}) };
-    const state = {
-        ownVisual: true, otherVisual: false, edgePeek: false, playground: false, desktop: false, eat: false,
-    };
-    const anyVisual = () => state.ownVisual || state.otherVisual;
-    Object.assign(context, {
-        _findNekoCatMindVisibleButtonForTier: () => button,
-        _forEachNekoIdleReturnButton: (callback) => [button, otherButton].forEach(callback),
-        _getActiveNekoIdleReturnTier: () => 'cat1',
-        _isNekoCatMindButtonContainerVisible: () => true,
-        _isNekoCatMindCat1PositionBusy: () => false,
-        _isAnyNekoCatMindReturnPending: () => false,
-        _isNekoCatMindReturnPending: () => false,
-        _isNekoCatMindTransitionActive: () => false,
-        _isNekoIdleCompactSurfaceDragging: () => false,
-        _isNekoIdleReturnDragActionBlocking: () => false,
-        _isAnyNekoIdleReturnDragActionBlocking: () => false,
-        _isNekoCatMindAudioActionActive: () => false,
-        _isNekoIdleCat1EdgePeekActive: () => state.edgePeek,
-        _isNekoIdleCat1VisualActionActive: (target, key = '') => !key && (
-            (target === button && state.ownVisual) || (target === otherButton && state.otherVisual)),
-        _isAnyNekoIdleCat1EatActionActive: () => state.eat,
-        _isAnyNekoIdleCat1StretchActionActive: () => false,
-        _isAnyNekoIdleCat1PlayActionActive: () => false,
-        _isNekoIdleCat1PlaygroundEntryOrDropActive: () => state.playground,
-        _isAnyNekoIdleCat1PlaygroundDropActive: () => state.playground,
-        _isNekoIdleDesktopWindowInteractionActionActive: () => state.desktop,
-        // The ordinary (unflagged) composition, as in idle-actions-and-audio.js.
-        _isNekoIdleCat1IndependentActionActive: () => anyVisual() || state.eat || state.playground || state.desktop,
-        _isAnyNekoIdleCat1IndependentActionActive: () => anyVisual() || state.eat || state.playground || state.desktop,
-    });
-    window.NekoCatResourceRegistry = {
-        getActionCapabilities: () => ({ available: true, reason: 'allowed' }),
-    };
-    const preflight = () => window.NekoCatMindActionProviders.dryRun('cat1_harass_hiss', {
-        button, ignoreOwnVisualAction: true,
-    });
-
-    assert.equal(window.NekoCatMindActionProviders.dryRun('cat1_harass_hiss').reason, 'active_independent_action',
-        'the selector itself still waits for the petting presentation');
-    assert.equal(preflight().allowed, true, 'only the own petting presentation blocks: the poke may stop it');
-    for (const blocker of ['edgePeek', 'playground', 'desktop', 'eat', 'otherVisual']) {
-        state[blocker] = true;
-        const decision = preflight();
-        assert.equal(decision.allowed, false, blocker);
-        state[blocker] = false;
-    }
-    state.edgePeek = true;
-    assert.equal(preflight().reason, 'edge_peek_active', 'later checks still run after the skipped visual action');
+    assert.equal(selectedKey, '');
+    assert.equal(terminal, null);
+    assert.equal(acknowledgements[0].status, 'rejected');
+    assert.equal(results.length, 0);
 });

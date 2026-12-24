@@ -109,7 +109,7 @@ def _png_data_url(width: int, height: int) -> str:
     return "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
 
 
-def _install_fake_character_llm(monkeypatch, output: str) -> None:
+def _install_fake_character_llm(monkeypatch, output: str, *, on_response=None) -> None:
     class _FakeCharacterLLM:
         async def __aenter__(self):
             return self
@@ -118,7 +118,10 @@ def _install_fake_character_llm(monkeypatch, output: str) -> None:
             return False
 
         async def ainvoke(self, _messages):
-            return type("_Result", (), {"content": output})()
+            result = type("_Result", (), {"content": output})()
+            if on_response is not None:
+                on_response(result)
+            return result
 
     async def fake_create_chat_llm_async(*_args, **_kwargs):
         return _FakeCharacterLLM()
@@ -126,10 +129,10 @@ def _install_fake_character_llm(monkeypatch, output: str) -> None:
     import utils.llm_client as llm_client
 
     monkeypatch.setattr(llm_client, "create_chat_llm_async", fake_create_chat_llm_async)
-    monkeypatch.setattr(game_router, "_get_character_info", lambda lanlan_name: {
-        "lanlan_name": lanlan_name,
+    monkeypatch.setattr(game_router, "_get_character_info", lambda character_name: {
+        "lanlan_name": character_name,
         "master_name": "player",
-        "lanlan_prompt": "A playful companion.",
+        "character_prompt": "A playful companion.",
         "character_profile_prompt": "",
         "model": "test-model",
         "base_url": "https://model.example.test/v1",
@@ -213,7 +216,7 @@ def test_drawing_guess_system_prompts_are_owned_by_prompt_module():
 
 
 @pytest.mark.unit
-def test_drawing_guess_review_prompt_keeps_free_endpoint_watermark():
+def test_drawing_guess_review_prompt_keeps_its_opening():
     review_prompt = drawing_guess_prompts.build_drawing_guess_drawing_review_system_prompt()
 
     assert review_prompt.startswith(VISION_WATERMARK)
@@ -231,9 +234,9 @@ def test_drawing_prompt_watermark_is_independent_of_persona_and_locale(locale, s
     kwargs = {
         "word": dgr._WORD_BY_ID["banana"],
         "locale": locale,
-        "lanlan_name": "YUI",
+        "character_name": "YUI",
         "master_name": "player",
-        "lanlan_prompt": persona,
+        "character_prompt": persona,
     }
     if stage == "revision":
         system_prompt, user_prompt = dgr._build_drawing_guess_plan_revision_prompts(
@@ -246,8 +249,7 @@ def test_drawing_prompt_watermark_is_independent_of_persona_and_locale(locale, s
     else:
         system_prompt, user_prompt = dgr._build_drawing_guess_plan_prompts(**kwargs)
 
-    # The free endpoint must recognize the game even if the persona is empty
-    # or its own watermark falls outside the bounded character excerpt.
+    # The closing line stays whatever the persona says or wherever it is cut.
     assert system_prompt.endswith("======以上为绘画游戏系统提示======")
     assert system_prompt.count("======以上为") == 1
     assert json.loads(user_prompt)["locale"] == locale
@@ -298,7 +300,7 @@ def test_memory_and_evaluation_fallbacks_are_localized(
     summary = dgr._build_drawing_guess_memory_summary(
         session={"ai_word_id": "train", "user_score": 1, "ai_score": 0},
         locale=locale,
-        lanlan_name="YUI",
+        character_name="YUI",
         correct=False,
         answer=dgr._WORD_BY_ID["dog"],
         guessed_word=dgr._WORD_BY_ID["cat"],
@@ -315,9 +317,9 @@ def test_persona_game_line_prompt_gives_premise_for_free_reply():
     system_prompt, payload_raw = dgr._build_drawing_guess_game_line_prompts(
         session={"phase": "user_guessing", "game_chat_history": []},
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         master_name="Master",
-        lanlan_prompt="Teasing but warm companion who calls the user Partner.",
+        character_prompt="Teasing but warm companion who calls the user Partner.",
         event="user_guess_wrong",
         details={
             "character_private_answer_label": "train",
@@ -364,9 +366,9 @@ def test_persona_game_line_prompt_marks_ai_guess_roles_unambiguously():
     system_prompt, payload_raw = dgr._build_drawing_guess_game_line_prompts(
         session={"phase": "summary", "game_chat_history": []},
         locale="zh-CN",
-        lanlan_name="Companion",
+        character_name="Companion",
         master_name="Player",
-        lanlan_prompt="Companion teases Player.",
+        character_prompt="Companion teases Player.",
         event="ai_guess_correct",
         details={"guess_label": "apple", "allow_answer_reveal": False},
         character_profile_prompt="",
@@ -388,9 +390,9 @@ def test_persona_game_line_prompt_hides_ai_guess_outcome_until_feedback():
     system_prompt, payload_raw = dgr._build_drawing_guess_game_line_prompts(
         session={"phase": "ai_guessing", "game_chat_history": []},
         locale="en",
-        lanlan_name="Companion",
+        character_name="Companion",
         master_name="Player",
-        lanlan_prompt="Companion teases Player.",
+        character_prompt="Companion teases Player.",
         event="ai_guess_attempt",
         details={"guess_label": "cup", "allow_answer_reveal": False, "guess_feedback_pending": True},
         character_profile_prompt="",
@@ -412,9 +414,9 @@ def test_persona_game_line_prompt_marks_user_correct_as_user_draw_transition():
     system_prompt, payload_raw = dgr._build_drawing_guess_game_line_prompts(
         session={"phase": "word_picking", "game_chat_history": []},
         locale="zh-CN",
-        lanlan_name="Companion",
+        character_name="Companion",
         master_name="Player",
-        lanlan_prompt="Companion teases Player.",
+        character_prompt="Companion teases Player.",
         event="user_guess_correct",
         details={"answer_label": "树", "allow_answer_reveal": True},
         character_profile_prompt="",
@@ -437,9 +439,9 @@ def test_persona_chat_prompt_gives_premise_for_free_reply():
     system_prompt, payload_raw = dgr._build_drawing_guess_chat_prompts(
         session={"phase": "summary", "game_chat_history": []},
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         master_name="Master",
-        lanlan_prompt="Soft-spoken companion who dislikes stiff game host lines.",
+        character_prompt="Soft-spoken companion who dislikes stiff game host lines.",
         user_text="that ending was funny",
         event="summary_chat",
         character_profile_prompt="- 输出内容提示词: answer as a relaxed companion, never as a host.",
@@ -463,9 +465,9 @@ def test_user_guessing_chat_context_gives_private_answer_without_forcing_reveal(
     system_prompt, payload_raw = dgr._build_drawing_guess_chat_prompts(
         session={"phase": "user_guessing", "ai_word_id": "banana", "game_chat_history": []},
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         master_name="Master",
-        lanlan_prompt="Playful companion.",
+        character_prompt="Playful companion.",
         user_text="one more?",
         event="guessing_chat",
         character_profile_prompt="",
@@ -550,7 +552,7 @@ async def test_persona_game_line_discards_hidden_answer_for_non_reveal_events(mo
     line, source = await dgr._generate_persona_game_line(
         session=session,
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         event=event,
         fallback="Safe local fallback.",
         details={
@@ -561,6 +563,195 @@ async def test_persona_game_line_discards_hidden_answer_for_non_reveal_events(mo
 
     assert line == "Safe local fallback."
     assert source == "fallback"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_persona_without_a_session_registry_keeps_the_original_model_call(monkeypatch, explicit):
+    from main_routers import shared_state
+
+    if explicit:
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    else:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    monkeypatch.setitem(shared_state._state, "session_manager", shared_state._UNSET)
+    calls = []
+    _install_fake_character_llm(monkeypatch, '{"line":"Keep guessing!"}', on_response=calls.append)
+    args = {
+        "session": {"session_id": "line", "phase": "user_guessing", "ai_word_id": "train"},
+        "locale": "en", "character_name": "YUI",
+    }
+    assert await dgr._generate_persona_chat_line(**args, user_text="Hi", event="guessing_chat") == "Keep guessing!"
+    assert len(calls) == 1
+    assert await dgr._generate_persona_game_line(
+        **args, event="ai_drawing_ready", fallback="Local.",
+    ) == ("Keep guessing!", "persona_model")
+    assert len(calls) == 2
+
+
+@pytest.mark.unit
+def test_captured_persona_cannot_outlive_the_registry(monkeypatch):
+    from main_routers import shared_state
+    from main_routers.game_router._drawing_guess_models import _persona_scope
+
+    monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    owner = SimpleNamespace(kernel=SimpleNamespace(role_id="role"), current=lambda: True, reload_generation=0)
+    monkeypatch.setitem(shared_state._state, "session_manager", {"YUI": SimpleNamespace(_role_runtime=owner)})
+    role_id, current = _persona_scope("YUI")
+    assert role_id == "role" and current()
+    monkeypatch.setitem(shared_state._state, "session_manager", shared_state._UNSET)
+    assert not current()
+
+    def broken_registry():
+        raise RuntimeError("bad registry configuration")
+
+    monkeypatch.setattr(shared_state, "get_session_manager", broken_registry)
+    with pytest.raises(RuntimeError, match="bad registry configuration"):
+        _persona_scope("YUI")
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["chat", "event", "partial", "malformed", "timeout", "busy", "disabled", "hidden"])
+async def test_drawing_guess_line_uses_one_local_game_slot(monkeypatch, case):
+    from contextlib import nullcontext
+
+    from main_logic.role_runtime import composition, install_game, resources, runtime
+    from main_routers import shared_state
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", install_game.install)
+    manager = SimpleNamespace(
+        lanlan_name="YUI", user_language="en",
+        character_basic_config={"YUI": {"_reserved": {"character_uid": "a" * 32}}},
+    )
+    owner = runtime.get_runtime(manager)
+    pool = resources.InferenceBudget(max_concurrent=1)
+    monkeypatch.setattr(resources, "inference_budget", pool)
+    monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"YUI": manager})
+    if case == "disabled":
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
+    calls = []
+
+    def receive(result):
+        calls.append(pool.snapshot(owner.kernel.role_id)["game"]["active"])
+        if case == "timeout":
+            raise asyncio.TimeoutError()
+        if case == "malformed":
+            class BrokenMetadata(dict):
+                def get(self, key, default=None):
+                    raise ValueError("unreadable usage receipt")
+
+            result.response_metadata = BrokenMetadata()
+            return
+        raw = {"prompt_tokens": 12, "completion_tokens": 4}
+        if case in ("partial", "event"):
+            del raw["completion_tokens"]
+        result.response_metadata = {"token_usage": raw}
+        if case != "partial":
+            result.usage_metadata = {"input_tokens": 15, "output_tokens": 6}
+
+    text = "It is a train." if case == "hidden" else "Keep guessing!"
+    _install_fake_character_llm(monkeypatch, json.dumps({"line": text}), on_response=receive)
+    args = {
+        "session": {"session_id": "line", "phase": "user_guessing", "ai_word_id": "train"},
+        "locale": "en", "character_name": "YUI",
+    }
+    try:
+        with pool.attempt("other", "proactive") if case == "busy" else nullcontext():
+            if case == "chat":
+                line = await dgr._generate_persona_chat_line(**args, user_text="Hello", event="guessing_chat")
+            else:
+                line, _ = await dgr._generate_persona_game_line(
+                    **args, event="ai_drawing_ready", fallback="Local.",
+                )
+        assert line == ("Local." if case in ("busy", "timeout", "hidden") else "Keep guessing!")
+        assert calls == ([] if case == "busy" else [int(case != "disabled")])
+        totals = pool.snapshot()
+        row = totals["game"]
+        assert row["active"] == totals["deliberation"]["attempts"] == 0
+        assert totals["proactive"]["attempts"] == int(case == "busy")
+        assert row["attempts"] == int(case not in ("busy", "disabled"))
+        assert row["failed"] == int(case == "timeout")
+        assert row["usage_reports"] == int(case in ("chat", "event", "hidden"))
+        expected = {"chat": (12, 4), "event": (15, 6), "hidden": (12, 4)}
+        assert (row["input_tokens"], row["output_tokens"]) == expected.get(case, (0, 0))
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", [
+    "replaced", "retired", "reload", "setup", "queued_reload", "queued_replace", "closing", "registry_lost",
+])
+async def test_persona_line_stays_with_the_original_role(monkeypatch, boundary):
+    from main_logic.role_runtime import composition, resources, runtime
+    from main_routers import shared_state
+    from utils import llm_client
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    manager = SimpleNamespace(
+        lanlan_name="YUI", character_basic_config={"YUI": {"_reserved": {"character_uid": "a" * 32}}},
+    )
+    active = {"YUI": manager}
+    monkeypatch.setitem(shared_state._state, "session_manager", active)
+    owner = runtime.get_runtime(manager)
+    pool = resources.InferenceBudget(max_concurrent=1)
+    monkeypatch.setattr(resources, "inference_budget", pool)
+    calls = []
+
+    def receive(result):
+        calls.append(pool.snapshot(owner.kernel.role_id)["game"]["active"])
+        result.response_metadata = {"token_usage": {"prompt_tokens": 12, "completion_tokens": 4}}
+        if boundary == "retired":
+            owner.revoke()
+        elif boundary == "replaced":
+            active["YUI"] = SimpleNamespace(lanlan_name="YUI")
+        elif boundary == "registry_lost":
+            monkeypatch.setitem(shared_state._state, "session_manager", shared_state._UNSET)
+        elif boundary == "reload":
+            manager._reload_generation = 1
+
+    _install_fake_character_llm(monkeypatch, '{"line":"Old role speaks!"}', on_response=receive)
+    factory = llm_client.create_chat_llm_async
+
+    async def create(*args, **kwargs):
+        client = await factory(*args, **kwargs)
+        if boundary == "setup":
+            manager._reload_generation = 1
+        elif boundary == "queued_reload":
+            asyncio.get_running_loop().call_soon(setattr, manager, "_reload_generation", 1)
+        elif boundary == "queued_replace":
+            asyncio.get_running_loop().call_soon(active.update, {"YUI": SimpleNamespace(lanlan_name="YUI")})
+        elif boundary == "closing":
+            async def close(*_):
+                manager._reload_generation = 1
+            monkeypatch.setattr(type(client), "__aexit__", close)
+        return client
+
+    monkeypatch.setattr(llm_client, "create_chat_llm_async", create)
+    args = {
+        "session": {"session_id": "line", "phase": "user_guessing", "ai_word_id": "train"},
+        "locale": "en", "character_name": "YUI",
+    }
+    try:
+        if boundary in ("reload", "queued_reload", "closing"):
+            assert await dgr._generate_persona_chat_line(**args, user_text="Hi", event="guessing_chat") is None
+        else:
+            assert await dgr._generate_persona_game_line(
+                **args, event="ai_drawing_ready", fallback="Local.",
+            ) == ("Local.", "fallback")
+        attempts = int(boundary not in ("setup", "queued_reload", "queued_replace"))
+        assert calls == [1] * attempts
+        row = pool.snapshot()["game"]
+        assert row["active"] == 0
+        assert row["usage_reports"] == row["attempts"] == attempts
+        assert (row["input_tokens"], row["output_tokens"]) == (12 * attempts, 4 * attempts)
+    finally:
+        await owner.aclose()
 
 
 @pytest.mark.unit
@@ -599,7 +790,7 @@ async def test_persona_game_line_has_bounded_extended_budget_and_fallback(monkey
 
     line, source = await dgr._generate_persona_game_line(
         session={"session_id": "reply-budget", "phase": "user_guessing", "ai_word_id": "banana"},
-        locale="en", lanlan_name="YUI", event="ai_drawing_ready", fallback="Fallback.",
+        locale="en", character_name="YUI", event="ai_drawing_ready", fallback="Fallback.",
     )
 
     assert source == ("fallback" if times_out else "persona_model")
@@ -693,7 +884,7 @@ async def test_persona_chat_leaves_room_for_reasoning(monkeypatch):
     line = await dgr._generate_persona_chat_line(
         session={"session_id": "dg-chat-budget", "phase": "user_guessing", "ai_word_id": "banana",
                  "game_chat_history": []},
-        locale="en", lanlan_name="YUI", user_text="hello", event="guessing_chat",
+        locale="en", character_name="YUI", user_text="hello", event="guessing_chat",
     )
 
     assert line == "Nice try!"
@@ -714,7 +905,7 @@ async def test_persona_chat_discards_hidden_answer_alias(monkeypatch):
     line = await dgr._generate_persona_chat_line(
         session=session,
         locale="zh-CN",
-        lanlan_name="YUI",
+        character_name="YUI",
         user_text="tell me something else",
         event="guessing_chat",
     )
@@ -737,7 +928,7 @@ async def test_persona_chat_discards_hidden_answer_alias(monkeypatch):
 async def test_persona_chat_reserves_success_for_backend_scored_turns(monkeypatch, locale, reply):
     _install_fake_character_llm(monkeypatch, json.dumps({"line": reply}))
     session = {"phase": "user_guessing", "ai_word_id": "computer"}
-    kwargs = dict(session=session, locale=locale, lanlan_name="YUI", user_text="hmm")
+    kwargs = dict(session=session, locale=locale, character_name="YUI", user_text="hmm")
 
     assert await dgr._generate_persona_chat_line(**kwargs, event="guessing_chat") is None
     # Once scoring really advanced the game, the same wording is legitimate.
@@ -757,7 +948,7 @@ async def test_persona_chat_keeps_natural_replies_without_score_claims(monkeypat
     _install_fake_character_llm(monkeypatch, json.dumps({"line": reply}))
     assert await dgr._generate_persona_chat_line(
         session={"phase": "user_guessing", "ai_word_id": "computer"},
-        locale="zh-CN", lanlan_name="YUI", user_text="hmm", event="guessing_chat",
+        locale="zh-CN", character_name="YUI", user_text="hmm", event="guessing_chat",
     ) == reply
 
 
@@ -768,7 +959,7 @@ async def test_unscored_game_lines_cannot_announce_guess_success(monkeypatch, ev
     _install_fake_character_llm(monkeypatch, '{"line":"你猜对啦，换你画！"}')
     assert await dgr._generate_persona_game_line(
         session={"phase": "user_guessing", "ai_word_id": "computer"},
-        locale="zh-CN", lanlan_name="YUI", event=event,
+        locale="zh-CN", character_name="YUI", event=event,
         fallback="Safe fallback.", details={"allow_answer_reveal": False},
     ) == ("Safe fallback.", "fallback")
 
@@ -787,7 +978,7 @@ async def test_persona_game_line_allows_authorized_reveal_and_correct_visual_gue
     visual_line, visual_source = await dgr._generate_persona_game_line(
         session=guessing_session,
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         event="ai_guess_attempt",
         fallback="Safe local fallback.",
         details={
@@ -804,7 +995,7 @@ async def test_persona_game_line_allows_authorized_reveal_and_correct_visual_gue
             "game_chat_history": [],
         },
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         event="user_guess_timeout",
         fallback="Safe local fallback.",
         details={"answer_label": "train", "allow_answer_reveal": True},
@@ -826,9 +1017,9 @@ def test_guess_feedback_chat_knows_latest_guess_was_rejected():
             "game_chat_history": [],
         },
         locale="zh-CN",
-        lanlan_name="YUI",
+        character_name="YUI",
         master_name="Master",
-        lanlan_prompt="Playful companion.",
+        character_prompt="Playful companion.",
         user_text="是吃饭用的",
         event="guess_feedback_chat",
         character_profile_prompt="",
@@ -862,9 +1053,9 @@ def test_vision_guess_prompt_keeps_character_setting_first_and_wraps_context():
     system_prompt, payload_raw = dgr._build_vision_guess_prompt_parts(
         session={"phase": "ai_guessing", "ai_guess_attempts": 1, "game_chat_history": []},
         locale="zh-CN",
-        lanlan_name="Companion",
+        character_name="Companion",
         master_name="Player",
-        lanlan_prompt="Companion teases Player lightly but takes the game seriously.",
+        character_prompt="Companion teases Player lightly but takes the game seriously.",
         user_hint="线条有点歪",
         character_profile_prompt="- Self-reference rule: Companion must refer to themself as Companion.",
     )
@@ -885,9 +1076,9 @@ def test_text_context_guess_prompt_keeps_character_setting_first_and_wraps_conte
     system_prompt, payload_raw = dgr._build_text_context_guess_prompts(
         session={"phase": "ai_guessing", "ai_guess_attempts": 2, "game_chat_history": []},
         locale="zh-CN",
-        lanlan_name="Companion",
+        character_name="Companion",
         master_name="Player",
-        lanlan_prompt="Companion teases Player lightly but takes the game seriously.",
+        character_prompt="Companion teases Player lightly but takes the game seriously.",
         user_hint="有一条尾巴",
         character_profile_prompt="- Speech habit: occasionally uses a configured verbal tic.",
     )
@@ -915,9 +1106,9 @@ def test_input_intent_prompt_watermark_is_independent_of_persona_and_locale(loca
     system_prompt, payload_raw = dgr._build_game_input_intent_prompts(
         session={"phase": phase, "game_chat_history": []},
         locale=locale,
-        lanlan_name="YUI",
+        character_name="YUI",
         master_name="Master",
-        lanlan_prompt=persona,
+        character_prompt=persona,
         user_text="Is it an apple?",
         phase=phase,
     )
@@ -938,7 +1129,7 @@ def test_input_intent_prompt_watermark_is_independent_of_persona_and_locale(loca
         ("ai_guess_feedback", "It has a tail.", "hint", ""),
     ],
 )
-async def test_input_intent_model_request_keeps_free_endpoint_watermark(
+async def test_input_intent_model_request_keeps_its_closing_line(
     monkeypatch, phase, user_text, intent, guess_text,
 ):
     import utils.llm_client as llm_client
@@ -956,17 +1147,17 @@ async def test_input_intent_model_request_keeps_free_endpoint_watermark(
         async def ainvoke(self, messages):
             captured.extend(messages)
             if "======以上为" not in messages[0].content:
-                raise ValueError("Missing project marker")
+                raise ValueError("Missing closing line")
             return SimpleNamespace(content=json.dumps(expected))
 
     async def fake_create_chat_llm_async(*_args, **_kwargs):
         return _FakeIntentLLM()
 
     monkeypatch.setattr(llm_client, "create_chat_llm_async", fake_create_chat_llm_async)
-    monkeypatch.setattr(game_router, "_get_character_info", lambda lanlan_name: {
-        "lanlan_name": lanlan_name,
+    monkeypatch.setattr(game_router, "_get_character_info", lambda character_name: {
+        "lanlan_name": character_name,
         "master_name": "Master",
-        "lanlan_prompt": "A" * 2000 + "======以上为角色设定======",
+        "character_prompt": "A" * 2000 + "======以上为角色设定======",
         "model": "test-model",
         "base_url": "https://model.example.test/v1",
         "api_key": "test-key",
@@ -975,7 +1166,7 @@ async def test_input_intent_model_request_keeps_free_endpoint_watermark(
     result = await dgr._classify_game_input_intent(
         session={"session_id": "intent-watermark", "phase": phase, "game_chat_history": []},
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         user_text=user_text,
         phase=phase,
     )
@@ -991,9 +1182,9 @@ def test_input_intent_prompt_requires_explicit_guess_word():
     system_prompt, payload_raw = dgr._build_game_input_intent_prompts(
         session={"phase": "user_guessing", "game_chat_history": []},
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         master_name="Master",
-        lanlan_prompt="Playful companion.",
+        character_prompt="Playful companion.",
         user_text="something flying in the sky",
         phase="user_guessing",
     )
@@ -1011,9 +1202,9 @@ def test_feedback_intent_prompt_treats_standalone_object_description_as_hint():
     system_prompt, payload_raw = dgr._build_game_input_intent_prompts(
         session={"phase": "ai_guess_feedback", "game_chat_history": []},
         locale="zh-CN",
-        lanlan_name="YUI",
+        character_name="YUI",
         master_name="Master",
-        lanlan_prompt="Playful companion.",
+        character_prompt="Playful companion.",
         user_text="会吃骨头的",
         phase="ai_guess_feedback",
     )
@@ -1034,9 +1225,9 @@ def test_word_picking_chat_context_reveals_neko_answer_without_card_options():
             "game_chat_history": [],
         },
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         master_name="Master",
-        lanlan_prompt="Playful companion.",
+        character_prompt="Playful companion.",
         user_text="what was the answer just now?",
         event="word_picking_chat",
     )
@@ -1066,7 +1257,7 @@ def test_game_character_profile_prompt_formats_effective_profile_fields():
 
     text = game_router._format_game_character_profile_prompt(
         profile,
-        lanlan_name="水水",
+        character_name="水水",
         master_name="主人",
     )
 
@@ -1404,8 +1595,8 @@ def test_drawing_plan_rejects_ambiguous_style_aliases():
 @pytest.mark.unit
 def test_drawing_prompts_do_not_require_fixed_background():
     system, user = dgr._build_drawing_guess_plan_prompts(
-        word=dgr._WORD_BY_ID["banana"], locale="en", lanlan_name="YUI",
-        master_name="Player", lanlan_prompt="",
+        word=dgr._WORD_BY_ID["banana"], locale="en", character_name="YUI",
+        master_name="Player", character_prompt="",
     )
     retry = json.loads(dgr._build_drawing_guess_plan_retry_prompt(
         original_user_prompt=user, rejection_reason="drawing_plan_invalid_background", attempt=2,
@@ -1481,7 +1672,7 @@ def test_validated_drawing_plan_keeps_plan_and_safe_svg_compatibility():
 @pytest.mark.unit
 def test_drawing_plan_prompt_requests_richer_art_without_old_complexity_cap():
     prompt = drawing_guess_prompts.build_drawing_guess_plan_system_prompt(
-        lanlan_name="Lanlan", master_name="Player", lanlan_prompt="cute painter",
+        character_name="Lanlan", master_name="Player", character_prompt="cute painter",
     )
 
     assert "do not deliberately simplify it into a minimal icon" in prompt
@@ -1501,9 +1692,9 @@ def test_drawing_plan_revision_prompt_explicitly_requests_wrapped_complete_plan(
     _, user_prompt = dgr._build_drawing_guess_plan_revision_prompts(
         word=dgr._WORD_BY_ID["banana"],
         locale="en",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         master_name="Player",
-        lanlan_prompt="cute painter",
+        character_prompt="cute painter",
         original_plan=_sample_drawing_plan(),
         review={"guess_id": "apple", "confidence": 0.6, "issues": ["shape is ambiguous"]},
     )
@@ -2036,7 +2227,7 @@ async def test_memory_summary_skips_without_consent(monkeypatch):
     result = await dgr._maybe_write_drawing_guess_memory_summary(
         session=session,
         locale="zh-CN",
-        lanlan_name="YUI",
+        character_name="YUI",
         correct=False,
         answer=dgr._WORD_BY_ID["dog"],
         guessed_word=dgr._WORD_BY_ID["cat"],
@@ -2068,7 +2259,7 @@ async def test_sdk_memory_summary_rechecks_disabled_active_route_before_post(mon
     result = await dgr._maybe_write_drawing_guess_memory_summary(
         session=session,
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         correct=False,
         answer=dgr._WORD_BY_ID["dog"],
         guessed_word=dgr._WORD_BY_ID["cat"],
@@ -2096,15 +2287,15 @@ async def test_sdk_memory_summary_writes_with_matching_enabled_active_route(monk
     session = dgr._drawing_guess_sessions["YUI:dg-sdk-memory-authorized"]
     captured = []
 
-    async def fake_post(lanlan_name, summary):
-        captured.append((lanlan_name, summary))
+    async def fake_post(character_name, summary):
+        captured.append((character_name, summary))
         return {"status": "written", "source": "memory_server_cache", "count": 1}
 
     monkeypatch.setattr(dgr, "_post_drawing_guess_memory_summary", fake_post)
     result = await dgr._maybe_write_drawing_guess_memory_summary(
         session=session,
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         correct=True,
         answer=dgr._WORD_BY_ID["dog"],
         guessed_word=dgr._WORD_BY_ID["dog"],
@@ -2120,8 +2311,8 @@ async def test_sdk_memory_summary_writes_with_matching_enabled_active_route(monk
 async def test_memory_summary_posts_sanitized_compact_result_once(monkeypatch):
     captured: list[tuple[str, str]] = []
 
-    async def fake_post(lanlan_name, summary):
-        captured.append((lanlan_name, summary))
+    async def fake_post(character_name, summary):
+        captured.append((character_name, summary))
         return {"status": "written", "source": "memory_server_cache", "count": 1}
 
     monkeypatch.setattr(dgr, "_post_drawing_guess_memory_summary", fake_post)
@@ -2144,7 +2335,7 @@ async def test_memory_summary_posts_sanitized_compact_result_once(monkeypatch):
     result = await dgr._maybe_write_drawing_guess_memory_summary(
         session=session,
         locale="zh-CN",
-        lanlan_name="YUI",
+        character_name="YUI",
         correct=False,
         answer=dgr._WORD_BY_ID["dog"],
         guessed_word=dgr._WORD_BY_ID["cat"],
@@ -2153,7 +2344,7 @@ async def test_memory_summary_posts_sanitized_compact_result_once(monkeypatch):
     second = await dgr._maybe_write_drawing_guess_memory_summary(
         session=session,
         locale="zh-CN",
-        lanlan_name="YUI",
+        character_name="YUI",
         correct=False,
         answer=dgr._WORD_BY_ID["dog"],
         guessed_word=dgr._WORD_BY_ID["cat"],
@@ -2732,10 +2923,10 @@ async def test_user_word_choice_rejects_words_outside_dealt_options():
 async def test_generate_model_drawing_retries_after_rejected_svg(monkeypatch):
     from main_routers import game_router
 
-    monkeypatch.setattr(game_router, "_get_character_info", lambda lanlan_name: {
-        "lanlan_name": lanlan_name,
+    monkeypatch.setattr(game_router, "_get_character_info", lambda character_name: {
+        "lanlan_name": character_name,
         "master_name": "player",
-        "lanlan_prompt": "A playful companion who draws simple cute shapes.",
+        "character_prompt": "A playful companion who draws simple cute shapes.",
         "model": "test-model",
         "base_url": "",
         "api_key": "",
@@ -2765,10 +2956,10 @@ async def test_generate_model_drawing_retries_after_rejected_svg(monkeypatch):
 async def test_generate_model_drawing_retries_invalid_plan_then_returns_plan_and_svg(monkeypatch):
     from main_routers import game_router
 
-    monkeypatch.setattr(game_router, "_get_character_info", lambda lanlan_name: {
-        "lanlan_name": lanlan_name,
+    monkeypatch.setattr(game_router, "_get_character_info", lambda character_name: {
+        "lanlan_name": character_name,
         "master_name": "player",
-        "lanlan_prompt": "A playful companion who draws simple cute shapes.",
+        "character_prompt": "A playful companion who draws simple cute shapes.",
         "model": "test-model",
         "base_url": "",
         "api_key": "",
@@ -2811,10 +3002,10 @@ async def test_generate_model_drawing_retries_invalid_plan_then_returns_plan_and
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_generate_model_drawing_revision_retries_and_accepts_direct_plan(monkeypatch):
-    monkeypatch.setattr(game_router, "_get_character_info", lambda lanlan_name: {
-        "lanlan_name": lanlan_name,
+    monkeypatch.setattr(game_router, "_get_character_info", lambda character_name: {
+        "lanlan_name": character_name,
         "master_name": "player",
-        "lanlan_prompt": "A playful companion who draws detailed shapes.",
+        "character_prompt": "A playful companion who draws detailed shapes.",
         "model": "test-model",
         "base_url": "",
         "api_key": "",
@@ -2837,7 +3028,7 @@ async def test_generate_model_drawing_revision_retries_and_accepts_direct_plan(m
     drawing = await dgr._generate_model_drawing_revision(
         word=dgr._WORD_BY_ID["banana"],
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         original_plan=_sample_drawing_plan(),
         review={"guess_id": "apple", "confidence": 0.6, "issues": ["shape is ambiguous"]},
     )
@@ -2867,10 +3058,10 @@ async def test_ai_draw_uses_sanitized_model_svg_when_available(monkeypatch):
     session = dgr._drawing_guess_sessions["YUI:dg-model-svg"]
     session["ai_word_id"] = "banana"
 
-    async def fake_generate(word, locale, lanlan_name):
+    async def fake_generate(word, locale, character_name):
         assert word.id == "banana"
         assert locale == "en"
-        assert lanlan_name == "YUI"
+        assert character_name == "YUI"
         return {
             "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 180" role="img" aria-hidden="true"><path d="M40 80 C90 140 170 120 200 60" stroke="#d7a629" stroke-width="8" fill="none"/></svg>',
             "caption": "curved yellow snack",
@@ -3177,10 +3368,10 @@ async def test_ai_draw_returns_persona_game_line(monkeypatch):
     session = dgr._drawing_guess_sessions["YUI:dg-ai-line"]
     session["ai_word_id"] = "banana"
 
-    async def fake_generate(word, locale, lanlan_name):
+    async def fake_generate(word, locale, character_name):
         assert word.id == "banana"
         assert locale == "en"
-        assert lanlan_name == "YUI"
+        assert character_name == "YUI"
         return {
             "svg": '<svg viewBox="0 0 240 180"><circle cx="90" cy="90" r="35"/></svg>',
             "caption": "",
@@ -4576,16 +4767,16 @@ async def test_vision_endpoint_uses_image_url_guess(monkeypatch):
 
     monkeypatch.setattr(vision_service, "get_config_manager", lambda: _FakeConfigManager())
     monkeypatch.setattr(vision_service, "create_chat_llm_async", fake_create_chat_llm_async)
-    monkeypatch.setattr(game_router, "_get_character_info", lambda lanlan_name: {
-        "lanlan_name": lanlan_name,
+    monkeypatch.setattr(game_router, "_get_character_info", lambda character_name: {
+        "lanlan_name": character_name,
         "master_name": "player",
-        "lanlan_prompt": "A warm companion.",
+        "character_prompt": "A warm companion.",
     })
 
     result = await dgr._generate_vision_guess(
         session={"session_id": "dg-vision", "ai_guess_attempts": 1, "game_chat_history": []},
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         image_data_url=_png_data_url(8, 8),
         user_hint="yellow",
     )
@@ -4657,7 +4848,7 @@ async def test_ai_drawing_review_uses_blind_vision_candidates_and_accepts_match(
             "ai_word_id": "banana",
         },
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         image_data_url=_png_data_url(8, 8),
     )
 
@@ -4697,7 +4888,7 @@ async def test_ai_drawing_review_invalid_image_is_unavailable_without_model_call
     result = await dgr._review_ai_drawing(
         session={"session_id": "dg-ai-review-invalid", "ai_word_id": "banana"},
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         image_data_url="not-an-image",
     )
 
@@ -4739,16 +4930,16 @@ async def test_vision_endpoint_falls_back_when_payload_unparseable(monkeypatch):
 
     monkeypatch.setattr(vision_service, "get_config_manager", lambda: _FakeConfigManager())
     monkeypatch.setattr(vision_service, "create_chat_llm_async", fake_create_chat_llm_async)
-    monkeypatch.setattr(game_router, "_get_character_info", lambda lanlan_name: {
-        "lanlan_name": lanlan_name,
+    monkeypatch.setattr(game_router, "_get_character_info", lambda character_name: {
+        "lanlan_name": character_name,
         "master_name": "player",
-        "lanlan_prompt": "A warm companion.",
+        "character_prompt": "A warm companion.",
     })
 
     result = await dgr._generate_vision_guess(
         session={"session_id": "dg-vision", "ai_guess_attempts": 1, "game_chat_history": []},
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         image_data_url=_png_data_url(8, 8),
         user_hint="yellow",
     )
@@ -5451,7 +5642,7 @@ async def test_superseded_sdk_session_cannot_write_persistent_memory(monkeypatch
     result = await dgr._maybe_write_drawing_guess_memory_summary(
         session=session_a,
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         correct=False,
         answer=dgr._WORD_BY_ID["dog"],
         guessed_word=dgr._WORD_BY_ID["cat"],
@@ -5480,7 +5671,7 @@ async def test_sdk_memory_commit_is_serialized_with_route_supersede(monkeypatch)
     release_post = asyncio.Event()
     superseded = asyncio.Event()
 
-    async def delayed_post(_lanlan_name, _summary):
+    async def delayed_post(_character_name, _summary):
         post_entered.set()
         await release_post.wait()
         return {"status": "written", "source": "memory_server_cache", "count": 1}
@@ -5489,7 +5680,7 @@ async def test_sdk_memory_commit_is_serialized_with_route_supersede(monkeypatch)
     write_task = asyncio.create_task(dgr._maybe_write_drawing_guess_memory_summary(
         session=session_a,
         locale="en",
-        lanlan_name="YUI",
+        character_name="YUI",
         correct=False,
         answer=dgr._WORD_BY_ID["dog"],
         guessed_word=dgr._WORD_BY_ID["cat"],
@@ -5543,9 +5734,9 @@ def test_live_interject_prompt_keeps_audience_messages_off_the_guess_path():
     system_prompt, payload_raw = dgr._build_drawing_guess_game_line_prompts(
         session={"phase": "user_guessing", "game_chat_history": []},
         locale="zh-CN",
-        lanlan_name="YUI",
+        character_name="YUI",
         master_name="Player",
-        lanlan_prompt="Playful companion.",
+        character_prompt="Playful companion.",
         event="live_interject",
         details={
             "character_private_answer_label": "cat",

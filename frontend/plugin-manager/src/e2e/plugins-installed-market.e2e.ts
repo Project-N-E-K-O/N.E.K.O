@@ -589,13 +589,14 @@ appearanceTest('a desktop handoff asks first, then shows the new card on the Ins
   await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/plugins`)
   await page.keyboard.press('Escape')
   await expect(confirm).toBeHidden()
-  const accepted = await page.evaluate(detail => {
-    const event = new CustomEvent('neko:market-handoff', { detail }) as CustomEvent & {
-      navigationAccepted?: Promise<boolean>
-    }
-    window.dispatchEvent(event)
-    return event.navigationAccepted
-  }, {
+  const accepted = await page.evaluate(detail => new Promise<boolean>(resolve => {
+    const reply = 'neko:market-handoff-result:' + crypto.randomUUID()
+    window.addEventListener(reply, event => resolve((event as CustomEvent).detail === true), { once: true })
+    const unhandled = window.dispatchEvent(new CustomEvent('neko:market-handoff-request', {
+      detail: JSON.stringify({ ...detail, reply }), cancelable: true,
+    }))
+    if (unhandled) resolve(false)
+  }), {
     pluginId: String(item.id), version: release.version,
   })
   expect(accepted).toBe(true)

@@ -36,6 +36,8 @@ from memory.event_log import (
     Reconciler,
 )
 
+from tests.support.loop_waits import WaitBudget
+
 NAME = "小天"
 NOW = datetime(2026, 10, 30, 12, 0, 0)
 SEPARATORS = (" ", " ", "\x85")
@@ -470,8 +472,8 @@ def test_compaction_under_concurrent_writers_never_loses_the_anchor(tmp_path):
     threads = [threading.Thread(target=writer, args=(k,), daemon=True) for k in range(3)]
     for t in threads:
         t.start()
-    deadline = time.monotonic() + 5.0
-    while not written and time.monotonic() < deadline:
+    budget = WaitBudget(5.0)
+    while not written and not budget.spent():
         time.sleep(0.001)
     assert written, "写线程 5s 内一条都没写出，并发前提不成立"
 
@@ -761,8 +763,7 @@ def test_missing_character_dir_is_not_recreated(tmp_path):
 
 
 def test_character_dir_removed_just_before_the_write_is_not_recreated(tmp_path):
-    """Workshop unsubscribe takes no lease hold: the directory can vanish at
-    any time. The final write must not bring it back."""
+    """The final write must never recreate a directory removed outside the lease."""
     log = _fresh_log(str(tmp_path))
     _write_journal(tmp_path, [_line("old", days_ago=60), _line("anchor", days_ago=50)])
     _write_sentinel(tmp_path, "anchor")
@@ -780,8 +781,8 @@ def test_character_dir_removed_just_before_the_write_is_not_recreated(tmp_path):
 
 
 def test_old_history_is_not_left_in_a_directory_recreated_during_the_write(tmp_path):
-    """Unsubscribe removes the directory and a late writer (a reflection task,
-    /cache) recreates it before the replace: the old journal must not end up
+    """If a late writer recreates the directory before the replace,
+    the old journal must not end up
     in the new directory, where a same-named role would inherit it."""
     log = _fresh_log(str(tmp_path))
     _write_journal(tmp_path, [_line("old", days_ago=60), _line("anchor", days_ago=50)])
@@ -1328,7 +1329,7 @@ def test_an_unusable_first_line_makes_a_small_journal_due(tmp_path, first_line):
 
 
 def test_character_dir_removed_before_the_prewrite_checks(tmp_path):
-    """Unsubscribe can remove the directory while the body is being built.
+    """An external removal can happen while the body is being built.
     The pre-write check reports it as such, writes nothing and creates
     nothing."""
     log = _fresh_log(str(tmp_path))

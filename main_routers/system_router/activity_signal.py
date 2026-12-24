@@ -29,10 +29,10 @@ from main_logic.activity.tracker import _EXTERNAL_SIGNAL_MIN_INTERVAL
 
 # ── Frontend-pushed activity signals (cross-platform OS signal channel) ──
 #
-# Per-lanlan throttle for ``/api/activity_signal``. Keyed by lanlan_name,
+# Per-character throttle for ``/api/activity_signal``. Keyed by character_name,
 # value is the timestamp of the last accepted push. Bounded — see
 # ``_ACTIVITY_SIGNAL_THROTTLE_MAX_ENTRIES`` — to defend against an
-# attacker spraying lanlan_names; in practice the dict has 1-3 entries.
+# attacker spraying character_names; in practice the dict has 1-3 entries.
 # Concurrent access from FastAPI's worker pool is safe because Python
 # dict ops are atomic under the GIL and we tolerate occasional rate-limit
 # slippage (worst case: an extra push slips through).
@@ -135,7 +135,7 @@ async def push_activity_signal(request: Request):
       threat model). The guard already rejects ``Origin: null`` /
       opaque origins because ``_normalize_origin_value`` returns
       ``""`` for them, which then fails the membership check.
-    * Per-lanlan 5s rate limit below + the tracker's per-character
+    * Per-character 5s rate limit below + the tracker's per-character
       lookup raise spam cost and bound the impact even if the guard
       somehow passes.
 
@@ -180,13 +180,13 @@ async def push_activity_signal(request: Request):
             status_code=400,
         )
 
-    lanlan_name = data.get("lanlan_name")
-    if not isinstance(lanlan_name, str) or not lanlan_name.strip():
+    character_name = data.get("lanlan_name")
+    if not isinstance(character_name, str) or not character_name.strip():
         return _json_no_store_response(
             {"success": False, "error": "lanlan_name required"},
             status_code=400,
         )
-    lanlan_name = lanlan_name.strip()
+    character_name = character_name.strip()
 
     idle_seconds, err = _activity_signal_validate_float(
         data, "idle_seconds", 0.0, None,
@@ -253,13 +253,13 @@ async def push_activity_signal(request: Request):
             status_code=400,
         )
 
-    # Per-lanlan throttle — matches the frontend's 5s heartbeat. TTL
+    # Per-character throttle — matches the frontend's 5s heartbeat. TTL
     # is 15s (3× this interval) so even if 2 of every 3 pushes get
     # rate-limited the tracker stays inside its freshness window. Spam
     # control, not auth — the character lookup below is the real
     # integrity check.
     now = time.time()
-    last_push = _ACTIVITY_SIGNAL_THROTTLE.get(lanlan_name)
+    last_push = _ACTIVITY_SIGNAL_THROTTLE.get(character_name)
     if last_push is not None and (now - last_push) < _EXTERNAL_SIGNAL_MIN_INTERVAL:
         retry_after = max(
             0.0, _EXTERNAL_SIGNAL_MIN_INTERVAL - (now - last_push),
@@ -278,12 +278,12 @@ async def push_activity_signal(request: Request):
         return resp
 
     session_manager = get_session_manager()
-    mgr = session_manager.get(lanlan_name)
+    mgr = session_manager.get(character_name)
     if not mgr:
         return _json_no_store_response(
             {
                 "success": False,
-                "error": f"lanlan_name {lanlan_name!r} not registered",
+                "error": f"lanlan_name {character_name!r} not registered",
             },
             status_code=404,
         )
@@ -297,8 +297,8 @@ async def push_activity_signal(request: Request):
             status_code=503,
         )
 
-    _ACTIVITY_SIGNAL_THROTTLE[lanlan_name] = now
-    # Bound the dict: in practice lanlan_names are 1-3, but if an
+    _ACTIVITY_SIGNAL_THROTTLE[character_name] = now
+    # Bound the dict: in practice character_names are 1-3, but if an
     # attacker sprays unique names we trim oldest. Sorted ascending by
     # timestamp; keep the freshest MAX entries.
     if len(_ACTIVITY_SIGNAL_THROTTLE) > _ACTIVITY_SIGNAL_THROTTLE_MAX_ENTRIES:
@@ -319,13 +319,13 @@ async def push_activity_signal(request: Request):
             now=now,
         )
     except Exception as e:
-        if _ACTIVITY_SIGNAL_THROTTLE.get(lanlan_name) == now:
+        if _ACTIVITY_SIGNAL_THROTTLE.get(character_name) == now:
             if last_push is None:
-                _ACTIVITY_SIGNAL_THROTTLE.pop(lanlan_name, None)
+                _ACTIVITY_SIGNAL_THROTTLE.pop(character_name, None)
             else:
-                _ACTIVITY_SIGNAL_THROTTLE[lanlan_name] = last_push
+                _ACTIVITY_SIGNAL_THROTTLE[character_name] = last_push
         logger.exception(
-            "push_external_system_signal failed for %s", lanlan_name,
+            "push_external_system_signal failed for %s", character_name,
         )
         return _json_no_store_response(
             {"success": False, "error": f"tracker rejected push: {e}"},

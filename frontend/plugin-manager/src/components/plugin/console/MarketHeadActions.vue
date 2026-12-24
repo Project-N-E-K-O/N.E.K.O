@@ -10,12 +10,13 @@
       :aria-label="w('market.search')"
       data-testid="market-search"
     >
-      <template #prefix><ConsoleIcon name="search" class="market-head__search-icon" /></template>
+      <template #prefix><NekoIcon :icon="iconSearch" class="market-head__search-icon" /></template>
     </el-input>
 
     <el-select
       v-model="userPref.channel"
-      class="market-head__channel"
+      class="market-head__channel select-fit"
+      :style="channelFit"
       :aria-label="w('market.channel')"
       :title="t('settings.channelHint')"
       data-testid="market-channel"
@@ -71,24 +72,26 @@
       </div>
     </el-popover>
     <el-button v-else size="small" :loading="marketAuthBusy" data-testid="market-account" data-account="signed-out" @click="startMarketLogin()">
-      <ConsoleIcon name="user" class="market-head__icon" />
-      <span>{{ w('market.account.login') }}</span>
+      <NekoIcon :icon="iconUser" class="market-head__icon" />
+      <span class="nk-capbox">{{ w('market.account.login') }}</span>
     </el-button>
 
     <button v-if="marketView.webUrl" type="button" class="nk-winbtn market-head__external" :aria-label="w('market.openInBrowser')" :title="w('market.openInBrowser')" data-testid="market-open-browser" @click="openExternalUrl(marketView.webUrl)">
-      <ConsoleIcon name="external" />
+      <NekoIcon :icon="iconExternal" class="market-head__external-icon" />
     </button>
   </div>
 </template>
 
 <script setup lang="ts">
-import { watch } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import ConsoleIcon from '@/components/console/ConsoleIcon.vue'
+import { iconExternal, iconSearch, iconUser } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { useMarketAuth } from '@/composables/useMarketAuth'
 import { useUserPreferenceStore } from '@/stores/userPreference'
 import { openExternalUrl } from '@/utils/openExternal'
+import { selectFit } from '@/utils/selectFit'
 import { loadMarketWebUrl, marketView } from './marketView'
 import { usePluginConsoleWords } from './words'
 
@@ -108,6 +111,8 @@ const {
   logoutMarketAccount,
   startMarketLogin,
 } = useMarketAuth()
+
+const channelFit = computed(() => selectFit([t('settings.channelStable'), t('settings.channelBeta')]))
 
 async function confirmLogout() {
   try {
@@ -138,17 +143,18 @@ watch(() => marketView.available, (available) => {
 <style scoped>
 .market-head { display: flex; align-items: center; gap: var(--nk-s-3); min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
 .market-head__search { flex: 0 1 220px; min-width: 150px; }
-.market-head__search-icon { font-size: 16px; color: var(--nk-ink-3); }
+.market-head__search-icon { width: 16px; height: 16px; color: var(--nk-ink-3); }
 /* A quiet select, like the Installed tab's filter. */
-.market-head__channel { width: 150px; flex: none; }
+.market-head__channel { min-width: 150px; flex: none; }
 .market-head__channel :deep(.el-select__wrapper) { box-shadow: none; background: transparent; }
 .market-head__channel :deep(.el-select__wrapper:hover),
 .market-head__channel :deep(.el-select__wrapper.is-focused) { box-shadow: 0 0 0 var(--nk-stroke, 1px) var(--nk-primary) inset; background: var(--nk-surface-solid); }
 .market-head__lead { color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
-.market-head__icon { font-size: 15px; margin-inline-end: 6px; }
+.market-head__icon { width: 14px; height: 14px; margin-inline-end: 6px; }
 .market-head__dot { width: 8px; height: 8px; margin-inline-end: 8px; border-radius: 50%; background: var(--nk-dot-ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--nk-dot-ok) 22%, transparent); }
 .market-head__name { max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.market-head__external { font-size: 17px; }
+/* 18px in a 30px button: whole pixels (17px sat on a half pixel). */
+.market-head__external-icon { width: 18px; height: 18px; }
 .market-head :deep(.el-button > span) { display: inline-flex; align-items: center; }
 .market-account { display: flex; flex-direction: column; gap: var(--nk-s-3); align-items: flex-start; }
 .market-account__who { display: flex; align-items: center; gap: var(--nk-s-3); }

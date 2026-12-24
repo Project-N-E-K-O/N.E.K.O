@@ -51,6 +51,7 @@ from plugin.core.rpc import RpcContext
 from plugin.sdk.shared.permissions import PLUGIN_PERMISSION_DENIED
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.messaging.handlers import messenger as zmq_messenger
+from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
 from tests.unit.nekopower.messenger_dispatch_helpers import (
     dispatch_now,
@@ -470,7 +471,7 @@ async def test_external_channel_e2e_quarantine_pairing_tools_diff_and_outbox(
     fake_channels = _FakeChannelService(host.ledger, reply_fn=_fake_reply)
     prefilter_calls: list[list[dict[str, Any]]] = []
 
-    async def _prefilter(_lanlan: str, msgs: Any) -> bool:
+    async def _prefilter(_character: str, msgs: Any) -> bool:
         prefilter_calls.append(list(msgs))
         return any("question" in m["text"] for m in msgs)
 
@@ -483,7 +484,7 @@ async def test_external_channel_e2e_quarantine_pairing_tools_diff_and_outbox(
         prefilter_fn=_prefilter,
         debounce_seconds=0.0,
         clock=clock,
-        default_lanlan_provider=lambda: "Xiao8",
+        default_character_provider=lambda: "Xiao8",
     )
     try:
         # Unbound plugin rejected.
@@ -1150,7 +1151,7 @@ async def test_adapter_security_races_serialization_case_sensitivity_and_revocat
         memory_bridge=bridge,  # type: ignore[arg-type]
         debounce_seconds=0.0,
         clock=clock,
-        default_lanlan_provider=lambda: "Xiao8",
+        default_character_provider=lambda: "Xiao8",
     )
     try:
         await adapter.bind_plugin_platform("qq-bridge", "qq")
@@ -1529,7 +1530,7 @@ async def test_round2_outbox_lease_revocation_dm_quarantine_live_owner_dedup_spl
         debounce_seconds=0.0,
         outbox_lease_seconds=60.0,
         clock=clock,
-        default_lanlan_provider=lambda: "Xiao8",
+        default_character_provider=lambda: "Xiao8",
     )
     try:
         await adapter.bind_plugin_platform("qq-bridge", "qq")
@@ -1905,7 +1906,7 @@ async def test_round3_codex_fixes_downlink_pagination_default_char_and_pairing_r
         downlink_pusher=_offline_push,
         debounce_seconds=0.0,
         outbox_lease_seconds=60.0,
-        default_lanlan_provider=lambda: "Xiao8",
+        default_character_provider=lambda: "Xiao8",
     )
     try:
         await adapter.bind_plugin_platform("qq-bridge", "qq")
@@ -2006,11 +2007,11 @@ async def test_round3_codex_fixes_downlink_pagination_default_char_and_pairing_r
         expired_cnt = await adapter.expire_outbox_for_owner_unbind("qq:owner_transient")
         assert expired_cnt == 1
 
-        # 3. Async default_lanlan_provider works on first unconfigured owner DM, AND mount_nekopower_host wires it.
+        # 3. Async default_character_provider works on first unconfigured owner DM, AND mount_nekopower_host wires it.
         async def _async_default_char() -> str:
             return "AsyncNeko"
 
-        adapter._default_lanlan_provider = _async_default_char
+        adapter._default_character_provider = _async_default_char
         inbound_dm = await adapter.handle_inbound(
             "qq-bridge",
             {
@@ -2036,7 +2037,7 @@ async def test_round3_codex_fixes_downlink_pagination_default_char_and_pairing_r
             nekopower_mount.mount_nekopower_host()
         finally:
             monkeypatch.setattr(host_mount, "configure", orig_configure)
-        assert callable(captured_opts.get("default_lanlan_provider"))
+        assert callable(captured_opts.get("default_character_provider"))
 
         # 4. Pairing code refuses multi-account non-owner entities so co-linked accounts never gain owner privileges.
         await trust_store.aunbind_owner_account("qq:owner_transient")
@@ -2152,7 +2153,7 @@ async def test_round4_codex_fixes_case_preservation_prefilter_provider_and_upgra
         memory_bridge=bridge,  # type: ignore[arg-type]
         downlink_pusher=_noop_push,
         debounce_seconds=0.0,
-        default_lanlan_provider=lambda: "Xiao8",
+        default_character_provider=lambda: "Xiao8",
     )
     try:
         await adapter.bind_plugin_platform("qq-bridge", "qq")
@@ -2397,8 +2398,8 @@ async def test_round5_messenger_bridge_marshals_cross_loop_calls_onto_host_loop(
 
         worker = threading.Thread(target=_plugin_thread_worker, daemon=True)
         worker.start()
-        wait_deadline = time.monotonic() + 5.0
-        while worker.is_alive() and time.monotonic() < wait_deadline:
+        wait_budget = WaitBudget(5.0)
+        while worker.is_alive() and not wait_budget.spent():
             await asyncio.sleep(0.01)
         if worker.is_alive():
             if plugin_loop_ref and plugin_task_ref and not plugin_loop_ref[0].is_closed():
@@ -2548,7 +2549,7 @@ async def test_round6_coderabbit_hardening_null_prefs_case_share_no_cas_and_cont
         memory_bridge=bridge,  # type: ignore[arg-type]
         downlink_pusher=None,
         debounce_seconds=0.0,
-        default_lanlan_provider=lambda: "Xiao8",
+        default_character_provider=lambda: "Xiao8",
     )
     try:
         await adapter.bind_plugin_platform("qq-bridge", "qq")
@@ -2652,7 +2653,7 @@ async def test_round7_codex_shutdown_replay_ack_dedup_and_timeout_fence(
         downlink_pusher=None,
         debounce_seconds=5.0,
         clock=clock,
-        default_lanlan_provider=lambda: "Xiao8",
+        default_character_provider=lambda: "Xiao8",
     )
     await adapter1.bind_plugin_platform("qq-bridge", "qq")
     await adapter1.set_channel_policy(
@@ -2690,7 +2691,7 @@ async def test_round7_codex_shutdown_replay_ack_dedup_and_timeout_fence(
         downlink_pusher=None,
         debounce_seconds=0.0,
         clock=clock,
-        default_lanlan_provider=lambda: "Xiao8",
+        default_character_provider=lambda: "Xiao8",
     )
     try:
         restart_state = await state_by_external(host2.ledger, "m_restart_1")
@@ -2883,7 +2884,7 @@ async def test_round7_coderabbit_hardening(
     finally:
         ctx.close()
 
-    # 4. Async default_lanlan_provider unbind before insert_message rejects DM with unauthorized_dm.
+    # 4. Async default_character_provider unbind before insert_message rejects DM with unauthorized_dm.
     host_root = tmp_path / "host_r7_cr"
     clock = _Clock(1_950_000_000.0)
     host = NekoPowerHost(root=host_root)
@@ -2903,7 +2904,7 @@ async def test_round7_coderabbit_hardening(
         downlink_pusher=None,
         debounce_seconds=0.0,
         clock=clock,
-        default_lanlan_provider=_unbind_during_default_lookup,
+        default_character_provider=_unbind_during_default_lookup,
     )
     try:
         await adapter.bind_plugin_platform("qq-bridge", "qq")
@@ -3079,7 +3080,7 @@ async def test_round8_coderabbit_recovery_atomic_outbox_and_ack_token(
         debounce_seconds=0.0,
         retry_base_delay=0.0,
         clock=clock,
-        default_lanlan_provider=lambda: "Xiao8",
+        default_character_provider=lambda: "Xiao8",
     )
     try:
         await adapter.bind_plugin_platform("qq-bridge", "qq")
@@ -3274,7 +3275,7 @@ async def test_round9_codex_and_coderabbit_fixes(
         debounce_seconds=0.0,
         retry_base_delay=0.0,
         clock=clock,
-        default_lanlan_provider=lambda: "Xiao8",
+        default_character_provider=lambda: "Xiao8",
     )
     try:
         await adapter.bind_plugin_platform("qq-bridge", "qq")
@@ -3386,7 +3387,7 @@ async def test_round9_codex_and_coderabbit_fixes(
 async def test_round10_pre_exec_retention_runtime_replay_and_source_accepted(
     tmp_path: Path, isolated_trust_pool: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify Round-10 fixes: unscoped messenger_note excluded from source_accepted, DialogueTurnResult(fallback=False), pre-execution failure retention (agent_api_not_ready/quota_exhausted), runtime pending replay timer, atomic expected_lanlan_name check, and enqueue trust_store_unavailable handling."""
+    """Verify Round-10 fixes: unscoped messenger_note excluded from source_accepted, DialogueTurnResult(fallback=False), pre-execution failure retention (agent_api_not_ready/quota_exhausted), runtime pending replay timer, atomic expected_character_name check, and enqueue trust_store_unavailable handling."""
     from nekopower.host.service import NekoPowerHost
 
     del isolated_trust_pool
@@ -3429,7 +3430,7 @@ async def test_round10_pre_exec_retention_runtime_replay_and_source_accepted(
         retry_base_delay=0.0,
         pending_retry_delay=0.03,
         clock=clock,
-        default_lanlan_provider=lambda: "Xiao8",
+        default_character_provider=lambda: "Xiao8",
     )
     try:
         await adapter.bind_plugin_platform("qq-bridge", "qq")
@@ -3509,8 +3510,8 @@ async def test_round10_pre_exec_retention_runtime_replay_and_source_accepted(
             # The channel's own timer retries once the backoff has passed: no restart needed.
             for expected_attempts in (2, 3):
                 clock.now = max(clock.now, quota_state["next_attempt_at"]) + 0.01
-                deadline = time.monotonic() + 2.0
-                while turn_attempts < expected_attempts and time.monotonic() < deadline:
+                budget = WaitBudget(2.0)
+                while turn_attempts < expected_attempts and not budget.spent():
                     await asyncio.sleep(0.02)
                 await adapter.drain_pending_dispatches()
                 quota_state = await state_by_external(host.ledger, "m_r10_quota")
@@ -3519,7 +3520,7 @@ async def test_round10_pre_exec_retention_runtime_replay_and_source_accepted(
         assert turn_attempts == 3
         assert quota_state["status"] == "done" and quota_state["outcome"] == "replied"
 
-        # 4. Atomic expected_lanlan_name check in enqueue_outbound rejects stale character reply,
+        # 4. Atomic expected_character_name check in enqueue_outbound rejects stale character reply,
         #    and enqueue_outbound returns trust_store_unavailable (not channel_revoked) on DM trust outage.
         stale_enq = await adapter.enqueue_outbound(
             channel_slug="ext_qq_group-r10",
@@ -3529,7 +3530,7 @@ async def test_round10_pre_exec_retention_runtime_replay_and_source_accepted(
             chat_type="group",
             text="reply from wrong char",
             semantic_key="sem:r10-wrong-char",
-            expected_lanlan_name="CharB",
+            expected_character_name="CharB",
         )
         assert stale_enq["queued"] is False and stale_enq["reason"] == "channel_revoked"
 
@@ -3638,7 +3639,7 @@ async def test_round11_codex_and_coderabbit_fixes(
         retry_base_delay=0.0,
         pending_retry_delay=0.02,
         clock=clock,
-        default_lanlan_provider=lambda: "Xiao8",
+        default_character_provider=lambda: "Xiao8",
     )
     try:
         await adapter.bind_plugin_platform("qq-bridge", "qq")
@@ -3721,8 +3722,8 @@ async def test_round11_codex_and_coderabbit_fixes(
                 },
             )
             assert acc_retry["accepted"] is True
-            deadline = time.monotonic() + 2.0
-            while time.monotonic() < deadline:
+            budget = WaitBudget(2.0)
+            while not budget.spent():
                 if (await state_by_external(host.ledger, "m_r11_claim_retry"))["status"] == "done":
                     break
                 clock.now += 0.05
@@ -4016,7 +4017,7 @@ async def test_round16_cloud_review_fixes(
         clock=clock,
         debounce_seconds=0.0,
         retry_base_delay=0.0,
-        default_lanlan_provider=lambda: "Xiao8",
+        default_character_provider=lambda: "Xiao8",
     )
     try:
         await adapter.bind_plugin_platform("qq-bridge", "qq", enabled=True)
@@ -4205,7 +4206,7 @@ async def test_round16_cloud_review_fixes(
             chat_type="group",
             text="pending before rebind",
             semantic_key="sem:r16-rebind-1",
-            expected_lanlan_name="Xiao8",
+            expected_character_name="Xiao8",
         )
         assert enq_rebind["queued"] is True
         await adapter.bind_plugin_platform("qq-bridge", "discord", enabled=True)

@@ -82,18 +82,38 @@ defineExpose({
 </script>
 
 <style scoped>
+/* One set of columns for the head and every row (subgrid, their side padding part of the outer two). A long state
+   breaks between its words before it takes the room of the entry's name. */
 .run-list {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(min-content, max-content) minmax(80px, 1fr) auto;
+  align-content: start;
   min-width: 0;
 }
 
 .run-list__columns,
 .run-row {
   display: grid;
-  grid-template-columns: minmax(64px, 0.78fr) minmax(0, 2fr) auto;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: var(--nk-s-2);
+  column-gap: var(--nk-s-2);
+}
+
+.run-row > .run-status {
+  min-width: 64px;
+  max-width: 132px;
+}
+
+/* A heading keeps to one line. */
+.run-list__columns > span {
+  white-space: nowrap;
+}
+
+.run-list__columns > span:not(:last-child) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .run-list__columns {
@@ -114,9 +134,11 @@ defineExpose({
 }
 
 .run-list__rows {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  row-gap: 2px;
+  column-gap: var(--nk-s-2);
   padding: var(--nk-s-2);
 }
 
@@ -213,11 +235,16 @@ defineExpose({
   white-space: nowrap;
 }
 
+/* A phone's width: no room to promise the entry its 80px. */
 @container run-workbench (max-width: 380px) {
+  .run-list {
+    grid-template-columns: minmax(min-content, 0.77fr) minmax(0, 2fr) auto;
+  }
+
   .run-list__columns,
+  .run-list__rows,
   .run-row {
-    grid-template-columns: minmax(52px, 0.65fr) minmax(0, 2fr) auto;
-    gap: 6px;
+    column-gap: 6px;
   }
 
   .run-list__columns {
@@ -226,6 +253,15 @@ defineExpose({
 
   .run-row {
     padding-inline: var(--nk-s-2);
+  }
+
+  .run-row > .run-status {
+    min-width: 52px;
+  }
+
+  /* Japanese breaks anywhere: room for five characters keeps its longest state to two lines (キャンセル / 要求済み). */
+  .run-row > .run-status:lang(ja) {
+    min-width: 78px;
   }
 }
 

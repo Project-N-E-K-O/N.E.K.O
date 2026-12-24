@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 
+from config.prompts._gender import gender_variants
 from config.prompts.prompts_chara import (
     detect_default_prompt_info,
     detect_default_prompt_version,
-    get_lanlan_prompt,
+    get_character_prompt,
     is_default_prompt,
 )
 from config.prompts.prompts_persona_v2 import (
@@ -296,11 +298,13 @@ def test_v2_persona_prompts_and_default_base_across_all_locales(lang):
     )
     simplified_only = set("这说来为对时过经还进问请体发关门听让给从边点现实样种头后里们个么当着会电图记语该话谢绝严简复读气张错称标态")
 
-    base_v2 = get_lanlan_prompt(lang, PROMPT_VERSION_V2)
-    base_v1 = get_lanlan_prompt(lang, PROMPT_VERSION_V1)
+    base_v2 = get_character_prompt(lang, PROMPT_VERSION_V2)
+    base_v1 = get_character_prompt(lang, PROMPT_VERSION_V1)
     assert base_v2 == build_default_base_prompt_v2(lang)
     assert base_v2 != base_v1
-    assert BLOCK_A_V2 in base_v2
+    header, male_header = gender_variants(BLOCK_A_V2)
+    assert header in base_v2
+    assert male_header in get_character_prompt(lang, PROMPT_VERSION_V2, "male")
     assert "<Context Awareness>" in base_v2
     assert "{_" not in base_v2
     assert is_default_prompt(base_v2) is True
@@ -315,7 +319,7 @@ def test_v2_persona_prompts_and_default_base_across_all_locales(lang):
     prompts = [get_persona_prompt_guidance(pid, lang, PROMPT_VERSION_V2) for pid in V2_PRESET_ORDER]
     assert len(set(prompts)) == 9
     for prompt in [base_v2, *prompts]:
-        assert BLOCK_A_V2 in prompt
+        assert header in prompt
         assert "<Characteristics of {LANLAN_NAME}>" in prompt
         assert "<Context Awareness>" in prompt
         assert "call the recall_memory tool FIRST" in prompt
@@ -383,8 +387,8 @@ def test_selectable_persona_cards_are_complete_in_every_locale(locale):
     [
         ("zh-CN", ("自然对话", "温柔陪伴", "沙雕网友", "知心姐姐", "元气猫娘", "病弱妹妹", "傲娇小猫", "毒舌学妹", "优雅执事")),
         ("zh-TW", ("自然對話", "溫柔陪伴", "沙雕網友", "知心姐姐", "元氣貓娘", "病弱妹妹", "傲嬌小貓", "毒舌學妹", "優雅執事")),
-        ("en", ("Natural Chat", "Gentle Companion", "Chaotic Online Friend", "Understanding Older Sister", "Genki Catgirl", "Frail Little Sister", "Tsundere Cat", "Sharp-Tongued Junior", "Elegant Butler")),
-        ("ja", ("自然な会話", "優しい寄り添い", "カオスなネット友達", "心優しいお姉さん", "元気な猫娘", "病弱な妹", "ツンデレ子猫", "毒舌な後輩", "優雅な執事")),
+        ("en", ("Natural Chat", "Gentle Companion", "Chaotic Online Friend", "Understanding Older Sister", "Genki Neko", "Frail Little Sister", "Tsundere Cat", "Sharp-Tongued Junior", "Elegant Butler")),
+        ("ja", ("自然な会話", "優しい寄り添い", "カオスなネット友達", "心優しいお姉さん", "元気なネコ", "病弱な妹", "ツンデレ子猫", "毒舌な後輩", "優雅な執事")),
         ("ko", ("자연스러운 대화", "다정한 동반자", "혼돈의 온라인 친구", "마음을 읽는 언니", "발랄한 캣걸", "병약한 여동생", "츤데레 고양이", "독설 후배", "우아한 집사")),
         ("ru", ("Естественное общение", "Нежное сопровождение", "Хаотичная подруга из сети", "Понимающая старшая сестра", "Энергичная неко", "Болезненная младшая сестра", "Цундэрэ-кошка", "Острая на язык младшекурсница", "Элегантная дворецкая")),
         ("es", ("Charla natural", "Compañía cálida", "Amiga caótica de internet", "Hermana mayor comprensiva", "Neko enérgica", "Hermana menor delicada", "Gata tsundere", "Compañera menor mordaz", "Mayordoma elegante")),
@@ -397,3 +401,17 @@ def test_active_persona_names_match_each_locale(locale, expected_names):
     active_ids = [preset["preset_id"] for preset in list_persona_presets(locale)]
 
     assert tuple(selection_copy[preset_id]["name"] for preset_id in active_ids) == expected_names
+
+
+@pytest.mark.unit
+def test_english_copy_for_male_cards_has_no_female_words():
+    locale_path = Path(__file__).parents[2] / "static" / "locales" / "en.json"
+    selection_copy = json.loads(locale_path.read_text(encoding="utf-8"))["memory"]["characterSelection"]
+    female = re.compile(r"\b(she|hers?|herself|female|feminine|sister|catgirl|stewardess|girl|lady)\b", re.IGNORECASE)
+    shown = {
+        f"{preset['preset_id']}.{field}": copy.get(f"{field}_male", text)
+        for preset in list_persona_presets("en")
+        for copy in [selection_copy[preset["preset_id"]]]
+        for field, text in copy.items() if not field.endswith("_male")
+    }
+    assert {key: text for key, text in shown.items() if female.search(text)} == {}

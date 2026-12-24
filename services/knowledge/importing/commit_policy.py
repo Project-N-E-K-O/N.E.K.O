@@ -70,4 +70,5 @@ def build_import_record(
                 else (job.origin or ("market" if job.subscription else "builtin"))),
         archive_sha256=job.archive_sha256,
         import_job_id=job.job_id,
+        notified_release=previous.notified_release if previous and job.subscription else 0,
     )

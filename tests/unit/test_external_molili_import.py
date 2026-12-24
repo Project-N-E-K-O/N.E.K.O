@@ -462,9 +462,9 @@ def test_router_auto_format_accepts_molili_archive_over_markdown_cap(monkeypatch
         })
 
 
-def test_router_commit_forward_timeout_returns_stable_error_code(monkeypatch):
+def test_router_commit_forward_timeout_returns_stable_error_code(monkeypatch, tmp_path):
     """A forward timeout to the memory server returns 504 with a stable error code the wizard can recognise."""
-    import httpx
+    import httpx2 as httpx
 
     import main_routers.memory_router as memory_router
     import utils.internal_http_client as internal_http_client
@@ -482,6 +482,13 @@ def test_router_commit_forward_timeout_returns_stable_error_code(monkeypatch):
                 "acknowledge_warnings": True,
             }
 
+    from types import SimpleNamespace
+    from utils import config_manager
+
+    registry = tmp_path / "characters.json"
+    registry.write_text(json.dumps({"猫娘": {"言叶": {"_reserved": {"character_uid": "1" * 32}}}}), encoding="utf-8")
+    manager = SimpleNamespace(get_runtime_config_path=lambda filename: tmp_path / filename)
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda: manager)
     monkeypatch.setattr(memory_router, "assert_cloudsave_writable", lambda *_a, **_k: None)
     monkeypatch.setattr(internal_http_client, "get_internal_http_client", lambda: _TimeoutClient())
 

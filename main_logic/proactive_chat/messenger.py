@@ -24,7 +24,7 @@ import os
 import re
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 
 from config import (
     PROACTIVE_FOR_OWNER_QUEUE_MAX_TOKENS,
@@ -244,13 +244,13 @@ def format_for_owner_block(
 
 async def peek_owner_inbox(
     *,
-    lanlan_name: str,
+    character_name: str,
     limit: int = 5,
     log: logging.Logger | None = None,
 ) -> list[dict[str, Any]]:
     """Peek pending ``for_owner`` notes from ``agent_server`` without dequeuing them."""
     active_logger = log or logger
-    clean_name = str(lanlan_name or "").strip()
+    clean_name = str(character_name or "").strip()
     if not clean_name:
         return []
     url = f"http://127.0.0.1:{TOOL_SERVER_PORT}{_OWNER_INBOX_PEEK_PATH}"
@@ -285,13 +285,13 @@ async def peek_owner_inbox(
 
 async def ack_owner_inbox(
     *,
-    lanlan_name: str,
+    character_name: str,
     item_ids: list[int],
     log: logging.Logger | None = None,
 ) -> bool:
     """Dequeue surfaced ``for_owner`` notes ONLY after a non-[PASS] proactive turn delivered."""
     active_logger = log or logger
-    clean_name = str(lanlan_name or "").strip()
+    clean_name = str(character_name or "").strip()
     clean_ids = [int(i) for i in (item_ids or ()) if isinstance(i, int) and not isinstance(i, bool) and i > 0]
     if not clean_name or not clean_ids:
         return False
@@ -423,7 +423,7 @@ def build_messenger_prompt_text(
 
 def build_messenger_turn_payload(
     *,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
     proactive_lang: str,
     full_locale: str | None,
@@ -474,7 +474,7 @@ def build_messenger_turn_payload(
         else ("screen" if vision_allowed else "activity")
     )
     return {
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "prompt_text": prompt_text,
         "session_key": "main",
         "channel_kind": "main",
@@ -491,7 +491,7 @@ def build_messenger_turn_payload(
 
 async def query_messenger_image_support(
     *,
-    lanlan_name: str,
+    character_name: str,
     session_key: str = "main",
     channel_kind: str = "main",
     log: logging.Logger | None = None,
@@ -505,7 +505,7 @@ async def query_messenger_image_support(
     active_logger = log or logger
     url = f"http://127.0.0.1:{TOOL_SERVER_PORT}{_DIALOGUE_CAPABILITIES_PATH}"
     params = {
-        "lanlan_name": str(lanlan_name or "").strip(),
+        "lanlan_name": str(character_name or "").strip(),
         "session_key": str(session_key or "main").strip() or "main",
         "channel_kind": str(channel_kind or "main").strip() or "main",
     }
@@ -520,7 +520,7 @@ async def query_messenger_image_support(
     except Exception as exc:
         active_logger.debug(
             "[%s] proactive messenger capabilities lookup failed (%s); assuming text-only",
-            lanlan_name,
+            character_name,
             type(exc).__name__,
         )
         return False
@@ -539,7 +539,7 @@ async def query_messenger_image_support(
 async def request_messenger_proactive_turn(
     payload: dict[str, Any],
     *,
-    lanlan_name: str,
+    character_name: str,
     log: logging.Logger | None = None,
 ) -> MessengerTurnOutcome:
     """Call POST /nekopower/dialogue/proactive_turn with explicit timeout and fallback.
@@ -555,16 +555,15 @@ async def request_messenger_proactive_turn(
 
     try:
         client = get_internal_http_client()
-        resp = await asyncio.wait_for(
-            client.post(url, json=payload, timeout=timeout_s),
-            timeout_s,
-        )
+        # Enter the client in the task that just admitted and counted this turn.
+        async with asyncio.timeout(timeout_s):
+            resp = await client.post(url, json=payload, timeout=timeout_s)
     except asyncio.CancelledError:
         raise
     except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
         active_logger.warning(
             "[%s] proactive messenger timeout (%s); falling back to legacy Phase 2",
-            lanlan_name,
+            character_name,
             type(exc).__name__,
         )
         return MessengerTurnOutcome(
@@ -575,7 +574,7 @@ async def request_messenger_proactive_turn(
     except (httpx.ConnectError, httpx.PoolTimeout, InternalServiceSigningError) as exc:
         active_logger.warning(
             "[%s] proactive messenger unreachable (%s); falling back to legacy Phase 2",
-            lanlan_name,
+            character_name,
             type(exc).__name__,
         )
         return MessengerTurnOutcome(
@@ -586,7 +585,7 @@ async def request_messenger_proactive_turn(
     except Exception as exc:
         active_logger.warning(
             "[%s] proactive messenger request failed (%s); falling back to legacy Phase 2",
-            lanlan_name,
+            character_name,
             type(exc).__name__,
         )
         return MessengerTurnOutcome(
@@ -598,7 +597,7 @@ async def request_messenger_proactive_turn(
     if resp.status_code != 200:
         active_logger.warning(
             "[%s] proactive messenger returned HTTP %d; falling back to legacy Phase 2",
-            lanlan_name,
+            character_name,
             resp.status_code,
         )
         return MessengerTurnOutcome(
@@ -612,7 +611,7 @@ async def request_messenger_proactive_turn(
     except Exception as exc:
         active_logger.warning(
             "[%s] proactive messenger unreadable JSON (%s); falling back to legacy Phase 2",
-            lanlan_name,
+            character_name,
             type(exc).__name__,
         )
         return MessengerTurnOutcome(
@@ -624,7 +623,7 @@ async def request_messenger_proactive_turn(
     if not isinstance(data, dict):
         active_logger.warning(
             "[%s] proactive messenger returned non-object payload; falling back to legacy Phase 2",
-            lanlan_name,
+            character_name,
         )
         return MessengerTurnOutcome(
             succeeded=False,
@@ -638,7 +637,7 @@ async def request_messenger_proactive_turn(
     if fallback_flag or not ok_flag:
         active_logger.info(
             "[%s] proactive messenger requested fallback (reason=%s); using legacy Phase 2",
-            lanlan_name,
+            character_name,
             reason or "fallback",
         )
         return MessengerTurnOutcome(
@@ -653,7 +652,7 @@ async def request_messenger_proactive_turn(
     if not text.strip():
         active_logger.info(
             "[%s] proactive messenger returned empty reply; falling back to legacy Phase 2",
-            lanlan_name,
+            character_name,
         )
         return MessengerTurnOutcome(
             succeeded=False,
@@ -672,7 +671,7 @@ async def request_messenger_proactive_turn(
     session_id = data.get("session_id")
     active_logger.info(
         "[%s] proactive messenger replied (chars=%d tool_used=%s tools=%d)",
-        lanlan_name,
+        character_name,
         len(text),
         tool_used,
         len(tools_called),

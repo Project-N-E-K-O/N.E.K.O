@@ -482,7 +482,7 @@ def core_config_router(monkeypatch):
         async def post(self, *args, **kwargs):
             return None
 
-    import httpx
+    import httpx2 as httpx
 
     monkeypatch.setattr(httpx, 'AsyncClient', _FakeAsyncClient)
     return core_config

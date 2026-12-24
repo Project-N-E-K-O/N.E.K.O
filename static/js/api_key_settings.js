@@ -41,7 +41,7 @@ const MODEL_TYPES = ['conversation', 'memory', 'recognition', 'omni', 'agent', '
 // 'chat_template' = llama.cpp / vLLM / SGLang (thinking switch in chat_template_kwargs).
 const API_PROTOCOL_MODEL_TYPES = ['conversation', 'memory', 'recognition', 'decision', 'agent', 'agentAdvanced', 'agentSmall', 'gameMain', 'gameSummary', 'gameRecognition'];
 const API_PROTOCOL_OPTIONS = [
-    ['', 'api.apiProtocolOpenAI', 'OpenAI-compatible (default, no rewriting)'],
+    ['', 'api.apiProtocolOpenAI', 'OpenAI-compatible (default)'],
     ['anthropic', 'api.apiProtocolAnthropic', 'Anthropic Messages'],
     ['gemini', 'api.apiProtocolGemini', 'Google Gemini (native)'],
     ['dashscope', 'api.apiProtocolDashscope', 'Alibaba Cloud Bailian (DashScope)'],
@@ -388,10 +388,10 @@ function updateMimoTokenPlanControls() {
         assistInput.readOnly = active;
         if (active) {
             assistInput.placeholder = window.t
-                ? window.t('api.mimoApiKeyLockedByTokenPlan')
+                ? window.t('api.mimoApiKeyLockedByTokenPlan', 'MiMo Token Plan is enabled; this key is not used')
                 : 'MiMo Token Plan is enabled; this key is not used';
         } else if (assistInput.dataset.disabledByFreeAssist !== 'true') {
-            assistInput.placeholder = window.t ? window.t('api.assistApiKeyPlaceholder') : '留空使用管理簿对应 Key';
+            assistInput.placeholder = window.t ? window.t('api.assistApiKeyPlaceholder', '留空使用管理簿对应 Key') : '留空使用管理簿对应 Key';
         }
     }
 
@@ -568,7 +568,7 @@ function showAliyunUsApiWarningModal() {
     if (!modal) {
         showStatus(
             window.t
-                ? window.t('api.aliyunUsApiWarning.message')
+                ? window.t('api.aliyunUsApiWarning.message', '当前使用了阿里的美国API，不支持TTS与实时语音，建议更换阿里的新加坡API')
                 : '当前使用了阿里的美国API，不支持TTS与实时语音，建议更换阿里的新加坡API',
             'error'
         );
@@ -859,17 +859,8 @@ function showCurrentApiKey(message, rawKey = '', hasKey = false) {
     const currentApiKeyDiv = document.getElementById('current-api-key');
     if (!currentApiKeyDiv) return;
 
-    // 清空现有内容
+    // 清空现有内容（这一块整个被样式表藏着，只当状态存放处用，不再放图标）
     currentApiKeyDiv.textContent = '';
-
-    // 创建图标
-    const img = document.createElement('img');
-    img.src = '/static/icons/exclamation.png';
-    img.alt = '';
-    img.style.width = '48px';
-    img.style.height = '48px';
-    img.style.verticalAlign = 'middle';
-    currentApiKeyDiv.appendChild(img);
 
     // 创建文本节点
     const textNode = document.createTextNode(message);
@@ -975,285 +966,15 @@ function waitForOptions(select, targetValue, { maxAttempts = 20, interval = 50, 
     checkAndSet();
 }
 
-let providerDropdownHandlersBound = false;
-
-function getProviderDropdownPlaceholder(select) {
-    const fallbackText = window.t ? window.t('api.providerSelectPlaceholder') : '请选择服务商';
-    if (!select) return fallbackText;
-
-    const label = select.id ? document.querySelector(`label[for="${select.id}"]`) : null;
-    const labelText = label ? label.querySelector('span')?.textContent?.trim() : '';
-    return labelText || fallbackText;
-}
-
-function closeProviderSelectDropdown(wrapper) {
-    if (!wrapper) return;
-
-    wrapper.classList.remove('open');
-
-    // 服务商下拉只有 trigger 带 aria-expanded；模型 ID 选择器的输入框和按钮也带
-    wrapper.querySelectorAll('[aria-expanded]').forEach(element => {
-        element.setAttribute('aria-expanded', 'false');
-    });
-}
-
-function closeAllProviderSelectDropdowns(exceptWrapper = null) {
-    document.querySelectorAll('.api-provider-dropdown.open').forEach(wrapper => {
-        if (wrapper !== exceptWrapper) {
-            closeProviderSelectDropdown(wrapper);
-        }
-    });
-}
-
-const PROVIDER_MENU_MAX_HEIGHT = 320;
-const PROVIDER_MENU_MIN_HEIGHT = 160;
-const PROVIDER_MENU_FLOOR_HEIGHT = 96;
-
-// The page's scroll area cuts off a menu that passes its lower edge. Keep the list within
-// the room below the field; open it upwards when that is too little and there is more above.
-// In a window so short that neither side will do, bring the field to the top edge first.
-// A list that still has to scroll ends in the middle of a row, so it never looks complete.
-// Call it with the menu already open: the rows are measured.
-function fitProviderSelectDropdownMenu(wrapper) {
-    const list = wrapper.querySelector('.api-provider-dropdown-menu-scroll');
-    const area = wrapper.closest('.container-content');
-    if (!list || !area) return;
-    const bounds = area.getBoundingClientRect();
-    const measure = (clip) => {
-        const field = wrapper.getBoundingClientRect();
-        // The gap to the field plus some air; more where the area fades out at its edge.
-        const reserve = (side) => (clip.includes(side) ? 40 : 20);
-        return {
-            below: bounds.bottom - field.bottom - reserve('down'),
-            above: field.top - bounds.top - reserve('up'),
-        };
-    };
-    let { below, above } = measure(area.dataset.aiClip || '');
-    if (Math.max(below, above) < PROVIDER_MENU_MIN_HEIGHT) {
-        area.scrollTop += measure('up down').above;
-        ({ below, above } = measure('up down'));
-    }
-    const up = below < PROVIDER_MENU_MIN_HEIGHT && above > below;
-    let height = Math.min(PROVIDER_MENU_MAX_HEIGHT, Math.max(PROVIDER_MENU_FLOOR_HEIGHT, up ? above : below));
-    const [first, second] = list.children;
-    if (second && list.scrollHeight > height) {
-        const pitch = second.offsetTop - first.offsetTop;
-        const halfRow = first.offsetTop + first.offsetHeight / 2;
-        if (pitch > 0) height = halfRow + pitch * Math.floor((height - halfRow) / pitch);
-    }
-    wrapper.classList.toggle('opens-up', up);
-    list.style.maxHeight = `${Math.floor(height)}px`;
-}
-
-function openProviderSelectDropdown(wrapper) {
-    if (!wrapper || wrapper.classList.contains('disabled')) return;
-
-    closeAllProviderSelectDropdowns(wrapper);
-    wrapper.classList.add('open');
-    fitProviderSelectDropdownMenu(wrapper);
-
-    const trigger = wrapper.querySelector('.api-provider-dropdown-trigger');
-    if (trigger) {
-        trigger.setAttribute('aria-expanded', 'true');
-    }
-}
-
-function buildProviderSelectDropdownMenu(select) {
-    if (!select) return;
-
-    const wrapper = select.closest('.api-provider-dropdown');
-    const menu = wrapper ? wrapper.querySelector('.api-provider-dropdown-menu') : null;
-    const menuScroll = menu ? menu.querySelector('.api-provider-dropdown-menu-scroll') : null;
-    if (!wrapper || !menu || !menuScroll) return;
-
-    menuScroll.innerHTML = '';
-
-    const options = Array.from(select.options);
-    if (options.length === 0) {
-        const emptyState = document.createElement('div');
-        emptyState.className = 'api-provider-dropdown-empty';
-        emptyState.textContent = window.t ? window.t('api.noOptionsAvailable') : '暂无可选项';
-        menuScroll.appendChild(emptyState);
-        return;
-    }
-
-    options.forEach(option => {
-        const item = document.createElement('button');
-        item.type = 'button';
-        item.className = 'api-provider-dropdown-option';
-        item.setAttribute('role', 'option');
-        item.dataset.value = option.value;
-        item.textContent = option.textContent;
-
-        if (option.disabled) {
-            item.disabled = true;
-            item.setAttribute('aria-disabled', 'true');
-        }
-
-        item.addEventListener('click', event => {
-            event.preventDefault();
-
-            if (option.disabled || select.disabled) {
-                return;
-            }
-
-            select.value = option.value;
-            syncProviderSelectDropdowns(select);
-            select.dispatchEvent(new Event('change', { bubbles: true }));
-            closeProviderSelectDropdown(wrapper);
-            // Keep keyboard focus on the dropdown instead of losing it with the hidden menu.
-            wrapper.querySelector('.api-provider-dropdown-trigger')?.focus();
-        });
-
-        menuScroll.appendChild(item);
-    });
-}
-
-function syncProviderSelectDropdowns(targetSelect = null, { rebuild = false } = {}) {
-    // 下拉框被程序改值（加载配置、联动）时不会触发 change，这里顺手刷新 API Host 行。
-    if (!targetSelect || BAILIAN_WORKSPACE_PROVIDER_SELECTS.includes(targetSelect.id)) {
-        updateBailianWorkspaceControls();
-    }
-    const selects = targetSelect
-        ? [targetSelect]
-        : Array.from(document.querySelectorAll('.api-provider-select[data-dropdown-enhanced="true"]'));
-
-    selects.forEach(select => {
-        if (!select) return;
-
-        const wrapper = select.closest('.api-provider-dropdown');
-        const trigger = wrapper ? wrapper.querySelector('.api-provider-dropdown-trigger') : null;
-        const current = wrapper ? wrapper.querySelector('.api-provider-dropdown-current') : null;
-        const menu = wrapper ? wrapper.querySelector('.api-provider-dropdown-menu') : null;
-
-        if (!wrapper || !trigger || !current || !menu) return;
-
-        if (rebuild) {
-            buildProviderSelectDropdownMenu(select);
-        }
-
-        const selectedOption = select.options[select.selectedIndex] || null;
-        const placeholder = getProviderDropdownPlaceholder(select);
-
-        current.textContent = selectedOption ? selectedOption.textContent : placeholder;
-        current.classList.toggle('placeholder', !selectedOption);
-
-        trigger.disabled = !!select.disabled;
-        wrapper.classList.toggle('disabled', !!select.disabled);
-
-        menu.querySelectorAll('.api-provider-dropdown-option').forEach(item => {
-            const isSelected = item.dataset.value === select.value;
-            item.classList.toggle('selected', isSelected);
-            item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
-        });
-
-        if (select.disabled) {
-            closeProviderSelectDropdown(wrapper);
-        }
-    });
-}
-
-function bindProviderDropdownGlobalHandlers() {
-    if (providerDropdownHandlersBound) return;
-
-    document.addEventListener('click', event => {
-        closeAllProviderSelectDropdowns(event.target.closest('.api-provider-dropdown'));
-    });
-
-    document.addEventListener('keydown', event => {
-        if (event.key === 'Escape') {
-            closeAllProviderSelectDropdowns();
-        }
-    });
-
-    window.addEventListener('resize', () => {
-        const focusedPicker = document.activeElement?.closest('.model-id-picker');
-        closeAllProviderSelectDropdowns(focusedPicker);
-    });
-
-    providerDropdownHandlersBound = true;
-}
-
-function initProviderSelectDropdown(select) {
-    if (!select || select.dataset.dropdownEnhanced === 'true') return;
-
-    bindProviderDropdownGlobalHandlers();
-
-    const wrapper = document.createElement('div');
-    wrapper.className = 'api-provider-dropdown';
-
-    select.parentNode.insertBefore(wrapper, select);
-    wrapper.appendChild(select);
-
-    const trigger = document.createElement('button');
-    trigger.type = 'button';
-    trigger.className = 'api-provider-dropdown-trigger';
-    trigger.setAttribute('aria-haspopup', 'listbox');
-    trigger.setAttribute('aria-expanded', 'false');
-    trigger.setAttribute('aria-label', getProviderDropdownPlaceholder(select));
-    trigger.innerHTML = '<span class="api-provider-dropdown-current"></span><span class="api-provider-dropdown-arrow" aria-hidden="true"></span>';
-
-    const menu = document.createElement('div');
-    menu.className = 'api-provider-dropdown-menu';
-    menu.setAttribute('role', 'listbox');
-
-    const menuScroll = document.createElement('div');
-    menuScroll.className = 'api-provider-dropdown-menu-scroll';
-
-    if (select.id) {
-        menu.id = `${select.id}-menu`;
-        trigger.id = `${select.id}-dropdown-trigger`;
-        trigger.setAttribute('aria-controls', menu.id);
-        // Name the button after its label and the current option, so screen readers
-        // announce both; aria-label alone would hide the current value.
-        const labelSpan = document.querySelector(`label[for="${select.id}"] span`);
-        if (labelSpan) {
-            if (!labelSpan.id) labelSpan.id = `${select.id}-label-text`;
-            const current = trigger.querySelector('.api-provider-dropdown-current');
-            current.id = `${select.id}-dropdown-current`;
-            trigger.removeAttribute('aria-label');
-            trigger.setAttribute('aria-labelledby', `${labelSpan.id} ${current.id}`);
-        }
-    }
-
-    menu.appendChild(menuScroll);
-    wrapper.appendChild(trigger);
-    wrapper.appendChild(menu);
-
-    select.classList.add('is-enhanced');
-    select.dataset.dropdownEnhanced = 'true';
-
-    trigger.addEventListener('click', event => {
-        event.preventDefault();
-
-        if (wrapper.classList.contains('open')) {
-            closeProviderSelectDropdown(wrapper);
-        } else {
-            openProviderSelectDropdown(wrapper);
-        }
-    });
-
-    select.addEventListener('change', () => syncProviderSelectDropdowns(select));
-
-    const observer = new MutationObserver(() => {
-        syncProviderSelectDropdowns(select, { rebuild: true });
-    });
-
-    observer.observe(select, {
-        childList: true,
-        subtree: true,
-        characterData: true,
-        attributes: true,
-        attributeFilter: ['disabled', 'label', 'value', 'selected']
-    });
-
-    syncProviderSelectDropdowns(select, { rebuild: true });
-}
-
-function initProviderSelectDropdowns() {
-    document.querySelectorAll('.api-provider-select').forEach(initProviderSelectDropdown);
-    syncProviderSelectDropdowns(null, { rebuild: true });
-}
+// 经典脚本里这些方法原本是全局函数。保留 window 上的绑定，供 ASR 页脚本和模板调用。
+var {
+    getProviderDropdownPlaceholder, openProviderSelectDropdown, buildProviderSelectDropdownMenu,
+    closeProviderSelectDropdown, closeAllProviderSelectDropdowns, fitProviderSelectDropdownMenu,
+    syncProviderSelectDropdowns, bindProviderDropdownGlobalHandlers,
+    initProviderSelectDropdown, initProviderSelectDropdowns,
+} = window.createApiSettingsProviderDropdowns({
+    window, document, BAILIAN_WORKSPACE_PROVIDER_SELECTS, updateBailianWorkspaceControls,
+});
 
 // ==================== Key Book 相关函数 ====================
 
@@ -1294,7 +1015,7 @@ function renderKeyBook(registry, providers) {
         const input = document.createElement('input');
         input.type = 'text';
         input.id = `keyBookInput_${providerKey}`;
-        input.placeholder = window.t ? window.t('api.keyBookKeyPlaceholder') : 'Enter API Key';
+        input.placeholder = window.t ? window.t('api.keyBookKeyPlaceholder', 'Enter API Key') : 'Enter API Key';
         input.dataset.providerKey = providerKey;
         attachMaskBehavior(input);
         row.appendChild(input);
@@ -1324,10 +1045,10 @@ function createDoubaoVoiceManagementSettings() {
     fieldset.className = 'doubao-voice-management-settings';
     fieldset.style.cssText = 'margin: 8px 0 18px; padding: 12px; border: 1px solid var(--nk-line); border-radius: 10px;';
     const legend = document.createElement('legend');
-    legend.textContent = window.t ? window.t('voice.remote.managementTitle') : 'Doubao voice management';
+    legend.textContent = window.t ? window.t('voice.remote.managementTitle', 'Doubao voice management') : 'Doubao voice management';
     fieldset.appendChild(legend);
     const hint = document.createElement('p');
-    hint.textContent = window.t ? window.t('voice.remote.managementHint') : 'List queries require management credentials, plus ProjectName (new API) or AppId (legacy API). Manual import uses existing synthesis settings.';
+    hint.textContent = window.t ? window.t('voice.remote.managementHint', 'List queries require management credentials, plus ProjectName (new API) or AppId (legacy API). Manual import uses existing synthesis settings.') : 'List queries require management credentials, plus ProjectName (new API) or AppId (legacy API). Manual import uses existing synthesis settings.';
     fieldset.appendChild(hint);
     for (const [field, labelKey, secret] of DOUBAO_VOICE_MANAGEMENT_FIELDS) {
         const row = document.createElement('div');
@@ -2170,7 +1891,7 @@ function populateModelProviderDropdowns() {
         // custom
         const optCustom = document.createElement('option');
         optCustom.value = 'custom';
-        optCustom.textContent = window.t ? window.t('api.customModelProviderCustom') : '自定义';
+        optCustom.textContent = window.t ? window.t('api.customModelProviderCustom', '自定义') : '自定义';
         optCustom.setAttribute('data-i18n', 'api.customModelProviderCustom');
         sel.appendChild(optCustom);
 
@@ -2252,7 +1973,7 @@ function onCustomModelProviderChange(modelType, userInitiated = false) {
         if (!input) return;
         setMaskedInput(input, value || '');
         input.setAttribute('readonly', 'readonly');
-        input.placeholder = window.t ? window.t('api.keyAutoFilledFromKeyBook') : 'Key从API管理簿自动填充';
+        input.placeholder = window.t ? window.t('api.keyAutoFilledFromKeyBook', 'Key从API管理簿自动填充') : 'Key从API管理簿自动填充';
         ensureKeyBookLink(input, providerKey);
     };
 
@@ -2443,7 +2164,7 @@ function onCustomModelProviderChange(modelType, userInitiated = false) {
         setKeyReadonly(keyInput, bookKey, provider);
         if (pInfo.auth_type === 'oauth' && keyInput) {
             setMaskedInput(keyInput, '');
-            keyInput.placeholder = window.t ? window.t('api.chatgpt.managed') : 'Managed by ChatGPT sign-in';
+            keyInput.placeholder = window.t ? window.t('api.chatgpt.managed', 'Managed by ChatGPT sign-in') : 'Managed by ChatGPT sign-in';
             removeKeyBookLink(keyInput);
         }
     }
@@ -2583,6 +2304,13 @@ window.addEventListener('localechange', () => {
 document.addEventListener('input', (event) => {
     if (event.target && event.target.id === 'ttsVoiceId') updateTtsVoiceFallbackHint();
 });
+// 占位文字是一句说明，框窄时会用省略号收尾：框空着的时候，鼠标停上去能看到整句
+document.addEventListener('pointerover', (event) => {
+    const input = event.target;
+    if (!input || input.tagName !== 'INPUT' || !input.closest('.field-row, .key-book-row')) return;
+    if (input.placeholder && !input.value) input.title = input.placeholder;
+    else input.removeAttribute('title');
+});
 
 /**
  * 在 key 输入框旁添加"前往管理簿"快捷按钮（如果还没有）
@@ -2601,8 +2329,8 @@ function ensureKeyBookLink(input, providerKey = '') {
         link.href = 'javascript:void(0)';
         link.className = 'key-book-shortcut';
         link.setAttribute('data-i18n', 'api.goToKeyBook');
-        link.textContent = window.t ? window.t('api.goToKeyBook') : '前往管理簿';
-        link.style.cssText = 'font-size: 0.85em; color: var(--nk-primary-ink); cursor: pointer; margin-left: 8px; white-space: nowrap;';
+        link.textContent = window.t ? window.t('api.goToKeyBook', '前往管理簿') : '前往管理簿';
+        link.style.cssText = 'font-size: 0.85em; color: var(--nk-primary-ink); cursor: pointer; white-space: nowrap;';
         link.addEventListener('click', (e) => {
             e.preventDefault();
             expandAndScrollToKeyBook({ providerKey: link.dataset.providerKey || '' });
@@ -3527,16 +3255,16 @@ async function loadCurrentApiKey() {
                 : {};
             // 设置API Key显示
             if (data.enableCustomApi) {
-                showCurrentApiKey(window.t ? window.t('api.currentUsingCustomApi') : '当前使用：按功能单独指定模型', '', true);
+                showCurrentApiKey(window.t ? window.t('api.currentUsingCustomApi', '当前使用：按功能单独指定模型') : '当前使用：按功能单独指定模型', '', true);
             } else if (data.api_key) {
                 // 免费判定只看 core：assist=free 配付费 core 时 coreApiKey 是真实付费 Key。
                 if (data.api_key === 'free-access' || data.coreApi === 'free') {
-                    showCurrentApiKey(window.t ? window.t('api.currentUsingFreeVersion') : '当前使用：免费版（无需API Key）', 'free-access', true);
+                    showCurrentApiKey(window.t ? window.t('api.currentUsingFreeVersion', '当前使用：免费版（无需API Key）') : '当前使用：免费版（无需API Key）', 'free-access', true);
                 } else {
                     showCurrentApiKey(window.t ? window.t('api.currentApiKey', { key: maskApiKey(data.api_key) }) : `当前API Key: ${maskApiKey(data.api_key)}`, data.api_key, true);
                 }
             } else {
-                showCurrentApiKey(window.t ? window.t('api.currentNoApiKey') : '当前暂未设置API Key', '', false);
+                showCurrentApiKey(window.t ? window.t('api.currentNoApiKey', '当前暂未设置API Key') : '当前暂未设置API Key', '', false);
             }
 
             // 辅助函数：设置输入框的值和占位符
@@ -3554,7 +3282,7 @@ async function loadCurrentApiKey() {
             if (apiKeyInput) {
                 if (data.api_key === 'free-access' || data.coreApi === 'free') {
                     // 免费版本：显示用户友好的文本
-                    apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+                    apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
                 } else if (data.api_key) {
                     // 有API Key时设置
                     setMaskedInput(apiKeyInput, data.api_key, data.api_key_display);
@@ -3845,11 +3573,11 @@ async function loadCurrentApiKey() {
             }
 
         } else {
-            showCurrentApiKey(window.t ? window.t('api.getCurrentApiKeyFailed') : '获取当前API Key失败', '', false);
+            showCurrentApiKey(window.t ? window.t('api.getCurrentApiKeyFailed', '获取当前API Key失败') : '获取当前API Key失败', '', false);
         }
     } catch (error) {
         console.error('loadCurrentApiKey error:', error);
-        showCurrentApiKey(window.t ? window.t('api.errorGettingCurrentApiKey') : '获取当前API Key时出错', '', false);
+        showCurrentApiKey(window.t ? window.t('api.errorGettingCurrentApiKey', '获取当前API Key时出错') : '获取当前API Key时出错', '', false);
     } finally {
         _isLoadingSavedConfig = false;
         // 缓存仅覆盖保存成功后的这一次重载。页面刷新或后续普通加载仍绝不回显密钥。
@@ -3968,7 +3696,7 @@ async function fetchGptSovitsVoices(silent = false) {
     const currentValue = hiddenInput ? hiddenInput.value : '';
 
     // 显示加载状态
-    grid.innerHTML = '<div class="gsv-voices-loading">' + _escHtml(window.t ? window.t('api.loadingConfig') : '正在加载...') + '</div>';
+    grid.innerHTML = '<div class="gsv-voices-loading">' + _escHtml(window.t ? window.t('api.loadingConfig', '正在加载...') : '正在加载...') + '</div>';
 
     try {
         const resp = await fetch('/api/config/gptsovits/list_voices', {
@@ -3982,7 +3710,7 @@ async function fetchGptSovitsVoices(silent = false) {
             grid.innerHTML = '';
 
             if (result.voices.length === 0) {
-                grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(window.t ? window.t('api.gptsovitsNoVoices') : '-- 无可用配置 --') + '</div>';
+                grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(window.t ? window.t('api.gptsovitsNoVoices', '-- 无可用配置 --') : '-- 无可用配置 --') + '</div>';
             } else {
                 let hasSelectedCard = false;
                 result.voices.forEach(v => {
@@ -4048,15 +3776,15 @@ async function fetchGptSovitsVoices(silent = false) {
             }
         } else {
             const _errMsg = (result.code && window.t) ? window.t('errors.' + result.code, result.details || {}) : result.error;
-            grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(_errMsg || (window.t ? window.t('api.gptsovitsVoicesLoadFailed') : '获取语音列表失败')) + '</div>';
+            grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(_errMsg || (window.t ? window.t('api.gptsovitsVoicesLoadFailed', '获取语音列表失败') : '获取语音列表失败')) + '</div>';
             if (!silent) {
-                showStatus(_errMsg || (window.t ? window.t('api.gptsovitsVoicesLoadFailed') : '获取语音列表失败'), 'error');
+                showStatus(_errMsg || (window.t ? window.t('api.gptsovitsVoicesLoadFailed', '获取语音列表失败') : '获取语音列表失败'), 'error');
             }
         }
     } catch (e) {
-        grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(window.t ? window.t('api.gptsovitsVoicesLoadFailed') : '获取语音列表失败') + '</div>';
+        grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(window.t ? window.t('api.gptsovitsVoicesLoadFailed', '获取语音列表失败') : '获取语音列表失败') + '</div>';
         if (!silent) {
-            showStatus(window.t ? window.t('api.gptsovitsVoicesLoadFailed') : '获取语音列表失败: ' + e.message, 'error');
+            showStatus(window.t ? window.t('api.gptsovitsVoicesLoadFailed', '获取语音列表失败') : '获取语音列表失败: ' + e.message, 'error');
         }
     }
 }
@@ -4107,7 +3835,7 @@ function updateAssistApiKeyInputAvailability() {
     assistApiKeyInput.required = false;
 
     if (isFreeAssistApi) {
-        const freeText = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+        const freeText = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
         assistApiKeyInput.placeholder = freeText;
         assistApiKeyInput.dataset.realKey = '';
         delete assistApiKeyInput.dataset.maskedSecret;
@@ -4117,7 +3845,7 @@ function updateAssistApiKeyInputAvailability() {
         return;
     }
 
-    assistApiKeyInput.placeholder = window.t ? window.t('api.assistApiKeyPlaceholder') : '留空使用管理簿对应 Key';
+    assistApiKeyInput.placeholder = window.t ? window.t('api.assistApiKeyPlaceholder', '留空使用管理簿对应 Key') : '留空使用管理簿对应 Key';
     if (isFreeVersionText(getRealKey(assistApiKeyInput))) {
         setMaskedInput(assistApiKeyInput, '');
     }
@@ -4166,11 +3894,11 @@ function toggleCustomApi(skipAutoFill) {
     const freeVersionHint = document.getElementById('freeVersionHint');
     if (freeVersionHint) {
         if (isCustomEnabled) {
-            freeVersionHint.textContent = window.t ? window.t('api.customApiEnabledHint') : '（已开启按功能单独指定模型）';
+            freeVersionHint.textContent = window.t ? window.t('api.customApiEnabledHint', '（已开启按功能单独指定模型）') : '（已开启按功能单独指定模型）';
             freeVersionHint.style.color = 'var(--nk-warn)';
             freeVersionHint.style.display = 'inline';
         } else if (isFreeVersion) {
-            freeVersionHint.textContent = window.t ? window.t('api.freeVersionHint') : '（免费版无需填写）';
+            freeVersionHint.textContent = window.t ? window.t('api.freeVersionHint', '（免费版无需填写）') : '（免费版无需填写）';
             freeVersionHint.style.color = 'var(--nk-ok)';
             freeVersionHint.style.display = 'inline';
         } else {
@@ -4337,7 +4065,7 @@ function confirmClearCustomApi() {
     // 隐藏的旧看图配置没有输入框，清空时随这次保存一起清掉。
     _clearLegacyVisionOnSave = true;
     updateLegacyVisionNotice();
-    showStatus(window.t ? window.t('api.clearCustomApiSuccess') : '单独指定的模型已清空，请点击「保存设置」保存更改', 'success');
+    showStatus(window.t ? window.t('api.clearCustomApiSuccess', '单独指定的模型已清空，请点击「保存设置」保存更改') : '单独指定的模型已清空，请点击「保存设置」保存更改', 'success');
 }
 
 // 打开插件面板的 Plugin API 页：与 HUD「管理面板」同一套应用内窗口逻辑。
@@ -4497,7 +4225,7 @@ async function save_button_down(e) {
     if (!workspacePayload) {
         updateBailianWorkspaceControls();
         goToSaveBlocker('bailianWorkspaceIdInput');
-        showStatus(window.t ? window.t('api.bailianWorkspaceIdInvalid') : '百炼 API Host 格式不对：请粘贴控制台里的 API Host（如 ws-xxxx.cn-beijing.maas.aliyuncs.com），或只填业务空间 ID', 'error');
+        showStatus(window.t ? window.t('api.bailianWorkspaceIdInvalid', '百炼 API Host 格式不对：请粘贴控制台里的 API Host（如 ws-xxxx.cn-beijing.maas.aliyuncs.com），或只填业务空间 ID') : '百炼 API Host 格式不对：请粘贴控制台里的 API Host（如 ws-xxxx.cn-beijing.maas.aliyuncs.com），或只填业务空间 ID', 'error');
         return;
     }
 
@@ -4534,7 +4262,7 @@ async function save_button_down(e) {
     // 绕过了下方的空 Key 校验时）会把空 coreApi 写盘，后端解析时会把空值兜底成别的
     // 服务商，导致免费版被悄悄切走、key 失效。一律中止保存并提示稍候重试，绝不写空 provider。
     if (!coreApi) {
-        showStatus(window.t ? window.t('api.configNotReady') : '配置尚未加载完成，请稍候重试', 'error');
+        showStatus(window.t ? window.t('api.configNotReady', '配置尚未加载完成，请稍候重试') : '配置尚未加载完成，请稍候重试', 'error');
         return;
     }
 
@@ -4657,7 +4385,7 @@ async function save_button_down(e) {
         const url = gptsovitsConfigForSave.url || '';
         if (!/^https?:\/\//.test(url)) {
             goToSaveBlocker('gptsovitsApiUrl', 'tts');
-            showStatus(window.t ? window.t('api.gptsovitsApiUrlRequired') : '请填写正确的 http/https API URL', 'error');
+            showStatus(window.t ? window.t('api.gptsovitsApiUrlRequired', '请填写正确的 http/https API URL') : '请填写正确的 http/https API URL', 'error');
             return;
         }
     }
@@ -4679,7 +4407,7 @@ async function save_button_down(e) {
     // 免费版和启用自定义API时不需要API Key检查
     if (!enableCustomApi && coreApi !== 'free' && !apiKeyForSave) {
         goToSaveBlocker('apiKeyInput');
-        showStatus(window.t ? window.t('api.pleaseEnterApiKeyError') : '请输入API Key', 'error');
+        showStatus(window.t ? window.t('api.pleaseEnterApiKeyError', '请输入API Key') : '请输入API Key', 'error');
         return;
     }
 
@@ -5014,7 +4742,7 @@ async function saveApiKey(params) {
 
     // 确保apiKey是有效的字符串
     if (!enableCustomApi && coreApi !== 'free' && (!apiKey || typeof apiKey !== 'string')) {
-        showStatus(window.t ? window.t('api.apiKeyInvalid') : 'API Key无效', 'error');
+        showStatus(window.t ? window.t('api.apiKeyInvalid', 'API Key无效') : 'API Key无效', 'error');
         return;
     }
 
@@ -5039,7 +4767,7 @@ async function saveApiKey(params) {
                 if (result.sessions_ended && result.sessions_ended > 0) {
                     statusMessage = window.t ? window.t('api.saveSuccessWithReset', { count: result.sessions_ended }) : `API Key保存成功！已重置 ${result.sessions_ended} 个活跃对话，对话页面将自动刷新。`;
                 } else {
-                    statusMessage = window.t ? window.t('api.saveSuccessReload') : 'API Key保存成功！配置已重新加载，新配置将在下次对话时生效。';
+                    statusMessage = window.t ? window.t('api.saveSuccessReload', 'API Key保存成功！配置已重新加载，新配置将在下次对话时生效。') : 'API Key保存成功！配置已重新加载，新配置将在下次对话时生效。';
                 }
                 showStatus(statusMessage, 'success');
                 // The subscriptions panel marks which features a subscription took; a
@@ -5071,11 +4799,11 @@ async function saveApiKey(params) {
                     });
                 }
             } else {
-                const errorMsg = result.error || (window.t ? window.t('common.unknownError') : '未知错误');
+                const errorMsg = result.error || (window.t ? window.t('common.unknownError', '未知错误') : '未知错误');
                 showStatus(window.t ? window.t('api.saveFailed', { error: errorMsg }) : '保存失败: ' + errorMsg, 'error');
             }
         } else {
-            showStatus(window.t ? window.t('api.saveNetworkError') : '保存失败，请检查网络连接', 'error');
+            showStatus(window.t ? window.t('api.saveNetworkError', '保存失败，请检查网络连接') : '保存失败，请检查网络连接', 'error');
         }
 
         // 无论成功还是失败，都重新加载当前API Key
@@ -5113,7 +4841,7 @@ async function confirmApiKeyChange() {
         pendingApiKey = null;
         await saveApiKey(apiKeyToSave);
     } else {
-        showStatus(window.t ? window.t('api.apiKeyInvalidRetry') : 'API Key无效，请重新输入', 'error');
+        showStatus(window.t ? window.t('api.apiKeyInvalidRetry', 'API Key无效，请重新输入') : 'API Key无效，请重新输入', 'error');
         closeWarningModal();
         pendingApiKey = null;
     }
@@ -5125,7 +4853,7 @@ function isFreeVersionText(value) {
     const v = value.trim();
     if (!v) return false;
     if (v === 'free-access') return true;
-    const translated = (window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key');
+    const translated = (window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key');
     if (v === translated) return true;
     return false;
 }
@@ -5150,16 +4878,16 @@ function updateAssistApiRecommendation() {
     const freeOption = assistApiSelect.querySelector('option[value="free"]');
     if (freeOption) {
         freeOption.disabled = false;
-        freeOption.textContent = window.t ? window.t('api.freeVersion') : '免费版';
+        freeOption.textContent = window.t ? window.t('api.freeVersion', '免费版') : '免费版';
     }
 
     if (selectedCoreApi === 'free') {
         // core=free 仅锁核心 API Key，辅助 Key 输入是否可用由辅助服务商自身决定。
         if (apiKeyInput) {
             apiKeyInput.disabled = true;
-            apiKeyInput.placeholder = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+            apiKeyInput.placeholder = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
             apiKeyInput.required = false;
-            apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+            apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
         }
         if (freeVersionHint) {
             freeVersionHint.style.display = 'inline';
@@ -5181,7 +4909,7 @@ function updateAssistApiRecommendation() {
     } else {
         if (apiKeyInput) {
             apiKeyInput.disabled = false;
-            apiKeyInput.placeholder = window.t ? window.t('api.pleaseEnterApiKey') : '请输入您的API Key';
+            apiKeyInput.placeholder = window.t ? window.t('api.pleaseEnterApiKey', '请输入您的API Key') : '请输入您的API Key';
             apiKeyInput.required = true;
             if (isFreeVersionText(getRealKey(apiKeyInput))) {
                 setMaskedInput(apiKeyInput, '');
@@ -5346,64 +5074,11 @@ if (window.parent === window) {
     window.addEventListener('unload', sendBeacon);
 }
 
-// Tooltip 动态定位功能
-function positionTooltip(iconElement, tooltipElement) {
-    const viewportMargin = 20;
-    const tooltipGap = 10;
-    const iconRect = iconElement.getBoundingClientRect();
-    tooltipElement.style.removeProperty('--tooltip-max-height');
-    let tooltipRect = tooltipElement.getBoundingClientRect();
-
-    const spaceAbove = Math.max(0, iconRect.top - viewportMargin - tooltipGap);
-    const spaceBelow = Math.max(0, window.innerHeight - iconRect.bottom - viewportMargin - tooltipGap);
-    let opensBelow = false;
-
-    if (tooltipRect.height > spaceAbove) {
-        opensBelow = tooltipRect.height <= spaceBelow || spaceBelow > spaceAbove;
-    }
-
-    const availableHeight = opensBelow ? spaceBelow : spaceAbove;
-    // The outer card keeps overflow visible so its arrow is not clipped; only
-    // the inner content scrolls when neither side can fit the full explanation.
-    tooltipElement.style.setProperty(
-        '--tooltip-max-height',
-        Math.max(0, Math.floor(availableHeight - 2)) + 'px'
-    );
-    tooltipRect = tooltipElement.getBoundingClientRect();
-
-    let left = iconRect.left + iconRect.width / 2 - tooltipRect.width / 2;
-    let top = opensBelow
-        ? iconRect.bottom + tooltipGap
-        : iconRect.top - tooltipRect.height - tooltipGap;
-
-    let iconCenter = iconRect.left + iconRect.width / 2;
-
-    if (left < viewportMargin) {
-        left = viewportMargin;
-    }
-
-    if (left + tooltipRect.width > window.innerWidth - viewportMargin) {
-        left = window.innerWidth - tooltipRect.width - viewportMargin;
-    }
-
-    let arrowLeft = iconCenter - left;
-    arrowLeft = Math.max(15, Math.min(arrowLeft, tooltipRect.width - 15));
-
-    if (opensBelow) {
-        tooltipElement.setAttribute('data-position', 'bottom');
-    } else {
-        tooltipElement.setAttribute('data-position', 'top');
-    }
-
-    top = Math.max(
-        viewportMargin,
-        Math.min(top, window.innerHeight - tooltipRect.height - viewportMargin)
-    );
-
-    tooltipElement.style.left = left + 'px';
-    tooltipElement.style.top = top + 'px';
-    tooltipElement.style.setProperty('--arrow-left', arrowLeft + 'px');
-}
+var {
+    positionTooltip, initTooltips,
+} = window.createApiSettingsTooltips({
+    window, document,
+});
 
 const MODEL_CONFIG_ROW_PAIRS = Object.freeze({
     conversation: 'memory',
@@ -5420,130 +5095,11 @@ const MODEL_CONFIG_ROW_PAIRS = Object.freeze({
     image: 'game',
 });
 
-function finishModelConfigCollapse(content, pairedContent, transitionId) {
-    if (content.dataset.collapseTransitionId !== transitionId) return;
-
-    delete content.dataset.collapseTransitionId;
-    const expandedPair = pairedContent?.classList.contains('expanded') ? pairedContent : null;
-    if (expandedPair) {
-        expandedPair.classList.add('is-reflowing');
-        expandedPair.getBoundingClientRect();
-    }
-
-    content.classList.remove('is-collapsing');
-    content.style.removeProperty('max-height');
-
-    if (expandedPair) {
-        window.setTimeout(() => {
-            expandedPair.classList.remove('is-reflowing');
-        }, 260);
-    }
-}
-
-// 二级折叠功能：切换模型配置的展开/折叠状态
-function toggleModelConfig(modelType) {
-    const content = document.getElementById(`${modelType}-model-content`);
-    if (!content) return;
-
-    const header = content.previousElementSibling;
-    if (!header) return;
-
-    const icon = header.querySelector('.toggle-icon');
-    if (!icon) return;
-
-    if (content.classList.contains('expanded')) {
-        const pairedType = MODEL_CONFIG_ROW_PAIRS[modelType];
-        const pairedContent = pairedType
-            ? document.getElementById(`${pairedType}-model-content`)
-            : null;
-        const transitionId = `${Date.now()}-${Math.random()}`;
-
-        content.dataset.collapseTransitionId = transitionId;
-        content.classList.add('is-collapsing');
-        content.style.maxHeight = `${content.scrollHeight}px`;
-        content.getBoundingClientRect();
-        content.classList.remove('expanded');
-        icon.style.transform = 'rotate(0deg)';
-        header.setAttribute('aria-expanded', 'false');
-        content.setAttribute('aria-hidden', 'true');
-        content.inert = true;   // 收着的、正在收的都不能被 Tab 进去
-
-        window.requestAnimationFrame(() => {
-            if (content.dataset.collapseTransitionId === transitionId) {
-                content.style.maxHeight = '0px';
-            }
-        });
-
-        const handleTransitionEnd = event => {
-            if (event.target !== content || event.propertyName !== 'max-height') return;
-            content.removeEventListener('transitionend', handleTransitionEnd);
-            finishModelConfigCollapse(content, pairedContent, transitionId);
-        };
-        content.addEventListener('transitionend', handleTransitionEnd);
-        window.setTimeout(() => {
-            content.removeEventListener('transitionend', handleTransitionEnd);
-            finishModelConfigCollapse(content, pairedContent, transitionId);
-        }, 360);
-    } else {
-        delete content.dataset.collapseTransitionId;
-        content.classList.remove('is-collapsing');
-        content.style.removeProperty('max-height');
-        content.classList.add('expanded');
-        icon.style.transform = 'rotate(180deg)';
-        header.setAttribute('aria-expanded', 'true');
-        content.setAttribute('aria-hidden', 'false');
-        content.inert = false;
-    }
-}
-
-function navigateToCustomModelConfig(modelType) {
-    const expansionPath = MODEL_CONFIG_EXPANSION_PATHS[modelType];
-    if (!expansionPath) return false;
-
-    const customApiOptions = document.getElementById('custom-api-options');
-    const customApiToggleBtn = document.getElementById('custom-api-toggle-btn');
-    if (customApiOptions && getComputedStyle(customApiOptions).display === 'none') {
-        customApiOptions.style.display = 'block';
-        if (customApiToggleBtn) customApiToggleBtn.classList.add('rotated');
-    }
-
-    const customApiContainer = document.getElementById('custom-api-container');
-    if (customApiContainer && getComputedStyle(customApiContainer).display === 'none') {
-        customApiContainer.style.display = 'grid';
-    }
-    // 总开关关着时每张卡自己也藏着：只把要去的那张放出来，开关不替用户动
-    const targetCard = document.getElementById(`${expansionPath[0]}-model-content`)?.closest('.model-config-container');
-    if (targetCard && getComputedStyle(targetCard).display === 'none') {
-        targetCard.style.display = 'block';
-    }
-
-    let expandedConfig = false;
-    expansionPath.forEach(configType => {
-        const content = document.getElementById(`${configType}-model-content`);
-        if (content && !content.classList.contains('expanded')) {
-            toggleModelConfig(configType);
-            expandedConfig = true;
-        }
-    });
-
-    const targetType = expansionPath[expansionPath.length - 1];
-    const targetContent = document.getElementById(`${targetType}-model-content`);
-    const targetHeader = targetContent?.previousElementSibling;
-    if (!targetHeader) return false;
-    const targetPanel = targetHeader.closest(
-        '.nested-model-config-container, .model-config-container'
-    ) || targetHeader;
-
-    const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    window.setTimeout(() => {
-        targetPanel.scrollIntoView({
-            behavior: prefersReducedMotion ? 'auto' : 'smooth',
-            block: 'center'
-        });
-    }, expandedConfig ? 320 : 0);
-
-    return true;
-}
+var {
+    finishModelConfigCollapse, toggleModelConfig, navigateToCustomModelConfig,
+} = window.createApiSettingsModelPanels({
+    window, document, MODEL_CONFIG_ROW_PAIRS, MODEL_CONFIG_EXPANSION_PATHS,
+});
 
 // 页面加载完成后初始化折叠状态
 document.addEventListener('DOMContentLoaded', function () {
@@ -5572,98 +5128,6 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 });
 
-
-// 初始化所有tooltip
-function initTooltips() {
-    const tooltipContainers = document.querySelectorAll('.tooltip-container');
-
-    tooltipContainers.forEach(container => {
-        const icon = container.querySelector('.tooltip-icon');
-        const tooltip = container.querySelector('.tooltip-content');
-
-        if (!icon || !tooltip) return;
-
-        let hideTimeout = null;
-
-        function cancelHide() {
-            if (hideTimeout !== null) {
-                clearTimeout(hideTimeout);
-                hideTimeout = null;
-            }
-        }
-
-        // 气泡是 popover，打开时进浏览器的顶层：滚动区上下沿的淡出、屏头、换屏的位移都影响不到它，收着时不参与排版
-        function setRaised(raised) {
-            if (typeof tooltip.showPopover !== 'function' || tooltip.matches(':popover-open') === raised) return;
-            if (raised) tooltip.showPopover();
-            else tooltip.hidePopover();
-        }
-
-        function scheduleHide() {
-            cancelHide();
-            hideTimeout = setTimeout(() => {
-                hideTimeout = null;
-                // 键盘焦点还在问号或气泡上：鼠标只是路过，不收
-                const active = document.activeElement;
-                if (active && container.contains(active) && active.matches(':focus-visible')) return;
-                tooltip.style.opacity = '0';
-                tooltip.style.visibility = 'hidden';
-                setRaised(false);
-            }, 180);
-        }
-
-        function showTooltip() {
-            cancelHide();
-            setRaised(true);
-            tooltip.style.visibility = 'visible';
-            tooltip.style.opacity = '0';
-
-            requestAnimationFrame(() => {
-                if (tooltip.style.visibility !== 'visible') return;
-                positionTooltip(icon, tooltip);
-                tooltip.style.opacity = '1';
-            });
-        }
-
-        icon.addEventListener('mouseenter', showTooltip);
-        icon.addEventListener('mouseleave', scheduleHide);
-        // 键盘：焦点到了问号上就打开，离开才收。内容放不下时气泡自己能滚、也能接住焦点，所以听的是整个容器；
-        // 鼠标还停在上面时（比如正在气泡里选字）焦点走了不收
-        icon.addEventListener('focus', () => {
-            if (tooltip.style.visibility !== 'visible') showTooltip();
-        });
-        container.addEventListener('focusin', cancelHide);
-        container.addEventListener('focusout', () => {
-            // 气泡在顶层里，鼠标停在它上面时外面的容器不算 :hover，两个都要看
-            if (!icon.matches(':hover') && !tooltip.matches(':hover')) scheduleHide();
-        });
-        tooltip.addEventListener('mouseenter', function () {
-            cancelHide();
-            setRaised(true);
-            tooltip.style.visibility = 'visible';
-            tooltip.style.opacity = '1';
-        });
-        tooltip.addEventListener('mouseleave', scheduleHide);
-    });
-
-    let resizeTimeout;
-    window.addEventListener('resize', function () {
-        clearTimeout(resizeTimeout);
-        resizeTimeout = setTimeout(() => {
-            const visibleTooltips = document.querySelectorAll('.tooltip-content[style*="visibility: visible"]');
-            visibleTooltips.forEach(tooltip => {
-                const container = tooltip.closest('.tooltip-container');
-                if (container) {
-                    const icon = container.querySelector('.tooltip-icon');
-                    if (icon) {
-                        positionTooltip(icon, tooltip);
-                    }
-                }
-            });
-        }, 100);
-    });
-}
-
 // ==================== 连通性测试：指示灯 UI 组件 ====================
 
 /**
@@ -5677,185 +5141,13 @@ const LightStatus = {
     TESTING: 'testing',
 };
 
-function getCustomModelDisplayLabel(modelType) {
-    const labelMap = {
-        conversation: ['api.conversationModelConfig', '聊天模型'],
-        memory: ['api.summaryModelConfig', '记忆整理（大模型）'],
-        gameMain: ['api.gameMainModelConfig', '小游戏聊天模型'],
-        gameSummary: ['api.gameSummaryModelConfig', '小游戏记忆模型'],
-        gameRecognition: ['api.gameRecognitionModelConfig', '小游戏识别模型'],
-        recognition: ['api.emotionModelConfig', '识别模型（小模型）'],
-        decision: ['api.decisionModelConfig', '决策模型（专用接口）'],
-        agent: ['api.agentApiConfigTitle', '使魔模型·通用'],
-        omni: ['api.realtimeModelConfig', '实时语音（本地）'],
-        tts: ['api.ttsModelConfig', '语音合成'],
-        agentSmall: ['api.agentSmallApiConfigTitle', '使魔模型·小型'],
-        agentAdvanced: ['api.agentAdvancedApiConfigTitle', '使魔模型·高级'],
-    };
-    const [key, fallback] = labelMap[modelType] || ['', modelType];
-    if (!key || !window.t) return fallback;
-    const translated = window.t(key, fallback);
-    return translated && translated !== key ? translated : fallback;
-}
-
-function buildConnectivityLightTitle(lightElement, statusLabel) {
-    const tooltipLabel = lightElement.dataset.tooltipLabel || '';
-    if (!tooltipLabel) return statusLabel;
-
-    const modelType = lightElement.dataset.modelType || '';
-    const modelIdInput = modelType ? document.getElementById(`${modelType}ModelId`) : null;
-    const modelId = modelIdInput ? modelIdInput.value.trim() : '';
-
-    const firstLine = `${tooltipLabel} ${statusLabel}`;
-    if (modelId) {
-        const modelIdLabel = window.t ? window.t('api.modelId', '模型ID') : '模型ID';
-        return `${firstLine}\n${modelIdLabel}: ${modelId}`;
-    }
-
-    return firstLine;
-}
-
-/**
- * 创建指示灯 DOM 元素，插入到 inputElement 前方。
- * @param {HTMLElement} inputElement - 关联的输入框
- * @param {object} context - 上下文信息（用于后续 ConnectivityManager 注册）
- * @returns {HTMLElement} 创建的指示灯 <span> 元素
- */
-function createIndicatorLight(inputElement, context) {
-    const light = document.createElement('span');
-    light.className = 'connectivity-light';
-    light.dataset.status = LightStatus.NOT_CONFIGURED;
-    light.title = window.t ? window.t('connectivity.status.not_configured') : '未配置';
-
-    // 存储上下文信息，供后续 ConnectivityManager 使用
-    if (context) {
-        light.dataset.context = JSON.stringify(context);
-        if (context.type === 'custom' && context.modelType) {
-            light.dataset.modelType = context.modelType;
-            light.dataset.tooltipLabel = getCustomModelDisplayLabel(context.modelType);
-        }
-    }
-
-    // 将灯和 input 包在一个水平 flex 容器中，确保同行对齐
-    if (inputElement && inputElement.parentNode) {
-        const fieldRow = inputElement.closest('.field-row');
-        const wrapper = document.createElement('div');
-        wrapper.className = 'connectivity-input-row';
-        inputElement.parentNode.insertBefore(wrapper, inputElement);
-        wrapper.appendChild(light);
-        wrapper.appendChild(inputElement);
-
-        // 服务商配置可能先于连通性组件初始化。此时“前往管理簿”已经被
-        // 插入 field-row，需要一并移入横向容器，避免它留在输入框下一行。
-        const keyBookShortcut = fieldRow
-            ? Array.from(fieldRow.querySelectorAll('.key-book-shortcut')).find(
-                link => !link.dataset.sourceInputId || link.dataset.sourceInputId === inputElement.id
-            )
-            : null;
-        if (keyBookShortcut) {
-            wrapper.appendChild(keyBookShortcut);
-        }
-    }
-
-    return light;
-}
-
-/**
- * 更新指示灯的状态（颜色、tooltip、动画）。
- * @param {HTMLElement} lightElement - 指示灯 DOM 元素
- * @param {string} status - 状态值：connected | failed | untested | not_configured | testing
- */
-function updateLightStatus(lightElement, status) {
-    if (!lightElement) return;
-
-    lightElement.dataset.status = status;
-
-    // 通过 i18n 获取 tooltip 文本
-    const tooltipKey = `connectivity.status.${status}`;
-    const fallbackMap = {
-        [LightStatus.CONNECTED]: '已连通',
-        [LightStatus.FAILED]: '连接失败',
-        [LightStatus.UNTESTED]: '未测试',
-        [LightStatus.NOT_CONFIGURED]: '未配置',
-        [LightStatus.TESTING]: '测试中...',
-    };
-    const fallback = fallbackMap[status] || status;
-    const statusLabel = window.t ? window.t(tooltipKey, fallback) : fallback;
-    lightElement.title = buildConnectivityLightTitle(lightElement, statusLabel);
-    if (lightElement.classList.contains('connectivity-summary-light')) {
-        lightElement.setAttribute('aria-label', lightElement.title);
-    }
-}
-
-/** 决策槽位检测走了聊天回退时，指示灯提示里追加的说明；其他情况返回空串。 */
-function getDecisionFallbackNote(reason) {
-    if (reason === 'workspace_missing') {
-        return window.t
-            ? window.t('connectivity.decisionFallback.workspace_missing')
-            : '未填百炼 API Host，决策模型暂用聊天模型';
-    }
-    if (reason === 'region_unsupported') {
-        return window.t
-            ? window.t('connectivity.decisionFallback.region_unsupported')
-            : '当前地域没有原生决策接口，决策模型用聊天模型';
-    }
-    return '';
-}
-
-// ==================== 连通性测试：错误信息展示 UI 组件 ====================
-
-/**
- * 创建错误信息展示 DOM 元素，插入到 inputElement 后方。
- * @param {HTMLElement} inputElement - 关联的输入框
- * @returns {HTMLElement} 创建的错误信息 <span> 元素
- */
-function createErrorMessageDisplay(inputElement) {
-    const errorSpan = document.createElement('span');
-    errorSpan.className = 'connectivity-error-msg';
-    errorSpan.style.display = 'none';
-
-    // 插入到 inputElement 后方
-    if (inputElement && inputElement.parentNode) {
-        // insertBefore(newNode, referenceNode.nextSibling) 等效于 insertAfter
-        inputElement.parentNode.insertBefore(errorSpan, inputElement.nextSibling);
-    }
-
-    return errorSpan;
-}
-
-/**
- * 更新错误信息展示内容。
- * @param {HTMLElement} errorDisplayElement - 错误信息 DOM 元素
- * @param {string|null} errorCode - 错误代码（null 表示成功/重置，隐藏错误信息）
- * @param {string} errorDetail - 后端返回的原始错误描述（作为 i18n fallback）
- */
-function updateErrorMessage(errorDisplayElement, errorCode, errorDetail) {
-    if (!errorDisplayElement) return;
-
-    // 成功或重置：隐藏错误信息
-    if (!errorCode) {
-        errorDisplayElement.textContent = '';
-        errorDisplayElement.style.display = 'none';
-        return;
-    }
-
-    // 尝试从 i18n 获取本地化错误信息
-    const i18nKey = `connectivity.error.${errorCode}`;
-    let message = '';
-    if (window.t) {
-        const translated = window.t(i18nKey);
-        // i18next 在 key 不存在时返回 key 本身，需要判断
-        message = (translated && translated !== i18nKey) ? translated : '';
-    }
-
-    // i18n key 不存在时回退到 errorDetail
-    if (!message) {
-        message = errorDetail || errorCode;
-    }
-
-    errorDisplayElement.textContent = message;
-    errorDisplayElement.style.display = 'inline';
-}
+var {
+    getCustomModelDisplayLabel, buildConnectivityLightTitle,
+    createIndicatorLight, updateLightStatus, getDecisionFallbackNote,
+    createErrorMessageDisplay, updateErrorMessage,
+} = window.createApiSettingsConnectivityIndicators({
+    window, document, LightStatus,
+});
 
 function buildConnectivityCacheId(scope, providerKey, key, url, model = '') {
     // 内置 provider 的 cacheId 故意不带 url：URL 会在第一次 testKey 成功后从
@@ -7027,9 +6319,6 @@ function initConnectivityLights() {
         btnText.setAttribute('data-i18n', 'connectivity.testCustom');
         testButton.appendChild(btnText);
 
-        // 插入到 custom-api-container 顶部
-        customApiContainer.insertBefore(testButton, customApiContainer.firstChild);
-
         // ===== Issue 3: Summary lights row next to test button =====
         const summaryRow = document.createElement('span');
         summaryRow.className = 'connectivity-summary-row';
@@ -7057,12 +6346,12 @@ function initConnectivityLights() {
         btnWrapper.className = 'connectivity-test-btn-wrapper';
         btnWrapper.style.display = 'flex';
 
-        // Move button into wrapper (replace its position)
         testButton.style.marginBottom = '0';
-        customApiContainer.removeChild(testButton);
         btnWrapper.appendChild(testButton);
         btnWrapper.appendChild(summaryRow);
-        customApiContainer.insertBefore(btnWrapper, customApiContainer.firstChild);
+        // 和「清空」同在最上面那一行里，排在它前面：一行放不下时由那一行折行，两样不会叠在一起
+        const actionsRow = customApiContainer.querySelector('.custom-api-actions') || customApiContainer;
+        actionsRow.insertBefore(btnWrapper, actionsRow.firstChild);
 
         // 根据 enableCustomApi 状态显示/隐藏
         if (enableCustomApiCheckbox) {
@@ -7514,7 +6803,7 @@ async function initializePage() {
         const providersLoaded = await loadApiProviders();
 
         if (!providersLoaded) {
-            throw new Error(window.t ? window.t('api.loadProvidersFailed') : '加载API服务商选项失败');
+            throw new Error(window.t ? window.t('api.loadProvidersFailed', '加载API服务商选项失败') : '加载API服务商选项失败');
         }
 
         await loadCurrentApiKey();
@@ -7533,13 +6822,13 @@ async function initializePage() {
 
             if (selectedCoreApi === 'free') {
                 apiKeyInput.disabled = true;
-                apiKeyInput.placeholder = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+                apiKeyInput.placeholder = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
                 apiKeyInput.required = false;
-                apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+                apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
                 freeVersionHint.style.display = 'inline';
             } else {
                 apiKeyInput.disabled = false;
-                apiKeyInput.placeholder = window.t ? window.t('api.pleaseEnterApiKey') : '请输入您的API Key';
+                apiKeyInput.placeholder = window.t ? window.t('api.pleaseEnterApiKey', '请输入您的API Key') : '请输入您的API Key';
                 apiKeyInput.required = true;
                 if (isFreeVersionText(getRealKey(apiKeyInput))) {
                     setMaskedInput(apiKeyInput, '');
@@ -7681,7 +6970,7 @@ async function initializePage() {
     } catch (error) {
         console.error('页面初始化失败:', error);
 
-        showStatus(window.t ? window.t('api.loadConfigFailed') : '加载配置失败，请刷新页面重试', 'error');
+        showStatus(window.t ? window.t('api.loadConfigFailed', '加载配置失败，请刷新页面重试') : '加载配置失败，请刷新页面重试', 'error');
 
         const loadingOverlay = document.getElementById('loading-overlay');
 

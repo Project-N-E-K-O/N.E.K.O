@@ -21,7 +21,7 @@ async function click(win,selector){
     win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...point});
     win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...point});
 }
-async function capture(win, selector, file){
+async function capture(win, selector, file, { plainText = false } = {}){
     const deadline=Date.now()+5000;
     while(Date.now()<deadline){
         const region=await win.webContents.executeJavaScript(`({r:document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().toJSON(),width:innerWidth})`);
@@ -31,9 +31,44 @@ async function capture(win, selector, file){
             const p=(y*size.width+x)*4;if(pixels[p]>pixels[p+2]+40 && pixels[p+2]<180)blue++;
             if(Math.max(pixels[p],pixels[p+1],pixels[p+2])<190)dark++;
         }
-        if(blue>30 && dark>15){fs.writeFileSync(path.join(output,file),capture.toPNG());return;}
+        if((plainText || blue>30) && dark>15){fs.writeFileSync(path.join(output,file),capture.toPNG());return;}
+        await new Promise(resolve=>setTimeout(resolve,40));
     }
     throw Error('Recommendation did not paint in the expected region');
+}
+async function waitForShown(win, item){
+    await waitFor(win,`fetch('/api/proactive/recommendations/events',{headers:{'X-CSRF-Token':'smoke-token'}})
+        .then(r=>r.json()).then(x=>x.events.some(e=>e.recommendation_id===${JSON.stringify(item.id)}&&e.kind==='shown'))`);
+}
+async function verifyMirroredCards(win){
+    await waitFor(win, "window.smokeReady && document.querySelectorAll('.proactive-recommendation-card').length===6");
+    const categories=await win.webContents.executeJavaScript(
+        "[...document.querySelectorAll('.proactive-recommendation-card')].map(card=>card.dataset.proactiveCategory).sort()");
+    assert.deepEqual(categories,['community','meme','news','personal','video','web']);
+    assert.equal(await win.webContents.executeJavaScript("!!document.querySelector('[data-proactive-category=vision]')"),false,
+        'a direct screen observation must never duplicate the spoken line as a card');
+}
+async function verifySpokenObservations(win, observations){
+    assert.equal(observations.length,2);
+    assert.equal(new Set(observations.map(item=>item.id)).size,2);
+    for(const [index,item] of observations.entries()){
+        const row=`[data-message-id="spoken-${item.id}"]`;
+        const marker=`${row} .screen-observation-exposure[data-recommendation-id="${item.id}"]`;
+        await waitFor(win,`!!document.querySelector(${JSON.stringify(marker)})`);
+        const actual=await win.webContents.executeJavaScript(`(() => {
+            const spoken=document.querySelector(${JSON.stringify(row)});
+            spoken.scrollIntoView({block:'center',behavior:'instant'});
+            return {
+                lineCount: document.querySelector('.message-list').textContent.split(${JSON.stringify(item.content.title)}).length-1,
+                markers: spoken.querySelectorAll('.screen-observation-exposure').length,
+                extraRow: !!document.querySelector('[data-message-id="proactive-recommendation-${item.id}"]'),
+                actions: !!spoken.querySelector('.proactive-recommendation-actions')
+            };
+        })()`);
+        assert.deepEqual(actual,{lineCount:1,markers:1,extraRow:false,actions:false});
+        await waitForShown(win,item);
+        await capture(win,row,index ? 'screen-full-direct-2.png':'screen-full-direct.png',{plainText:true});
+    }
 }
 async function run(){
     const pcRoot=process.env.NEKO_MUSIC_SMOKE_PC_ROOT||path.resolve(path.dirname(process.execPath),'../../..');
@@ -50,15 +85,30 @@ async function run(){
     require(path.join(pcRoot,'src/ipc-router.js')).setupIPCRouter({getWindows:()=>({pet:owner,chat:follower}),log(){}});
     await follower.loadURL(url+'?follower=1');await waitFor(follower,'window.smokeReady');
     await owner.loadURL(url+'?follower=1');await waitFor(owner,'window.smokeReady');
-    await owner.webContents.executeJavaScript("for(const item of [...window.smokeContentRecommendations].reverse()){if(item.category==='meme'){item.content.title='表情包_2';item.content.source='斗图啦';}window.nekoRecommendations.offer(item,'content-'+item.category)}");
+    const seeds=await owner.webContents.executeJavaScript('window.smokeContentRecommendations');
+    const observations=seeds.filter(item=>item.category==='vision' && !item.content.url);
+    const visibleCards=seeds.filter(item=>!observations.includes(item));
+    await owner.webContents.executeJavaScript(`for(const item of [...window.smokeContentRecommendations].reverse()){
+        if(item.category==='meme'){item.content.title='表情包_2';item.content.source='斗图啦';}
+        const turnId='content-'+item.id;
+        // The visible assistant line owns exposure. The recommendation supplies evidence for that turn only.
+        if(item.category==='vision' && !item.content.url){
+            window.__nekoMirrorChatAppend(window.reactChatWindowHost,{
+                id:'spoken-'+item.id,turnId,role:'assistant',author:'Neko',time:'',status:'sent',
+                blocks:[{type:'text',text:item.content.title}]
+            });
+        }
+        window.nekoRecommendations.offer(item,turnId);
+    }`);
     stage='all-source-cards-mirror';
-    await waitFor(follower,"document.querySelectorAll('.proactive-recommendation-card').length===8");
+    await verifyMirroredCards(follower);
+    await verifySpokenObservations(follower,observations);
     stage='retired-placeholder-replay';
     await owner.webContents.executeJavaScript(`for(const category of ['chat','news'])window.__nekoMirrorChatAppend(window.reactChatWindowHost,{
         id:'retired-'+category,role:'assistant',author:'Neko',time:'',blocks:[{
             type:'proactive_recommendation',recommendationId:crypto.randomUUID(),category,
             state:category==='chat'?'accepted':'pending',content:{title:'',source:'',url:''}}]});`);
-    await waitFor(follower,"document.querySelectorAll('.proactive-recommendation-card').length===8");
+    await verifyMirroredCards(follower);
     assert.equal(await follower.webContents.executeJavaScript("!!document.querySelector('[data-proactive-category=chat]')"),false);
     assert.equal(await follower.webContents.executeJavaScript("!!document.querySelector('[data-message-id^=retired-]')"),false,'retired cards do not leave empty history rows');
     await follower.webContents.executeJavaScript("document.querySelector('[data-proactive-category=\"news\"]').scrollIntoView({block:'start',behavior:'instant'})");
@@ -66,31 +116,28 @@ async function run(){
     assert.equal(await owner.webContents.executeJavaScript("fetch('/api/proactive/recommendations/events',{headers:{'X-CSRF-Token':'smoke-token'}}).then(r=>r.json()).then(x=>x.events.some(e=>e.kind==='accepted'))"),false,'direct delivery must not fabricate acceptance');
     stage='late-window-replay';
     await follower.loadURL(url+'?follower=1&late=1');
-    await waitFor(follower,"window.smokeReady && document.querySelectorAll('.proactive-recommendation-card').length===8");
+    await verifyMirroredCards(follower);
+    // A late window restores only recommendations, without the original spoken messages.
+    assert.equal(await follower.webContents.executeJavaScript("document.querySelectorAll('.screen-observation-exposure').length"),0);
     await owner.webContents.executeJavaScript("window.setSmokeSurfaceMode('compact')");
     await waitFor(owner,"!!document.querySelector('.compact-proactive-recommendation-prompt [data-proactive-category=\"news\"]')");
     await capture(owner,'.compact-proactive-recommendation-prompt','content-compact-bubble.png');
     const geometry=await owner.webContents.executeJavaScript('window.smokeGeometry()');
     assert.ok(geometry.surfaceItems.some(item=>item.kind==='musicRecommendation'&&item.nativeRect&&item.hitRect),'the whole bubble contributes native/click geometry');
     fs.writeFileSync(path.join(output,'content-geometry.json'),JSON.stringify(geometry,null,2));
-    const seeds=await owner.webContents.executeJavaScript('window.smokeContentRecommendations');
     const skip=new Set(['news','personal']);
     await owner.webContents.executeJavaScript("window.setSmokeSurfaceMode('full')");
-    for(const item of seeds){
+    for(const item of visibleCards){
         stage='deliver-'+item.category;
         const selector=`[data-recommendation-id="${item.id}"]`;
         await follower.webContents.executeJavaScript(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center',behavior:'instant'})`);
-        await waitFor(follower,`fetch('/api/proactive/recommendations/events',{headers:{'X-CSRF-Token':'smoke-token'}}).then(r=>r.json()).then(x=>x.events.some(e=>e.recommendation_id===${JSON.stringify(item.id)}&&e.kind==='shown'))`);
-        if(item.category==='meme' || (item.category==='vision' && !item.content.url)){
+        await waitForShown(follower,item);
+        if(item.category==='meme'){
             assert.equal(await follower.webContents.executeJavaScript(`!!document.querySelector('${selector} .proactive-recommendation-actions')`),false,'direct material has no acceptance step');
-            if(item.category==='meme'){
-                await waitFor(follower,`document.querySelector('${selector} img')?.complete && document.querySelector('${selector} img')?.naturalWidth>0`);
-                await capture(follower,selector,'content-meme-direct.png');
-                await click(follower,selector+' .proactive-recommendation-preview-toggle');
-                await waitFor(owner,`!document.querySelector('${selector} img')`);
-            }else{
-                await capture(follower,selector,'screen-full-direct.png');
-            }
+            await waitFor(follower,`document.querySelector('${selector} img')?.complete && document.querySelector('${selector} img')?.naturalWidth>0`);
+            await capture(follower,selector,'content-meme-direct.png');
+            await click(follower,selector+' .proactive-recommendation-preview-toggle');
+            await waitFor(owner,`!document.querySelector('${selector} img')`);
             continue;
         }
         const decision=skip.has(item.category)?'skipped':'accepted';
@@ -103,6 +150,11 @@ async function run(){
     const data=await follower.webContents.executeJavaScript("fetch('/api/proactive/recommendations/events',{headers:{'X-CSRF-Token':'smoke-token'}}).then(r=>r.json())");
     assert.equal(data.events.filter(e=>e.kind==='accepted').length,3);
     assert.equal(data.events.filter(e=>e.kind==='shown').length,8);
+    for(const item of observations){
+        const events=data.events.filter(event=>event.recommendation_id===item.id);
+        assert.deepEqual(events.map(event=>[event.category,event.kind]),[['vision','shown']],
+            'a spoken observation records one exposure and no decision');
+    }
     assert.equal(data.events.filter(e=>e.kind==='skipped').length,2);
     assert.equal(external.length,3,'concurrent acceptance opens community once; video and web open once');
     assert.equal(new Set(data.events.map(e=>e.category)).size,7);
@@ -115,7 +167,7 @@ async function run(){
     assert.equal(await follower.webContents.executeJavaScript("[...document.querySelectorAll('.proactive-recommendation')].some(e=>e.scrollWidth>e.clientWidth+1)"),false);
     fs.writeFileSync(path.join(output,'content-narrow-dark.png'),(await follower.webContents.capturePage()).toPNG());
     assert.equal(errors.length,0,errors.join('\n'));
-    fs.writeFileSync(path.join(output,'result.json'),JSON.stringify({ok:true,electron:process.versions.electron,productionDesktopIPC:true,isolatedSessions:true,categories:7,directMaterialWithoutAcceptance:true,retiredPlaceholdersHidden:true,external,events:data.events.map(e=>({category:e.category,kind:e.kind})),errors},null,2));
+    fs.writeFileSync(path.join(output,'result.json'),JSON.stringify({ok:true,electron:process.versions.electron,productionDesktopIPC:true,isolatedSessions:true,categories:7,visibleCards:visibleCards.length,spokenObservations:observations.length,directMaterialWithoutAcceptance:true,retiredPlaceholdersHidden:true,external,events:data.events.map(e=>({category:e.category,kind:e.kind})),errors},null,2));
 }
 app.whenReady().then(run).then(()=>{for(const win of windows)win.destroy();app.exit(0);}).catch(async error=>{
     for(const [index,win] of windows.entries())try{fs.writeFileSync(path.join(output,'content-failure-'+index+'.png'),(await win.webContents.capturePage()).toPNG());}catch{}

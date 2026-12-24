@@ -28,16 +28,20 @@ URL convention: routes declared WITHOUT trailing slash. See the project
 from __future__ import annotations
 
 import asyncio
-import logging
+import json
+import os
 import re
+import sys
 from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
 from config.prompts.prompts_galgame import (
-    GALGAME_DEFAULT_LANLAN_PLACEHOLDER,
+    GALGAME_DEFAULT_CHARACTER_PLACEHOLDER,
     GALGAME_DEFAULT_MASTER_PLACEHOLDER,
+    GALGAME_OPTION_LABELS,
     get_galgame_fallback_options,
     get_galgame_dialogue_footer,
     get_galgame_dialogue_header,
@@ -45,7 +49,9 @@ from config.prompts.prompts_galgame import (
     normalize_galgame_locale,
 )
 from config.prompts.prompts_sys import _loc
+from config.providers import normalize_api_dialect
 from utils.file_utils import robust_json_loads
+from utils.free_route import is_direct_free_text_route
 from utils.language_utils import detect_prompt_language
 from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
 from utils.logger_config import get_module_logger
@@ -61,7 +67,22 @@ GALGAME_MAX_HISTORY = 8
 GALGAME_MAX_TEXT_PER_TURN = 240
 GALGAME_OPTION_MAX_TOKENS = 600
 GALGAME_OPTION_TIMEOUT_SECONDS = 10.0
-GALGAME_OPTION_LABELS = ("A", "B", "C")
+
+# Both regional free recognition endpoints accepted this schema. Other models
+# and custom endpoints get the same prompt without additional API parameters.
+_OPTION_RESPONSE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "reply_options",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {label: {"type": "string"} for label in GALGAME_OPTION_LABELS},
+            "required": list(GALGAME_OPTION_LABELS),
+            "additionalProperties": False,
+        },
+    },
+}
 
 
 def _resolve_language(text_sample: str, request_lang: str | None) -> str:
@@ -125,10 +146,10 @@ def _coerce_messages(raw: Any) -> list[dict[str, str]]:
 
 def _format_dialogue(
     messages: list[dict[str, str]],
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
 ) -> str:
-    name_for = {'assistant': lanlan_name, 'user': master_name}
+    name_for = {'assistant': character_name, 'user': master_name}
     return "\n".join(f"{name_for[msg['role']]}: {msg['text']}" for msg in messages)
 
 
@@ -137,6 +158,31 @@ def _strip_code_fence(text: str) -> str:
     if match:
         return match.group(1).strip()
     return text.strip()
+
+
+def _print_galgame_output(content: str, cleaned: str, missing: list[str]) -> None:
+    """Opt-in local inspection only. Never send generated dialogue to the logger."""
+    if os.environ.get('NEKO_DEBUG_GALGAME') != '1':
+        return
+    try:
+        # Redirected stdout can persist in container or launcher logs.
+        console = sys.stdout
+        if console is None or not getattr(console, 'isatty', lambda: False)():
+            return
+        # robust_json_loads reports positions after its repairs. Diagnose the
+        # untouched JSON candidate so the offset matches the displayed text.
+        try:
+            json.loads(cleaned)
+            diagnosis = 'valid JSON'
+        except json.JSONDecodeError as exc:
+            diagnosis = f'{exc.msg} (line {exc.lineno}, column {exc.colno}, offset {exc.pos})'
+        candidate = f' cleaned={cleaned!r}' if cleaned != content else ''
+        print(
+            f'[GalGame raw] missing={",".join(missing)} {diagnosis} content={content!r}{candidate}',
+            file=console, flush=True,
+        )
+    except (OSError, ValueError, RecursionError):
+        pass  # A closed console or malformed output must not affect the response.
 
 
 def _take_label_map(obj: Any) -> dict[str, str]:
@@ -169,9 +215,9 @@ def _normalize_options(parsed: Any) -> dict[str, str]:
     same-label conflicts (top-level > nested-map > list).
 
     Accepted shapes:
-      * ``{"A": "...", "B": "...", "C": "..."}`` (top-level label map)
+      * ``{"A": "...", "B": "...", "C": "..."}`` (requested format)
       * ``{"options": {"A": "...", ...}}`` (nested label map)
-      * ``{"options": [{"label": "A", "text": "..."}, ...]}`` (canonical list)
+      * ``{"options": [{"label": "A", "text": "..."}, ...]}`` (legacy list)
       * ``{"options": ["serious", "warm", "wild"]}`` (positional list)
       * Top-level list of either dict or string entries
       * Any mix of the above
@@ -281,18 +327,18 @@ async def generate_galgame_options(request: Request):
         master_name_current, her_name_current, *_ = await config_manager.aget_character_data()
     except Exception:
         master_name_current, her_name_current = '', ''
-    lanlan_name = (data.get('lanlan_name') or her_name_current or '').strip() \
-        or _loc(GALGAME_DEFAULT_LANLAN_PLACEHOLDER, lang)
+    character_name = (data.get('lanlan_name') or her_name_current or '').strip() \
+        or _loc(GALGAME_DEFAULT_CHARACTER_PLACEHOLDER, lang)
     master_name = (data.get('master_name') or master_name_current or '').strip() \
         or _loc(GALGAME_DEFAULT_MASTER_PLACEHOLDER, lang)
 
     # Defense in depth: while the game route owns the session (voice input redirected to game logic),
     # the React composer's galgame panel is not active, so generating options merely
-    # wastes summary-tier tokens. The frontend skips this request when the chat window is hidden (voice-only / proactive
+    # wastes recognition-tier tokens. The frontend skips this request when the chat window is hidden (voice-only / proactive
     # paths); mirror core.py's voice-proactive _takeover_active guard here,
     # preventing broken / older clients from bypassing protection against wasted tokens.
     try:
-        mgr = get_session_manager().get(lanlan_name)
+        mgr = get_session_manager().get(character_name)
     except Exception:
         mgr = None
     if mgr is not None and getattr(mgr, "_takeover_active", False):
@@ -304,13 +350,13 @@ async def generate_galgame_options(request: Request):
             "reason": "session_takeover",
         })
 
-    # The user is waiting on these options, so they use the small (emotion) tier.
+    # The user is waiting on these options, so they use the small recognition model.
     model_config = await config_manager.aget_model_api_config('recognition') or {}
     api_key = (model_config.get('api_key') or '').strip()
     model = (model_config.get('model') or '').strip()
     base_url = (model_config.get('base_url') or '').strip()
     if not model or not base_url:
-        logger.warning("Emotion model/base_url not configured; returning fallback options")
+        logger.warning("Recognition model/base_url not configured; returning fallback options")
         return JSONResponse({
             "success": True,
             "options": _fallback_options(lang),
@@ -319,14 +365,24 @@ async def generate_galgame_options(request: Request):
 
     system_prompt = get_galgame_option_generation_prompt(
         lang,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
     )
     dialogue_block = "\n".join((
         get_galgame_dialogue_header(lang),
-        _format_dialogue(messages, lanlan_name, master_name),
+        _format_dialogue(messages, character_name, master_name),
         get_galgame_dialogue_footer(lang),
     ))
+
+    invoke_kwargs = {}
+    dialect = normalize_api_dialect(model_config.get("api_protocol"))
+    provider_type = (model_config.get("provider_type") or "openai_compatible").strip().lower()
+    if (
+        provider_type == "openai_compatible"
+        and model == DEFAULT_ASSIST_API_PROFILES["free"]["RECOGNITION_MODEL"]
+        and is_direct_free_text_route(dialect == "free", base_url)
+    ):
+        invoke_kwargs["response_format"] = _OPTION_RESPONSE_FORMAT
 
     set_call_type("galgame_options")
     try:
@@ -341,10 +397,10 @@ async def generate_galgame_options(request: Request):
         )
         async with llm:
             result = await asyncio.wait_for(
-                llm.ainvoke([
-                    SystemMessage(content=system_prompt),
-                    HumanMessage(content=dialogue_block),
-                ]),
+                llm.ainvoke(
+                    [SystemMessage(content=system_prompt), HumanMessage(content=dialogue_block)],
+                    **invoke_kwargs,
+                ),
                 timeout=GALGAME_OPTION_TIMEOUT_SECONDS,
             )
     except asyncio.TimeoutError:
@@ -356,7 +412,7 @@ async def generate_galgame_options(request: Request):
             "error": "timeout",
         })
     except Exception as exc:
-        logger.warning("GalGame option generation failed: %s", exc)
+        logger.warning("GalGame option generation failed: %s", type(exc).__name__)
         return JSONResponse({
             "success": True,
             "options": _fallback_options(lang),
@@ -364,7 +420,8 @@ async def generate_galgame_options(request: Request):
             "error": str(exc),
         })
 
-    raw_text = (getattr(result, 'content', '') or '').strip()
+    content = getattr(result, 'content', '') or ''
+    raw_text = content.strip()
     cleaned = _strip_code_fence(raw_text)
     parsed_map: dict[str, str] = {}
     parse_error: str | None = None
@@ -376,19 +433,12 @@ async def generate_galgame_options(request: Request):
             parse_error = type(exc).__name__
 
     if not parsed_map:
-        # The raw output is generated from recent chat context and can carry
-        # PII (names, personal disclosures). Keep INFO logs content-free —
-        # only the parse-error class and total length — and stash the
-        # truncated snippet under DEBUG so deeper diagnosis still works when
-        # an operator deliberately opts into NEKO_LOG_LEVEL=DEBUG.
+        _print_galgame_output(content, cleaned, list(GALGAME_OPTION_LABELS))
         logger.info(
             "GalGame model output unparseable, using fallback "
             "(parse_error=%s raw_len=%d)",
             parse_error, len(raw_text),
         )
-        if logger.isEnabledFor(logging.DEBUG):
-            snippet = re.sub(r'\s+', ' ', raw_text)[:200]
-            logger.debug("GalGame unparseable raw_head: %r", snippet)
         return JSONResponse({
             "success": True,
             "options": _fallback_options(lang),
@@ -407,6 +457,7 @@ async def generate_galgame_options(request: Request):
             missing_labels.append(label)
 
     if missing_labels:
+        _print_galgame_output(content, cleaned, missing_labels)
         logger.info(
             "GalGame partial parse: model returned %d/3 options; filled %s from fallback",
             3 - len(missing_labels), missing_labels,

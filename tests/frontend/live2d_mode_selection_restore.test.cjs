@@ -9,22 +9,32 @@ const PAGE_CONTROLLER_JS = path.join(
     PROJECT_ROOT, 'static', 'js', 'model_manager', 'page-controller.js');
 const source = fs.readFileSync(PAGE_CONTROLLER_JS, 'utf8');
 
-function loadSelectionHelpers() {
-    const start = source.indexOf('function normalizeLive2DSelectionPath(');
-    const end = source.indexOf('function readRememberedLive2DSelection()', start);
-    assert.ok(start >= 0 && end > start, 'Live2D 选择匹配 helper 区块不存在');
-    const sandbox = {};
-    vm.createContext(sandbox);
-    vm.runInContext(source.slice(start, end) + `
-        globalThis.helpers = {
-            getLive2DModelSelection,
-            getLive2DOptionSelection,
-            findLive2DSelectionMatch,
-        };`, sandbox);
-    return sandbox.helpers;
-}
+const { createModelManagerLive2DSelection } = require('../../static/js/model_manager/live2d-selection');
 
-const helpers = loadSelectionHelpers();
+function buildSelection(options = [], remembered = null) {
+    const storage = new Map([['lastLive2DModelSelection', JSON.stringify(remembered)]]);
+    const modelSelect = { options, selectedIndex: -1, appendChild(item) { options.push(item); } };
+    const document = {
+        createElement() {
+            return {
+                dataset: {},
+                setAttribute(key, value) {
+                    if (key === 'data-model-type') this.dataset.modelType = value;
+                },
+            };
+        },
+    };
+    const changes = [];
+    const state = { models: [], type: 'live2d' };
+    const controller = createModelManagerLive2DSelection({
+        window: { localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) } },
+        document, modelSelect,
+        getAvailableModels: () => state.models,
+        getCurrentModelType: () => state.type,
+        dispatchModelManagerChange: (target, flags) => changes.push([target.selectedIndex, flags.suppress]),
+    });
+    return { controller, changes, state, modelSelect };
+}
 
 function option({ itemId = '', modelPath = '', source = '', name }) {
     return {
@@ -40,11 +50,7 @@ function option({ itemId = '', modelPath = '', source = '', name }) {
 }
 
 function match(options, selection) {
-    return helpers.findLive2DSelectionMatch(
-        options,
-        selection,
-        helpers.getLive2DOptionSelection,
-    );
+    return buildSelection(options).controller.findLive2DOptionForSelection(selection);
 }
 
 test('Live2D → PNGTuber → Live2D 优先按 item_id 恢复', () => {
@@ -71,49 +77,65 @@ test('原 Live2D 已删除时返回 null，由调用方才选择兜底模型', (
     assert.equal(match([fallback], { item_id: 'missing', path: '/workshop/missing/model.model3.json', name: 'gone' }), null);
 });
 
-test('模式切换先恢复记忆选择，匹配失败后才取列表第一项', () => {
-    const start = source.indexOf('async function reloadSelectedLive2DModelAfterModeSwitch()');
-    const end = source.indexOf('async function previewPNGTuberConfig(', start);
-    const block = source.slice(start, end);
-    assert.ok(block.indexOf('findLive2DOptionBySelection(rememberedSelection)') >= 0);
-    assert.ok(block.indexOf('findLive2DOptionBySelection(rememberedSelection)')
-        < block.indexOf("find(option => option.dataset.modelType === 'live2d')"));
+test('模式切换优先恢复记忆选择，匹配失败后才取列表第一项', async () => {
+    const rows = [option({ name: 'first' }), option({ name: 'second', itemId: '37' })];
+    for (const [remembered, index] of [[{ item_id: '37' }, 1], [{ name: 'deleted' }, 0]]) {
+        const { controller, changes, state } = buildSelection(rows, remembered);
+        state.type = 'pngtuber';
+        await controller.reloadSelectedLive2DModelAfterModeSwitch();
+        assert.deepEqual(changes, []);
+        state.type = 'live2d';
+        await controller.reloadSelectedLive2DModelAfterModeSwitch();
+        assert.deepEqual(changes, [[index, true]]);
+    }
+});
+
+test('the saved nested Workshop model is reinserted once, preserving its encoded path', async () => {
+    const path = '/workshop/123/other%2520model/model.model3.json';
+    const rows = [option({ name: 'shared', itemId: '123', modelPath: '/workshop/123/root.model3.json' })];
+    const { controller, changes, state } = buildSelection(rows, { name: 'shared', path });
+    state.models = [{ name: 'shared', path: rows[0].dataset.modelPath, item_id: '123' }];
+    await controller.reloadSelectedLive2DModelAfterModeSwitch();
+    await controller.reloadSelectedLive2DModelAfterModeSwitch();
+    assert.deepEqual(changes, [[1, true], [1, true]]);
+    assert.equal(rows.length, 2);
+    assert.equal(state.models.length, 2);
+    assert.equal(state.models[1].path, path);
+    assert.equal(rows[1].dataset.modelPath, path);
+    assert.equal(rows[1].dataset.itemId, undefined);
 });
 
 test('休眠绑定恢复不读取共享 asset_source 字段', () => {
-    const start = source.indexOf('function rememberDormantLive2DModelFromCharacterConfig(');
-    const end = source.indexOf('function createLive2DModelOption(', start);
-    const block = source.slice(start, end);
-    const executableBlock = block.replace(/\/\/.*$/gm, '');
-    assert.doesNotMatch(executableBlock, /asset_source(?:_id)?/);
-    assert.match(block, /configuredLive2D\.model_path/);
+    const { controller } = buildSelection();
+    controller.rememberDormantLive2DModelFromCharacterConfig({
+        _reserved: { avatar: { live2d: { model_path: '/user_live2d/hana.model3.json' } } },
+        asset_source: 'steam_workshop', asset_source_id: '123',
+    }, 'hana');
+    const remembered = controller.readRememberedLive2DSelection();
+    assert.equal(remembered.path, '/user_live2d/hana.model3.json');
+    assert.equal(remembered.source, 'local_imported');
+    assert.equal(remembered.item_id, '');
 });
 
 test('Live2D keeps backend disambiguation labels for local, Steam and managed models', () => {
-    const start = source.indexOf('function createLive2DModelOption(');
-    const end = source.indexOf('async function loadLive2DModelOptions(', start);
-    assert.ok(start >= 0 && end > start, 'expected the Live2D option factory before its list loader');
-    const sandbox = {
-        getLive2DModelSelection: helpers.getLive2DModelSelection,
-        document: { createElement() { return { dataset: {}, setAttribute() {} }; } },
-    };
-    vm.createContext(sandbox);
-    vm.runInContext(source.slice(start, end) + '\nglobalThis.make = createLive2DModelOption;', sandbox);
+    const { controller } = buildSelection();
     const models = [
         { name: 'Hiyori', path: '/user_live2d/Hiyori/a.model3.json', display_name: 'Hiyori (local)' },
         { name: 'Hiyori', path: '/workshop/123/Hiyori/a.model3.json', item_id: '123', display_name: 'Hiyori (steam_workshop 123)' },
         { name: 'neko_model_raw', path: '/user_live2d/neko_model_raw/a.model3.json', model_workshop: { install_id: 'a'.repeat(32) }, display_name: 'Package title' },
     ];
-    const options = models.map(sandbox.make);
+    const options = models.map(controller.createLive2DModelOption);
     assert.deepEqual(options.map(item => item.textContent), models.map(item => item.display_name));
     assert.deepEqual(options.map(item => item.value), models.map(item => item.name));
     assert.equal(options[1].dataset.itemId, '123');
     assert.equal(options[2].dataset.itemId, undefined);
+    assert.equal(options[2].dataset.workshopInstallId, models[2].model_workshop.install_id);
 });
 
 test('legacy uploads show translated workshop errors in all eight languages', () => {
     const start = source.indexOf('function legacyModelUploadError(');
-    const end = source.indexOf('function createLive2DModelOption(', start);
+    const end = source.indexOf('async function loadLive2DModelOptions(', start);
+    assert.ok(start >= 0 && end > start);
     for (const language of ['en', 'es', 'ja', 'ko', 'pt', 'ru', 'zh-CN', 'zh-TW']) {
         const translations = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'static/locales', language + '.json'), 'utf8')).modelWorkshop;
         const sandbox = { t: key => translations[key.split('.')[1]] };

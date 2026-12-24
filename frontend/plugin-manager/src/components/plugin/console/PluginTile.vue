@@ -21,10 +21,12 @@
       </span>
     </template>
     <template #foot>
-      <StateDot :kind="state.kind" :text="state.text" />
-      <router-link v-if="state.kind === 'error'" class="plugin-tile__link" :to="diagnoseTo" data-testid="plugin-tile-diagnose">
-        {{ w('installed.diagnose') }}
-      </router-link>
+      <span class="plugin-tile__state">
+        <StateDot :kind="state.kind" :text="state.text" />
+        <router-link v-if="state.kind === 'error'" class="plugin-tile__link" :to="diagnoseTo" data-testid="plugin-tile-diagnose">
+          {{ w('installed.diagnose') }}
+        </router-link>
+      </span>
       <span class="plugin-tile__end">
         <el-switch
           :model-value="used"
@@ -55,7 +57,10 @@ import { useI18n } from 'vue-i18n'
 import ConsoleCard from '@/components/console/ConsoleCard.vue'
 import StateDot from '@/components/console/StateDot.vue'
 import ActionMenu, { type ActionMenuItem } from '@/components/console/ActionMenu.vue'
-import type { ConsoleIconName } from '@/components/console/ConsoleIcon.vue'
+import {
+  iconBolt, iconExternal, iconHelp, iconInfo, iconLogs, iconMediaPlay, iconMediaStop, iconPanel, iconRefreshAll,
+  iconSliders, iconTrash, iconWrench, type NekoIconDef,
+} from 'virtual:neko-icons'
 import PluginCardMotif from '@/components/plugin/PluginCardMotif.vue'
 import type { ResolvedPluginListAction } from '@/composables/usePluginListContextActions'
 import type { PluginWorkbenchItem } from '@/composables/usePluginWorkbench'
@@ -98,9 +103,10 @@ const starting = computed(() => isStarting(props.plugin))
 
 const state = computed(() => pluginState(props.plugin, w, { hasUpdate: props.hasUpdate }))
 
-const ICON_OF: Record<string, ConsoleIconName> = {
-  open_detail: 'detail', open_config: 'sliders', open_logs: 'logs', open_panel: 'panel', open_guide: 'guide',
-  open_ui: 'external', start: 'play', stop: 'stop', reload: 'refresh', build: 'build', delete: 'trash',
+// The same meaning has the same icon everywhere: "reload" is refresh-all here and in the detail menu.
+const ICON_OF: Record<string, NekoIconDef> = {
+  open_detail: iconInfo, open_config: iconSliders, open_logs: iconLogs, open_panel: iconPanel, open_guide: iconHelp,
+  open_ui: iconExternal, start: iconMediaPlay, stop: iconMediaStop, reload: iconRefreshAll, build: iconWrench, delete: iconTrash,
 }
 
 /**
@@ -119,7 +125,7 @@ const menuItems = computed<ActionMenuItem[]>(() => {
         id: action.id,
         command: `${ACTION_COMMAND}${action.id}`,
         label: action.label,
-        icon: ICON_OF[action.id] ?? 'action',
+        icon: ICON_OF[action.id] ?? iconBolt,
         disabled: action.disabled,
         danger: action.id === 'delete',
         divided: index === 0 && items.length > 0,
@@ -164,8 +170,12 @@ defineExpose({ openMenu: () => menu.value?.open() })
 }
 .plugin-tile__chip--warn { background: var(--nk-warn-soft); color: var(--nk-warn); }
 .plugin-tile__id { font-family: var(--nk-font-mono); letter-spacing: 0; }
+/* The state whole, the way to its diagnosis beside it, or under it where the words are too long for one line.
+   Two lines reach into the space around the foot, so the switches of a row of cards stay on one line. In a card
+   too narrow for the state itself it ends in an ellipsis and scrolls while the card is pointed at. */
+.plugin-tile__state { display: flex; align-items: center; flex-wrap: wrap; gap: 4px var(--nk-s-3); min-width: 0; margin: -6px -4px -6px 0; }
 .plugin-tile__link {
-  color: var(--nk-primary-ink); font: var(--nk-type-note); font-weight: 500; letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-primary-ink); font: var(--nk-type-note); font-weight: 500; letter-spacing: var(--nk-type-note-track); white-space: nowrap;
   text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--nk-primary-ink) 35%, transparent); text-underline-offset: 4px;
 }
 .plugin-tile__link:hover { text-decoration-color: currentColor; }

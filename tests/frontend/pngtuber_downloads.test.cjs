@@ -419,7 +419,7 @@ test('unified delete modal rejects stale lists and requires explicit checkbox se
  const list=new Element(),requests=[];let shown=false;
  const box={deleteModelModal:{classList:{add(){shown=true;},remove(){shown=false;},contains(){return shown;}}},userModelList:list,
   updateConfirmDeleteButton(){},window:{},Event:class{},document:{createElement:()=>new Element()},currentModelInfo:null,vrmModelSelect:null,
-  getBoundPNGTuberDeleteKeys:()=>({}),isBoundPNGTuberDeleteKey:()=>false,t:(_,fallback)=>fallback,console,
+  getBoundPNGTuberDeleteKeys:()=>({}),isBoundPNGTuberDeleteKey:()=>false,t:(_,fallback)=>fallback,setModelManagerLocalizedText(element,_key,fallback){element.textContent=fallback;},console,
   RequestHelper:{fetchJson:()=>new Promise(resolve=>requests.push(resolve))}};
  vm.runInNewContext(pageBlock('    var selectedDeleteModels = new Set();','    function updateConfirmDeleteButton()'),box);
  const first=box.showDeleteModelModal();box.hideDeleteModelModal();const current=box.showDeleteModelModal();
@@ -444,7 +444,7 @@ for(const scenario of ['newly-ready','already-ready','other-resource'])test(`com
 });
 
 for(const scenario of ['superseded-list','changed-selection','list-failure'])test(`upload operation handles list replacement without losing valid preview (${scenario})`,async()=>{
- const f=concurrentSwitchFixture(),selected=[],fallback=[];f.box.uploadStatus={style:{}};f.box.uploadBtn={};
+ const f=concurrentSwitchFixture(),selected=[],fallback=[];f.box.uploadStatus={style:{}};f.box.uploadBtn={};f.box.setUploadStatusMessage=()=>{};
  f.box.fetch=async()=>({json:async()=>({success:true,folder:'imported',pngtuber:{idle_image:'imported.png'}})});
  f.box.FormData=class{append(){}};f.box.Event=class{};f.box.setTimeout=()=>0;f.select.dispatchEvent=()=>selected.push(f.select.value);
  f.box.window.loadPNGTuberAvatar=async config=>fallback.push(config.idle_image);
@@ -458,7 +458,7 @@ for(const scenario of ['superseded-list','changed-selection','list-failure'])tes
 
 
 test('invalidated upload never replaces a newer valid mode-switch list task',async()=>{
- const f=concurrentSwitchFixture();let finishUpload;f.box.uploadStatus={style:{}};f.box.uploadBtn={};f.box.FormData=class{append(){}};f.box.Event=class{};f.box.setTimeout=()=>0;
+ const f=concurrentSwitchFixture();let finishUpload;f.box.uploadStatus={style:{}};f.box.uploadBtn={};f.box.setUploadStatusMessage=()=>{};f.box.FormData=class{append(){}};f.box.Event=class{};f.box.setTimeout=()=>0;
  f.box.fetch=()=>new Promise(resolve=>finishUpload=()=>resolve({json:async()=>({success:true,folder:'imported',pngtuber:{}})}));
  vm.runInNewContext(pageBlock('    async function uploadPNGTuberFiles(', '    if (pngtuberModelUpload)'),f.box);
  const uploading=f.box.uploadPNGTuberFiles([{name:'model.json'}]);f.box.modelDisplaySwitchGeneration+=2;
@@ -511,7 +511,7 @@ for(const phase of ['confirmation','delete'])test(`remaining: old ${phase} canno
  let release;const pending=new Promise(resolve=>release=resolve),requests=[],writes=[];const selected=new Set(['pngtuber:old']);
  const box={selectedDeleteModels:selected,deleteModelModalGeneration:1,currentModelInfo:null,vrmModelSelect:null,
  getBoundPNGTuberDeleteKeys:()=>({}),isBoundPNGTuberDeleteKey:()=>false,showStatus(){},updateConfirmDeleteButton:()=>writes.push('button'),
- t:(_,fallback)=>fallback,showConfirm:async()=>phase==='confirmation'?await pending:true,confirmDeleteBtn:{},
+ t:(_,fallback)=>fallback,setModelManagerLocalizedText(element,_key,fallback){element.textContent=fallback;},showConfirm:async()=>phase==='confirmation'?await pending:true,confirmDeleteBtn:{},
  RequestHelper:{fetchJson:async(url,options)=>{requests.push({url,options});return await pending;}},
  loadUserModels:async generation=>{if((generation??box.deleteModelModalGeneration)===box.deleteModelModalGeneration)writes.push('list');},
  currentModelType:'pngtuber',loadPNGTuberModels:async()=>{},window:{dispatchEvent(){}},CustomEvent:class{},showAlert:async()=>{},console};

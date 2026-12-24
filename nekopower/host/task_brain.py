@@ -75,7 +75,7 @@ from nekopower.host.decision import (
     quote_data,
 )
 from nekopower.host.disk_space import DiskGate, DiskShortage
-from nekopower.host.ledger import ACTIVE_STATUSES, ENDED_STATUSES, UNDER_WAY_STATUSES, Commission, Ledger
+from nekopower.host.ledger import ACTIVE_STATUSES, ANOTHER_RUN_REFUSAL, ENDED_STATUSES, UNDER_WAY_STATUSES, Commission, Ledger
 from nekopower.host.permissions import has_github_pr_keyword
 from nekopower.host.permissions import DENIED_BY_USER, GrantScope, PermissionGate, PermissionStore
 from nekopower.host.plugin_runs import (
@@ -203,6 +203,9 @@ class TurnCheck:
 
 # Receipts of a dispatch made for her that she has to act on at once.
 _RECEIPTS_TO_ACT_ON = frozenset({"no_capability", "ambiguous", "unclear_answer", "stop_failed"})
+# Receipts that say her sentence was taken up. Not "duplicate" (it was under
+# way already) nor "nothing_active": nothing was handed over then.
+_RECEIPTS_HANDED_OVER = frozenset({"accepted", "received", "stopped", "told", "answered"})
 
 # Told about a direct plugin call's progress: ``(commission, update)``.
 ProgressListener = Callable[[Commission, dict[str, Any]], None]
@@ -420,8 +423,24 @@ def render_receipt(receipt: Receipt, lang: str) -> str:
     return rendered
 
 
+async def _turn_check_text(value: str, budget: int) -> str:
+    from utils.tokenize import atruncate_to_tokens, truncate_to_tokens
+
+    text = " ".join(str(value or "").split())
+    # The ACK has only been scheduled at this point. Encoding a long paste
+    # synchronously can stall that ACK and every other role on the loop.
+    # Length selects the executor only. Both paths apply the same token cap.
+    if len(text) > budget:
+        return await atruncate_to_tokens(text, budget)
+    return truncate_to_tokens(text, budget)
+
+
 class _CancelNotTaken(RuntimeError):
     """The plugin server did not take the cancel of every run of a stopped commission (the next stop asks again)."""
+
+
+class NotThisRun(RuntimeError):
+    """The run a stop was meant for is not the run of its commission any more: nothing was stopped (``TaskBrain.abort``)."""
 
 
 class TaskBrain:
@@ -538,12 +557,21 @@ class TaskBrain:
         """Return the full disk that keeps any new work from beginning; the user is not told of it."""
         return await self._disk_gate.shortage() if self._disk_gate is not None else None
 
-    async def _room_to_work(self, commission: Commission) -> bool:
+    async def room_to_work(self, commission: Commission) -> bool:
+        """``_room_to_work``, for work that comes in other than through her (the agency).
+
+        Without room it is put down as failed, why with it, and she is not
+        told: it is told of to nobody (``delivery`` ``silent``), and the user
+        reads what became of it where they said it.
+        """
+        return await self._room_to_work(commission, tell=False)
+
+    async def _room_to_work(self, commission: Commission, *, tell: bool = True) -> bool:
         """Whether the disks a commission is to work on have room, once it is known where that is.
 
         Its project is only settled as it is handed to a task agent, after
         the sentence was taken. Without room it is put down as what nothing
-        can do, and she is told why.
+        can do, and she is told why (unless ``tell`` is False).
         """
         if self._disk_gate is None:
             return True
@@ -560,9 +588,11 @@ class TaskBrain:
         )
         if short is None:
             return True
-        await self._overturn_no_capability(
-            commission, f"too little room on {short.disk}", reason=short.reason, words=short.words()
-        )
+        why = f"too little room on {short.disk}"
+        if not tell:
+            await self._ledger.transition(commission.id, "failed", reason=f"nothing can do this: {why}")
+            return False
+        await self._overturn_no_capability(commission, why, reason=short.reason, words=short.words())
         return False
 
     async def _no_capability_reason(self) -> str:
@@ -1830,7 +1860,10 @@ class TaskBrain:
 
     # -- acting on an existing commission ---------------------------------
 
-    async def abort(self, commission_id: str, *, reason: str = "stopped", notify: bool = True) -> Commission | None:
+    async def abort(
+        self, commission_id: str, *, reason: str = "stopped", notify: bool = True, all_told: bool = False,
+        run: int | None = None,
+    ) -> Commission | None:
         """Stop a commission. Returns it as it is afterwards, or None if unknown.
 
         The status is set first, so nothing that is still running can change
@@ -1844,26 +1877,35 @@ class TaskBrain:
         left as it was, but for what may still be going of it
         (``_end_what_is_left``): stopping it again is how what failed to end
         at its stop is tried again.
+
+        ``all_told``: a cancel the plugin server did not take is raised as
+        well, for a caller that says whether the work was stopped (the
+        agency); else it is passed over, as before.
+
+        ``run``: the run of the commission that is meant (``Ledger.run_of``).
+        Where that is not its run as the stop is written, one that ended and
+        was taken up again since, nothing is written or ended, and
+        ``NotThisRun`` is raised.
         """
-        after, _moved, failed = await self._stop(commission_id, reason=reason, notify=notify)
+        after, _moved, failed = await self._stop(commission_id, reason=reason, notify=notify, run=run)
         # (A cancel the plugin server did not take is asked again by the next
         # stop, as before; the board shows the status as it is.)
-        if failed is not None and not isinstance(failed, _CancelNotTaken):
+        if failed is not None and (all_told or not isinstance(failed, _CancelNotTaken)):
             raise failed
         return after
 
     async def _stop(
-        self, commission_id: str, *, reason: str, notify: bool
+        self, commission_id: str, *, reason: str, notify: bool, run: int | None = None
     ) -> tuple[Commission | None, bool, Exception | None]:
         """``abort``, whether this call is what stopped it (not one that was over already), and what failed after its status was written."""
         caller = asyncio.current_task()
-        stopping = asyncio.ensure_future(self._abort(commission_id, reason=reason, notify=notify, caller=caller))
+        stopping = asyncio.ensure_future(self._abort(commission_id, reason=reason, notify=notify, caller=caller, run=run))
         self._stopping.add(stopping)
         stopping.add_done_callback(self._stopping.discard)
         return await asyncio.shield(stopping)
 
     async def _abort(
-        self, commission_id: str, *, reason: str, notify: bool, caller: asyncio.Task[Any] | None
+        self, commission_id: str, *, reason: str, notify: bool, caller: asyncio.Task[Any] | None, run: int | None
     ) -> tuple[Commission | None, bool, Exception | None]:
         commission = await self._ledger.get(commission_id)
         if commission is None:
@@ -1884,11 +1926,14 @@ class TaskBrain:
             )
         # The stop and its report are stored together.
         moved = await self._reporter.transition(
-            commission_id, "cancelled", reason=reason, report=report, deferred_until=None
+            commission_id, "cancelled", reason=reason, report=report, deferred_until=None, only_run=run
         )
         if not moved.applied:
             # As it is now, not as it was read before the stop was asked for.
             ended = moved.commission or commission
+            if moved.refusal == ANOTHER_RUN_REFUSAL:
+                # What may still be going is the later run's: none of it is touched.
+                return ended, False, NotThisRun(moved.refusal)
             return ended, False, await self._end_what_is_left(ended, reason)
         timer = self._deferred_timers.pop(commission_id, None)
         if timer is not None:
@@ -1961,16 +2006,19 @@ class TaskBrain:
                 failed = exc if failed is None or isinstance(failed, _CancelNotTaken) else failed
         return failed
 
-    async def tell(self, commission_id: str, text: str, *, still_wanted: Callable[[], bool] | None = None) -> bool:
+    async def tell(
+        self, commission_id: str, text: str, *, still_wanted: Callable[[], bool] | None = None, **seen: Any
+    ) -> bool:
         """Pass a sentence on to a commission. Only a task agent can take one.
 
         ``still_wanted`` is asked before a commission that is over is taken
         up again with it, after whatever that had to wait for, up to where
-        it is given its work.
+        it is given its work. ``seen_question`` is passed on as it is
+        (``SteeringMixin.tell``).
         """
         if self._task_agents is None:
             return False
-        return await self._task_agents.tell(commission_id, text, still_wanted=still_wanted)
+        return await self._task_agents.tell(commission_id, text, still_wanted=still_wanted, **seen)
 
     async def answer(
         self,
@@ -2484,8 +2532,14 @@ class TaskBrain:
         looked_up_status: bool,
         result: TurnCheck,
         created_at: float | None = None,
+        turn_key: str = "",
     ) -> TurnCheck:
-        """Execute the external-task branch for ``unable``, ``claimed_done``, or ``promised``."""
+        """Execute the external-task branch for ``unable``, ``claimed_done``, or ``promised``.
+
+        ``turn_key`` names the checked turn for main_server ("" when unknown):
+        what was handed over for her goes back with it, so that her
+        conversation shows it in the turn she agreed in.
+        """
         from config.nekopower_settings import SELF_SETTINGS_TURN_CHECK_TTL_SECONDS, TURN_CHECK_ENABLED
         from config.prompts.prompts_nekopower_brain import TURN_CHECK_TEXTS
 
@@ -2559,14 +2613,20 @@ class TaskBrain:
             result.model_calls += receipt.model_calls
             failed = receipt.kind in _RECEIPTS_TO_ACT_ON
             reason = "promised_failed" if failed else "filed"
+            receipt_text = receipt.text(lang)
+            handed_over = receipt.kind in _RECEIPTS_HANDED_OVER and not receipt.left_running
             await self._reporter.turn_notice(
                 lanlan_name,
                 reason=reason,
-                text=words[reason].format(receipt=receipt.text(lang)),
+                text=words[reason].format(receipt=receipt_text),
                 # So a stop that left some of a project's work going on: the
                 # user is not to take it all for stopped meanwhile.
                 delivery_mode="proactive" if failed or receipt.left_running else "passive",
                 commission=receipt.first,
+                filed_task=(
+                    {"turn_key": turn_key, "task": task, "receipt": receipt_text}
+                    if turn_key and handed_over else None
+                ),
             )
         return result
 
@@ -2584,11 +2644,14 @@ class TaskBrain:
         settings_write_generation: int | None = None,
         user_turn_serial: int | None = None,
         builtin_toolkit: bool = True,
+        before_text: str = "",
     ) -> TurnCheck:
         """Check a finished turn in which she called no task tool.
 
         ``external_intent`` is the score the input-time model gave the user's
-        sentence, or None when there is none. See the module docstring.
+        sentence, or None when there is none. ``before_text`` is what she had
+        said before that sentence, which may be a mere "go ahead" to it. See
+        the module docstring.
         """
         from config.nekopower_settings import (
             SELF_SETTINGS_TURN_CHECK_TTL_SECONDS,
@@ -2597,11 +2660,11 @@ class TaskBrain:
             TURN_CHECK_STATUS_ANSWER_SECONDS,
             TURN_CHECK_USER_TEXT_MAX_TOKENS,
         )
-        from utils.tokenize import truncate_to_tokens
         from utils.turn_check import (
             looks_like_builtin_request,
             looks_like_settings_request,
             looks_like_strict_neko_setting,
+            user_turn_key,
         )
 
         lang = prompt_language(lang)
@@ -2613,8 +2676,14 @@ class TaskBrain:
             return TurnCheck("skipped", skipped="disabled")
         # As of the turn that is being checked; see the "promised" verdict below.
         generation = self._dispatch_generation
-        user_text = truncate_to_tokens(" ".join(str(user_text or "").split()), TURN_CHECK_USER_TEXT_MAX_TOKENS)
-        reply_text = truncate_to_tokens(" ".join(str(reply_text or "").split()), TURN_CHECK_REPLY_MAX_TOKENS)
+        # Of the words as they were sent, before they are cut for the judge.
+        turn_key = user_turn_key(conversation_id, user_turn_serial, user_text)
+        user_text = await _turn_check_text(user_text, TURN_CHECK_USER_TEXT_MAX_TOKENS)
+        reply_text = await _turn_check_text(reply_text, TURN_CHECK_REPLY_MAX_TOKENS)
+        # Long inputs yield before the first lookup. The host may have
+        # closed its ledger or been disabled while the tokenizer ran.
+        if not self._is_enabled():
+            return TurnCheck("skipped", skipped="disabled")
         if not user_text or not reply_text:
             return TurnCheck("skipped", skipped="empty")
         request = await self._request(user_text, "", lanlan_name, lang)
@@ -2638,7 +2707,7 @@ class TaskBrain:
         if has_external_cap and not external_gate_passed and not settings_candidate and not builtin_candidate:
             return TurnCheck("skipped", skipped="gate")
 
-        verdict = await self._decision.judge_turn(user_text, reply_text, lang)
+        verdict = await self._decision.judge_turn(user_text, reply_text, lang, before_text=before_text)
         if verdict.kind == "none":
             return TurnCheck("none", task="", model_calls=verdict.model_calls, scope="", raw_scope="")
 
@@ -2721,6 +2790,7 @@ class TaskBrain:
                     generation=generation,
                     looked_up_status=looked_up_status,
                     result=result,
+                    turn_key=turn_key,
                 )
         elif effective_scope == "settings":
             if verdict.kind == "promised" and generation != self._dispatch_generation:
@@ -2769,6 +2839,7 @@ class TaskBrain:
                             generation=generation,
                             looked_up_status=looked_up_status,
                             result=result,
+                            turn_key=turn_key,
                         )
                     except Exception as exc:
                         logger.warning(

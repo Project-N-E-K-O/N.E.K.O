@@ -121,7 +121,7 @@ async def _hybrid(tmp_path, query, *, with_prior=True, subjects=None, time_windo
     with patch("memory.hybrid_recall._cosine_rank", new=AsyncMock(return_value=[])), \
          patch("memory.hybrid_recall.HYBRID_RECALL_BM25_THRESHOLD", 0.0):
         return await hr.hybrid_recall(
-            lanlan_name="testcat", query=query, fact_store=fact_store,
+            character_name="testcat", query=query, fact_store=fact_store,
             reflection_engine=reflection_engine, config_manager=MagicMock(),
             persona_manager=persona_manager, subjects=subjects,
             time_window=time_window, list_window=list_window, with_prior=with_prior,
@@ -131,7 +131,7 @@ async def _hybrid(tmp_path, query, *, with_prior=True, subjects=None, time_windo
 async def _by_time(tmp_path, time_spec, *, with_prior=True, list_window=False, **pools):
     fact_store, reflection_engine, persona_manager = _stores(tmp_path, **pools)
     return await hr.recall_by_time(
-        lanlan_name="testcat", time_spec=time_spec, fact_store=fact_store,
+        character_name="testcat", time_spec=time_spec, fact_store=fact_store,
         reflection_engine=reflection_engine, persona_manager=persona_manager,
         list_window=list_window, with_prior=with_prior,
     )
@@ -145,7 +145,7 @@ async def _passive(tmp_path, text, **pools):
     with patch.object(emb, "get_embedding_service", MagicMock(return_value=service)), \
          patch("memory.stop_names.collect_stop_names", return_value=[]):
         return await mtc.amemory_turn_context(
-            lanlan_name="testcat", text=text, fact_store=fact_store,
+            character_name="testcat", text=text, fact_store=fact_store,
             reflection_engine=reflection_engine, persona_manager=persona_manager,
             config_manager=MagicMock(), budget_ms=1000, language="zh",
         )

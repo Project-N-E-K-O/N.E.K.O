@@ -53,6 +53,8 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from utils.deployment import is_remote_backend_deployment
+
 from . import _shared
 from ._shared import _now_iso, logger
 from .results import _emit_main_event, _send_main_event
@@ -185,6 +187,12 @@ class HudTasks:
         self._asked_below: Dict[str, Dict[str, Dict[str, Any]]] = {}
         # Structured HUD ``ui_notice`` + English fallback brief for ended tasks, by task id.
         self._ui_notices: Dict[str, tuple[Dict[str, Any], str]] = {}
+        # The sessions nothing is shown of (``withhold``).
+        self._withheld: frozenset[str] = frozenset()
+
+    def withhold(self, session_ids: frozenset[str]) -> None:
+        """Take in nothing of what is done in these sessions from now on: whoever asks is told of no such task."""
+        self._withheld = session_ids
 
     def _prune(self) -> None:
         cutoff = self._clock() - HUD_RETENTION_SECONDS
@@ -252,6 +260,8 @@ class HudTasks:
         That is its own task; for a task agent's own task agent, the task
         shown above it, when what that one shows of it changed.
         """
+        if getattr(commission, "session_id", None) in self._withheld:
+            return None
         if commission.parent_id is not None:
             return self._below(commission)
         task = hud_task(commission)
@@ -402,6 +412,7 @@ class HudTasks:
         self._parents.clear()
         self._asked_below.clear()
         self._ui_notices.clear()
+        self._withheld = frozenset()
 
 
 hud = HudTasks()
@@ -745,6 +756,8 @@ async def send_report(item: Any) -> bool:
     }
     if isinstance(payload.get("ui_notice"), dict) and payload["ui_notice"]:
         event["ui_notice"] = payload["ui_notice"]
+    if isinstance(payload.get("filed_task"), dict):
+        event["filed_task"] = payload["filed_task"]
     question = payload.get("card") or payload.get("question")
     if item.kind == "question" and task_id and isinstance(question, dict):
         # The parts of what is asked, for a card with the ways to answer; the
@@ -1625,7 +1638,7 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
                 return None
             return _HostLoopMessengerBridge(owner_loop)
 
-        async def _default_messenger_lanlan() -> str:
+        async def _default_messenger_character() -> str:
             from utils.config_manager import get_config_manager
 
             try:
@@ -1661,16 +1674,18 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
             # never imports memory or reads MEMORY_SERVER_PORT directly).
             memory_bridge=HttpMemoryBridge(),
             downlink_pusher=push_messenger_outbound,
-            default_lanlan_provider=_default_messenger_lanlan,
+            default_character_provider=_default_messenger_character,
         )
         register_messenger_bridge(resolver=_resolve_messenger_bridge)
         if _unsubscribe is None:
             # A plugin that starts, stops, reloads, is installed or removed
             # changes the capability list. The callback only sets a flag, so
             # it is fine that it runs on the plugin server's thread.
-            from plugin.core.state import state as plugin_state
+            from plugin.core.read_facade import get_plugin_host_read_facade
 
-            _unsubscribe = plugin_state.bus_change_hub.subscribe("lifecycle", mount.notify_plugins_changed)
+            _unsubscribe = get_plugin_host_read_facade().subscribe_lifecycle_changes(
+                mount.notify_plugins_changed
+            )
     except Exception as e:
         # Failing to register must not affect startup; dispatches then find nothing to do.
         logger.warning("[Agent] NekoPower host registration failed: %s", e)
@@ -1748,6 +1763,10 @@ async def ready_host() -> Any:
                     on_approval_opened=_on_governance_approval_opened,
                     on_approval_closed=_on_governance_approval_closed,
                 )
+            if is_remote_backend_deployment():
+                # What the user of this computer has in other programs is not told to a page on another one.
+                # (None is gone on with from there, so there will be no others.)
+                hud.withhold(await host.outside.records.gone_on_with())
             for commission in await host.ledger.select(statuses=ACTIVE_STATUSES, oldest_first=True):
                 if hud.get(commission.id) is None:
                     hud.update(commission)

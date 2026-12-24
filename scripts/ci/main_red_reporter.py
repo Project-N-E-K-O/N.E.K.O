@@ -9,11 +9,20 @@ Driven by .github/workflows/main-red-reporter.yml, once per completed
   since the workflow last passed on main as the suspect range, then open one
   issue per workflow (label ``main-red``) or comment on the one already open.
 * conclusion ``success``: comment on and close the open issue, if any.
-* anything else (``cancelled`` above all): ignored.
+* conclusion ``cancelled`` because a job ran past its ``timeout-minutes``:
+  reported like a failure. GitHub gives such a job the conclusion
+  ``cancelled``, and the whole run too unless another job failed; only the
+  job's annotations tell it from a run that was superseded or cancelled by
+  hand (see ``job_timeout``).
+* anything else (every other ``cancelled`` above all): ignored.
 
-A run that is older than the newest decisive (success or failure) run of the
-same workflow on main is ignored too, so a late event never reopens or closes
-an issue against newer evidence.
+A run that is older than the newest decisive (success, failure or timed out)
+run of the same workflow on main is ignored too, so a late event never reopens
+or closes an issue against newer evidence.
+
+With ``--check-timeout`` it writes nothing to GitHub and only answers, as the
+step output ``timed_out``, whether a job of the run hit its time limit. The
+workflow asks this before a cancelled run may queue for the report lock.
 
 Standard library only; talks to the REST API with ``GITHUB_TOKEN``.
 
@@ -23,6 +32,7 @@ Environment:
     DRY_RUN                          "true" prints the plan and writes nothing
     DISCORD_WEBHOOK_URL              optional; a one-line notice is posted
     GITHUB_STEP_SUMMARY              optional; the plan is appended to it
+    GITHUB_OUTPUT                    --check-timeout only; receives ``timed_out``
     GITHUB_EVENT_NAME                "workflow_dispatch" disables the newer-run guard
 """
 
@@ -46,10 +56,16 @@ MAX_COMMITS = 60
 PAGE_SIZE = 100
 MAX_PAGES = 20  # 2000 runs or commits back: far beyond any red streak worth listing
 RERUN_MARKER = "NEKO_LF_RERUN_RESULT"
+DECISIVE = ("success", "failure", "timed_out")
 
 _TIMESTAMP_RE = re.compile(r"^﻿?\d{4}-\d{2}-\d{2}T[\d:.]+Z ")
 _RESULT_RE = re.compile(r"^(FAILED|ERROR) (\S+?(?:\[.*?\])?)(?: - .*)?$")
 _RERUN_RE = re.compile(rf"{RERUN_MARKER}=(passed|failed)\b")
+# The annotation GitHub puts on a job that hit its timeout-minutes, e.g. "The job
+# has exceeded the maximum execution time of 1h15m0s". A superseded job says
+# "Canceling since a higher priority waiting request for ... exists" and one
+# cancelled by hand "The run was canceled by @user." instead.
+_TIMEOUT_RE = re.compile(r"exceeded the maximum execution time of (\S+)")
 _PR_RE = re.compile(r"\(#(\d+)\)\s*$")
 
 
@@ -110,27 +126,26 @@ def find_tracking_issue(issues: list[dict], workflow_name: str) -> dict | None:
     return None
 
 
+def _order(run: dict) -> tuple[str, int]:
+    return run["created_at"], run["id"]
+
+
 def _decisive(runs: list[dict]) -> list[dict]:
-    return sorted(
-        (r for r in runs if r.get("conclusion") in ("success", "failure")),
-        key=lambda r: (r["created_at"], r["id"]),
-        reverse=True,
-    )
+    """Runs that say something about main; "timed_out" comes from ``mark_timeouts``."""
+    return sorted((r for r in runs if r.get("conclusion") in DECISIVE), key=_order, reverse=True)
 
 
 def newer_decisive_run(run: dict, runs: list[dict]) -> dict | None:
-    """The newest success/failure run on main that started after ``run``, if any."""
-    key = (run["created_at"], run["id"])
+    """The newest decisive run on main that started after ``run``, if any."""
     for other in _decisive(runs):
-        if (other["created_at"], other["id"]) > key:
+        if _order(other) > _order(run):
             return other
     return None
 
 
 def last_success_before(run: dict, runs: list[dict]) -> dict | None:
-    key = (run["created_at"], run["id"])
     for other in _decisive(runs):
-        if other["conclusion"] == "success" and (other["created_at"], other["id"]) < key:
+        if other["conclusion"] == "success" and _order(other) < _order(run):
             return other
     return None
 
@@ -185,17 +200,25 @@ def render_failure(report: FailureReport, *, for_comment: bool) -> str:
         "- 失败的 job：",
     ]
     for job in report.failed_jobs:
-        lines.append(f"  - [{job['name']}]({job['html_url']})（{job.get('conclusion')}）")
+        if job.get("timeout"):
+            outcome = f"超时：跑满 {job['timeout']} 上限后被 GitHub 取消"
+        elif job.get("unknown"):
+            outcome = "被取消，没能查到原因，可能是超时"
+        elif job.get("conclusion") == "timed_out":
+            outcome = "超时"
+        else:
+            outcome = job.get("conclusion")
+        lines.append(f"  - [{job['name']}]({job['html_url']})（{outcome}）")
     if report.rerun_verdict == "passed":
         lines.append("- 偶发判断：失败的测试用 `--lf` 原样重跑了一次，**重跑通过**，疑似偶发失败（已加 `flaky` 标签）。")
     elif report.rerun_verdict == "failed":
         lines.append("- 偶发判断：失败的测试用 `--lf` 原样重跑了一次，重跑仍然失败，不像偶发。")
     elif report.rerun_verdict == "partial":
         lines.append(
-            "- 偶发判断：pytest 失败的测试用 `--lf` 重跑通过了，但还有其它失败的 job 没有重跑，不能整体判为偶发。"
+            "- 偶发判断：pytest 失败的测试用 `--lf` 重跑通过了，但还有其它失败的 job 没有重跑，或者有 job 超时、被取消，不能整体判为偶发。"
         )
     else:
-        lines.append("- 偶发判断：这个 workflow 没有做失败重跑，无法判断是否偶发。")
+        lines.append("- 偶发判断：这次运行没有失败重跑的结果，无法判断是否偶发。")
 
     lines += ["", f"### 失败的测试（{len(report.failed_tests)} 条）", ""]
     if report.failed_tests:
@@ -341,19 +364,87 @@ def rerun_state(verdicts: list[str], failed_job_count: int) -> str | None:
     return "passed" if len(verdicts) == failed_job_count else "partial"
 
 
-def collect_failure(gh: GitHub, run: dict, runs: list[dict]) -> FailureReport:
-    repo = gh.repo
-    # The jobs of the attempt this report is about, not of a re-run started since.
+def run_jobs(gh: GitHub, run: dict) -> list[dict]:
+    """The jobs of the attempt ``run`` describes, not of a re-run started since."""
     attempt = run.get("run_attempt", 1)
     jobs: list[dict] = []
     for page in range(1, MAX_PAGES + 1):
         batch = gh.get(
-            f"/repos/{repo}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page={PAGE_SIZE}&page={page}"
+            f"/repos/{gh.repo}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page={PAGE_SIZE}&page={page}"
         )["jobs"]
         jobs += batch
         if len(batch) < PAGE_SIZE:
             break
-    failed_jobs = [j for j in jobs if j.get("conclusion") in ("failure", "timed_out")]
+    return jobs
+
+
+def job_timeout(gh: GitHub, job: dict) -> str | None:
+    """The time limit a ``cancelled`` job ran into ("10m0s"), or None if it was cancelled for another reason."""
+    if job.get("conclusion") != "cancelled":
+        return None
+    # A job's id is also its check run's id.
+    for annotation in gh.get(f"/repos/{gh.repo}/check-runs/{job['id']}/annotations?per_page={PAGE_SIZE}"):
+        match = _TIMEOUT_RE.search(annotation.get("message") or "")
+        if match:
+            return match.group(1)
+    return None
+
+
+def hit_time_limit(gh: GitHub, run: dict) -> bool:
+    """Whether any job timed out; raises only if none is known to have and some job's reason cannot be read."""
+    error: Exception | None = None
+    for job in run_jobs(gh, run):
+        try:
+            if job_timeout(gh, job):
+                return True
+        except (RuntimeError, OSError) as exc:
+            error = exc
+    if error is not None:
+        raise error
+    return False
+
+
+def mark_timeouts(gh: GitHub, run: dict, runs: list[dict]) -> list[int]:
+    """Turn the conclusion of the newest run after ``run`` into "timed_out" if a timeout is what cancelled it.
+
+    Stops at the newest run that is decisive already: what main looked like
+    before that does not change the report, so older runs cost no requests.
+
+    Returns the ids of the runs passed on the way whose reason could not be
+    read. Each may be a timeout newer than everything decisive, so a known
+    failure can still be reported, but nothing may be called green again.
+    """
+    unexplained: list[int] = []
+    for other in sorted(runs, key=_order, reverse=True):
+        if _order(other) <= _order(run) or other.get("conclusion") in DECISIVE:
+            break
+        if other.get("conclusion") != "cancelled":
+            continue
+        try:
+            timed_out = hit_time_limit(gh, other)
+        except (RuntimeError, OSError) as exc:
+            print(f"warning: could not tell why run {other['id']} was cancelled: {exc}", file=sys.stderr)
+            unexplained.append(other["id"])
+            continue
+        if timed_out:
+            other["conclusion"] = "timed_out"
+            break
+    return unexplained
+
+
+def collect_failure(gh: GitHub, run: dict, runs: list[dict]) -> FailureReport:
+    repo = gh.repo
+    failed_jobs: list[dict] = []
+    for job in run_jobs(gh, run):
+        timeout, unknown = None, False
+        try:
+            timeout = job_timeout(gh, job)
+        except (RuntimeError, OSError) as exc:
+            # List it as undetermined rather than lose the jobs known to have failed.
+            print(f"warning: could not tell why job {job['id']} was cancelled: {exc}", file=sys.stderr)
+            unknown = True
+        if timeout or unknown or job.get("conclusion") in ("failure", "timed_out"):
+            failed_jobs.append({**job, "timeout": timeout, "unknown": unknown})
     tests: list[str] = []
     verdicts: list[str] = []
     for job in failed_jobs:
@@ -363,6 +454,8 @@ def collect_failure(gh: GitHub, run: dict, runs: list[dict]) -> FailureReport:
         if verdict:
             verdicts.append(verdict)
     rerun = rerun_state(verdicts, len(failed_jobs))
+    if rerun == "passed" and any(job["timeout"] or job["unknown"] for job in failed_jobs):
+        rerun = "partial"  # the re-run says nothing about why the job was cancelled
 
     good = last_success_before(run, runs)
     suspects: list[Suspect] = []
@@ -421,9 +514,12 @@ def run_reporter(
     head_repo = (run.get("head_repository") or {}).get("full_name")
     if run.get("event") != "push" or run.get("head_branch") != "main" or head_repo != repo:
         return [f"skip: run {run_id} is not a push to main of {repo} (event={run.get('event')}, branch={run.get('head_branch')})"]
-    if run.get("conclusion") not in ("success", "failure"):
+    if run.get("conclusion") == "cancelled" and hit_time_limit(gh, run):
+        run = {**run, "conclusion": "timed_out"}
+    if run.get("conclusion") not in DECISIVE:
         return [f"skip: conclusion is {run.get('conclusion')!r}"]
     runs = run_history(gh, run)
+    unexplained = mark_timeouts(gh, run, runs)
     newer = newer_decisive_run(run, runs)
     if newer is not None:
         if check_newer:
@@ -443,6 +539,9 @@ def run_reporter(
     if run["conclusion"] == "success":
         if issue is None:
             return [f"noop: {name} is green and no issue is open"]
+        if unexplained:
+            # Fail instead of skipping, so that the report can be re-run.
+            raise RuntimeError(f"not closing issue #{issue['number']}: newer runs {unexplained} may have timed out")
         actions.append(f"comment and close issue #{issue['number']}")
         if not dry_run:
             gh.call("POST", f"/repos/{repo}/issues/{issue['number']}/comments", {"body": render_recovery(name, run)})
@@ -490,13 +589,27 @@ def run_reporter(
     return actions
 
 
-def main() -> int:
+def check_timeout(gh: GitHub, run_id: str) -> None:
+    timed_out = hit_time_limit(gh, gh.get(f"/repos/{gh.repo}/actions/runs/{run_id}"))
+    line = f"timed_out={'true' if timed_out else 'false'}"
+    print(line)
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        with open(output, "ab") as fh:
+            fh.write(f"{line}\n".encode("utf-8"))
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
     token = os.environ.get("GITHUB_TOKEN", "")
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     run_id = os.environ.get("RUN_ID", "").strip()
     if not token or not repo or not run_id:
         print("GITHUB_TOKEN, GITHUB_REPOSITORY and RUN_ID are required", file=sys.stderr)
         return 2
+    if "--check-timeout" in argv:
+        check_timeout(GitHub(token, repo), run_id)
+        return 0
     dry_run = os.environ.get("DRY_RUN", "").strip().lower() == "true"
     # A manual replay of a historical run is the point of workflow_dispatch,
     # so the "newer run already decided" guard only applies to live events.

@@ -41,7 +41,7 @@ from utils.config_manager import ConfigManager
 from utils.storage_migration import get_storage_migration_path, save_storage_migration
 from utils.storage_policy import get_storage_policy_path, save_storage_policy
 
-from tests.repo_ast_cache import parse_source_file
+from tests.repo_ast_cache import parse_source_file, source_mentions
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -126,7 +126,7 @@ def _is_root_state_write(call: ast.Call) -> bool:
 
 def _is_root_state_read(call: ast.Call) -> bool:
     name = _called_name(call)
-    if name in {"load_root_state", "get_root_state"}:
+    if name in {"load_root_state", "load_raw_root_state", "load_root_state_with_raw", "get_root_state"}:
         return True
     # Indirect reads, such as self._load_json_file(self.root_state_path, default_value={}).
     # Recognize only names containing load/read, avoiding classifying _save_local_state_json_file(self.root_state_path...)
@@ -391,6 +391,8 @@ def test_persist_reconcile_opt_in_only_happens_behind_the_mutation_lock():
     offenders: list[str] = []
     for path in _project_python_files():
         try:
+            if not source_mentions(path, "persist_reconcile"):
+                continue
             tree = parse_source_file(path)
         except (SyntaxError, UnicodeDecodeError):
             continue
@@ -511,15 +513,15 @@ def test_every_locked_write_reloads_root_state_inside_the_block():
     not correct. Greptile caught exactly this in
     ``_recover_stale_write_blocking_mode`` after the first round of this PR.
 
-    Deliberate snapshot restores (``_restore_storage_mutation_state``, the
-    ``/restart`` rollback) are outside this rule by construction: they do not
-    open a transaction at all, they lean on the lock inside ``save_root_state``,
-    and writing a stale pre-image is precisely their job.
+    Snapshot rollback also reads the raw on-disk state under this lock
+    before deciding whether a restore write is necessary.
     """
     offenders: list[str] = []
 
     for path in _project_python_files():
         try:
+            if not source_mentions(path, "root_state_transaction"):
+                continue
             tree = parse_source_file(path)
         except (SyntaxError, UnicodeDecodeError):
             continue
@@ -571,6 +573,8 @@ def test_read_modify_write_of_root_state_happens_inside_one_transaction():
 
     for path in _project_python_files():
         try:
+            if not source_mentions(path, "save_root_state"):
+                continue
             tree = parse_source_file(path)
         except (SyntaxError, UnicodeDecodeError):
             continue
@@ -636,6 +640,8 @@ def test_startup_marker_keeps_its_eligibility_check_in_the_writing_scope():
 
     for path in _project_python_files():
         try:
+            if not source_mentions(path, check):
+                continue
             tree = parse_source_file(path)
         except (SyntaxError, UnicodeDecodeError):
             continue
@@ -699,6 +705,8 @@ def test_rollback_on_exception_also_rolls_back_on_cancellation():
 
     for path in _project_python_files():
         try:
+            if not source_mentions(path, *rollback_calls):
+                continue
             tree = parse_source_file(path)
         except (SyntaxError, UnicodeDecodeError):
             continue

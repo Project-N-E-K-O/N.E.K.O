@@ -17,7 +17,7 @@ import {
   type LocalAvatarToolLimits,
   type LocalAvatarToolV3RuntimeProjection,
   type UpdateLocalAvatarToolInput,
-} from './localTools';
+} from './local/localTools';
 import {
   validateAvatarToolDefinition,
   type AvatarToolDefinition,

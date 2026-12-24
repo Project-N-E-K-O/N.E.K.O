@@ -157,6 +157,8 @@ function createHarness() {
         }
     });
 
+    const { runMigratedPartInContext } = require('./app-part-test-utils.cjs');
+    window.NekoGuideCore = runMigratedPartInContext('frontend/app-shell/src/entries/guide-core.ts', context);
     for (const relativePath of directorScriptNames) {
         const filename = path.join(__dirname, relativePath);
         vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });

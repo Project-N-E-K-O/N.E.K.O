@@ -27,6 +27,7 @@
     <link rel="stylesheet" href="/static/css/tutorial-styles.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/model-profiler.css?v={{ static_asset_version | default('0') }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version | default('0') }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version | default('0') }}" defer></script>
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
@@ -40,27 +41,25 @@
             <h2 class="nk-page-header__title" data-i18n="live2d.manager">模型管理器</h2>
             <div id="status" class="mm-status-pill" role="status" aria-live="polite">
                 <span class="nk-status-dot nk-status-dot--ok" aria-hidden="true"></span>
-                <img src="/static/icons/reminder_icon.png?v=1" data-i18n-alt="common.alert" class="reminder-icon" alt="">
                 <span id="status-text" data-i18n="status.initializing">正在初始化...</span>
             </div>
         </div>
         <div class="neko-window-actions mm-header-actions">
             <button id="backToMainBtn" class="nk-btn nk-btn--ghost nk-btn--sm mm-back-btn" type="button" data-i18n-title="live2d.backToMain">
-                <img src="/static/icons/back_to_main_button.png?v=1" data-i18n-alt="live2d.backToMain" class="back-icon" draggable="false" alt="">
+                <svg class="nk-icon nk-icon--sm back-icon" data-nk-icon="chev-left" aria-hidden="true"></svg>
                 <span class="round-stroke-text" id="back-text" data-i18n="live2d.backToMain" data-text="Back to Main">返回主页</span>
-                <img src="/static/icons/paw_ui.png?v=1" alt="" class="paw-icon" draggable="false">
             </button>
             <div class="neko-window-controls">
                 <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
-                    <span class="neko-window-pin-icon" aria-hidden="true"></span>
+                    <svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>
                 </button>
                 <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
-                    <span class="neko-window-minimize-icon"></span>
+                    <svg class="nk-icon nk-icon--sm neko-window-minimize-icon" data-nk-icon="win-min" aria-hidden="true"></svg>
                 </button>
                 <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
-                    <span class="neko-window-maximize-icon"></span>
+                    <span class="neko-window-maximize-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm neko-window-max-shape" data-nk-icon="win-max" aria-hidden="true"></svg><svg class="nk-icon nk-icon--sm neko-window-restore-shape" data-nk-icon="win-restore" aria-hidden="true"></svg></span>
                 </button>
-                <button type="button" class="neko-window-control-btn" data-neko-window-control="close" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭"></button>
+                <button type="button" class="neko-window-control-btn" data-neko-window-control="close" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭"><svg class="nk-icon nk-icon--sm neko-window-close-icon" data-nk-icon="x" aria-hidden="true"></svg></button>
             </div>
         </div>
     </header>
@@ -90,7 +89,7 @@
             <div class="control-group mm-legacy-type-bridge" hidden>
                 <div id="model-type-select-wrapper" class="mm-select-wrapper">
                     <button id="model-type-select-btn" class="mm-select-trigger mm-picker-btn" type="button" data-i18n-title="live2d.modelType" tabindex="-1">
-                        <img src="/static/icons/model_type_icon.png?v=1" data-i18n-alt="live2d.modelType" class="model-type-icon" alt="">
+                        <svg class="nk-icon nk-icon--sm mm-lead-icon model-type-icon" data-nk-icon="box" aria-hidden="true"></svg>
                         <span class="round-stroke-text" id="model-type-text" data-text="Live2D">Live2D</span>
                     </button>
                     <select id="model-type-select" class="control-select" style="display: none;">
@@ -114,7 +113,7 @@
                 <div class="mm-section-head">
                     <span id="mm-card-model-heading" class="mm-section-title" data-i18n="live2d.selectModel">选择模型</span>
                     <button id="delete-model-btn" class="nk-btn nk-btn--danger mm-header-danger-btn mm-delete-btn" type="button" aria-label="删除模型" data-i18n-title="live2d.deleteModel" data-i18n-aria="live2d.deleteModel">
-                        <img src="/static/icons/delete_model_button.png?v=1" data-i18n-alt="live2d.deleteModel" alt="">
+                        <svg class="nk-icon nk-icon--sm" data-nk-icon="trash" aria-hidden="true"></svg>
                     </button>
                 </div>
 
@@ -123,7 +122,7 @@
                     <div id="pngtuber-model-picker" class="pngtuber-model-picker mm-inline-row">
                         <div id="live2d-model-select-wrapper" class="mm-select-wrapper">
                             <button id="live2d-model-select-btn" class="mm-select-trigger mm-picker-btn" type="button" data-i18n-title="live2d.selectModel">
-                                <img src="/static/icons/live2d_model_select_icon.png?v=1" data-i18n-alt="live2d.selectModel" class="live2d-model-select-icon" alt="">
+                                <svg class="nk-icon nk-icon--sm mm-lead-icon live2d-model-select-icon" data-nk-icon="box" aria-hidden="true"></svg>
                                 <span class="round-stroke-text" id="live2d-model-select-text" data-text="选择模型">选择模型</span>
                             </button>
                             <select id="model-select" class="control-select" style="display: none;">
@@ -132,7 +131,7 @@
                             <div id="live2d-model-dropdown" class="live2d-model-dropdown mm-dropdown" style="display: none;"></div>
                         </div>
                         <button id="pngtuber-resource-action" class="nk-btn nk-btn--tonal mm-icon-action" type="button" hidden aria-label="下载模型" data-i18n-aria="live2d.pngtuberDownload.download">
-                            <img src="/static/icons/pngtuber_download_button.svg?v=2" alt="" aria-hidden="true">
+                            <svg class="nk-icon nk-icon--sm mm-resource-icon" data-nk-icon="download" aria-hidden="true"></svg>
                         </button>
                     </div>
                     <p id="pngtuber-resource-status" role="status" hidden></p>
@@ -143,7 +142,7 @@
                 <div class="control-group" id="vrm-model-group" style="display:none;">
                     <div id="vrm-model-select-wrapper" class="mm-select-wrapper">
                         <button id="vrm-model-select-btn" class="mm-select-trigger mm-picker-btn" type="button" data-i18n-title="live2d.selectVRMModel">
-                            <img src="/static/icons/live2d_model_select_icon.png?v=1" data-i18n-alt="live2d.selectVRMModel" class="vrm-model-select-icon" alt="">
+                            <svg class="nk-icon nk-icon--sm mm-lead-icon vrm-model-select-icon" data-nk-icon="box" aria-hidden="true"></svg>
                             <span class="round-stroke-text" id="vrm-model-select-text" data-text="Select VRM Model:">选择模型</span>
                         </button>
                         <select id="vrm-model-select" class="control-select" style="display: none;">
@@ -158,7 +157,7 @@
                     <div class="mm-inline-row">
                         <div id="mmd-model-select-wrapper" class="mm-select-wrapper">
                             <button id="mmd-model-select-btn" class="mm-select-trigger mm-picker-btn" type="button" data-i18n-title="live2d.mmdModel.selectModel">
-                                <img src="/static/icons/live2d_model_select_icon.png?v=1" data-i18n-alt="live2d.mmdModel.selectModel" class="mmd-model-select-icon" alt="">
+                                <svg class="nk-icon nk-icon--sm mm-lead-icon mmd-model-select-icon" data-nk-icon="box" aria-hidden="true"></svg>
                                 <span class="round-stroke-text" id="mmd-model-select-text" data-i18n="live2d.mmdModel.selectModel" data-text="选择MMD模型">选择MMD模型</span>
                             </button>
                             <select id="mmd-model-select" class="control-select" style="display: none;">
@@ -167,7 +166,7 @@
                             <div id="mmd-model-dropdown" class="mmd-model-dropdown mm-dropdown" style="display: none;"></div>
                         </div>
                         <button id="delete-mmd-model-btn" class="nk-btn nk-btn--danger mm-icon-action mm-delete-btn" type="button" aria-label="删除MMD模型" data-i18n-title="live2d.mmdModel.deleteModel" data-i18n-aria="live2d.mmdModel.deleteModel">
-                            <img src="/static/icons/delete_model_button.png?v=1" data-i18n-alt="live2d.mmdModel.deleteModel" alt="">
+                            <svg class="nk-icon nk-icon--sm" data-nk-icon="trash" aria-hidden="true"></svg>
                         </button>
                     </div>
                 </div>
@@ -176,7 +175,7 @@
                 <div class="mm-model-actions">
                     <div class="control-group mm-import-group">
                         <button id="upload-btn" class="nk-btn nk-btn--secondary nk-btn--sm mm-action-btn mm-import-btn" type="button" data-i18n-title="live2d.importModel">
-                            <img src="/static/icons/import_model_button_icon.png?v=1" data-i18n-alt="live2d.importModel" class="import-icon" alt="">
+                            <svg class="nk-icon nk-icon--sm import-icon" data-nk-icon="import" aria-hidden="true"></svg>
                             <span class="round-stroke-text" id="upload-text" data-i18n="live2d.importModel" data-text="Import Model:">导入模型</span>
                         </button>
                     </div>
@@ -185,7 +184,7 @@
                     <!-- Reuse the existing import artwork; the original local import stays separate. -->
                     <section id="model-workshop-panel" class="control-group model-workshop-panel">
                         <button id="model-workshop-btn" class="nk-btn nk-btn--secondary nk-btn--sm mm-action-btn mm-import-btn" data-workshop="start" type="button" data-i18n-title="modelWorkshop.title">
-                            <img src="/static/icons/import_model_button_icon.png?v=1" class="import-icon" alt="" aria-hidden="true" draggable="false">
+                            <svg class="nk-icon nk-icon--sm import-icon" data-nk-icon="upload" aria-hidden="true"></svg>
                             <span class="round-stroke-text" data-i18n="modelWorkshop.title" data-text=""></span>
                         </button>
                     </section>
@@ -205,7 +204,7 @@
                     <div class="mm-inline-row">
                         <div id="motion-select-wrapper" class="mm-select-wrapper">
                             <button id="motion-select-btn" class="mm-select-trigger mm-picker-btn" type="button" disabled data-i18n-title="live2d.selectMotion">
-                                <img src="/static/icons/motion_select_icon.png?v=1" data-i18n-alt="live2d.selectMotion" class="motion-select-icon" alt="">
+                                <svg class="nk-icon nk-icon--sm mm-lead-icon motion-select-icon" data-nk-icon="motion" aria-hidden="true"></svg>
                                 <span class="round-stroke-text" id="motion-select-text" data-i18n="live2d.selectMotion" data-text="Select Motion">选择动作</span>
                             </button>
                             <select id="motion-select" class="control-select" style="display: none;" disabled>
@@ -214,7 +213,7 @@
                             <div id="motion-dropdown" class="motion-dropdown mm-dropdown" style="display: none;"></div>
                         </div>
                         <button id="play-motion-btn" class="nk-btn nk-btn--tonal mm-icon-action mm-play-btn" type="button" disabled data-i18n-title="common.play" data-i18n-aria="common.play">
-                            <img src="/static/icons/motion_play_icon.png?v=3" data-i18n-alt="common.play" class="motion-play-icon" alt="">
+                            <svg class="nk-icon nk-icon--sm motion-play-icon" data-nk-icon="media-play" aria-hidden="true"></svg>
                         </button>
                     </div>
                 </div>
@@ -224,7 +223,7 @@
                     <div class="mm-inline-row">
                         <div id="expression-select-wrapper" class="mm-select-wrapper">
                             <button id="expression-select-btn" class="mm-select-trigger mm-picker-btn" type="button" disabled data-i18n-title="live2d.selectExpression">
-                                <img src="/static/icons/expression_chosen.png?v=1" data-i18n-alt="live2d.selectExpression" class="expression-select-icon" alt="">
+                                <svg class="nk-icon nk-icon--sm mm-lead-icon expression-select-icon" data-nk-icon="smile" aria-hidden="true"></svg>
                                 <span class="round-stroke-text" id="expression-select-text" data-i18n="live2d.selectExpression" data-text="Select Expression">选择表情</span>
                             </button>
                             <select id="expression-select" class="control-select" style="display: none;" disabled>
@@ -233,7 +232,7 @@
                             <div id="expression-dropdown" class="expression-dropdown mm-dropdown" style="display: none;"></div>
                         </div>
                         <button id="play-expression-btn" class="nk-btn nk-btn--tonal mm-icon-action mm-play-btn" type="button" disabled data-i18n-title="common.play" data-i18n-aria="common.play">
-                            <img src="/static/icons/motion_play_icon.png?v=1" data-i18n-alt="common.play" class="expression-play-icon" alt="">
+                            <svg class="nk-icon nk-icon--sm expression-play-icon" data-nk-icon="media-play" aria-hidden="true"></svg>
                         </button>
                     </div>
                 </div>
@@ -241,16 +240,16 @@
                 <!-- Live2D 常驻表情（低频附说明项默认折叠，首屏不堆砌） -->
                 <details id="persistent-disclosure" class="mm-disclosure mm-live2d-only">
                     <summary class="mm-disclosure__summary">
-                        <span class="mm-disclosure__icon" aria-hidden="true"></span>
+                        <svg class="nk-icon nk-icon--sm mm-disclosure__icon" data-nk-icon="pin" aria-hidden="true"></svg>
                         <span class="mm-disclosure__title" data-i18n="live2d.selectPersistentExpression">选择常驻表情</span>
                         <span class="mm-disclosure__dot" aria-hidden="true"></span>
-                        <span class="mm-disclosure__caret" aria-hidden="true"></span>
+                        <svg class="nk-icon nk-icon--sm mm-disclosure__caret" data-nk-icon="chev-down" aria-hidden="true"></svg>
                     </summary>
                     <div class="mm-disclosure__body">
                         <div class="control-group" id="persistent-expression-group">
                             <div id="persistent-expression-select-wrapper" class="mm-select-wrapper">
                                 <button id="persistent-expression-select-btn" class="mm-select-trigger mm-picker-btn" type="button" disabled data-i18n-title="live2d.selectPersistentExpression">
-                                    <img src="/static/icons/persistent_expression_icon.png?v=1" data-i18n-alt="live2d.selectPersistentExpression" class="persistent-expression-icon" alt="">
+                                    <svg class="nk-icon nk-icon--sm mm-lead-icon persistent-expression-icon" data-nk-icon="pin" aria-hidden="true"></svg>
                                     <span class="round-stroke-text" id="persistent-expression-text" data-i18n="live2d.selectPersistentExpression" data-text="Select Persistent Expression">常驻表情</span>
                                 </button>
                                 <select id="persistent-expression-select" class="control-select" style="display: none;" disabled>
@@ -269,7 +268,7 @@
                     <div class="action-group mm-inline-row">
                         <div id="vrm-animation-select-wrapper" class="mm-select-wrapper">
                             <button id="vrm-animation-select-btn" class="mm-select-trigger mm-picker-btn" type="button" disabled data-i18n-title="live2d.vrmAnimation.selectAnimation">
-                                <img src="/static/icons/motion_select_icon.png?v=1" data-i18n-alt="live2d.vrmAnimation.selectAnimation" class="vrm-animation-select-icon" alt="">
+                                <svg class="nk-icon nk-icon--sm mm-lead-icon vrm-animation-select-icon" data-nk-icon="motion" aria-hidden="true"></svg>
                                 <span class="round-stroke-text" id="vrm-animation-select-text" data-i18n="live2d.noMotion" data-text="No Motion">无动作</span>
                             </button>
                             <select id="vrm-animation-select" class="control-select" style="display: none;" disabled>
@@ -278,7 +277,7 @@
                             <div id="vrm-animation-dropdown" class="vrm-animation-dropdown mm-dropdown" style="display: none;"></div>
                         </div>
                         <button id="play-vrm-animation-btn" class="nk-btn nk-btn--tonal mm-icon-action mm-play-btn" type="button" disabled data-i18n-title="common.play" data-i18n-aria="common.play">
-                            <img src="/static/icons/motion_play_icon.png?v=1" data-i18n-alt="common.play" class="vrm-animation-play-icon" alt="">
+                            <svg class="nk-icon nk-icon--sm vrm-animation-play-icon" data-nk-icon="media-play" aria-hidden="true"></svg>
                         </button>
                     </div>
                 </div>
@@ -288,7 +287,7 @@
                     <div class="mm-inline-row">
                         <div id="vrm-expression-select-wrapper" class="mm-select-wrapper">
                             <button id="vrm-expression-select-btn" class="mm-select-trigger mm-picker-btn" type="button" disabled data-i18n-title="live2d.vrmExpression.selectExpression">
-                                <img src="/static/icons/expression_chosen.png?v=1" data-i18n-alt="live2d.vrmExpression.selectExpression" class="vrm-expression-select-icon" alt="">
+                                <svg class="nk-icon nk-icon--sm mm-lead-icon vrm-expression-select-icon" data-nk-icon="smile" aria-hidden="true"></svg>
                                 <span class="round-stroke-text" id="vrm-expression-select-text" data-i18n="live2d.noExpression" data-text="No Expression">无表情</span>
                             </button>
                             <select id="vrm-expression-select" class="control-select" style="display: none;" disabled>
@@ -297,7 +296,7 @@
                             <div id="vrm-expression-dropdown" class="vrm-expression-dropdown mm-dropdown" style="display: none;"></div>
                         </div>
                         <button id="trigger-vrm-expression-btn" class="nk-btn nk-btn--tonal mm-icon-action mm-play-btn" type="button" disabled data-i18n-title="common.play" data-i18n-aria="common.play">
-                            <img src="/static/icons/motion_play_icon.png?v=1" data-i18n-alt="common.play" class="vrm-expression-play-icon" alt="">
+                            <svg class="nk-icon nk-icon--sm vrm-expression-play-icon" data-nk-icon="media-play" aria-hidden="true"></svg>
                         </button>
                     </div>
                 </div>
@@ -307,7 +306,7 @@
                     <div class="mm-inline-row">
                         <div id="mmd-animation-select-wrapper" class="mm-select-wrapper">
                             <button id="mmd-animation-select-btn" class="mm-select-trigger mm-picker-btn" type="button" data-i18n-title="live2d.mmdAnimation.selectAnimation">
-                                <img src="/static/icons/motion_select_icon.png?v=1" data-i18n-alt="live2d.mmdAnimation.selectAnimation" class="mmd-animation-select-icon" alt="">
+                                <svg class="nk-icon nk-icon--sm mm-lead-icon mmd-animation-select-icon" data-nk-icon="motion" aria-hidden="true"></svg>
                                 <span class="round-stroke-text" id="mmd-animation-select-text" data-i18n="live2d.mmdAnimation.selectAnimation" data-text="选择VMD动画">选择VMD动画</span>
                             </button>
                             <select id="mmd-animation-select" class="control-select" style="display: none;">
@@ -316,7 +315,7 @@
                             <div id="mmd-animation-dropdown" class="mmd-animation-dropdown mm-dropdown" style="display: none;"></div>
                         </div>
                         <button id="play-mmd-animation-btn" class="nk-btn nk-btn--tonal mm-icon-action mm-play-btn" type="button" disabled data-i18n-title="live2d.mmdAnimation.play" data-i18n-aria="live2d.mmdAnimation.play">
-                            <img src="/static/icons/motion_play_icon.png?v=1" data-i18n-alt="live2d.mmdAnimation.play" class="mmd-animation-play-icon" alt="">
+                            <svg class="nk-icon nk-icon--sm mmd-animation-play-icon" data-nk-icon="media-play" aria-hidden="true"></svg>
                         </button>
                     </div>
                 </div>
@@ -325,11 +324,11 @@
                 <div class="control-group" id="mmd-animation-actions-group" style="display:none;">
                     <div class="mm-inline-row">
                         <button id="upload-mmd-animation-btn" class="nk-btn nk-btn--secondary nk-btn--sm mm-action-btn" type="button" data-i18n-title="live2d.mmdAnimation.uploadAnimation">
-                            <img src="/static/icons/import_model_button_icon.png?v=1" data-i18n-alt="live2d.mmdAnimation.uploadAnimation" class="upload-mmd-animation-icon" alt="">
+                            <svg class="nk-icon nk-icon--sm upload-mmd-animation-icon" data-nk-icon="import" aria-hidden="true"></svg>
                             <span class="round-stroke-text" id="upload-mmd-animation-text" data-i18n="live2d.mmdAnimation.uploadAnimation" data-text="导入VMD动画">导入VMD动画</span>
                         </button>
                         <button id="delete-mmd-animation-btn" class="nk-btn nk-btn--danger mm-icon-action mm-delete-btn" type="button" aria-label="删除VMD动画" data-i18n-title="live2d.mmdAnimation.deleteAnimation" data-i18n-aria="live2d.mmdAnimation.deleteAnimation">
-                            <img src="/static/icons/delete_model_button.png?v=1" data-i18n-alt="live2d.mmdAnimation.deleteAnimation" alt="">
+                            <svg class="nk-icon nk-icon--sm" data-nk-icon="trash" aria-hidden="true"></svg>
                         </button>
                     </div>
                 </div>
@@ -338,12 +337,14 @@
                 <div class="control-group" id="pngtuber-preview-group" style="display: none;">
                     <div id="pngtuber-basic-preview-section" class="mm-preview-sub">
                         <button id="pngtuber-talk-preview-btn" class="nk-btn nk-btn--tonal nk-btn--sm mm-action-btn" type="button" aria-label="测试说话" data-i18n-title="live2d.pngtuberTalkPreview" data-i18n-aria="live2d.pngtuberTalkPreview">
+                            <svg class="nk-icon nk-icon--sm" data-nk-icon="wave" aria-hidden="true"></svg>
                             <span class="round-stroke-text round-stroke-text-center" data-i18n="live2d.pngtuberTalkPreview" data-text="测试说话">测试说话</span>
                         </button>
                     </div>
                     <div id="pngtuber-state-preview-section" class="mm-preview-sub" style="display: none;">
                         <div id="pngtuber-state-preview-list" class="mm-select-wrapper">
                             <button id="pngtuber-state-preview-select-btn" class="mm-select-trigger mm-picker-btn" type="button" aria-label="状态预览" data-i18n-title="live2d.pngtuberStatePreview" data-i18n-aria="live2d.pngtuberStatePreview">
+                                <svg class="nk-icon nk-icon--sm mm-lead-icon pngtuber-state-preview-icon" data-nk-icon="panel" aria-hidden="true"></svg>
                                 <span class="round-stroke-text" id="pngtuber-state-preview-select-text" data-i18n="live2d.pngtuberStatePreview" data-text="状态预览">状态预览</span>
                             </button>
                             <select id="pngtuber-state-preview-select" class="control-select" style="display: none;">
@@ -360,20 +361,25 @@
                 <div class="mm-config-entries">
                     <div class="control-group" id="emotion-config-group" style="display:none;">
                         <button id="emotion-config-btn" class="mm-nav-row mm-entry-btn" type="button" data-i18n-title="live2d.emotionConfig">
+                            <svg class="nk-icon nk-icon--sm mm-lead-icon" data-nk-icon="smile" aria-hidden="true"></svg>
                             <span class="round-stroke-text" data-i18n="live2d.emotionConfig" data-text="Emotion Config">情感配置</span>
+                            <svg class="nk-icon nk-icon--sm mm-nav-row__go" data-nk-icon="chev-right" aria-hidden="true"></svg>
                         </button>
                     </div>
 
                     <div class="control-group" id="live3d-emotion-config-group" style="display:none;">
                         <button id="live3d-emotion-config-btn" class="mm-nav-row mm-entry-btn" type="button" data-i18n-title="live2d.emotionConfig">
+                            <svg class="nk-icon nk-icon--sm mm-lead-icon" data-nk-icon="smile" aria-hidden="true"></svg>
                             <span class="round-stroke-text" data-i18n="live2d.emotionConfig" data-text="Emotion Config">情感配置</span>
+                            <svg class="nk-icon nk-icon--sm mm-nav-row__go" data-nk-icon="chev-right" aria-hidden="true"></svg>
                         </button>
                     </div>
 
                     <div class="control-group" id="parameter-editor-group">
                         <a id="parameter-editor-btn" href="/live2d_parameter_editor" class="mm-nav-row mm-entry-btn" data-i18n-title="live2d.parameterEditor.title">
-                            <img src="/static/icons/parameter_editor_icon.png?v=1" data-i18n-alt="live2d.parameterEditor.title" class="parameter-editor-icon" alt="">
+                            <svg class="nk-icon nk-icon--sm mm-lead-icon parameter-editor-icon" data-nk-icon="sliders" aria-hidden="true"></svg>
                             <span class="round-stroke-text" id="parameter-editor-text" data-i18n="live2d.parameterEditor.title" data-text="Face Editor">捏脸系统</span>
+                            <svg class="nk-icon nk-icon--sm mm-nav-row__go" data-nk-icon="chev-right" aria-hidden="true"></svg>
                         </a>
                     </div>
 
@@ -627,7 +633,7 @@
         <div class="modal-content mm-modal-card" tabindex="-1">
             <div class="modal-header">
                 <h3 id="delete-model-modal-title" data-i18n="live2d.deleteModelTitle">删除已导入模型</h3>
-                <button type="button" class="modal-close" id="close-delete-modal" data-i18n-title="common.close" data-i18n-aria="common.close">&times;</button>
+                <button type="button" class="modal-close" id="close-delete-modal" data-i18n-title="common.close" data-i18n-aria="common.close"><svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg></button>
             </div>
             <div class="delete-warning" data-i18n="live2d.deleteWarning">
                 以下列出了所有已导入的用户模型。请选择要删除的模型。注意：此操作不可恢复。
@@ -647,7 +653,7 @@
         <div class="modal-content mm-modal-card" tabindex="-1">
             <div class="modal-header">
                 <h3 id="delete-mmd-model-modal-title" data-i18n="live2d.mmdModel.deleteModelTitle">删除已导入MMD模型</h3>
-                <button type="button" class="modal-close" id="close-delete-mmd-modal" data-i18n-title="common.close" data-i18n-aria="common.close">&times;</button>
+                <button type="button" class="modal-close" id="close-delete-mmd-modal" data-i18n-title="common.close" data-i18n-aria="common.close"><svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg></button>
             </div>
             <div class="delete-warning" data-i18n="live2d.mmdModel.deleteWarning">
                 以下列出了所有已导入的用户MMD模型。选择要删除的模型（模型所在文件夹及纹理将一并删除）。
@@ -667,7 +673,7 @@
         <div class="modal-content mm-modal-card" tabindex="-1">
             <div class="modal-header">
                 <h3 id="delete-mmd-anim-modal-title" data-i18n="live2d.mmdAnimation.deleteAnimationTitle">删除已导入VMD动画</h3>
-                <button type="button" class="modal-close" id="close-delete-mmd-animation-modal" data-i18n-title="common.close" data-i18n-aria="common.close">&times;</button>
+                <button type="button" class="modal-close" id="close-delete-mmd-animation-modal" data-i18n-title="common.close" data-i18n-aria="common.close"><svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg></button>
             </div>
             <div class="delete-warning" data-i18n="live2d.mmdAnimation.deleteAnimationWarning">
                 以下列出了所有已导入的用户VMD动画文件。选择要删除的动画文件。
@@ -695,18 +701,8 @@
     <script src="/static/avatar/avatar-popup-common.js"></script>
     <script src="/static/avatar/avatar-ui-popup.js"></script>
     <script src="/static/avatar/avatar-ui-popup-config.js"></script>
-    <script src="/static/avatar/avatar-ui-buttons/cat-resource-registry.js?v={{ static_asset_version | default('0') }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/core.js"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-assets-and-question.js"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-playground.js"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-actions-and-audio.js"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-cat-mind-observations.js"></script>
-    <script src="/static/avatar/avatar-ui-buttons/methods-setup.js"></script>
-    <script src="/static/avatar/avatar-ui-buttons/methods-buttons.js"></script>
-    <script src="/static/avatar/avatar-ui-buttons/methods-return.js"></script>
-    <script src="/static/avatar/avatar-ui-buttons/methods-state-and-cleanup.js"></script>
+    <script src="/static/dist/app-shell/neko-avatar-buttons-base.iife.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version | default('0') }}" data-init-domain="avatar-ui-buttons-base"></script>
     <script src="/static/live2d/live2d-ui-buttons.js"></script>
     <script src="/static/avatar/avatar-ui-drag.js"></script>
     <script src="/static/live2d/live2d-init.js"></script>
@@ -750,6 +746,15 @@
     {% if model_workshop_enabled | default(false) %}
     <script src="/static/js/model_manager/model-workshop.js?v={{ static_asset_version | default('0') }}"></script>
     {% endif %}
+    <script src="/static/js/model_manager/delete-modal-focus.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/model_manager/mmd-delete-modals.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/model_manager/vrm-expression-controls.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/model_manager/lighting-mmd-controls.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/model_manager/status-notifications.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/model_manager/idle-animation-picker.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/model_manager/idle-material-fade.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/model_manager/idle-rotation.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/model_manager/live2d-selection.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/model_manager/page-controller.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/model_manager/background-model-drag.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/model_manager/window-lifecycle.js?v={{ static_asset_version | default('0') }}"></script>

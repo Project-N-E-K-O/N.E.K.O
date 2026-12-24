@@ -189,11 +189,7 @@ def test_traditional_prompt_keeps_the_machine_readable_parts_ascii(getter):
 
 @pytest.mark.parametrize("getter", PROMPT_GETTERS)
 def test_shared_role_prefix_is_identical_in_every_locale(getter):
-    """The opening sentence is one literal repeated across all locales.
-
-    It is Simplified even in the en/ja/ko templates, so zh-TW follows suit rather
-    than becoming the single locale that diverges.
-    """
+    """The opening sentence is the same in all locales."""
     prefix = "你是一个情感分析专家。"
     for locale in ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"):
         assert getter(locale).startswith(prefix), f"{locale} 的开头不是共享前缀"

@@ -412,6 +412,8 @@ class TreeWork:
         self._landing_lock_refs: dict[str, int] = {}
         # By project: the landing under way in its directory (``_Quiet``).
         self._quiet: dict[str, _Quiet] = {}
+        # By session: the same, where what lands goes in among the files that session is at.
+        self._quiet_beside: dict[str, _Quiet] = {}
         # By commission: how it said it is done, while what it changed is landed, and the task that lands it.
         self._dones: dict[str, _Done] = {}
         self._landings: dict[str, asyncio.Task[Any]] = {}
@@ -2058,6 +2060,9 @@ class TreeWork:
             await self._landing_end_written(commission_id)
         where = self._writes_in.get(session_id)
         quiet = self._quiet.get(where[0]) if where is not None else None
+        for starter, beside in self._quiet_beside.items():
+            if session_id in self._at_the_files_of(starter):
+                quiet = beside
         if quiet is None or quiet.go.is_set():
             return
         quiet.reached.add(session_id)
@@ -2065,8 +2070,13 @@ class TreeWork:
         await quiet.go.wait()
 
     @contextlib.asynccontextmanager
-    async def _quiet_in(self, project: str | None) -> Any:
+    async def _quiet_in(self, project: str | None, starter: str | None = None) -> Any:
         """Wait until nothing changes files in a project's directory, and keep it so inside.
+
+        ``starter`` is a session whose working directory is landed in, the
+        one that asked a partner in: it is waited for like those, with the
+        task agents it started that change files there, whether the
+        directory is its project's or a worktree of its own.
 
         Every session that writes there and has a run under way is let
         get to where it asks before its next request, and held there
@@ -2077,11 +2087,15 @@ class TreeWork:
         quiet = _Quiet()
         if project:
             self._quiet[project] = quiet
+        if starter:
+            self._quiet_beside[starter] = quiet
         try:
-            while project and not self._closed:
+            while (project or starter) and not self._closed:
                 waited_for = [
                     session_id
-                    for session_id in self._writers_in(project)
+                    for session_id in {
+                        *(self._writers_in(project) if project else ()), *(self._at_the_files_of(starter) if starter else ()),
+                    }
                     if session_id not in quiet.reached and self._run_under_way(session_id) is not None
                 ]
                 if not waited_for:
@@ -2097,6 +2111,30 @@ class TreeWork:
             quiet.go.set()
             if project and self._quiet.get(project) is quiet:
                 del self._quiet[project]
+            if starter and self._quiet_beside.get(starter) is quiet:
+                del self._quiet_beside[starter]
+
+    def _at_the_files_of(self, starter: str) -> list[str]:
+        """Return a session, and the task agents it started that change files where it works itself."""
+        return [starter, *(
+            live.session_id for live in self._sessions.values()
+            if live.started_by == starter and live.changes_files and live.session_id not in self._tree_sessions
+        )]
+
+    async def _landed_beside(self, row: Tree) -> tuple[str | None, str | None]:
+        """Return whose files a landing goes in among: the project's, and the session's that asked a partner in (None for neither).
+
+        A partner works on a copy of the directory its starter works in. Where that
+        is a worktree of the starter's own, nobody of the project is at it.
+        """
+        kept = await self._ledger.get_session(row.session_id) if row.session_id else None
+        if kept is None or kept.kind != "child" or not kept.parent_id:
+            return row.project, None
+        starter = await self._ledger.get_session(kept.parent_id)
+        if starter is None or starter.kind == "project":
+            # A leader changes no file itself.
+            return row.project, None
+        return None if starter.id in self._tree_sessions else row.project, starter.id
 
     async def _merge_back(self, row: Tree, handle: Any, *, unless: Any = None, landing: Any = None) -> Any:
         """Merge what a worktree holds into its project's directory (or deliver via ``landing``); returns None when ``unless`` said not to.
@@ -2117,7 +2155,8 @@ class TreeWork:
         self._landing_lock_refs[key] = self._landing_lock_refs.get(key, 0) + 1
         try:
             async with lock:
-                quiet_cm = self._quiet_in(row.project) if touches_working_files else contextlib.nullcontext()
+                beside = await self._landed_beside(row) if touches_working_files else (None, None)
+                quiet_cm = self._quiet_in(*beside) if touches_working_files else contextlib.nullcontext()
                 async with quiet_cm:
                     if unless is not None and unless():
                         return None
@@ -2141,7 +2180,7 @@ class TreeWork:
                         result = MergeResult("failed", detail=f"{exc}{'; ' + notes if notes else ''}")
                     if result.status == "landed" and touches_working_files:
                         try:
-                            await self._tell_beside(row, result)
+                            await self._tell_beside(row, result, *beside)
                         except asyncio.CancelledError:
                             raise
                         except Exception:  # noqa: BLE001 - the files are merged, whoever was to hear of it
@@ -2156,8 +2195,8 @@ class TreeWork:
             else:
                 self._landing_lock_refs[key] = left
 
-    async def _tell_beside(self, row: Tree, result: Any) -> None:
-        """Tell the member at work in a project's directory what was just merged into it; for its information only."""
+    async def _tell_beside(self, row: Tree, result: Any, project: str | None, starter: str | None) -> None:
+        """Tell whoever is at work where something was just merged (``_landed_beside``) what it was; for their information only."""
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
         from nekopower.host.task_agents import _Found
@@ -2170,10 +2209,9 @@ class TreeWork:
                 files=files_text(files, more, settings.LANDED_NOTE_MAX_TOKENS),
             )
         )
-        for session_id in self._writers_in(row.project):
-            if self._writes_in.get(session_id, ("", ""))[1] != session_id:
-                # A task agent the member started: the member is told.
-                continue
+        # (Of a member and the task agents it started, the member is told.)
+        there = [name for name in self._writers_in(project) if self._writes_in[name][1] == name] if project else []
+        for session_id in dict.fromkeys([*there, *([starter] if starter else ())]):
             live = self._run_under_way(session_id)
             runtime = self._runtime_of(live) if live is not None else None
             if live is None or runtime is None:
@@ -2949,11 +2987,27 @@ class TreeWork:
             self._decided_for.pop(tree_id, None)
 
     async def set_pr_auto_repair(self, tree_id: str, enabled: bool) -> None:
-        """Change permission to resume the familiar for this tracked pull request."""
-        async with self._tree_in_hand(tree_id, (TREE_WAITING_FOR_PR,)) as row:
-            if not row.pr_url or not row.pr_repository:
-                raise ValueError("pr_repair_unavailable")
-            await self._ledger.update_tree(row.id, was=(TREE_WAITING_FOR_PR,), pr_auto_repair=int(enabled))
+        """Change permission to resume the familiar for this tracked pull request.
+
+        Not taken in hand for this: a repair GitHub set off has the
+        worktree in hand while it asks GitHub what is wrong, and has to
+        find the permission gone once it knows (``repair_pr``). Raises
+        ``LookupError`` for one that is not on record, and
+        ``ValueError("at_work")`` for one that is not under review, a
+        repair that has begun included.
+        """
+        row = await self._ledger.get_tree(tree_id)
+        if row is None:
+            raise LookupError(tree_id)
+        if row.state != TREE_WAITING_FOR_PR:
+            raise ValueError("at_work")
+        if not row.pr_url or not row.pr_repository:
+            raise ValueError("pr_repair_unavailable")
+        # (For the pull request it was asked about: not for another one the worktree is under review for by now.)
+        if await self._ledger.update_tree(
+            row.id, was=(TREE_WAITING_FOR_PR,), still={"pr_url": row.pr_url}, pr_auto_repair=int(enabled),
+        ) is None:
+            raise ValueError("at_work")
 
     async def repair_pr(
         self, tree_id: str, *, guard: PRRepairGuard, automatic_head: str = "",
@@ -3014,7 +3068,12 @@ class TreeWork:
                     + f"Continue the work on pull request commit {head}.", *findings,
                     "Run the relevant tests and report when ready for the user's confirmation to push to the existing pull request.",
                 ]))
-                active = await self._ledger.update_tree(row.id, was=(TREE_WAITING_FOR_PR,), state="active", reason="")
+                # The user can take the permission back while GitHub is asked (``set_pr_auto_repair``):
+                # looked at again in the transaction that takes the worktree up.
+                active = await self._ledger.update_tree(
+                    row.id, was=(TREE_WAITING_FOR_PR,), still={"pr_auto_repair": 1} if automatic_head else None,
+                    state="active", reason="",
+                )
                 if active is None:
                     raise ValueError("busy")
                 repair = _PRRepairStart(active, automatic_head, guard)
@@ -4078,13 +4137,17 @@ class TreeWork:
                             wake = False
                 if not terminal and reason == row.reason and not wake:
                     continue
-                async with self._tree_in_hand(row.id, (TREE_WAITING_FOR_PR,)) as current:
-                    if current.pr_url != row.pr_url or current.updated_at != row.updated_at:
-                        continue
-                    if terminal:
+                if terminal:
+                    async with self._tree_in_hand(row.id, (TREE_WAITING_FOR_PR,)) as current:
+                        if current.pr_url != row.pr_url or current.updated_at != row.updated_at:
+                            continue
                         await self._finish_reviewed_pr(current, merged=status["state"] == "merged")
-                    elif reason != current.reason:
-                        await self._ledger.update_tree(row.id, reason=reason)
+                elif reason != row.reason:
+                    # Not taken in hand for this: what the user asks for at that moment would be
+                    # refused as busy over a note about the pull request. The ledger does one thing
+                    # after another, so a decision that starts from here on reads the row as this leaves it.
+                    if row.id in self._trees_in_hand or not await self._ledger.record_pr_reason(row, reason):
+                        continue
                 if wake and guard is not None:
                     await self.repair_pr(row.id, guard=guard, automatic_head=head)
             except (LookupError, ValueError):
@@ -4762,6 +4825,9 @@ class TreeWork:
         first_by_preset: dict[str, str] = {}
         staggered_presets: set[str] = set()
         stagger_seconds = float(getattr(settings, "TEAM_START_STAGGER_SECONDS", 0.0) or 0.0)
+        # The call that starts them, as the journal goes by (``subagent_started``).
+        given_id = payload.get("tool_call_id")
+        called_by = given_id.strip() if isinstance(given_id, str) and given_id.strip() else None
         for part in parts:
             preset = part["preset"]
             if stagger_seconds > 0 and preset in first_by_preset and preset not in staggered_presets:
@@ -4780,7 +4846,7 @@ class TreeWork:
             try:
                 name, child = await self._start_child(
                     commission, name=part["name"], description=part["description"], prompt=part["brief"],
-                    preset=preset, workdir=home, chosen=chosen,
+                    preset=preset, workdir=home, chosen=chosen, tool_call_id=called_by,
                 )
             except RuntimeError as exc:
                 refused.append((str(part["name"] or part["description"]), str(exc)))

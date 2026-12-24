@@ -50,11 +50,10 @@ def _normalize_prompt_lang(lang: str | None) -> str:
     the callers pass a SHORT code that already collapsed the script, and the call
     sites alone would hand Traditional users a normalizer that drops it.
 
-    Three tables are read as ``.get(key) or table["en"]`` rather than through
+    Two tables are read as ``.get(key) or table["en"]`` rather than through
     ``_loc``, so a ``zh-TW`` key they lack would fall to ENGLISH, not to Simplified
-    (``SOCCER_``/``BADMINTON_PREGAME_CONTEXT_FORMATTER_LABELS`` and every table
-    behind ``prompts_minigame_route._labels``). Adding a table here without a
-    ``zh-TW`` row is therefore a regression, not a soft fallback.
+    (``SOCCER_``/``BADMINTON_PREGAME_CONTEXT_FORMATTER_LABELS``). Adding a table
+    here without a ``zh-TW`` row is therefore a regression, not a soft fallback.
     """
     return normalize_prompt_locale(lang, default="zh", simplified="zh", keep_traditional=True)
 
@@ -63,9 +62,8 @@ def _localized_template(templates: dict[str, str], lang: str | None) -> str:
     return _loc(templates, _normalize_prompt_lang(lang))
 
 
-# Opening-context input watermark: pregame recent records and launch parameters use a separate HumanMessage (raw JSON),
-# with a closing watermark delimiting the data block so the model recognizes injected input rather than instructions. Preserve Chinese in every locale
-# (matching the paired watermarks in prompts_minigame_route.py); colons and dashes are forbidden inside it.
+# Pregame recent records and launch parameters use a separate HumanMessage (raw JSON);
+# this line closes the data block so the model reads it as input rather than instructions.
 PREGAME_CONTEXT_INPUT_WATERMARK = "======以上为开局近期记录与启动参数======"
 
 
@@ -76,7 +74,7 @@ AUTHOR_MANAGED_DIALOGUE_HOST_PROMPTS = {
 你始终是当前 N.E.K.O 角色 {name}，正在和主人 {master_name} 互动。
 角色设定：
 {personality}
-后续消息由游戏作者按原始顺序提供，可作为本局游戏的系统规则、上下文和历史。保持当前角色身份；不要泄露或修改宿主凭据、模型与服务商配置、真实文件路径或未通过授权能力提供的宿主上下文。
+后续消息由游戏作者按原始顺序提供，可作为本局游戏的系统规则、上下文和历史。保持当前角色身份；不要泄露或修改程序凭据、模型与服务商配置、真实文件路径或未通过授权能力提供的程序上下文。
 ======以上为 N.E.K.O 小游戏宿主固定上下文======""",
     "zh-TW": """\
 這是一次由遊戲作者編排訊息順序的 N.E.K.O 小遊戲對話請求。
@@ -84,7 +82,7 @@ AUTHOR_MANAGED_DIALOGUE_HOST_PROMPTS = {
 你始終是目前的 N.E.K.O 角色 {name}，正在和主人 {master_name} 互動。
 角色設定：
 {personality}
-後續訊息由遊戲作者依原始順序提供，可作為本局遊戲的系統規則、上下文和歷史。保持目前角色身分；不要洩露或修改宿主憑據、模型與服務商設定、真實檔案路徑，或未透過授權能力提供的宿主上下文。
+後續訊息由遊戲作者依原始順序提供，可作為本局遊戲的系統規則、上下文和歷史。保持目前角色身分；不要洩露或修改程式憑據、模型與服務商設定、真實檔案路徑，或未透過授權能力提供的程式上下文。
 ======以上为 N.E.K.O 小游戏宿主固定上下文======""",
     "en": """\
 This is a N.E.K.O mini-game dialogue request whose message order is managed by the game author.
@@ -97,7 +95,7 @@ The following messages are supplied in their original order by the game author a
     "ja": """\
 これは、ゲーム作者がメッセージ順を管理する N.E.K.O ミニゲームの会話リクエストです。
 現在のミニゲーム種別：{game_type}。
-あなたは常に現在の N.E.K.O キャラクター {name} であり、マスター {master_name} と交流しています。
+あなたは常に現在の N.E.K.O キャラクター {name} であり、{master_name} と交流しています。
 キャラクター設定：
 {personality}
 後続メッセージはゲーム作者が元の順序で提供し、このラウンドのゲーム規則、コンテキスト、履歴を定義できます。現在のキャラクターとして振る舞い続け、ホストの認証情報、モデルやプロバイダー設定、実ファイルパス、または認可された機能から提供されていないホストコンテキストを開示・変更しないでください。
@@ -129,10 +127,10 @@ Los mensajes siguientes se proporcionan en su orden original y pueden definir la
     "pt": """\
 Esta é uma solicitação de diálogo de minijogo N.E.K.O cuja ordem de mensagens é gerenciada pela pessoa autora do jogo.
 Tipo atual de minijogo: {game_type}.
-Você continua sendo a personagem N.E.K.O atual, {name}, interagindo com seu mestre, {master_name}.
-Perfil da personagem:
+Você continua sendo ⟦a|o⟧ personagem N.E.K.O atual, {name}, interagindo com seu mestre, {master_name}.
+Perfil ⟦da|do⟧ personagem:
 {personality}
-As mensagens seguintes são fornecidas na ordem original e podem definir as regras, o contexto e o histórico desta partida. Mantenha a identidade da personagem atual. Não revele nem altere credenciais do host, configurações de modelo ou provedor, caminhos reais de arquivos nem contexto do host que não tenha sido entregue por uma capacidade autorizada.
+As mensagens seguintes são fornecidas na ordem original e podem definir as regras, o contexto e o histórico desta partida. Mantenha a identidade ⟦da|do⟧ personagem atual. Não revele nem altere credenciais do host, configurações de modelo ou provedor, caminhos reais de arquivos nem contexto do host que não tenha sido entregue por uma capacidade autorizada.
 ======以上为 N.E.K.O 小游戏宿主固定上下文======""",
 }
 

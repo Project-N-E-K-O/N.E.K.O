@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 from nekopower.host.ledger import (
@@ -30,14 +30,16 @@ from nekopower.host.ledger import (
     ENDED_STATUSES,
     Commission,
     MessageLimits,
+    SESSION_KIND_DIALOGUE,
     Session,
     SessionRow,
+    UNDER_WAY_STATUSES,
     WakeRequest,
 )
-from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
+from nekopower.host.paths import ACP_SESSION_NAME, DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision
-from nekopower.host.runtimes import RUNTIME_DSH
 from .types import (
+    _NOT_HANDED_OVER,
     logger,
     _STOPPED_MEANWHILE_REASON,
     _WOKEN_REASON,
@@ -58,10 +60,11 @@ from .types import (
     _ends_kept,
     _ended_as,
     _not_refused,
+    _Redirect,
+    _said_instead,
     _Handed,
     _has_second_name,
     _in_builtin,
-    _in_dsh,
 )
 
 # Late-binding read point for symbols that tests rebind on
@@ -305,8 +308,11 @@ class MessagingMixin:
         number = _number(event.get("inputs"))
         if number is None:
             return
-        # Taken, so it is not refused any more.
+        # Taken, so it is not refused any more, nor told again.
         _not_refused(session, number)
+        said = session.to_tell.pop(number, None)
+        if said is not None and isinstance(said[1], _Redirect):
+            _said_instead(session, said[0])
         # And its session starts again: what waits for it is filed for without a pause.
         self._starts_failed.pop(session.session_id, None)
         if session.started_as is not None and number >= session.started_as_with:
@@ -1138,7 +1144,8 @@ class MessagingMixin:
         """Return the one session a task agent means by a name or an id; raises with what to do otherwise."""
         from config.prompts.prompts_nekopower_sessions import MESSAGE_REFUSALS
 
-        found = await self._ledger.sessions_named(name)
+        # (One the user has in another program is the user's own: a task agent does not know of it.)
+        found = [item for item in await self._ledger.sessions_named(name) if item.kind != "outside"]
         if not found:
             raise RuntimeError(MESSAGE_REFUSALS["unknown"].format(name=name))
         if len(found) > 1:
@@ -1335,11 +1342,12 @@ class MessagingMixin:
         def place() -> Any:
             # Where what was said is, and whether the built-in runtime keeps it there.
             session_dir = self._session_dir_of(target)
-            return session_dir / TRANSCRIPT_NAME, _in_builtin(session_dir), _in_dsh(session_dir)
+            reason = None if _in_builtin(session_dir) else self.external_transcript_reason(target, session_dir)
+            return session_dir / TRANSCRIPT_NAME, reason
 
-        path, in_builtin, in_dsh = await asyncio.to_thread(place)
-        if not in_builtin and in_dsh:
-            return {"text": words.RECORD_IN_DSH}
+        path, reason = await asyncio.to_thread(place)
+        if reason is not None:
+            return {"text": words.RECORD_UNAVAILABLE[reason]}
         try:
             if what == "search":
                 query = str(payload.get("query") or "")
@@ -1945,8 +1953,9 @@ class MessagingMixin:
             raise RuntimeError(
                 refusals["ended"].format(name=target.name, days=settings.SESSION_SINGLE_LIFETIME_DAYS)
             )
-        if target.runtime == RUNTIME_DSH:
-            raise RuntimeError(refusals["dsh"].format(name=target.name))
+        profile = self._runtimes.capabilities(target.runtime)
+        if profile.owns_transcript:
+            raise RuntimeError(refusals[profile.transcript_reason].format(name=target.name))
         # Dialogue sessions run short bounded turns and stay closed on disk between turns:
         # allow ForkCommand against closed dialogue sessions without requiring an active commission.
         if target.kind != "dialogue" and not await self._ledger.select(
@@ -2100,9 +2109,11 @@ class MessagingMixin:
                     await self._discard_copy(copy)
                     await not_asked()
                     return refusals["over"].format(name=target.name)
-                await self._ledger.append_event(
-                    caller.id, "subagent_started", {"name": child.name, "commission_id": child.id, "asks": target.id}
-                )
+                started = {"name": child.name, "commission_id": child.id, "asks": target.id}
+                if isinstance(payload.get("tool_call_id"), str) and payload["tool_call_id"].strip():
+                    # The call that asked, as the journal goes by.
+                    started["tool_call_id"] = payload["tool_call_id"].strip()
+                await self._ledger.append_event(caller.id, "subagent_started", started)
                 if action is not None:
                     action.require()
                 if await self.submit(child, wait=False, still_wanted=action.active if action is not None else None):
@@ -2252,9 +2263,11 @@ class MessagingMixin:
             SESSION_RECORD_WRITE_REFUSED,
             SESSION_WRITE_REFUSED,
         )
-        from config.nekopower_settings import SESSION_RECORD_ALIAS_SCAN_ENTRIES
+        from config.nekopower_settings import SESSION_RECORD_ALIAS_SCAN_ENTRIES, SESSION_RECORD_JOURNAL_SCAN_ENTRIES
         from nekopower.runtime.permissions import is_inside
+        from nekopower.runtime.precompact import PRECOMPACT_FILE
         from nekopower.runtime.snapshot import SYSTEM_FILE
+        from nekopower.runtime.transcript_io import TRANSCRIPT_PARTIAL_FILE
 
         own = self._session_of.get(commission_id)
         caller_comm: Commission | None = None
@@ -2283,7 +2296,39 @@ class MessagingMixin:
             places.extend(await self._tree_places(but=own))
         if not places:
             return None
-        kept_files = (*TRANSCRIPT_NAMES, SYSTEM_FILE, DSH_SESSION_NAME)
+        # (The same as a search of a directory further up leaves out: ``runtime.session_space.RECORD_FILES``.)
+        kept_files = (
+            *TRANSCRIPT_NAMES, TRANSCRIPT_PARTIAL_FILE, PRECOMPACT_FILE, SYSTEM_FILE, DSH_SESSION_NAME, ACP_SESSION_NAME,
+        )
+        from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
+
+        # How many entries of the sessions' journals one look goes through, all of them together:
+        # every read of a file with a second name comes by here (a pnpm project's are), and that
+        # is not made slow by the journals. Past it the rest are not looked through: a second name
+        # of a journal's file is made by a shell command, which reads it as well, and is not
+        # looked into here at all.
+        journal_budget = [SESSION_RECORD_JOURNAL_SCAN_ENTRIES]
+
+        def _same_file_in(directory: Path, found: os.stat_result) -> bool:
+            # Whether a file of a directory is the file found (by device and number). Blocking;
+            # only one of its size is asked about.
+            try:
+                with os.scandir(directory) as items:
+                    for item in items:
+                        if journal_budget[0] <= 0:
+                            return False
+                        journal_budget[0] -= 1
+                        try:
+                            if not item.is_file(follow_symlinks=False) or item.stat(follow_symlinks=False).st_size != found.st_size:
+                                continue
+                            other = os.stat(item.path)
+                        except OSError:
+                            continue  # Gone since: not the same file.
+                        if (other.st_dev, other.st_ino) == (found.st_dev, found.st_ino):
+                            return True
+            except OSError:
+                return False  # No journal there.
+            return False
 
         def look() -> tuple[bool, bool, bool, bool, bool, bool]:
             # Whether the path is in another session's own directory,
@@ -2335,6 +2380,9 @@ class MessagingMixin:
                                 record = (other.st_dev, other.st_ino) == (found.st_dev, found.st_ino)
                             except OSError:
                                 pass  # The record is not there: not the same file.
+                    if found is not None and not record and session_dir:
+                        # Or a whole kept in its journal, under a second name.
+                        record = _same_file_in(Path(session_dir) / JOURNAL_DIR_NAME, found)
             # A directory whose files would be read: not one that is
             # written to, which searches nothing. (Asked once, and only
             # where it is gone by: it costs a call, and every file a task
@@ -2346,6 +2394,14 @@ class MessagingMixin:
                 and searched
                 and any(session_dir and is_inside(Path(session_dir), target) for _id, _workdir, session_dir in places)
             )
+            # The whole of the long texts of its journal is its record as well: a file of it is not
+            # read, and it is not searched.
+            if any(session_dir and is_inside(target, Path(session_dir) / JOURNAL_DIR_NAME) for _id, _workdir, session_dir in places):
+                if searched:
+                    holds = True
+                elif not (names_only and os.path.isdir(target)):
+                    # (Listing the names of the directory reads no file of it.)
+                    record = True
             aliased = False
             if searched:
                 # Only a record that has a second name can lie anywhere
@@ -2406,3 +2462,159 @@ class MessagingMixin:
         if holds or aliased:
             return {"allow": False, "reason": SESSION_RECORD_SEARCH_REFUSED}
         return PermissionDecision(True).to_json()
+
+    async def commission_in_session(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        still_wanted: Callable[[], bool] | None = None,
+        room_to_work: Callable[[Any], Awaitable[bool]] | None = None,
+    ) -> str:
+        """File what the user said to one session in the agency as a commission of it, and hand it over. Returns its id.
+
+        Not through the task brain: the user named the session. As a note of
+        another session is filed for it (``_hand_over_notes``): its session,
+        the one it goes on from, the project and directory of the session;
+        from the user (source ``console``), and told of when it is done to
+        nobody (``delivery`` ``silent``): the user reads it where they said
+        it. She finds it among hers when she is asked. No model is asked:
+        the title is the beginning of what was said.
+
+        Raises ``LookupError`` for a session not on record, and
+        ``ValueError`` with a code: ``session_busy`` while a commission is
+        under way in it, ``not_taking_work`` for one that takes no work.
+        ``still_wanted`` is asked before it is filed and again up to where
+        it is given its work (``submit``): False leaves it unfiled, or stops
+        it, and it is ``not_taking_work`` then too. So is one the host shuts
+        down on before that: what the user said reached no task agent, and
+        may be said again.
+        ``room_to_work`` is the disk gate every work that comes in passes
+        (``submit``), as her own does.
+
+        Whether it takes work, and whether it is at something, are looked at
+        under the lock a commission is placed under and a task agent is
+        dismissed under (``Families.placing``): not dismissed between the
+        look and the filing.
+
+        Done as a task of its own (``_spawn``): whoever asked may be gone
+        before it is (a page closed), and what is filed is handed over, or
+        put down as failed, all the same, not left half way.
+        """
+        return await asyncio.shield(self._spawn(self._commission_in_session(session_id, text, still_wanted, room_to_work)))
+
+    async def _commission_in_session(
+        self,
+        session_id: str,
+        text: str,
+        still_wanted: Callable[[], bool] | None,
+        room_to_work: Callable[[Any], Awaitable[bool]] | None,
+    ) -> str:
+        """``commission_in_session``, as the task it is done in."""
+        async with self.families.placing:
+            commission = await self._file_in_session(session_id, text, still_wanted)
+        # What its start came to, where it got as far as one: whether a task agent was given the work,
+        # and if not, whether it was called off before that (not wanted any more, or the host shutting down).
+        sent = called_off = False
+
+        async def on_launch_result(prompt_sent: bool, retryable: bool) -> None:
+            nonlocal sent, called_off
+            sent, called_off = prompt_sent, retryable
+
+        try:
+            # Asked again when it is started, from the queue as well: what is no longer wanted by then
+            # (NekoPower switched off meanwhile) is not begun.
+            handed = await self.submit(
+                commission, still_wanted=still_wanted, queued_still_wanted=still_wanted, room_to_work=room_to_work,
+                on_launch_result=on_launch_result,
+            )
+        except (Exception, asyncio.CancelledError):
+            # Not left waiting for its turn with nothing to start it (the session would be busy for good):
+            # put down as failed, and what failed is told as before. Out of the queue first, with
+            # nothing awaited: nothing starts it from there once it is failed.
+            queued = commission.id in self._queue
+            if queued:
+                self._queue.remove(commission.id)
+            moved = await asyncio.shield(
+                self._ledger.transition(commission.id, "failed", reason=_NOT_HANDED_OVER, only_from=("queued",))
+            )
+            if queued and moved.applied:
+                self._discard_unplaced(commission.id)
+            raise
+        # (Looked at now as well: it may not have got as far as a start, or its start failed as that happened.)
+        called_off = called_off or self._closed or (still_wanted is not None and not still_wanted())
+        if sent or (handed and not called_off):
+            # Taken, whatever became of it since: said again, it would be done twice over. (With nothing
+            # read first: failing, that would tell of work that waits for its turn as not taken.)
+            return commission.id
+        stands = await self._ledger.get(commission.id)
+        if stands is None:
+            return commission.id
+        if handed:
+            # Queued. Still waiting there, or taken from there meanwhile, it is taken; called off as it was
+            # put on record as queued, before anything took it up, it is not.
+            refused = stands.started_at is None and stands.status in ENDED_STATUSES
+        else:
+            # (One the user stopped, or whose start failed by itself, was taken: seen in the session as that.)
+            refused = called_off or stands.status == "queued"
+        if refused:
+            # No task agent was given it: not left on record as taken. (Most are down as stopped, or as
+            # failed for the shutdown, already.)
+            await self._ledger.transition(commission.id, "cancelled", reason=_NOT_HANDED_OVER, only_from=("queued",))
+            raise ValueError("not_taking_work")
+        return commission.id
+
+    async def _file_in_session(self, session_id: str, text: str, still_wanted: Callable[[], bool] | None) -> Commission:
+        """``commission_in_session`` up to the filing, under the placing lock."""
+        from config.nekopower_settings import (
+            AGENCY_COMMISSION_TEXT_MAX_TOKENS,
+            COMMISSION_TITLE_MAX_TOKENS,
+            DISPATCH_TEXT_MAX_TOKENS,
+        )
+        from utils.tokenize import acount_tokens, truncate_to_tokens
+
+        target = await self._ledger.get_session(session_id)
+        if target is None:
+            raise LookupError(session_id)
+        if target.kind == SESSION_KIND_DIALOGUE:
+            # A messenger's conversation takes what is said to it its own way (a dialogue of its
+            # own), never a commission: not one the agency hands work to.
+            raise ValueError("not_taking_work")
+        if await acount_tokens(text) > AGENCY_COMMISSION_TEXT_MAX_TOKENS:
+            # All of it is given to the task agent, or none: not taken, rather than cut unsaid.
+            raise ValueError("too_long")
+        # (One whose record was cleared, being old, takes work as its kind says: a leader does,
+        # starting over: ``session_alive``.)
+        if not await self._ledger.session_alive(target) or await self._ledger.shelved(target):
+            raise ValueError("not_taking_work")
+        if await self._ledger.under_way_in([target.id]):
+            raise ValueError("session_busy")
+        opened = await self._ledger.opened_last(target.id)
+        last = (await self._ledger.get(opened) if opened else None) or await self._ledger.last_commission(target.id)
+        words = " ".join(text.split())
+        if still_wanted is not None and not still_wanted():
+            raise ValueError("not_taking_work")
+
+        def at_something(active: list[Any]) -> Any:
+            # Looked at again where it is filed, in that transaction: of two said at once, one is filed.
+            return next((item for item in active if item.session_id == target.id and item.status in UNDER_WAY_STATUSES), None)
+
+        commission, filed = await self._ledger.create(
+            unless=at_something,
+            lanlan_name=target.lanlan_name,
+            title=truncate_to_tokens(words, COMMISSION_TITLE_MAX_TOKENS),
+            dispatch_text=truncate_to_tokens(text, DISPATCH_TEXT_MAX_TOKENS),
+            user_text=text,
+            source="console",
+            route="task_agent",
+            session_id=target.id,
+            continues=last.id if last is not None else None,
+            project=target.project,
+            workdir=target.workdir,
+            conversation_id=last.conversation_id if last is not None else None,
+            lang=last.lang if last is not None else None,
+            delivery="silent",
+        )
+        if not filed:
+            raise ValueError("session_busy")
+        return commission

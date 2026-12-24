@@ -49,6 +49,8 @@ def redact_url_credentials(text: str, *, bare_proxy: bool = False) -> str:
 
 #: Order matters: the first matching pattern wins.
 _RULES: tuple[tuple[str, str], ...] = (
+    ("frontend bundle", "前端构建产物缺失、过期或与模板不一致（请先运行 build_frontend 重新构建）"),
+    ("前端产物", "前端构建产物缺失、过期或与模板不一致（请先运行 build_frontend 重新构建）"),
     ("permission", "权限不足（文件或目录不可写，或被杀毒软件拦截）"),
     ("access is denied", "权限不足（文件或目录不可写，或被杀毒软件拦截）"),
     ("winerror 5", "权限不足（文件或目录不可写，或被杀毒软件拦截）"),

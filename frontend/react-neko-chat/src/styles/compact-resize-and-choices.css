@@ -1,0 +1,305 @@
+/* ---------- 被锁住：整条半透明，不响应悬停，光标是禁止 ---------- */
+.compact-chat-surface-shell[data-compact-locked="true"] > .compact-chat-surface-frame {
+  opacity: .5;
+}
+
+.compact-chat-surface-shell[data-compact-locked="true"] {
+  cursor: not-allowed;
+}
+
+.compact-chat-surface-shell[data-compact-locked="true"] .compact-input-tool-toggle .compact-orb-litbox,
+.compact-chat-surface-shell[data-compact-locked="true"] .compact-input-tool-toggle .compact-orb-glow {
+  opacity: 0;
+}
+
+/* ---------- 拉宽：两端靠近时，端头边上显出一小段主色的弧 ---------- */
+.compact-chat-resize-handle {
+  position: absolute;
+  bottom: calc(var(--compact-shell-down) * -1);
+  width: 16px;
+  height: var(--compact-frame-h);
+  border: 0;
+  background: transparent;
+  cursor: ew-resize;
+  pointer-events: auto;
+  touch-action: none;
+  z-index: 100004;
+  -webkit-app-region: no-drag;
+}
+
+.compact-chat-resize-handle-left {
+  left: -8px;
+}
+
+.compact-chat-resize-handle-right {
+  right: -8px;
+}
+
+.compact-chat-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: calc(var(--compact-radius) + 4px);
+  box-sizing: border-box;
+  pointer-events: none;
+  border: var(--nk-lit-stroke, 2px) solid transparent;
+  opacity: 0;
+  transition: opacity var(--nk-t-base) var(--compact-ease);
+  -webkit-mask: linear-gradient(180deg, transparent 18%, #000 38%, #000 62%, transparent 82%);
+  mask: linear-gradient(180deg, transparent 18%, #000 38%, #000 62%, transparent 82%);
+}
+
+.compact-chat-resize-handle-left::after {
+  left: 4px;
+  border-width: 0 0 0 var(--nk-lit-stroke, 2px);
+  border-left-color: var(--nk-primary);
+  border-radius: calc(var(--compact-radius) + 4px) 0 0 calc(var(--compact-radius) + 4px);
+}
+
+.compact-chat-resize-handle-right::after {
+  right: 4px;
+  border-width: 0 var(--nk-lit-stroke, 2px) 0 0;
+  border-right-color: var(--nk-primary);
+  border-radius: 0 calc(var(--compact-radius) + 4px) calc(var(--compact-radius) + 4px) 0;
+}
+
+.compact-chat-resize-handle:hover::after,
+.compact-chat-resize-handle:active::after {
+  opacity: 1;
+}
+
+.compact-chat-surface-shell[data-compact-guarded="true"] .compact-chat-resize-handle:hover::after {
+  opacity: 0;
+}
+
+/* 「减少动效」：全部不动，只换状态 */
+@media (prefers-reduced-motion: reduce) {
+  .compact-chat-surface-shell,
+  .compact-chat-surface-shell *,
+  .compact-chat-surface-shell *::before,
+  .compact-chat-surface-shell *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+/* ---------- 历史把手：玻璃顶边正中一道短横，像抽屉的把手；历史开着时连续地折成向下的小尖角 ---------- */
+.compact-history-visibility-handle {
+  --compact-history-handle-surface-width: var(--compact-surface-resize-width, var(--desktop-compact-surface-width, var(--compact-surface-width, 430px)));
+  position: fixed;
+  left: calc(var(--desktop-compact-surface-left, var(--compact-surface-left, 50vw)) + (var(--compact-history-handle-surface-width) / 2));
+  top: calc(var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + 4px);
+  bottom: auto;
+  z-index: 100002;
+  display: block;
+  width: 64px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--nk-line-strong);
+  cursor: pointer;
+  transform: translateX(-50%);
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  transition: color var(--nk-t-base) var(--nk-ease, ease), opacity var(--nk-t-base) var(--nk-ease, ease);
+}
+
+.compact-history-visibility-handle-seg {
+  position: absolute;
+  top: 6px;
+  width: calc(var(--compact-handle-w, 32px) / 2 + 1.5px);
+  height: 3px;
+  border-radius: 3px;
+  background: currentColor;
+  opacity: var(--compact-handle-a, .55);
+  transition:
+    width var(--nk-t-base) var(--nk-ease, ease),
+    opacity var(--nk-t-base) var(--nk-ease, ease),
+    --compact-handle-fold var(--nk-t-base) var(--nk-ease, ease);
+}
+
+.compact-history-visibility-handle-seg-left {
+  right: calc(50% - 1.5px);
+  transform-origin: calc(100% - 1.5px) 50%;
+  rotate: calc(var(--compact-handle-fold) * 24deg);
+}
+
+.compact-history-visibility-handle-seg-right {
+  left: calc(50% - 1.5px);
+  transform-origin: 1.5px 50%;
+  rotate: calc(var(--compact-handle-fold) * -24deg);
+}
+
+.app-shell:has(.compact-chat-surface-frame:hover) .compact-history-visibility-handle {
+  --compact-handle-a: .9;
+}
+
+.compact-history-visibility-handle:hover:not(:disabled) {
+  color: var(--nk-primary);
+  --compact-handle-w: 40px;
+  --compact-handle-a: 1;
+}
+
+.compact-history-visibility-handle[aria-expanded="true"] .compact-history-visibility-handle-seg {
+  --compact-handle-fold: 1;
+}
+
+.compact-history-visibility-handle[aria-expanded="true"] {
+  --compact-handle-w: 22px;
+}
+
+.compact-history-visibility-handle[aria-expanded="true"]:hover:not(:disabled) {
+  --compact-handle-w: 26px;
+}
+
+.compact-history-visibility-handle:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: -2px;
+}
+
+.compact-history-visibility-handle:disabled {
+  cursor: default;
+  opacity: .5;
+}
+
+/* 收成小球时把手淡出（和折叠擦除同步消失） */
+.compact-history-visibility-handle.is-collapsing {
+  opacity: 0;
+  transition: opacity 0.18s ease 0.08s;
+  pointer-events: none;
+}
+
+/* 上方的东西（历史把手不算）要让开上沿那行小字：它只在打字、她又正在说时出现 */
+@media (prefers-reduced-motion: reduce) {
+  .compact-history-visibility-handle,
+  .compact-history-visibility-handle-seg {
+    transition: none;
+  }
+}
+
+/* ---------- 选项：玻璃胶囊，前面小圆里 A / B / C ----------
+   位置：优先在条的下方（贴着玻璃的底边，留 8px），下方放不下才到上方、夹在条和历史之间。离条最近的先出来。 */
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option {
+  pointer-events: auto;
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: calc(100% - 24px);
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 4px 0;
+}
+
+/* 选项那一摞自己不限高、不裁（外层锚点按剩余空间限高、可滚） */
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-slot {
+  max-height: none;
+  overflow: visible;
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 9px 16px 9px 10px;
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card);
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--nk-sky-a) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent) 20%,
+    color-mix(in srgb, var(--nk-sky-b) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent) 120%);
+  box-shadow: var(--nk-shadow-1);
+  color: var(--nk-ink-sky);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-track);
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+  animation: compact-choice-in var(--nk-t-slow) var(--nk-ease, ease) both;
+  animation-delay: calc(var(--compact-choice-order, 0) * 50ms);
+  transition: filter var(--nk-t-base) var(--nk-ease, ease), border-color var(--nk-t-base) var(--nk-ease, ease), box-shadow var(--nk-t-base) var(--nk-ease, ease), transform var(--nk-t-fast) var(--nk-ease, ease);
+}
+
+/* 晴窗从条的方向浮出来（--nk-rise-shift）；星辉不位移，依次亮起（--nk-rise-extra） */
+@keyframes compact-choice-in {
+  from { opacity: 0; translate: 0 calc(var(--compact-choice-dir, -1) * var(--nk-rise-shift, 4px) * .8); }
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="above"] .composer-galgame-option {
+  --compact-choice-dir: 1;
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-shadow-1);
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--nk-sky-a) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent) 20%,
+    color-mix(in srgb, var(--nk-sky-b) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent) 120%);
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option:active:not(:disabled) {
+  transform: scale(var(--nk-press, .96));
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option-label {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  border-radius: 50%;
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font-num);
+}
+
+/* 一条只占一行，放不下末尾省略；鼠标移上去或键盘聚焦时滚动着看全（composer-option-marquee） */
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option-text {
+  padding-top: 1px;
+  line-height: 22px;
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option.is-placeholder {
+  height: 44px;
+  cursor: default;
+  pointer-events: none;
+  animation: nk-breathe var(--nk-t-breathe, 8s) ease-in-out infinite alternate-reverse;
+  animation-delay: calc(var(--compact-choice-order, 0) * 300ms);
+  --nk-breathe-lo: .45;
+  --nk-breathe-hi: 1;
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option.is-placeholder .composer-galgame-option-label {
+  opacity: .5;
+}
+
+/* 鼠标没动之前（选项刚冒出来）：没有悬停反应 */
+.app-shell[data-compact-guarded="true"] ~ .compact-chat-choice-anchor .composer-galgame-option:hover,
+body:has(.compact-chat-surface-shell[data-compact-guarded="true"]) > .compact-chat-choice-anchor .composer-galgame-option:hover {
+  border-color: var(--nk-line-strong);
+  filter: none;
+  box-shadow: var(--nk-shadow-1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option {
+    animation: none;
+    transition: none;
+  }
+}

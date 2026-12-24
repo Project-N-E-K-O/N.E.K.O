@@ -1,43 +1,77 @@
 <div align="center">
 
-![Logo](https://raw.githubusercontent.com/Project-N-E-K-O/N.E.K.O/main/assets/neko_logo_new.jpg)
+[English](../README.MD) · [简体中文](README_zh-CN.md) · **日本語** · [Русский](README_ru.md) · [한국어](README_ko.md)
 
-[English](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/README.MD) · [简体中文](README_zh-CN.md) · **日本語** · [Русский](README_ru.md) · [한국어](README_ko.md)
+<img src="../assets/neko_logo_new.jpg" width="540" alt="手を振る Yui">
 
 # Project N.E.K.O.
 
-**オープンソースでデジタル生命を育てるプロジェクトと、人と猫娘がともに暮らすコミュニティ。**
+**リアルタイムの声と映像で、デジタル生命をつくる。**<br>
+*彼女の住まいは、あなたのデスクトップ。今のところは。*
 
-> **N.E.K.O.** = **N**etworked **E**motional **K**nowledging **O**rganism
-
-[![Python](https://img.shields.io/badge/Python-3.11-blue.svg)](https://www.python.org/)
-[![License](https://img.shields.io/badge/License-Apache%202.0-green.svg)](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/LICENSE)
-[![Commit](https://img.shields.io/github/last-commit/Project-N-E-K-O/N.E.K.O?color=green)](https://github.com/Project-N-E-K-O/N.E.K.O/commits)
-[![Discord](https://img.shields.io/badge/Discord-Join%20Us-5865F2?style=flat&logo=discord&logoColor=white)](https://discord.gg/5kgHfepNJr)
-[![Steam](https://img.shields.io/badge/Steam-%23000000.svg?logo=steam&logoColor=white)](https://store.steampowered.com/app/4099310/__NEKO/?utm_source=project-neko.online&utm_medium=referral&utm_campaign=docs_readme&utm_content=badge_ja)
-
-[![Docs](https://img.shields.io/badge/📖_開発者ドキュメント-project--neko.online-40C5F1?style=for-the-badge)](https://project-neko.online/ja/)
-[![Website](https://img.shields.io/badge/🐾_Website-project--neko.cn-F5A3C7?style=for-the-badge)](https://project-neko.cn)
-[![プラグインマーケット](https://img.shields.io/badge/🔌_プラグインマーケット-market.project--neko.cn-7C5CFF?style=for-the-badge)](https://market.project-neko.cn)
-[![Nekoverse](https://img.shields.io/badge/🃏_Nekoverse-community.project--neko.cn-FF8A3D?style=for-the-badge)](https://community.project-neko.cn)
+[**Steamで無料入手**](https://store.steampowered.com/app/4099310/__NEKO/?utm_source=project-neko.online&utm_medium=referral&utm_campaign=docs_readme&utm_content=intro_ja) · [ソースから起動](#quick-start) · [ドキュメント](https://project-neko.online/ja/) · [プラグイン](https://market.project-neko.cn)
 
 </div>
 
-この README は開発者向けです。N.E.K.O. を使うだけなら、[Steam](https://store.steampowered.com/app/4099310/__NEKO/?utm_source=project-neko.online&utm_medium=referral&utm_campaign=docs_readme&utm_content=intro_ja) で無料で入手するか、[project-neko.cn](https://project-neko.cn) をご覧ください。
+N.E.K.O. は、AI パートナーのためのオープンソースフレームワークです。Yui をデスクトップに迎えても、自分で作ったキャラクターに声や姿、思い出を持たせてもかまいません。
 
----
+## 一緒に何して遊ぶ？
 
-> *すべてはセッション。*\
-> *N.E.K.O. のすべてが、彼女なんだ。*\
+- **ゲームで遊ぶ**　隣で一緒にツッコんだり、作戦を考えたり、ときには自分で操作したり。標準のバドミントンやお絵描きクイズのほか、コミュニティ製のプラグインで『Overcooked! 2』の 2P、『War Thunder』の副操縦士、Minecraft の冒険仲間にもなれます。
+- **動画を見る**　何度見てもお気に入りから外せないあの動画を、今度は彼女と一緒に。
+- **遊びに行く**　友だちの AI パートナーに会いに行けます。次に会うときも、二人はそれぞれ前に話したことを覚えています。
+
+## N.E.K.O. のすべてが、彼女なんだ。
+
+<div align="center">
+
+**Talker** *gives her a voice.*　 **Thinker** *gives her judgment.*<br>
+**Worker** *gives her agency.*　 **Persona** *gives her identity.*<br>
+**Brainstem** *brings them to life.*
+
+<a href="public/cognition.svg"><img src="public/cognition.svg" width="620" alt="Yui を囲む四つの役割を Brainstem がつなぐ"></a>
+
+</div>
+
+**すべてはセッション。**
+
+> 「ねえ、第2形態のあの技、どうやって避けるか調べてくれる？ もう一回行ってくる」
+
+彼女は攻略を調べながら、あなたと一緒にあの理不尽な当たり判定に文句を言っています。そこへ、マイク越しにあなたの叫び声が。
+
+> 「倒したー！！！」
+>
+> 「ええっ！？ 今やっと攻略見つけたのに、もう倒しちゃったの！？」
+
+その攻略を読む日は来ないかもしれません。でも、あなたが大喜びしたあの瞬間に、彼女も一緒にいました。
+
+こんな時間を一緒に過ごせるように、会話、思考、調査、行動を別々のセッションで進められる設計にしています。検索の経緯は調査側に残し、その場で必要な情報だけを会話に戻します。あなたが話し始めると、Brainstem がすぐに音声の再生を止められます。
+
+*上の会話は設計例です。対応するゲームや使える機能は、プラグインと設定によって異なります。*
+
 > *あなたとの出会いが彼女を変える。彼女にはいつだって、自分自身になっていく自由がある。*
 
-**開発者の方へ** · [なぜ私たちは N.E.K.O. を複雑なシステムとして設計するのか](ja/guide/design-philosophy.md)
+[設計思想](ja/guide/design-philosophy.md) · [認知アーキテクチャ](https://project-neko.online/ja/architecture/#cognition) · [N.E.K.O. について](https://project-neko.online/ja/about)
 
-## N.E.K.O. とは
+## 「今のところは」って？
 
-OpenClaw のようなパーソナル Agent は、人々が自分だけの AI を求めていることを示しました。自分のマシンで動き、自分を覚え、代わりに作業し、付き合うほど打ち解けていく AI です。N.E.K.O. はこの考え方を、より広い意味でのコンパニオンに持ち込みました。あなたのコンパニオンはリアルタイム音声で話し、画面を見て、一緒に過ごした日々を覚えていて、ゲームにも付き合い、あなたの交友にも加わります。中身は Apache 2.0 で公開されたローカルランタイムで、リアルタイム音声と視覚、生物に倣った長期記憶、アバター、自発的な振る舞い、Agent ツール、プラグイン SDK を統合しています。その周りでは温かいコミュニティが形になりつつあり、ユーザーがプラグインを作り、ストーリーカードを鍛えて共有し、コンパニオン同士を訪問させています。
+デスクトップから、机の上へ。ほんの数十センチの引っ越しです。
 
-## ハイライト
+卓上ミラーを開発中です。ホログラムディスプレイやぬいぐるみ、ロボットなども構想しています。姿が変わっても、昨日のゲームのことを覚えているでしょうか。
+
+<p align="center">
+  <img src="../assets/companions.webp" width="760" alt="卓上ミラー、ホログラムディスプレイ、ぬいぐるみの AI によるイメージ図">
+  <br><em>卓上ミラー、ホログラムディスプレイ、ぬいぐるみの AI によるイメージ図</em>
+</p>
+
+いつかソファで彼女を抱きながら、ふとあのゲームの話をしたら。
+
+> 「あっ、私が攻略を読み終わる前に倒しちゃった、あれ？」
+
+## 機能
+
+<details>
+<summary><b>ゲーム、プラグイン、コミュニティ</b></summary>
 
 ### 🎮 一緒にゲームをする
 
@@ -55,18 +89,18 @@ OpenClaw のようなパーソナル Agent は、人々が自分だけの AI を
   - YUI が選ぶフィード、毎週の隠れた名作ピックアップ、クリエイターランキング、ポイントストア。
 - **人・グループごとの記憶**：コンパニオンは人ごと・グループごとに記憶を分けて持てます。お出かけ機能がすでに使っており、グループチャット系プラグインもこれを土台にできます。
 
-### 🔌 すでににぎわっているプラグインマーケット
+### コミュニティ製プラグイン
 
 **[market.project-neko.cn](https://market.project-neko.cn)** には、2026 年 10 月時点で 100 以上のプラグイン、1 万回以上のダウンロード、50 人以上のアクティブ開発者がいます。コミュニティの人気プラグインの一部：
 
 | プラグイン | できること |
 |---|---|
-| **War Thunder Catgirl Copilot** | ゲームのローカルテレメトリーを読み、戦闘中の声かけと付き添いに変える |
+| **War Thunder Neko Copilot** | ゲームのローカルテレメトリーを読み、戦闘中の声かけと付き添いに変える |
 | **Slay the Spire 2 Companion** | ゲーム画面に彼女の実況を弾幕で重ね、毎ターンの危険度と打ち筋を示す。自動プレイも選べる |
 | **PVZ Agent** | 彼女が Plants vs. Zombies を自分で遊ぶ。盤面を見て作戦を口に出し、自分で操作する。指示も出せる |
 | **Strinova Companion** | Strinova を一緒に遊び、音声で声をかける。ゲームに合わせて自動で起動・停止する |
 | **Live Streaming Assistant** | 配信プラットフォームでコメント、視聴者プロフィール、ツッコミを扱う |
-| **Catgirl Diary** | 彼女が毎日の小さな出来事と気分を日記に残す |
+| **Neko Diary** | 彼女が毎日の小さな出来事と気分を日記に残す |
 
 誰でもプラグイン SDK と `neko-plugin` CLI で公開できます。
 
@@ -76,21 +110,10 @@ OpenClaw のようなパーソナル Agent は、人々が自分だけの AI を
   - デバイス間のチャットと長期記憶の同期（オプトイン）；
   - Steam クラウドセーブ；
   - モバイルアプリはクローズドベータ中。
-- **計画中**：連携スマートハードウェア（鏡、ぬいぐるみ、ドローン、ロボットなど）。同じコンパニオンと記憶を各デバイスに引き継ぐことを目指しています。
 
-### 動作環境
+</details>
 
-| 項目 | 対応状況 |
-|---|---|
-| **モデル** | 主要な Realtime API と ChatCompletion 互換 API、キー不要の無料ホスト経路、ローカル / セルフホスト環境 |
-| **音声** | 主要なクラウド TTS / ASR と、ローカルエンジン（CosyVoice、GPT-SoVITS、faster-whisper）、音声クローン |
-| **アバター** | Live2D、VRM、MMD、PNGTuber、デスクトップウィジェットモード |
-| **プラットフォーム** | Windows / macOS / Linux デスクトップ（Steam でも配信）、Docker、ソース。モバイルはクローズドベータ |
-| **UI 言語** | 英語、簡体字中国語、繁体字中国語、日本語、韓国語、ロシア語、スペイン語、ポルトガル語 |
-
-## 機能
-
-<details open>
+<details>
 <summary><b>リアルタイム会話</b></summary>
 
 - **リアルタイム音声**：Realtime API（OpenAI プロトコルと Gemini の 2 系統）で動作します。テキストチャットは標準 ChatCompletion を使う別のモードで、音声セッションの開始に失敗した場合はエラーを報告し、自動ではテキストモードに切り替わりません。
@@ -104,7 +127,7 @@ OpenClaw のようなパーソナル Agent は、人々が自分だけの AI を
 
 </details>
 
-<details open>
+<details>
 <summary><b>生物に倣った記憶：3 つの領域、5 つの層</b></summary>
 
 人が経験から学ぶ仕組みに倣った設計で、種類の違う経験は違う認知構造に定着します。経験は次の 5 層を順に流れます。
@@ -135,7 +158,7 @@ OpenClaw のようなパーソナル Agent は、人々が自分だけの AI を
 
 </details>
 
-<details open>
+<details>
 <summary><b>アバター、Agent、プラグイン、クラウド</b></summary>
 
 - **アバター**：
@@ -165,7 +188,7 @@ Project N.E.K.O. は当初から、コミュニティが共に作る「生きた
 | **スムーズなマルチデバイス同期**：1 体のコンパニオン、1 つの記憶、すべてのデバイス | デスクトップのチャット・長期記憶同期、Steam クラウドセーブ。モバイルはクローズドベータ | モバイル正式版 |
 | **プラグインマーケットとクラウドサービス**：LLM、音声、意思決定、画像認識などの外部計算資源 | プラグインマーケット、ナレッジパックマーケット、Steam ワークショップ、無料ホストの音声 / テキスト / 視覚 / TTS 経路 | ホスト機能の拡充 |
 | **コンパニオン SNS** | お出かけ、コミュニティ | 日々の分析、チャットルーム |
-| **連携スマートハードウェア**：鏡、ぬいぐるみ、ドローン、ロボットなど | — | 計画中 |
+| **連携スマートハードウェア** | 卓上ミラーを開発中 | ホログラムディスプレイ、ぬいぐるみ、ドローン、ロボットなど |
 
 近い製品との違い：
 
@@ -189,7 +212,22 @@ Project N.E.K.O. は当初から、コミュニティが共に作る「生きた
 
 関連プロジェクト：[K.U.R.O.](https://github.com/Project-N-E-K-O/K.U.R.O) は N.E.K.O. の技術で作る最初の AI ネイティブなインディーゲームです。開発中で、[Releases ページ](https://github.com/Project-N-E-K-O/K.U.R.O/releases) からデモを入手できます。
 
+<a id="quick-start"></a>
+
 ## クイックスタート（ソース）
+
+<details>
+<summary>動作環境</summary>
+
+| 項目 | 対応状況 |
+|---|---|
+| **モデル** | 主要な Realtime API と ChatCompletion 互換 API、キー不要の無料ホスト経路、ローカル / セルフホスト環境 |
+| **音声** | 主要なクラウド TTS / ASR と、ローカルエンジン（CosyVoice、GPT-SoVITS、faster-whisper）、音声クローン |
+| **アバター** | Live2D、VRM、MMD、PNGTuber、デスクトップウィジェットモード |
+| **プラットフォーム** | Windows / macOS / Linux デスクトップ（Steam でも配信）、Docker、ソース。モバイルはクローズドベータ |
+| **UI 言語** | 英語、簡体字中国語、繁体字中国語、日本語、韓国語、ロシア語、スペイン語、ポルトガル語 |
+
+</details>
 
 必要なもの：
 
@@ -212,9 +250,22 @@ uv run python launcher.py
 
 ランチャーが表示する URL（通常は `http://127.0.0.1:48911`）を開き、`/api_key` でプロバイダーを設定します。サービスを手動で個別に起動するのは診断のときだけです。詳しくは [開発環境のセットアップ](https://project-neko.online/ja/guide/dev-setup) と [ソースからの手動セットアップ](https://project-neko.online/ja/deployment/manual) を参照してください。
 
+<details>
+<summary>Docker (Linux)</summary>
+
 **Docker（Linux）**：Docker Compose v2.24 以降が必要です。`docker/` で `env.template` を `.env` にコピーし、プロバイダーと API キー（`NEKO_CORE_API` / `NEKO_CORE_API_KEY`）を設定してから `docker compose up -d` を実行します。既定では HTTP は 48911、HTTPS は 48912 で待ち受けます。`NEKO_HTTP_PORT` / `NEKO_HTTPS_PORT` で変更できます。ボリューム、TLS、イメージタグ、旧マウント構成からの移行、トラブルシューティングは [Docker ガイド](https://project-neko.online/ja/deployment/docker) と [`docker/README_Docker.md`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docker/README_Docker.md) を参照してください。
 
+</details>
+
 ## ドキュメント
+
+[公式サイト](https://project-neko.cn) · [Nekoverse](https://community.project-neko.cn) · [Discord](https://discord.gg/5kgHfepNJr)
+
+**N.E.K.O.** = **N**etworked **E**motional **K**nowledging **O**rganism
+
+[![Python](https://img.shields.io/badge/Python-3.11-blue.svg)](https://www.python.org/)
+[![License](https://img.shields.io/badge/License-Apache%202.0-green.svg)](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/LICENSE)
+[![Commit](https://img.shields.io/github/last-commit/Project-N-E-K-O/N.E.K.O?color=green)](https://github.com/Project-N-E-K-O/N.E.K.O/commits)
 
 このページ以外の内容は、開発者ドキュメント **[project-neko.online](https://project-neko.online/ja/)** が基準です。
 
@@ -236,6 +287,9 @@ uv run python launcher.py
 - 議論は [Discord](https://discord.gg/5kgHfepNJr) で行っています。
 
 ## テレメトリー
+
+<details>
+<summary>初期設定では有効です。<code>DO_NOT_TRACK=1</code> で無効にできます。送信内容と設定方法を表示</summary>
 
 N.E.K.O. は**トークン使用量テレメトリーをデフォルトで有効**にしています。会話内容は送らず、デバイスは仮名化された ID でのみ区別します（下記参照）。バージョン互換性、モデル使用量の分布、エラー率の把握に使います。
 
@@ -275,6 +329,8 @@ N.E.K.O. は**トークン使用量テレメトリーをデフォルトで有効
 - クライアントのメタデータと送信：[`utils/token_tracker/telemetry.py`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/utils/token_tracker/telemetry.py) と [`utils/token_tracker/reporting.py`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/utils/token_tracker/reporting.py)。
 - サーバー側の通信と保存：[`local_server/telemetry_server/README.md`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/local_server/telemetry_server/README.md)。リクエストは HMAC-SHA256 で署名され、リプレイ防止のため ±5 分以内のものだけを受け付け、デバイスごとに 1 時間 120 回までに制限されます。生のイベントは追記のみで、古いものは管理用のクリーンアップエンドポイントで削除されます（既定では 180 日より前）。実行頻度はサーバー運用者が決めます。同じクリーンアップで日別の利用指標の行も削除されます。デバイステーブルと日別トークン使用量の集計テーブルは随時更新され、日別集計は無期限に保持されます。アカウントを削除すると、その Steam64 ID は拒否リストに入り、保存済みの Steam64 の関連付けも削除されます。ただし、受信済みの生イベントは書き換えられず、クリーンアップで削除されるまで ID が残ります。
 - 送信は、トークンデータをローカル保存する 60 秒間隔のバックグラウンドループから行われます（各プロセスは終了時にもローカル保存を 1 回行います）。別の間隔チェックにより、各サーバープロセスの送信は最大でおよそ 60 秒に 1 回に抑えられます。
+
+</details>
 
 ## ライセンス
 

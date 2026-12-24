@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI, HTTPException
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 
 from plugin._types.models import RunCreateResponse
 from plugin.core.state import state

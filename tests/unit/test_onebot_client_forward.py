@@ -20,6 +20,8 @@ from unittest.mock import AsyncMock, patch
 from utils.connection.qq import create_qq_connection
 from utils.connection.onebot.onebot_client import OneBotClient
 
+from tests.support.loop_waits import WaitBudget
+
 
 class _FakeWS:
     """A minimal WS client protocol stand-in: supports send/close, and async
@@ -56,11 +58,9 @@ def _make_forward_client(*, onebot_url: str = "ws://127.0.0.1:3001", token: str 
 async def _pump(cond, *, timeout: float = 1.0) -> None:
     """Run the event loop until ``cond()`` is truthy (used to wait for the
     background receive loop to finish dialing)."""
-    import time as _t
-
-    deadline = _t.monotonic() + timeout
+    budget = WaitBudget(timeout)
     while not cond():
-        if _t.monotonic() > deadline:
+        if budget.spent():
             raise AssertionError("condition not met within timeout")
         await asyncio.sleep(0)
 

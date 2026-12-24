@@ -26,7 +26,8 @@ export interface DshStatus {
   downloaded_bytes?: number | null
   last_error: string | null
   last_error_code: string | null
-  preference: 'auto' | 'builtin'
+  /** The runtime new work goes to, by name. */
+  preference: string
   in_use?: boolean
   sessions: number
   fallback_reason?: string | null
@@ -38,7 +39,49 @@ export interface DshPlugin {
   enabled: boolean
 }
 
-export interface RuntimeView {
+/** What a runtime can do. A page goes by this and never by the runtime's name. */
+export interface RuntimeCapabilities {
+  /** What was said in it is kept by the runtime itself, and cannot be read here. */
+  owns_transcript: boolean
+  /** False: all its sessions use the familiar model, whatever is set for one of them. */
+  per_session_model: boolean
+  /** Its tools are its own, and the host cannot take them from a session. */
+  native_tools: boolean
+  counts_requests: boolean
+  redirect: boolean
+  ephemeral_ask: boolean
+  steer_mid_turn: boolean
+  host_compacts: boolean
+  images: boolean
+  resume: boolean
+  usage: 'full' | 'context' | 'none'
+  asks_before: 'every_tool' | 'writes_and_commands' | 'none'
+  model_route: 'host' | 'forwarded' | 'own'
+  /** It was seen at work on a real computer. Of one that was not, what it asks before is only what its papers say. */
+  tried?: boolean
+}
+
+export interface RuntimeListing {
+  name: string
+  /** What a page calls a runtime of another maker; the built-in one has none. */
+  display?: string
+  installed: boolean
+  default: boolean
+  capabilities: RuntimeCapabilities
+  /** Why it could not be used the last time a task was to run in it. */
+  last_error: string | null
+  sessions: number
+  installing: boolean
+  install_error: string | null
+}
+
+export interface RuntimesView {
+  /** The runtime new tasks go to when nothing says otherwise, by name. */
+  default: string
+  runtimes: RuntimeListing[]
+}
+
+export interface RuntimeView extends RuntimesView {
   dsh: DshStatus
   plugins: DshPlugin[]
 }
@@ -181,6 +224,8 @@ const get = <T>(url: string, params?: Record<string, string | number>) =>
 const PICK_TIMEOUT_MS = 140_000
 const DRAFT_TIMEOUT_MS = 65_000
 const CLEAN_TIMEOUT_MS = 125_000
+/** One that goes on with a session of another program is renamed there too, and that may have to be started first. */
+const RENAME_TIMEOUT_MS = 180_000
 const send = <T>(
   method: 'post' | 'put' | 'patch' | 'delete', url: string, data?: unknown, params?: Record<string, string>, timeout?: number,
 ) => request.request<T, T>({ ...quiet, method, url, data, params, ...(timeout ? { timeout } : {}) }) as Promise<T>
@@ -547,7 +592,7 @@ export const writeCard = (sessionId: string, lines: { title?: string; duty?: str
   send<{ written: string[] }>('patch', `/console/familiars/${encodeURIComponent(sessionId)}/card`, lines)
 export const renameFamiliar = (sessionId: string, name: string) =>
   send<{ session_id: string; agent_id: string | null; name: string; changed: boolean }>(
-    'post', `/console/familiars/${encodeURIComponent(sessionId)}/rename`, { name },
+    'post', `/console/familiars/${encodeURIComponent(sessionId)}/rename`, { name }, undefined, RENAME_TIMEOUT_MS,
   )
 /** Make a familiar another kind (its preset); it holds from the next time the familiar starts work. */
 export const changeDuty = (sessionId: string, preset: string) =>
@@ -667,8 +712,9 @@ export const getResume = (sessionId: string, before?: number) =>
   get<FamiliarResume>(`/console/familiars/${encodeURIComponent(sessionId)}/resume`, before ? { before } : undefined)
 export const describeProject = (project: string, description: string) =>
   send<{ project: SpaceProject }>('post', '/console/space/projects/description', { project, description })
-export const tellCommission = (commissionId: string, text: string) =>
-  send<{ success: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/tell`, { text })
+/** `seen`: the question the user had before them (null: none). Said while another waits, it is not taken for the answer to that one. */
+export const tellCommission = (commissionId: string, text: string, seen?: { question_id: string | null }) =>
+  send<{ success: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/tell`, { text, ...seen })
 export const redirectCommission = (commissionId: string, text: string, spareBackgroundJobs = true) =>
   send<{ success: boolean }>(
     'post',
@@ -698,7 +744,10 @@ export const askEphemeralCommission = (commissionId: string, question: string, t
  * Answer what a familiar asks: `choice` for a request for approval, `text` for words, `selected`
  * for the options of its questions that were picked (by each question's id). `note` is a sentence
  * added to a choice, passed on to the familiar once the answer is in: `note_taken` says whether it was
- * (null: it took longer than the route waits for it, and is still being passed on).
+ * (null: it took longer than the route waits for it, and is still being passed on). `then_stop`: once
+ * the answer is taken, the run that asked is stopped as well; `stopped` says whether it was, and what worked on it closed.
+ * Where it is false it can be stopped once more, also when it is down as stopped. What fails once the answer is taken is not
+ * an error of the request.
  */
 export interface CommissionAnswer {
   text?: string
@@ -706,9 +755,10 @@ export interface CommissionAnswer {
   question_id?: string
   selected?: Record<string, string[]>
   note?: string
+  then_stop?: boolean
 }
 export const answerCommission = (commissionId: string, answer: CommissionAnswer) =>
-  send<{ success: boolean; note_taken?: boolean | null }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/answer`, answer)
+  send<{ success: boolean; note_taken?: boolean | null; stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/answer`, answer)
 export const stopCommission = (commissionId: string) =>
   send<{ status: string }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/stop`)
 
@@ -721,8 +771,8 @@ export const addMember = (project: string, form: { preset?: string; title?: stri
     lanlan_name: form.lanlan_name || undefined,
   })
 /** Give a project its leader; `made` false when it had one. */
-export const giveLeader = (project: string, lanlanName?: string | null) =>
-  send<{ session_id: string; made: boolean }>('post', '/console/space/projects/leader', { project, lanlan_name: lanlanName || undefined })
+export const giveLeader = (project: string, characterName?: string | null) =>
+  send<{ session_id: string; made: boolean }>('post', '/console/space/projects/leader', { project, lanlan_name: characterName || undefined })
 
 // -- the git worktrees familiars work in, and landing what they changed ------------------
 
@@ -882,9 +932,9 @@ export interface TranscriptEntry {
 }
 
 export interface TranscriptPage {
-  /** False for a session dsh holds (`reason` "dsh") or one nothing was said in (`reason` "empty"). */
+  /** A missing local record is either empty or held by a separate runtime. */
   readable: boolean
-  reason?: 'dsh' | 'empty' | (string & {})
+  reason?: 'dsh' | 'other_runtime' | 'empty' | (string & {})
   entries: TranscriptEntry[]
   /** What to pass as `before` for the page before this one; null at the beginning. */
   before: number | null
@@ -934,7 +984,7 @@ export interface TranscriptHit {
 
 export interface TranscriptSearch {
   readable: boolean
-  reason?: 'dsh' | 'empty' | (string & {})
+  reason?: TranscriptPage['reason']
   /** The latest first. */
   hits: TranscriptHit[]
   /** How many places there are in all. */
@@ -1099,6 +1149,7 @@ export interface CommissionFileDiff {
   path: string
   patch: string
   truncated?: boolean
+  omitted_by_budget?: boolean
   binary?: boolean
   size_bytes?: number
 }
@@ -1269,8 +1320,9 @@ export const setUsageLimit = (tokens: number | null) => send<UsageLimit>('post',
 // -- the runtime --------------------------------------------------------------
 
 export const getRuntime = () => get<RuntimeView>('/console/runtime')
-export const setRuntimePreference = (preference: 'auto' | 'builtin') =>
-  send<RuntimeView>('post', '/console/runtime/preference', { preference })
+export const getRuntimes = () => get<RuntimesView>('/console/runtimes')
+export const setDefaultRuntime = (runtime: string) =>
+  send<RuntimesView>('post', '/console/runtimes/default', { runtime })
 export const installDsh = () => send<RuntimeView>('post', '/console/runtime/dsh/install')
 export const uninstallDsh = (purge: boolean) => send<RuntimeView>('post', '/console/runtime/dsh/uninstall', { purge })
 
@@ -1598,8 +1650,8 @@ export interface CronJobUpdate {
   expires_at?: number | null
 }
 
-export const listCronJobs = (lanlanName?: string | null) =>
-  get<{ jobs: CronJob[] }>('/console/cron/jobs', lanlanName ? { lanlan_name: lanlanName } : undefined)
+export const listCronJobs = (characterName?: string | null) =>
+  get<{ jobs: CronJob[] }>('/console/cron/jobs', characterName ? { lanlan_name: characterName } : undefined)
 export const createCronJob = (payload: CronJobCreate) =>
   send<{ job: CronJob }>('post', '/console/cron/jobs', payload)
 export const updateCronJob = (jobId: string, payload: CronJobUpdate) =>

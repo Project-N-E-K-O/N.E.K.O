@@ -9,6 +9,7 @@ import pytest
 
 from main_logic.core import lifecycle, streaming
 from main_logic.core.tts_records import TtsCapacityError
+from tests.support.loop_waits import wait_until
 from tests.unit.session_handoff_harness import ConnectedSocket, drain_manager, make_full_manager
 from tests.unit.test_session_handoff_lifecycle import make_manager
 
@@ -42,7 +43,7 @@ async def test_first_reply_chunk_retries_retired_live_tts_worker(monkeypatch, ca
     manager.use_tts = True
     manager.tts_ready = False
     manager.current_speech_id = "new reply"
-    manager.send_lanlan_response = AsyncMock()
+    manager.send_character_response = AsyncMock()
     manager._respawn_tts_worker = Mock()
     try:
         await getattr(manager, callback)("kept text", is_first_chunk=True)
@@ -388,9 +389,7 @@ async def test_server_end_without_target_preserves_pending_start(monkeypatch, vi
         await asyncio.wait_for(client.connect_entered.wait(), 2)
         operation = manager._start_operation
         assert manager.session is None
-        async with asyncio.timeout(2):
-            while not manager.tts_ready:
-                await asyncio.sleep(0)
+        await wait_until(lambda: manager.tts_ready, 2, poll=0)
         runtime = manager._tts_runtime
         handler = manager.tts_handler_task
         await asyncio.wait_for(manager.cleanup() if via_cleanup else manager.end_session(by_server=True), 2)
@@ -427,9 +426,7 @@ async def test_disconnect_during_start_revokes_only_matching_socket(monkeypatch,
     try:
         client = await asyncio.wait_for(created.get(), 2)
         await asyncio.wait_for(client.connect_entered.wait(), 2)
-        async with asyncio.timeout(2):
-            while not manager.tts_ready:
-                await asyncio.sleep(0)
+        await wait_until(lambda: manager.tts_ready, 2, poll=0)
         operation = manager._start_operation
         runtime = manager._tts_runtime
         assert manager.session is None

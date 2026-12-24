@@ -207,6 +207,7 @@ Object.assign(window.Jukebox, {
 
     Jukebox.State.tooltipTimeout = setTimeout(() => {
       const tooltipText = typeof text === 'function' ? text() : text;
+      if (!tooltipText) return;
       if (!Jukebox.State.tooltipElement) {
         const tooltip = document.createElement('div');
         tooltip.className = 'jukebox-tooltip';
@@ -261,7 +262,7 @@ Object.assign(window.Jukebox, {
       if (titleText && !element.dataset.tooltip) {
         element.dataset.tooltip = titleText;
       }
-      Jukebox.setupTooltipOnce(element, () => element.dataset.tooltip || element.textContent.trim());
+      Jukebox.setupTooltipOnce(element, () => element.dataset.tooltip ?? element.textContent.trim());   // 写成空的：字已经写在上面，不用再弹一遍
     });
   },
 
@@ -272,7 +273,11 @@ Object.assign(window.Jukebox, {
     if (!target) return;
     const provider = Jukebox.State.tooltipTextProvider;
     const tooltipText = typeof provider === 'function' ? provider() : provider;
-    Jukebox.State.tooltipElement.textContent = tooltipText || '';
+    if (!tooltipText) {
+      Jukebox.hideTooltip();
+      return;
+    }
+    Jukebox.State.tooltipElement.textContent = tooltipText;
     Jukebox.positionTooltip(target, Jukebox.State.tooltipElement);
   },
 
@@ -401,17 +406,39 @@ Object.assign(window.Jukebox, {
     return `${window.t('Jukebox.switchPlaybackMode', '切换播放模式')}: ${Jukebox.getPlaybackModeLabel(Jukebox.State.playbackMode)}`;
   },
 
+  // 图标统一走登记表 static/avatar/avatar-ui-icons.js（window.NekoIcons）。这里的按钮大多是拼 HTML 字符串插进去的，
+  // 所以给一段 <svg> 字符串：登记表在就直接带上路径；不在时是个空占位（data-nk-icon），之后 NekoIcons.hydrate 能补上。
+  // 尺寸不写在属性上（.nk-icon 的样式会盖掉），由 shell.js 注入的样式和 jukebox_window.css / jukebox_manager.css 按位置给。
+  // extraAttrs：写死在代码里的额外属性（比如初始隐藏的 style="display:none;"），不接外部输入
+  iconSvg: function(name, className, extraAttrs) {
+    const icons = window.NekoIcons;
+    const inner = icons && typeof icons.path === 'function' ? icons.path(name) : '';
+    const cls = 'nk-icon' + (className ? ` ${className}` : '');
+    const extra = extraAttrs ? ` ${extraAttrs}` : '';
+    return `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-nk-icon="${name}"${extra}>${inner}</svg>`;
+  },
+
+  // 换状态（播放和暂停、锁和开锁、四种播放模式）：按钮里已经有登记表的 <svg> 就原地换（NekoIcons.set），没有就整颗重写
+  setButtonIcon: function(button, name, className) {
+    if (!button) return;
+    const svg = button.querySelector('svg.nk-icon[data-nk-icon]');
+    if (svg && window.NekoIcons && typeof window.NekoIcons.set === 'function') {
+      if (svg.getAttribute('data-nk-icon') !== name || !svg.childElementCount) window.NekoIcons.set(svg, name);
+      return;
+    }
+    button.innerHTML = Jukebox.iconSvg(name, className);
+  },
+
+  // 四种播放模式：不自动下一首 repeat-off、单曲循环 repeat-one、顺序播放 repeat、随机播放 shuffle
+  getPlaybackModeIconName: function(mode) {
+    if (mode === 'none') return 'repeat-off';
+    if (mode === 'single') return 'repeat-one';
+    if (mode === 'sequence') return 'repeat';
+    return 'shuffle';
+  },
+
   getPlaybackModeIcon: function(mode) {
-    if (mode === 'none') {
-      return '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M6.4 5 5 6.4 10.6 12 5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6L19 6.4 17.6 5 12 10.6 6.4 5z"/></svg>';
-    }
-    if (mode === 'single') {
-      return '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/><path fill="currentColor" d="M11 9h2v6h-2z"/></svg>';
-    }
-    if (mode === 'sequence') {
-      return '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M4 7h10v2H4V7zm0 4h12v2H4v-2zm0 4h10v2H4v-2zm13.5-8.5L21 10l-3.5 3.5V11H16V9h1.5V6.5z"/></svg>';
-    }
-    return '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M10.6 5.6 9.2 7 6.4 4.2C5.6 3.4 4.6 3 3.5 3H2v2h1.5c.6 0 1.1.2 1.5.6L7.8 8.4 5 11.2c-.4.4-.9.6-1.5.6H2v2h1.5c1.1 0 2.1-.4 2.9-1.2l2.8-2.8 1.4 1.4L8.8 13l5.2 5.2c.8.8 1.8 1.2 2.9 1.2H18v3l4-4-4-4v3h-1.1c-.6 0-1.1-.2-1.5-.6L10.2 9.6l1.8-1.8L10.6 5.6zM18 3v3h-1.1c-1.1 0-2.1.4-2.9 1.2l-1.2 1.2 1.4 1.4 1.2-1.2c.4-.4.9-.6 1.5-.6H18v3l4-4-4-4z"/></svg>';
+    return Jukebox.iconSvg(Jukebox.getPlaybackModeIconName(mode));
   },
 
   createPlaybackModeButton: function() {
@@ -462,11 +489,12 @@ Object.assign(window.Jukebox, {
     Jukebox.setupTooltipOnce(speakerBtn, () => window.t('Jukebox.mute', '静音'));
   },
 
+  getGlobalPlayPauseIconName: function() {
+    return (Jukebox.State.isPlaying && !Jukebox.State.isPaused) ? 'media-pause' : 'media-play';
+  },
+
   getGlobalPlayPauseIcon: function() {
-    if (Jukebox.State.isPlaying && !Jukebox.State.isPaused) {
-      return '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
-    }
-    return '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
+    return Jukebox.iconSvg(Jukebox.getGlobalPlayPauseIconName());
   },
 
   updateGlobalTransportControls: function() {
@@ -478,7 +506,7 @@ Object.assign(window.Jukebox, {
         : (Jukebox.State.currentSong && Jukebox.State.isPaused
           ? window.t('Jukebox.resume', '继续')
           : window.t('Jukebox.play', '播放'));
-      playPauseBtn.innerHTML = Jukebox.getGlobalPlayPauseIcon();
+      Jukebox.setButtonIcon(playPauseBtn, Jukebox.getGlobalPlayPauseIconName());
       playPauseBtn.setAttribute('aria-label', label);
       playPauseBtn.removeAttribute('title');
       playPauseBtn.dataset.tooltip = label;
@@ -713,7 +741,7 @@ Object.assign(window.Jukebox, {
       button.classList.add('active');
       button.setAttribute('aria-label', label);
       button.removeAttribute('title');
-      button.innerHTML = Jukebox.getPlaybackModeIcon(mode);
+      Jukebox.setButtonIcon(button, Jukebox.getPlaybackModeIconName(mode));
       Jukebox.refreshTooltip(button);
     });
   },
@@ -773,11 +801,13 @@ Object.assign(window.Jukebox, {
       : window.t('Jukebox.songSortLockTooltipLocked', '歌曲排序已锁定：防止误拖，点击解锁后可拖动歌曲调整顺序');
   },
 
+  // 排序锁：已解锁（点了会锁上）画 unlock，已锁定（点了能拖）画 lock。首页内嵌和独立窗口同一套
+  getSongSortLockIconName: function() {
+    return Jukebox.isSongSortUnlocked() ? 'unlock' : 'lock';
+  },
+
   getSongSortLockIcon: function() {
-    if (Jukebox.isSongSortUnlocked()) {
-      return '<svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M7 10V7a5 5 0 0 1 9.6-1.9l-1.9.8A3 3 0 0 0 9 7v3h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zm0 2v7h10v-7H7zm4 2h2v3h-2v-3z"/></svg>';
-    }
-    return '<svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M7 10V7a5 5 0 0 1 10 0v3h1a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h1zm2 0h6V7a3 3 0 0 0-6 0v3zm-3 2v7h12v-7H6zm5 2h2v3h-2v-3z"/></svg>';
+    return Jukebox.iconSvg(Jukebox.getSongSortLockIconName(), 'nk-icon--xs');
   },
 
   toggleSongSortLock: function(event) {
@@ -803,7 +833,7 @@ Object.assign(window.Jukebox, {
       button.setAttribute('aria-label', label);
       button.removeAttribute('title');
       button.dataset.tooltip = tooltip;
-      button.innerHTML = Jukebox.getSongSortLockIcon();
+      Jukebox.setButtonIcon(button, Jukebox.getSongSortLockIconName(), 'nk-icon--xs');
     });
     scope.querySelectorAll('#jukebox-song-list tr[data-song-id]').forEach((row) => {
       row.draggable = unlocked;

@@ -73,7 +73,7 @@ windowLike._lastSubmittedText = '';
 emit('neko-assistant-turn-start', {
     turnId: 'turn-1',
     requestId: 'request-1',
-    source: 'visible_gemini_bubble'
+    source: 'visible_assistant_bubble'
 });
 assert.equal(latest('neko-assistant-turn-start').detail.userText, '请鼓掌');
 assert.equal(latest('neko-assistant-turn-start').detail.lanlan_name, 'Yui');
@@ -211,7 +211,7 @@ emit('neko-assistant-turn-end', {
     requestId: 'fresh-request'
 });
 
-windowLike._geminiTurnFullText = '(old wave)';
+windowLike._assistantTurnFullText = '(old wave)';
 emit('neko-compact-caption-update', { text: '（鼓掌）' });
 assert.equal(latest('neko-assistant-text-update').detail.text, '（鼓掌）');
 const updateCount = localMessages.filter(function (message) {
@@ -222,12 +222,12 @@ assert.equal(localMessages.filter(function (message) {
     return message.eventName === 'neko-assistant-text-update';
 }).length, updateCount);
 
-windowLike._geminiTurnFullText = 'Okay（挥手）';
+windowLike._assistantTurnFullText = 'Okay（挥手）';
 emit('neko-compact-caption-update');
 assert.equal(latest('neko-assistant-text-update').detail.text, 'Okay（挥手）');
 
 windowLike._turnIsStructured = true;
-windowLike._geminiTurnFullText = 'structured response';
+windowLike._assistantTurnFullText = 'structured response';
 emit('neko-assistant-turn-end', {
     turnId: 'turn-2',
     requestId: 'request-2'
@@ -293,6 +293,20 @@ emit('neko-assistant-emotion-ready', { turnId: 'turn-3', emotion: 'happy' });
 assert.equal(latest('neko-assistant-emotion-ready').detail.emotion, 'happy');
 emit('neko-assistant-speech-cancel', { turnId: 'turn-3', source: 'user_activity' });
 assert.equal(latest('neko-assistant-speech-cancel').detail.source, 'user_activity');
+
+// Rollback caption replays (__replay: true) must NOT re-trigger parenthesized stage motions
+const textUpdatesBeforeReplay = localMessages.filter(function (m) { return m.eventName === 'neko-assistant-text-update'; }).length;
+emit('neko-compact-caption-update', { turnId: 'turn-replay', segmentId: 'seg-1', text: '（挥手）你好', __replay: true });
+assert.equal(
+    localMessages.filter(function (m) { return m.eventName === 'neko-assistant-text-update'; }).length,
+    textUpdatesBeforeReplay
+);
+emit('neko-compact-caption-update', { turnId: 'turn-live', segmentId: 'seg-2', text: '（挥手）你好' });
+assert.equal(
+    localMessages.filter(function (m) { return m.eventName === 'neko-assistant-text-update'; }).length,
+    textUpdatesBeforeReplay + 1
+);
+assert.equal(latest('neko-assistant-text-update').detail.text, '（挥手）');
 
 assert.equal(localMessages.length, broadcastMessages.length);
 assert.equal(broadcastMessages.every(function (message) {

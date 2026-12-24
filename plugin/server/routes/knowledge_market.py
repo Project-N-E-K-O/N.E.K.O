@@ -162,6 +162,18 @@ class KnowledgeSubscribeRequest(BaseModel):
     pack_id: str = Field(pattern=_PACK_ID_PATTERN)
 
 
+class KnowledgeUpdateRequest(KnowledgeSubscribeRequest):
+    """Only constructed by the local confirmation route. Never extends public subscribe."""
+    channel: Literal["stable"] = "stable"
+    install_id: str = Field(min_length=1, max_length=100)
+    installed_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+_update_lock = asyncio.Lock()
+_UPDATE_WAIT_SECONDS = 120.0
+
+
 class KnowledgeUnsubscribeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -312,6 +324,10 @@ async def _main_call(
 @router.post("/subscribe")
 async def subscribe_knowledge_package(payload: KnowledgeSubscribeRequest, token: str = Query(...)):
     _verify_token(token)
+    return _enqueue_subscription(payload)
+
+
+def _enqueue_subscription(payload: KnowledgeSubscribeRequest):
     _cleanup_tasks()
     if payload.package_id in _unsubscribing:
         raise HTTPException(status_code=409, detail={"code": "knowledge_subscription_conflict"})
@@ -323,11 +339,14 @@ async def subscribe_knowledge_package(payload: KnowledgeSubscribeRequest, token:
             and existing.get("channel") == payload.channel
             and existing.get("requested_pack_id") == payload.pack_id
             and existing_id in _task_workers
+            and (not isinstance(payload, KnowledgeUpdateRequest) or existing.get("update") == payload)
         ):
             return {"task_id": existing_id, "status": existing.get("status", "pending")}
         raise HTTPException(status_code=409, detail={"code": "knowledge_subscription_conflict"})
     # An apply left running by a cancelled worker still holds its artifact.
-    if len(_task_workers.keys() | _applies.keys()) >= _MAX_ACTIVE_SUBSCRIPTIONS:
+    active = sum(_tasks.get(key, {}).get("stage") != "waiting"
+                 for key in _task_workers.keys() | _applies.keys())
+    if active >= _MAX_ACTIVE_SUBSCRIPTIONS and not isinstance(payload, KnowledgeUpdateRequest):
         raise HTTPException(
             status_code=429,
             detail={"code": "knowledge_subscription_busy"},
@@ -351,9 +370,12 @@ async def subscribe_knowledge_package(payload: KnowledgeSubscribeRequest, token:
         "version": payload.version,
         "channel": payload.channel,
     }
-    worker = asyncio.create_task(
-        _execute_subscription(task_id, payload), name=f"market-knowledge-{task_id}"
-    )
+    if isinstance(payload, KnowledgeUpdateRequest):
+        _tasks[task_id].update(stage="waiting", update=payload)
+        run = _execute_update(task_id, payload)
+    else:
+        run = _execute_subscription(task_id, payload)
+    worker = asyncio.create_task(run, name=f"market-knowledge-{task_id}")
     _task_workers[task_id] = worker
     _active_package_tasks[payload.package_id] = task_id
     worker.add_done_callback(lambda done, *, task_id=task_id: _subscription_done(task_id, done))
@@ -386,6 +408,16 @@ async def list_knowledge_subscriptions(token: str = Query(...)):
     before handing the artifact over (resolving, downloading).
     """
     _verify_token(token)
+    state = await _installed_subscription_snapshot()
+    state["tasks"] = [
+        _task_summary(task)
+        for task in sorted(_tasks.values(), key=lambda item: item["created_at"], reverse=True)
+    ]
+    return state
+
+
+async def _installed_subscription_snapshot():
+    """Read local installations and imports after the route has verified the token."""
     _cleanup_tasks()
     try:
         payload = await _main_call("GET", "subscriptions")
@@ -404,10 +436,6 @@ async def list_knowledge_subscriptions(token: str = Query(...)):
             item
             for item in payload.get("imports", ())
             if isinstance(item, dict) and _market_subscription(item) is not None
-        ],
-        "tasks": [
-            _task_summary(task)
-            for task in sorted(_tasks.values(), key=lambda item: item["created_at"], reverse=True)
         ],
     }
 
@@ -522,11 +550,76 @@ def _report_in_order(package_id: int, report: Callable[[], Awaitable[Any]], *, n
     )
 
 
+def matches_install(payload: KnowledgeUpdateRequest, pack: dict) -> bool:
+    sub = _market_subscription(pack)
+    return bool(sub and not pack.get("broken") and sub["pack_id"] == payload.pack_id
+                and sub["provider_package_id"] == str(payload.package_id)
+                and sub["remote_id"] == f"knowledge/{payload.package_id}" and sub["channel"] == payload.channel
+                and sub["artifact_sha256"] == payload.installed_sha256 and payload.sha256 != payload.installed_sha256
+                and sub["version"] != payload.version
+                and (pack.get("install_id") or pack.get("installed_at")) == payload.install_id)
+
+
+async def _execute_update(task_id: str, payload: KnowledgeUpdateRequest) -> None:
+    # Reserve all confirmed IDs immediately, but hold only one archive at a time.
+    async with _update_lock:
+        task = _tasks[task_id]
+        try:
+            async with asyncio.timeout(_UPDATE_WAIT_SECONDS):
+                while sum(t.get("stage") != "waiting" for k, t in _tasks.items()
+                          if k in _task_workers or k in _applies) >= _MAX_ACTIVE_SUBSCRIPTIONS:
+                    await _sleep(0.5)
+            # Count this worker against the limit before the snapshot yields to /subscribe.
+            task["stage"] = "pending"
+            state = await _main_call("GET", "subscriptions")
+            if state.get("ok") is not True or not isinstance(state.get("installed"), list):
+                reason = str(state.get("reason") or "knowledge_unavailable")
+                raise _TaskError(reason, "Cannot read knowledge subscriptions",
+                                 retryable=state.get("retryable", reason in _BUSY_REASONS))
+            if not any(matches_install(payload, p) for p in state["installed"]):
+                raise _TaskError("pack_changed", "原安装已变更")
+            await _execute_subscription(task_id, payload)
+            # Handoff is not activation. Wait for this import to settle before
+            # the next download. Memory owns the job even if this worker exits.
+            job_id = (task.get("result") or {}).get("job_id")
+            async with asyncio.timeout(_UPDATE_WAIT_SECONDS):
+                delay = 1.0
+                while job_id:
+                    # Losing contact with Main or Memory does not mean the import finished.
+                    try:
+                        state = await _main_call("GET", "subscriptions")
+                    except _TaskError as exc:
+                        if not exc.retryable:
+                            raise
+                        state = {}
+                    imports = state.get("imports") if state.get("ok") is True else None
+                    if isinstance(imports, list) and not any(
+                            j.get("job_id") == job_id and j["state"] in _UNDERWAY_STATES for j in imports):
+                        break
+                    await _sleep(delay)
+                    delay = min(8.0, delay * 2)
+        except TimeoutError:
+            # Free the queue, never cancel Memory's write or infer success from a timeout.
+            if task["completed_at"] is None:
+                _fail(task, "knowledge_subscription_busy", "知识库订阅繁忙", retryable=True)
+        except _TaskError as exc:
+            if task["completed_at"] is None:
+                _fail(task, exc.code, exc.message, retryable=exc.retryable)
+        except Exception as exc:
+            logger.exception("knowledge update task failed: {}", type(exc).__name__)
+            if task["completed_at"] is None:
+                _fail(task, "internal_error", "知识包更新失败", retryable=False)
+
+
 async def _execute_subscription(task_id: str, payload: KnowledgeSubscribeRequest) -> None:
     task = _tasks[task_id]
     try:
         _stage(task, "resolving", 0.05, "正在读取市场版本信息")
         descriptor = await _fetch_version_descriptor(payload)
+        if isinstance(payload, KnowledgeUpdateRequest) and (
+                descriptor.artifacts.knowledge.sha256 != payload.sha256
+                or descriptor.remote_id != f"knowledge/{payload.package_id}"):
+            raise _TaskError("pack_changed", "发布版本已变更")
         task["resolved_pack_id"] = descriptor.pack_id
         _stage(task, "downloading", 0.15, "正在下载知识包")
         raw = await _download_verified_artifact(descriptor.artifacts.knowledge)
@@ -553,11 +646,14 @@ async def _execute_subscription(task_id: str, payload: KnowledgeSubscribeRequest
             message="知识包已交给本地知识库，正在导入",
             completed_at=time.time(),
         )
-        _report_in_order(
-            descriptor.package_id,
-            lambda: _report_subscription_best_effort(descriptor, result),
-            name=f"market-knowledge-report-{task_id}",
-        )
+        # Updating an existing installation is not a new subscription. Staging
+        # alone cannot tell the market that a different version was activated.
+        if not isinstance(payload, KnowledgeUpdateRequest):
+            _report_in_order(
+                descriptor.package_id,
+                lambda: _report_subscription_best_effort(descriptor, result),
+                name=f"market-knowledge-report-{task_id}",
+            )
     except asyncio.CancelledError:
         if task.get("completed_at") is None:
             _mark_cancelled(task)
@@ -595,7 +691,7 @@ async def _apply_with_retry(
 
 async def _shielded_apply(task_id: str, subscription: dict[str, str], raw: bytes) -> dict[str, Any]:
     apply = asyncio.create_task(
-        _apply_subscription(subscription, raw), name=f"market-knowledge-apply-{task_id}"
+        _apply_subscription(subscription, raw, _tasks[task_id].get("update")), name=f"market-knowledge-apply-{task_id}"
     )
     _applies[task_id] = apply
 
@@ -610,7 +706,8 @@ async def _shielded_apply(task_id: str, subscription: dict[str, str], raw: bytes
     return await asyncio.shield(apply)
 
 
-async def _apply_subscription(subscription: dict[str, str], raw: bytes) -> dict[str, Any]:
+async def _apply_subscription(subscription: dict[str, str], raw: bytes,
+                              update: KnowledgeUpdateRequest | None = None) -> dict[str, Any]:
     try:
         return await _main_call(
             "POST",
@@ -618,6 +715,7 @@ async def _apply_subscription(subscription: dict[str, str], raw: bytes) -> dict[
             data={
                 "protocol_version": str(SUBSCRIPTION_PROTOCOL_VERSION),
                 "subscription": json.dumps(subscription, separators=(",", ":"), sort_keys=True),
+                **({"install_id": update.install_id, "installed_sha256": update.installed_sha256} if update else {}),
             },
             files={"pack": ("pack" + _ARTIFACT_SUFFIX, raw, "application/zip")},
         )

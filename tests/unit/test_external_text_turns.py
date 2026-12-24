@@ -3823,6 +3823,81 @@ async def test_image_description_item_cannot_ack_external_asr_item():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("announcement", ["late", "missing", "live_named", "live_idless", "live_missing"])
+async def test_external_asr_prepares_behind_a_pending_tool_announcement(announcement):
+    from tests.unit.test_realtime_tool_ownership import _QueueSocket, _no_server_vad_client
+
+    client = _no_server_vad_client()
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    arbiter = client._ensure_response_arbiter()
+    send = socket.send
+    cancelled = asyncio.Event()
+
+    async def race_first_item(payload):
+        await send(payload)
+        if len(socket.sent) == 1:
+            arbiter.notify_server_vad_response_pending()
+        elif socket.sent[-1]["type"] == "response.cancel":
+            cancelled.set()
+
+    socket.send = race_first_item
+    submit = prepare = None
+    try:
+        async with asyncio.timeout(8):
+            # The item and server VAD can each produce an announcement.
+            with pytest.raises(RuntimeError, match="pending server VAD"):
+                await client._send_tool_result_openai_realtime(
+                    ToolResult("query", "lookup", "ok"), owner=client._capture_tool_task_owner(socket),
+                )
+            first = {"response": {} if announcement == "live_idless" else {"id": "first"}}
+            late = {"response": {"id": "late"}}
+            arbiter.notify_response_created(first)
+            live = announcement.startswith("live_")
+            if not live:
+                arbiter.notify_response_terminal(first)
+            assert arbiter._handoff_item_pending and not arbiter.server_vad_response_pending
+
+            prepare = asyncio.create_task(client.prepare_external_voice_turn(turn_id="new"))
+            if live:
+                # A real reply still needs interruption, even without an ID.
+                await cancelled.wait()
+                arbiter.notify_response_terminal(first)
+                if announcement != "live_missing":
+                    arbiter.notify_response_created(late)
+                    arbiter.notify_response_terminal(late)
+            assert await prepare is False  # Same connection.
+            assert cancelled.is_set() is live
+            assert client._external_voice_turn_pause_id == "new"
+            submit = asyncio.create_task(client.submit_external_voice_turn("Next question", turn_id="new"))
+            if not live or announcement == "live_missing":
+                # Preparing input must not allow it to steal the late reply.
+                await _wait_for_arbiter_source(arbiter, "external_asr")
+                assert not submit.done() and len(socket.sent) == 1 + int(live)
+                if announcement == "late":
+                    arbiter.notify_response_created(late)
+                    assert arbiter.response_source_for("late") is None
+                    arbiter.notify_response_terminal(late)
+                else:
+                    arbiter._server_vad_pending_handle.cancel()
+                    arbiter._server_vad_pending_expired()
+
+            await submit
+            assert socket.sent[-1]["item"]["role"] == "user"
+            reply = {"response": {"id": "next"}}
+            arbiter.notify_response_created(reply)
+            assert arbiter.response_source_for("next") == "external_asr"
+            arbiter.notify_response_terminal(reply)
+            await arbiter.wait_until_idle(timeout=1)
+    finally:
+        for task in (prepare, submit):
+            if task is not None and not task.done():
+                task.cancel()
+        await arbiter.shutdown()
+        await asyncio.gather(*(t for t in (prepare, submit) if t is not None), return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_prepare_external_voice_turn_failure_reopens_dispatch_gate():
     async def send(_event):
         raise AssertionError("preparation failure must not dispatch work")
@@ -4587,27 +4662,74 @@ def test_every_bounded_wait_is_measured_or_says_why_not():
     # absence for whatever was missed, which reads exactly like "nothing came
     # close" — the failure mode that made a torn-down connection render as
     # "worst 1.5% OK".
-    import re
+    import ast
     from pathlib import Path
+
+    def _is_wait_call(node: ast.AST) -> bool:
+        if not isinstance(node, ast.Call):
+            return False
+        func = node.func
+        if not isinstance(func, ast.Attribute):
+            return False
+        if func.attr not in ("wait_for", "wait"):
+            return False
+        target = func.value
+        if isinstance(target, ast.Name) and target.id == "asyncio":
+            return True
+        if isinstance(target, ast.Attribute) and target.attr == "asyncio":
+            return True
+        return False
+
+    def _with_enters_report_wait_margin(node: ast.AST) -> bool:
+        if not isinstance(node, (ast.With, ast.AsyncWith)):
+            return False
+        for item in node.items:
+            ctx = item.context_expr
+            if isinstance(ctx, ast.Call):
+                fn = ctx.func
+                if isinstance(fn, ast.Attribute) and fn.attr == "_report_wait_margin":
+                    return True
+                if isinstance(fn, ast.Name) and fn.id == "_report_wait_margin":
+                    return True
+        return False
 
     # Explicit UTF-8: Windows CI defaults to cp1252, so Chinese comments in repository source
     # would break this guard with UnicodeDecodeError (local GBK-capable defaults hide it).
-    source = Path(
-        "main_logic/omni_realtime_client/_response_arbiter.py"
-    ).read_text(encoding="utf-8")
-    lines = source.splitlines()
+    arbiter_dir = Path("main_logic/omni_realtime_client")
+    arbiter_files = [
+        arbiter_dir / "_response_arbiter.py",
+        *sorted(arbiter_dir.glob("_arbiter_*.py")),
+    ]
     unmeasured = []
-    for index, line in enumerate(lines, 1):
-        if "def " in line:
-            continue
-        if "asyncio.wait_for(" not in line and not re.search(r"asyncio\.wait\(", line):
-            continue
-        window = "\n".join(lines[max(0, index - 9) : index])
-        measured = "_report_wait_margin" in window
-        excused = "Deliberately NOT wrapped" in window or "Unbounded on purpose" in window
-        if not measured and not excused:
-            unmeasured.append(f"{index}: {line.strip()[:60]}")
+    scanned_waits = 0
+    for path in arbiter_files:
+        source = path.read_text(encoding="utf-8")
+        lines = source.splitlines()
+        tree = ast.parse(source, filename=str(path))
+        parents: dict[ast.AST, ast.AST] = {}
+        for parent in ast.walk(tree):
+            for child in ast.iter_child_nodes(parent):
+                parents[child] = parent
 
+        for node in ast.walk(tree):
+            if not _is_wait_call(node):
+                continue
+            scanned_waits += 1
+            measured = False
+            cur: ast.AST | None = node
+            while cur is not None:
+                if _with_enters_report_wait_margin(cur):
+                    measured = True
+                    break
+                cur = parents.get(cur)
+            lineno = getattr(node, "lineno", 1)
+            window = "\n".join(lines[max(0, lineno - 9) : lineno])
+            excused = "Deliberately NOT wrapped" in window or "Unbounded on purpose" in window
+            if not measured and not excused:
+                line = lines[lineno - 1] if 0 < lineno <= len(lines) else ""
+                unmeasured.append(f"{path.name}:{lineno}: {line.strip()[:60]}")
+
+    assert scanned_waits > 0, "expected bounded waits across response arbiter modules"
     assert unmeasured == [], (
         "every bounded wait needs `_report_wait_margin` or a written reason; "
         f"these have neither: {unmeasured}"

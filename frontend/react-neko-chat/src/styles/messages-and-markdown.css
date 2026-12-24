@@ -1,0 +1,1033 @@
+.message-list-shell {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+}
+
+.message-list {
+  height: 100%;
+  overflow: auto;
+  padding: 50px 24px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  scrollbar-width: none;
+  border-radius: var(--nts-chat-panel-radius, 0);
+  corner-shape: var(--chat-theme-corner-shape, round);
+  background-color: color-mix(in srgb, var(--nts-chat-panel-bg, var(--nts-panel-bg, transparent)) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent);
+  background-image: var(--chat-theme-panel-corners, none), var(--chat-theme-panel-sheen, none),
+    var(--chat-theme-panel-tint, none), var(--nts-chat-panel-gradient, none);
+  box-shadow: var(--chat-theme-panel-decoration, var(--chat-theme-panel-shadow, var(--chat-theme-edge-glow, none)));
+  backdrop-filter: var(--nts-panel-glass-blur, none);
+}
+
+.message-list::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+.message-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.message-list::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
+.message-list-scroll-thumb {
+  position: absolute;
+  top: 0;
+  right: 7px;
+  width: 4px;
+  min-height: 28px;
+  border-radius: 999px;
+  background: var(--nts-scrollbar-thumb, rgba(140, 152, 172, 0.38));
+  opacity: 0;
+  pointer-events: none;
+  z-index: 3;
+  transition: opacity 0.16s ease;
+}
+
+.message-list-shell::after {
+  content: var(--chat-theme-scroll-track-content, none);
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 7px;
+  width: 4px;
+  border-radius: 999px;
+  background: var(--nts-scrollbar-track, transparent);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .message-list-shell::before {
+    content: var(--chat-theme-glow-content, none);
+    position: absolute;
+    inset: 0;
+    border-radius: var(--nts-chat-panel-radius, 0);
+    box-shadow: var(--chat-theme-edge-glow, none);
+    pointer-events: none;
+    animation: var(--chat-theme-glow-animation, none) var(--nts-panel-glow-speed, 3.2s) ease-in-out infinite alternate;
+  }
+
+  .message-list-shell > .message-list {
+    --chat-theme-static-panel-shadow: var(--chat-theme-panel-depth), var(--chat-theme-animated-panel-shadow);
+    box-shadow: var(--chat-theme-static-panel-shadow, var(--chat-theme-animated-panel-shadow,
+      var(--chat-theme-panel-decoration, var(--chat-theme-panel-shadow, var(--chat-theme-edge-glow, none)))));
+  }
+}
+
+@keyframes neko-package-glow {
+  from { opacity: calc(1 - var(--nts-panel-glow-pulse, 0)); }
+  to { opacity: 1; }
+}
+
+.message-list-scroll-thumb[data-message-list-scrollbar-visible="true"] {
+  opacity: 1;
+}
+
+.message-empty-state {
+  margin: auto;
+  padding: 10px 14px;
+  border-radius: 999px;
+  color: #6f7d91;
+  background: rgba(131, 148, 175, 0.14);
+  font-size: 0.78rem;
+}
+
+.message-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+/* 消息气泡进场动效 */
+@keyframes slideFromLeft {
+  from { opacity: 0; transform: translateX(-14px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+@keyframes slideFromRight {
+  from { opacity: 0.5; transform: translateX(8px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+
+.message-row-user {
+  justify-content: flex-end;
+  animation: slideFromRight 0.15s ease-out both;
+}
+
+.message-row-assistant {
+  justify-content: flex-start;
+  animation: slideFromLeft 0.25s ease-out both;
+}
+
+.message-row[data-guide-message="true"] {
+  animation: none !important;
+}
+
+.message-row-user .avatar {
+  order: 2;
+}
+
+.message-row-user .message-stack {
+  align-items: flex-end;
+}
+
+.avatar {
+  width: 28px;
+  height: 28px;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.avatar-placeholder {
+  opacity: 0;
+}
+
+.avatar-image {
+  object-fit: cover;
+  overflow: hidden;
+}
+
+.avatar-assistant {
+  color: #fff;
+  background: linear-gradient(135deg, #46a0ff 0%, #2f69df 100%);
+}
+
+.avatar-user {
+  color: #1f2329;
+  background: linear-gradient(135deg, #e6edf8 0%, #d8e2f2 100%);
+}
+
+.avatar-tool {
+  color: #fff;
+  background: linear-gradient(135deg, #65748d 0%, #8798b6 100%);
+}
+
+.message-stack {
+  max-width: min(86%, 320px);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.message-reactions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border: 1px solid rgba(94, 142, 192, 0.24);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.86);
+  font-size: 0.92rem;
+  line-height: 1.3;
+  pointer-events: none;
+  user-select: none;
+}
+
+.compact-export-history-message:has(> .message-reactions),
+.compact-export-preview-message:has(> .message-reactions) {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.compact-export-history-message > .message-reactions {
+  transform: translateX(var(--compact-history-stagger-x, 0px)) rotate(var(--compact-history-rotate, 0deg));
+}
+
+.compact-export-history-anchor[data-compact-export-history-visibility="open"] .compact-export-history-message > .message-reactions {
+  animation: compact-history-message-enter 0.26s cubic-bezier(0.2, 0.78, 0.34, 1) both;
+  animation-delay: var(--compact-history-enter-delay, 0ms);
+}
+
+.compact-export-history-anchor[data-compact-export-history-visibility="closing"] .compact-export-history-message > .message-reactions {
+  animation: compact-history-message-exit 0.2s ease-in both;
+  animation-delay: var(--compact-history-exit-delay, 0ms);
+}
+
+[data-theme="dark"] .message-reactions {
+  border-color: rgba(125, 185, 231, 0.32);
+  background: rgba(36, 49, 67, 0.9);
+}
+
+.message-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #7e899a;
+  font-size: 0.72rem;
+}
+
+.message-author {
+  font-weight: 600;
+  color: #596579;
+}
+
+.message-bubble {
+  min-width: 0;
+  max-width: 100%;
+  padding: 9px 11px;
+  border-radius: var(--nts-bubble-radius, 8px 16px 16px 16px);
+  box-shadow: inset 0 0 0 var(--chat-theme-bubble-border-width, 1px) var(--chat-theme-bubble-border, transparent),
+    0 5px 14px rgba(53, 72, 104, 0.05);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.message-bubble-assistant {
+  --chat-theme-bubble-border: var(--nts-ai-bubble-border, var(--nts-glass-rim));
+  --chat-theme-bubble-border-width: var(--nts-ai-bubble-border-width);
+  --chat-theme-markdown-text: var(--nts-ai-bubble-text);
+  background: var(--chat-theme-bubble-veil,
+    var(--chat-theme-bubble-tint, none), var(--nts-ai-bubble-gradient, none), var(--nts-ai-bubble-bg, #fff));
+  color: var(--nts-ai-bubble-text, #273042);
+}
+
+.message-bubble-user {
+  --chat-theme-bubble-border: var(--nts-user-bubble-border, var(--nts-glass-rim));
+  --chat-theme-bubble-border-width: var(--nts-user-bubble-border-width);
+  --chat-theme-markdown-text: var(--nts-user-bubble-text);
+  border-radius: var(--nts-bubble-radius, 16px 8px 16px 16px);
+  color: var(--nts-user-bubble-text, #142033);
+  background: var(--chat-theme-bubble-veil,
+    var(--chat-theme-bubble-tint, none), var(--nts-user-bubble-gradient, none),
+    var(--nts-user-bubble-bg, linear-gradient(135deg, #b9d6ff 0%, #d4e7ff 100%)));
+}
+
+:is(.message-bubble-assistant, .message-bubble-user) {
+  backdrop-filter: var(--chat-theme-bubble-filter, var(--nts-bubble-glass-filter, none));
+}
+
+:root[data-neko-theme-scrolling] :is(.chat-body, .message-list, .message-bubble-assistant, .message-bubble-user) {
+  backdrop-filter: none;
+}
+
+.message-bubble-tool {
+  --chat-theme-markdown-text: var(--nts-tool-bubble-text);
+  background: var(--nts-tool-bubble-bg, linear-gradient(180deg, #f8fafc 0%, #edf2f8 100%));
+  color: var(--nts-tool-bubble-text, #2b3a50);
+}
+
+.message-bubble-system {
+  background: rgba(131, 148, 175, 0.14);
+  color: #607086;
+}
+
+.message-block {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* 流式文字分块渐现 — 每批新文本整体淡入，参考 ChatGPT / Claude.ai */
+@keyframes textChunkReveal {
+  from { opacity: 0.85; }
+  to   { opacity: 1; }
+}
+
+@keyframes bubbleFloat {
+  0%, 100% { transform: translateY(0) scale(var(--composer-icon-bubble-scale, 1)); }
+  50% { transform: translateY(-7px) scale(var(--composer-icon-bubble-scale, 1)); }
+}
+
+@keyframes bubblePopoverAppear {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) translateY(12px) scale(0.68);
+  }
+
+  70% {
+    opacity: 1;
+    transform: translateX(-50%) translateY(-2px) scale(1.05);
+  }
+
+  100% {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+.text-chunk-reveal {
+  animation: textChunkReveal 0.18s ease-out;
+}
+
+.message-row[data-guide-message="true"] .text-chunk-reveal {
+  animation: none !important;
+}
+
+.message-block-text {
+  white-space: pre-wrap;
+  font-size: var(--nts-font-size, inherit);
+  line-height: var(--nts-line-height, inherit);
+}
+
+.message-bubble :is(.message-block-text, .message-block-markdown) {
+  background-image: var(--nts-text-gradient, none);
+  background-clip: text;
+  -webkit-text-fill-color: var(--chat-theme-gradient-text, currentColor);
+}
+
+.message-bubble .message-block-markdown :is(a, code, pre, th, .message-code-block) {
+  -webkit-text-fill-color: currentColor;
+}
+
+@media (forced-colors: active) {
+  .message-bubble :is(.message-block-text, .message-block-markdown) {
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+
+.message-block-text,
+.message-block-markdown,
+.composer-input {
+  font-family: var(--nts-font-family, var(--neko-chat-content-font));
+  font-weight: 500;
+  font-synthesis: weight;
+}
+
+.compact-export-history-anchor.is-theater-history .compact-export-history-check {
+  display: none;
+}
+
+.compact-theater-history-header {
+  min-height: 38px;
+  padding: 7px 10px;
+  border-bottom: 1px solid rgba(66, 154, 202, 0.16);
+  color: var(--neko-text-muted, #6f8796);
+  font-size: 12px;
+}
+
+.compact-theater-history-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.compact-theater-history-header-row span {
+  flex: 1 1 120px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compact-theater-history-header button {
+  min-height: 30px;
+  flex: 0 0 auto;
+  padding: 0 10px;
+  border: 1px solid rgba(214, 95, 109, 0.24);
+  border-radius: 999px;
+  color: #bd5360;
+  background: rgba(214, 95, 109, 0.08);
+  cursor: pointer;
+  /* 父级历史面板默认不接收鼠标，按钮需要显式恢复点击并退出桌面窗口拖拽区。 */
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.compact-theater-history-header button:focus-visible {
+  outline: 2px solid rgba(23, 167, 255, 0.62);
+  outline-offset: 2px;
+}
+
+.compact-theater-history-error {
+  margin-top: 6px;
+  color: #bd5360;
+  line-height: 1.45;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-shell[data-theater-active="true"] *,
+  .app-shell[data-theater-active="true"] *::before,
+  .app-shell[data-theater-active="true"] *::after {
+    scroll-behavior: auto;
+  }
+}
+
+.message-block-markdown {
+  min-width: 0;
+  font-size: var(--nts-font-size, 0.94rem);
+  line-height: var(--nts-line-height, 1.58);
+}
+
+.message-block-markdown> :first-child {
+  margin-top: 0;
+}
+
+.message-block-markdown> :last-child {
+  margin-bottom: 0;
+}
+
+.message-block-markdown p,
+.message-block-markdown ul,
+.message-block-markdown ol,
+.message-block-markdown blockquote,
+.message-block-markdown pre,
+.message-block-markdown table,
+.message-block-markdown hr {
+  margin: 0 0 0.72rem;
+}
+
+.message-block-markdown h1,
+.message-block-markdown h2,
+.message-block-markdown h3,
+.message-block-markdown h4,
+.message-block-markdown h5,
+.message-block-markdown h6 {
+  margin: 0 0 0.58rem;
+  line-height: 1.3;
+  color: var(--chat-theme-markdown-text, #1f2c42);
+}
+
+.message-block-markdown h1 {
+  font-size: 1.14rem;
+}
+
+.message-block-markdown h2 {
+  font-size: 1.06rem;
+}
+
+.message-block-markdown h3,
+.message-block-markdown h4,
+.message-block-markdown h5,
+.message-block-markdown h6 {
+  font-size: 0.98rem;
+}
+
+.message-block-markdown ul,
+.message-block-markdown ol {
+  padding-left: 1.2rem;
+}
+
+.message-block-markdown li+li {
+  margin-top: 0.22rem;
+}
+
+.message-block-markdown blockquote {
+  padding: 0.2rem 0 0.2rem 0.85rem;
+  border-left: 3px solid rgba(79, 115, 176, 0.28);
+  color: var(--chat-theme-markdown-text, #55657d);
+}
+
+.message-block-markdown a {
+  color: var(--nts-link, var(--chat-theme-markdown-text, #2f68df));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  word-break: break-all;
+}
+
+.chat-window ::selection {
+  background-color: var(--nts-highlight, Highlight);
+}
+
+.message-markdown-inline-code,
+.message-block-markdown :not(pre)>code {
+  padding: 0.12rem 0.35rem;
+  border-radius: 6px;
+  background: var(--nts-code-bg, rgba(91, 111, 145, 0.12));
+  color: var(--nts-code-text, var(--chat-theme-markdown-text, #22324d));
+  font-family: "SFMono-Regular", "Consolas", "Liberation Mono", monospace;
+  font-size: 0.84em;
+}
+
+.message-code-block {
+  --chat-theme-markdown-text: initial;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid rgba(107, 125, 154, 0.16);
+  background: var(--nts-code-bg, linear-gradient(180deg, rgba(241, 245, 251, 0.98), rgba(233, 238, 247, 0.98)));
+}
+
+.message-code-language {
+  padding: 0.45rem 0.75rem;
+  border-bottom: 1px solid rgba(107, 125, 154, 0.14);
+  color: var(--nts-code-text, #607086);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.message-markdown-pre {
+  margin: 0;
+  padding: 0.8rem 0.9rem;
+  overflow: auto;
+  color: var(--nts-code-text, #1f2c42);
+  font-family: "SFMono-Regular", "Consolas", "Liberation Mono", monospace;
+  font-size: 0.8rem;
+  line-height: 1.55;
+}
+
+.message-markdown-pre code {
+  display: block;
+  min-width: max-content;
+  background: transparent;
+}
+
+.message-block-markdown table {
+  display: block;
+  width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.message-block-markdown th,
+.message-block-markdown td {
+  padding: 0.42rem 0.58rem;
+  border: 1px solid rgba(111, 129, 158, 0.16);
+  text-align: left;
+  vertical-align: top;
+}
+
+.message-block-markdown th {
+  --chat-theme-markdown-text: initial;
+  color: #233147;
+  font-weight: 700;
+  background: rgba(238, 243, 251, 0.92);
+}
+
+.message-block-markdown hr {
+  border: 0;
+  border-top: 1px solid rgba(111, 129, 158, 0.18);
+}
+
+.message-block-markdown .katex {
+  font-size: 1.02em;
+}
+
+.message-block-markdown .katex-display {
+  margin: 0.85rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.18rem 0.08rem;
+}
+
+.message-block-image {
+  position: relative;
+  margin: 0;
+  max-width: 280px;
+  overflow: hidden;
+  border-radius: var(--nts-card-radius, 12px);
+  background: var(--nts-image-bg, transparent);
+}
+
+.message-block-image img {
+  display: block;
+  width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+
+.message-block-image img[data-neko-image-load-failed-sticker="true"] {
+  height: auto;
+  object-fit: contain;
+  background: #fff;
+}
+
+.message-block.message-block-image.message-block-image-interactive {
+  min-width: 40px;
+  min-height: 40px;
+}
+
+.message-image-save {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 50%;
+  background: rgba(24, 32, 48, 0.7);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+  color: #fff;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.message-block-image:hover .message-image-save,
+.message-image-save:hover,
+.message-image-save:focus-visible,
+.message-image-save[aria-busy="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.message-image-save .message-image-save-icon {
+  display: block;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
+
+.message-image-save:hover:not([aria-disabled="true"]) {
+  background: rgba(24, 32, 48, 0.9);
+}
+
+.message-image-save:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -4px;
+}
+
+.message-image-save[aria-disabled="true"] {
+  cursor: default;
+}
+
+.message-image-save-spinner {
+  animation: message-image-save-spin 0.9s linear infinite;
+}
+
+@keyframes message-image-save-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .message-block.message-block-image.message-block-image-interactive {
+    min-width: 48px;
+    min-height: 48px;
+  }
+
+  .message-image-save {
+    top: 6px;
+    right: 6px;
+    width: 36px;
+    height: 36px;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-image-save {
+    transition: none;
+  }
+
+  .message-image-save-spinner {
+    animation: none;
+  }
+}
+
+.message-image-save-error {
+  margin: 6px 0 0;
+  max-width: 280px;
+  color: #b42318;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* ── 用户发送的表情包消息块（无框浮显 + 悬停/聚焦显示极简标签） ── */
+.message-block-sticker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 2px;
+  width: 96px;
+  height: 96px;
+  border-radius: var(--nk-r-ctl, 14px);
+  outline: none;
+  transition: transform var(--nk-t-fast, 160ms) var(--nk-ease, ease);
+}
+
+.message-block-sticker:hover,
+.message-block-sticker:focus-visible {
+  transform: translateY(-2px) scale(1.03);
+}
+
+.message-block-sticker:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+.message-sticker-frame {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: inherit;
+  filter: drop-shadow(0 4px 10px color-mix(in srgb, var(--nk-ink, #1b2430) 14%, transparent));
+}
+
+.message-sticker-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+}
+
+.message-sticker-caption {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  transform: translate(-50%, 4px);
+  max-width: calc(100% + 12px);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--nk-surface, #ffffff) 92%, transparent);
+  border: 1px solid var(--nk-line-strong, color-mix(in srgb, var(--nk-ink, #1b2430) 16%, transparent));
+  color: var(--nk-ink, inherit);
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: var(--nk-shadow-1, 0 2px 8px rgba(0, 0, 0, .08));
+  transition: opacity var(--nk-t-fast, 160ms) ease, transform var(--nk-t-fast, 160ms) var(--nk-ease, ease);
+}
+
+.message-block-sticker:hover .message-sticker-caption,
+.message-block-sticker:focus-visible .message-sticker-caption {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+@media (hover: none) {
+  .message-sticker-caption {
+    opacity: .92;
+    transform: translate(-50%, 0);
+  }
+}
+
+.message-block-sticker--fallback {
+  width: auto;
+  height: auto;
+  padding: 6px 10px;
+  border-radius: var(--nk-r-row, 10px);
+  background: color-mix(in srgb, var(--nk-surface-soft, #f3f6fb) 88%, transparent);
+  border: 1px solid var(--nk-line, color-mix(in srgb, var(--nk-ink, #1b2430) 12%, transparent));
+  color: var(--nk-ink-2, inherit);
+  font-size: 12px;
+}
+
+.message-bubble-sticker-only {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  padding: 2px 0 !important;
+  display: inline-flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.message-item.user .message-bubble-sticker-only {
+  justify-content: flex-end;
+}
+
+.message-bubble-sticker-only.message-bubble-sticker-multi .message-block-sticker {
+  width: 76px;
+  height: 76px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-block-sticker,
+  .message-sticker-caption {
+    transition: none;
+  }
+}
+
+[data-theme="dark"] .message-image-save-error {
+  color: #ffb4ab;
+}
+
+.message-block-link {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  width: 100%;
+  min-width: min(220px, 100%);
+  max-width: 100%;
+  padding: 10px;
+  border-radius: var(--nts-card-radius, 12px);
+  color: inherit;
+  text-decoration: none;
+  background: rgba(248, 250, 252, 0.85);
+  border: 1px solid rgba(123, 139, 166, 0.15);
+}
+
+.message-link-thumb {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 10px;
+  background: rgba(220, 228, 240, 0.9);
+}
+
+.message-link-thumb img {
+  display: block;
+  width: 100%;
+  height: 132px;
+  object-fit: cover;
+}
+
+.message-link-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.message-link-title {
+  font-weight: 700;
+  color: #233147;
+}
+
+.message-link-description {
+  color: #64748b;
+  font-size: 0.82rem;
+}
+
+.message-link-url {
+  color: var(--nts-link, #4e6ea8);
+  font-size: 0.78rem;
+}
+
+.message-block-status {
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 0.78rem;
+}
+
+.message-block-status.tone-info {
+  color: var(--nts-status-text, #28589d);
+  background: var(--nts-status-bg, rgba(70, 129, 227, 0.12));
+}
+
+.message-block-status.tone-success {
+  color: var(--nts-status-text, #236845);
+  background: var(--nts-status-bg, rgba(48, 161, 100, 0.12));
+}
+
+.message-block-status.tone-warning {
+  color: var(--nts-status-text, #9a6008);
+  background: var(--nts-status-bg, rgba(235, 168, 52, 0.16));
+}
+
+.message-block-status.tone-error {
+  color: var(--nts-status-text, #a63a3a);
+  background: var(--nts-status-bg, rgba(223, 91, 91, 0.14));
+}
+
+.message-block-buttons,
+.message-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.message-action-button {
+  min-height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: filter 120ms ease, background 120ms ease;
+}
+
+.message-action-button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.message-action-button.variant-primary {
+  color: #fff;
+  background: linear-gradient(135deg, #2f68df 0%, #4a89ff 100%);
+}
+
+.message-action-button.variant-secondary {
+  color: #29405f;
+  background: rgba(104, 127, 165, 0.14);
+}
+
+.message-action-button.variant-danger {
+  color: #9f3030;
+  background: rgba(223, 91, 91, 0.14);
+}
+
+.message-action-button:hover:not(:disabled) {
+  filter: brightness(1.04);
+}
+
+.message-delivery {
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: #2c65d4;
+  background: rgba(44, 101, 212, 0.1);
+  font-size: 0.72rem;
+}
+
+.message-delivery-failed {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #a63a3a;
+  background: rgba(223, 91, 91, 0.12);
+}
+
+.message-row-system {
+  justify-content: center;
+}
+
+.system-chip-source {
+  flex: none;
+  font-size: 11px;
+  letter-spacing: .02em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  opacity: .7;
+  align-self: flex-start;
+  margin-top: 1px;
+}
+
+.system-chip {
+  max-width: min(82%, 640px);
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid rgba(74, 99, 135, 0.24);
+  border-radius: 999px;
+  font-size: 0.74rem;
+  color: var(--nts-chip-text, #2f435e);
+  background: var(--nts-chip-bg, rgba(242, 246, 252, 0.96));
+  box-shadow: 0 8px 20px rgba(31, 55, 89, 0.14);
+}
+
+.system-chip-time {
+  color: #536983;
+}
+
+.system-chip-content {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.system-chip .message-block {
+  min-width: auto;
+}
+
+/* 纯文本块（串门台词、日记预览）逐字显示：确认写入的就是这些字节，换行与连续空格不能被系统消息样式折叠 */
+.system-chip .message-block-text.message-block-text-plain {
+  white-space: pre-wrap;
+}
+
+.system-chip .message-block-text {
+  white-space: normal;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.system-chip .message-block-markdown {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* 深话题预告气泡：她"有想聊的话题"的前端专属提示，斜体 + 特殊强调色，
+   与普通 system-chip 区分。纯前端展示，不进 LLM 上下文。 */
+.topic-hint-chip {
+  max-width: min(82%, 640px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-style: italic;
+  color: #7d5fc4;
+  background: rgba(130, 105, 205, 0.12);
+  border: 1px solid rgba(130, 105, 205, 0.22);
+}
+
+.topic-hint-chip-text {
+  white-space: normal;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -52,7 +52,7 @@ def _install_mock_env(
     handler,
     *,
     nekopower_enabled: bool = True,
-    lanlan_name: str = "Xiao8",
+    character_name: str = "Xiao8",
     managers: dict[str, object] | None = None,
 ) -> httpx.AsyncClient:
     monkeypatch.delenv("NEKO_ACTIVITY_TRACKER_REMOTE", raising=False)
@@ -68,9 +68,9 @@ def _install_mock_env(
     monkeypatch.setattr(
         agent_router_module,
         "get_session_manager",
-        lambda: managers if managers is not None else {lanlan_name: _DummyManager(nekopower_enabled)},
+        lambda: managers if managers is not None else {character_name: _DummyManager(nekopower_enabled)},
     )
-    monkeypatch.setattr(agent_router_module, "get_config_manager", lambda: _DummyConfig(lanlan_name))
+    monkeypatch.setattr(agent_router_module, "get_config_manager", lambda: _DummyConfig(character_name))
     return client
 
 

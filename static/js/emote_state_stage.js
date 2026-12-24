@@ -1434,7 +1434,9 @@
                 const remove = document.createElement('button');
                 remove.type = 'button';
                 remove.className = 'st-bound-chip-x';
-                remove.textContent = '×';
+                // 解除绑定：登记表 x
+                if (window.NekoIcons) remove.append(window.NekoIcons.create('x'));
+                else remove.textContent = '×';
                 remove.setAttribute('aria-label', entry.label);
                 remove.addEventListener('click', () => {
                     editGraph(() => removeBoundImage(selectedNode(), entry.id));
@@ -1546,7 +1548,9 @@
                 const remove = document.createElement('button');
                 remove.type = 'button';
                 remove.className = 'st-userimg-remove';
-                remove.textContent = '×';
+                // 删掉这张图：登记表 x
+                if (window.NekoIcons) remove.append(window.NekoIcons.create('x', { className: 'nk-icon--sm' }));
+                else remove.textContent = '×';
                 remove.setAttribute('aria-label', t('emoteMaker.stageUserImages')
                     + ' · ' + entry.label);
                 remove.addEventListener('click', async (event) => {

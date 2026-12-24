@@ -22,6 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.fakes import ScriptedLLM
 
 # How the stand-in reads a request against the work there is, unless a test says what it reads
@@ -395,6 +396,11 @@ def make_host(tmp_path: Path, server: Any = None, **kwargs: Any) -> Any:
     return NekoPowerHost(**kwargs)
 
 
+def new_work_goes_to(host: Any, name: str) -> None:
+    """Have the user of a host set the runtime new work goes to, before anything is dispatched."""
+    host.runtime_settings._write(name)
+
+
 def allow_leaders(host: Any) -> None:
     """Have the user of a host say yes, at once, whenever a rule of the host asks whether a project gets a leader.
 
@@ -419,12 +425,12 @@ def allow_leaders(host: Any) -> None:
 
 async def wait_status(host: Any, commission_id: str, *statuses: str, timeout: float = 15.0) -> Any:
     """Wait until a commission has one of ``statuses`` and return it."""
-    deadline = asyncio.get_running_loop().time() + timeout
+    budget = WaitBudget(timeout)
     while True:
         commission = await host.ledger.get(commission_id)
         if commission is not None and commission.status in statuses:
             return commission
-        if asyncio.get_running_loop().time() > deadline:
+        if budget.spent():
             status = commission.status if commission else None
             events = [(event.type, event.payload) for event in await host.ledger.events(commission_id)]
             raise AssertionError(f"commission stayed {status!r}, wanted one of {statuses}; events: {events[-12:]}")
@@ -433,14 +439,14 @@ async def wait_status(host: Any, commission_id: str, *statuses: str, timeout: fl
 
 async def wait_until(predicate: Callable[[], Any], timeout: float = 15.0, what: str = "condition") -> None:
     """Wait until ``predicate()`` is true; it may be a coroutine function."""
-    deadline = asyncio.get_running_loop().time() + timeout
+    budget = WaitBudget(timeout)
     while True:
         value = predicate()
         if asyncio.iscoroutine(value):
             value = await value
         if value:
             return
-        if asyncio.get_running_loop().time() > deadline:
+        if budget.spent():
             raise AssertionError(f"{what} did not happen within {timeout}s")
         await asyncio.sleep(0.02)
 

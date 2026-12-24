@@ -108,6 +108,8 @@ from nekopower.runtime.loop.provider_events import (
     AssistantMessageEvent,
     AssistantStartEvent,
     TextDeltaEvent,
+    ThinkingDeltaEvent,
+    ThinkingStartEvent,
 )
 from nekopower.runtime.loop.session import (
     CompactionEntry,
@@ -1902,6 +1904,12 @@ class TaskAgentSession(SessionInbox):
             inner = event.assistant_message_event
             if isinstance(inner, TextDeltaEvent) and inner.delta:
                 self._emit(protocol.TextEvent(session_id=sid, delta=inner.delta))
+            elif isinstance(inner, ThinkingDeltaEvent) and inner.delta:
+                # For whoever shows what the session does; the model is given nothing of this.
+                self._emit(protocol.ThinkingEvent(session_id=sid, delta=inner.delta))
+            elif isinstance(inner, ThinkingStartEvent):
+                # A thought of its own: one cut short by a request tried again is not run on into it.
+                self._emit(protocol.ThinkingEvent(session_id=sid, delta="", begins=True))
         elif isinstance(event, ToolExecutionStartEvent):
             self._emit(
                 protocol.ToolStartEvent(
@@ -2092,6 +2100,7 @@ class TaskAgentSession(SessionInbox):
                     self._primary_reply_at = time.monotonic()
                     if usage.cache_read > 0 or usage.cache_write > 0:
                         self._cache_observed = True
+                timing = message.timing
                 self._emit(
                     protocol.UsageEvent(
                         session_id=self.session_id,
@@ -2107,6 +2116,9 @@ class TaskAgentSession(SessionInbox):
                         fallback=answered_by_fallback,
                         prefix_changed=self._last_request_prefix_changed,
                         request_started_at=self._last_request_started_at,
+                        duration_ms=timing.total_duration_ms if timing is not None else None,
+                        first_output_ms=timing.time_to_first_output_ms if timing is not None else None,
+                        model=self._answering_model_name(answered_by_fallback),
                     )
                 )
                 if not answered_by_fallback:
@@ -4254,6 +4266,7 @@ class TaskAgentSession(SessionInbox):
             or self.spec.idle_compaction
         )
         fb_kind_token = _FALLBACK_KIND.set("summary")
+        asked_at = time.monotonic()
         try:
             reply = await self._model.complete(
                 system=self._system,
@@ -4309,7 +4322,9 @@ class TaskAgentSession(SessionInbox):
             if fallback_flag
             else bool(self._summarize_with_fallback and self.spec.model.fallback_model is not None)
         )
-        self._tell_summary_usage(reply.usage, fallback=summary_fallback)
+        self._tell_summary_usage(
+            reply.usage, fallback=summary_fallback, duration_ms=int((time.monotonic() - asked_at) * 1000)
+        )
         if reply.stop_reason == "toolUse":
             # It called a tool instead of writing the summary (the request
             # offers the tools, as every request of the session does).
@@ -4325,7 +4340,9 @@ class TaskAgentSession(SessionInbox):
             withdrawn_out[:] = [actual_withdrawn]
         return reply.text, reply.usage
 
-    def _tell_summary_usage(self, usage: Usage | None, *, fallback: bool = False) -> None:
+    def _tell_summary_usage(
+        self, usage: Usage | None, *, fallback: bool = False, duration_ms: int | None = None
+    ) -> None:
         """Tell what a request that sums the conversation up used, whether or not its summary is taken."""
         if usage is not None and (usage.input + usage.cache_read + usage.cache_write or usage.output):
             if not fallback:
@@ -4347,6 +4364,8 @@ class TaskAgentSession(SessionInbox):
                     context_window=self._window,
                     summary=True,
                     fallback=fallback,
+                    duration_ms=duration_ms,
+                    model=self._answering_model_name(fallback),
                 )
             )
             self._summary_usage_emitted += 1
@@ -5620,6 +5639,8 @@ class TaskAgentSession(SessionInbox):
                             ephemeral=True,
                             fallback=ephem_fallback,
                             request_started_at=ephem_started_at,
+                            duration_ms=max(0, int((time.time() - ephem_started_at) * 1000)),
+                            model=self._answering_model_name(ephem_fallback),
                         )
                     )
                 text = reply.text.strip()
@@ -5656,6 +5677,12 @@ class TaskAgentSession(SessionInbox):
         if isinstance(explicit, str) and explicit:
             return explicit
         if getattr(exc, "from_fallback", False) and self.spec.model.fallback_model is not None:
+            return self.spec.model.fallback_model.model
+        return self.spec.model.model
+
+    def _answering_model_name(self, fallback: bool) -> str:
+        """Return the name of the configured model that answered: the primary, or the one it fell back to."""
+        if fallback and self.spec.model.fallback_model is not None:
             return self.spec.model.fallback_model.model
         return self.spec.model.model
 

@@ -760,15 +760,14 @@ def test_cloudsave_expand_uses_vector_caret_and_styled_common_dialog(page: Page)
         """() => {
             const btn = document.querySelector('.cloudsave-item-expand');
             const cs = getComputedStyle(btn);
-            const before = getComputedStyle(btn, '::before');
+            const caret = btn.querySelector('svg.nk-icon[data-nk-icon="chev-down"]');
             const statusCard = document.querySelector('details.cloudsave-status-card');
             const nameNote = document.querySelector('details.cloudsave-name-note');
             const overviewRect = document.querySelector('.cloudsave-overview').getBoundingClientRect();
             const listRect = document.querySelector('.cloudsave-list').getBoundingClientRect();
             return {
                 hasRasterBg: cs.backgroundImage.includes('.png'),
-                hasMask: (before.maskImage && before.maskImage !== 'none')
-                    || (before.webkitMaskImage && before.webkitMaskImage !== 'none'),
+                hasVectorCaret: Boolean(caret && caret.querySelector('path')),
                 statusCollapsed: Boolean(statusCard && !statusCard.open),
                 nameNoteHiddenWithoutConflict: Boolean(nameNote && nameNote.hidden),
                 radiiMatch: getComputedStyle(statusCard).borderRadius === getComputedStyle(nameNote).borderRadius,
@@ -779,7 +778,7 @@ def test_cloudsave_expand_uses_vector_caret_and_styled_common_dialog(page: Page)
     )
     assert expand_state == {
         "hasRasterBg": False,
-        "hasMask": True,
+        "hasVectorCaret": True,
         "statusCollapsed": True,
         "nameNoteHiddenWithoutConflict": True,
         "radiiMatch": True,
@@ -1870,8 +1869,8 @@ def test_voice_clone_provider_prefix_validation_and_nk_button_motion(page: Page)
     page.route("**/api/characters/catgirl/voice_id/*", track_apply_voice)
     preview_geo = page.evaluate(
         """() => {
-            const lanlanInput = document.getElementById('lanlan_name');
-            if (lanlanInput) lanlanInput.value = 'TestCatgirl';
+            const characterNameInput = document.getElementById('lanlan_name');
+            if (characterNameInput) characterNameInput.value = 'TestCatgirl';
             const btn = document.querySelector('.voice-preview-btn');
             const item = btn.closest('.voice-list-item');
             const info = item.querySelector('.voice-info');
@@ -1962,13 +1961,12 @@ def test_cloudsave_groupcard_alignment_and_empty_local_vs_workshop_conflict(page
             const btn = item.querySelector('.cloudsave-item-expand').getBoundingClientRect();
             const mid = (r) => r.top + r.height / 2;
             const note = document.getElementById('cloudsave-name-note');
-            const sub = item.querySelector('.cloudsave-item-subtitle').textContent.trim();
             const actionBtns = Array.from(item.querySelectorAll('.cloudsave-item-actions button'));
             return {
                 usesGroupcard: Boolean(document.querySelector('.cloudsave-group.nk-groupcard')),
                 alignDiffPx: Math.abs(mid(btn) - mid(copy)),
                 conflictNoteVisible: Boolean(note && !note.hidden),
-                subtitleDeduped: !sub.startsWith('小葵 -'),
+                subtitleShown: Boolean(item.querySelector('.cloudsave-item-subtitle')),
                 kvRowCount: item.querySelectorAll('.nk-kv__row').length,
                 allActionsUseNkBtn: actionBtns.length > 0 && actionBtns.every((b) => b.classList.contains('nk-btn')),
             };
@@ -1977,7 +1975,8 @@ def test_cloudsave_groupcard_alignment_and_empty_local_vs_workshop_conflict(page
     assert metrics["usesGroupcard"] is True
     assert metrics["alignDiffPx"] <= 2.0
     assert metrics["conflictNoteVisible"] is True
-    assert metrics["subtitleDeduped"] is True
+    # The name is the profile name, and the relation state is a badge already: no second line repeats either.
+    assert metrics["subtitleShown"] is False
     assert metrics["kvRowCount"] >= 6
     assert metrics["allActionsUseNkBtn"] is True
 
@@ -5682,6 +5681,23 @@ def test_api_key_plans_screen_dresses_the_generated_controls_in_library_style(pa
         "() => { const box = document.querySelector('#subscription-cards .subscription-tier-label > input'); return !!box.nextElementSibling && box.nextElementSibling.classList.contains('nk-pawmark'); }",
         timeout=5000,
     )
+
+
+@pytest.mark.frontend
+def test_api_key_plan_selects_stay_inside_their_card_in_a_narrow_window(page: Page) -> None:
+    """A long model name makes the select shrink instead of pushing it out of the card."""
+    _mount_page(page, "api_key", viewport=(390, 800), api_key_api=_api_key_page_api(own_key=True, subscriptions=True))
+    _open_api_key_screen(page, "plans")
+    page.wait_for_selector("#subscription-cards select.subscription-model", timeout=5000)
+    outside = page.evaluate(
+        """() => [...document.querySelectorAll("#subscription-cards select")].filter((select) => {
+            select.add(new Option("kimi-for-coding-highspeed-with-a-long-name", "long", true, true));
+            const card = select.closest(".subscription-card");
+            const inner = card.getBoundingClientRect().right - parseFloat(getComputedStyle(card).paddingRight);
+            return select.getBoundingClientRect().right > inner + 1;
+        }).map((select) => select.className + " " + Math.round(select.getBoundingClientRect().right))"""
+    )
+    assert outside == [], outside
 
 
 @pytest.mark.frontend

@@ -104,15 +104,34 @@ function handleMarketHandoffEvent(event: Event) {
   handoff.navigationAccepted = navigateToHandoff(query)
 }
 
+// The isolated desktop preload cannot read a Promise attached in the page world.
+function handleDesktopHandoff(event: Event) {
+  const raw = (event as CustomEvent).detail
+  if (typeof raw !== 'string' || raw.length > 512) return
+  let detail
+  try { detail = JSON.parse(raw) } catch { return }
+  const reply = detail?.reply
+  if (typeof reply !== 'string' || !/^neko:market-handoff-result:[a-f0-9-]{36}$/.test(reply)) return
+  event.preventDefault()
+  const handoff = new CustomEvent('neko:market-handoff', { detail }) as CustomEvent & {
+    navigationAccepted?: Promise<boolean>
+  }
+  handleMarketHandoffEvent(handoff)
+  const finish = (accepted: boolean) => window.dispatchEvent(new CustomEvent(reply, { detail: accepted }))
+  void handoff.navigationAccepted?.then(finish, () => finish(false))
+}
+
 onMounted(() => {
   const win = window as MarketHandoffWindow
   win.__nekoMarketHandoffReady = true
+  window.addEventListener('neko:market-handoff-request', handleDesktopHandoff)
   window.addEventListener('neko:market-handoff', handleMarketHandoffEvent)
 })
 
 onBeforeUnmount(() => {
   const win = window as MarketHandoffWindow
   delete win.__nekoMarketHandoffReady
+  window.removeEventListener('neko:market-handoff-request', handleDesktopHandoff)
   window.removeEventListener('neko:market-handoff', handleMarketHandoffEvent)
 })
 </script>

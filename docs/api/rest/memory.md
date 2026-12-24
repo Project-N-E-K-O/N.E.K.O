@@ -28,6 +28,7 @@ All routes are declared without a trailing slash. Write operations can return `4
 | `POST` | `/api/memory/external_import/commit` | Commit a previewed external memory import into a character's stores |
 | `GET` | `/api/memory/external_import/progress` | Poll active external-import progress counters for a character |
 | `GET` | `/api/memory/farewell-summary` | Read-only memory summary for the desktop exit farewell card |
+| `GET` | `/api/memory/summary_health` | Read-only proxy for background summary compression health and active alerts |
 | `GET` | `/api/memory/legacy/scan` | Scan user-visible legacy memory roots without changing them |
 | `POST` | `/api/memory/legacy/purge` | Delete explicitly selected entries from scanned legacy roots |
 
@@ -387,6 +388,30 @@ Read-only summary of the currently selected character, shown on the desktop app'
 The flashback is drawn only from shareable memories, using the same rules as `/api/card-drop/facts`: private, redacted, machine-log and `neko_visit` rows are skipped, as are archived rows carrying `subject_archived_at` or `arbitration_*`. Memories less than 7 days old are never chosen. Among the rest, memories of importance 5 or higher are preferred, and one is drawn from the oldest quarter weighted by importance, so consecutive calls can differ.
 
 When no character is selected the response is `{"flashback": null}`; when anything fails the counts are omitted rather than returning an error.
+
+## Summary health
+
+### `GET /api/memory/summary_health`
+
+No parameters.
+
+Read-only proxy to the memory server's `GET /summary_health` endpoint (see [Memory Server API](/api/memory-server)). Reports whether background recent-history summarization is healthy without ever exposing raw API keys or dialogue text.
+
+```json
+{
+  "healthy": true,
+  "consecutive_failures": 0,
+  "reason": null,
+  "last_error_at": null,
+  "first_error_at": null,
+  "dead_letter_count": 0,
+  "affected_characters": [],
+  "hard_cap_trimmed_at": null,
+  "active_alert": null
+}
+```
+
+When background summary compression encounters persistent errors, `healthy` becomes `false`, `reason` carries a stable machine-readable code (`auth_or_quota`, `model_or_endpoint`, `rate_limit_or_network`, `invalid_request`, `invalid_output`, or `persist_failed`), and `active_alert` holds the active alert descriptor (`instance_id`, `seq`, `code`, `details`). If the memory server is unreachable or returns a non-200 response, the proxy returns a degraded `200` snapshot with `healthy: false`, `reason: "memory_server_unavailable"`, `affected_characters: []`, and `active_alert: null`.
 
 ## Legacy memory cleanup
 

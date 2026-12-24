@@ -153,7 +153,7 @@ def cmd_rules() -> None:
 async def pick_action(llm: Any, case: dict, payload: dict) -> tuple[str, dict, str]:
     """The toolkit call the conversation model makes for ``case``: (choice, arguments, reply text)."""
     system = (
-        "You are Neko, a friendly cat-girl companion chatting with the user on their computer. "
+        "You are Neko, a friendly neko companion chatting with the user on their computer. "
         "Reply briefly, in the user's language."
     )
     messages = [{"role": "system", "content": system}, *case.get("history", []), {"role": "user", "content": case["user"]}]

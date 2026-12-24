@@ -12,7 +12,7 @@ import json
 from urllib.parse import urlencode
 
 import anyio
-import httpx
+import httpx2 as httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 

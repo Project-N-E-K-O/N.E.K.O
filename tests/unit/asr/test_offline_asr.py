@@ -14,7 +14,7 @@ import wave
 from types import SimpleNamespace
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_logic import asr_client

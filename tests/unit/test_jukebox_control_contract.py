@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.support.websocket_source_harness import read_websocket_js
 
 
 ROOT = Path(__file__).resolve().parents[2]
-APP_WEBSOCKET_PATH = ROOT / "static" / "app" / "app-websocket.js"
 
 
 class _FakePushSocket:
@@ -116,7 +116,7 @@ async def test_jukebox_event_bus_drops_control_without_target_session(monkeypatc
 
 def _websocket_jukebox_handler_source() -> str:
     """Cut the real handler (and the queue it serializes on) out of the bundle."""
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_js()
     queue_decl = "let _jukeboxControlQueue = Promise.resolve();"
     assert queue_decl in source, "jukebox control queue declaration moved"
     seq_decl = "let _jukeboxSupersedeGeneration = 0;"
@@ -124,7 +124,7 @@ def _websocket_jukebox_handler_source() -> str:
     queue_decl = queue_decl + "\n" + seq_decl
     # Extract routing decisions together with handlers: both determine who executes this instruction.
     handler_start = "    function isSecondaryJukeboxControlSurface() {"
-    handler_end = "    function readNewUserIcebreakerStore() {"
+    handler_end = "    function cancelPendingMusicCommand() {"
     assert handler_start in source and handler_end in source
     handler = handler_start + source.split(handler_start, 1)[1].split(handler_end, 1)[0]
     return queue_decl + "\n" + handler

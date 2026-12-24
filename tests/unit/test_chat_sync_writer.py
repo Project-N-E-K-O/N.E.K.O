@@ -378,7 +378,7 @@ async def test_quarantined_source_fails_closed_when_saved_consent_is_unreadable(
 @pytest.mark.asyncio
 async def test_cloud_recovery_checks_copied_ack_and_keeps_unsent_deletions_local(tmp_path):
     from contextlib import nullcontext
-    import httpx
+    import httpx2 as httpx
     from services.chat_sync.runtime import DesktopChatSyncRuntime
     from services.chat_sync.source import ChatOriginalSource
     from services.chat_sync.ledger import ChatDomain, ChatOriginal
@@ -435,7 +435,7 @@ async def recovery_budget_runtime(tmp_path, on_check, *, count=7, copied_deletio
     ``prepare(runtime, domain)`` adds local state while the writer is still healthy.
     """
     from contextlib import nullcontext
-    import httpx
+    import httpx2 as httpx
     from services.chat_sync.runtime import DesktopChatSyncRuntime
     from services.chat_sync.source import ChatOriginalSource
     from services.chat_sync.ledger import ChatDomain, ChatOriginal
@@ -501,7 +501,7 @@ async def role_recovery_required(runtime):
 @pytest.mark.asyncio
 async def test_recovery_body_budget_splits_exact_prefix_and_retains_the_smaller_limit(tmp_path):
     """Every accepted sub-batch is exact; a 413 never advances recovery or resets the learned size."""
-    import httpx
+    import httpx2 as httpx
     from services.chat_sync.recovery import pending_candidates, role_pending
 
     async def on_check(records, _runtime, _session, _index):
@@ -756,7 +756,7 @@ async def test_interrupted_recovery_finish_converges_when_recovery_runs_again(tm
 @pytest.mark.asyncio
 async def test_recovery_body_budget_stops_at_a_rejected_singleton_without_finishing(tmp_path):
     """A single-record rejection is terminal; unchecked records cannot become delivery evidence."""
-    import httpx
+    import httpx2 as httpx
     from services.chat_sync.runtime import ChatSyncServiceError
     from services.chat_sync.recovery import pending_candidates, role_pending
 
@@ -778,7 +778,7 @@ async def test_recovery_body_budget_stops_at_a_rejected_singleton_without_finish
 @pytest.mark.parametrize('fault', [401, 403, 409, 422, 429, 'network', 'incomplete', 'reordered', 'owner', 'session', 'binding'])
 async def test_recovery_body_budget_retains_exact_partial_progress_when_a_later_sub_batch_fails(tmp_path, fault):
     """Splitting must not turn auth, integrity, lifecycle or connection faults into acknowledgements."""
-    import httpx
+    import httpx2 as httpx
     from services.chat_sync.runtime import ChatSyncServiceError
     from services.chat_sync.recovery import pending_candidates, role_pending
 
@@ -825,7 +825,7 @@ async def test_recovery_body_budget_retains_exact_partial_progress_when_a_later_
 @pytest.mark.parametrize('status', [400, 401, 403, 409, 422, 429, 500])
 async def test_recovery_body_budget_does_not_split_other_http_errors(tmp_path, status):
     """Only a multi-record 413 authorizes another smaller request."""
-    import httpx
+    import httpx2 as httpx
     from services.chat_sync.runtime import ChatSyncServiceError
     from services.chat_sync.recovery import pending_candidates, role_pending
 
@@ -1311,3 +1311,80 @@ def test_staging_failure_retains_donor_deletion_until_candidate_commit(tmp_path,
     with sqlite3.connect(runtime.state.path.parent / 'sources.sqlite3') as conn:
         assert conn.execute('SELECT message_id FROM source_recovery_delete_ids').fetchone()[0] == '1' * 32
     assert queued_deletions(runtime.ledger, domain) == []
+
+
+@pytest.mark.asyncio
+async def test_installation_recovery_clears_quarantine_preserves_role_gate_and_is_idempotent(tmp_path):
+    """Installation recovery restores writer authority without bypassing per-role verification."""
+    from services.chat_sync.recovery import role_pending
+
+    runtime, domain, _, _ = deletion_recovery_task(tmp_path, 0)
+    try:
+        runtime.ledger.queue_deletion(domain, ['1' * 32])
+        runtime.writer.path.write_text('{broken')
+        assert (await runtime.status())['writerRecoveryRequired'] is True
+
+        result = await runtime.recover_writer_installation()
+        assert result == {'deletions': {'count': 0}}
+        runtime.writer.check()
+        status = await runtime.status()
+        assert status['writerRecoveryRequired'] is False
+
+        revoked = runtime.state.binding(domain.character_uid)
+        assert revoked['enabled'] == 0 and revoked['binding_id'] is None
+        assert role_pending(runtime, domain.character_uid) is True
+        assert staged_deletion_ids(runtime, domain) == ['1' * 32]
+        assert queued_deletions(runtime.ledger, domain) == []
+
+        # Calling installation recovery on an already healthy runtime is a safe no-op
+        # that preserves active bindings and device identity.
+        active = runtime.state.activate(runtime.state.prepare_binding(domain), 'b' * 32)
+        device_before = runtime.state.settings()['device_id']
+        assert await runtime.recover_writer_installation() == {'deletions': {'count': 0}}
+        assert runtime.state.binding(domain.character_uid) == active
+        assert runtime.state.settings()['device_id'] == device_before
+    finally:
+        await runtime.close()
+
+    with pytest.raises(ValueError, match='chat_sync_closing'):
+        await runtime.recover_writer_installation()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_installation_and_role_recovery_rotate_writer_once(tmp_path, monkeypatch):
+    """Concurrent installation and role recovery checks serialize and rotate the writer at most once."""
+    import asyncio
+
+    runtime, domain, _, _ = deletion_recovery_task(tmp_path, 0)
+    try:
+        runtime.writer.path.write_text('{broken')
+        recover_calls = []
+        real_recover = runtime.writer.recover
+
+        def counting_recover(stage):
+            recover_calls.append(1)
+            return real_recover(stage)
+
+        monkeypatch.setattr(runtime.writer, 'recover', counting_recover)
+
+        async def stop_after_writer_recovery(_uid, _name):
+            raise ValueError('stop_after_recovery')
+
+        monkeypatch.setattr(runtime, 'enable', stop_after_writer_recovery)
+
+        # Hold _commit_lock briefly so both callers queue up behind the same quarantined state.
+        runtime._commit_lock.acquire()
+        try:
+            install_task = asyncio.create_task(runtime.recover_writer_installation())
+            role_task = asyncio.create_task(runtime.recover_writer_role(domain.character_uid, 'Synthetic'))
+            await asyncio.sleep(0.05)
+        finally:
+            runtime._commit_lock.release()
+
+        install_res, role_res = await asyncio.gather(install_task, role_task, return_exceptions=True)
+        assert install_res == {'deletions': {'count': 0}}
+        assert isinstance(role_res, ValueError) and str(role_res) == 'stop_after_recovery'
+        assert len(recover_calls) == 1
+        runtime.writer.check()
+    finally:
+        await runtime.close()

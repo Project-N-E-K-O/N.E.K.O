@@ -27,7 +27,7 @@
         </div>
         <div v-if="$slots.actions" class="console-drawer__actions"><slot name="actions" /></div>
         <button type="button" class="console-drawer__x nk-winbtn" :aria-label="closeLabel" :title="closeLabel" data-drawer-close @click="emit('update:modelValue', false)">
-          <ConsoleIcon name="close" />
+          <NekoIcon :icon="iconX" class="console-drawer__x-icon" />
         </button>
       </header>
       <div v-if="$slots.tabs" class="console-drawer__tabs"><slot name="tabs" /></div>
@@ -41,7 +41,8 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import ConsoleIcon from './ConsoleIcon.vue'
+import { iconX } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 
 withDefaults(defineProps<{
   modelValue: boolean
@@ -81,7 +82,8 @@ defineExpose({ body })
 .console-drawer__title { margin: 0; color: var(--nk-ink); font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track); overflow-wrap: anywhere; }
 .console-drawer__sub { margin-top: 8px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .console-drawer__actions { display: flex; align-items: center; gap: var(--nk-s-2); padding-top: 2px; }
-.console-drawer__x { flex: none; font-size: 18px; }
+.console-drawer__x { flex: none; }
+.console-drawer__x-icon { width: 18px; height: 18px; }
 .console-drawer__tabs { flex: none; padding: 0 var(--nk-s-8); }
 .console-drawer__body { position: relative; flex: 1; min-height: 0; overflow: hidden auto; padding: var(--nk-s-5) var(--nk-s-8) var(--nk-s-8); }
 .console-drawer__foot {

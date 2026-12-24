@@ -593,9 +593,12 @@ def test_help_bubble_anchors_above_the_control(group_page: Page) -> None:
 
 def test_collapse_caret_is_a_graphic_that_turns_in_place(group_page: Page) -> None:
     """Rotate a centered graphical chevron without the wobble caused by glyph metrics."""
+    # 箭头是登记表的 chev-right（真 svg），不是字符
     caret_style = """() => {
-        const cs = getComputedStyle(document.querySelector('.group-summary'), '::before');
-        return { content: cs.content, mask: cs.maskImage || cs.webkitMaskImage,
+        const el = document.querySelector('.group-summary > .group-summary-chev');
+        const cs = getComputedStyle(el);
+        return { tag: el.tagName.toLowerCase(), icon: el.getAttribute('data-nk-icon'),
+                 drawn: Boolean(el.querySelector('path')), text: el.textContent,
                  origin: cs.transformOrigin, w: cs.width, h: cs.height, transform: cs.transform };
     }"""
     # 收起/展开都在页面里等过渡落地再量。固定等 260ms 时，主线程一忙
@@ -608,7 +611,7 @@ def test_collapse_caret_is_a_graphic_that_turns_in_place(group_page: Page) -> No
                 const started = performance.now();
                 const tick = () => {
                     const transform = getComputedStyle(
-                        document.querySelector('.group-summary'), '::before').transform;
+                        document.querySelector('.group-summary > .group-summary-chev')).transform;
                     const identity = transform === 'none' || transform === 'matrix(1, 0, 0, 1, 0, 0)';
                     const ok = ready === 'closed' ? identity : !identity && transform.startsWith('matrix(');
                     if (ok) { resolve(transform); return; }
@@ -626,8 +629,9 @@ def test_collapse_caret_is_a_graphic_that_turns_in_place(group_page: Page) -> No
     opened = group_page.evaluate(caret_style)
 
     caret = closed
-    assert "url(" in caret["mask"], f"箭头不是图形，还是拿字符顶的: {caret}"
-    assert caret["content"] in ('""', 'none'), f"字符还留在 content 里: {caret}"
+    assert caret["tag"] == "svg" and caret["icon"] == "chev-right" and caret["drawn"], \
+        f"箭头不是图形，还是拿字符顶的: {caret}"
+    assert caret["text"].strip() == "", f"字符还留在箭头里: {caret}"
     assert caret["w"] == caret["h"], f"包围盒不是正方形，绕中心转就会歪: {caret}"
     # Chromium 会把 center 解析成 px：钉的是"原点落在盒子正中"，不是写法
     origin = [float(v[:-2]) for v in caret["origin"].split()[:2]]

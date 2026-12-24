@@ -1,238 +1,81 @@
-# 使用 Hosted TSX 构建插件界面
+# Hosted UI：面板和使用说明
 
-> 本指南同时维护[英文版](/plugins/hosted-ui)与简体中文版，暂无日文镜像；日文读者请以英文页为当前事实来源。
+有了 Hosted UI，你的插件可以在插件管理器里有自己的面板（按钮、表单、表格）和使用说明页。逻辑用 Python 写，面板写在一个 TSX 文件里。不用构建，也不用另外安装什么。
 
-如果你的插件需要在插件管理器里显示一个界面，优先从这里开始。
+## 该用哪种界面 {#which-kind-of-ui}
 
-Hosted UI 是新插件面板和教程页的推荐方式。后端仍然写在 Python 里，前端可以选择：
+| 你想要 | 用什么 |
+|----------|-----|
+| 让用户改几项设置 | [设置表单](./storage#settings-form)，不需要面板 |
+| 按钮、表单、表格、状态 | TSX 面板（本页） |
+| 只读的使用说明 | [Markdown 使用说明](#markdown-guides)（本页） |
+| 聊天里或任务窗口里的小卡片 | [聊天卡片](./chat-cards) |
+| 自己写的 HTML 页面，带自己的 JavaScript 或 npm 库 | [静态页面](./static-ui) |
+| 自带 HTTP、SSE 或 WebSocket 服务器的 Web 应用 | [本地 HTTP 服务](./static-ui#local-http-service) |
 
-- **Hosted TSX**：用于交互式面板。
-- **Markdown**：用于简单只读文档。
+## 最小的面板 {#the-smallest-panel}
 
-你不需要单独构建前端 bundle。TSX 文件放在插件目录里，由插件管理器运行时加载并编译。
+这个例子里的插件 id 是 `quick_notes`。
 
-## 当前建议
-
-当插件需要这些能力时，建议使用 Hosted UI：
-
-- 配置或管理面板
-- 调用插件 entry 的按钮
-- 表格、表单、过滤器、状态卡片
-- quickstart 或 guide 页面
-- 插件本地 i18n
-
-只有在你需要完全自定义旧式页面，或已经有一套独立 HTML/CSS/JS 时，再考虑 Static UI。
-
-## 选择合适的 surface
-
-| 需求 | 推荐模式 |
-|------|----------|
-| 交互式配置面板 | Hosted TSX |
-| 工具/服务器管理界面 | Hosted TSX |
-| 只读教程或说明文档 | Markdown |
-| 完全自定义旧版页面 | Static UI |
-
-新插件的交互式 UI 推荐使用 Hosted TSX。Static UI 仍作为兼容路径保留。
-
-## 最小示例结构
-
-```text
-plugin/plugins/my_plugin/
-  plugin.toml
-  __init__.py
-  ui/panel.tsx
-  docs/quickstart.md
-  i18n/en.json
-  i18n/zh-CN.json
-```
-
-## 1. 在 `plugin.toml` 声明界面
+**1. 在 `plugin.toml` 里声明面板。**
 
 ```toml
-# 默认插件元数据。每个插件都需要，不是 Hosted UI 专属写法。
-[plugin]
-id = "my_plugin"
-name = "My Plugin"
-description = "A plugin with a hosted UI"
-version = "0.1.0"
-entry = "plugin.plugins.my_plugin:MyPlugin"
-
-# 推荐：需要多语言时配置。建议以 "en" 作为基准语言。
-[plugin.i18n]
-default_locale = "en"
-locales_dir = "i18n"
-
-# Hosted UI 开关。只有插件要暴露界面时才需要。
-[plugin.ui]
-enabled = true
-
-# 交互式面板。需要按钮、表单、表格时使用。
 [[plugin.ui.panel]]
 id = "main"
-title = "My Plugin"
-# 必需：.tsx 后缀会选择 Hosted TSX 模式。
+title = "随手记"
 entry = "ui/panel.tsx"
-# 面板需要读取 Python 状态时必需。必须匹配 @ui.context(id=...)。
-context = "dashboard"
-# 需要调用 action 时必需。只读面板可以去掉 action:call。
-# 面板需要读取 props.config 时再加 config:read。
-permissions = ["state:read", "action:call"]
-
-# 可选教程页。只是展示说明文档时，用 Markdown 最轻。
-[[plugin.ui.guide]]
-id = "quickstart"
-title = "Quickstart"
-# 必需：.md 后缀会选择 Markdown 模式。
-entry = "docs/quickstart.md"
-permissions = ["state:read"]
 ```
 
-### 字段含义
-
-| 字段 | 含义 |
-|------|------|
-| `panel` / `guide` / `docs` | 界面在插件管理器中的位置 |
-| `id` | surface 标识，同一类型内唯一 |
-| `title` | 显示标题 |
-| `entry` | 相对插件目录的文件路径 |
-| `context` | Python 侧 `@ui.context(id=...)` 的上下文 ID |
-| `permissions` | surface 能力，例如 `state:read`、`config:read`、`action:call` |
-
-模式会根据 `entry` 后缀自动推断：
-
-| 后缀 | 模式 |
-|------|------|
-| `.tsx`, `.jsx` | `hosted-tsx` |
-| `.md`, `.mdx` | `markdown` |
-| `.html`, `.htm` | `static` |
-
-在托管静态面板的 `permissions` 列表中加入 `file:download`，即可允许面板在 iframe 内触发浏览器下载。此权限仅对托管的静态 `panel` 生效。文件保存位置由浏览器或 Electron 宿主决定。
-
-## 2. Python 侧提供状态和动作
+**2. 在 `__init__.py` 里给它数据和一个动作。**
 
 ```python
-from plugin.sdk.plugin import (
-    NekoPluginBase,  # 默认插件基类。
-    neko_plugin,     # 默认插件发现装饰器。
-    plugin_entry,    # 默认后端 entry，Agent 和其他插件也能调用。
-    ui,              # Hosted UI 装饰器：context 和 action。
-    tr,              # 推荐：声明插件本地 i18n 引用。
-    Ok,              # 推荐：成功结果辅助函数。
-)
+from typing import Annotated
+
+from plugin.sdk.plugin import NekoPluginBase, Ok, neko_plugin, plugin_entry, ui
 
 
-# 普通 Python 插件必需。
 @neko_plugin
-class MyPlugin(NekoPluginBase):
-    # Hosted UI：surface 需要 props.state 时必需。
-    # id 必须匹配 plugin.toml 里的 context = "dashboard"。
-    @ui.context(id="dashboard")
-    async def dashboard(self):
-        # 这个对象会进入 TSX 面板的 props.state。
-        return {
-            "items": [
-                {"id": "demo", "status": "ready"},
-            ],
-        }
+class QuickNotesPlugin(NekoPluginBase):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.notes = []
 
-    # Hosted UI：把这个插件 entry 暴露给当前 surface。
-    # 推荐：用 tr(...)，这样 label 可以被 i18n/*.json 翻译。
-    @ui.action(
-        label=tr("actions.refresh.label", default="Refresh"),
-        tone="primary",
-        # 推荐：会修改状态的 action 成功后自动刷新 props.state。
-        refresh_context=True,
-    )
-    # 可调用后端 entry 必需。Hosted UI 最终调用的是它。
-    @plugin_entry(
-        id="refresh_item",
-        name=tr("entries.refresh.name", default="Refresh Item"),
-        description=tr("entries.refresh.description", default="Refresh an item."),
-        # 推荐：schema 用于表单和校验提示，也会发布给调用方。
-        input_schema={
-            "type": "object",
-            "properties": {
-                "item_id": {
-                    "type": "string",
-                    "description": tr("fields.itemId", default="Item ID"),
-                },
-            },
-            "required": ["item_id"],
-        },
-        # 可选：读取结果的模型能看到的返回字段。
-        llm_result_fields=["message"],
-    )
-    async def refresh_item(self, item_id: str, **_):
-        return Ok({"message": f"Refreshed {item_id}"})
+    @ui.context(id="main")
+    async def panel_state(self):
+        return {"notes": self.notes}
+
+    @ui.action(label="添加笔记")
+    @plugin_entry(id="add_note", description="保存一条简短的笔记。")
+    async def add_note(self, text: Annotated[str, "笔记"], **_):
+        self.notes.append({"id": len(self.notes) + 1, "text": text})
+        return Ok({"count": len(self.notes)})
 ```
 
-这段代码给 UI 提供两类东西：
-
-- `@ui.context(id="dashboard")` 的返回值会进入 `props.state`。
-- `@ui.action(...)` 会把某个后端 entry 暴露为 UI 动作。
-- `@plugin_entry(...)` 仍然是后端可调用入口，Agent 和其他插件也能调用它。它不是主对话模型的工具，见[选择 `@plugin_entry` 还是 `@llm_tool`](/zh-CN/plugins/tool-calling#choosing-an-entry-type)。
-- `llm_result_fields` 限定读取结果的模型能看到哪些返回字段，见[控制 AI 看到的返回内容](./entries#controlling-what-the-ai-sees)。
-- `tr(...)` 声明插件本地 i18n key，并提供英文默认值。
-- `refresh_context=True` 表示动作成功后自动刷新上下文。
-
-## 3. 编写 TSX 面板
+**3. 写 `ui/panel.tsx`。** 这个文件必须默认导出一个函数组件。
 
 ```tsx
-// Hosted UI 专属：组件、hooks、类型都从 @neko/plugin-ui 导入。
-// 插件 TSX 文件不要导入 npm 包。
-import {
-  Page,
-  Card,
-  Stack,
-  Text,
-  DataTable,
-  ActionButton,
-} from "@neko/plugin-ui"
-import type { HostedAction, PluginSurfaceProps } from "@neko/plugin-ui"
+import { ActionForm, Card, DataTable, Page, Stack, Text } from "@neko/plugin-ui"
+import type { PluginSurfaceProps } from "@neko/plugin-ui"
 
-// 推荐：给 Python context 返回值加类型，TSX 里更不容易写错。
-type Item = {
-  id: string
-  status: string
-}
+type State = { notes?: Array<{ id: number; text: string }> }
 
-type State = {
-  items?: Item[]
-}
-
-// 必需：Hosted TSX 必须 default export 一个函数组件。
 export default function Panel(props: PluginSurfaceProps<State>) {
-  // Hosted UI 提供：
-  // - t：插件本地翻译函数
-  // - state：@ui.context(...) 的返回值
-  // - actions：@ui.action(...) 暴露的动作
-  const { t, state, actions } = props
-
-  // 推荐：通过 action id 查找动作，不在 TSX 里硬编码展示文本。
-  const refresh = actions.find((action) => action.id === "refresh_item") as HostedAction | undefined
+  const { state, actions } = props
+  const addNote = actions.find((action) => action.id === "add_note")
 
   return (
-    <Page title={props.plugin.name} subtitle={t("panel.subtitle")}>
-      <Card title={t("panel.items")}>
+    <Page title={props.plugin.name}>
+      <Card title="笔记">
         <Stack>
-          {/* 推荐：简单表格优先使用 UI Kit 组件。 */}
           <DataTable
-            data={state.items || []}
+            data={state.notes || []}
             rowKey="id"
-            columns={[
-              { key: "id", label: t("fields.itemId") },
-              { key: "status", label: t("fields.status") },
-            ]}
+            columns={[{ key: "text", label: "笔记" }]}
+            emptyText="还没有笔记"
           />
-
-          {/* 推荐快捷写法：它会调用 entry，并在 refresh_context=true 时刷新 context。 */}
-          {refresh ? (
-            <ActionButton action={refresh} values={{ item_id: "demo" }}>
-              {t("actions.refresh.label")}
-            </ActionButton>
-          ) : (
-            <Text>{t("panel.noActions")}</Text>
-          )}
+          {addNote
+            ? <ActionForm action={addNote} successMessage="已保存" />
+            : <Text>开启插件后就能添加笔记。</Text>}
         </Stack>
       </Card>
     </Page>
@@ -240,345 +83,399 @@ export default function Panel(props: PluginSurfaceProps<State>) {
 }
 ```
 
-Hosted TSX 会在线编译。导入规则尽量保持简单：
+**4. 打开它。** 运行 `uv run neko-plugin check quick_notes`。然后开启插件；如果它已经开着，就点**更多 > 重载**。接着进入**插件 > 已安装**，点你的插件，再打开**面板**。如果没有**面板**，这一页上会有一条警告，说明清单哪里写错了。
 
-- 从 `@neko/plugin-ui` 导入组件、hooks 和类型。
-- 不要从插件 TSX 里导入 npm 包。
-- 业务逻辑放在 Python，TSX 负责 UI 状态和交互。
+各部分是这样连起来的：
 
-## 4. 添加插件 i18n 文件
+- `@ui.context` 返回的值，就是面板里的 `props.state`。
+- 入口加上 `@ui.action`，面板才能调用它。没加的入口，面板调不到。
+- `ActionForm` 按入口的参数画出表单，运行入口，然后重新加载 `props.state`。
+- 插件关着的时候，`props.state` 是 `{}`，`props.actions` 里也没有 `add_note`。一定要像上面那样处理这种情况。
+- 这些笔记只存在内存里，重载后就没了。想留住它们，见[设置、数据与文件](./storage)。
+- 这个入口 Agent 也能用。如果只想给面板用，就在 `@plugin_entry` 里加上 `metadata={"agent_hidden": True}`。见 [Agent 能看到哪些入口](./entries#which-entries-the-agent-can-see)。
 
-`i18n/en.json`：
+有 TSX 面板的插件从不进入待命。见[按需启动](./runtime-model#start-on-demand)。
 
-```json
-{
-  "panel.subtitle": "Manage plugin items.",
-  "panel.items": "Items",
-  "panel.noActions": "No actions exposed.",
-  "actions.refresh.label": "Refresh",
-  "entries.refresh.name": "Refresh Item",
-  "entries.refresh.description": "Refresh an item.",
-  "fields.itemId": "Item ID",
-  "fields.status": "Status"
-}
-```
+## 边改边看 {#while-you-edit}
 
-`i18n/zh-CN.json`：
+| 你改了 | 接下来 |
+|-------------|---------|
+| 面板、面板导入的文件、Markdown 使用说明、`i18n/*.json` | 离开插件详情页，再重新打开。只有 `self.i18n.t()` 给出的文本需要重载 |
+| Python 代码 | 在插件详情页点**更多 > 重载** |
+| `plugin.toml` | 点**更多 > 重载**，再重新打开插件详情页。如果插件关着，改用**已安装 > 更多 > 刷新** |
 
-```json
-{
-  "panel.subtitle": "管理插件项目。",
-  "panel.items": "项目",
-  "panel.noActions": "没有暴露可用动作。",
-  "actions.refresh.label": "刷新",
-  "entries.refresh.name": "刷新项目",
-  "entries.refresh.description": "刷新一个项目。",
-  "fields.itemId": "项目 ID",
-  "fields.status": "状态"
-}
-```
+[热重载](./runtime-model#hot-reload-while-developing)只管 Python 文件和 `plugin.toml`。
 
-Python 和 TSX 共用同一套 key：
+面板运行时出错，错误会显示在面板上方。如果是语法错误或导入错误，原本显示面板的地方会直接显示错误，带有文件名、行号和列号。`console.log()` 输出到浏览器的开发者控制台。
+
+## 清单 {#the-manifest}
+
+一张 `[[plugin.ui.panel]]`、`[[plugin.ui.guide]]` 或 `[[plugin.ui.docs]]` 表就是一个界面（surface）。面板在插件详情页的**面板**里打开。`guide` 和 `docs` 一起列在**详情 > 教程**里，两种都可以用 Markdown 或 TSX 写。
+
+| 键 | 默认值 | 含义 |
+|-----|---------|---------|
+| `entry` | 必填 | 插件文件夹里的文件路径。文件不存在时，面板不会出现，使用说明会显示为不可用，插件详情页上会有警告 |
+| `id` | 不带扩展名的文件名；`index`、`panel` 和 `main` 都算 `main` | 同一类界面里不能重复 |
+| `title` | 同 `id` | 一段文本，或 `{ "$i18n" = "panel.title", default = "Quick Notes" }` |
+| `mode` | 看扩展名：`.tsx` / `.jsx` 是 `hosted-tsx`，`.md` / `.mdx` 是 `markdown`，`.html` / `.htm` 是 `static` | [本地 HTTP 服务](./static-ui#local-http-service)要写 `mode = "service"`。可以写 `auto`，但什么也不会显示 |
+| `context` | 同 `id` | 用哪个 `@ui.context(id=...)` 填充 `props.state` |
+| `permissions` | 见下文 | 这个界面能做什么。自己写了列表，就会替换掉默认值 |
+| `open_in` | 无 | 可以写，但插件详情页总是在原处显示界面 |
+
+`[plugin.ui] enabled = false` 会隐藏你声明的所有界面。
+
+| 权限 | 默认给谁 | 作用 |
+|------------|-------------------|--------|
+| `state:read` | panel、guide、docs | 填充 `props.state` |
+| `config:read` | panel | 把插件的全部设置填进 `props.config.value`，包括密钥这类需要保密的内容 |
+| `action:call` | panel | 填充 `props.actions`，并允许调用它们 |
+| `document:parse` | 无 | 允许使用 [`api.parseDocument()`](#read-a-pdf-or-docx) |
+| `file:download` | 无 | 允许在[静态页面和服务页面](./static-ui)上下载 |
+
+`config:write`、`logs:read` 和 `runs:read` 可以写，但没有作用。不认识的名字会被忽略，并给出警告。这些权限和顶层的 [`[permissions]` 表](./permissions)不是一回事。
+
+如果插件有需要保密的设置，别让面板拿到它：写 `permissions = ["state:read", "action:call"]`。
+
+## Python 这一侧 {#python-side}
+
+### `@ui.context` {#ui-context}
 
 ```python
-# Python 声明侧：在装饰器和 schema 里用 tr(...)。
-tr("actions.refresh.label", default="Refresh")
-
-# Python 运行时：适合插件代码自己生成消息时使用。
-self.i18n.t("messages.done", default="Done")
+@ui.context(id="main")
+async def panel_state(self):
+    return {"notes": self.notes}
 ```
 
-`self.i18n.t(...)` 不跟随查看者的语言：不传 `locale=` 时使用插件的 `default_locale`，然后是它的基础语言（例如 `fr-CA` 的 `fr`），再然后是 `en`，最后是 `default` 参数或键名。需要按每个用户语言显示的文本，请放在 `tr(...)` 声明里（由宿主按用户解析），或用 TSX 的 `props.t(...)`。
+- 不写 `id` 时，它是 `"main"`。
+- 这个方法不带参数。要写在插件类上，写在 `PluginRouter` 上的找不到。
+- 返回 dict、列表或 Pydantic 模型。返回模型时还会填充 `props.stateSchema`。其他类型的值会变成 `{"value": ...}`。
+- 面板打开时、每次刷新时、面板每次调用动作之前，它都会运行。要让它跑得快，而且没有副作用。
+- 它大约有 4 秒时间。如果太慢、抛出异常或根本不存在，`props.state` 就是 `{}`，`props.warnings` 里会有一条 `ui_context_failed`，动作照样能用。
+
+### `@ui.action` {#ui-action}
+
+把它写在 `@plugin_entry` 上面。这样，插件里凡是有 `action:call` 权限的面板都能调用这个入口，插件的[聊天卡片](./chat-cards)也能。
+
+| 参数 | 默认值 | 含义 |
+|-----------|---------|---------|
+| `id` | 入口的 id | 面板里用的名字 |
+| `label` | 入口的 `name` | 按钮文字，可以用 `tr(...)` |
+| `tone` | `"default"` | `primary`、`success`、`warning`、`danger`、`info`、`default` |
+| `confirm` | `False` | `True`，或你自己写的问题（文本或 `tr(...)`）。`ActionButton` 和 `ActionForm` 会先问这个问题，再运行入口。`api.call()` 不会问 |
+| `refresh_context` | `True` | 成功后，`ActionButton` 和 `ActionForm` 会重新加载 `props.state`。`api.call()` 不会 |
+| `group`、`order` | `None`、`0` | `props.actions` 依次按 group、order、label 排序 |
+| `icon` | `None` | 原样传给面板 |
+
+## 面板的 props {#panel-props}
+
+| Prop | 内容 |
+|------|---------|
+| `state` | `@ui.context` 返回的值 |
+| `actions` | 带 `@ui.action` 的入口：`id`、`entry_id`、`label`、`description`、`input_schema`、`tone`、`confirm`、`refresh_context` |
+| `api` | `call()`、`refresh()`、`parseDocument()`、`display` |
+| `t(key, params?)`、`locale`、`i18n` | [翻译](#translate-a-panel) |
+| `config` | `{ schema, value, readonly }`。只读，设置要在 Python 里改 |
+| `plugin`、`surface`、`entries` | 插件的信息、当前界面的信息和所有入口 |
+| `stateSchema` | Python 返回 Pydantic 模型时，`state` 的 schema |
+| `warnings` | `[{ path, code, message }]`：清单或状态的问题 |
+| `useLocalState` | 和可以导入的那个 hook 是同一个 |
+| `host` | N.E.K.O 的 `{ origin }` |
+
+## 从面板调用 Python {#call-python-from-the-panel}
+
+`ActionButton` 和 `ActionForm` 能满足需要时，就用它们。运行中的状态、错误和确认，它们都会替你显示。其他情况用 `props.api`：
 
 ```tsx
-// TSX 运行时：所有可见 UI 文本优先用 props.t(...)。
-props.t("panel.subtitle")
-props.t("item.count", { count: 3 })
+import { Button, Page, useToast } from "@neko/plugin-ui"
+import type { PluginSurfaceProps } from "@neko/plugin-ui"
+
+export default function Panel(props: PluginSurfaceProps) {
+  const toast = useToast()
+
+  async function addNote() {
+    try {
+      const answer = await props.api.call("add_note", { text: "买牛奶" })
+      toast.success(`共 ${answer.result.count} 条笔记`)
+      await props.api.refresh()
+    } catch (error) {
+      toast.error((error as Error).message)
+    }
+  }
+
+  return (
+    <Page title={props.plugin.name}>
+      <Button onClick={addNote}>添加一条笔记</Button>
+    </Page>
+  )
+}
 ```
 
-fallback 顺序：
+- `api.call(actionId, args?, options?)` 成功后得到 `{ plugin_id, action_id, result }`。`result` 就是你的 `Ok(...)` 里的值。`ActionButton` 和 `ActionForm` 的 `onResult` 拿到的也是这个对象。
+- `api.call()` 从不重新加载 `props.state`。如果这次调用改了数据，之后再调用 `await props.api.refresh()`。
+- 可用的选项是 `timeoutMs`、`signal`（一个 `AbortSignal`）和 `userInitiated`。
+- 直接写在点击、提交或变更处理函数里的调用，算用户发起的，`await` 之后的调用不算。如果插件关着，不算用户发起的调用会先悄悄重试约 3 秒，然后才失败。如果确实是用户发起的，就传入 `{ userInitiated: true }`。
+- `api.display` 让面板切换到专注模式或全屏。见[专注模式和全屏](./static-ui#focus-and-fullscreen)。
 
-1. 当前 locale
-2. 基础 locale，例如 `zh-CN` 的 `zh`
-3. 插件 `default_locale`
-4. `default` 参数或 key 名
+### 时间限制 {#time-limits}
 
-只有中文 locale 会回退到 `zh-CN`。非中文 locale 不会默认漏出中文文本。
+| 对象 | 上限 | 怎么改 |
+|------|-------|----------------|
+| `ActionButton`、`ActionForm` | 315 秒 | 不能改 |
+| `api.call()` | 315 秒 | `{ timeoutMs: 600000 }` |
+| 入口本身 | 300 秒 | `@plugin_entry(timeout=600)` |
+| `confirm` 打开的对话框 | 2 分钟，到时间就不运行这个动作 | 不能改 |
 
-## 5. 如果需要，再添加 Markdown 教程页
+调用超时或中止时，正在运行的 `async` 入口会被取消。在那之前，按钮一直处于忙碌状态。所以要花几分钟的工作，应该启动一个[后台任务](./runtime-model#background-work)，入口立刻返回，再把进度放进 `@ui.context` 的返回值。面板每次调用 `props.api.refresh()` 之后就能看到。在面板调用的入口里，`run_update()` 和 `export_push()` 会抛出异常：[不是每次调用都算一次运行](./sdk-reference#run-update)。
 
-只读文档可以使用 Markdown：
+### 调用失败时 {#when-a-call-fails}
+
+Promise 会 reject，给出一个 `Error`，它带有 `message`、`code`、`status` 和 `details`。
+
+| `code` | `status` | 原因 |
+|--------|----------|-------|
+| `PLUGIN_NOT_RUNNING` | 409 | 插件关着 |
+| `PLUGIN_UI_ACTION_FORBIDDEN` | 403 | id 写错了，入口没加 `@ui.action`，或者没有 `action:call` |
+| `PLUGIN_UI_ACTION_FAILED` | 500 | 入口返回了 `Err(...)`、抛出了异常，或者超时 |
+| `PLUGIN_UI_ACTION_NOT_FOUND` | 404 | 插件没有任何入口 |
+| `PLUGIN_UI_SURFACE_NOT_FOUND` | 404 | 清单里已经没有这个界面了。重新打开页面 |
+| `PLUGIN_UI_CONTEXT_QUERY_FAILED` | 500 | 插件没有回应 |
+| 无 | 无 | `message` 是 `Hosted surface request timed out`；如果是你自己的 `signal` 中止的，`name` 是 `AbortError` |
+
+遇到 `PLUGIN_UI_ACTION_FAILED` 时，`message` 的内容是：
+
+| 入口 | `message` |
+|-----------|-----------|
+| 抛出 `ValueError("Disk is full")` | `Disk is full` |
+| 返回 `Err(SdkError("Disk is full"))` | `Plugin 'quick_notes' entry 'add_note' execution failed: Disk is full` |
+| 到了自己的时间上限 | `Failed to execute plugin UI action` |
+
+状态码是 409 和 500 时，N.E.K.O 还会在自己的窗口顶部显示这条消息，所以用户可能同时看到你的提示和它的提示。后台调用一个关着的插件时，什么都不会显示。
+
+## 组件 {#components}
+
+所有东西都从 `@neko/plugin-ui` 导入。[index.d.ts](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/plugin/sdk/hosted-ui/index.d.ts) 列出了每个组件和它确切的 props。这个文件里没有的名字，就是不存在。
+
+| 用途 | 组件 |
+|---------|------------|
+| 页面框架 | `Page`、`Card`、`Section`、`Heading`、`Divider` |
+| 布局 | `Stack`（纵向）、`Inline`（横向）、`Grid`、`Columns`、`Split`、`Container`、`ScrollArea`、`Toolbar`、`ToolbarGroup` |
+| 折叠和切换 | `Tabs`、`Accordion`、`Steps`、`Step` |
+| 文字和状态 | `Text`、`TextBlock`、`StatusBadge`、`StatCard`、`Progress`、`Alert`、`Tip`、`Warning`、`Tooltip`、`InlineError`、`EmptyState` |
+| 展示数据 | `DataTable`、`List`、`KeyValue`、`JsonView`、`CodeBlock`、`LogViewer`、`Markdown` |
+| 按钮 | `Button`、`ButtonGroup`、`ActionButton`、`RefreshButton` |
+| 表单 | `ActionForm`、`Form`、`FormSection`、`FormActions`、`Field` |
+| 输入 | `Input`、`NumberInput`、`PasswordInput`、`Textarea`、`Select`、`RadioGroup`、`SegmentedControl`、`Switch`、`Checkbox`、`CheckboxGroup`、`Slider`、`JsonEditorLite` |
+| 文件和媒体 | `ImageUpload`、`AudioUpload`、`VideoUpload`、`ImagePreview`、`AudioPlayer`、`VideoPlayer`、`Gallery`、`FileDownload` |
+| 混合类型的结果 | `ArtifactRenderer`、`ArtifactCard`、`ArtifactList` |
+| 对话框和加载 | `Modal`、`ConfirmDialog`、`AsyncBlock`、`ErrorBoundary` |
+
+普通的 HTML 标签也能用，可以写 `className`，`style` 要写成对象。
+
+容易踩到的地方：
+
+- 输入组件的 `onChange` 收到的是值，不是事件。`Select` 总是给字符串。`NumberInput` 给数字，空着时给 `""`。
+- `<Input type="file">` 拿不到文件。用普通的 `<input type="file">`，或者用上传组件，它的 `onChange` 收到 `{ name, mime, size, dataUrl }`。
+- 给 `ActionButton` 要传 `action={...}`，不要只传 `actionId`。只有 `actionId` 时，按钮不知道这个动作的 `label`、`tone`、`confirm` 和 `refresh_context`。
+- `ActionForm` 按 `input_schema` 生成字段：`enum` 是下拉框，布尔值是开关，数组是逗号分隔的列表，对象是 JSON 文本，其他都是文本框。字段名先用参数的 `title`，没有就用 `description`，再没有就用参数名。
+- `ActionForm` 会把 `int` 和 `float` 的输入转成数字。列表里的每一项始终是文本。类型写成 `int | None` 或 `bool | None` 的参数也是文本，要在 Python 里自己转换。
+- 给每个 `Tabs` 一个单独的 `id`。两个都没写 `id` 的会一起切换。
+- `Markdown` 并不解析 Markdown，它只是给一段文本加上样式。
+- `FileDownload` 用 `href` 时，在用户的浏览器里打开那个地址。用 `path` 时，打开本地的文件或文件夹，只限插件文件夹或它的数据文件夹之内，而且只在桌面应用里有效。
+- 组件自带的文字跟随用户的语言，例如 `DataTable` 的空表提示、`RefreshButton` 的文字、`ActionForm` 的字段校验提示。你自己传入的 `emptyText`、`label`、`title` 或 `successMessage` 会代替对应的文字，字段校验提示不能替换。报错的 `message` 仍是英文。
+
+## Hooks {#hooks}
+
+| Hook | 用途 |
+|------|-----|
+| `useState`、`useReducer`、`useEffect`、`useMemo`、`useCallback`、`useRef` | 和 React 里一样 |
+| `useLayoutEffect` | 运行时机和 `useEffect` 相同 |
+| `useLocalState(key, initial)` | 按名字存的状态，比如用在会隐藏又重新显示的部分。面板关闭后就没了 |
+| `useForm(initial, { validate })` | 值、错误、`field(name)`、`checkbox(name)`、`handleSubmit(onValid)` |
+| `useAsync(loader, deps)` | `{ loading, error, data, reload }` |
+| `useToast()`、`useConfirm()` | 短提示；`await confirm("要删除吗？")` 得到 `true` 或 `false` |
+| `useDebounce`、`useDebouncedState` | 延迟一会儿才跟着变的值 |
+| `useI18n` | 在你自己的组件里拿到 `{ t, locale }` |
+| `useElementSize`、`useScrollIntoView`、`useScrollToBottom`、`useClipboard` | 尺寸、滚动、剪贴板 |
+
+面板打开之后再加载其他数据：
+
+```tsx
+const tools = useAsync(() => props.api.call("list_tools"), [])
+
+if (tools.loading) return <Text>加载中……</Text>
+if (tools.error) return <InlineError title="加载失败" error={tools.error} />
+return <DataTable data={tools.data.result.tools} emptyText="没有工具" />
+```
+
+面板用的是一个很像 React 的小型运行时。函数组件、Fragment、带 key 的子元素、受控输入和上面这些 hooks 都能用。类组件、Context、portal、Suspense 和 `dangerouslySetInnerHTML` 不能用。
+
+## 读取 PDF 或 DOCX {#read-a-pdf-or-docx}
+
+`api.parseDocument(file)` 能取出用户选中的 PDF 或 DOCX 里的文字。读之前会先问用户。给面板加上这个权限：
+
+```toml
+[[plugin.ui.panel]]
+id = "main"
+entry = "ui/panel.tsx"
+permissions = ["state:read", "action:call", "document:parse"]
+```
+
+```tsx
+import { Card, Page, Text, useState, useToast } from "@neko/plugin-ui"
+import type { HostedDocumentError, PluginSurfaceProps } from "@neko/plugin-ui"
+
+export default function Panel(props: PluginSurfaceProps) {
+  const [lines, setLines] = useState<string[]>([])
+  const toast = useToast()
+
+  async function readOne(file: File) {
+    try {
+      const doc = await props.api.parseDocument(file, { timeoutMs: 120000 })
+      setLines((previous) => [...previous, `${doc.name}：${doc.chars} 个字符`])
+    } catch (error) {
+      toast.error(`${file.name}：${(error as HostedDocumentError).code || "已停止"}`)
+    }
+  }
+
+  // 所有文件都在这里开始，前面不能有 await，这样只会询问用户一次。
+  function onPick(event: any) {
+    const files: File[] = Array.from(event.target.files || [])
+    files.forEach((file) => { void readOne(file) })
+  }
+
+  return (
+    <Page title={props.plugin.name}>
+      <Card title="文档">
+        <input type="file" multiple accept=".pdf,.docx" onChange={onPick} />
+        {lines.map((line, index) => <Text key={index}>{line}</Text>)}
+      </Card>
+    </Page>
+  )
+}
+```
+
+结果是 `{ name, sourceType, mime, originalSize, chars, encoding, truncated, content, meta? }`，文字在 `content` 里。
+
+| 限制 | 值 |
+|-------|-------|
+| 文件大小 | 16 MiB |
+| 文字 | 32,000 个字符，超出的截掉，`truncated` 为 `true` |
+| PDF 页数 | 40 页，超出的截掉，`truncated` 为 `true` |
+| 一个面板里等待和正在读取的文件 | 20 个 |
+| 时间，包括询问用户和排队 | 30 秒，用 `timeoutMs` 修改 |
+
+规则：
+
+- 直接在点击、变更或拖放的处理函数里调用。在定时器里或 `await` 之后发起的调用会被拒绝。
+- 有多个文件时，在同一个处理函数里每个文件调用一次。大约 100 毫秒内的调用合成一次询问。不要先用 `useConfirm()` 问一遍，那样只能放行一次调用。
+- 同时读取两个文件，其他的排队。
+- 遇到 `document_parse_busy`，要等用户下一次点击或拖放，不要用代码重试。
+
+| `error.code` | 原因 |
+|--------------|-------|
+| `document_parse_permission_denied` | 没有 `document:parse`、不是用户发起的、用户拒绝了，或者有 `confirm` 对话框开着 |
+| `document_parse_busy` | 询问已经显示在屏幕上，或者有 20 个文件在等 |
+| `document_parse_timeout` | 时间到了 |
+| `document_too_large`、`unsupported_document` | 超过 16 MiB；不是 PDF 或 DOCX |
+| `invalid_pdf`、`invalid_ooxml`、`encrypted_pdf_unsupported`、`legacy_office_unsupported`、`macro_document_unsupported`、`no_readable_text`、`garbled_text`、`document_parse_failed` | 这个文件读不了 |
+| 无 | `name` 是 `AbortError`：你自己的 `signal` 中止了它 |
+
+## 把面板拆成多个文件 {#split-a-panel-into-files}
+
+用相对路径导入插件里的其他文件：
+
+```tsx
+import { ItemTable } from "./ItemTable"
+import type { Item } from "./types"
+```
+
+- 文件可以是 `.tsx`、`.ts`、`.jsx`、`.js`，也可以是带 `index` 文件的文件夹。它们必须在插件文件夹里。`.ts` 文件里不能写 JSX。
+- 只能导入 `@neko/plugin-ui` 和你自己的文件。npm 包、CSS 文件、图片和运行时的 `import()` 都不行。
+- 两个文件不能互相导入。只需要类型时，用 `import type`。
+- 这几种导出写法会被拒绝：`export namespace`、`export const { a } = obj`、`export const a = 1, b = 2`。
+- 顶层的名字不要叫 `require`、`exports` 或 `module`。
+- 上限是 512 个文件、总共 4 MiB，`entry` 指向的那个文件不算在内。
+
+违反任何一条，面板都会停下，并显示一条类似 `Missing hosted TSX dependency: ./ItemTable (from ui/panel.tsx:3:27)` 的消息。
+
+## 翻译面板 {#translate-a-panel}
+
+在 `i18n/` 里给每种语言放一个 JSON 文件，以 `en.json` 为准。
+
+```json
+{
+  "panel.title": "Quick Notes",
+  "panel.count": "{count} notes",
+  "actions.add": "Add note"
+}
+```
+
+| 在哪里 | 怎么写 |
+|-------|-----|
+| TSX | `props.t("panel.count", { count: 3 })`。要加备用文本：`props.t("panel.count", { defaultValue: "Notes" })` |
+| 装饰器里的 `name`、`description`、`label` 和 `confirm`，`input_schema={...}` 里的描述，以及 `@ui.context` 的返回值 | `tr("actions.add", default="Add note")`，从 `plugin.sdk.plugin` 导入。写在 `Annotated[str, tr(...)]` 里不起作用 |
+| `plugin.toml` 里的界面标题 | `title = { "$i18n" = "panel.title", default = "Quick Notes" }` |
+| Python 自己拼的文本 | `self.i18n.t("panel.count", locale="ja", count=3)`。Python 不知道看面板的人用什么语言：不写 `locale=`，得到的就是插件的默认语言 |
+
+查找一个键的顺序是：用户的语言（`pt-BR`）、它的基础语言（`pt`）、`zh-CN`（只限中文的各种变体）、插件的默认语言、`en`、备用文本、键名本身。
+
+每个文件只有一层，一个键对应一段文本，嵌套的对象不会被读取。超过 512 KiB 或 JSON 有错的文件会被忽略。如果文件夹不叫 `i18n`，或者基准语言不是 `en`，就在 [`[plugin.i18n]`](./plugin-toml#plugin-i18n) 里设置 `locales_dir` 和 `default_locale`。
+
+用户切换语言时，已经打开的 TSX 面板仍然显示旧语言，直到用户点击**应用新语言并重新载入面板**。
+
+**每种语言一整个文件。** 面板或使用说明旁边还可以放翻译好的版本，文件名是 `<name>.<language>.<extension>`：
+
+| 文件 | 谁会看到 |
+|------|-------------|
+| `docs/quickstart.md` | 简体中文用户，以及没有更合适文件的所有人 |
+| `docs/quickstart.en.md` | 英文用户，以及没有自己文件的其他语言 |
+| `docs/quickstart.ja.md` | 日文用户 |
+
+和 `i18n/` 不同，这里不带语言的文件是**简体中文**版。`quickstart.zh-CN.md` 永远不会显示给简体中文用户。如果只写一个文件，所有人看到的都是它。
+
+## Markdown 使用说明 {#markdown-guides}
 
 ```toml
 [[plugin.ui.guide]]
 id = "quickstart"
-title = "Quickstart"
-# .md 会选择简单 Markdown 渲染器。除非教程页需要 Python 状态，
-# 否则不需要额外声明 @ui.context(...)。
+title = "快速上手"
 entry = "docs/quickstart.md"
-permissions = ["state:read"]
 ```
 
-支持：
+使用说明里可以用 `#`、`##` 和 `###` 标题、段落、不嵌套的 `-` 列表、`>` 引用、围栏代码块、行内代码，以及 `http` / `https` 链接。嵌套的列表会变成一层。其他写法都按纯文本显示：粗体、斜体、编号列表、表格、图片、更深的标题、相对链接、HTML。
 
-- 标题
-- 段落
-- 无序列表
-- 引用
-- fenced code block
-- inline code
-- `http` / `https` 链接
+界面标题会显示在正文上方，所以不要再用 `#` 标题写一遍。文件里的每一行都会成为单独的一段。想要更丰富的效果，就用 `.tsx` 文件写使用说明。
 
-不支持：
+## 沙箱会拦住什么 {#what-the-sandbox-blocks}
 
-- inline HTML
-- 脚本
-- MDX 组件
+TSX 面板和使用说明在一个封闭的 iframe 里运行，访问不了 N.E.K.O 的页面。
 
-## API 快速参考：`PluginSurfaceProps`
+| 不能用 | 改用 |
+|---------------|-------------|
+| `localStorage`、`sessionStorage`（会抛出异常） | 界面状态用 `useLocalState`，数据交给 Python，存法见[设置、数据与文件](./storage) |
+| `alert()`、`confirm()`、`prompt()`、弹出窗口 | `useToast()`、`useConfirm()`、动作的 `confirm` |
+| 用 `fetch()` 访问 N.E.K.O | `props.api` |
+| TSX 里让表单自己提交（`action`、`form.submit()`） | 在表单上写 `onSubmit`，再用 `props.api` |
+| TSX 里的链接（`<a>`），以及用 `window.open()` 打开网站 | 带 `href` 的 `FileDownload`，它会在用户的浏览器里打开地址 |
 
-| Prop | 类型 | 说明 |
-|------|------|------|
-| `plugin` | `Record<string, any>` | 插件元数据 |
-| `host` | `{ origin?: string }` | 可选的宿主 origin 元数据 |
-| `surface` | `Record<string, any>` | 当前 surface 元数据 |
-| `state` | 泛型 `State` | Python context 返回的状态 |
-| `stateSchema` | `JsonSchema \| null` | 可选状态 schema |
-| `actions` | `HostedAction[]` | `@ui.action` 暴露的动作 |
-| `entries` | `Record<string, any>[]` | 插件入口列表 |
-| `config` | `{ schema, value, readonly }` | 允许 `config:read` 时提供只读插件配置快照 |
-| `warnings` | `Array<{ path, code, message }>` | UI 声明告警 |
-| `locale` | `string` | 当前 UI locale |
-| `t` | `(key, params?) => string` | 插件本地翻译函数 |
-| `i18n` | `HostedI18n` | locale、默认 locale 与插件本地消息目录 |
-| `api` | `HostedApi` | action/refresh bridge |
-| `useLocalState` | hook | iframe 内本地状态，刷新 context 后仍保留 |
+表单这条只管面板自己的表单。面板里嵌入的外部网页不受这条限制，它自己的表单照样能提交。
 
-## API 快速参考：`HostedApi`
+密钥、其他保密内容和网络请求都放在 Python 里。
 
-```ts
-type HostedApi = {
-  call(
-    actionId: string,
-    args?: Record<string, any>,
-    options?: { timeoutMs?: number; signal?: AbortSignal; userInitiated?: boolean },
-  ): Promise<any>
-  parseDocument(
-    file: File,
-    options?: { timeoutMs?: number; signal?: AbortSignal },
-  ): Promise<ParsedHostedDocument>
-  refresh(): Promise<any>
-  display: PluginDisplayApi
-}
-```
+## 检查你的面板 {#check-your-panel}
 
-- `api.call()` 调用当前 surface 暴露的插件 entry。
-- `api.parseDocument()` 从用户选择的 PDF 或 DOCX 中提取文本和元数据。当前 surface 必须在 `plugin.toml` 中声明名称完全一致的 `document:parse` 权限：
+`uv run neko-plugin check quick_notes` 检查清单，以及 `entry` 指向的文件是否存在。它不读 TSX。
 
-  ```toml
-  permissions = ["state:read", "document:parse"]
-  ```
-
-  请在真实用户操作的事件处理器中直接调用，例如文件输入框的 `onChange`、点击或拖放。Hosted UI 运行时会把这些处理器内的同步调用标记为用户发起；先执行无关异步工作、再调用会被拒绝。
-
-  上传前，宿主会弹框询问用户是否允许插件解析该文件。要处理多个文件，请在同一个处理器里对每个文件各调用一次 `parseDocument()`：宿主会收集第一次调用之后约 100 毫秒内到达的调用，然后弹出一个对话框，列出这些文件的全部名字。对话框弹出后列表不再增加：它打开期间到达的调用会以 `document_parse_busy` 拒绝，不受用户这次选择的影响。点允许，列出的文件全部开始解析；点取消，全部以 `document_parse_permission_denied` 拒绝。通过某次调用的 `signal` 中止时，只会把那一个文件移除。
-
-  允许后的文件分几次上传（同一个插件管理页面里所有面板合计同时最多 2 个），其余的排队，按到达顺序开始。这个限制只管页面发出的请求；上传已中止的文件，本地解析器那边可能还在处理。每个面板同时最多有 20 个文件处于等待确认、排队或解析中，超出的调用会以 `document_parse_busy` 拒绝。操作确认框（按钮或表单的 `confirm` 选项）打开期间，`parseDocument()` 会以 `document_parse_permission_denied` 拒绝，不要把它当作 busy 处理。不要在定时器或其他回调里自动重试 `document_parse_busy`：重试必须来自新的用户事件（例如再次点击或拖放），并且要等当前这些文件处理完。从其他异步代码发起的重试不算用户发起，会以 `document_parse_permission_denied` 拒绝。用户接受 `useConfirm()` 之后，只有紧接着的那一次调用算用户发起：如果先问一句、再对每个文件各调一次 `parseDocument()`，只有第一个文件能通过，其余的会以 `document_parse_permission_denied` 拒绝。要解析多个文件，请直接在事件处理器里同步地对每个文件调用 `parseDocument()`，让它们合并进同一个确认框。
-
-  用户在确认框上花的时间和文件排队的时间都计入超时（默认 30 秒，从调用时开始计算）。如果用户可能需要更久才能决定、一次要解析多个文件，或文档较大，请传入更大的 `timeoutMs`。
-
-  拒绝时的 `error.code` 可能是：`document_parse_permission_denied`（缺少权限、不是用户发起或用户取消）、`document_parse_busy`、`document_parse_timeout`、`document_too_large`（超过 16 MiB）、`unsupported_document`（不是 PDF 或 DOCX），或解析器返回的错误码。通过自己的 `signal` 中止的调用，拒绝时的错误 `name` 为 `"AbortError"`（和 `fetch()` 中止时的 `name` 相同），且不带 `error.code`；这种情况请检查 `error.name`。
-- `api.refresh()` 重新拉取 context 并重新渲染。
-- 如果 action 设置了 `refresh_context=false`，则不会自动刷新。
-
-## UI Kit 快速参考
-
-### 布局
-
-| 组件 | 用途 |
-|------|------|
-| `Page` | 页面外壳 |
-| `Card` | 卡片区块 |
-| `Section` | 通用区块 |
-| `Heading` | 标题 |
-| `Stack` | 垂直布局 |
-| `Grid` | 网格布局 |
-| `Text` | 段落文本 |
-| `Divider` | 分隔线 |
-
-### 数据展示
-
-| 组件 | 用途 |
-|------|------|
-| `StatusBadge` | 状态标签 |
-| `StatCard` | 指标卡片 |
-| `KeyValue` | 键值行 |
-| `DataTable` | 表格 |
-| `List` | 列表 |
-| `JsonView` | JSON 预览 |
-| `CodeBlock` | 代码块 |
-
-### 表单和动作
-
-| 组件 | 用途 |
-|------|------|
-| `Field` | label/help/error 包装 |
-| `Input` | 单行输入 |
-| `Textarea` | 多行输入 |
-| `Select` | 下拉选择 |
-| `Switch` | checkbox 开关 |
-| `Form` | 表单包装 |
-| `ActionForm` | 基于 schema 的 action 表单 |
-| `ActionButton` | 调用 action 的按钮 |
-| `RefreshButton` | 调用 `api.refresh()` 的按钮 |
-
-### 反馈和弹层
-
-| 组件 | 用途 |
-|------|------|
-| `Alert` | 行内消息 |
-| `InlineError` | 错误块 |
-| `EmptyState` | 空状态 |
-| `Modal` | 弹窗 |
-| `ConfirmDialog` | 确认弹窗 |
-| `AsyncBlock` | 异步 loading/error/data 块 |
-| `Tip` | 提示 |
-| `Warning` | 警告 |
-
-UI Kit 还包含布局、输入、反馈、媒体、产物、表单和导航组件。完整导出列表与精确签名以 `plugin/sdk/hosted-ui/index.d.ts` 为准。
-
-## Hooks 快速参考
-
-| Hook | 用途 |
-|------|------|
-| `useLocalState` | surface 本地状态，context refresh 后保留 |
-| `useAsync` | 异步数据，带 loading/error/reload |
-| `useForm` | 表单状态辅助 |
-| `useToast` | toast 通知 |
-| `useConfirm` | Promise 风格确认框 |
-| `useDebounce` | 防抖派生值 |
-| `useDebouncedState` | state + 防抖 state |
-| `useI18n` | 翻译函数和当前 locale |
-| `useElementSize`, `useScrollIntoView`, `useScrollToBottom`, `useClipboard` | 元素尺寸、滚动与剪贴板辅助 |
-| `useState`, `useEffect`, `useLayoutEffect`, `useMemo`, `useCallback`, `useRef`, `useReducer` | 基础 runtime hooks |
-
-示例：
-
-```tsx
-// 推荐：初次渲染后还要加载额外数据时使用。
-const tools = useAsync(() => props.api.call("list_tools"), [])
-
-if (tools.loading) return <Text>Loading...</Text>
-if (tools.error) return <InlineError error={tools.error} />
-
-return <DataTable data={tools.data?.tools || []} />
-```
-
-## Runtime 能力边界
-
-Hosted TSX 不是完整 React。它有意提供一个较小的运行时。
-
-支持：
-
-- function component
-- Fragment
-- keyed children
-- controlled input/select/textarea/checkbox
-- 上面列出的 hooks
-- 插件本地 i18n
-- action bridge
-
-不支持：
-
-- class component
-- React Context
-- portal API
-- Suspense / concurrent rendering
-- server component
-- 从插件 TSX 里导入 npm 包
-- `dangerouslySetInnerHTML`
-
-`useLayoutEffect` 当前等同于 `useEffect`，不要依赖 React 的 pre-paint layout timing 语义。
-
-## 测试
-
-运行完整 hosted UI 检查：
+TSX 检查能找出类型错误、写错的 props 和有问题的导入。它需要一份 N.E.K.O 源码，你的插件要放在里面，还需要 Node.js 22.12+ 或 24+，以及 Python 3.11+。在仓库根目录运行：
 
 ```bash
-# 在仓库根目录运行：包含类型检查、TSX 检查、hosted 测试、
-# 浏览器 E2E、Python 编译检查和相关 pytest。
-scripts/check-hosted-ui.sh
+npm ci
+npm run check-hosted-tsx --workspace=frontend/plugin-manager -- plugin/plugins/quick_notes
 ```
 
-常用单项：
+`npm ci` 只需要运行一次。没有源码的话，直接打开面板就行，它自己会报出语法错误和导入错误。
 
-```bash
-# 只跑前端相关检查。
-cd frontend/plugin-manager
-npm run check-hosted-tsx -- plugin/plugins/my_plugin
-npm run test:hosted
-npm run test:hosted:e2e
-```
+## 完整的例子 {#complete-examples}
 
-`check-hosted-tsx` 检查 TSX 语法和类型。hosted 测试覆盖 runtime、iframe 执行、i18n 覆盖和 MCP Adapter 面板 fixture。
-
-## 完整示例
-
-参考 MCP Adapter：
-
-```text
-plugin/plugins/mcp_adapter/
-  __init__.py
-  plugin.toml
-  ui/panel.tsx
-  docs/quickstart.tsx
-  i18n/en.json
-  i18n/zh-CN.json
-```
-
-它展示了：
-
-- Python context 状态
-- 暴露 actions
-- 表格和表单 UI
-- 批量 JSON 导入
-- toast 和 confirm dialog
-- 插件本地 i18n
-- hosted TSX 测试
-
-## 请求专注模式与全屏
-
-Static UI 与 Hosted TSX 共用宿主确认弹窗，仅支持当前可见的 panel，guide/docs 不支持。
-`focus` 隐藏侧栏和页面操作区，`fullscreen` 全屏显示面板；iframe 保持挂载，保留草稿和组件状态。
-
-```tsx
-const result = await props.api.display.requestMode("fullscreen") // 也支持 "focus"
-const state = await props.api.display.getState()
-const unsubscribe = props.api.display.onStateChange(state => { /* 更新界面 */ })
-// 在 effect cleanup 中调用 unsubscribe。
-await props.api.display.exit()
-```
-
-Static 页面通过 `NekoPluginDisplay` 使用同一套 API：
-
-```html
-<script src="/plugin-ui-sdk/display.js"></script>
-<button id="expand">扩大显示</button>
-<script>
-document.getElementById("expand").onclick = () => NekoPluginDisplay.requestMode("focus")
-</script>
-```
-
-`getState()` 返回 `{ mode, supportedModes }`，mode 为 `normal`、`focus` 或 `fullscreen`。
-请求返回 `{ status, state, reason? }`，status 为 `applied`、`declined`、`unsupported`、
-`cancelled`、`busy` 或 `failed`。重复请求当前模式直接成功，不再弹窗。
-直接在顶层打开静态页面时返回 `unsupported`。
-
-- 进入模式需要宿主确认；确认按钮的真实点击直接调用 Fullscreen API，无需 Python action。
-- 确认请求不使用普通 action 超时，由用户确认、取消或文档销毁结束。
-- 其他功能占用全屏或原生转换尚未结束时返回 `busy`；原生操作失败返回 `failed`，不自动切换其他模式。
-- 退出恢复会话前布局；用户通过宿主明确退出专注时，保留其选择的普通布局。
-- 客户端在宿主加载握手完成后才发送请求；重新连接会同步状态监听器，包括缓存文档恢复。
-- 切换 panel、导航或替换文档会结束旧会话。客户端在 `pageshow` / `pagehide` 登记和释放文档，忽略旧响应；文档销毁时，待处理的 `getState()` 以 `AbortError` 拒绝。
-
-桌面全屏需要配套 Electron 宿主支持；此 API 不提供原生窗口尺寸调整或最大化能力。
+- [MCP Adapter 面板](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/plugin/plugins/mcp_adapter/ui/panel.tsx)：表格、表单、JSON 导入、短提示、确认。
+- [LifeKit 面板](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/plugin/plugins/lifekit/ui/panel.tsx)：设置表单、保存的地点。

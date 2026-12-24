@@ -5,17 +5,18 @@
 // rose gold) is a registration plus a block of CSS variables. These tests pin the registry,
 // the two attributes on <html>, the per-base memory, and that switching the base still goes
 // through the original day / night path. They also pin the two settings keys that sit on
-// top of it (static/app/app-settings-store.js, static/app/app-settings-desktop-keys.js).
+// top of it (frontend/app-shell/src/settings/app-settings-store.js, frontend/app-shell/src/settings/app-settings-desktop-keys.ts).
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const read = (relative) => fs.readFileSync(path.resolve(__dirname, '../..', relative), 'utf8');
 const THEME = read('static/theme-manager.js');
-const STORE = read('static/app/app-settings-store.js');
-const KEYS = read('static/app/app-settings-desktop-keys.js');
+const STORE = flatDomainScript('static/app/app-settings-store.js');
+const KEYS = flatDomainScript('static/app/app-settings-desktop-keys.js');
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const tick = () => new Promise((resolve) => setImmediate(resolve));

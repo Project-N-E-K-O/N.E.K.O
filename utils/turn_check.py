@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
+import hashlib
 import json
 import logging
 import re
@@ -68,6 +69,24 @@ class TurnCheckLLM(Protocol):
 
     async def complete(self, tier: str, messages: list[dict[str, Any]]) -> str:
         """Return the text of one completion for ``tier``."""
+
+
+def user_turn_key(conversation_id: str | None, user_turn_serial: Any, user_text: str) -> str:
+    """Name one turn of the user's, the same on both sides of a turn check; "" when it cannot be.
+
+    Main computes it when it hands the words to her reply, the agent process
+    when it checks that turn. The serial alone would not do: a reply that ends
+    late may carry the serial of one turn and the words of the next, and it
+    starts over with the process. The words go in as a digest only.
+    """
+    words = " ".join(str(user_text or "").split())
+    if (
+        not conversation_id or not words
+        or not isinstance(user_turn_serial, int) or isinstance(user_turn_serial, bool)
+    ):
+        return ""
+    digest = hashlib.sha256(f"{conversation_id}\n{words}".encode("utf-8", "replace")).hexdigest()
+    return f"{user_turn_serial}:{digest[:24]}"
 
 
 # ---------------------------------------------------------------------------
@@ -364,28 +383,40 @@ async def _turn_second_look(llm: Any, state: str) -> tuple[bool, str | None]:
     return answers is not None, turn_verdict_from((answers or {}).get("verdict"))
 
 
-async def judge_turn_with_llm(llm: Any, user_text: str, reply_text: str, lang: str) -> TurnVerdict:
-    """Classify one finished turn with the small model plus optional D28 second look."""
+async def judge_turn_with_llm(
+    llm: Any, user_text: str, reply_text: str, lang: str, *, before_text: str = "",
+) -> TurnVerdict:
+    """Classify one finished turn with the small model plus optional D28 second look.
+
+    ``before_text`` is what she had said right before the user's sentence: it
+    tells what a short answer is about, and is not judged itself.
+    """
     from config.nekopower_settings import (
+        TURN_CHECK_BEFORE_MAX_TOKENS,
         TURN_CHECK_REPLY_MAX_TOKENS,
         TURN_CHECK_TASK_MAX_TOKENS,
         TURN_CHECK_USER_TEXT_MAX_TOKENS,
     )
     from config.prompts._locale import normalize_prompt_locale
     from config.prompts.prompts_nekopower_brain import (
+        TURN_CHECK_BEFORE_TEMPLATE,
         TURN_CHECK_INPUT_TEMPLATE,
         TURN_CHECK_PROMPT,
         TURN_CHECK_VERDICTS,
     )
     from config.prompts.prompts_sys import _loc
-    from utils.tokenize import truncate_to_tokens
+    from utils.tokenize import truncate_tail_tokens, truncate_to_tokens
 
     norm_lang = normalize_prompt_locale(lang)
     bounded_user = truncate_to_tokens(str(user_text or ""), TURN_CHECK_USER_TEXT_MAX_TOKENS)
     bounded_reply = truncate_to_tokens(str(reply_text or ""), TURN_CHECK_REPLY_MAX_TOKENS)
+    state = TURN_CHECK_INPUT_TEMPLATE.format(user_text=bounded_user, reply_text=bounded_reply)
+    before = truncate_tail_tokens(" ".join(str(before_text or "").split()), TURN_CHECK_BEFORE_MAX_TOKENS)
+    if before:
+        state = TURN_CHECK_BEFORE_TEMPLATE.format(before_text=before) + state
     messages = [
         {"role": "system", "content": _loc(TURN_CHECK_PROMPT, norm_lang)},
-        {"role": "user", "content": TURN_CHECK_INPUT_TEMPLATE.format(user_text=bounded_user, reply_text=bounded_reply)},
+        {"role": "user", "content": state},
     ]
     try:
         raw = await llm.complete(TIER_TURN_CHECK, messages)

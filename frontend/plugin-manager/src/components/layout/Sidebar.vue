@@ -17,20 +17,7 @@
       aria-controls="sidebar-navigation"
       @click="toggleCollapsed"
     >
-      <svg
-        class="sidebar-edge-toggle__icon"
-        :class="{ 'is-collapsed': effectiveCollapsed }"
-        viewBox="0 0 14 14"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.8"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-        focusable="false"
-      >
-        <path d="M8.75 3.25L5 7l3.75 3.75" />
-      </svg>
+      <NekoIcon :icon="iconChevLeft" class="sidebar-edge-toggle__icon" :class="{ 'is-collapsed': effectiveCollapsed }" />
     </button>
 
     <div id="sidebar-navigation" class="sidebar-nav">
@@ -47,8 +34,9 @@
         :data-yui-guide-id="section.guideId || null"
         @click="open(section, $event)"
       >
-        <NavIcon class="nav-item__icon" :name="section.icon" />
-        <span class="nav-item__label">{{ t(section.label) }}</span>
+        <!-- Entry icons: paper cut by day, fine line by night; on the lit entry the whole icon takes one color. -->
+        <NekoIcon :icon="section.icon" class="nav-item__icon" :class="{ 'nk-icon--mono': current === section.id }" />
+        <span class="nav-item__label"><span class="nav-words" @pointerenter="titleWhenCut">{{ t(section.label) }}</span></span>
         <!-- Updates wait: a small dot instead of a list popping up by itself. -->
         <span v-if="dotted(section)" class="nav-item__dot" data-testid="nav-updates-dot" aria-hidden="true" />
       </button>
@@ -66,8 +54,8 @@
         :data-section="DEVELOPER.id"
         @click="open(DEVELOPER, $event)"
       >
-        <NavIcon class="nav-dev__icon" :name="DEVELOPER.icon" />
-        <span class="nav-dev__label">{{ t(DEVELOPER.label) }}</span>
+        <NekoIcon :icon="DEVELOPER.icon" class="nav-dev__icon" />
+        <span class="nav-dev__label"><span class="nav-words" @pointerenter="titleWhenCut">{{ t(DEVELOPER.label) }}</span></span>
       </button>
     </div>
   </nav>
@@ -80,8 +68,10 @@ import { useI18n } from 'vue-i18n'
 import { usePluginStore } from '@/stores/plugin'
 import { nkFlash } from '@/motion/nkFlash'
 import { useSidebarState } from '@/composables/useSidebarState'
+import { titleWhenCut } from '@/utils/cutTitle'
 import { sidebarGuideRevealActive } from '@/composables/useSidebarRuntimeState'
-import NavIcon from './NavIcon.vue'
+import { iconChevLeft } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { SECTIONS, placeOf, type ConsoleSection } from './consoleNav'
 import { pendingPluginUpdates } from './pluginUpdateSignal'
 
@@ -148,8 +138,8 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.sidebar { position: relative; min-height: 0; height: 100%; display: flex; flex-direction: column; padding: 0; }
-.sidebar-nav { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; overflow: hidden auto; padding: 22px 16px 12px; }
+.sidebar { --side-margin: 16px; position: relative; min-height: 0; height: 100%; display: flex; flex-direction: column; padding: 0; }
+.sidebar-nav { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; overflow: hidden auto; padding: 22px var(--side-margin) 12px; }
 
 /* Middle seam tactile collapse/expand handle */
 .sidebar-edge-toggle {
@@ -197,11 +187,14 @@ onMounted(() => {
 /* The four entries: large, the current one lit with its star corner. */
 .nav-item {
   position: relative; display: flex; align-items: center; gap: 14px; flex: none; width: 100%; height: 48px;
-  padding: 0 16px; border: var(--nk-stroke) solid transparent; border-radius: var(--nk-r-ctl);
+  padding: 0 6px 0 16px; border: var(--nk-stroke) solid transparent; border-radius: var(--nk-r-ctl);
   background: transparent; color: var(--nk-ink-sky-2); font: var(--nk-fw-text) var(--nk-fs-lg) / 1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .2em); cursor: pointer; text-align: left; white-space: nowrap;
+  letter-spacing: calc(var(--nk-ls, 1) * .2em); cursor: pointer; text-align: left;
   transition: background-color var(--nk-t-base), color var(--nk-t-base), box-shadow var(--nk-t-fast), filter var(--nk-t-base), transform var(--nk-t-fast) var(--nk-ease);
 }
+/* The wide spacing is for two or three Chinese characters; longer words need the room, and a little of the margins. */
+.nav-item:is(:lang(ja), :lang(en), :lang(ru), :lang(es), :lang(pt)) { --nk-ls: 0; gap: 12px; padding-left: 14px; }
+.sidebar:is(:lang(ja), :lang(en), :lang(ru), :lang(es), :lang(pt)) { --side-margin: 12px; }
 .nav-item:hover { background: var(--nk-primary-soft); color: var(--nk-ink); box-shadow: var(--nk-hover-ring); }
 .nav-item:active { transform: scale(var(--nk-press)); }
 .nav-item--active {
@@ -214,25 +207,38 @@ onMounted(() => {
 .nav-item:not(.nav-item--active):hover .nav-item__icon { color: var(--nk-ink); }
 .nav-item--active .nav-item__icon { color: var(--nk-on-lit); }
 .nav-item__dot {
-  flex: none; width: 8px; height: 8px; border-radius: 50%;
+  flex: none; width: 8px; height: 8px; margin-inline: -8px 10px; border-radius: 50%;
   background: var(--nk-primary); box-shadow: 0 0 0 3px var(--nk-primary-soft);
 }
 .nav-item--active .nav-item__dot { background: var(--nk-on-lit); box-shadow: none; }
-.sidebar--collapsed .nav-item__dot { position: absolute; top: 9px; right: 9px; }
-.nav-item__label { min-width: 0; flex: 1; line-height: 1.4; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; text-box: trim-both cap alphabetic; }
+.sidebar--collapsed .nav-item__dot { margin: 0; position: absolute; top: 9px; right: 9px; }
+/* A name too long for one line takes two, broken between words only (never inside a Chinese or Japanese one); past the
+   second it ends in an ellipsis, with the whole of it in its title. It is set at the open sidebar's width (less its
+   margins and what else is in the row), and the row cuts it while the sidebar slides open: the lines do not break anew
+   on the way. The box is trimmed to the capitals, so the icon stands level with the middle of one line or of two. */
+.nav-item__label { --row-taken: calc(2 * var(--nk-stroke) + 58px); line-height: 1.2; }
+.nav-item__label:has(+ .nav-item__dot) { --row-taken: calc(2 * var(--nk-stroke) + 82px); }
+.nav-item__label:is(:lang(ja), :lang(en), :lang(ru), :lang(es), :lang(pt)) { --row-taken: calc(2 * var(--nk-stroke) + 54px); }
+.nav-item__label:is(:lang(ja), :lang(en), :lang(ru), :lang(es), :lang(pt)):has(+ .nav-item__dot) { --row-taken: calc(2 * var(--nk-stroke) + 76px); }
+:is(.nav-item__label, .nav-dev__label) { flex: 1; min-width: 0; overflow-x: clip; overflow-y: visible; }
+.nav-words {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: clip; overflow-clip-margin: .22em; /* the tails of g and y */
+  text-box: trim-both cap alphabetic; max-height: calc(1lh + 1cap); /* two trimmed lines: Chrome leaves the second untrimmed where the clamp has nothing to cut */
+  min-width: calc(var(--sidebar-width) - 2 * var(--side-margin) - var(--row-taken)); word-break: keep-all;
+}
 
 /* The developer center: a small, quieter way in at the foot of the sidebar. */
-.sidebar-foot { flex: none; margin: 0 16px; padding: 12px 0 16px; border-top: 1px solid var(--nk-line); }
+.sidebar-foot { flex: none; margin: 0 var(--side-margin); padding: 12px 0 16px; border-top: 1px solid var(--nk-line); }
 .nav-dev {
-  display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 16px;
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 8px 4px 8px 16px;
   border: 0; border-radius: var(--nk-r-row); background: transparent; color: var(--nk-ink-3); opacity: .85;
-  font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); cursor: pointer; text-align: left; white-space: nowrap;
+  font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); cursor: pointer; text-align: left;
   transition: background-color var(--nk-t-base), color var(--nk-t-base), opacity var(--nk-t-base), box-shadow var(--nk-t-fast);
 }
 .nav-dev:hover { opacity: 1; color: var(--nk-ink); background: var(--nk-primary-soft); box-shadow: var(--nk-hover-ring); }
 .nav-dev--active { opacity: 1; color: var(--nk-ink); background: var(--nk-primary-soft); }
 .nav-dev__icon { width: 16px; height: 16px; }
-.nav-dev__label { min-width: 0; flex: 1; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; text-box: trim-both cap alphabetic; }
+.nav-dev__label { --row-taken: 46px; line-height: 1.35; }
 
 .sidebar--collapsed .sidebar-nav { padding: 22px 10px 12px; }
 .sidebar--collapsed .sidebar-foot { margin: 0 10px; }

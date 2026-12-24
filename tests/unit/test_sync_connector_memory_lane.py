@@ -14,8 +14,10 @@ import re
 from contextlib import AsyncExitStack, asynccontextmanager
 from unittest.mock import AsyncMock, patch
 
-import httpx
+import httpx2 as httpx
 import pytest
+
+from tests.support.loop_waits import wait_until
 
 
 def _user(text):
@@ -23,7 +25,7 @@ def _user(text):
 
 
 def _reply(text):
-    return {"type": "json", "data": {"type": "gemini_response", "text": text, "isNewMessage": True}}
+    return {"type": "json", "data": {"type": "assistant_response", "text": text, "isNewMessage": True}}
 
 
 def _turn(user_text, reply_text):
@@ -55,11 +57,7 @@ def test_payload_texts_only_strip_leading_assistant_timestamps():
 
 
 async def _until(predicate, timeout=1.0):
-    async def _poll():
-        while not predicate():
-            await asyncio.sleep(0.005)
-
-    await asyncio.wait_for(_poll(), timeout)
+    await wait_until(predicate, timeout)
 
 
 class _Memory:

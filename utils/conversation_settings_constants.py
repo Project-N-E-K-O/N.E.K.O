@@ -14,7 +14,11 @@
 
 """Protocol constants shared by conversation-settings persistence paths."""
 
+WORK_COMPANION_KEYS = {"hobbies": "companionHobbies", "focus": "companionFocus"}
+FIRST_WORK_MARKER = ".companion-hobbies-default"
+
 ALLOWED_CONVERSATION_SETTINGS = frozenset({
+    *WORK_COMPANION_KEYS.values(),
     "activityContextPromptEnabled",
     "proactiveChatEnabled",
     "proactiveVisionEnabled",
@@ -33,6 +37,9 @@ ALLOWED_CONVERSATION_SETTINGS = frozenset({
     # MEMORY_SETTING_KEY in main_logic/turn_context.py.
     "autoMemoryRecallEnabled",
     "avatarReactionBubbleEnabled",
+    # Write what she says in the bubble beside her head while the chat is folded into the yarn ball
+    # (static/avatar/avatar-speech-words.js). Frontend only; default on.
+    "avatarBubbleTextEnabled",
     "slopFilterEnabled",
     # Mask N.E.K.O's own chat history / option regions in screen frames sent
     # to the model (static/app/app-capture-mask.js). Frontend only; default on.
@@ -53,6 +60,10 @@ ALLOWED_CONVERSATION_SETTINGS = frozenset({
     "visitMemoryEnabled",
     "visitVoiceEnabled",
 })
+
+# A complete archive from before work companions has neither optional key.
+REQUIRED_CONVERSATION_RESTORE_KEYS = ALLOWED_CONVERSATION_SETTINGS.difference(WORK_COMPANION_KEYS.values())
+
 # Accepted values for ``independentAsrProviderPreference``. "auto" follows the
 # Core route; every other value must be a user-selectable provider key in
 # main_logic/asr_client/_registry_meta.py (kept in sync by a unit test, since

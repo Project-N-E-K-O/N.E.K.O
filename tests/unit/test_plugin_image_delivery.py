@@ -1142,40 +1142,27 @@ def test_model_image_budget_matches_the_documented_plugin_contract() -> None:
     """
     from app.main_server import character_runtime
 
-    text = _guide_text()
-    assert "单条消息最多向模型注入 8 张、合计" in text
-    assert "8 MiB 图片" in text
+    assert "| `respond` | 8 | 8 MiB |" in _guide_text()
     assert character_runtime._PLUGIN_IMAGE_MAX_COUNT == 8
     assert character_runtime._PLUGIN_IMAGE_TOTAL_MAX_BYTES == 8 * 1024 * 1024
 
 
 def test_staged_quotas_match_the_documented_plugin_contract() -> None:
-    """The guide now states the per-TURN staging quotas, not just per push.
+    """The guide states the staging quota for `read`, not just the 8 above.
 
-    The 8 above is the per-push ceiling and stays true. What was never written
-    down is that text-mode `read` images are staged rather than sent, so one
-    turn can carry several pushes' worth -- and the maintainer chose to keep
-    the resulting nine rather than trim across sources.
+    Text-mode `read` images are staged until the user's next message, and the
+    plugin lane keeps fewer of them than one push may carry. The user's own
+    lane is not on the page: a plugin cannot spend it.
     """
     from main_logic import proactive_delivery as pd
 
-    text = _guide_text()
-
-    # The figures the guide prints, tied to the constants that enforce them, so
-    # changing a quota without the doc (or the reverse) fails here.
-    assert f"| 用户自己的截图 / 摄像头帧 | {pd.USER_PENDING_IMAGE_MAX_COUNT} |" in text
-    assert f"| 插件 `read` 图片 | {pd.PLUGIN_PENDING_IMAGE_MAX_COUNT} |" in text
-    user_mib = pd.USER_PENDING_IMAGE_MAX_BYTES // (1024 * 1024)
+    # Tied to the constants that enforce it, so changing the quota without the
+    # doc (or the reverse) fails here.
     plugin_mib = pd.PLUGIN_PENDING_IMAGE_MAX_BYTES // (1024 * 1024)
-    assert f"| {pd.USER_PENDING_IMAGE_MAX_COUNT} | {user_mib} MiB |" in text
-    assert f"| {pd.PLUGIN_PENDING_IMAGE_MAX_COUNT} | {plugin_mib} MiB |" in text
-
-    # The stated turn total must be what the quotas actually add up to
-    # (both lanes plus the single proactive slot).
-    turn_total = (
-        pd.USER_PENDING_IMAGE_MAX_COUNT + pd.PLUGIN_PENDING_IMAGE_MAX_COUNT + 1
+    assert (
+        f"| `read` | {pd.PLUGIN_PENDING_IMAGE_MAX_COUNT} | {plugin_mib} MiB |"
+        in _guide_text()
     )
-    assert f"一个回合最多可能带 {turn_total} 张图" in text
 
 
 def test_the_guide_does_not_promise_ordering_the_model_path_cannot_keep() -> None:
@@ -1186,7 +1173,7 @@ def test_the_guide_does_not_promise_ordering_the_model_path_cannot_keep() -> Non
     promise standing, the guide now scopes it.
     """
     text = _guide_text()
-    assert "**进模型的那条路不保序**" in text
+    assert "**她看到的不按这个顺序**" in text
 
 
 @pytest.mark.asyncio
@@ -2580,7 +2567,7 @@ async def test_httpx_timeouts_are_reported_as_timeouts(monkeypatch):
     connect/read/pool timeout would land in the generic branch and report 502,
     reporting a slow upstream with the same code as a broken one.
     """
-    import httpx
+    import httpx2 as httpx
 
     from main_routers import plugin_media_router as pmr
 
@@ -2888,8 +2875,8 @@ async def test_cancelled_budget_fitting_gives_both_image_queues_back():
 # The numbers docs/zh-CN/plugins/push-message.md hands plugin authors.
 #
 # Every ceiling below had zero tests: the inline payload cap, the four upload
-# ceilings, and the double-carry that makes the inline cap mean roughly half of
-# what it says. A plugin author reads those figures out of the guide and sizes
+# ceilings, and how often an inline image is carried, which decides what the cap
+# means. A plugin author reads those figures out of the guide and sizes
 # their screenshots against them, so a constant raised without touching the
 # prose is not a doc nit -- it is a contract the host stopped honouring while
 # still advertising it. Pin both halves and match them against each other.
@@ -2906,37 +2893,30 @@ def _guide_text(locale: str = "zh-CN") -> str:
 
 _GUIDE_LOCALES = ("en", "zh-CN", "ja")
 
-# Per-locale anchors for the figures that only appear inside prose. Each is
-# formatted with the enforcing constants, so the number cannot drift in one
-# translation while the others (and the code) move on.
-_PER_PUSH_IMAGE_BUDGET_ANCHORS = {
-    "en": (
-        "At most {count} images totaling {mib} MiB are injected into the model",
-        "The {count} images / {mib} MiB figure",
-    ),
-    "zh-CN": ("单条消息最多向模型注入 {count} 张、合计 {mib} MiB", "{count} 张 / {mib} MiB"),
-    "ja": ("最大 {count} 枚・合計 {mib} MiB", "{count} 枚 / {mib} MiB"),
-}
-_HEADROOM_ANCHORS = {
-    "en": "{n}-byte",
-    "zh-CN": "{n} 字节",
-    "ja": "{n} バイト",
-}
-# How many times each locale prints the headroom figure. A plain ``in`` check
-# passes as long as ONE mention is current; counting makes a partial update
-# (one sentence edited, the others left stale) fail.
-_HEADROOM_MENTIONS = {"en": 3, "zh-CN": 4, "ja": 4}
+
+def _documented_inline_kib() -> int:
+    """The largest inline image the guide promises, in whole KiB.
+
+    base64 spends 4 bytes for every 3, and the local payload_too_large gate
+    holds back the host headroom. Rounded down, so the promise leaves room for
+    the rest of the envelope.
+    """
+    from plugin.core.context import _HOST_ENVELOPE_HEADROOM_BYTES
+    from plugin.settings import MESSAGE_PLANE_PAYLOAD_MAX_BYTES
+
+    budget = MESSAGE_PLANE_PAYLOAD_MAX_BYTES - _HOST_ENVELOPE_HEADROOM_BYTES
+    return budget * 3 // 4 // 1024
 
 
 @pytest.mark.parametrize("locale", _GUIDE_LOCALES)
 def test_every_locale_of_the_guide_prints_the_same_numbers(locale: str) -> None:
     """The figures are hand-copied into three locales; pin them in all three.
 
-    The tests above read zh-CN for its prose, but the code comments point at
-    the en page and ja is a third copy. Language-neutral lines -- constant
-    assignments, reason codes, measured sizes, the staging-quota cells -- must
-    agree with the code in every locale, or changing a constant while editing
-    only one translation would still pass CI.
+    The tests above read zh-CN, but the code comments point at the en page and
+    ja is a third copy. Language-neutral lines -- constant assignments, reason
+    codes, the inline size, the image table -- must agree with the code in every
+    locale, or changing a constant while editing only one translation would
+    still pass CI.
     """
     from main_logic import proactive_delivery as pd
     from plugin.sdk.shared.core.images import (
@@ -2946,37 +2926,27 @@ def test_every_locale_of_the_guide_prints_the_same_numbers(locale: str) -> None:
         MAX_UPLOADED_IMAGE_BYTES,
     )
     from app.main_server import character_runtime
-    from plugin.core.context import _HOST_ENVELOPE_HEADROOM_BYTES
     from plugin.settings import MESSAGE_PLANE_PAYLOAD_MAX_BYTES
 
     text = _guide_text(locale)
 
-    # Per-push model image budget (prose, so anchored per locale).
+    # The image table. Its first column is code in every locale.
     count = character_runtime._PLUGIN_IMAGE_MAX_COUNT
     # The guide prints a whole number of MiB; a fractional budget would make
     # the floor-divided figure below match a now-wrong page.
     assert character_runtime._PLUGIN_IMAGE_TOTAL_MAX_BYTES % (1024 * 1024) == 0
     mib = character_runtime._PLUGIN_IMAGE_TOTAL_MAX_BYTES // (1024 * 1024)
-    for anchor in _PER_PUSH_IMAGE_BUDGET_ANCHORS[locale]:
-        assert anchor.format(count=count, mib=mib) in text
-    # The local payload_too_large gate holds back the host headroom; the
-    # guide prints that byte count, so tie it to the constant.
-    assert _HEADROOM_ANCHORS[locale].format(n=_HOST_ENVELOPE_HEADROOM_BYTES) in text
-    import re
-
-    # Whole-number matches only, so "1227 bytes" or "227.4 KiB" elsewhere in
-    # the page cannot inflate the count.
-    headroom_re = rf"(?<![\d.]){_HOST_ENVELOPE_HEADROOM_BYTES}(?![\d.])"
-    assert len(re.findall(headroom_re, text)) == _HEADROOM_MENTIONS[locale]
+    assert f"| `respond` | {count} | {mib} MiB |" in text
+    plugin_mib = pd.PLUGIN_PENDING_IMAGE_MAX_BYTES // (1024 * 1024)
+    assert f"| `read` | {pd.PLUGIN_PENDING_IMAGE_MAX_COUNT} | {plugin_mib} MiB |" in text
+    assert f'| `["chat"]` | {character_runtime._PLUGIN_CHAT_IMAGE_MAX_COUNT} |' in text
 
     assert (
         f"`MESSAGE_PLANE_PAYLOAD_MAX_BYTES` = {MESSAGE_PLANE_PAYLOAD_MAX_BYTES}"
         in text
     )
     assert f"{MESSAGE_PLANE_PAYLOAD_MAX_BYTES // 1024} **KiB**" in text
-    assert f"{MESSAGE_PLANE_PAYLOAD_MAX_BYTES * 3 // 4 // 1024} KiB**" in text
-    for measured in ("341.8 KiB", "383.6 KiB"):
-        assert measured in text
+    assert f"{_documented_inline_kib()} KiB**" in text
     for name, value in (
         ("MAX_IMAGE_EDGE", MAX_IMAGE_EDGE),
         ("MAX_UPLOADED_IMAGE_BYTES", MAX_UPLOADED_IMAGE_BYTES),
@@ -2991,10 +2961,6 @@ def test_every_locale_of_the_guide_prints_the_same_numbers(locale: str) -> None:
         "payload_too_large",
     ):
         assert f"`{reason}`" in text
-    user_mib = pd.USER_PENDING_IMAGE_MAX_BYTES // (1024 * 1024)
-    plugin_mib = pd.PLUGIN_PENDING_IMAGE_MAX_BYTES // (1024 * 1024)
-    assert f"| {pd.USER_PENDING_IMAGE_MAX_COUNT} | {user_mib} MiB |" in text
-    assert f"| {pd.PLUGIN_PENDING_IMAGE_MAX_COUNT} | {plugin_mib} MiB |" in text
 
 
 def test_message_plane_payload_ceiling_is_pinned_and_documented() -> None:
@@ -3006,10 +2972,10 @@ def test_message_plane_payload_ceiling_is_pinned_and_documented() -> None:
     prose fails here rather than in a plugin author's head.
 
     512 rather than 256 because the constant budgets ENCODED bytes: an inline
-    image travels base64 at 4/3 of its raw size, so the 256 KiB picture the
-    guide tells authors they may push needs 341 KiB of envelope to fit. This
-    literal is also what keeps the derived figure in the sibling test below
-    honest -- without it, moving the constant would move the assertion with it.
+    image travels base64 at 4/3 of its raw size, so a 256 KiB picture needs
+    341 KiB of envelope to fit. This literal is also what keeps the derived
+    figure in the sibling test below honest -- without it, moving the constant
+    would move the assertion with it.
     """
     from plugin.settings import MESSAGE_PLANE_PAYLOAD_MAX_BYTES
 
@@ -3157,17 +3123,15 @@ def _push_one_inline_image(monkeypatch, raw_len: int):
 def test_an_inline_image_rides_the_wire_envelope_once(monkeypatch) -> None:
     """One inline image is carried base64, and NOT a second time raw.
 
-    This test used to assert the opposite, and the guide used to print ~110 KiB
-    as the effective ceiling because of it: the envelope carried the picture
+    This test used to assert the opposite: the envelope carried the picture
     twice -- base64 in ``parts[].binary_base64`` (+33%) and the same bytes raw
     in the legacy ``binary_data`` field -- costing ~2.34x the source, so an
     image at half the advertised cap already did not fit.
 
     Both halves of the fix are pinned here, because either one alone leaves the
     guide lying. Dropping the duplicate takes the envelope from ~2.34x to ~4/3,
-    and raising the cap to 512 KiB is what makes 4/3 of a documented 256 KiB
-    image actually fit. The measured figures the guide now prints are asserted
-    against the real writer rather than restated.
+    and raising the cap to 512 KiB is what makes the size the guide promises
+    fit. That size is asserted against the real writer rather than restated.
 
     Mutation A: restore the raw ``binary_data`` duplicate in
     ``_build_wire_payload`` -- the ratio and the acceptance case both fail.
@@ -3193,30 +3157,22 @@ def test_an_inline_image_rides_the_wire_envelope_once(monkeypatch) -> None:
     # nothing else. The upper bound is what would fail if the duplicate came
     # back -- 2.34x is nowhere near 1.34x.
     assert 4 / 3 <= packed / raw_len < 1.34
-    # The acceptance case the guide promises in so many words: a 256 KiB inline
-    # image fits the shipped default. Under either half of the old world it did
-    # not.
+    # A 256 KiB inline image fits the shipped default. Under either half of the
+    # old world it did not.
     assert packed <= MESSAGE_PLANE_PAYLOAD_MAX_BYTES
 
-    text = _guide_text()
-    # The effective raw-bytes ceiling, derived from the constant the sibling
-    # test pins to a literal, so the two cannot drift apart quietly.
-    effective_kib = MESSAGE_PLANE_PAYLOAD_MAX_BYTES * 3 // 4 // 1024
-    assert effective_kib == 384
-    assert f"**约 {effective_kib} KiB**" in text
-    # The two concrete measurements the guide quotes, checked against the
-    # writer instead of trusted. A doc number nobody measures is how the
-    # 110 KiB line survived a rewrite of the thing it described.
-    assert f"{packed / 1024:.1f} KiB" == "341.8 KiB"
-    assert "341.8 KiB" in text
-    assert "383.6 KiB" in text
-    # Bracket that last figure rather than bisect for it: at 383 KiB the packed
-    # envelope is still under the cap and at 385 KiB it is over, which is only
-    # true if the cap AND the single carry are both in place.
+    # The size the guide promises, derived from the constants and then pushed
+    # for real below. A doc number nobody measures is how a stale ceiling
+    # survives a rewrite of the thing it describes.
+    documented_kib = _documented_inline_kib()
+    assert documented_kib == 383
+    assert f"{documented_kib} KiB**" in _guide_text()
+    # Bracket it: at the documented size the packed envelope is still under the
+    # cap and at 385 KiB it is over, which is only true if the cap AND the
+    # single carry are both in place.
     #
     # The under case is measured on the ENVELOPE, because a push that succeeds
-    # hands the wire payload back and the byte count is the thing the guide
-    # quotes.
+    # hands the wire payload back.
     #
     # The over case is measured on push_message()'s VERDICT instead, and the
     # reason it changed is worth recording. It used to read the envelope too,
@@ -3231,7 +3187,8 @@ def test_an_inline_image_rides_the_wire_envelope_once(monkeypatch) -> None:
     # Asserting the refusal is also the stronger claim. The bracket exists to
     # pin the ceiling the guide prints, and what a plugin author actually meets
     # at 385 KiB is a rejection, not a byte count they cannot observe.
-    under_result, under = _push_one_inline_image(monkeypatch, 383 * 1024)
+    documented_raw = documented_kib * 1024
+    under_result, under = _push_one_inline_image(monkeypatch, documented_raw)
     # A refused push returns no envelope, and packb(None) is one byte -- so the
     # size check below would pass on a rejection too. Pin the verdict first.
     assert under_result["submitted"] is True
@@ -3239,21 +3196,21 @@ def test_an_inline_image_rides_the_wire_envelope_once(monkeypatch) -> None:
     packed_under = len(ormsgpack.packb(under))
     assert packed_under <= MESSAGE_PLANE_PAYLOAD_MAX_BYTES
 
-    # 383.6 KiB is the raw size that exactly fills the cap. Past this point
-    # every extra 3 raw bytes cost exactly 4 packed bytes (base64), so derive
-    # it from the 383 KiB measurement instead of trusting the prose.
+    # ``fill_raw`` is the raw size that exactly fills the cap. Every extra 3 raw
+    # bytes cost exactly 4 packed bytes (base64), so derive it from the
+    # measurement above.
     from plugin.core.context import _HOST_ENVELOPE_HEADROOM_BYTES
 
-    fill_raw = 383 * 1024 + (MESSAGE_PLANE_PAYLOAD_MAX_BYTES - packed_under) * 3 // 4
-    assert abs(fill_raw / 1024 - 383.6) < 0.1
-    # The SDK refuses earlier than that: it holds back the host headroom, and
-    # the guide says the practical cutoff sits about 0.2 KiB lower. Pin both
-    # the gap and the verdict on either side of the real cutoff -- the
+    fill_raw = documented_raw + (MESSAGE_PLANE_PAYLOAD_MAX_BYTES - packed_under) * 3 // 4
+    # The SDK refuses earlier than that: it holds back the host headroom. Pin
+    # both the gap and the verdict on either side of the real cutoff -- the
     # rejected side is still under the full cap, i.e. inside the headroom.
-    cut_raw = 383 * 1024 + (
+    cut_raw = documented_raw + (
         MESSAGE_PLANE_PAYLOAD_MAX_BYTES - _HOST_ENVELOPE_HEADROOM_BYTES - packed_under
     ) * 3 // 4
     assert 0.1 < (fill_raw - cut_raw) / 1024 < 0.25
+    # The real cutoff lies within the KiB the guide prints, not above it.
+    assert cut_raw // 1024 == documented_kib
     below_result, _ = _push_one_inline_image(monkeypatch, cut_raw - 16)
     assert below_result["submitted"] is True
     inside_result, _ = _push_one_inline_image(monkeypatch, cut_raw + 16)
@@ -3267,18 +3224,6 @@ def test_an_inline_image_rides_the_wire_envelope_once(monkeypatch) -> None:
         "submitted": False,
         "reason": "payload_too_large",
     }
-    # 110 KiB is allowed to survive, but only as history. Banning the number
-    # would be the wrong pin -- the paragraph explaining why the effective
-    # ceiling used to sit below the cap is exactly what makes an author trust
-    # the new figure instead of re-deriving it. So pin the FRAMING: it appears
-    # once, in a paragraph that says it used to be that way and names the
-    # 2.34x double carry as the reason.
-    assert text.count("110 KiB") == 1
-    history = next(p for p in text.split("\n\n") if "110 KiB" in p)
-    assert "曾经" in history and "2.34" in history
-    assert "384 KiB" not in history, (
-        "the current ceiling must not be stated inside the historical paragraph"
-    )
 
 
 # ---------------------------------------------------------------------------

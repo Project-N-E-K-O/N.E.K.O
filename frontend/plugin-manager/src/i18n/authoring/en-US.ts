@@ -77,7 +77,7 @@ const messages = {
   unloadedIdTaken: 'Plugin ID {id} is already used by another plugin, so this project is not loaded. Change the plugin ID, or remove the other plugin and refresh.',
   unloadedSourceRejected: 'The project does not meet the loading rules, so it is not loaded. Fix the problem in the technical details, then refresh.',
   unloadedConfigRejected: 'plugin.toml did not pass validation, so the project is not loaded. Fix what the technical details say, then refresh.',
-  unloadedRuntimeInactive: 'The plugin system has not started, so no plugin is loaded here; the project itself is fine. Turn on NekoPower on the home page (if it is already on, switch it off and on again), then come back and click Refresh.',
+  unloadedRuntimeInactive: 'The plugin system has not started, so no plugin is loaded here; the project itself is fine. Click the star in the title bar to turn on NekoPower (if it is already on, switch it off and on again), then click Refresh.',
   unloadedNotRegistered: 'The plugin system is running but has not picked up this project. Click Refresh to scan again; if that does not help, check the plugin server log.',
   statusRuntimeInactive: 'Plugin system off',
   buildPackage: 'Build package',

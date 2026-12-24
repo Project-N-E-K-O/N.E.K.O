@@ -1,40 +1,27 @@
 from __future__ import annotations
+
 import asyncio
 from pathlib import Path
-import threading
-from types import SimpleNamespace
+
 import numpy as np
-import pytest
-import main_logic.voice_identity_service.profile_store as store_module
+
 from main_logic.asr_client import VoiceIdentityActivationResult
 from main_logic.asr_client.speaker_shadow.campplus import CAMPPLUS_EMBEDDING_DIM
-from main_logic.voice_identity.contracts import SpeakerModelIdentity
 from main_logic.voice_identity.profile import SpeakerProfile
-from main_logic.voice_identity.reference import SpeakerReference
-from main_logic.voice_identity_service.preference_store import (
-    VoiceIdentityPreferenceStore,
-    VoiceIdentityPreferenceStoreError,
-)
-from main_logic.voice_identity_service.enrollment import EnrollmentSpeechResult
 from main_logic.voice_identity_service.audio_contract import (
     OWNER_CAMPPLUS_DESKTOP_CONTRACT_ID,
-    desktop_audio_contract_snapshot,
 )
+from main_logic.voice_identity_service.enrollment import EnrollmentSpeechResult
 from main_logic.voice_identity_service.enrollment_audio import (
     EnrollmentAudioNormalizationError,
 )
-from main_logic.voice_identity_service.profile_store import (
-    SecureStorageUnavailableError,
-    VoiceIdentityProfileCorruptError,
-    VoiceIdentityProfileIncompatibleError,
-    VoiceIdentityProfileStore,
-    VoiceIdentityProfileStoreError,
+from main_logic.voice_identity_service.preference_store import (
+    VoiceIdentityPreferenceStore,
 )
-from main_logic.voice_identity_service.service import (
-    VoiceIdentityService,
-    VoiceIdentityServiceError,
-)
+from main_logic.voice_identity_service.profile_store import VoiceIdentityProfileStore
+from main_logic.voice_identity_service.service import VoiceIdentityService
 from main_logic.voice_input.suppression import VoiceInputSuppressionController
+from tests.support.loop_waits import WaitBudget
 from tests.unit.voice_identity_service.test_profile_store import _TestKeyProtector
 
 
@@ -60,9 +47,45 @@ class _SpeechValidator:
 def _pcm() -> bytes:
     samples = np.full(48_000, 4_000, dtype="<i2")
     return samples.tobytes()
+
+
 def _verification_pcm(milliseconds: int = 5_000) -> bytes:
     samples = np.full(48_000 * milliseconds // 1_000, 4_000, dtype="<i2")
     return samples.tobytes()
+
+
+async def _wait_until(predicate, *, timeout_seconds: float = 1.0) -> None:
+    budget = WaitBudget(timeout_seconds)
+    while not predicate():
+        if budget.spent():
+            raise AssertionError("condition was not satisfied before timeout")
+        await asyncio.sleep(0.005)
+
+
+class _AudioNormalizer:
+    """Deterministic enrollment audio normalizer for service tests."""
+
+    def __init__(self, nr_enabled: bool, *, failure_code: str | None = None) -> None:
+        self.nr_enabled = nr_enabled
+        self.failure_code = failure_code
+        self.calls: list[tuple[int, int, int]] = []
+
+    async def normalize(
+        self,
+        pcm16: bytes,
+        *,
+        sample_rate_hz: int,
+        target_samples: int,
+    ) -> bytes:
+        self.calls.append((len(pcm16), sample_rate_hz, target_samples))
+        if self.failure_code is not None:
+            raise EnrollmentAudioNormalizationError(self.failure_code)
+        assert sample_rate_hz == 48_000
+        assert target_samples in (48_000, 80_000)
+        required_bytes = target_samples * 2
+        if len(pcm16) < required_bytes:
+            raise EnrollmentAudioNormalizationError("speech_too_short")
+        return pcm16[:required_bytes]
 def _service(
     tmp_path: Path,
     *,
@@ -187,10 +210,10 @@ class _Model:
     def load(self): return self.loads
     def cancel_load(self): pass
     def embedding_from_pcm16(self, pcm16, *, sample_rate_hz):
+        assert pcm16
+        assert sample_rate_hz == 16_000
         self.inference_count += 1
         if self.embeddings: return self.embeddings.pop(0)
         r=np.zeros(CAMPPLUS_EMBEDDING_DIM,dtype=np.float32); r[0]=1.; return r
     def cancel_inference(self): pass
     def close(self): self.closed=True
-
-from tests.support.voice_identity_audio import _AudioNormalizer

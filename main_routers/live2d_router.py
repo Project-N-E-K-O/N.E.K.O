@@ -43,12 +43,13 @@ from fastapi import APIRouter, Request, File, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
+from .model_file_errors import model_file_error, model_file_error_body
 from .shared_state import get_config_manager
 from .system_router._shared import _validate_local_mutation_request
 from .workshop_router import get_subscribed_workshop_items
 from contextlib import suppress
 
-from utils.file_utils import atomic_write_json_async, read_json_async
+from utils.file_utils import atomic_write_json, atomic_write_json_async, read_json_async
 from utils.frontend_utils import (
     _is_within,
     _resolve_workshop_search_dirs,
@@ -1329,7 +1330,7 @@ def get_model_files(model_name: str):
         model_dir, url_prefix = _resolve_safe_model_directory(model_name)
         
         if not model_dir or not os.path.exists(model_dir):
-            return {"success": False, "error": f"模型 {model_name} 不存在"}
+            return model_file_error_body("model_missing", f"模型 {model_name} 不存在")
         
         actual_model_dir, model_config_file, _model_name_subdir = _locate_model_config(model_dir)
 
@@ -1340,7 +1341,7 @@ def get_model_files(model_name: str):
                 model_dir,
                 actual_model_dir,
             )
-            return {"success": False, "error": "模型配置文件(.model3.json)不存在"}
+            return model_file_error_body("config_missing", "模型配置文件(.model3.json)不存在", formats=".model3.json")
 
         # Listings stay inside the model folder: entries whose real path leaves it are skipped.
         model_root_real = os.path.realpath(model_dir)
@@ -1682,7 +1683,7 @@ def get_model_files_by_id(model_id: str, entry: str | None = None):
         # Reject invalid model_id directly.
         if not _is_valid_live2d_model_name(model_id) or model_id.lower() == 'undefined':
             logger.warning("接收到无效的model_id请求，返回失败")
-            return {"success": False, "error": "无效的模型ID"}
+            return model_file_error_body("model_missing", "无效的模型ID")
         
         # Try model lookup by model_id.
         model_dir = None
@@ -1702,7 +1703,7 @@ def get_model_files_by_id(model_id: str, entry: str | None = None):
         # An explicit entry must resolve in its own item before any by-name fallback.
         found_by_item_id = bool(model_dir and os.path.exists(model_dir))
         if entry is not None and not found_by_item_id:
-            return {"success": False, "error": "未找到模型配置文件(.model3.json)"}
+            return model_file_error_body("config_missing", "未找到模型配置文件(.model3.json)", formats=".model3.json")
         
         # If model_id yields no valid directory, fall back treating it as model_name.
         if not model_dir or not os.path.exists(model_dir):
@@ -1716,11 +1717,11 @@ def get_model_files_by_id(model_id: str, entry: str | None = None):
         # Additional error checks.
         if not model_dir:
             logger.error("获取模型目录失败: 目录路径为空")
-            return {"success": False, "error": "获取模型目录失败: 无效的路径"}
+            return model_file_error_body("invalid_path", "获取模型目录失败: 无效的路径")
             
         if not os.path.exists(model_dir):
             logger.warning(f"模型目录不存在: {model_dir}")
-            return {"success": False, "error": "模型不存在"}
+            return model_file_error_body("model_missing", "模型不存在")
 
         if found_by_item_id:
             # ID-only previews use the card default. Restored models list resources beside their saved file.
@@ -1736,7 +1737,7 @@ def get_model_files_by_id(model_id: str, entry: str | None = None):
 
         if not model_config_file:
             logger.warning(f"未找到模型 {model_id} 的 .model3.json 文件: {model_dir}")
-            return {"success": False, "error": "未找到模型配置文件(.model3.json)"}
+            return model_file_error_body("config_missing", "未找到模型配置文件(.model3.json)", formats=".model3.json")
         
         # Listings stay inside the model folder: entries whose real path leaves it are skipped.
         model_root_real = os.path.realpath(model_dir)
@@ -1872,7 +1873,7 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
         return False
     try:
         if not files:
-            return JSONResponse(status_code=400, content={"success": False, "error": "没有上传文件"})
+            return model_file_error("no_file", "没有上传文件")
         
         # Create temporary directory for uploaded files.
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1883,38 +1884,38 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
             for file in files:
                 rel_path = _sanitize_live2d_upload_relpath(file.filename)
                 if rel_path is None:
-                    return JSONResponse(status_code=400, content={"success": False, "error": "非法文件路径"})
+                    return model_file_error("invalid_path", "非法文件路径")
                 
                 target_file_path = temp_path / rel_path
                 resolved_target = target_file_path.resolve()
                 if not resolved_target.is_relative_to(resolved_temp) or resolved_target == resolved_temp:
-                    return JSONResponse(status_code=400, content={"success": False, "error": "非法文件路径"})
+                    return model_file_error("invalid_path", "非法文件路径")
                 target_file_path.parent.mkdir(parents=True, exist_ok=True)
                 if not target_file_path.resolve().is_relative_to(resolved_temp):
-                    return JSONResponse(status_code=400, content={"success": False, "error": "非法文件路径"})
+                    return model_file_error("invalid_path", "非法文件路径")
                 
                 # Save file via asyncio.to_thread to avoid blocking the event loop.
                 content = await file.read()
                 await _write_staged_upload_bytes(target_file_path, content)
             
             # Recursively find .model3.json in temp directory.
-            model_json_files = list(temp_path.rglob('*.model3.json'))
+            model_json_files = await _run_cancellation_safe_io(lambda: list(temp_path.rglob('*.model3.json')))
             
             if not model_json_files:
-                return JSONResponse(status_code=400, content={"success": False, "error": "未找到.model3.json文件"})
+                return model_file_error("config_missing", "未找到.model3.json文件", formats=".model3.json")
             
             if len(model_json_files) > 1:
-                return JSONResponse(status_code=400, content={"success": False, "error": "上传的文件中包含多个.model3.json文件"})
+                return model_file_error("multiple_models", "上传的文件中包含多个.model3.json文件", formats=".model3.json")
             
             model_json_file = model_json_files[0]
             
             # Determine model root, parent of .model3.json.
             model_root_dir = model_json_file.parent
             if model_root_dir.resolve() == resolved_temp:
-                return JSONResponse(status_code=400, content={"success": False, "error": "模型文件必须位于模型子目录中"})
+                return model_file_error("needs_folder", "模型文件必须位于模型子目录中")
             model_name = model_root_dir.name
             if not _is_valid_live2d_model_name(model_name):
-                return JSONResponse(status_code=400, content={"success": False, "error": "非法模型名称"})
+                return model_file_error("invalid_name", "非法模型名称", name=model_name)
             
             # Get user-documents live2d directory.
             config_mgr = get_config_manager()
@@ -1929,7 +1930,7 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
                 not resolved_target_dir.is_relative_to(resolved_user_dir)
                 or resolved_target_dir == resolved_user_dir
             ):
-                return JSONResponse(status_code=400, content={"success": False, "error": "非法模型路径"})
+                return model_file_error("invalid_path", "非法模型路径")
             # A missing entrypoint can be an unfinished managed publication;
             # the legacy residue cleanup must never claim that directory.
             from services.model_workshop.runtime import reject_managed_upload
@@ -1938,12 +1939,11 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
             # Existing target: error or overwrite; choose error here.
             if target_model_dir.exists():
                 # Check valid model file; absent means empty residue, automatically clean.
-                has_valid_model = any(target_model_dir.rglob('*.model3.json'))
+                has_valid_model = await _run_cancellation_safe_io(
+                    lambda: any(target_model_dir.rglob('*.model3.json'))
+                )
                 if has_valid_model:
-                    return JSONResponse(status_code=400, content={
-                        "success": False, 
-                        "error": f"模型 {model_name} 已存在，请先删除或重命名现有模型"
-                    })
+                    return model_file_error("already_exists", f"模型 {model_name} 已存在，请先删除或重命名现有模型", name=model_name)
                 else:
                     logger.info(f"清理残留的无效模型目录: {target_model_dir}")
                     await _run_cancellation_safe_io(shutil.rmtree, target_model_dir, ignore_errors=True)
@@ -1955,7 +1955,7 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
             # After upload iterate all *.motion3.json files,
             # empty Segments=[] for official whitelist and model-declared .model3.json LipSync parameters.
             # Covers official/model-declared lip sync while ignoring undeclared custom names, avoiding false matches.
-            try:
+            def _strip_uploaded_motion_lipsync_curves() -> None:
                 import json as _json
 
                 # Official mouth/lip-sync whitelist, covering common and official names thoroughly.
@@ -2040,13 +2040,16 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
 
                         if modified:
                             try:
-                                await atomic_write_json_async(motion_path, motion_data, ensure_ascii=False, indent=4)
+                                atomic_write_json(motion_path, motion_data, ensure_ascii=False, indent=4)
                                 logger.info(f"已清除口型参数：{motion_path}")
                             except Exception:
                                 # Log write failures without blocking upload.
                                 logger.exception(f"写入 motion 文件失败: {motion_path}")
                     except Exception:
                         continue
+
+            try:
+                await _drain_sync(_strip_uploaded_motion_lipsync_curves)
             except Exception:
                 logger.exception("处理 motion 文件时发生错误")
             
@@ -2107,10 +2110,10 @@ async def upload_file_to_model(
         if not _is_valid_live2d_model_name(model_name):
             if file:
                 await file.close()
-            return JSONResponse(status_code=400, content={"success": False, "error": "非法模型名称"})
+            return model_file_error("invalid_name", "非法模型名称", name=model_name)
 
         if not file:
-            return JSONResponse(status_code=400, content={"success": False, "error": "没有上传文件"})
+            return model_file_error("no_file", "没有上传文件")
         
         # File-size limit, e.g. 50MB.
         MAX_UPLOAD_SIZE = 50 * 1024 * 1024
@@ -2123,7 +2126,11 @@ async def upload_file_to_model(
                     break
                 file_content.extend(chunk)
                 if len(file_content) > MAX_UPLOAD_SIZE:
-                    return JSONResponse(status_code=400, content={"success": False, "error": f"文件过大，最大允许 {MAX_UPLOAD_SIZE // (1024*1024)}MB"})
+                    return model_file_error(
+                        "too_large",
+                        f"文件过大，最大允许 {MAX_UPLOAD_SIZE // (1024*1024)}MB",
+                        max_mb=MAX_UPLOAD_SIZE // (1024 * 1024),
+                    )
         finally:
             await file.close()
         
@@ -2131,33 +2138,33 @@ async def upload_file_to_model(
         filename = file.filename
         if file_type == "motion":
             if not filename or not filename.lower().endswith('.motion3.json'):
-                return JSONResponse(status_code=400, content={"success": False, "error": "动作文件必须是.motion3.json格式"})
+                return model_file_error("wrong_format", "动作文件必须是.motion3.json格式", formats=".motion3.json")
             target_subdir = "motions"
         elif file_type == "expression":
             if not filename or not filename.lower().endswith('.exp3.json'):
-                return JSONResponse(status_code=400, content={"success": False, "error": "表情文件必须是.exp3.json格式"})
+                return model_file_error("wrong_format", "表情文件必须是.exp3.json格式", formats=".exp3.json")
             target_subdir = "expressions"
         else:
-            return JSONResponse(status_code=400, content={"success": False, "error": "无效的文件类型，必须是motion或expression"})
+            return model_file_error("wrong_format", "无效的文件类型，必须是motion或expression", formats=".motion3.json, .exp3.json")
         
         # Validate JSON.
         try:
             json.loads(file_content.decode('utf-8'))
         except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
-            return JSONResponse(status_code=400, content={"success": False, "error": "文件内容不是有效的 JSON 格式"})
+            return model_file_error("invalid_json", "文件内容不是有效的 JSON 格式")
 
         # Find model directory.
         model_dir = _upload_file_model_directory(model_name, entry)
         if not model_dir:
-            return JSONResponse(status_code=404, content={"success": False, "error": "模型目录不存在"})
+            return model_file_error("model_missing", "模型目录不存在", status_code=404)
 
         resolved_model_dir = pathlib.Path(model_dir).resolve()
         target_dir = pathlib.Path(model_dir) / target_subdir
         if target_dir.is_symlink() or (target_dir.exists() and not target_dir.is_dir()):
-            return JSONResponse(status_code=400, content={"success": False, "error": "非法目标目录"})
+            return model_file_error("invalid_path", "非法目标目录")
         resolved_target_dir = target_dir.resolve()
         if not resolved_target_dir.is_relative_to(resolved_model_dir) or resolved_target_dir == resolved_model_dir:
-            return JSONResponse(status_code=400, content={"success": False, "error": "非法目标目录"})
+            return model_file_error("invalid_path", "非法目标目录")
 
         # Basename only, avoiding traversal.
         safe_filename = pathlib.Path(filename.replace("\\", "/")).name
@@ -2167,7 +2174,7 @@ async def upload_file_to_model(
             or "\x00" in safe_filename
             or (_is_windows() and any(ch in safe_filename for ch in '<>:"|?*'))
         ):
-            return JSONResponse(status_code=400, content={"success": False, "error": "非法文件名"})
+            return model_file_error("invalid_name", "非法文件名", name=safe_filename)
 
         target_file_path = target_dir / safe_filename
         resolved_target_file = target_file_path.resolve()
@@ -2176,7 +2183,7 @@ async def upload_file_to_model(
             or not resolved_target_file.is_relative_to(resolved_model_dir)
             or not resolved_target_file.is_relative_to(resolved_target_dir)
         ):
-            return JSONResponse(status_code=400, content={"success": False, "error": "非法文件路径"})
+            return model_file_error("invalid_path", "非法文件路径")
 
         def _write_exclusive(path_obj: pathlib.Path, data: bytes) -> None:
             with open(path_obj, 'xb') as f:
@@ -2195,10 +2202,10 @@ async def upload_file_to_model(
                     or not resolved_target_dir.is_relative_to(resolved_model_dir)
                     or resolved_target_dir == resolved_model_dir
                 ):
-                    return JSONResponse(status_code=400, content={"success": False, "error": "非法目标目录"})
+                    return model_file_error("invalid_path", "非法目标目录")
                 await _run_cancellation_safe_io(_write_exclusive, target_file_path, bytes(file_content))
         except FileExistsError:
-            return JSONResponse(status_code=400, content={"success": False, "error": f"文件 {safe_filename} 已存在"})
+            return model_file_error("already_exists", f"文件 {safe_filename} 已存在", name=safe_filename)
         
         logger.info(f"成功上传{file_type}文件到模型 {model_name}: {safe_filename}")
         
@@ -2251,7 +2258,7 @@ def delete_model(model_name: str):
     """
     try:
         if not _is_valid_live2d_model_name(model_name):
-            return JSONResponse(status_code=400, content={"success": False, "error": "非法模型名称"})
+            return model_file_error("invalid_name", "非法模型名称", name=model_name)
 
         from services.model_workshop import runtime as model_workshop
         config_mgr = get_config_manager()
@@ -2282,7 +2289,7 @@ def delete_model(model_name: str):
             captured = state.mutation_record_for(config_mgr.live2d_dir / model_name, missing=True)
             if captured is not None:
                 return model_workshop.remove_managed_model(config_mgr, captured)
-            return JSONResponse(status_code=404, content={"success": False, "error": f"模型 {model_name} 不存在"})
+            return model_file_error("model_missing", f"模型 {model_name} 不存在", status_code=404)
         
         # Only user-imported models deletable, never builtins.
         is_user_model = False
@@ -2318,14 +2325,17 @@ def delete_model(model_name: str):
             logger.warning(f"检查用户模型目录时出错: {e}")
 
         if not is_user_model:
-            return JSONResponse(status_code=403, content={"success": False, "error": "只能删除用户导入的模型，无法删除内置模型"})
+            return model_file_error("builtin_protected", "只能删除用户导入的模型，无法删除内置模型", status_code=403)
 
         # CFA: protected model cannot be deleted.
         if _model_in_readonly_dir:
-            return JSONResponse(status_code=403, content={
-                "success": False,
-                "error": f"模型 {model_name} 位于受Windows安全策略保护的目录中，无法自动删除。请在文件资源管理器中手动删除: {model_dir}"
-            })
+            return model_file_error(
+                "protected_folder",
+                f"模型 {model_name} 位于受Windows安全策略保护的目录中，无法自动删除。请在文件资源管理器中手动删除: {model_dir}",
+                status_code=403,
+                name=model_name,
+                folder=str(model_dir),
+            )
 
         # A trusted managed directory uses the same delete intent, under the
         # installation lifecycle lock. No prefix-based claim or second uninstall API.
@@ -2345,7 +2355,7 @@ def delete_model(model_name: str):
         # Verify deletion succeeded.
         if os.path.exists(model_dir):
             logger.warning(f"删除后文件夹仍存在: {model_dir}，可能被占用或权限不足")
-            return JSONResponse(status_code=500, content={"success": False, "error": f"删除模型失败，文件夹仍存在: {model_dir}"})
+            return model_file_error("delete_failed", f"删除模型失败，文件夹仍存在: {model_dir}", status_code=500, folder=str(model_dir))
         else:
             logger.info(f"已删除Live2D模型: {model_name}")
             return {"success": True, "message": f"模型 {model_name} 已成功删除"}

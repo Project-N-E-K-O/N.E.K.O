@@ -1,0 +1,92 @@
+/* ---------- 8. 窄屏（手机模式）适配 ---------- */
+@media (max-width: 768px) {
+  :root body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+    border-radius: var(--nts-shell-radius, var(--nk-r-ctl));
+  }
+
+  :root .chat-window.chat-surface-mode-full .window-topbar {
+    min-height: 50px;
+    padding: var(--nk-s-2) var(--nk-s-3);
+  }
+
+  :root .chat-window.chat-surface-mode-full .window-title-group {
+    padding-inline-end: 112px;
+  }
+
+  :root .chat-window.chat-surface-mode-full .window-title {
+    font-size: var(--nk-fs-md);
+  }
+
+  :root .chat-window.chat-surface-mode-full .message-list {
+    padding: 42px var(--nk-s-3) var(--nk-s-3);
+    gap: var(--nk-s-2);
+  }
+
+  :root .chat-window.chat-surface-mode-full .message-stack {
+    max-width: min(88%, 100%);
+  }
+
+  :root .chat-window.chat-surface-mode-full .system-chip.system-chip-card {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  :root:root .proactive-recommendation.proactive-recommendation-card {
+    width: min(100%, 288px);
+  }
+}
+
+/* ---------- 9. 减少动效 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  :root .chat-window.chat-surface-mode-full .message-row-assistant,
+  :root .chat-window.chat-surface-mode-full .message-row-user,
+  :root:root .mini-game-invite[data-invite-selected] .mini-game-invite-action.is-selected {
+    animation: none !important;
+  }
+
+  :root .chat-window.chat-surface-mode-full :is(.topbar-action-btn, .message-block-link, .message-code-copy-button, .message-image-save, .full-visit-bar-action),
+  :root #react-chat-window-shell[data-chat-surface-mode="full"] #react-chat-window-header-actions > button,
+  :root:root :is(.message-action-button, .chat-clear-screen-button, .compact-export-history-bubble, .compact-export-history-check, .compact-export-history-control, .compact-export-preview-back, .compact-export-preview-chip, .compact-export-preview-action, .nekopower-ask-option, .nekopower-ask-button, .nekopower-ask-say input, .mini-game-invite-action, .proactive-recommendation-action, .task-outcome-artifact-file, .task-outcome-detail-button) {
+    transition-duration: 0s !important;
+  }
+}
+/* ===== full 聊天窗主体与功能卡：晴窗 / 星辉（结束） ===== */
+
+/* ── 紧凑历史与导出预览里的纯贴纸无框浮显（置于主气泡规则之后避免覆盖） ── */
+:root:root .compact-export-history-message.is-sticker-only .compact-export-history-bubble,
+:root:root .compact-export-history-message.is-user.is-sticker-only .compact-export-history-bubble,
+:root:root .compact-export-preview-message.is-sticker-only .compact-export-preview-bubble,
+:root:root .compact-export-preview-message.is-user.is-sticker-only .compact-export-preview-bubble {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  padding: 4px 6px;
+}
+
+:root:root .compact-export-history-message.is-sticker-only.is-selected .compact-export-history-bubble,
+:root:root .compact-export-history-message.is-user.is-sticker-only.is-selected .compact-export-history-bubble {
+  border-color: var(--nk-primary);
+  background: color-mix(in srgb, var(--nk-primary) 10%, transparent);
+}
+
+.compact-export-history-message.is-sticker-only .compact-export-history-content,
+.compact-export-preview-message.is-sticker-only .compact-export-preview-content {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.compact-export-history-message.is-user.is-sticker-only .compact-export-history-content,
+.compact-export-preview-message.is-user.is-sticker-only .compact-export-preview-content {
+  justify-content: flex-end;
+}
+
+.compact-export-history-message.is-sticker-multi .message-block-sticker,
+.compact-export-preview-message.is-sticker-multi .message-block-sticker {
+  width: 76px;
+  height: 76px;
+}

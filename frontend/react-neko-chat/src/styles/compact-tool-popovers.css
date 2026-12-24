@@ -1,0 +1,839 @@
+/* ── 通用小面板：一起玩、一起看（及后续表情包） ── */
+.compact-tool-pop-wrap {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 9;
+  /* 宽度只看内容：不写的话会被「所在位置右边还剩多少」压窄，名字长的语言就放不下 */
+  width: max-content;
+  max-width: var(--hang-pop-max-w, 340px);
+}
+
+.compact-tool-pop {
+  --nk-rise-shift: 10px;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  max-width: var(--hang-pop-max-w, 340px);
+  max-height: var(--hang-pop-max-h, 460px);
+  padding: var(--nk-s-3);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card);
+  box-shadow: var(--nk-shadow-1), var(--nk-shadow-2);
+  transform-origin: var(--hang-pop-origin-x, 50%) 100%;
+  animation-name: compact-tool-pop-in-above, var(--nk-rise-extra, none);
+  animation-duration: var(--nk-t-base, 280ms), var(--nk-t-slow, 480ms);
+  animation-timing-function: ease-out;
+  animation-timing-function: linear(0, 0.42 14%, 1.03 44%, 0.99 72%, 1);
+  animation-fill-mode: both;
+}
+
+.compact-tool-pop-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.compact-tool-pop-wrap[data-side="below"] .compact-tool-pop {
+  transform-origin: var(--hang-pop-origin-x, 50%) 0%;
+  animation-name: compact-tool-pop-in-below, var(--nk-rise-extra, none);
+}
+
+.compact-tool-pop.is-leaving {
+  opacity: 0;
+  transform: translateY(8px) scale(.96);
+  transition: opacity var(--nk-t-fast) ease, transform var(--nk-t-fast) ease;
+  animation: none;
+}
+
+.compact-tool-pop-wrap[data-side="below"] .compact-tool-pop.is-leaving {
+  transform: translateY(-8px) scale(.96);
+}
+
+@keyframes compact-tool-pop-in-above {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes compact-tool-pop-in-below {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.compact-tool-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  padding: 2px var(--nk-s-1) var(--nk-s-2);
+}
+
+.compact-tool-pop-title {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-group);
+  letter-spacing: var(--nk-type-group-track);
+  white-space: nowrap;
+}
+
+.compact-tool-pop-open-scene {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 12px;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.compact-tool-pop-cells {
+  display: grid;
+  /* 每格至少 64；名字长的那一格跟着名字变宽，屏幕窄到放不下时才收回来、名字出省略号 */
+  grid-template-columns: repeat(4, minmax(64px, max-content));
+  gap: 2px;
+}
+
+@media (max-width: 356px) {
+  .compact-tool-pop-cells {
+    grid-template-columns: repeat(2, minmax(64px, 1fr));
+  }
+}
+
+.compact-tool-pop-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 58px;
+  margin: 0;
+  padding: 6.5px 4px;
+  border: 0;
+  border-radius: var(--nk-r-row);
+  background: transparent;
+  color: var(--nk-icon);
+  cursor: pointer;
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.compact-tool-pop-cell-icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+}
+
+.compact-tool-pop-cell-label {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--nk-hang-label-ink, var(--nk-ink-ice));
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 触屏没有悬停，滚不起来，点一下又直接用了：格子里的名字（小游戏、插件的快捷动作）放不下就折行显示全；
+   一格折了行，图标仍和旁边的对齐。行距收紧、上下各补 .1em：只有一行时和原来一样高 */
+@media (hover: none) {
+  /* 面板高度不够时，每排不能被压回一行字的高度，否则折下去的字会叠到下一排上；多出来的靠滚动看 */
+  .compact-tool-pop-cells,
+  .compact-plugin-qa-grid {
+    grid-auto-rows: max-content;
+  }
+
+  .compact-tool-pop-cell {
+    justify-content: flex-start;
+  }
+
+  .compact-tool-pop-cell-label {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    padding-block: .1em;
+    line-height: 1.3;
+    text-align: center;
+    white-space: normal;
+  }
+}
+
+.compact-tool-pop-cell:hover {
+  background-color: var(--nk-primary-soft);
+  color: var(--nk-hang-hover-ink, var(--nk-primary-ink-base));
+}
+
+.compact-tool-pop-cell:hover .compact-tool-pop-cell-label {
+  color: var(--nk-ink-ice);
+}
+
+.compact-tool-pop-cell:active {
+  transform: scale(var(--nk-press, .97));
+}
+
+.compact-tool-pop-cell:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: -2px;
+}
+
+/* 「一起看」小面板：窄条和宽条都自适应 */
+.compact-tool-pop--watch {
+  width: min(304px, var(--hang-pop-max-w, 304px));
+}
+
+.compact-tool-pop-watch-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-3);
+}
+
+.compact-tool-pop-field {
+  min-height: 40px;
+  padding: 0 12px;
+  gap: var(--nk-s-2);
+}
+
+.compact-tool-pop-field-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--nk-ink-2);
+}
+
+/* 压过首页 dark-mode.css 对全局 input 的方底与蓝框，只留外层 .nk-field 胶囊焦点环 */
+:root:root .compact-tool-pop .compact-tool-pop-field input,
+:root:root .compact-tool-pop .compact-tool-pop-field input:hover,
+:root:root .compact-tool-pop .compact-tool-pop-field input:focus,
+:root:root .compact-tool-pop .compact-tool-pop-field input:focus-visible {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: none !important;
+  color: var(--nk-ink);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  outline: 0 !important;
+  box-shadow: none !important;
+}
+
+.compact-tool-pop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+}
+
+.compact-tool-pop .nk-btn {
+  cursor: pointer;
+}
+
+.compact-tool-pop .nk-btn:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+/* ── 紧凑工具栏插件贴纸（与插件管理 PluginCardMotif 共用同一份目录，纯变量双态切换） ── */
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-custom-art {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 24px;
+  fill: initial;
+  stroke: none;
+  stroke-width: 0;
+}
+
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-tray-orb .compact-tool-custom-art {
+  width: 24px;
+  height: 21px;
+}
+
+/* 插件钮开着（「保持」）：和别的圆钮一样，只把主色压深成文字色，粉色照旧 */
+.compact-tool-orb.is-active .compact-plugin-motif { --motif-primary: currentColor; }
+
+.compact-plugin-motif {
+  --motif-day-mix: clamp(0, calc(var(--nk-refract-opacity, 0) / 0.78), 1);
+  /* 晴窗的主色和入口图标的「纸」同一个蓝（样式库 --nk-icon-paper）；没有这个变量的配色退回原来的混色 */
+  --motif-primary: var(--nk-icon-paper, color-mix(in srgb, var(--nk-lit-a) 84%, var(--nk-primary-ink-base) 16%));
+  --motif-secondary: color-mix(in srgb, var(--nk-pink) 76%, var(--nk-lit-b) 24%);
+  --motif-blush: var(--nk-pink);
+  --motif-line: color-mix(in srgb, var(--nk-ink) 76%, var(--nk-line-strong) 24%);
+  --motif-accent: var(--nk-primary);
+
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+}
+
+.compact-plugin-motif__svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transition: opacity var(--nk-t-base) var(--nk-ease);
+}
+
+.compact-plugin-motif__layer--day {
+  opacity: var(--motif-day-mix);
+}
+
+.compact-plugin-motif__layer--night {
+  opacity: calc(1 - var(--motif-day-mix));
+}
+
+.compact-plugin-motif .pc-p { fill: var(--motif-primary); }
+.compact-plugin-motif .pc-pt { fill: none; stroke: var(--motif-primary); stroke-linecap: round; stroke-linejoin: round; }
+.compact-plugin-motif .pc-s { fill: var(--motif-secondary); }
+.compact-plugin-motif .pc-st { fill: none; stroke: var(--motif-secondary); stroke-linecap: round; stroke-linejoin: round; }
+.compact-plugin-motif .pc-b { fill: var(--motif-blush); }
+.compact-plugin-motif .pc-bt { fill: none; stroke: var(--motif-blush); stroke-linecap: round; stroke-linejoin: round; }
+.compact-plugin-motif .pc-soft { opacity: .76; }
+
+.compact-plugin-motif .m-l,
+.compact-plugin-motif .m-a,
+.compact-plugin-motif .m-f,
+.compact-plugin-motif .m-bs {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.compact-plugin-motif .m-l { stroke: var(--motif-line); stroke-width: 1.45px; }
+.compact-plugin-motif .m-a { stroke: var(--motif-accent); stroke-width: 1.4px; }
+.compact-plugin-motif .m-f { stroke: var(--motif-line); stroke-width: 1.1px; opacity: .86; }
+.compact-plugin-motif .m-bs { stroke: var(--nk-pink); stroke-width: 1.3px; opacity: .92; }
+.compact-plugin-motif .m-e { fill: var(--motif-line); opacity: .92; }
+.compact-plugin-motif .m-b { fill: var(--nk-pink); opacity: .92; }
+.compact-plugin-motif .m-s { fill: var(--motif-accent); opacity: .9; }
+.compact-plugin-motif .m-sb { fill: var(--nk-primary); opacity: .96; }
+.compact-plugin-motif .m-d { fill: var(--motif-accent); opacity: .85; }
+
+/* 插件圆钮忙碌与注意角标、整理态点击模式小齿轮（纯静态样式，不挂常驻循环动效） */
+.compact-tool-orb.is-busy .compact-tool-orb-face {
+  border-style: dashed;
+  border-color: var(--nk-primary);
+  opacity: .8;
+}
+
+.compact-tool-orb-attention {
+  position: absolute;
+  right: 1px;
+  top: 1px;
+  z-index: 3;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nk-warn);
+  box-shadow: 0 0 0 2px var(--nk-surface-solid);
+  pointer-events: none;
+}
+
+.compact-tool-hang .compact-tool-orb-gear {
+  position: absolute;
+  left: 28.5px;
+  bottom: -2.5px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--nk-primary);
+  border-radius: 50%;
+  background: var(--nk-surface-solid);
+  color: var(--nk-primary-ink-base);
+  cursor: pointer;
+  opacity: 0;
+  scale: .4;
+  transition:
+    opacity var(--nk-t-fast) var(--nk-ease),
+    scale var(--nk-t-fast) var(--nk-ease),
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.compact-tool-orb-gear::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border-radius: 50%;
+}
+
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-orb-gear > svg {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.1;
+  filter: none;
+}
+
+.compact-tool-hang[data-hang-phase="open"] .compact-tool-hangers .compact-tool-hanger:is(:hover, :has(.compact-tool-orb:focus-visible), :has(.compact-tool-orb-gear:focus-visible)):not(.is-dragging) .compact-tool-orb-gear {
+  opacity: 1;
+  scale: 1;
+  pointer-events: auto !important;
+}
+
+.compact-tool-hang .compact-tool-orb-gear:hover {
+  border-color: transparent;
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+}
+
+.compact-tool-hang .compact-tool-orb-gear:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+/* 候选面板搜索框与分组小标题 */
+.compact-tool-tray-search {
+  flex: none;
+  min-height: 32px;
+  margin: var(--nk-s-2) 0 var(--nk-s-1);
+  padding: 0 10px;
+  gap: var(--nk-s-2);
+}
+
+.compact-tool-tray-search-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--nk-ink-2);
+}
+
+:root:root .compact-tool-tray .compact-tool-tray-search input,
+:root:root .compact-tool-tray .compact-tool-tray-search input:hover,
+:root:root .compact-tool-tray .compact-tool-tray-search input:focus,
+:root:root .compact-tool-tray .compact-tool-tray-search input:focus-visible {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: none !important;
+  color: var(--nk-ink);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  outline: 0 !important;
+  box-shadow: none !important;
+}
+
+.compact-tool-tray-search-clear {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--nk-ink-2);
+  cursor: pointer;
+}
+
+.compact-tool-tray-search-clear:hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+.compact-tool-tray-search-clear > svg {
+  width: 12px;
+  height: 12px;
+}
+
+.compact-tool-tray-section-note {
+  margin-top: var(--nk-s-2);
+  padding-top: var(--nk-s-2);
+  border-top: 1px solid var(--nk-line);
+}
+
+.compact-tool-tray-no-match {
+  padding: var(--nk-s-3) var(--nk-s-1);
+  text-align: center;
+}
+
+/* ── 插件小面板（快捷面板 / 点击方式设置原地切换，零跳变） ── */
+.compact-tool-pop--plugin {
+  width: min(328px, var(--hang-pop-max-w, 328px));
+}
+
+.compact-plugin-pop-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.compact-plugin-mode-chip {
+  padding: 1px 8px;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-card);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  white-space: nowrap;
+}
+
+.compact-plugin-mode-chip.is-user {
+  border-color: var(--nk-primary);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+.compact-plugin-pop-icon-btn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--nk-line);
+  border-radius: 50%;
+  background: var(--nk-card);
+  color: var(--nk-ink-2);
+  cursor: pointer;
+  transition:
+    border-color var(--nk-t-fast) var(--nk-ease),
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease);
+}
+
+.compact-plugin-pop-icon-btn:hover {
+  border-color: var(--nk-line-strong);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+.compact-plugin-pop-icon-btn:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+.compact-plugin-pop-icon-btn > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.compact-plugin-qa-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  max-height: 204px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.compact-plugin-qa-grid[data-cols="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.compact-plugin-qa-cell.is-busy {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  opacity: .78;
+  cursor: progress;
+}
+
+.compact-plugin-pop-empty {
+  padding: var(--nk-s-2) var(--nk-s-1);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 1.5;
+}
+
+.compact-plugin-pop-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  margin-top: var(--nk-s-2);
+  padding: 7px 10px;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-card);
+  color: var(--nk-ink);
+  font: var(--nk-type-note);
+  line-height: 1.45;
+}
+
+.compact-plugin-pop-feedback.is-ok {
+  border-color: color-mix(in srgb, var(--nk-ok) 28%, var(--nk-line));
+  background: var(--nk-ok-soft);
+  color: var(--nk-ink);
+}
+
+.compact-plugin-pop-feedback.is-pending {
+  border-color: color-mix(in srgb, var(--nk-primary) 50%, var(--nk-line));
+  background: var(--nk-primary-soft);
+}
+
+.compact-plugin-pop-feedback.is-warn {
+  border-color: color-mix(in srgb, var(--nk-warn) 55%, var(--nk-line));
+  background: var(--nk-warn-soft);
+}
+
+.compact-plugin-pop-feedback.is-error {
+  border-color: color-mix(in srgb, var(--nk-danger) 55%, var(--nk-line));
+  background: var(--nk-danger-soft);
+}
+
+/* 说明至少留 96px：按钮太长时按钮换到下一行，不把说明挤成一竖条 */
+.compact-plugin-pop-feedback-text {
+  min-width: 0;
+  flex: 1 1 96px;
+  overflow-wrap: anywhere;
+}
+
+/* 大小、字号用样式库的小号按钮 */
+.compact-plugin-pop-cta {
+  flex: none;
+  margin-left: auto;
+}
+
+.compact-plugin-pop-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  margin-top: var(--nk-s-2);
+  padding: var(--nk-s-2) var(--nk-s-1) 0;
+  border-top: 1px solid var(--nk-line);
+}
+
+.compact-plugin-pop-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  cursor: pointer;
+  user-select: none;
+}
+
+.compact-plugin-pop-switch-input {
+  flex: none;
+  transform: scale(.78);
+  transform-origin: left center;
+}
+
+/* 缩小以后右边空出来的一截收掉。选择器写长：要压过样式库开关的 margin: 0 */
+:root .compact-tool-pop--plugin .compact-plugin-pop-switch .compact-plugin-pop-switch-input {
+  margin-right: -8px;
+}
+
+.compact-plugin-pop-status,
+.compact-plugin-pop-hint {
+  min-width: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+/* 状态是一个词，只占一行：放不下出省略号，指针移到开关这一行上滚动着看全 */
+.compact-plugin-pop-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 触屏滚不起来：折行显示全 */
+@media (hover: none) {
+  .compact-plugin-pop-status {
+    overflow: visible;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+}
+
+/* 说明是一句话，放不下就折行：没有别的地方能看全 */
+.compact-plugin-pop-hint {
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+/* 大小、字号用样式库的小号按钮 */
+.compact-plugin-pop-open-panel {
+  flex: none;
+}
+
+.compact-tool-pop--plugin .compact-plugin-pop-open-panel .compact-plugin-pop-btn-icon {
+  display: block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.compact-plugin-quick,
+.compact-plugin-mode {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.compact-plugin-mode-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.compact-plugin-mode-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.compact-plugin-mode-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 5px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--nk-r-row);
+  background: transparent;
+  color: var(--nk-ink);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.compact-plugin-mode-opt:hover:not(:disabled) {
+  background: var(--nk-primary-soft);
+}
+
+.compact-plugin-mode-opt.is-selected {
+  border-color: var(--nk-primary);
+  background: var(--nk-card);
+}
+
+.compact-plugin-mode-opt:disabled {
+  opacity: .48;
+  cursor: not-allowed;
+}
+
+.compact-plugin-mode-opt:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: -2px;
+}
+
+.compact-plugin-mode-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.compact-plugin-mode-title {
+  color: var(--nk-ink);
+  font: var(--nk-type-hint);
+  font-weight: 500;
+}
+
+.compact-plugin-mode-sub {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.compact-plugin-mode-dot {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--nk-line-strong);
+  border-radius: 50%;
+}
+
+.compact-plugin-mode-opt.is-selected .compact-plugin-mode-dot {
+  border-color: var(--nk-primary);
+  background: var(--nk-lit);
+}
+
+.compact-plugin-mode-opt.is-selected .compact-plugin-mode-dot::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--nk-on-lit);
+}
+
+.compact-plugin-sub-entries {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 2px 8px 4px;
+}
+
+.compact-plugin-sub-chip {
+  margin: 0;
+  padding: 3px 9px;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-card);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  cursor: pointer;
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.compact-plugin-sub-chip:hover {
+  border-color: var(--nk-line-strong);
+  color: var(--nk-primary-ink-base);
+}
+
+.compact-plugin-sub-chip.is-on {
+  border-color: transparent;
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+}
+
+.compact-plugin-sub-chip:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}

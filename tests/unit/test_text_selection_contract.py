@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.chat_styles import CHAT_STYLES, read_chat_styles
+
 pytestmark = pytest.mark.frontend_contract
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -347,9 +349,8 @@ def test_shared_foundation_stylesheets_declare_default_none_and_core_allowlist(
         ("frontend/react-neko-chat/src/styles.css", ".system-chip .message-block-markdown", "text"),
         ("frontend/react-neko-chat/src/styles.css", ".compact-export-history-bubble", "text"),
         ("frontend/react-neko-chat/src/styles.css", '.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-wrap', "text"),
-        ("static/css/index.css", "#status-toast-text", "text"),
-        ("static/css/toast_window.css", "#status-toast-text", "text"),
-        ("static/css/toast_window.css", ".prominent-notice-body", "text"),
+        ("static/css/neko-notices.css", "#status-toast-text", "text"),
+        ("static/css/neko-notices.css", ".prominent-notice-body", "text"),
         ("static/css/minimized-chat-message.css", ".neko-minimized-message-frame .neko-minimized-message-copy", "text"),
         ("static/css/memory_browser_sheet.css", ".memory-visit-notes li", "text"),
         ("static/css/memory_browser_sheet.css", ".memory-visit-facts", "text"),
@@ -425,7 +426,12 @@ def test_business_copyable_regions_retain_explicit_user_select_text(
     rel_path: str, selector: str, expected_value: str
 ) -> None:
     path = ROOT / rel_path
-    css = _extract_vue_style_blocks(path) if path.suffix == ".vue" else path.read_text(encoding="utf-8")
+    if path == CHAT_STYLES:
+        css = read_chat_styles()
+    elif path.suffix == ".vue":
+        css = _extract_vue_style_blocks(path)
+    else:
+        css = path.read_text(encoding="utf-8")
     values = _find_selector_user_select_values(css, selector)
     assert any(val.startswith(expected_value) for val in values), (
         f"{rel_path}: selector `{selector}` must declare `user-select: {expected_value}`, found {values!r}"
@@ -433,7 +439,7 @@ def test_business_copyable_regions_retain_explicit_user_select_text(
 
 
 def test_expanded_compact_speech_line_disables_pointer_events() -> None:
-    css = (ROOT / "frontend/react-neko-chat/src/styles.css").read_text(encoding="utf-8")
+    css = read_chat_styles()
     required_targets = (
         '.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-line',
         '.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-line *',

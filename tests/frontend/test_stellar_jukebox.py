@@ -380,6 +380,8 @@ def _mount_jukebox(
     page.goto("http://neko.test/jukebox", wait_until="domcontentloaded")
     page.wait_for_selector(".jukebox-container #jukebox-song-list tr[data-song-id]", timeout=10000)
     page.wait_for_selector(".jukebox-notice-disclosure", timeout=10000)
+    # The cover stickers load on their own, after the player may already be up.
+    page.wait_for_selector(".jukebox-sleeve > .nk-sticker", state="attached", timeout=10000)
     _apply_theme(page, theme=theme, palette=palette)
 
 
@@ -598,6 +600,17 @@ def test_jukebox_css_and_templates_follow_stellar_source_contracts():
         assert "/static/neko-ui.js" in tpl_text
 
 
+def test_jukebox_song_names_can_be_swiped_on_touch():
+    """Touch has no hover: a cut-off name is swiped, and drops the ellipsis (its hidden tail is never painted) meanwhile."""
+    shell = (ROOT / "static/jukebox/jukebox/shell.js").read_text(encoding="utf-8")
+    touch = re.search(r"@media \(hover: none\) \{\s*\.jukebox-table tr:not\(:has\(:focus-visible\)\) \.song-text \{([^}]*)\}", shell)
+    assert touch, "the song list lost its touch rule"
+    assert "overflow-x: auto" in touch.group(1)
+    assert "text-overflow: clip" in touch.group(1)
+    assert "animation-timeline: scroll(self inline)" in touch.group(1)
+    assert "@keyframes jukebox-song-swipe-reveal" in shell
+
+
 @pytest.mark.frontend
 @pytest.mark.parametrize(
     ("theme", "palette"),
@@ -743,8 +756,8 @@ def test_jukebox_window_interactions_and_blackgold_shift(page: Page):
     locked_svg = sort_btn.inner_html()
     assert locked_aria != "" and locked_tooltip != ""
     assert sort_btn.get_attribute("title") is None
-    # Bidirectional sort arrows (no padlock body rect).
-    assert "<rect" not in locked_svg and "M8 6v12" in locked_svg
+    # Locked state shows the shared icon-registry padlock (same icon as the in-page jukebox).
+    assert 'data-nk-icon="lock"' in locked_svg and "<path" in locked_svg
 
     sort_btn.click()
     page.wait_for_timeout(60)
@@ -757,7 +770,7 @@ def test_jukebox_window_interactions_and_blackgold_shift(page: Page):
     assert unlocked_aria != locked_aria and unlocked_tooltip != locked_tooltip
     assert sort_btn.get_attribute("title") is None
     assert unlocked_svg != locked_svg
-    assert "<rect" not in unlocked_svg and "M5 13l4 4L19 7" in unlocked_svg
+    assert 'data-nk-icon="unlock"' in unlocked_svg and "<path" in unlocked_svg
 
     handle_style = page.evaluate(
         """() => {
@@ -1387,3 +1400,314 @@ def test_jukebox_manager_lists_keep_a_row_in_a_low_window(page: Page, viewport):
     box = page.locator(".sam-btn-export-all").last.bounding_box()
     assert box["y"] + box["height"] <= viewport[1] + 1, box
     assert page.locator(".sam-close-btn").bounding_box()["y"] >= 0
+
+
+HOME_JUKEBOX_HARNESS_HTML = """<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<link rel="stylesheet" href="/static/css/neko-ui.css">
+<script>window.t = (key, fallback) => (typeof fallback === 'string' ? fallback : key);</script>
+<script src="/static/avatar/avatar-ui-icons.js"></script>
+</head><body class="nk-dialogs">
+<script src="/static/jukebox/jukebox-loader.js"></script>
+</body></html>"""
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize(
+    ("viewport", "beside"),
+    [((1440, 900), True), ((1180, 860), True), ((1000, 860), False)],
+)
+def test_home_jukebox_manager_is_roomy_and_wears_the_window_look(page: Page, viewport, beside: bool):
+    """The manager opened inside the home page: same controls as its own window, never squeezed.
+
+    It stands beside the jukebox while there is room for it, and floats centred at its full
+    size when there is not.
+    """
+    page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
+    _install_common_routes(page, html_routes={"/home-harness": HOME_JUKEBOX_HARNESS_HTML})
+    page.goto("http://neko.test/home-harness", wait_until="domcontentloaded")
+    page.evaluate("() => window.__nekoJukeboxToggle()")
+    page.wait_for_function("() => window.Jukebox?.SongActionManager?.element", timeout=15000)
+    page.wait_for_function(
+        "() => ['jukebox-window-css', 'jukebox-manager-css'].every((id) => document.getElementById(id)?.sheet)"
+    )
+    page.evaluate("() => window.Jukebox.SongActionManager.show()")
+    page.wait_for_selector(".jukebox-sam-panel .sam-item", timeout=10000)
+    page.wait_for_selector(".jukebox-sleeve > .nk-sticker", state="attached", timeout=10000)
+    seen = page.evaluate(
+        """() => {
+            const panel = document.querySelector('.jukebox-sam-panel.nk-jukebox-embed');
+            const box = panel.getBoundingClientRect();
+            const player = document.querySelector('.jukebox-container').getBoundingClientRect();
+            const has = (selector, name) => [...panel.querySelectorAll(selector)].every((el) => el.classList.contains(name));
+            return {
+                width: box.width, left: box.left, right: box.right, height: box.height,
+                player: player.left, view: [innerWidth, innerHeight],
+                secondary: has('.sam-btn-export-all', 'nk-btn--secondary'),
+                danger: has('.sam-btn-song-danger', 'nk-btn--danger'),
+                primary: has('.sam-click-add', 'nk-btn--primary'),
+                closeIcon: Boolean(panel.querySelector('.sam-close-btn > svg[data-nk-icon="x"]')),
+                uploadFirst: panel.querySelector('.sam-footer').firstElementChild.classList.contains('sam-unified-hint'),
+                sleeve: document.querySelector('.jukebox-controls-row').classList.contains('has-sleeve'),
+                sticker: Boolean(document.querySelector('.jukebox-sleeve > .nk-sticker')),
+            };
+        }"""
+    )
+    assert seen["secondary"] and seen["danger"] and seen["primary"] and seen["closeIcon"] and seen["uploadFirst"]
+    assert seen["sleeve"] and seen["sticker"], "the home page player wears the same sleeve as its own window"
+    assert seen["width"] >= 560
+    assert seen["height"] >= min(760, seen["view"][1] - 24) - 1
+    assert seen["left"] >= 0 and seen["right"] <= seen["view"][0]
+    if beside:
+        assert seen["right"] <= seen["player"]
+    else:
+        assert seen["width"] == 680
+        assert abs((seen["left"] + seen["right"]) / 2 - seen["view"][0] / 2) <= 1
+
+
+@pytest.mark.frontend
+def test_home_jukebox_manager_stops_at_its_narrowest_without_sliding(page: Page):
+    """Dragging the left edge past the narrowest width must not push the panel to the right."""
+    page.set_viewport_size({"width": 500, "height": 900})
+    _install_common_routes(page, html_routes={"/home-harness": HOME_JUKEBOX_HARNESS_HTML})
+    page.goto("http://neko.test/home-harness", wait_until="domcontentloaded")
+    page.evaluate("() => window.__nekoJukeboxToggle()")
+    page.wait_for_function("() => window.Jukebox?.SongActionManager?.element", timeout=15000)
+    page.wait_for_function("() => document.getElementById('jukebox-manager-css')?.sheet")
+    # The panel was built in a small window that has grown since.
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.evaluate("""() => {
+        const wrapper = document.querySelector('.jukebox-wrapper');
+        Object.assign(wrapper.style, { left: '920px', top: '20px', right: 'auto', bottom: 'auto' });
+    }""")
+    page.evaluate("() => window.Jukebox.SongActionManager.show()")
+    page.wait_for_selector(".jukebox-sam-panel .sam-item", timeout=10000)
+    edges = "() => { const b = document.querySelector('.jukebox-sam-panel').getBoundingClientRect(); return [b.left, b.right]; }"
+    left, right = page.evaluate(edges)
+    page.mouse.move(left + 1, 500)
+    page.mouse.down()
+    page.mouse.move(left + 500, 500, steps=8)
+    page.mouse.up()
+    new_left, new_right = page.evaluate(edges)
+    assert abs(new_right - right) <= 1
+    assert abs((new_right - new_left) - 560) <= 1
+
+
+@pytest.mark.frontend
+def test_home_jukebox_song_list_scrolls_even_without_the_dress_script(page: Page):
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _install_common_routes(page, html_routes={"/home-harness": HOME_JUKEBOX_HARNESS_HTML})
+    page.route("**/jukebox-dress.js*", lambda route: route.fulfill(status=404, body="not found"))
+    page.goto("http://neko.test/home-harness", wait_until="domcontentloaded")
+    page.evaluate("() => window.__nekoJukeboxToggle()")
+    page.wait_for_selector(".jukebox-container #jukebox-song-list tr[data-song-id]", timeout=15000)
+    page.wait_for_function("() => document.getElementById('jukebox-window-css')?.sheet")
+    scrolled = page.evaluate(
+        """() => {
+            const list = document.querySelector('.jukebox-content');
+            const row = document.querySelector('#jukebox-song-list tr');
+            for (let i = 0; i < 60; i += 1) row.parentNode.appendChild(row.cloneNode(true));
+            list.scrollTop = 200;
+            return [Boolean(list.querySelector('.jukebox-table-scroll')), getComputedStyle(list).overflowY, list.scrollTop];
+        }"""
+    )
+    assert scrolled == [False, "auto", 200]
+
+
+START_FIRST_SONG = """(rename) => {
+    const { State } = window.Jukebox;
+    const song = State.songs[0];
+    if (rename) song.name = rename;
+    Object.assign(State, { isPlaying: true, isPaused: false, currentSong: song });
+    window.Jukebox.updatePlayingStatus(song);
+}"""
+
+
+@pytest.mark.frontend
+def test_jukebox_now_playing_sleeve_and_record(page: Page):
+    """The player card is a record sleeve: a cover per song, and a record that turns only while it plays."""
+    _mount_jukebox(page, viewport=(480, 720))
+    look = """() => {
+        const row = document.querySelector('.jukebox-controls-row');
+        const art = getComputedStyle(row.querySelector('.jukebox-record-art'));
+        const title = row.querySelector('.jukebox-now-title');
+        return {
+            sleeve: row.classList.contains('has-sleeve'),
+            cover: row.querySelector('.jukebox-sleeve').dataset.cover,
+            sticker: Boolean(row.querySelector('.jukebox-sleeve > .nk-sticker')),
+            width: row.querySelector('.jukebox-sleeve').offsetWidth,
+            spin: [art.animationName, art.animationPlayState],
+            angle: art.rotate,
+            shell: getComputedStyle(row.querySelector('.jukebox-record')).rotate,
+            out: parseFloat(getComputedStyle(row.querySelector('.jukebox-record')).translate),
+            titleLines: Math.round(title.offsetHeight / parseFloat(getComputedStyle(title).lineHeight)),
+        };
+    }"""
+    idle = page.evaluate(look)
+    assert idle["sleeve"] and idle["sticker"] and idle["width"] == 104
+    assert idle["cover"] == "cat-headphones"
+    assert idle["spin"] == ["jukebox-record-spin", "paused"]
+
+    page.evaluate(START_FIRST_SONG, "一首名字特别特别长、怎么都放不下的歌（钢琴伴奏现场版）")
+    page.wait_for_timeout(1200)
+    playing = page.evaluate(look)
+    assert playing["cover"] != "cat-headphones" and playing["sticker"]
+    assert playing["spin"][1] == "running"
+    assert playing["out"] > idle["out"]
+    assert playing["titleLines"] == 1
+
+    page.evaluate(
+        "() => { const s = window.Jukebox.State; s.isPaused = true; window.Jukebox.updatePausedStatus(s.currentSong); }"
+    )
+    page.wait_for_timeout(150)   # the pause reaches the compositor a frame later
+    paused = page.evaluate(look)
+    page.wait_for_timeout(200)
+    assert paused["spin"][1] == "paused"
+    later = page.evaluate(look)
+    assert later["angle"] == paused["angle"] != "0deg"
+    # Sliding back behind the sleeve must not wind the record backwards either.
+    assert playing["shell"] == paused["shell"] == later["shell"]
+    assert later["out"] < playing["out"]
+    assert paused["cover"] == playing["cover"]
+
+
+@pytest.mark.frontend
+def test_jukebox_cover_belongs_to_the_song(page: Page):
+    _mount_jukebox(page, viewport=(480, 720))
+    covers = page.evaluate(
+        """() => {
+            const sleeve = document.querySelector('.jukebox-sleeve');
+            const play = (id) => {
+                const { State } = window.Jukebox;
+                Object.assign(State, { isPlaying: true, isPaused: false, currentSong: { id, name: id, artist: '' } });
+                window.Jukebox.updatePlayingStatus(State.currentSong);
+                return sleeve.dataset.cover;
+            };
+            const ids = Array.from({ length: 60 }, (_, i) => 'song-' + i);
+            const first = ids.map(play);
+            return { first, again: ids.map(play), known: first.every((id) => window.NekoStickers.has(id)) };
+        }"""
+    )
+    assert covers["first"] == covers["again"]
+    assert covers["known"]
+    assert len(set(covers["first"])) >= 12
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport", [(380, 720), (640, 500)])
+def test_jukebox_goes_back_to_the_small_cover_when_there_is_no_room(page: Page, viewport):
+    _mount_jukebox(page, viewport=viewport)
+    page.evaluate(START_FIRST_SONG, None)
+    page.wait_for_timeout(120)
+    seen = page.evaluate(
+        """() => {
+            const row = document.querySelector('.jukebox-controls-row');
+            const box = row.getBoundingClientRect();
+            return {
+                sleeve: row.classList.contains('has-sleeve'),
+                record: row.querySelector('.jukebox-record').offsetWidth,
+                cover: row.querySelector('.jukebox-now-cover').offsetWidth,
+                inside: [...row.querySelectorAll('button')].every((b) => b.getBoundingClientRect().right <= box.right),
+            };
+        }"""
+    )
+    assert seen == {"sleeve": False, "record": 0, "cover": 34, "inside": True}
+
+
+@pytest.mark.frontend
+def test_home_jukebox_stops_watching_a_closed_panel(page: Page):
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.add_init_script(
+        """
+        const Native = window.ResizeObserver;
+        window.__sleeveWatchers = [];
+        window.ResizeObserver = class extends Native {
+            observe(target, options) {
+                if (target.classList.contains('jukebox-container')) window.__sleeveWatchers.push({ target, live: true, by: this });
+                super.observe(target, options);
+            }
+            disconnect() {
+                for (const entry of window.__sleeveWatchers) if (entry.by === this) entry.live = false;
+                super.disconnect();
+            }
+        };
+        """
+    )
+    _install_common_routes(page, html_routes={"/home-harness": HOME_JUKEBOX_HARNESS_HTML})
+    page.goto("http://neko.test/home-harness", wait_until="domcontentloaded")
+    for _ in range(3):
+        page.evaluate("() => window.__nekoJukeboxToggle()")
+        page.wait_for_selector(".jukebox-controls-row.has-sleeve", timeout=15000)
+        page.evaluate("() => window.Jukebox.destroy()")
+        page.wait_for_selector(".jukebox-container", state="detached")
+        page.wait_for_timeout(100)
+    watchers = page.evaluate("() => window.__sleeveWatchers.map(({ target, live }) => [target.isConnected, live])")
+    assert watchers == [[False, False]] * 3
+
+
+@pytest.mark.frontend
+def test_jukebox_record_holds_its_angle_when_paused_while_still_rolling_out(page: Page):
+    _mount_jukebox(page, viewport=(480, 720))
+    page.evaluate(START_FIRST_SONG, None)
+    angles = page.evaluate(
+        """async () => {
+            const record = document.querySelector('.jukebox-record');
+            const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+            const angle = () => parseFloat(getComputedStyle(record).rotate);
+            const roll = record.getAnimations().find((a) => a.animationName === 'jukebox-record-roll-out');
+            roll.currentTime = roll.effect.getComputedTiming().duration * 0.4;
+            const state = window.Jukebox.State;
+            state.isPaused = true;
+            window.Jukebox.updatePausedStatus(state.currentSong);
+            for (let i = 0; i < 3; i += 1) await frame();
+            const held = angle();
+            for (let i = 0; i < 10; i += 1) await frame();
+            return { held, later: angle() };
+        }"""
+    )
+    assert -150 < angles["held"] < 0
+    assert angles["later"] == angles["held"]
+
+
+@pytest.mark.frontend
+def test_jukebox_paused_record_keeps_its_angle_across_the_small_layout(page: Page):
+    _mount_jukebox(page, viewport=(480, 720))
+    page.evaluate(START_FIRST_SONG, None)
+    page.wait_for_timeout(1200)
+    page.evaluate(
+        "() => { const s = window.Jukebox.State; s.isPaused = true; window.Jukebox.updatePausedStatus(s.currentSong); }"
+    )
+    page.wait_for_timeout(150)   # the pause reaches the compositor a frame later
+    angles = """() => ['.jukebox-record', '.jukebox-record-art'].map(
+        (part) => getComputedStyle(document.querySelector(part)).rotate)"""
+    before = page.evaluate(angles)
+    assert before[1] != "0deg"
+    page.set_viewport_size({"width": 380, "height": 720})
+    page.wait_for_selector(".jukebox-controls-row:not(.has-sleeve)")
+    assert not page.locator(".jukebox-record").is_visible()
+    page.set_viewport_size({"width": 480, "height": 720})
+    page.wait_for_selector(".jukebox-controls-row.has-sleeve")
+    assert page.locator(".jukebox-record").is_visible()
+    assert page.evaluate(angles) == before
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("where", ["window", "home"])
+def test_jukebox_works_before_the_cover_stickers_arrive(page: Page, where):
+    page.set_viewport_size({"width": 480, "height": 720} if where == "window" else {"width": 1440, "height": 900})
+    _install_common_routes(
+        page, html_routes={"/jukebox": _render_template("jukebox.html"), "/home-harness": HOME_JUKEBOX_HARNESS_HTML}
+    )
+    held = []
+    page.route("**/neko-stickers.js*", lambda route: held.append(route))
+    if where == "window":
+        page.goto("http://neko.test/jukebox", wait_until="commit")
+    else:
+        page.goto("http://neko.test/home-harness", wait_until="domcontentloaded")
+        page.evaluate("() => { window.__nekoJukeboxToggle(); }")
+    page.wait_for_selector(".jukebox-container #jukebox-song-list tr[data-song-id]", timeout=10000)
+    page.wait_for_selector(".jukebox-controls-row.has-sleeve", timeout=10000)
+    assert len(held) == 1
+    assert page.locator(".jukebox-sleeve > .nk-sticker").count() == 0
+    held[0].fallback()
+    page.wait_for_selector(".jukebox-sleeve > .nk-sticker", timeout=10000)

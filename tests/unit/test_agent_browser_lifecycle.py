@@ -21,6 +21,8 @@ from typing import Any
 
 import pytest
 
+from tests.support.loop_waits import WaitBudget
+
 capabilities = importlib.import_module("app.agent_server.capabilities")
 api_routes = importlib.import_module("app.agent_server.api_routes")
 api_runtime = importlib.import_module("app.agent_server.api_runtime")
@@ -1564,8 +1566,8 @@ async def test_shutdown_kills_the_browser_though_an_earlier_step_takes_all_the_t
 
     shutting_down = asyncio.ensure_future(api_runtime.shutdown())
     try:
-        deadline = asyncio.get_running_loop().time() + 5.0
-        while not killed_in and asyncio.get_running_loop().time() < deadline:
+        budget = WaitBudget(5.0)
+        while not killed_in and not budget.spent():
             await asyncio.sleep(0.01)
         # The step that closes the browser was never reached (the launcher would end the
         # process about now), and the browser is killed all the same, off the event loop.

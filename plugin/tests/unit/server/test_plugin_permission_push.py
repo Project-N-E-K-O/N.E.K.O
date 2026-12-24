@@ -21,6 +21,8 @@ from plugin.server.infrastructure.host_state_store import (
 )
 from plugin.server.infrastructure.plugin_permissions import PluginPermissionStore, PluginSource
 
+from tests.support.loop_waits import WaitBudget
+
 MEMORY_READ = LEGACY_PERMISSION_NAMES["memory.read"]
 CONVERSATIONS_READ = LEGACY_PERMISSION_NAMES["conversations.read"]
 MESSAGES_PUSH = LEGACY_PERMISSION_NAMES["messages.push"]
@@ -390,9 +392,9 @@ async def service(monkeypatch, store, hosts):
 
 async def _until(condition, timeout: float = 5.0):
     """Wait for ``condition()`` to hold; fails the test after ``timeout``."""
-    deadline = asyncio.get_running_loop().time() + timeout
+    budget = WaitBudget(timeout)
     while not condition():
-        if asyncio.get_running_loop().time() > deadline:
+        if budget.spent():
             raise AssertionError("condition not reached in time")
         await asyncio.sleep(0.005)
 

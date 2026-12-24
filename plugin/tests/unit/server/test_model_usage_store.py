@@ -7,7 +7,7 @@ import threading
 from contextlib import nullcontext
 from contextvars import ContextVar
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from plugin.server.application.model_gateway_service import ModelGatewayService
@@ -21,6 +21,8 @@ from plugin.server.infrastructure.model_usage_store import (
 from plugin.server.model_gateway.errors import ModelGatewayError
 from plugin.server.model_gateway.execution import ModelExecutor, ResolvedModelCall
 from utils.file_utils import atomic_write_json
+
+from tests.support.loop_waits import wait_until
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -488,16 +490,12 @@ async def test_daemon_writer_preserves_storage_context_and_ignores_cancelled_res
     token = marker.set("inherited-root-transaction")
     try:
         task = asyncio.create_task(usage_store._write_in_daemon(operation))
-        async with asyncio.timeout(1):
-            while not entered.is_set():
-                await asyncio.sleep(0)
+        await wait_until(entered.is_set, 1, poll=0)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         release.set()
-        async with asyncio.timeout(1):
-            while not completed.is_set():
-                await asyncio.sleep(0)
+        await wait_until(completed.is_set, 1, poll=0)
         await asyncio.sleep(0.02)
         assert seen == [("inherited-root-transaction", True)]
         assert errors == []  # No InvalidStateError publishing to a cancelled future.

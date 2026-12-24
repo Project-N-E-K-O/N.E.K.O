@@ -19,10 +19,14 @@ CHARACTER_CARD_MANAGER_PART_NAMES = (
     "core-and-upload.js",
     "subscriptions-and-scan.js",
     "character-data-and-transfer.js",
+    "empty-photo.js",
+    "card-motion.js",
     "card-list-and-panel.js",
     "card-form-and-actions.js",
     "workshop-card-and-upload.js",
     "model-previews.js",
+    "avatar-cropper.js",
+    "my-avatar.js",
     "master-profile.js",
     "card-companion.js",
     "sync-and-legacy-memory.js",
@@ -37,6 +41,15 @@ MODEL_MANAGER_PART_NAMES = (
     "vrm-emotion-source.js",
     # Optional workshop UI must load before the page controller mounts it.
     "model-workshop.js",
+    "delete-modal-focus.js",
+    "mmd-delete-modals.js",
+    "vrm-expression-controls.js",
+    "lighting-mmd-controls.js",
+    "status-notifications.js",
+    "idle-animation-picker.js",
+    "idle-material-fade.js",
+    "idle-rotation.js",
+    "live2d-selection.js",
     "page-controller.js",
     "background-model-drag.js",
     "window-lifecycle.js",
@@ -658,6 +671,7 @@ def test_workshop_add_character_card_messages_exist_in_all_locales():
         "characterCardAlreadyExistsTitle",
         "characterCardAlreadyExistsMessage",
         "workshopCharacterAdded",
+        "workshopMemoryConflict",
         "workshopCharacterNotFound",
         "workshopCharacterAddFailed",
         "characterCardsRefreshFailed",
@@ -665,6 +679,7 @@ def test_workshop_add_character_card_messages_exist_in_all_locales():
     placeholder_checks = {
         "characterCardAlreadyExistsMessage": "{{names}}",
         "workshopCharacterAdded": "{{names}}",
+        "workshopMemoryConflict": "{{names}}",
         "workshopCharacterAddFailed": "{{error}}",
     }
     missing_keys = []
@@ -760,3 +775,11 @@ sandbox._companionTryAutoSave = async () => {{}};
     assert data["applied"] == ["applied:1"]
     assert data["history1Len"] == 1
     assert data["history2Len"] == 1
+
+
+def test_model_menu_names_wrap_on_touch():
+    """A tap on a menu item selects it and closes the menu, so touch has to show the whole name at rest."""
+    styles = (PROJECT_ROOT / "static/css/model_manager.css").read_text(encoding="utf-8")
+    touch = "".join(re.findall(r"@media \(hover: none\) \{(.*?)\n\}", styles, re.S))
+    rule = re.search(r"\n\s*\.mm-select-wrapper > \.mm-dropdown \.dropdown-item-text \{([^}]*)\}", touch)
+    assert rule and "white-space: normal" in rule.group(1) and "overflow-wrap: anywhere" in rule.group(1)

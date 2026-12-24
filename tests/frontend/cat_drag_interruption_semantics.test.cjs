@@ -1,19 +1,21 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const {
+  bindAvatarCallbacks, readAvatarPartSource,
+  extractAvatarFunctions,
+} = require('./_avatar_base_vm_helper.cjs');
 
-const projectRoot = path.resolve(__dirname, '..', '..');
-const dragPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js');
-const journeyPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js');
-const actionsPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-actions-and-audio.js');
+const dragPath = 'idle-drag-and-subactions.js';
+const journeyPath = 'idle-journey-and-presentation.js';
+const actionsPath = 'idle-actions-and-audio.js';
 
-function sourceBetween(filePath, startMarker, endMarker) {
-  const source = fs.readFileSync(filePath, 'utf8');
+function sourceBetween(partName, startMarker, endMarker) {
+  const source = readAvatarPartSource(partName);
   const start = source.indexOf(startMarker);
   const end = source.indexOf(endMarker, start);
-  assert.ok(start >= 0 && end > start, `${path.basename(filePath)} helper slice not found`);
+  assert.ok(start >= 0 && end > start, `${path.basename(partName)} helper slice not found`);
   return source.slice(start, end);
 }
 
@@ -121,6 +123,7 @@ test('journey-local play and stretch report only their own completion feedback',
     _setNekoIdleCat1Classes: () => {},
   };
   vm.createContext(context);
+  bindAvatarCallbacks(context);
   vm.runInContext(sourceBetween(
     journeyPath,
     'function _completeNekoIdleCat1JourneyStretch',
@@ -229,10 +232,11 @@ test('independent stretch runner and hiss entry keep hard gates and one owned li
     },
   };
   const context = {
-    window: {},
+    window: new EventTarget(),
     Date: { now: () => 1000 },
     _NEKO_IDLE_TIER_CAT1: 'cat1',
     _NEKO_IDLE_CAT1_STRETCH_FINAL_HOLD_MS: 700,
+    _NEKO_CAT_MIND_ACTION_RESULTS: { DONE: 'done' },
     _NEKO_IDLE_CAT1_CHAT_HISS_SOUND_VOLUME: 0.12,
     _getNekoCatVoiceUrl: () => 'hiss.mp3',
     _getNekoCatAppearanceUrl: () => 'stretch.gif',
@@ -293,9 +297,24 @@ test('independent stretch runner and hiss entry keep hard gates and one owned li
   vm.createContext(context);
   vm.runInContext(sourceBetween(
     actionsPath,
+    'function _getNekoIdleVisualActionInteraction',
+    'function _getNekoIdleVisualActionTier'
+  ), context);
+  vm.runInContext(sourceBetween(
+    actionsPath,
     'function _getNekoIdleCat1StretchActionState',
     'function _getNekoIdleCat1PlayActionState'
   ), context);
+  vm.runInContext(sourceBetween(
+    actionsPath,
+    'function _setNekoIdleCat1StretchActionClass',
+    'function _setNekoIdleCat1PlayActionClass'
+  ), context);
+  vm.runInContext(extractAvatarFunctions(readAvatarPartSource(actionsPath), [
+    'quietAmbientAudio',
+    'initIdleActionsAndAudio',
+  ]), context);
+  context.initIdleActionsAndAudio();
 
   assert.equal(typeof context.window.NekoCatIdlePresentation.requestCat1HissStretch, 'function');
   assert.equal(typeof context.window.NekoCatIdlePresentation.requestCat1Happy, 'function');
@@ -360,6 +379,16 @@ test('independent stretch runner and hiss entry keep hard gates and one owned li
   assert.equal(hissSounds[0].state, button.__nekoIdleCat1StretchActionState);
   assert.equal(hissSounds[0].src, 'hiss.mp3');
   assert.equal(hissSounds[0].volume, 0.12);
+  const ambientStops = [];
+  context.window.nekoActions = { capture: () => ({ allowed: () => false }) };
+  context._nekoIdleCat1AmbientSoundState = { catMindActionId: 'ambient' };
+  context._nekoIdleSleepSoundState = {};
+  context._stopNekoIdleCat1AmbientSoundAudio = ({ reason }) => ambientStops.push(reason);
+  context._forEachNekoIdleReturnButton = (visit) => visit(button);
+  context.window.dispatchEvent(new Event('neko-assistant-speech-start'));
+  assert.deepEqual(ambientStops, ['action-invalidated']);
+  assert.equal(soundStops.length, 1, 'speech does not cancel manual hiss feedback');
+  assert.equal(button.__nekoIdleCat1StretchActionState.active, true);
   await Promise.resolve();
   scheduled.callback();
   assert.equal(button.__nekoIdleCat1StretchActionState.active, false);

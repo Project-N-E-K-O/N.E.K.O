@@ -166,17 +166,17 @@ class TripRouter(PluginRouter):
         summary_parts.extend(weather_tips)
 
         # Push the trip-planning card to chat.
-        card_lines = [f"📍 {origin_loc['city']} → {dest_loc['city']}  ({dist_km:.1f}km)"]
+        card_lines = [f"{origin_loc['city']} → {dest_loc['city']}  ({dist_km:.1f}km)"]
         for r in route_summaries[:3]:
-            card_lines.append(f"{_mode_label(r['mode'], i18n)}  {r['distance']}  ⏱{r['duration']}")
+            card_lines.append(f"{_mode_label(r['mode'], i18n)}  {r['distance']}  {r['duration']}")
         if weather_tips:
-            card_lines.append(" ".join(weather_tips))
+            card_lines.append(" · ".join(weather_tips))
         if mode_advice:
             card_lines.append(mode_advice)
         if mode_assumption:
             card_lines.append(mode_assumption)
         push_lifekit_content(plugin, [
-            {"type": "text", "text": f"🗺️ {origin_loc['city']} → {dest_loc['city']}"},
+            {"type": "text", "text": f"{origin_loc['city']} → {dest_loc['city']}"},
             {"type": "text", "text": "\n".join(card_lines)},
         ])
 
@@ -239,13 +239,13 @@ def _build_weather_tips(
 
     # Rain at either location -> bring an umbrella.
     if o_code in RAIN_CODES or d_code in RAIN_CODES:
-        tips.append("🌂 " + i18n.t("advice.rain"))
+        tips.append(i18n.t("advice.rain"))
 
     # Large temperature difference -> remind the user.
     if o_temp is not None and d_temp is not None:
         diff = abs(o_temp - d_temp)
         if diff >= DEFAULT_ADVICE_POLICY.notable_temperature_difference_c:
-            tips.append(f"🌡️ {origin_loc['city']} {o_temp}°C → {dest_loc['city']} {d_temp}°C")
+            tips.append(f"{origin_loc['city']} {o_temp}°C → {dest_loc['city']} {d_temp}°C")
 
     return tips
 

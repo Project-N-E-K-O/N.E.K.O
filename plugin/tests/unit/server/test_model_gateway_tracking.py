@@ -4,7 +4,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import httpx
+import httpx2 as httpx
 import pytest
 from openai.resources.chat.completions import AsyncCompletions, Completions
 

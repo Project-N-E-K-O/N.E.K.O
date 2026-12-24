@@ -21,7 +21,7 @@ Voice Design provider behavior is implemented in :mod:`utils.voice_design`.
 
 import json
 import io
-import httpx
+import httpx2 as httpx
 from utils.tts.providers.elevenlabs import (
     ELEVENLABS_TTS_PREVIEW_MODEL,
     ELEVENLABS_TTS_VOICE_PREFIX,

@@ -25,7 +25,6 @@ twice.
 from __future__ import annotations
 
 import asyncio
-import time
 import base64
 import io
 import json
@@ -33,7 +32,7 @@ import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
+import httpx2 as httpx
 import pytest
 from openai import APIConnectionError
 from PIL import Image
@@ -45,6 +44,8 @@ from main_logic.proactive_delivery import (
 )
 from utils.llm_client import SystemMessage
 from utils.screenshot_utils import COMPRESS_TARGET_HEIGHT, MODEL_IMAGE_MAX_WIDTH
+
+from tests.support.loop_waits import WaitBudget
 
 pytestmark = pytest.mark.unit
 
@@ -186,7 +187,7 @@ async def _drain_background_tasks(timeout: float = 2.0) -> None:
     loop close. ``asyncio.wait`` runs on the loop clock, so the module-wide
     ``asyncio.sleep`` patch in the retry-ladder tests cannot defeat it.
     """
-    deadline = time.monotonic() + timeout
+    budget = WaitBudget(timeout)
     while True:
         pending = [
             task for task in asyncio.all_tasks()
@@ -194,13 +195,12 @@ async def _drain_background_tasks(timeout: float = 2.0) -> None:
         ]
         if not pending:
             return
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if budget.spent():
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
             return
-        await asyncio.wait(pending, timeout=remaining)
+        await asyncio.wait(pending, timeout=0.05)
 
 
 async def _settled(coro):
@@ -232,8 +232,8 @@ class _Spy:
         self.calls: list[dict] = []
         self._result = result
 
-    async def __call__(self, lanlan_name, **kwargs):
-        self.calls.append({"lanlan_name": lanlan_name, **kwargs})
+    async def __call__(self, character_name, **kwargs):
+        self.calls.append({"lanlan_name": character_name, **kwargs})
         return self._result
 
     @property

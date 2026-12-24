@@ -7,14 +7,14 @@
   <script>
     (function () {
       var params = new URLSearchParams(window.location.search || '');
-      var queryLanlan = params.get('lanlan_name') || '';
+      var queryCharacterName = params.get('lanlan_name') || '';
       var querySession = params.get('session_id') || '';
-      window.lanlan_config = window.lanlan_config || { lanlan_name: queryLanlan || '' };
-      if (queryLanlan && !window.lanlan_config.lanlan_name) {
-        window.lanlan_config.lanlan_name = queryLanlan;
+      window.lanlan_config = window.lanlan_config || { lanlan_name: queryCharacterName || '' };
+      if (queryCharacterName && !window.lanlan_config.lanlan_name) {
+        window.lanlan_config.lanlan_name = queryCharacterName;
       }
       window.__DRAWING_GUESS_BOOT__ = {
-        lanlanName: queryLanlan,
+        lanlanName: queryCharacterName,
         sessionId: querySession
       };
       window._cardExportPage = true;
@@ -1166,6 +1166,8 @@
     }
 
     .dg-summary.dg-summary-final .dg-summary-grid {
+      /* A card keeps room for its widest save button; a narrow window puts the two cards one under the other. */
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
       height: auto;
       align-items: stretch;
     }
@@ -1205,6 +1207,8 @@
       min-height: 0;
       height: 100%;
       display: grid;
+      /* Without a row height the player's picture takes its natural height and loses its bottom edge. */
+      grid-template: minmax(0, 1fr) / minmax(0, 1fr);
       place-items: center;
       border: 1px dashed var(--dg-line);
       border-radius: 8px;
@@ -1224,9 +1228,14 @@
     }
 
     .dg-thumb-actions {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      display: flex;
+      flex-wrap: wrap;
       gap: 6px;
+    }
+
+    .dg-thumb-actions .dg-button {
+      flex: 1 1 120px;
+      white-space: nowrap;
     }
 
     .dg-thumb-preview svg {
@@ -1573,6 +1582,8 @@
 
     .dg-chat {
       display: grid;
+      /* Never wider than the panel: the input's own width would push a long send button out of it. */
+      grid-template-columns: minmax(0, 1fr);
       grid-template-rows: auto minmax(0, 1fr) auto;
       height: 100%;
     }
@@ -1882,6 +1893,23 @@
       .dg-side {
         grid-template-rows: minmax(220px, auto) 12px minmax(280px, auto);
       }
+
+      /* The page scrolls here, so a round's two cards stack as well once a save button would not fit. */
+      .dg-summary-grid {
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+      }
+    }
+
+    /* Phone-sized: the two cards end up one under the other here. */
+    @media (max-width: 560px) {
+      /* The next-round and end buttons float over the top right corner: the heading goes below them. */
+      .dg-summary:not(.dg-summary-final) {
+        padding-top: 58px;
+      }
+
+      .dg-summary:not(.dg-summary-final) .dg-thumb-preview {
+        height: 180px;
+      }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -2182,8 +2210,9 @@
   <script src="/static/libs/index.min.js?v={{ static_asset_version }}"></script>
   <script src="/static/libs/ogg-opus-decoder.min.js?v={{ static_asset_version }}"></script>
   <script src="/static/ogg-opus-decoder-wrapper.js?v={{ static_asset_version }}"></script>
-  <script src="/static/app/app-state.js?v={{ static_asset_version }}"></script>
-  <script src="/static/app/app-audio-playback.js?v={{ static_asset_version }}"></script>
+  <script src="/static/dist/app-shell/neko-drawing-guess.iife.js?v={{ static_asset_version }}"></script>
+  <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-state"></script>
+  <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-audio-playback"></script>
   <script src="/static/live2d/live2d-core.js?v={{ static_asset_version }}"></script>
   <script src="/static/live2d/live2d-emotion.js?v={{ static_asset_version }}"></script>
   <script src="/static/avatar/avatar-touch-gestures.js?v={{ static_asset_version }}"></script>
@@ -2213,18 +2242,8 @@
   <script src="/static/avatar/avatar-popup-common.js?v={{ static_asset_version }}"></script>
   <script src="/static/avatar/avatar-ui-popup.js?v={{ static_asset_version }}"></script>
   <script src="/static/avatar/avatar-ui-popup-config.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/cat-resource-registry.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/core.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/idle-assets-and-question.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/idle-playground.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/idle-actions-and-audio.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/idle-cat-mind-observations.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/methods-setup.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/methods-buttons.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/methods-return.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/methods-state-and-cleanup.js?v={{ static_asset_version }}"></script>
+  <script src="/static/dist/app-shell/neko-avatar-buttons-base.iife.js?v={{ static_asset_version }}"></script>
+  <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="avatar-ui-buttons-base"></script>
   <script src="/static/vrm/vrm-init.js?v={{ static_asset_version }}"></script>
   <script src="/static/mmd/mmd-init.js?v={{ static_asset_version }}"></script>
   <script src="/static/game/games/drawing_guess/drawing-guess.js?v={{ static_asset_version }}"></script>

@@ -39,8 +39,8 @@ class _InvalidSummaryLLM:
 class _FakeConfig:
     """Provide only the character recent-history path required by update_history."""
 
-    def __init__(self, lanlan_name: str, recent_path: str):
-        self._lanlan_name = lanlan_name
+    def __init__(self, character_name: str, recent_path: str):
+        self._character_name = character_name
         self._recent_path = recent_path
 
     async def aget_character_data(self):
@@ -53,7 +53,7 @@ class _FakeConfig:
             None,
             None,
             None,
-            {self._lanlan_name: self._recent_path},
+            {self._character_name: self._recent_path},
         )
 
 
@@ -88,21 +88,21 @@ def _run(coro):
 
 def _make_manager(
     tmp_path: Path,
-    lanlan_name: str = "Xiaoba",
+    character_name: str = "Xiaoba",
 ) -> tuple[CompressedRecentHistoryManager, str]:
     recent_path = str(tmp_path / "recent.json")
     mgr = object.__new__(CompressedRecentHistoryManager)
-    mgr._config_manager = _FakeConfig(lanlan_name, recent_path)
+    mgr._config_manager = _FakeConfig(character_name, recent_path)
     mgr.max_history_length = 4
     mgr.compress_threshold = 5
-    mgr.log_file_path = {lanlan_name: recent_path}
+    mgr.log_file_path = {character_name: recent_path}
     mgr.name_mapping = {
         "human": "Master",
-        "ai": lanlan_name,
+        "ai": character_name,
         "system": "SYSTEM_MESSAGE",
     }
-    mgr.user_histories = {lanlan_name: []}
-    return mgr, lanlan_name
+    mgr.user_histories = {character_name: []}
+    return mgr, character_name
 
 
 def _write_recent(path: str, messages: list) -> None:

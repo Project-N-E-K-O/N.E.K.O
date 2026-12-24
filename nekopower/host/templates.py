@@ -179,10 +179,13 @@ MESSENGER_WITHHELD: tuple[str, ...] = (
 _FIELDS: frozenset[str] = frozenset(
     {
         "name", "description", "withhold", "withhold_own", "read_only", "writes", "memory", "model", "max_requests",
-        "avatar", "label",
+        "avatar", "label", "runtime",
     }
 )
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
+# How a runtime is named (``RuntimeDriverSPI.name``). Which ones there are is not a template's
+# to know: a file may name one that this computer, or this build, does not have.
+_RUNTIME_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _SUFFIX = ".md"
 _FENCE = "---"
 
@@ -227,6 +230,9 @@ class Template:
     source: str = SOURCE_BUILTIN
     # Runtime prompt profile ("task" for coding/work sessions, "dialogue" for messenger sessions).
     prompt_profile: str = "task"
+    # The runtime its sessions are asked to run in, unless whoever makes one
+    # names another; "" for wherever they would run without it.
+    runtime: str = ""
 
     def handed_down(self) -> frozenset[str]:
         """Return the tools a session of this preset is opened without that its task agents are without as well."""
@@ -265,6 +271,10 @@ class Template:
         so counts.)
         """
         return not {"write", "edit", "bash", "pwsh", "monitor"} <= self.withheld()
+
+    def that_reads(self) -> Template:
+        """Return this preset as a session has it that is to change nothing, whatever the preset allows: held to what the built-in ``scout`` is."""
+        return replace(self, read_only=True, writes="none")
 
     def under(self, starter: Template) -> Template:
         """Return this preset as a task agent has it that a session of ``starter`` started.
@@ -361,6 +371,8 @@ class Listed:
             "writes": found.writes if found else None,
             "memory": found.memory if found else None,
             "model": found.model if found else None,
+            # The runtime its sessions are asked to run in; "" where it names none.
+            "runtime": found.runtime if found else None,
             # Whether its sessions can change files, with a tool or through the shell
             # (``Template.changes_files``): what a page warns of before a session is made one.
             "changes_files": found.changes_files if found else None,
@@ -577,6 +589,10 @@ def parse_template(text: str, *, name: str, source: str) -> Template:
             f"max_requests is a whole number from 1 to {settings.TEMPLATE_MAX_REQUESTS_CAP}, not {max_requests!r}"
         )
 
+    runtime = data.get("runtime", "")
+    if not isinstance(runtime, str) or (runtime and not _RUNTIME_NAME.fullmatch(runtime)):
+        raise TemplateError(f"runtime is the name of a runtime (builtin, say), not {runtime!r}")
+
     label = data.get("label", "")
     if not isinstance(label, str):
         raise TemplateError(f"label is a text, not {label!r}")
@@ -599,6 +615,7 @@ def parse_template(text: str, *, name: str, source: str) -> Template:
         avatar=avatar,
         label=label,
         source=source,
+        runtime=runtime,
     )
 
 

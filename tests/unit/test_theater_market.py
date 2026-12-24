@@ -6,7 +6,7 @@ import json
 import time
 from copy import deepcopy
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_routers import theater_market_router as market

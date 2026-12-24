@@ -12,33 +12,33 @@
       <div class="metrics-bar__cells">
         <template v-if="hasMetrics">
           <div class="metrics-cell">
-            <el-icon class="metrics-cell__icon" :size="13"><Lightning /></el-icon>
+            <el-icon class="metrics-cell__icon" :size="13"><BoltIcon /></el-icon>
             <span class="metrics-cell__value">{{ cpuDisplay }}</span>
             <span class="metrics-cell__label">CPU</span>
           </div>
           <div class="metrics-cell">
-            <el-icon class="metrics-cell__icon" :size="13"><Coin /></el-icon>
+            <el-icon class="metrics-cell__icon" :size="13"><CoinIcon /></el-icon>
             <span class="metrics-cell__value">{{ memDisplay }}</span>
             <span class="metrics-cell__label">{{ t('metrics.memory') }}</span>
           </div>
           <div class="metrics-cell">
-            <el-icon class="metrics-cell__icon" :size="13"><Connection /></el-icon>
+            <el-icon class="metrics-cell__icon" :size="13"><StackIcon /></el-icon>
             <span class="metrics-cell__value">{{ metrics!.num_threads }}</span>
             <span class="metrics-cell__label">{{ t('metrics.threads') }}</span>
           </div>
           <div v-if="metrics!.pending_requests != null" class="metrics-cell">
-            <el-icon class="metrics-cell__icon" :size="13"><Message /></el-icon>
+            <el-icon class="metrics-cell__icon" :size="13"><ChatIcon /></el-icon>
             <span class="metrics-cell__value">{{ metrics!.pending_requests }}</span>
             <span class="metrics-cell__label">{{ t('metrics.pendingRequests') }}</span>
           </div>
           <div v-if="metrics!.total_executions != null" class="metrics-cell">
-            <el-icon class="metrics-cell__icon" :size="13"><DataAnalysis /></el-icon>
+            <el-icon class="metrics-cell__icon" :size="13"><ChartIcon /></el-icon>
             <span class="metrics-cell__value">{{ metrics!.total_executions }}</span>
             <span class="metrics-cell__label">{{ t('metrics.totalExecutions') }}</span>
           </div>
         </template>
         <div v-else class="metrics-cell metrics-cell--empty">
-          <el-icon class="metrics-cell__icon" :size="13"><Lightning /></el-icon>
+          <el-icon class="metrics-cell__icon" :size="13"><BoltIcon /></el-icon>
           <span class="metrics-cell__value">{{ emptyDisplay }}</span>
         </div>
       </div>
@@ -49,9 +49,15 @@
 <script setup lang="ts">
 import { computed, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Lightning, Coin, Connection, Message, DataAnalysis } from '@element-plus/icons-vue'
+import { iconBolt, iconChart, iconChat, iconCoin, iconStack } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { useMetricsStore } from '@/stores/metrics'
 import type { PluginMetrics } from '@/types/api'
+const BoltIcon = nekoElIcon(iconBolt)
+const ChartIcon = nekoElIcon(iconChart)
+const ChatIcon = nekoElIcon(iconChat)
+const CoinIcon = nekoElIcon(iconCoin)
+const StackIcon = nekoElIcon(iconStack)
 
 interface Props {
   pluginId: string

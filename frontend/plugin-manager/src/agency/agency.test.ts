@@ -1,0 +1,656 @@
+// @vitest-environment happy-dom
+import { createPinia } from 'pinia'
+import { createApp, defineComponent, h, markRaw, nextTick, ref } from 'vue'
+import type { Component } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { answerCommission } from '@/api/console'
+import type { BoardAsk } from '@/api/console'
+import type { GivenAnswer } from '@/components/power/ask'
+import { sendAnswer } from '@/components/power/useAskAnswers'
+import { i18n } from '@/i18n'
+import { AGENCY_SIZE, AGENCY_WINDOW, openAgency } from '@/utils/openAgency'
+import AskCard from './components/AskCard.vue'
+import ComposerBox from './components/ComposerBox.vue'
+import ProcessGroup from './components/ProcessGroup.vue'
+import ProseText from './components/ProseText'
+import StepDetail from './components/StepDetail.vue'
+import TurnBlock from './components/TurnBlock.vue'
+import TurnTail from './components/TurnTail.vue'
+import { DETAIL } from './detail'
+import fixture from './fixtures/sessions.json'
+import dsh from './fixtures/journal-dsh.json'
+import asking from './fixtures/journal-dsh-asking.json'
+import stuck from './fixtures/journal-dsh-stuck.json'
+import runtimes from './fixtures/runtimes.json'
+import { SESSION } from './here'
+import { getWhole, openStream } from './journal/client'
+import { openJournal } from './journal/journal'
+import { turnView } from './journal/turns'
+import type { AskEntry, JournalEntry, KindAbilities, SessionRow, ToolEntry } from './journal/types'
+import { AGENCY_WORDS, provideWords, russianForm } from './words'
+
+vi.mock('@/api/console', async (load) => ({
+  ...(await load<typeof import('@/api/console')>()),
+  answerCommission: vi.fn(async () => ({ success: true })),
+}))
+vi.mock('./journal/client', async (load) => ({ ...(await load<typeof import('./journal/client')>()), getWhole: vi.fn() }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+
+const row = fixture.sessions[0] as unknown as SessionRow
+const ABLE = runtimes.runtimes[0]!.capabilities as KindAbilities
+const DSH = runtimes.runtimes[1]!.capabilities as KindAbilities
+let unmount: (() => void) | null = null
+/** Mounts a component as the agency's window does: with its words. */
+function show(component: Component, props: Record<string, unknown>, provided: [symbol, unknown][] = []) {
+  const live = ref(props)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const app = createApp(defineComponent({ setup: () => { provideWords(); return () => h(component, live.value) } }))
+  app.config.globalProperties.$t = i18n.global.t
+  for (const [key_, value] of provided) app.provide(key_, value)
+  // Element Plus's list opens in a layer of its own; what is in it is what is tested here.
+  app.component('ElDropdown', defineComponent({ emits: ['command'], setup: (_, { slots }) => () => h('div', [slots.default?.(), slots.dropdown?.()]) }))
+  app.component('ElDropdownMenu', defineComponent({ setup: (_, { slots }) => () => h('ul', slots.default?.()) }))
+  app.component('ElDropdownItem', defineComponent({ props: ['command'], setup: (_, { slots }) => () => h('li', slots.default?.()) }))
+  app.use(i18n)
+  app.use(createPinia())
+  app.mount(host)
+  unmount = () => { app.unmount(); host.remove() }
+  return { host, set: async (more: Record<string, unknown>) => { live.value = { ...live.value, ...more }; await nextTick() } }
+}
+const get = (host: HTMLElement, id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+const key = (host: HTMLElement, name: string, more: KeyboardEventInit = {}) => host.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...more }))
+const settle = async () => { for (let at = 0; at < 6; at += 1) await Promise.resolve(); await nextTick() }
+
+beforeEach(() => { vi.clearAllMocks() })
+afterEach(() => { unmount?.(); unmount = null; vi.useRealTimers() })
+
+describe('the words', () => {
+  const leaves = (value: unknown, at = ''): [string, string][] =>
+    typeof value === 'string' ? [[at, value]] : Object.entries(value as object).flatMap(([name, each]) => leaves(each, at ? `${at}.${name}` : name))
+  const blanks = (text: string) => [...new Set([...text.matchAll(/\{(\w+)\}/g)].map((found) => found[1]))].sort()
+  const english = new Map(leaves(AGENCY_WORDS['en-US']))
+  it.each(Object.keys(AGENCY_WORDS) as (keyof typeof AGENCY_WORDS)[])('%s has every word, with the same blanks', (locale) => {
+    const mine = new Map(leaves(AGENCY_WORDS[locale]))
+    expect([...mine.keys()].sort()).toEqual([...english.keys()].sort())
+    for (const [name, text] of mine) {
+      expect(text.trim(), name).not.toBe('')
+      // Each form of a counted word may leave the number out ("1 file"), none may bring in a blank nobody fills.
+      const allowed = new Set([...blanks(english.get(name)!), ...(english.get(name)!.includes('|') ? ['count'] : [])])
+      for (const blank of blanks(text)) expect(allowed.has(blank!), `${name}: {${blank}}`).toBe(true)
+      expect(/主人|master|ご主人|주인|хозяин/i.test(text), name).toBe(false)
+    }
+  })
+  it('counts in Russian', () => {
+    expect([1, 2, 5, 11, 12, 21, 22, 25, 111].map((count) => russianForm(count, 3))).toEqual([0, 1, 2, 2, 2, 0, 1, 2, 2])
+  })
+})
+
+describe('a question in the place of the input', () => {
+  const permission: BoardAsk = {
+    id: 'q1', kind: 'permission', category: 'run_command', options: ['once', 'session', 'always', 'deny'],
+    detail: { command: `rm -r ${'very/long/'.repeat(60)}`, cwd: 'D:\\搬家', reason: '里面是上周的草稿' },
+  }
+  const stopped = vi.fn()
+  const answer = (ask: BoardAsk) => async (given: GivenAnswer, andStop: boolean) => {
+    await sendAnswer('c-2', given, ask, (key_) => key_)
+    if (andStop) stopped()
+  }
+  const card = (ask: BoardAsk, more: Record<string, unknown> = {}) => show(AskCard, { row, ask, commission: 'c-2', quiet: 0, stopping: false, answer: answer(ask), ...more })
+
+  it('shows a command whole, one lit answer, and the rest behind a word', async () => {
+    const { host } = card(permission)
+    expect(get(host, 'ask-whole')!.textContent).toContain((permission.detail!.command as string).trim())
+    expect(host.querySelectorAll('.nk-btn--primary')).toHaveLength(1)
+    expect(get(host, 'ask-main')!.textContent).toBe('只这一次')
+    expect(host.querySelectorAll('[data-answer]')).toHaveLength(0)
+    get(host, 'ask-more')!.click()
+    await nextTick()
+    expect([...host.querySelectorAll<HTMLElement>('[data-answer]')].map((each) => each.dataset.answer)).toEqual(['session', 'always', 'stop'])
+  })
+  it('answers by the keys: Enter allows once, Escape refuses', async () => {
+    const { host } = card(permission)
+    key(get(host, 'ask-card')!, 'Enter')
+    await settle()
+    expect(answerCommission).toHaveBeenLastCalledWith('c-2', expect.objectContaining({ choice: 'once', question_id: 'q1' }))
+    key(get(host, 'ask-card')!, 'Escape')
+    await settle()
+    expect(answerCommission).toHaveBeenLastCalledWith('c-2', expect.objectContaining({ choice: 'deny' }))
+  })
+  it('lets keys go by for a moment where the user was typing', async () => {
+    vi.useFakeTimers()
+    const { host } = card(permission, { quiet: 600 })
+    key(get(host, 'ask-card')!, 'Enter')
+    await settle()
+    expect(answerCommission).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(601)
+    key(get(host, 'ask-card')!, 'Enter')
+    await settle()
+    expect(answerCommission).toHaveBeenCalledTimes(1)
+  })
+  it('refuses first and stops it then', async () => {
+    const { host } = card(permission)
+    get(host, 'ask-more')!.click()
+    await nextTick()
+    host.querySelector<HTMLElement>('[data-answer="stop"]')!.click()
+    await settle()
+    expect(answerCommission).toHaveBeenCalledWith('c-2', expect.objectContaining({ choice: 'deny' }))
+    expect(stopped).toHaveBeenCalledTimes(1)
+  })
+  it('does not stop it when the refusal was not taken', async () => {
+    vi.mocked(answerCommission).mockRejectedValueOnce({ response: { data: { detail: { code: 'not_taken' } } } })
+    const { host } = card(permission)
+    get(host, 'ask-more')!.click()
+    await nextTick()
+    host.querySelector<HTMLElement>('[data-answer="stop"]')!.click()
+    await settle()
+    expect(stopped).not.toHaveBeenCalled()
+    expect(host.querySelector('[role="alert"]')!.textContent).not.toBe('')
+  })
+  it('lets the next question be answered while the answer to the last one is still on its way', async () => {
+    vi.useFakeTimers()
+    const given: { text: GivenAnswer; done: () => void }[] = []
+    const { host, set } = card(permission, { answer: (text: GivenAnswer) => new Promise<void>((done) => { given.push({ text, done }) }) })
+    const main = () => get(host, 'ask-main') as HTMLButtonElement
+    main().click()
+    await nextTick()
+    expect(main().disabled).toBe(true)
+    await set({ ask: { ...permission, id: 'q-next' } })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(main().disabled).toBe(false)
+    main().click()
+    await nextTick()
+    expect(given).toHaveLength(2)
+    // The first one's reply is not the second one's.
+    given[0]!.done()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(main().disabled).toBe(true)
+    given[1]!.done()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(main().disabled).toBe(false)
+  })
+  it('never offers for good what cannot be taken back', async () => {
+    const { host } = card({ ...permission, detail: { ...permission.detail, irreversible: true } })
+    expect(get(host, 'ask-main')!.className).toContain('nk-btn--danger')
+    get(host, 'ask-more')!.click()
+    await nextTick()
+    expect([...host.querySelectorAll<HTMLElement>('[data-answer]')].map((each) => each.dataset.answer)).toEqual(['stop'])
+  })
+  it('says whose settings would be changed, and which', () => {
+    const change = (more: Record<string, unknown>): BoardAsk => ({
+      id: 'q-whose', kind: 'permission', category: 'self_persona', options: ['once', 'deny'], question: '换一个人设？',
+      detail: { setting_change: { setting_key: 'character.persona_preset', risk: 'persona', diffs: [{ field: 'character.persona_preset', before: null, after: 'elegant_butler' }], ...more } },
+    })
+    const { host } = card(change({ target_name: '小夜' }))
+    expect(host.querySelector('.ask__why')!.textContent).toBe(`${i18n.global.t('power.settings.keys.character_persona_preset')} · 小夜`)
+    unmount!()
+    // Of one that says nothing of the kind, the question itself is all there is.
+    const bare = card(change({ setting_key: '', diffs: [] })).host
+    expect(bare.querySelector('.ask__why')!.textContent).toContain('换一个人设？')
+  })
+  it('names a preset the way the character it is for has it', () => {
+    const change = (target_gender: string): BoardAsk => ({
+      id: 'q-preset', kind: 'permission', category: 'self_persona', options: ['once', 'deny'],
+      detail: { setting_change: { setting_key: 'character.persona_preset', risk: 'persona', target_gender, diffs: [{ field: 'character.persona_preset', before: 'elegant_butler', after: 'frail_younger_sister' }] } },
+    })
+    const said = (target_gender: string) => {
+      const { host } = card(change(target_gender))
+      const text = get(host, 'ask-changes')!.querySelector('ins')!.textContent
+      unmount!()
+      return text
+    }
+    expect(said('male')).toBe(i18n.global.t('power.settings.presets.frail_younger_sister_male'))
+    expect(said('female')).toBe(i18n.global.t('power.settings.presets.frail_younger_sister'))
+    expect(said('male')).not.toBe(said('female'))
+  })
+  it('puts several questions one at a time, and sends all answers at the last', async () => {
+    const { host } = card({
+      id: 'q2', kind: 'questions', questions: [
+        { question: '按哪天截？', options: [{ label: '周五' }, { label: '周日' }] },
+        { question: '要哪几栏？', multi_select: true, options: [{ label: '进度' }, { label: '问题' }, { label: '下周' }] },
+        { question: '发给谁？', options: [{ label: '小组' }] },
+      ],
+    })
+    const ask = get(host, 'ask-card')!
+    expect(get(host, 'ask-page')!.textContent).toBe('1 / 3')
+    expect((get(host, 'ask-main') as HTMLButtonElement).disabled).toBe(true)
+    key(ask, '2')
+    await nextTick()
+    expect(host.querySelector('[data-option="周日"]')!.getAttribute('aria-checked')).toBe('true')
+    get(host, 'ask-main')!.click()
+    await nextTick()
+    key(ask, '1')
+    key(ask, '3')
+    await nextTick()
+    get(host, 'ask-main')!.click()
+    await nextTick()
+    host.querySelector<HTMLElement>('[data-option="own"]')!.click()
+    await nextTick()
+    const field = get(host, 'ask-words') as HTMLTextAreaElement
+    field.value = '发给全公司'
+    field.dispatchEvent(new Event('input'))
+    await nextTick()
+    expect(answerCommission).not.toHaveBeenCalled()
+    get(host, 'ask-main')!.click()
+    await settle()
+    expect(answerCommission).toHaveBeenCalledWith('c-2', { text: '3. 发给全公司', choice: undefined, note: undefined, selected: { 0: ['周日'], 1: ['进度', '下周'] }, question_id: 'q2' })
+  })
+  it('sends nothing by letting go of the Enter that opened the field for own words', async () => {
+    const given = vi.fn(async () => {})
+    const { host } = card({ id: 'q5', kind: 'questions', questions: [{ question: '哪天', options: [{ value: '周六' }, { value: '周日' }] }] }, { answer: given })
+    const own = () => host.querySelector<HTMLElement>('[data-option="own"]')!
+    own().click()
+    await settle()
+    const words = get(host, 'ask-words') as HTMLTextAreaElement
+    words.value = '下周再说'
+    words.dispatchEvent(new Event('input'))
+    host.querySelector<HTMLElement>('[data-option="周六"]')!.click()
+    await settle()
+    // By the keys: Enter goes down on the line, and is let go in the field that has the keys by then.
+    own().click()
+    await settle()
+    const field = get(host, 'ask-words') as HTMLTextAreaElement
+    field.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }))
+    await settle()
+    expect(given).not.toHaveBeenCalled()
+    // Nor where a line was broken before, and Enter let go of before Shift.
+    key(field, 'Enter', { shiftKey: true })
+    field.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', shiftKey: true, bubbles: true }))
+    host.querySelector<HTMLElement>('[data-option="周六"]')!.click()
+    await settle()
+    key(own(), 'Enter')
+    own().click()
+    await settle()
+    get(host, 'ask-words')!.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }))
+    await settle()
+    expect(given).not.toHaveBeenCalled()
+    key(get(host, 'ask-words')!, 'Enter')
+    get(host, 'ask-words')!.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }))
+    await settle()
+    expect(given).toHaveBeenCalledTimes(1)
+  })
+  it('agrees to a plan only while it is unfolded', async () => {
+    const { host } = card({
+      id: 'q3', kind: 'questions', plan_approval: true, plan_text: '# 计划\n\n1. 先量\n2. 再搬', plan_title: '搬家',
+      questions: [{ question: '看看这份计划', options: [{ value: 'approve_keep', label: '照办', role: 'approve' }, { value: 'revise', label: '改一改', role: 'revise' }] }],
+    })
+    expect(host.querySelector('.ask__plan')!.textContent).toContain('先量')
+    host.querySelector<HTMLElement>('[data-option="approve_keep"]')!.click()
+    await nextTick()
+    expect((get(host, 'ask-main') as HTMLButtonElement).disabled).toBe(false)
+    host.querySelector<HTMLElement>('.ask__fold')!.click()
+    await nextTick()
+    expect((get(host, 'ask-main') as HTMLButtonElement).disabled).toBe(true)
+    host.querySelector<HTMLElement>('[data-option="revise"]')!.click()
+    await nextTick()
+    expect((get(host, 'ask-main') as HTMLButtonElement).disabled).toBe(false)
+    // Own words may agree to it as well: the host takes "approve_keep" for what it says, typed or pressed.
+    host.querySelector<HTMLElement>('[data-option="own"]')!.click()
+    await nextTick()
+    const field = get(host, 'ask-words') as HTMLTextAreaElement
+    field.value = 'approve_keep'
+    field.dispatchEvent(new Event('input'))
+    await nextTick()
+    expect((get(host, 'ask-main') as HTMLButtonElement).disabled).toBe(true)
+    host.querySelector<HTMLElement>('.ask__fold')!.click()
+    await nextTick()
+    expect((get(host, 'ask-main') as HTMLButtonElement).disabled).toBe(false)
+  })
+})
+
+describe('a plan to be answered in words', () => {
+  it('is not sent while the plan is folded away', async () => {
+    const ask = { id: 'q4', kind: 'questions', plan_approval: true, plan_text: '# 计划\n\n1. 先量', plan_title: '搬家', questions: [{ question: '看看这份计划', options: [] }] } as unknown as BoardAsk
+    const { host } = show(AskCard, { row, ask, commission: 'c-2', quiet: 0, answer: vi.fn() })
+    const field = get(host, 'ask-words') as HTMLTextAreaElement
+    field.value = '照办'
+    field.dispatchEvent(new Event('input'))
+    await nextTick()
+    const main = get(host, 'ask-main') as HTMLButtonElement
+    expect(main.disabled).toBe(false)
+    host.querySelector<HTMLElement>('.ask__fold')!.click()
+    await nextTick()
+    expect(main.disabled).toBe(true)
+  })
+})
+
+describe('the input', () => {
+  const box = (more: Record<string, unknown> = {}) => {
+    const sent: unknown[][] = []
+    const made = show(ComposerBox, {
+      name: '猫小弟', busy: false, abilities: ABLE, stoppable: false, stopping: false, modelValue: '排一下', onSend: (...args: unknown[]) => sent.push(args), ...more,
+    })
+    return { ...made, sent }
+  }
+  it('sends a new thing to do to one that has nothing in hand, and offers no way to stop it', () => {
+    const { host, sent } = box()
+    expect(get(host, 'composer-stop')).toBeNull()
+    key(get(host, 'composer-field')!, 'Enter')
+    expect(sent).toEqual([['排一下', 'start']])
+  })
+  it('sends nothing by the Enter that picks a word, nor by Shift and Enter', () => {
+    const { host, sent } = box()
+    key(get(host, 'composer-field')!, 'Enter', { isComposing: true })
+    key(get(host, 'composer-field')!, 'Enter', { shiftKey: true })
+    expect(sent).toEqual([])
+  })
+  it('offers at work only what its kind can do', async () => {
+    const { host, sent, set } = box({ busy: true })
+    expect([...host.querySelectorAll<HTMLElement>('[data-pick]')].map((each) => each.dataset.pick)).toEqual(['tell', 'redirect', 'aside'])
+    await set({ abilities: DSH })
+    expect(host.querySelectorAll('[data-pick]')).toHaveLength(0)
+    expect(host.querySelector('.box__way')!.textContent).toBe('插句话')
+    await set({ abilities: { ...DSH, steer_mid_turn: false } })
+    expect(host.querySelector('.box__way')!.textContent).toBe('排在后面说')
+    get(host, 'composer-send')!.click()
+    expect(sent).toEqual([['排一下', 'tell']])
+  })
+  it('is lit only when there is something to send', () => {
+    const { host } = box({ modelValue: '  ' })
+    expect(get(host, 'composer-send')!.className).not.toContain('is-lit')
+    expect((get(host, 'composer-send') as HTMLButtonElement).disabled).toBe(true)
+  })
+})
+
+describe('a process', () => {
+  const tools = (dsh.entries as unknown as ToolEntry[]).filter((entry) => entry.type === 'tool')
+  const steps = Array.from({ length: 9 }, (_, at) => ({ ...tools[0]!, id: `s${at}`, subject: `f${at}` }))
+  const block = { kind: 'process' as const, id: 'process:s0', steps }
+  it('shows the last six steps while it goes on, and folds the moment it is done', async () => {
+    const { host, set } = show(ProcessGroup, { block, end: null })
+    expect(host.querySelectorAll('.step')).toHaveLength(6)
+    expect(get(host, 'process-before')!.textContent).toBe('前面还有 3 步')
+    await set({ end: 'done' })
+    expect(get(host, 'process')!.dataset.open).toBe('false')
+  })
+  it('stays open when it was stopped, and as the user left it', async () => {
+    const { host, set } = show(ProcessGroup, { block, end: null })
+    await set({ end: 'stopped' })
+    expect(get(host, 'process')!.dataset.open).toBe('true')
+    const head = host.querySelector<HTMLElement>('.process__head')!
+    head.click()
+    head.click()
+    await set({ end: 'done' })
+    expect(get(host, 'process')!.dataset.open).toBe('true')
+  })
+  it.each(['done', 'closed'])('does not fold away what the keyboard is in: %s', async (end) => {
+    const { host, set } = show(ProcessGroup, { block, end: null })
+    host.querySelector<HTMLElement>('.step button')!.focus()
+    await set({ end })
+    expect(get(host, 'process')!.dataset.open).toBe('true')
+  })
+  it('has the other two amounts of detail ready: no thoughts and nothing to open, or everything open', () => {
+    const thought = { type: 'thinking', id: 't', at: 0, ended_at: 2, text: '先想想', full: null }
+    const mixed = { ...block, steps: [thought, ...steps.slice(0, 2)] }
+    const brief = show(ProcessGroup, { block: mixed, end: null }, [[DETAIL as symbol, ref('brief')]])
+    expect([...brief.host.querySelectorAll<HTMLElement>('.step')].map((each) => each.dataset.step)).toEqual(['tool', 'tool'])
+    expect(brief.host.querySelector('.step button')).toBeNull()
+    unmount?.()
+    const full = show(ProcessGroup, { block: mixed, end: 'done' }, [[DETAIL as symbol, ref('full')]])
+    expect(get(full.host, 'process')!.dataset.open).toBe('true')
+    expect(full.host.textContent).toContain('先想想')
+  })
+  it('says what was done in a line', () => {
+    const { host } = show(ProcessGroup, { block: { ...block, steps: [...tools.slice(0, 6), ...tools.slice(-1)] }, end: 'done' })
+    expect(host.querySelector('.process__what')!.textContent).toBe('看了 4 个文件，搜了 2 次，跑了 1 条命令')
+  })
+})
+
+describe('what is asked for', () => {
+  const ask = asking.entries.find((entry) => entry.type === 'ask') as unknown as AskEntry
+  const isCode = (entry: AskEntry) => {
+    const { host } = show(ProcessGroup, { block: { kind: 'process', id: 'p', steps: [entry] }, end: null, waiting: true })
+    return host.querySelector('.step__what')!.classList.contains('is-code')
+  }
+  it('stands in the letters it is typed in where it is a command or a path, by what kind of thing it is', () => {
+    expect(isCode(ask)).toBe(true)
+    unmount?.()
+    expect(isCode({ ...ask, tool_kind: 'plugin', summary: '记一笔' })).toBe(false)
+    unmount?.()
+    expect(isCode({ ...ask, tool_kind: undefined })).toBe(false)
+  })
+})
+
+describe('what came of a step', () => {
+  const base = (dsh.entries as unknown as ToolEntry[]).find((entry) => entry.type === 'tool')!
+  it('leads nowhere but to the web', () => {
+    const links = ['https://e.test/a', 'javascript:alert(1)', 'data:text/html,x', '/ui/'].map((url) => ({ title: url, url }))
+    const { host } = show(StepDetail, { entry: { ...base, files: [], links } })
+    expect([...host.querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual(['https://e.test/a'])
+    expect(host.querySelectorAll('li')).toHaveLength(4)
+  })
+  it('is said beside the changes: why an edit failed, what a command wrote; of an edit that went well they say it all', async () => {
+    const files = [{ path: 'a.md', status: 'modified', added: 1, deleted: 1, patch: '@@ -1 +1 @@\n-旧的一行\n+新的一行\n' }]
+    const edit = { ...base, tool_kind: 'edit', state: 'failed', args: '{"path": "a.md"}', result: 'ERROR: text not found', files, links: undefined } as ToolEntry
+    const { host, set } = show(StepDetail, { entry: edit })
+    expect(host.textContent).toContain('ERROR: text not found')
+    expect(get(host, 'step-diff')!.textContent).toContain('新的一行')
+    await set({ entry: { ...edit, state: 'ok', result: 'The file has been updated.' } })
+    expect(get(host, 'step-output')).toBeNull()
+    expect(get(host, 'step-diff')).not.toBeNull()
+    await set({ entry: { ...edit, tool_kind: 'shell', state: 'ok', args: 'python tidy.py', result: '排好了 14 箱' } })
+    expect(get(host, 'step-output')!.textContent).toContain('排好了 14 箱')
+    expect(get(host, 'step-diff')).not.toBeNull()
+  })
+  it('is said beside the links where a search of the web broke off', async () => {
+    const web = { ...base, tool_kind: 'web', state: 'failed', args: '搬家', result: '连接断了', files: [], links: [{ title: '一篇', url: 'https://e.test/a' }] } as ToolEntry
+    const { host, set } = show(StepDetail, { entry: web })
+    expect(host.textContent).toContain('连接断了')
+    expect(host.querySelectorAll('li')).toHaveLength(1)
+    await set({ entry: { ...web, state: 'ok' } })
+    expect(get(host, 'step-output')).toBeNull()
+  })
+  it('is read whole of the session the page is of, once it is finished: until then it still changes', async () => {
+    const full = { commission: 'c-1', seq: 7, field: 'result', size: 900 }
+    vi.mocked(getWhole).mockResolvedValue({ text: '全文', next: null, size: 900 })
+    const entry = { ...base, files: [], args: '', result: '开头', result_full: full, ended_at: null }
+    const { host, set } = show(StepDetail, { entry }, [[SESSION as symbol, 's-mine']])
+    expect(get(host, 'read-whole')).toBeNull()
+    await set({ entry: { ...entry, ended_at: 9, result: '结尾' } })
+    get(host, 'read-whole')!.click()
+    await settle()
+    expect(getWhole).toHaveBeenCalledWith('s-mine', full, 0)
+    expect(host.textContent).toContain('全文')
+    // Read to its end, there is no empty line under it.
+    expect(host.querySelector('.nk-code__foot')).toBeNull()
+  })
+})
+
+describe('between two turns', () => {
+  it('nothing goes unsaid, an error least of all', () => {
+    const base = { cursor: 9, at: 1, turn: null, commission: null }
+    for (const entry of [
+      { ...base, type: 'notice', id: 'n1', code: 'something_new', level: 'error', detail: '磁盘满了' },
+      { ...base, type: 'notice', id: 'n2', code: 'woken', level: 'info' },
+      { ...base, type: 'compacted', id: 'n3', tokens_before: 9, summary: 's' },
+    ] as unknown as JournalEntry[]) {
+      const journal = openJournal('s')
+      journal.put(entry)
+      const { host } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row, latest: false, fresh: false })
+      expect(host.querySelectorAll('.note'), entry.id).toHaveLength(1)
+      if (entry.id === 'n1') expect(host.textContent).toContain('磁盘满了')
+      unmount?.()
+      journal.close()
+    }
+  })
+})
+
+describe('a turn that could not be read again', () => {
+  it('says so also under what was read before, and only as long as something of it is missing', async () => {
+    const view = turnView('c-1/1', dsh.entries as unknown as JournalEntry[], [], null, true)
+    const again = vi.fn()
+    const hold = (loaded: boolean) => markRaw({ id: 'c-1/1', view: ref(view), entries: ref([]), failed: ref(true), loaded: ref(loaded) })
+    const { host, set } = show(TurnBlock, { hold: hold(false), row, latest: false, fresh: false, onAgain: again })
+    expect(host.querySelector('.reply')).not.toBeNull()
+    host.querySelector<HTMLElement>('.turn__failed button')!.click()
+    expect(again).toHaveBeenCalledTimes(1)
+    await set({ hold: hold(true) })
+    expect(host.querySelector('.turn__failed')).toBeNull()
+  })
+})
+
+describe('why one is stuck', () => {
+  const entries = stuck.entries as unknown as JournalEntry[]
+  const head = entries.filter((entry) => entry.type === 'turn').pop()!
+  const why = (code: string | null, latest: boolean) => {
+    const mine = entries.filter((entry) => entry.turn === head.id).map((entry) => (entry.type === 'turn' ? { ...entry, code } : entry))
+    const commission = { ...row.commission!, id: head.commission!, status: 'blocked', stuck_on_runtime: { wanted: 'dsh', code, reason: 'as the host wrote it' } }
+    const { host } = show(TurnTail, { view: turnView(head.id, mine, [], null, true), row: { ...row, commission }, latest })
+    const said = get(host, 'turn-trouble')!.querySelector('p')!.textContent
+    unmount?.()
+    return said
+  }
+  it('is said in the page\'s words by its code, and as the host wrote it only where there are none', () => {
+    expect(why('runtime_not_installed', true)).toBe('它的程序没装，或者被移走了')
+    expect(why('runtime_not_installed', false)).toBe('它的程序没装，或者被移走了')
+    expect(why('something_new', true)).toBe('as the host wrote it')
+    expect(why(null, true)).toBe('as the host wrote it')
+    expect(why('account_quota', true)).toBe('它的账号额度用完了')
+  })
+  it('is for the house to take over where the kind does not start, and to try again where its account is the matter', () => {
+    const offered = (code: string, more = {}) => {
+      const mine = entries.filter((entry) => entry.turn === head.id)
+      const view = { ...turnView(head.id, mine, [], null, true), briefs: [{ text: '排一下' }] } as unknown as ReturnType<typeof turnView>
+      const commission = { ...row.commission!, id: head.commission!, status: 'blocked', stuck_on_runtime: { wanted: 'dsh', code, reason: 'x', ...more } }
+      const { host } = show(TurnTail, { view, row: { ...row, commission }, latest: true })
+      const word = get(host, 'trouble-act')?.textContent?.trim() ?? ''
+      unmount?.()
+      return word
+    }
+    expect(offered('runtime_not_installed')).toBe('改用家里的办')
+    expect(['account_needs_login', 'account_quota'].map((code) => offered(code, { builtin: true }))).toEqual(['再试一次', '再试一次'])
+    // With its account gone it can only be the house's, and not where something was said to it already: no button that is bound to fail.
+    expect([true, false].map((builtin) => offered('account_gone', { builtin }))).toEqual(['改用家里的办', ''])
+  })
+})
+
+describe('what a turn handed over', () => {
+  it('can be opened where the host gives it out: pictures of four kinds', () => {
+    const base = { turn: 't', commission: 'c 1', at: 1 }
+    const artifacts = ['image/webp', 'IMAGE/PNG; q=1', 'image/svg+xml', 'text/markdown'].map((mime, at) => ({ id: `a${at}`, name: `n${at}`, mime, bytes: 9 }))
+    const entries = [{ ...base, type: 'turn', id: 't', cursor: 1, ended_at: 2, end: 'done' }, { ...base, type: 'report', id: 'r', cursor: 2, status: 'done', text: 'x', artifacts }]
+    const { host } = show(TurnTail, { view: turnView('t', entries as unknown as JournalEntry[], [], null, true), row, latest: true })
+    expect([...host.querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual(['a0', 'a1'].map((id) => expect.stringMatching(new RegExp(`/console/commissions/c%201/artifacts/${id}/content$`))))
+    expect(host.textContent).toContain('n2')
+    expect(host.textContent).toContain('n3')
+    // In the desktop's own window there would be no way back from it: it goes to the system's browser.
+    const openExternal = vi.fn()
+    Object.assign(window, { electronShell: { openExternal } })
+    host.querySelector('a')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    expect(openExternal).toHaveBeenCalledWith(expect.stringContaining('/artifacts/a0/content'))
+    Reflect.deleteProperty(window, 'electronShell')
+  })
+})
+
+describe('what can be done about a turn that went wrong', () => {
+  const failed = (briefs: string[]) => {
+    const base = { turn: 't', commission: 'c', at: 1 }
+    const entries = [{ ...base, type: 'turn', id: 't', cursor: 1, ended_at: 2, end: 'failed' }, ...briefs.map((text, at) => ({ ...base, type: 'brief', id: `b${at}`, cursor: 2 + at, from: 'user', human: true, text }))]
+    return turnView('t', entries as unknown as JournalEntry[], [], null, true)
+  }
+  const acts = (briefs: string[], more: Partial<SessionRow> = {}) => {
+    const { host } = show(TurnTail, { view: failed(briefs), row: { ...row, ...more }, latest: true })
+    const there = get(host, 'trouble-act') !== null
+    unmount?.()
+    return there
+  }
+  it('is offered where it can be done: not of one that was put away, nor where it was told nothing', () => {
+    expect(acts(['排一下'])).toBe(true)
+    expect(acts(['排一下'], { archived: true })).toBe(false)
+    expect(acts([])).toBe(false)
+    expect(acts([' '])).toBe(false)
+  })
+})
+
+describe('the connection', () => {
+  class Source extends EventTarget {
+    static CLOSED = 2
+    static all: Source[] = []
+    readyState = 1
+    constructor(readonly url: string) { super(); Source.all.push(this) }
+    close() { this.readyState = 2 }
+    hear(name: string, lastEventId: string) { this.dispatchEvent(new MessageEvent(name, { data: '{}', lastEventId })) }
+  }
+  const after = (source: Source) => new URL(source.url, 'http://host').searchParams.get('after')
+  it('made anew asks to go on from the last thing that was heard', () => {
+    vi.useFakeTimers()
+    Source.all = []
+    vi.stubGlobal('EventSource', Source)
+    const handlers = { open: vi.fn(), lost: vi.fn(), sessions: vi.fn(), item: vi.fn(), delta: vi.fn(), ask: vi.fn(), outside: vi.fn(), gap: vi.fn() }
+    const line = openStream('s-xiaodi', handlers)
+    const first = Source.all[0]!
+    expect(after(first)).toBeNull()
+    first.hear('item', '41')
+    // What is only passing carries no number: the browser goes on giving the one before.
+    first.hear('delta', '41')
+    first.close()
+    first.dispatchEvent(new Event('error'))
+    vi.advanceTimersByTime(2_000)
+    expect(after(Source.all[1]!)).toBe('41')
+    line.close()
+    const other = openStream('s-zhencha', handlers, line.last())
+    expect(after(Source.all[2]!)).toBe('41')
+    expect(new URL(Source.all[2]!.url, 'http://host').searchParams.get('session')).toBe('s-zhencha')
+    other.close()
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('what a familiar writes', () => {
+  it('is never markup of its own', () => {
+    const { host } = show(ProseText, { text: '<img src=x onerror="alert(1)"> **粗** <b>x</b>\n\n<script>alert(1)</script>\n\n![图](https://e.test/a.png) [坏](javascript:alert(1)) [好](https://e.test/)' })
+    expect(host.querySelector('img, script, b')).toBeNull()
+    expect(host.querySelector('strong')!.textContent).toBe('粗')
+    expect(host.textContent).toContain('<script>alert(1)</script>')
+    expect([...host.querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual(['https://e.test/a.png', 'https://e.test/'])
+  })
+  it('shows code letter by letter, and words as they were meant', () => {
+    const { host } = show(ProseText, { text: '写 `&amp;` 得到 & 和 `a < b`' })
+    expect([...host.querySelectorAll('code')].map((code) => code.textContent)).toEqual(['&amp;', 'a < b'])
+    expect(host.textContent).toContain('得到 & 和')
+  })
+  it('has a list of things to do with its boxes, and nothing of how they were written', () => {
+    for (const text of ['- [x] 量好\n- [ ] 再**搬**', '- [x] 量好\n\n- [ ] 再**搬**']) {
+      const { host } = show(ProseText, { text })
+      const items = [...host.querySelectorAll('li')]
+      expect(items.map((item) => item.textContent)).toEqual(['量好', '再搬'])
+      expect(items.map((item) => [...item.querySelectorAll('.prose-box')].map((box) => box.classList.contains('is-done')))).toEqual([[true], [false]])
+      // In one line with the words, also where those are a paragraph.
+      expect(items.every((item) => item.querySelector('.prose-box')!.nextSibling || item.querySelector('.prose-box')!.nextElementSibling)).toBe(true)
+      expect(host.querySelector('strong')!.textContent).toBe('搬')
+      unmount!()
+    }
+  })
+  it('keeps the nodes of what stands while more is written', async () => {
+    const { host, set } = show(ProseText, { text: '第一段\n\n第二' })
+    const first = host.querySelector('p')
+    await set({ text: '第一段\n\n第二段，写完了' })
+    expect(host.querySelector('p')).toBe(first)
+    expect(host.querySelectorAll('p')[1]!.textContent).toBe('第二段，写完了')
+  })
+})
+
+describe('its window', () => {
+  it('only comes to the front when it is there and nobody in particular was asked for', () => {
+    const there = { closed: false, focus: vi.fn() }
+    const open = vi.spyOn(window, 'open').mockReturnValue(there as unknown as Window)
+    openAgency()
+    openAgency()
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(there.focus).toHaveBeenCalledTimes(2)
+    openAgency('s-xiaodi')
+    expect(open).toHaveBeenCalledTimes(2)
+    there.closed = true
+    openAgency()
+    expect(open).toHaveBeenCalledTimes(3)
+  })
+  it('is one, found again by its name, of the size the design gives', () => {
+    const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+    vi.spyOn(window, 'screen', 'get').mockReturnValue({ availWidth: 2560, availHeight: 1400 } as Screen)
+    openAgency('a b')
+    expect(opened).toHaveBeenCalledWith(expect.stringMatching(/agency\/s\/a%20b$/), AGENCY_WINDOW, `popup,width=1440,height=900,left=560,top=250`)
+    vi.spyOn(window, 'screen', 'get').mockReturnValue({ availWidth: 1000, availHeight: 700 } as Screen)
+    openAgency()
+    expect(opened.mock.lastCall![2]).toContain(`width=${AGENCY_SIZE.minWidth},height=${AGENCY_SIZE.minHeight}`)
+  })
+})

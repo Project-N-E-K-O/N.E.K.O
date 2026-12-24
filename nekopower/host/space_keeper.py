@@ -58,12 +58,13 @@ import re
 import shutil
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 from nekopower.host import call_audit
 from nekopower.host.decision import TIER_ARCHIVE, TIER_CONSOLIDATE, TIER_REVIEW
+from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
 from nekopower.host.ledger import ACTIVE_STATUSES, CARD_FIELDS, ENDED_STATUSES, Commission, Ledger, LedgerEvent, Session
 from nekopower.host.paths import (
     DEFAULT_PROJECT,
@@ -88,6 +89,7 @@ from nekopower.host.space import (
     _shown,
     redact,
 )
+
 
 logger = logging.getLogger(__name__)
 
@@ -667,10 +669,10 @@ class SpaceKeeper:
     that is in use is not held. ``hold_files`` and ``release_files`` are
     the manager's too, and about a session: while its files are held for
     cleaning, no commission is started in it, and a session in use is not
-    held. ``forget_dsh_session`` removes what dsh kept of the session a
-    session directory belongs to (blocking;
-    ``DshInstallation.forget_session``): for a session that ran in dsh,
-    what was said is there and not in a transcript.
+    held. ``forget_runtime_session`` removes what an optional runtime kept
+    of the session a session directory belongs to (blocking;
+    ``ManagedRuntimeDriver.forget_session``): for a session that ran in
+    dsh, say, what was said is there and not in a transcript.
     """
 
     def __init__(
@@ -684,7 +686,8 @@ class SpaceKeeper:
         release_session: Callable[[str], None] | None = None,
         hold_files: Callable[[str], bool] | None = None,
         release_files: Callable[[str], None] | None = None,
-        forget_dsh_session: Callable[[Path], bool] | None = None,
+        written_out: Callable[[], Awaitable[None]] | None = None,
+        forget_runtime_session: Callable[[Path], bool] | None = None,
         reap_work_dirs: Callable[[float, dict[str, Any]], Any] | None = None,
         reap_worktrees: Callable[[float, dict[str, Any]], Any] | None = None,
         reap_governance: Callable[[], Any] | None = None,
@@ -703,7 +706,10 @@ class SpaceKeeper:
         self._release_session = release_session
         self._hold_files = hold_files
         self._release_files = release_files
-        self._forget_dsh_session = forget_dsh_session
+        # Waits for what was handed to be written into sessions' directories (the whole of
+        # long texts of their journals) to be written: nothing comes after the cleaning.
+        self._written_out = written_out
+        self._forget_runtime_session = forget_runtime_session
         self._reap_work_dirs = reap_work_dirs
         self._reap_worktrees = reap_worktrees
         self._reap_governance = reap_governance
@@ -1254,6 +1260,16 @@ class SpaceKeeper:
             events = await self._events(commission_id)
             if any(event.type == "review" for event in events):
                 return "already"
+            if await self._ledger.run(lambda conn: conn.execute(
+                "SELECT 1 FROM sessions WHERE id = ? AND kind = 'outside'", (commission.session_id,)
+            ).fetchone()) is not None:
+                # What the user does in a session of another program is theirs: no model is asked about it,
+                # and nothing of it is kept for the task agents to go by.
+
+                async def theirs() -> dict[str, Any]:
+                    return {"status": "skipped", "reason": "outside"}
+
+                return await self._conclude(commission, theirs)
             # The task agents it started are part of it: what they did
             # counts as its work and is told in its review.
             children = {
@@ -2591,7 +2607,18 @@ class SpaceKeeper:
         except OSError:
             failed = True
             logger.warning("the system snapshot of an old session could not be removed", exc_info=True)
-        outputs = directory / _OUTPUTS_NAME
+        for kept_dir in (_OUTPUTS_NAME, JOURNAL_DIR_NAME):
+            outputs = directory / kept_dir
+            removed, failed, freed = SpaceKeeper._remove_kept_dir(outputs, measure_fn, removed, failed, freed)
+        if failed:
+            return _NOT_REMOVED, freed
+        return (_REMOVED if removed else _NOTHING), freed
+
+    @staticmethod
+    def _remove_kept_dir(
+        outputs: Path, measure_fn: Any, removed: bool, failed: bool, freed: int
+    ) -> tuple[bool, bool, int]:
+        """Remove a directory a session's record keeps beside its transcript (tool output, the whole of its journal's texts)."""
         try:
             if outputs.is_dir() and not outputs.is_symlink():
                 out_before = 0
@@ -2616,9 +2643,7 @@ class SpaceKeeper:
         except OSError:
             failed = True
             logger.warning("old tool output could not be removed", exc_info=True)
-        if failed:
-            return _NOT_REMOVED, freed
-        return (_REMOVED if removed else _NOTHING), freed
+        return removed, failed, freed
 
     @staticmethod
     def _clean_session(directory: Path, session_id: str) -> str:
@@ -2639,7 +2664,7 @@ class SpaceKeeper:
     ) -> tuple[str, int]:
         """Remove what was said in a session, returning ``(outcome, freed_bytes)``."""
         outcome, freed = self._clean_session_with_bytes(directory, session_id, measure_fn=measure_fn)
-        forget = self._forget_dsh_session
+        forget = self._forget_runtime_session
         if forget is None or not self._is_trusted_session_dir(directory, session_id):
             return outcome, freed
         try:
@@ -2658,7 +2683,7 @@ class SpaceKeeper:
         of dsh, which never removes it: the host does, here.
         """
         outcome = self._clean_session(directory, session_id)
-        forget = self._forget_dsh_session
+        forget = self._forget_runtime_session
         if forget is None or not self._is_trusted_session_dir(directory, session_id):
             return outcome
         try:
@@ -2714,6 +2739,12 @@ class SpaceKeeper:
             if not copies_ok:
                 return _NOT_REMOVED, copies_freed
             directory = Path(await asyncio.to_thread(self._session_dir_of, current))
+            if self._written_out is not None:
+                # Held: nothing more is handed over for it. What was handed over before is
+                # written first, and does not bring back what is removed below. After the look at
+                # its commissions: one that became another session's before it takes its long texts
+                # along on that same thread, and they are not removed here on their way.
+                await self._written_out()
             use_direct_bytes = (
                 measure_fn is not None
                 and self._clean_session is SpaceKeeper._clean_session
@@ -2948,12 +2979,22 @@ class SpaceKeeper:
         )
         from nekopower.runtime.transcript_io import compress_transcript
 
-        if self._session_dir_of is None:
+        session_dir_of = self._session_dir_of
+        if session_dir_of is None:
             return {"archived": 0, "bytes_before": 0, "bytes_after": 0, "saved_bytes": 0, "skipped": 0}
         archive_until = now - SPACE_TRANSCRIPT_ARCHIVE_AGE_SECONDS
         expiry_cutoff = now - SPACE_TRANSCRIPT_KEPT_SECONDS
         if archive_until <= expiry_cutoff:
             return {"archived": 0, "bytes_before": 0, "bytes_after": 0, "saved_bytes": 0, "skipped": 0}
+
+        def archive_directory(session: Session, session_id: str) -> Path | None:
+            # Resolve runtime receipts and inspect the plain file on the same worker.
+            directory = session_dir_of(session)
+            if directory.name != session_id or directory.parent.name != "sessions":
+                return None
+            plain_path = directory / TRANSCRIPT_NAME
+            return directory if plain_path.is_file() and not plain_path.is_symlink() else None
+
         archived = skipped = bytes_before = bytes_after = 0
         after, after_id = expiry_cutoff, ""
         while not self._closed:
@@ -2971,11 +3012,8 @@ class SpaceKeeper:
                 session = await self._ledger.get_session(session_id)
                 if session is None or session.status == "cleared":
                     continue
-                directory = self._session_dir_of(session)
-                if directory.name != session_id or directory.parent.name != "sessions":
-                    continue
-                plain_path = directory / TRANSCRIPT_NAME
-                if not await asyncio.to_thread(lambda p=plain_path: p.is_file() and not p.is_symlink()):
+                directory = await asyncio.to_thread(archive_directory, session, session_id)
+                if directory is None:
                     continue
                 if not self._hold_files_keeping_idle_timer(session_id):
                     skipped += 1

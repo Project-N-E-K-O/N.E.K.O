@@ -25,6 +25,21 @@ import path ``main_logic.core`` is unchanged):
   voice-swap injection strings.
 - ``notices``: the prominent-notice buffer pool (single owner of the queue
   state).
+- ``task_outcome``: composed collaborator owning companion-card staging,
+  idempotent commit/withdraw framing, reconnect retry flushing, and deferred
+  voice-reply attach waiters.
+- ``session_start_guard``: composed collaborator owning session-start collision
+  handling, failure classification, and circuit-breaker state transitions.
+- ``session_renewal``: composed collaborator owning pending-session preparation
+  cleanup, explicit renewal orchestration, and memory settlement barriers.
+- ``proactive_context``: screen consent, capture requests and activity context.
+- ``proactive_stream``: proactive turn claims, output commits and playback gating.
+- ``session_shutdown``: disconnect, silence handling and ownership-aware cleanup.
+- ``client_bootstrap``: client construction, lifecycle callbacks and listener recovery.
+- ``reply_turn``: reply ownership, continuation links and deferred turn completion.
+- ``tool_dispatch``: tool invocation, result routing and registry synchronization.
+- ``tts_pipeline``: TTS worker lifecycle, interrupt acknowledgements and response delivery.
+- ``asr_pipeline``: voice input routing, shared turn state and ASR recovery.
 - ``manager``: ``LLMSessionManager`` -- ``__init__`` (the single home of
   every instance attribute) assembled from the domain mixin modules
   (``context_append``, ``focus``, ``tts_runtime``, ``turn``,
@@ -156,7 +171,7 @@ from queue import Queue, Empty
 from uuid import uuid4
 import numpy as np
 import soxr
-import httpx
+import httpx2 as httpx
 
 
 # Re-exports from the package submodules. Supported names retained from the
@@ -250,8 +265,32 @@ from .notices import (  # noqa: F401
     enqueue_prominent_notice,
     peek_prominent_notices,
     drain_prominent_notices,
+    remove_prominent_notices_by_codes,
     _notified_legacy_voices,
     enqueue_voice_migration_notice,
+)
+from .proactive_context import ProactiveContextAssembler  # noqa: F401
+from .proactive_stream import ProactiveDeliveryCoordinator  # noqa: F401
+from .session_shutdown import SessionShutdownCoordinator  # noqa: F401
+from .client_bootstrap import ClientBootstrapCoordinator  # noqa: F401
+from .reply_turn import ReplyTurnCoordinator  # noqa: F401
+from .tool_dispatch import ToolDispatchCoordinator  # noqa: F401
+from .tts_pipeline import TtsPipelineCoordinator  # noqa: F401
+from .asr_pipeline import AsrPipelineCoordinator  # noqa: F401
+from .task_outcome import (  # noqa: F401
+    ManagerTaskOutcomeHost,
+    TaskOutcomeCoordinator,
+    TaskOutcomeHost,
+)
+from .session_start_guard import (  # noqa: F401
+    ManagerSessionStartGuardHost,
+    SessionStartGuardCoordinator,
+    SessionStartGuardHost,
+)
+from .session_renewal import (  # noqa: F401
+    ManagerSessionRenewalHost,
+    SessionRenewalCoordinator,
+    SessionRenewalHost,
 )
 
 

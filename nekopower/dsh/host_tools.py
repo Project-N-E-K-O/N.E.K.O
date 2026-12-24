@@ -54,7 +54,7 @@ import asyncio
 import contextvars
 import logging
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -91,6 +91,9 @@ class _Offer:
     prepared_fetches: dict[str, tuple[str, str]] = field(default_factory=dict)
     preparing_fetches: dict[str, object] = field(default_factory=dict)
     running: dict[asyncio.Task[Any], _Cancelled] = field(default_factory=dict)
+    # Of those, the ones its caller was told go on (``on_late``): their results are still to be sent.
+    # By the call, the tool it is of and where it was made (``stamp``).
+    late: dict[asyncio.Future[Any], tuple[str, Any]] = field(default_factory=dict)
     # The tasks that wait for the host on behalf of its calls; see ``_SessionHost``.
     asking: set[asyncio.Task[Any]] = field(default_factory=set)
     closed: bool = False
@@ -153,12 +156,48 @@ def _result(text: str, *, error: bool = False) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], "isError": error}
 
 
-class HostTools:
-    """Builds and carries out the host's tools for the sessions of a dsh driver."""
+def _late_text(name: str, done: asyncio.Future[Any]) -> str:
+    """Return what a call of the tool ``name`` that is done came to, as its caller is told of it later."""
+    error = done.exception()
+    if isinstance(error, ToolError):
+        return f"Error: {error}"
+    if error is not None:
+        return f"Error: {name} failed: {type(error).__name__}: {error}"
+    return "".join(str(getattr(part, "text", "") or "") for part in done.result().content) or "(empty result)"
 
-    def __init__(self, host: HostBridge) -> None:
+
+class HostTools:
+    """Builds and carries out the host's tools for the sessions of a dsh driver, or of any ACP agent.
+
+    ``offered``: only these of the host's tools are offered (every one, for
+    dsh). ``call_seconds``: how long a call may take (``DSH_HOST_TOOL_SECONDS``
+    for dsh). ``stamp``: what is noted of the session when a call is answered
+    that it goes on (which turn it was made in), handed to ``on_late`` with its
+    result. ``on_late``: where it is given, a call that takes longer is not
+    given up: it is answered that it goes on (``ACP_TOOL_STILL_RUNNING``), and
+    once it is done its result goes there, with the session and the tool's
+    name. Without it such a call is given up, as for dsh. ``in_flight``: which
+    of the calls the agent told of (by the id it told it under) one that comes
+    in is, by the tool and what it is given; a request says nothing of that.
+    """
+
+    def __init__(
+        self,
+        host: HostBridge,
+        *,
+        offered: Collection[str] | None = None,
+        call_seconds: Callable[[], float] | None = None,
+        stamp: Callable[[str], Any] | None = None,
+        on_late: Callable[[str, str, str, Any], None] | None = None,
+        in_flight: Callable[[str, str, dict[str, Any]], str | None] | None = None,
+    ) -> None:
         self._host = host
         self._offers: dict[str, _Offer] = {}
+        self._offered = frozenset(offered) if offered is not None else None
+        self._call_seconds = call_seconds
+        self._stamp = stamp
+        self._on_late = on_late
+        self._in_flight = in_flight
 
     def open(
         self,
@@ -169,8 +208,13 @@ class HostTools:
         top_level: bool,
         disabled: tuple[str, ...],
         emit_report: Callable[[dict[str, Any]], None],
+        partners: bool = False,
     ) -> list[str]:
-        """Build a session's tools and return their names, as the built-in runtime names them."""
+        """Build a session's tools and return their names, as the built-in runtime names them.
+
+        ``partners``: with those it asks in the partners registered for it with, offered or not.
+        """
+        from config.prompts.prompts_nekopower_partners import PARTNER_TOOL_SCHEMAS
         from nekopower.runtime.protocol import RuntimeLimits
         from nekopower.runtime.tools import tool_schemas
         from nekopower.runtime.tools.host_tools import build_host_tools
@@ -206,12 +250,49 @@ class HostTools:
                for tool in build_web_tools(context, schemas)]
         hidden = NOT_OFFERED | set(disabled)
         # (What is reached through ``more_tools`` is left out by the same names, there.)
-        built = [*build_host_tools(context, schemas, disabled=hidden), *web]
+        built = [*build_host_tools(context, schemas, disabled=hidden, partners=partners), *web]
         tools = {tool.name: tool for tool in built}
 
-        offer.tools = {name: tool for name, tool in sorted(tools.items()) if name not in hidden}
+        offer.tools = {
+            name: tool for name, tool in sorted(tools.items())
+            if name not in hidden and (self._offered is None or name in self._offered or name in PARTNER_TOOL_SCHEMAS)
+        }
         self._offers[session_id] = offer
         return list(offer.tools)
+
+    def parameters(self, session_id: str) -> dict[str, frozenset[str]]:
+        """Return each tool a session is offered, by name, with the names of what it takes."""
+        offer = self._offers.get(session_id)
+        if offer is None:
+            return {}
+        return {
+            name: frozenset((tool.parameters or {}).get("properties", {}) or {})
+            for name, tool in offer.tools.items()
+        }
+
+    def late(self, session_id: str) -> list[asyncio.Task[Any]]:
+        """Return the calls of a session that its caller was told go on, and that are not done."""
+        offer = self._offers.get(session_id)
+        return [work for work in offer.late if not work.done()] if offer is not None else []
+
+    def take_late(self, session_id: str) -> tuple[list[tuple[str, str, Any]], list[str]]:
+        """Return what those calls (``late``) came to that is not handed on yet, and the tools of the ones still under way.
+
+        For a session about to be closed. A call can be done and its result
+        not handed on (``on_late``) for a moment: each such result is a
+        ``(tool, text, origin)`` here, and is not handed on any more.
+        """
+        offer = self._offers.get(session_id)
+        results: list[tuple[str, str, Any]] = []
+        under_way: list[str] = []
+        for work, (name, origin) in list(offer.late.items()) if offer is not None else []:
+            if not work.done():
+                under_way.append(name)
+                continue
+            del offer.late[work]
+            if not work.cancelled():
+                results.append((name, _late_text(name, work), origin))
+        return results, under_way
 
     def close(self, session_id: str) -> None:
         """Take a session's tools back, and stop its calls under way (with what they asked of the host)."""
@@ -352,23 +433,37 @@ class HostTools:
         if tool is None:
             return _result(f"no tool named {name}", error=True)
         token = _Cancelled()
+        known_as = self._in_flight(session_id, name, arguments) if self._in_flight is not None else None
 
         async def carried_out() -> Any:
             # Looked at again where the tool starts, nothing awaited in between:
             # the session may have been closed and opened again since.
             if offer is not None and self._offers.get(session_id) is not offer:
                 raise ToolError("the session that made this call was closed")
-            return await tool.execute(call_id or name, arguments, token, None)
+            return await tool.execute(known_as or call_id or name, arguments, token, None)
 
+        # The turn it was made in, taken now: by the time it is late, another may be under way.
+        origin = self._stamp(session_id) if self._stamp is not None and self._on_late is not None else None
         work = asyncio.ensure_future(carried_out())
         if offer is not None:
             offer.running[work] = token
         work.add_done_callback(lambda done: offer.running.pop(done, None) if offer is not None else None)
+        seconds = self._call_seconds() if self._call_seconds is not None else DSH_HOST_TOOL_SECONDS
         try:
             # Shielded: when the wait is given up below, the work is told to
             # stop through its token and then cancelled, in that order.
-            outcome = await asyncio.wait_for(asyncio.shield(work), DSH_HOST_TOOL_SECONDS)
+            outcome = await asyncio.wait_for(asyncio.shield(work), seconds)
         except asyncio.TimeoutError:
+            if self._on_late is not None:
+                from config.prompts.prompts_nekopower_acp import ACP_TOOL_STILL_RUNNING
+
+                # It goes on; what comes of it is sent once it is done.
+                # Handed on before it is let go of: whoever waits for it (``late``) finds the result sent.
+                work.add_done_callback(lambda done: self._deliver_late(session_id, name, offer, done, origin))
+                if offer is not None:
+                    offer.late[work] = (name, origin)
+                    work.add_done_callback(lambda done: offer.late.pop(done, None))
+                return _result(ACP_TOOL_STILL_RUNNING)
             token.cancelled = True
             work.cancel()
             await asyncio.gather(work, return_exceptions=True)
@@ -390,3 +485,21 @@ class HostTools:
             return _result(f"{name} failed: {type(exc).__name__}: {exc}", error=True)
         text = "".join(str(getattr(part, "text", "") or "") for part in outcome.content)
         return _result(text or "(empty result)")
+
+    def _deliver_late(
+        self, session_id: str, name: str, offer: _Offer | None, done: asyncio.Future[Any], origin: Any = None,
+    ) -> None:
+        """Hand the result of a call that outlasted its answer to ``on_late``, while its session is still the one that made it."""
+        if self._on_late is None or done.cancelled():
+            return
+        if offer is not None and done not in offer.late:
+            # Taken by whoever closes the session (``take_late``).
+            return
+        if offer is not None and self._offers.get(session_id) is not offer:
+            # Closed (and maybe opened again) since: not for the session there now.
+            logger.info("session %s was closed: what came of %s late is not sent", session_id, name)
+            return
+        try:
+            self._on_late(session_id, name, _late_text(name, done), origin)
+        except Exception:  # noqa: BLE001 - a result that cannot be sent is not to break the listener
+            logger.exception("sending the late result of %s failed", name)

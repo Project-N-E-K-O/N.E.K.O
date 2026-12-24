@@ -20,12 +20,13 @@ import binascii
 import os
 from pathlib import Path
 from urllib.parse import quote
-import httpx
+import httpx2 as httpx
 from fastapi import Request
 from utils.character_name import validate_character_name
 from utils.cloudsave_runtime import MaintenanceModeError
 from utils.language_utils import is_supported_language_code, normalize_language_code
 from fastapi.responses import JSONResponse
+from memory.external_import_target import ImportTargetChanged, resolve_import_target
 from memory.external_markdown_import import (
     ExternalMemoryImportError,
     batch_daily_fragments,
@@ -158,15 +159,28 @@ def _decode_external_archive(raw: object, *, max_bytes: int = _mr.MAX_TOTAL_BYTE
         raise ExternalMemoryImportError("archive_b64 is not valid base64") from exc
 
 
-def _prepare_external_import(payload: object) -> tuple[str, dict]:
+def _external_import_name(payload: object) -> str:
     if not isinstance(payload, dict):
         raise ExternalMemoryImportError("Request body must be an object")
-    # Keep preview and commit aligned with memory_server.validate_lanlan_name.
+    # Keep preview and commit aligned with memory_server.validate_character_name_param.
     validation = validate_character_name(
         payload.get("character_name"), allow_dots=True, max_length=50,
     )
     if validation.code not in {None, "reserved_route_name"}:
         raise ExternalMemoryImportError("Invalid target character name")
+    return validation.normalized
+
+
+def _target_changed_response() -> JSONResponse:
+    return JSONResponse(
+        {"success": False, "error_code": "external_import_target_changed",
+         "error": "Import target changed. Select the character again."},
+        status_code=409,
+    )
+
+
+def _prepare_external_import(payload: object) -> tuple[str, dict]:
+    name = _external_import_name(payload)
     requested_format = str(payload.get("source_format") or "auto").strip().lower()
     # Image attachments dominate Molili archives (~8.6 MB of a ~9 MB sample is attachments/), so the decode
     # cap is widened per format; the 8 MiB text budget is still enforced by each parser on the text it actually parses.
@@ -199,7 +213,7 @@ def _prepare_external_import(payload: object) -> tuple[str, dict]:
             sources,
             source_format=str(payload.get("source_format") or "auto"),
         )
-    return validation.normalized, analysis
+    return name, analysis
 
 
 @router.post('/external_import/preview')
@@ -207,6 +221,13 @@ async def preview_external_memory_import(request: Request):
     """Parse OpenClaw/Hermes Markdown without writing memory files."""
     try:
         payload = await request.json()
+        # The card creation wizard previews a placeholder before the target exists.
+        # Only a preview of a selected role is bound, before parsing the archive.
+        identity = None
+        if isinstance(payload, dict) and payload.get("bind_target") is True:
+            from utils.config_manager import get_config_manager
+
+            identity = await resolve_import_target(get_config_manager(), _external_import_name(payload))
         character_name, analysis = await asyncio.to_thread(_mr._prepare_external_import, payload)
         from utils.tokenize import count_tokens
         persona_cands = [item for item in analysis["candidates"] if item["target"] == "persona"]
@@ -259,6 +280,8 @@ async def preview_external_memory_import(request: Request):
             "candidates": analysis["candidates"][:100],
             "truncated_preview": len(analysis["candidates"]) > 100,
         }
+        if identity is not None:
+            response["target_identity"] = identity
         if "character_card" in analysis:
             # Molili only: card prefill material and the skip report; the frontend creates the character first, then imports memories
             response["character_card"] = analysis["character_card"]
@@ -266,6 +289,8 @@ async def preview_external_memory_import(request: Request):
             response["skipped"] = analysis["skipped"]
             response["snapshot_time"] = analysis.get("snapshot_time", "")
         return response
+    except ImportTargetChanged:
+        return _target_changed_response()
     except ExternalMemoryImportError as exc:
         return _external_import_error(str(exc))
     except Exception as exc:
@@ -277,7 +302,16 @@ async def preview_external_memory_import(request: Request):
 async def commit_external_memory_import(request: Request):
     """Merge OpenClaw/Hermes Markdown into a character's memory stores."""
     try:
+        from utils.config_manager import get_config_manager
+
         payload = await request.json()
+        name = _external_import_name(payload)
+        # Older clients submit just a name. Bind it at first receipt so even
+        # their pending archive work cannot follow a deleted/recreated card.
+        manager = get_config_manager()
+        if ("target_identity" in payload or payload.get("bind_target") is True) and not payload.get("target_identity"):
+            return _target_changed_response()
+        identity = await resolve_import_target(manager, name, payload.get("target_identity"))
         character_name, analysis = await asyncio.to_thread(_mr._prepare_external_import, payload)
         if analysis["warnings"] and payload.get("acknowledge_warnings") is not True:
             return _external_import_error(
@@ -285,17 +319,17 @@ async def commit_external_memory_import(request: Request):
                 409,
             )
         from config import MEMORY_SERVER_PORT
-        from utils.config_manager import get_config_manager
         from utils.internal_http_client import get_internal_http_client
 
         _mr.assert_cloudsave_writable(
-            get_config_manager(),
+            manager,
             operation="import",
             target=f"memory/{character_name}/external-markdown",
         )
         client = get_internal_http_client()
         memory_payload = {
             "character_name": character_name,
+            "target_identity": identity,
             "source_format": analysis["source_format"],
             "imported_files": analysis["files"],
             "candidates": analysis["candidates"],
@@ -329,6 +363,12 @@ async def commit_external_memory_import(request: Request):
                 upstream_error = {}
                 detail = None
             error_code = upstream_error.get("error_code")
+            if response.status_code == 409:
+                if error_code in ("external_import_target_changed", "character_publication_fenced"):
+                    return _target_changed_response()
+                # Startup and storage guards also use 409. Selecting the same
+                # character again cannot fix a blocked storage root.
+                return JSONResponse({**upstream_error, "success": False}, status_code=409)
             if error_code in ("external_import_partial", "external_import_too_large"):
                 # Forward upstream error codes, partial metadata including persisted added_persona, and status
                 # (partial=500 / too_large=413), or the frontend loses branch-specific guidance
@@ -366,6 +406,8 @@ async def commit_external_memory_import(request: Request):
         }
     except MaintenanceModeError:
         raise
+    except ImportTargetChanged:
+        return _target_changed_response()
     except ExternalMemoryImportError as exc:
         return _external_import_error(str(exc))
     except httpx.TimeoutException:

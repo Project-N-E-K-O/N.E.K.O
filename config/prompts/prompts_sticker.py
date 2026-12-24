@@ -32,7 +32,7 @@ STICKER_LABEL_MAX_CHARS = 6  # Strictly < 7 characters.
 STICKER_DESCRIPTION_MAX_CHARS = 200
 STICKER_TURN_MAX_TOKENS = 420
 STICKER_MEMORY_MAX_TOKENS = 180
-STICKER_VISION_USER_PROMPT_MAX_TOKENS = 180
+STICKER_VISION_USER_PROMPT_MAX_TOKENS = 320  # Fits each fixed JSON example even when counting UTF-8 bytes.
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
@@ -42,6 +42,7 @@ _WHITESPACE_RE = re.compile(r"\s+")
 # complete semantic description so the companion AI understands the sticker even
 # on text-only models.
 STICKER_VISION_SYSTEM_PROMPT = (
+    "======以下为 sticker description rules======\n"
     "You analyze chat stickers/memes uploaded by a user so an AI companion can "
     "understand them accurately during conversation without re-sending the image.\n"
     "Respond ONLY with a single JSON object containing exactly two string keys:\n"
@@ -50,19 +51,9 @@ STICKER_VISION_SYSTEM_PROMPT = (
     '- "description": a complete, vivid, natural description (20 to 160 characters) of the '
     "visual subject, expression, posture, any visible text/caption on the sticker, and the "
     "conversational tone/intent.\n"
-    "Do not wrap the JSON in explanations or extra keys."
+    "Do not wrap the JSON in explanations or extra keys.\n"
+    "======以上为 sticker description rules======"
 )
-
-STICKER_VISION_LANGUAGE_NAMES: dict[str, str] = {
-    "zh": "Simplified Chinese",
-    "zh-TW": "Traditional Chinese",
-    "en": "English",
-    "ja": "Japanese",
-    "ko": "Korean",
-    "ru": "Russian",
-    "es": "Spanish",
-    "pt": "Portuguese",
-}
 
 STICKER_VISION_USER_PROMPTS: dict[str, str] = {
     "zh": (
@@ -315,6 +306,11 @@ def _clean_text(raw: object) -> str:
     cleaned = _CONTROL_CHARS_RE.sub(" ", cleaned)
     cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
     return cleaned
+
+
+def clean_stored_sticker_label(raw: object) -> str:
+    """Enforce text safety and length without stripping literal brackets again."""
+    return _clean_text(raw)[:STICKER_LABEL_MAX_CHARS].strip()
 
 
 def normalize_sticker_label(raw: object, *, fallback: str = "") -> str:

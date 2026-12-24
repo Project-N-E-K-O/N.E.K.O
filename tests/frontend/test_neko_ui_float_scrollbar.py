@@ -18,6 +18,8 @@ test_neko_ui_components.py.
 """
 
 import json
+import re
+from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import Path
 
@@ -28,6 +30,8 @@ from playwright.sync_api import Page
 from .test_settings_desktop_window import _install as install_settings_window
 from .test_settings_desktop_window import _open as open_settings_window
 from .test_social_hub_stellar import HUB_BODY, _open_hub
+
+from tests.static_app_parts import resolve_migrated_part_path
 
 ROOT = Path(__file__).resolve().parents[2]
 NEKO_UI = ROOT / "static" / "neko-ui.js"
@@ -639,9 +643,61 @@ def test_the_voice_panel_column_lets_the_library_draw_its_thumb() -> None:
     # The voice panel once drew its own thumb and hid the native bar with scrollbar-width: none.
     # Its own thumb is gone; keeping the none would now read as "no scrollbar here" and leave the
     # column with none at all.
-    source = (ROOT / "static" / "app" / "app-audio-capture.js").read_text(encoding="utf-8")
+    source = resolve_migrated_part_path(ROOT / "static" / "app" / "app-audio-capture.js").read_text(encoding="utf-8")
     assert ".neko-mic-popup-scroll{scrollbar-width:none" not in source
     assert "attachTransientMicPopupScrollbar" not in source
+
+
+def _opening_tag_attrs(
+    template: str,
+    tag_name: str,
+    *,
+    element_id: str | None = None,
+) -> list[dict[str, str | None]]:
+    """Return attribute dicts for matching opening tags using unconditional markup only.
+
+    Comments, script/style bodies, and Jinja conditional blocks are stripped so
+    commented-out or feature-flagged attributes cannot satisfy an unconditional
+    opt-out requirement.
+    """
+    cleaned = re.sub(r"<!--.*?-->", "", template, flags=re.DOTALL)
+    cleaned = re.sub(r"\{#.*?#\}", "", cleaned, flags=re.DOTALL)
+    cleaned = re.sub(
+        r"<(script|style)\b[^>]*>.*?</\1>",
+        "",
+        cleaned,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
+    tag_re = re.compile(
+        rf"<{tag_name}\b(?:\{{%.*?%\}}|\{{\{{.*?\}}\}}|[^>])*>",
+        re.DOTALL | re.IGNORECASE,
+    )
+    results: list[dict[str, str | None]] = []
+    for match in tag_re.finditer(cleaned):
+        raw_tag = match.group(0)
+        unconditional = raw_tag
+        while True:
+            unconditional, replaced = re.subn(
+                r"\{%[-+]?\s*if\b(?:(?!\{%[-+]?\s*if\b).)*?\{%[-+]?\s*endif\s*[-+]?%\}",
+                "",
+                unconditional,
+                flags=re.DOTALL,
+            )
+            if replaced == 0:
+                break
+        unconditional = re.sub(r"\{%.*?%\}|\{\{.*?\}\}", "", unconditional, flags=re.DOTALL)
+        parsed: list[dict[str, str | None]] = []
+
+        class _TagParser(HTMLParser):
+            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                if tag == tag_name.lower():
+                    parsed.append(dict(attrs))
+
+        _TagParser().feed(unconditional)
+        for attrs in parsed:
+            if element_id is None or attrs.get("id") == element_id:
+                results.append(attrs)
+    return results
 
 
 @pytest.mark.frontend
@@ -651,8 +707,34 @@ def test_the_chat_window_keeps_its_own_scrollbars() -> None:
     # grabbed. So chat.html opts the whole page out, and the home page opts out the chat overlay.
     chat = (ROOT / "templates" / "chat.html").read_text(encoding="utf-8")
     home = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
-    assert '<html lang="en" data-nk-scrollbar="native">' in chat
-    assert '<div id="react-chat-window-overlay" data-nk-scrollbar="native" hidden>' in home
+    chat_html_tags = _opening_tag_attrs(chat, "html")
+    assert len(chat_html_tags) == 1
+    assert chat_html_tags[0].get("data-nk-scrollbar") == "native"
+    home_overlays = _opening_tag_attrs(home, "div", element_id="react-chat-window-overlay")
+    assert len(home_overlays) == 1
+    assert home_overlays[0].get("data-nk-scrollbar") == "native"
+    assert "hidden" in home_overlays[0]
+
+
+@pytest.mark.frontend
+def test_opening_tag_attrs_ignores_comments_scripts_and_conditional_attrs() -> None:
+    sample = (
+        '<!-- <html data-nk-scrollbar="native"> -->\n'
+        '{# <html data-nk-scrollbar="native"> #}\n'
+        '{#- <html data-nk-scrollbar="native"> -#}\n'
+        '<html lang="en"{% if a > b %} data-nk-scrollbar="native"{% endif %}'
+        '{%- if ws_trim %} data-nk-scrollbar="native"{%- endif %}'
+        '{%+ if ws_keep %} data-nk-scrollbar="native"{%+ endif %}>\n'
+        '<script>const x = \'<div id="target" data-nk-scrollbar="native"></div>\';</script>\n'
+        '<div id="cond-only"{%- if flag %} data-nk-scrollbar="native" hidden{%- endif %}></div>\n'
+        '<div id="target" data-nk-scrollbar="native"{%- if flag %} data-extra="1"{%- endif %} hidden></div>\n'
+    )
+    html_tags = _opening_tag_attrs(sample, "html")
+    assert html_tags == [{"lang": "en"}]
+    cond_only = _opening_tag_attrs(sample, "div", element_id="cond-only")
+    assert cond_only == [{"id": "cond-only"}]
+    targets = _opening_tag_attrs(sample, "div", element_id="target")
+    assert targets == [{"id": "target", "data-nk-scrollbar": "native", "hidden": None}]
 
 
 @pytest.mark.frontend

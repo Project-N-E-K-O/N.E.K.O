@@ -253,6 +253,52 @@ async def test_she_agreed_without_dispatching_so_it_is_dispatched_in_her_name(se
     assert await _notices(host) == [("filed", "passive", "你刚才答应的事已经替你派发了。已受理：查上海明天的天气")]
 
 
+async def test_what_was_handed_over_for_her_goes_back_with_the_name_of_the_turn(server, hosts, tmp_path):
+    from utils.turn_check import user_turn_key
+
+    _weather(server)
+    llm = FakeDecisionLLM(
+        turn=[{"verdict": "promised", "task": "查上海明天的天气"}],
+        fine=[pick_plugin("weather", "today", {"city": "Shanghai"})],
+    )
+    host = _host(hosts, tmp_path, server, llm)
+    # Longer than the judge is shown: the name is of the words as they were sent.
+    said = "帮我查一下上海明天的天气，" + "顺便说说你的想法，" * 400
+
+    await _check(
+        host, said, "好的，我这就去查", external_intent=0.8, conversation_id="conv:7", user_turn_serial=3
+    )
+
+    (notice,) = await outbox(host, "correction")
+    assert notice.payload["filed_task"] == {
+        "turn_key": user_turn_key("conv:7", 3, said),
+        "task": "查上海明天的天气",
+        "receipt": "已受理：查上海明天的天气",
+    }
+
+
+@pytest.mark.parametrize("case", ["no_serial", "refused", "nothing_to_stop"])
+async def test_nothing_goes_back_for_a_turn_that_is_not_known_or_a_task_that_was_not_taken(
+    server, hosts, tmp_path, case,
+):
+    _weather(server)
+    task = "别办了" if case == "nothing_to_stop" else "把客厅的灯关掉" if case == "refused" else "查上海明天的天气"
+    llm = FakeDecisionLLM(
+        turn=[{"verdict": "promised", "task": task}], coarse=[], fine=[pick_plugin("weather", "today", {"city": "X"})],
+    )
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(
+        host, "帮我" + task, "好的，这就办", external_intent=0.8, conversation_id="conv:7",
+        user_turn_serial=None if case == "no_serial" else 3,
+    )
+
+    assert result.receipt.kind == {"no_serial": "accepted", "refused": "no_capability"}.get(case, result.receipt.kind)
+    if case == "nothing_to_stop":
+        assert result.receipt.kind in ("nothing_active", "no_capability")
+    assert [item for item in await outbox(host, "correction") if "filed_task" in item.payload] == []
+
+
 async def test_a_promise_judged_while_everything_was_stopped_is_not_dispatched(server, hosts, tmp_path, monkeypatch):
     _weather(server)
     llm = FakeDecisionLLM(
@@ -723,6 +769,55 @@ async def test_what_she_is_told_is_in_the_sessions_language(server, hosts, tmp_p
     ((reason, _delivery, text),) = await _notices(host)
     assert reason == "can_do"
     assert text == TURN_CHECK_TEXTS[lang]["can_do"].format(task="weather tomorrow")
+
+
+@pytest.mark.parametrize("action", ["disable", "close"])
+async def test_shutdown_during_long_turn_clipping_stops_before_lookup(server, hosts, tmp_path, monkeypatch, action):
+    from unittest.mock import AsyncMock
+
+    from utils import tokenize
+
+    enabled = True
+    llm = FakeDecisionLLM()
+    host = _host(hosts, tmp_path, server, llm, enabled=lambda: enabled)
+    lookup = AsyncMock(wraps=host.brain._request)
+    monkeypatch.setattr(host.brain, "_request", lookup)
+
+    async def stop_while_clipping(*_):
+        nonlocal enabled
+        if action == "close":
+            await host.brain.close()
+        else:
+            enabled = False
+        return "天气"
+
+    monkeypatch.setattr(tokenize, "atruncate_to_tokens", stop_while_clipping)
+    result = await _check(host, "天气" * 1024, "好的，我去查", external_intent=0.8)
+    lookup.assert_not_awaited()
+    assert result.skipped == "disabled" and not llm.calls
+
+
+async def test_long_turn_tokenization_keeps_the_receipt_loop_available(server, hosts, tmp_path, monkeypatch):
+    import threading
+
+    from utils import tokenize
+
+    _weather(server)
+    llm = FakeDecisionLLM()
+    host = _host(hosts, tmp_path, server, llm)
+    long = "天气 " + " ".join(f"词{n}" for n in range(3000))
+    owner = threading.get_ident()
+    off_loop = []
+    truncate = tokenize.truncate_to_tokens
+
+    def observe(text, *args, **kwargs):
+        if text == long:
+            off_loop.append(threading.get_ident() != owner)
+        return truncate(text, *args, **kwargs)
+
+    monkeypatch.setattr(tokenize, "truncate_to_tokens", observe)
+    await _check(host, long, long, external_intent=0.8)
+    assert off_loop == [True, True]
 
 
 async def test_both_sentences_are_capped_in_tokens_before_the_model_sees_them(server, hosts, tmp_path):
@@ -1377,7 +1472,7 @@ async def test_a_task_agent_whose_quota_is_used_up_fails_and_she_is_told(hosts, 
     # Counted before the first prompt: not one request went to the model,
     # and the session started for it is closed.
     assert llm.requests == []
-    await wait_until(lambda: not host.task_agents._runtime.core._sessions, what="the session being closed")
+    await wait_until(lambda: not host.task_agents._builtin_runtime.core._sessions, what="the session being closed")
     # Released on the host once its close comes back, a moment after the
     # runtime has let it go.
     await wait_until(lambda: host.task_agents.running == [], what="the session being released on the host")
@@ -1550,7 +1645,7 @@ async def test_a_task_agent_stopped_while_its_first_request_is_counted_gets_no_w
     closes: list[str] = []
 
     async def meter(commission_id: str) -> bool:
-        runtime = holder["host"].task_agents._runtime
+        runtime = holder["host"].task_agents._builtin_runtime
         close = runtime.close
 
         async def counted_close(session_id: str) -> None:
@@ -1567,7 +1662,7 @@ async def test_a_task_agent_stopped_while_its_first_request_is_counted_gets_no_w
 
     receipt = await host.dispatch("sort the photos", lanlan_name="Lan", lang="en")
     await wait_status(host, receipt.commission_id, "cancelled")
-    await wait_until(lambda: not host.task_agents._runtime.core._sessions, what="the session being closed")
+    await wait_until(lambda: not host.task_agents._builtin_runtime.core._sessions, what="the session being closed")
     await host.task_agents.settle()
 
     assert llm.requests == []
@@ -1595,7 +1690,7 @@ async def test_what_the_user_added_while_a_task_agent_came_up_stays_when_the_quo
 
     receipt = await host.dispatch("sort the photos", lanlan_name="Lan", lang="en")
     await wait_status(host, receipt.commission_id, "failed")
-    await wait_until(lambda: not host.task_agents._runtime.core._sessions, what="the session being closed")
+    await wait_until(lambda: not host.task_agents._builtin_runtime.core._sessions, what="the session being closed")
     # Until its session has been released on the host as well: that is
     # where the notes of a commission that is not queued would be dropped.
     await wait_until(lambda: receipt.commission_id not in host.task_agents._sessions, what="the session being released")

@@ -1,6 +1,6 @@
 # realtime 回合：arbiter、注入、打断、路由归属
 
-代码在 `main_logic/omni_realtime_client/`：`_response_arbiter.py`（排队与生命周期）、`_responses.py`（`prime_context` / `create_response` / `prompt_ephemeral` / 外部 ASR 回合）、`_transport.py`（收发与事件处理）、`_gemini_support.py`、`_protocol_capabilities.py`（各路由的协议差异）、`_wire_trace.py`。
+代码在 `main_logic/omni_realtime_client/`：`_response_arbiter.py`（排队与生命周期）、`_responses.py` 及 `_responses_*.py` 子模块（`prime_context` / `create_response` / `prompt_ephemeral` / 外部 ASR 回合）、`_transport.py`（收发与事件处理）、`_gemini_support.py`、`_protocol_capabilities.py`（各路由的协议差异）、`_wire_trace.py`。
 
 ## arbiter 的契约
 

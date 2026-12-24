@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -10,8 +11,8 @@ function readRepo(relPath) {
   return fs.readFileSync(path.join(ROOT, relPath), 'utf8');
 }
 
-function loadChatExport(messages) {
-  const source = readRepo('static/app/app-chat-export.js');
+function loadChatExport(messages, documentOverrides = {}) {
+  const source = flatDomainScript('static/app/app-chat-export.js');
   const host = {
     getState() { return { messages }; },
   };
@@ -34,6 +35,7 @@ function loadChatExport(messages) {
     querySelector() { return null; },
     body: { appendChild() {} },
     addEventListener() {},
+    ...documentOverrides,
   };
   const context = vm.createContext({
     window: windowObj,
@@ -52,14 +54,30 @@ function loadChatExport(messages) {
   windowObj.document = documentObj;
   vm.runInContext(
     source.replace(
-      '    window.appChatExport = {',
-      '    window.__testExport = { buildExportEntry };\n    window.appChatExport = {',
+      /^[ \t]*window\.appChatExport = \{/m,
+      '    window.__testExport = { buildExportEntry, getVersionedExportAssetUrl };\n    window.appChatExport = {',
     ),
     context,
     { filename: 'static/app/app-chat-export.js' },
   );
   return { api: windowObj.appChatExport, internal: windowObj.__testExport };
 }
+
+test('chat export preview inherits the shell slot version, including grouped fallback slots', () => {
+  const asset = '/static/js/window_controls.js';
+  const current = loadChatExport([], { currentScript: { src: '/static/dist/app-shell/init.js?v=one' } });
+  assert.equal(current.internal.getVersionedExportAssetUrl(asset), asset + '?v=one');
+  const fallback = loadChatExport([], {
+    querySelectorAll() {
+      return [
+        { src: '/static/dist/app-shell/init.js?v=unrelated', getAttribute: () => 'app-chat-export-other' },
+        { src: '/static/dist/app-shell/init.js?v=two', getAttribute: () => 'app-chat-export, app-chat-sync' },
+      ];
+    },
+  });
+  assert.equal(fallback.internal.getVersionedExportAssetUrl(asset + '?mode=chat'), asset + '?mode=chat&v=two');
+  assert.equal(loadChatExport([]).internal.getVersionedExportAssetUrl(asset), asset);
+});
 
 test('app-chat-export formats sticker blocks for Markdown, plain text, and image descriptors', () => {
   const stickerMsg = {
@@ -106,7 +124,7 @@ test('app-chat-export formats sticker blocks for Markdown, plain text, and image
 });
 
 test('app-chat-adapter upserts optimistic user sticker messages and preserves custom sticker blocks on visit lines', () => {
-  const source = readRepo('static/app/app-chat-adapter.js');
+  const source = flatDomainScript('static/app/app-chat-adapter.js');
   const messages = [];
   const host = {
     getState() { return { messages: messages.slice() }; },
@@ -203,14 +221,126 @@ test('emote_maker exposes one-click save-to-stickers button targeting /api/stick
   assert.doesNotMatch(js, /fetch\(['"]\/api\/stickers\/['"]/);
   assert.match(js, /neko-user-stickers-sync/);
   assert.match(js, /stickerSaveInFlight/);
-  assert.match(js, /sticker_limit_reached/);
-  assert.match(js, /!data \|\| data\.ok !== true \|\| !data\.item/);
+  assert.match(js, /data\.error_code === 'sticker_limit_reached' \|\| data\.error_code === 'too_many_stickers'\)\) \{\s*showToast\(t\('emoteMaker\.saveToStickersLimitReached'\)\)/);
+  assert.match(js, /data\?\.error_code === 'csrf_validation_failed'\) \{\s*showToast\(t\('chat\.stickerErrVerification'\)\);\s*\} else \{\s*showToast\(t\('emoteMaker\.saveToStickersFailed'\)\)/);
+  assert.match(js, /if \(unconfirmed\) \{\s*showToast\(t\('chat\.stickerSaveUnconfirmed'\)\)/);
+  assert.match(js, /visionStatus !== 'ok' && visionStatus !== 'manual'\) \{\s*showToast\(t\('chat\.stickerAddedWithoutVision'\)\)/);
   assert.match(js, /interpolate\(t\('emoteMaker\.saveToStickersSuccessNamed'\),\s*\{\s*label\s*\}\)/);
 });
 
+function loadStandaloneEmoteMaker(fetch, abortSignal = AbortSignal) {
+  const window = {};
+  const source = readRepo('static/js/emote_maker.js');
+  vm.runInNewContext(source.replace(/\}\)\(\);\s*$/, 'window.postSticker = postSticker; window.translate = t; })();'), {
+    window,
+    document: {
+      querySelector: () => null,
+      createElement: () => ({ addEventListener() {} }),
+      body: { appendChild() {} },
+    },
+    AbortSignal: abortSignal,
+    fetch,
+  });
+  return window;
+}
+
+test('standalone emote maker falls back to readable sticker notices until translations load', () => {
+  const window = loadStandaloneEmoteMaker();
+  const { chat } = JSON.parse(readRepo('static/locales/zh-CN.json'));
+  for (const key of ['stickerErrVerification', 'stickerAddedWithoutVision', 'stickerSaveUnconfirmed']) {
+    window.t = name => name;
+    assert.equal(window.translate(`chat.${key}`), chat[key]);
+    window.t = () => 'translated';
+    assert.equal(window.translate(`chat.${key}`), 'translated');
+  }
+});
+
+test('standalone emote maker requests a catalog refresh without replaying an uncertain upload', async () => {
+  for (const response of [
+    () => { throw new TypeError('offline'); },
+    () => new Response('{', { status: 201 }),
+    () => Response.json({ ok: true, item: {} }, { status: 201 }),
+    () => new Response(null, { status: 408 }),
+    () => new Response(null, { status: 502 }),
+  ]) {
+    let uploads = 0;
+    const window = loadStandaloneEmoteMaker(async url => {
+      if (url === '/api/config/page_config') return Response.json({ autostart_csrf_token: 'token' });
+      uploads++;
+      return response();
+    });
+    const keys = [];
+    window.localStorage = { setItem: key => keys.push(key) };
+    const result = await window.postSticker(new FormData());
+    assert.equal(result.unconfirmed, true);
+    assert.equal(uploads, 1);
+    assert.deepEqual(keys, ['neko.userStickers.updatedAt']);
+  }
+});
+
+test('standalone emote maker bounds the upload and body read without resending', async () => {
+  for (const phase of ['headers', 'body']) {
+    const controller = new AbortController();
+    let uploads = 0;
+    const window = loadStandaloneEmoteMaker(async (url, init) => {
+      if (url === '/api/config/page_config') return Response.json({ autostart_csrf_token: 'token' });
+      uploads++;
+      const stall = () => new Promise((resolve, reject) => {
+        if (init.signal !== controller.signal) return resolve(null);
+        init.signal.addEventListener('abort', () => reject(init.signal.reason));
+        controller.abort();
+      });
+      return phase === 'headers' ? stall() : { ok: true, status: 201, json: stall };
+    }, { timeout: ms => ms === 45000 ? controller.signal : AbortSignal.timeout(ms) });
+    const result = await window.postSticker(new FormData());
+    assert.equal(controller.signal.aborted, true);
+    assert.equal(result.unconfirmed, true);
+    assert.equal(uploads, 1);
+  }
+});
+
+test('standalone emote maker preserves explicit upload rejections', async () => {
+  for (const [status, code] of [[503, 'manifest_corrupted'], [409, 'sticker_limit_reached'], [403, 'csrf_validation_failed']]) {
+    const window = loadStandaloneEmoteMaker(async url => url === '/api/config/page_config'
+      ? Response.json({ autostart_csrf_token: 'token' })
+      : Response.json({ ok: false, error_code: code }, { status }));
+    const result = await window.postSticker(new FormData());
+    assert.ok(!result.unconfirmed);
+    assert.equal(result.data.error_code, code);
+  }
+});
+
+test('standalone emote maker refreshes the token once without losing the exported file', async () => {
+  const uploads = [];
+  let configReads = 0;
+  const window = loadStandaloneEmoteMaker(async (url, init) => {
+    if (url === '/api/config/page_config') {
+      assert.equal(init.cache, 'no-store');
+      return Response.json({ autostart_csrf_token: ++configReads === 1 ? 'old' : 'new' });
+    }
+    assert.equal(url, '/api/stickers');
+    uploads.push(init);
+    return uploads.length === 1
+      ? Response.json({ error_code: 'csrf_validation_failed' }, { status: 403 })
+      : Response.json({ ok: true, item: { id: 'id', url: '/cat.gif', label: 'cat' } }, { status: 201 });
+  });
+  const form = new FormData();
+  form.append('file', new Blob(['gif'], { type: 'image/gif' }), 'cat.gif');
+  const { res, data } = await window.postSticker(form);
+  assert.equal(res.status, 201);
+  assert.equal(data.item.label, 'cat');
+  assert.equal(configReads, 2);
+  assert.deepEqual(uploads.map(init => init.headers['X-CSRF-Token']), ['old', 'new']);
+  for (const init of uploads) {
+    assert.equal(init.method, 'POST');
+    assert.equal(init.body, form);
+    assert.equal(init.headers['Content-Type'], undefined);
+  }
+});
+
 test('visit-chat captures recipient when creating optimistic sticker bubbles and uses it on submit', () => {
-  const js = readRepo('static/app/app-react-chat-window/visit-chat.js');
+  const js = readRepo('frontend/app-shell/src/chat-host/visit-chat-messages.ts');
   assert.match(js, /pendingStickerRecipients\.set\(messageId,\s*capturedRecipient\)/);
-  assert.match(js, /var capturedRecipient = pendingStickerRecipients\.get\(messageId\) \|\| visit\.recipient;/);
+  assert.match(js, /var capturedRecipient = pendingStickerRecipients\.get\(messageId\) \|\| session\.visit\.recipient;/);
   assert.match(js, /source:\s*'neko_visit:'\s*\+\s*targetRecipient/);
 });

@@ -77,7 +77,7 @@ def _install_quiet_corpus(monkeypatch):
 
 async def _run_guard(
     *,
-    lanlan_name,
+    character_name,
     response_text,
     make_llm,
     source_tag="CHAT",
@@ -94,7 +94,7 @@ async def _run_guard(
     output = await _guard_phase2_output(
         mgr=mgr,
         proactive_sid="sid",
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         response_text=response_text,
         full_text=response_text,
         source_tag=source_tag,
@@ -768,7 +768,7 @@ async def test_banned_draft_is_dropped_without_any_llm_call(monkeypatch):
         raise AssertionError("ban gate must not trigger a regen LLM call")
 
     output, mgr = await _run_guard(
-        lanlan_name="ban-gate-test",
+        character_name="ban-gate-test",
         response_text="博士今天又加班到这么晚，要注意身体呀。",
         make_llm=make_llm,
     )
@@ -795,7 +795,7 @@ async def test_clean_draft_passes_the_gate(monkeypatch):
         raise AssertionError("clean draft should not regen")
 
     output, _mgr = await _run_guard(
-        lanlan_name="ban-gate-pass-test",
+        character_name="ban-gate-pass-test",
         response_text="博士今天的晚饭吃了什么呀？",
         make_llm=make_llm,
     )
@@ -814,7 +814,7 @@ async def test_no_active_directives_leaves_gate_transparent(monkeypatch):
         raise AssertionError("should not regen")
 
     output, _mgr = await _run_guard(
-        lanlan_name="ban-gate-empty-test",
+        character_name="ban-gate-empty-test",
         response_text="博士今天又加班到这么晚，要注意身体呀。",
         make_llm=make_llm,
     )
@@ -840,7 +840,7 @@ async def _run_material_exempt_guard(monkeypatch, response_text, terms):
         raise AssertionError("should not regen")
 
     output, _mgr = await _run_guard(
-        lanlan_name="ban-gate-music-test",
+        character_name="ban-gate-music-test",
         response_text=response_text,
         make_llm=make_llm,
         source_tag="MUSIC",
@@ -903,7 +903,7 @@ async def test_regen_output_is_gated_too(monkeypatch):
         return _FakeLlm()
 
     output, mgr = await _run_guard(
-        lanlan_name="ban-gate-regen-test",
+        character_name="ban-gate-regen-test",
         response_text="屏幕上这个按钮好好看啊。",
         make_llm=make_llm,
     )

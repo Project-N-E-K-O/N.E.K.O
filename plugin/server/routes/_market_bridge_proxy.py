@@ -7,7 +7,6 @@ import hashlib
 import hmac
 import ipaddress
 import json
-import re
 import secrets
 import tomllib
 from collections.abc import Mapping
@@ -17,10 +16,15 @@ from urllib.parse import quote, urlparse, urlencode
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from plugin.server.application.install_source import LockEntry, SourceDetailMarket
+from plugin.server.application.plugins.market_install.source import (
+    _MarketCatalogError as _MarketCatalogError,
+    _market_release_request_error as _market_release_request_error,
+    _normalize_required_sha256 as _normalize_required_sha256,
+)
 from plugin.server.infrastructure.package_sources import DownloadPreferences
 
 if TYPE_CHECKING:
-    import httpx
+    import httpx2 as httpx
     from .market_bridge import MarketInstallRequest, MarketManualTakeoverConfirmationResponse, MarketOverrideConfirmationResponse
 
 def _inspect_package_sync(package_path: Path):
@@ -49,23 +53,6 @@ async def _cancel_and_wait(task_or_tasks: asyncio.Task[Any] | Iterable[asyncio.T
     for task in tasks:
         task.cancel()
     await _mb.asyncio.gather(*tasks, return_exceptions=True)
-
-
-def _normalize_required_sha256(value: str | None) -> str:
-    """Normalize Market package hash; Market installs must never skip it."""
-
-    raw = (value or "").strip().lower()
-    if (
-        not raw
-        or raw == "0" * 64
-        or len(raw) != 64
-        or not all(c in "0123456789abcdef" for c in raw)
-    ):
-        raise ValueError(
-            "package_sha256 is required for Market install and must be a "
-            "64-character lowercase/uppercase hex SHA256 digest"
-        )
-    return raw
 
 
 def get_bridge_token() -> str:
@@ -137,7 +124,7 @@ def market_client_options(url: str) -> dict[str, Any]:
     if not secure:
         # Plain loopback HTTP has no TLS; never fail it on a CA setting.
         return {"trust_env": False}
-    import httpx
+    import httpx2 as httpx
 
     return {"trust_env": False, "verify": httpx.create_ssl_context(trust_env=True)}
 
@@ -254,39 +241,14 @@ def _consume_one_time_code(code: str) -> bool:
 
 def _is_task_running(task_id: str, task: Mapping[str, Any]) -> bool:
     from . import market_bridge as _mb
-    worker = _mb._task_workers.get(task_id)
-    if worker is not None and callable(getattr(worker, "done", None)):
-        return not worker.done()
-    return task.get("completed_at") is None
+
+    return _mb._install_queue().is_running(task_id, task)
 
 
 def _cleanup_tasks() -> None:
     from . import market_bridge as _mb
-    now = _mb.time.time()
-    expired = [
-        task_id
-        for task_id, task in _mb._tasks.items()
-        if not _mb._is_task_running(task_id, task)
-        and now - float(task.get("completed_at") or task.get("created_at") or 0) > _mb._TASK_TTL_SECONDS
-    ]
-    for task_id in expired:
-        _mb._tasks.pop(task_id, None)
-        _mb._task_workers.pop(task_id, None)
 
-    if len(_mb._tasks) <= _mb._TASK_MAX_ENTRIES:
-        return
-    overflow = len(_mb._tasks) - _mb._TASK_MAX_ENTRIES
-    terminal = [
-        item for item in _mb._tasks.items()
-        if not _mb._is_task_running(item[0], item[1])
-    ]
-    ordered = sorted(
-        terminal,
-        key=lambda item: (float(item[1].get("completed_at") or item[1].get("created_at") or 0), item[0]),
-    )
-    for task_id, _task in ordered[:overflow]:
-        _mb._tasks.pop(task_id, None)
-        _mb._task_workers.pop(task_id, None)
+    _mb._install_queue().cleanup()
 
 
 def _plugin_config_roots() -> tuple[Path, ...]:
@@ -826,33 +788,11 @@ async def _measure_github_proxy_sources() -> tuple[dict[str, object], ...]:
     return tuple(measured)
 
 
-class _MarketCatalogError(Exception):
-    """Catalogue lookup failure; callers wrap it as HTTPException or _TaskError."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
-
-
 _MARKET_CATALOG_HTTP_STATUS = {
     "market_catalog_not_configured": 503,
     "market_catalog_unavailable": 502,
     "market_release_mismatch": 409,
 }
-
-
-def _market_release_request_error(payload: MarketInstallRequest) -> str | None:
-    """Return why ``payload`` cannot be matched to a catalogue release, if at all."""
-
-    if not str(payload.plugin_id or "").strip() or not str(payload.version or "").strip():
-        return "Market 安装需要市场插件 ID 和版本"
-    if ".." in payload.version or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", payload.version):
-        return "Invalid Market version"
-    channel = str(payload.channel or "").strip()
-    if channel and channel not in ("stable", "beta"):
-        return "Market 安装的发布通道只能是 stable 或 beta"
-    return None
 
 
 def _market_catalog_client() -> httpx.AsyncClient:

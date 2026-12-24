@@ -1,14 +1,13 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { stripTypeScriptTypes } = require('node:module');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
-const catMindSource = fs.readFileSync(
-  path.join(projectRoot, 'static', 'app', 'app-cat-mind.js'),
-  'utf8'
-);
+const catMindSource = flatDomainScript('static/app/app-cat-mind.js');
 
 class EventTargetLike {
   constructor() {
@@ -73,7 +72,7 @@ function createRuntime(allowedActionId, options = {}) {
     console,
   };
   vm.createContext(context);
-  vm.runInContext(catMindSource, context);
+  vm.runInContext(options.source ?? catMindSource, context);
   win.NekoCatMindActionProviders = {
     getRuntimeGateSnapshot() {
       return { ...gates };
@@ -178,6 +177,32 @@ function reportResult(runtime, request, runId, result, reason, detail = {}) {
   runtime.flush();
 }
 
+test('Node type erasure preserves the cat mind request and acknowledgment cycle', {
+  skip: typeof stripTypeScriptTypes !== 'function',
+}, () => {
+  let stripped = false;
+  const source = flatDomainScript('static/app/app-cat-mind.js', {
+    appShellPackageJson: 'missing-shell-package.json',
+    reactChatPackageJson: 'missing-chat-package.json',
+    nodePath: '',
+    stripTypeScriptTypes(text, options) {
+      assert.equal(options.mode, 'strip');
+      stripped = true;
+      return stripTypeScriptTypes(text, options);
+    },
+  });
+  assert.ok(stripped);
+  const runtime = createRuntime('cat1_social_ping', { source });
+  runtime.enter();
+  runtime.advanceNeed();
+  assert.equal(runtime.requests.length, 1);
+  const request = runtime.requests[0];
+  startRequest(runtime, request, 'native-run');
+  assert.equal(runtime.win.nekoCatMind.getState().activeAction.runId, 'native-run');
+  reportResult(runtime, request, 'native-run', 'done', 'social-finished');
+  assert.equal(runtime.win.nekoCatMind.getState().activeAction, null);
+});
+
 test('active user observations coalesce into one evaluation after terminal settle', () => {
   const runtime = createRuntime('cat1_social_ping');
   runtime.enter();
@@ -240,6 +265,48 @@ test('desktop sensing churn remains observable without chaining settled actions'
     runtime.win.nekoCatMind.getRecentEvents().at(-1).type,
     'desktop_occlusion_or_layer_change'
   );
+});
+
+test('a yarn offer keeps its scores, start, cooldown and completion costs in all three moods', () => {
+  function run(mood) {
+    const r = createRuntime('cat1_play_yarn');
+    r.enter();
+    const mind = r.win.nekoCatMind;
+    if (mood === 'angry') {
+      mind.recordYarnInteraction(true);
+      mind.recordYarnInteraction(true);
+    }
+    if (mood === 'sad') {
+      mind.recordCatImpact(2400);
+      mind.recordCatImpact(2400);
+    }
+    assert.equal(mind.getAppearanceState().name, mood);
+    assert.equal(r.requests.length, 0);
+    r.observe('chat_yarn_drag_completed', {
+      userInitiated: true, startedFarFromCat: true, endedNearCat: true,
+      startDistanceToCatPx: 320, endDistanceToCatPx: 20, directApproachDistancePx: 300,
+      pathDistancePx: 310, movementThresholdPx: 24, playable: true,
+    });
+    assert.equal(mind.getAppearanceState().name, mood);
+    assert.equal(r.requests.length, 1);
+    const request = r.requests[0];
+    assert.equal(request.actionId, 'cat1_play_yarn');
+    const before = mind.getDebugSnapshot().actionScores;
+    startRequest(r, request, 'yarn-run');
+    mind.recordCatImpact(2400);
+    r.advanceTime(3000);
+    reportResult(r, request, 'yarn-run', 'done', 'runner_done');
+    assert.equal(r.requests.length, 1);
+    const after = mind.getDebugSnapshot();
+    return JSON.parse(JSON.stringify({
+      before, started: after.clock.lastConfirmedActionStartedAt,
+      after: after.actionScores, needs: mind.getState().fields, checks: r.dryRunCalls(),
+    }));
+  }
+  const baseline = run('happy');
+  assert.ok(baseline.started > 0);
+  assert.deepEqual(run('angry'), baseline);
+  assert.deepEqual(run('sad'), baseline);
 });
 
 test('non-native desktop provider changes may wake one retained explicit intent', () => {
@@ -337,11 +404,9 @@ test('interrupted small move settles its physical facts once and interruption me
     durationMs: 1100,
   });
   const after = runtime.win.nekoCatMind.getState().fields;
-  assert.ok(Math.abs(after.appetite - (before.appetite + 0.02)) < 1e-9);
-  assert.ok(Math.abs(after.energy - (before.energy - 0.0225)) < 1e-9);
-  assert.ok(Math.abs(after.sleepiness - (before.sleepiness + 0.01)) < 1e-9);
-  assert.equal(after.social_need, before.social_need);
-  assert.equal(after.stimulation_need, before.stimulation_need);
+  assert.ok(Math.abs(after.satiety - (before.satiety - 2)) < 1e-9);
+  assert.ok(Math.abs(after.energy - (before.energy - 2.3607)) < 1e-9);
+  assert.equal(after.interaction_need, before.interaction_need);
   const recentTypes = runtime.win.nekoCatMind.getDebugSnapshot().recentEvents.map((event) => event.type);
   assert.ok(recentTypes.includes('small_move_cancelled'));
   assert.ok(recentTypes.includes('action_interrupted_by_drag'));

@@ -24,7 +24,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI
 
@@ -44,6 +44,7 @@ from nekopower.host.space_keeper import SpaceKeeper, account
 from nekopower.runtime.host import HostCallbacks
 from nekopower.runtime.protocol import ModelConfig, TaskAgentSpec
 from nekopower.runtime.session import TaskAgentSession
+from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime, wait_status
 
@@ -2035,8 +2036,8 @@ async def test_round5_json_parser_deferred_retry_tainted_review_and_restored_rul
         assert await keeper.review(c2.id) == "deferred"
         mono_now[0] += 1.0
         # Wait for scheduled retries to fire automatically (no manual second review() call).
-        deadline = asyncio.get_running_loop().time() + 5.0
-        while asyncio.get_running_loop().time() < deadline:
+        budget = WaitBudget(5.0)
+        while not budget.spent():
             ev1 = await ledger.events(c1.id)
             ev2 = await ledger.events(c2.id)
             if any(e.type == "review" for e in ev1) and any(e.type == "review" for e in ev2):

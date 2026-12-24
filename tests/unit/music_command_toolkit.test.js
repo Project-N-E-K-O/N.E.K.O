@@ -3,13 +3,14 @@
 // a play goes through music_play_url's cross-window arbitration with its own
 // source, and a stop stops the owner, voids a play still waiting for that
 // arbitration, and voids a play already inside the player's start pipeline.
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const WS_SOURCE = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'app', 'app-websocket.js'), 'utf8');
+const WS_SOURCE = readWebSocketSource();
 
 function slice(startMarker, endMarker) {
     const start = WS_SOURCE.indexOf(startMarker);
@@ -19,8 +20,9 @@ function slice(startMarker, endMarker) {
 }
 
 function commandHarness({ player = null } = {}) {
-    const calls = { plays: [], cancelQueued: 0, cancelPending: 0, destroyed: [] };
+    const calls = { plays: [], cancelQueued: 0, cancelPending: 0, destroyed: [], events: [] };
     const win = {
+        dispatchEvent: event => calls.events.push(event.type),
         getMusicPlayerInstance: () => player,
         destroyMusicPlayer: (...args) => calls.destroyed.push(args),
         cancelQueuedMusicDispatch: () => { calls.cancelQueued += 1; },
@@ -29,6 +31,7 @@ function commandHarness({ player = null } = {}) {
     const source = slice('    var _musicCommandStopGeneration = 0;', '    // 多窗口分发形态下同一条 WS 消息会被');
     const ctx = vm.createContext({
         window: win,
+        CustomEvent,
         console,
         handleMusicPlayUrlResponse: (response, options) => calls.plays.push({ response, options }),
     });
@@ -64,6 +67,7 @@ test('a stop in a window without the player still voids a pipeline in flight but
     const { handle, calls } = commandHarness({ player: null });
     handle({ type: 'music_command', op: 'stop' });
     assert.equal(calls.cancelPending, 1);
+    assert.deepEqual(calls.events, ['neko:music-stop'], 'a countdown may exist before there is a player');
     assert.deepEqual(calls.destroyed, []);
 });
 
@@ -98,7 +102,8 @@ test('a toolkit play carries its request id in the cross-window claim key', () =
 test('a new connection voids a toolkit play still waiting for the arbitration timers', () => {
     const body = slice('    function connectWebSocket() {', 'S._conversationLanguageHydration = hydrateConversationLanguage(');
     const cancelAt = body.indexOf('window.cancelQueuedMusicDispatch();');
-    const voidAt = body.indexOf('_musicCommandStopGeneration++;');
+    const voidAt = body.indexOf('cancelPendingMusicCommand();');
+    assert.match(WS_SOURCE, /function cancelPendingMusicCommand\(\) \{\s*_musicCommandStopGeneration\+\+;/);
     assert.ok(cancelAt > 0 && voidAt > cancelAt, 'the connection switch bumps the toolkit play generation');
     // The bump is what the arrival check compares against.
     const { handle, calls } = commandHarness();
@@ -355,7 +360,7 @@ test('a stop cancelled on arrival restores the idle pose once, after the queued 
 });
 
 test('a stop that went to the owner window settles an idle restore left owed locally', async () => {
-    const source = slice('    function handleJukeboxControlResponse(response) {', '    function readNewUserIcebreakerStore(');
+    const source = slice('    function handleJukeboxControlResponse(response) {', '    function cancelPendingMusicCommand(');
     let settled = 0;
     const cancels = [];
     const win = {

@@ -197,7 +197,7 @@ DEFAULT_ASSIST_API_PROFILES = {
         'CONVERSATION_MODEL': "gemini-3.5-flash-lite",
         'MEMORY_MODEL': "gemini-3.5-flash-lite",
         'RECOGNITION_MODEL': "gemini-3.5-flash-lite",
-        'DECISION_MODEL': "gemini-decision-1",
+        'DECISION_MODEL': "gemini-decision-2",
         'DECISION_PROTOCOL': "gemini_decisions",
         'DECISION_URL': "https://generativelanguage.googleapis.com/v1beta/decisions",
         'VISION_MODEL': "gemini-3.5-flash-lite",

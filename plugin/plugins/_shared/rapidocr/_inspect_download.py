@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-import httpx
+import httpx2 as httpx
 
 from ._model_registry import (
     DEFAULT_RAPIDOCR_ENGINE_TYPE,

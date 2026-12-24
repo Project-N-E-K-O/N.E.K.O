@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from nekopower.host.ledger import ALLOWED_TRANSITIONS, STATUSES, Ledger
+from nekopower.host.ledger import ALLOWED_TRANSITIONS, ANOTHER_RUN_REFUSAL, STATUSES, Ledger
 from nekopower.host.outbox import OutboxSender, retry_delay
 
 
@@ -343,11 +343,12 @@ async def test_every_pair_of_statuses_follows_the_table(ledger, current, target)
 def test_the_transition_table_is_the_intended_one():
     assert ALLOWED_TRANSITIONS == {
         # Waiting for the user before it started: asked whether another member is to do it beside a busy one.
-        "queued": {"working", "waiting_user", "failed", "cancelled"},
+        # Stuck before it started: the runtime it was asked to run in by name cannot take it.
+        "queued": {"working", "waiting_user", "blocked", "failed", "cancelled"},
         # Queued when its idle session was closed and a task agent it started reports back.
         "working": {"waiting_user", "queued", "done", "blocked", "failed", "cancelled"},
         # Queued when its closed session's answer finds no free place.
-        "waiting_user": {"working", "queued", "failed", "cancelled"},
+        "waiting_user": {"working", "queued", "blocked", "failed", "cancelled"},
         # Taken up again, at once or queued when no task agent place is free.
         "blocked": {"working", "queued", "failed", "cancelled"},
         "failed": {"working", "queued"},
@@ -371,6 +372,28 @@ async def test_a_stopped_commission_cannot_be_overwritten(ledger, late):
     assert after.result_summary is None
     refused = [event for event in await ledger.events(commission.id) if event.type == "transition_refused"]
     assert refused[-1].payload == {"from": "cancelled", "to": late, "reason": "late result"}
+
+
+async def test_a_move_meant_for_one_run_is_refused_once_that_is_not_the_run_of_the_commission(ledger):
+    commission = await _file(ledger)
+    await _walk(ledger, commission.id, "working")
+    first = await ledger.run_of(commission.id)
+    await _walk(ledger, commission.id, "failed")
+    await _walk(ledger, commission.id, "working")
+    second = await ledger.run_of(commission.id)
+    assert first is not None and second is not None and second != first
+    before = [(event.seq, event.type) for event in await ledger.events(commission.id)]
+
+    late = await ledger.transition(commission.id, "cancelled", reason="stopped", outbox=[("result", {"x": 1})], only_run=first)
+    # Nothing of it is written: neither the move nor its report, nor that it was refused.
+    assert (late.applied, late.refusal, late.commission.status, late.outbox_ids) == (False, ANOTHER_RUN_REFUSAL, "working", ())
+    assert [(event.seq, event.type) for event in await ledger.events(commission.id)] == before
+    assert await ledger.outbox_pending() == []
+
+    assert (await ledger.transition(commission.id, "cancelled", reason="stopped", only_run=second)).applied
+    # Over by now, the run that is meant is told from another all the same.
+    again = [await ledger.transition(commission.id, "cancelled", only_run=run) for run in (first, second)]
+    assert [each.refusal for each in again] == [ANOTHER_RUN_REFUSAL, "already cancelled"]
 
 
 async def test_transition_records_times_reason_and_fields(ledger):
@@ -442,11 +465,15 @@ async def test_there_is_no_other_way_to_write_a_status():
     # The source must hold exactly one UPDATE that can write the status column:
     # the one inside the transition. ``update`` builds its SET list from
     # validated names, which exclude it.
-    import inspect
+    from pathlib import Path
 
     from nekopower.host import ledger as module
 
-    source = inspect.getsource(module)
+    assert module.__file__ is not None
+    pkg_dir = Path(module.__file__).resolve().parent
+    py_files = sorted(pkg_dir.glob("*.py"))
+    assert py_files, f"no source files found under {pkg_dir}"
+    source = "\n".join(path.read_text(encoding="utf-8") for path in py_files)
     # A third one gives the commissions of an earlier build their sessions,
     # and names the one column it writes. A fourth notes that a commission
     # rests, and a fifth takes that back; each names the two it writes. So
@@ -999,7 +1026,7 @@ async def test_a_ledger_made_before_a_column_was_added_is_given_it_when_it_is_op
         columns = [row[1] for row in conn.execute("PRAGMA table_info(commissions)")]
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     conn.close()
-    assert columns.count("session_dir") == 1 and version == 20
+    assert columns.count("session_dir") == 1 and version == 24
     # It has every column a new ledger has. A column put into the table and the commission but left out of
     # ``_ADDED_COLUMNS`` shows here: the ledgers there are could then no longer be read.
     from nekopower.host.ledger import _COMMISSION_COLUMNS
@@ -1424,7 +1451,7 @@ async def test_commissions_of_an_earlier_build_are_given_the_sessions_they_had(t
         before = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     conn.close()
-    assert version == 20
+    assert version == 24
     again = Ledger(path)
     try:
         await again.open()
@@ -1647,6 +1674,6 @@ async def test_a_ledger_with_sessions_of_the_build_before_gets_the_new_columns_a
         await second.close()
     conn = sqlite3.connect(path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 20
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 24
     finally:
         conn.close()

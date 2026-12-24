@@ -19,6 +19,16 @@ from main_routers.shared_state import init_shared_state
 
 
 @contextmanager
+def _memory_http_clients(client):
+    """Cover both the shared release/replay client and the separate reload client."""
+    with (
+        patch("utils.internal_http_client.get_internal_http_client", return_value=client),
+        patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=client),
+    ):
+        yield
+
+
+@contextmanager
 def _isolated_sidecar_stores(memory_dir):
     """Swap the three sidecar singletons for FRESH instances.
 
@@ -1848,22 +1858,6 @@ async def test_workshop_request_cancellation_survives_late_resume_failure(monkey
         await operation
 
 
-class _DummyGetRequest:
-    def __init__(self, query_params=None, headers=None):
-        self.query_params = query_params or {}
-        self.headers = headers or {}
-
-
-class _FakeTranslationService:
-    async def translate_dict(self, data, target_lang, fields_to_translate=None):
-        result = dict(data)
-        for field in fields_to_translate or []:
-            value = result.get(field)
-            if isinstance(value, str) and value:
-                result[field] = f"{target_lang}:{value}"
-        return result
-
-
 @pytest.mark.unit
 def test_character_router_profile_name_validation_maps_dot_error_codes():
     router_module = reload_module("main_routers.characters_router.crud")
@@ -2415,7 +2409,7 @@ async def test_character_management_and_recent_save_regression():
             fake_client.__aexit__.return_value = False
             fake_client.post.return_value = fake_response
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client):
+            with _memory_http_clients(fake_client):
                 add_result = await characters_router_module.add_catgirl(
                     _DummyRequest({"档案名": "测试角色"})
                 )
@@ -2548,7 +2542,7 @@ async def test_character_management_and_recent_save_regression():
                 assert recent_path.read_bytes() == original_recent
             numeric_session_path.write_bytes(original_session)
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client):
+            with _memory_http_clients(fake_client):
                 delete_result = await characters_router_module.delete_catgirl("测试角色")
             assert delete_result["success"] is True
             assert "测试角色" not in cm.load_characters().get("猫娘", {})
@@ -2813,68 +2807,13 @@ async def test_character_read_endpoints_disable_caching():
 
             characters_router_module = reload_module("main_routers.characters_router.crud")
 
-            characters_response = await characters_router_module.get_characters(
-                _DummyGetRequest(headers={"Accept-Language": "zh-CN"})
-            )
+            characters_response = await characters_router_module.get_characters()
             current_response = await characters_router_module.get_current_catgirl()
 
             assert characters_response.headers["Cache-Control"] == "no-store, no-cache, must-revalidate, max-age=0"
             assert characters_response.headers["Pragma"] == "no-cache"
             assert current_response.headers["Cache-Control"] == "no-store, no-cache, must-revalidate, max-age=0"
             assert current_response.headers["Pragma"] == "no-cache"
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_get_characters_preserves_profile_names_when_translating_display_fields():
-    with TemporaryDirectory() as td:
-        cm = _make_config_manager(Path(td))
-        bootstrap_local_cloudsave_environment(cm)
-        characters = cm.load_characters()
-        characters["主人"] = {"档案名": "主人原名", "昵称": "主人昵称"}
-        characters["猫娘"] = {
-            "猫娘原名": {
-                "档案名": "猫娘原名",
-                "昵称": "猫娘昵称",
-                "性别": "女",
-            }
-        }
-        characters["当前猫娘"] = "猫娘原名"
-        cm.save_characters(characters)
-
-        async def _noop_init():
-            return None
-
-        async def _noop_any(*args, **kwargs):
-            return None
-
-        with patch("utils.config_manager._config_manager", cm), patch(
-            "utils.language_utils.get_translation_service",
-            return_value=_FakeTranslationService(),
-        ):
-            init_shared_state(
-                role_state={},
-                steamworks=None,
-                templates=None,
-                config_manager=cm,
-                initialize_character_data=_noop_init,
-                switch_current_catgirl_fast=_noop_any,
-                init_one_catgirl=_noop_any,
-                remove_one_catgirl=_noop_any,
-            )
-
-            characters_router_module = reload_module("main_routers.characters_router.crud")
-            response = await characters_router_module.get_characters(
-                _DummyGetRequest(headers={"Accept-Language": "en-US"})
-            )
-            payload = json.loads(response.body.decode("utf-8"))
-
-            assert payload["主人"]["档案名"] == "主人原名"
-            assert payload["主人"]["昵称"] == "en:主人昵称"
-            assert "猫娘原名" in payload["猫娘"]
-            assert payload["猫娘"]["猫娘原名"]["档案名"] == "猫娘原名"
-            assert payload["猫娘"]["猫娘原名"]["昵称"] == "en:猫娘昵称"
-            assert payload["猫娘"]["猫娘原名"]["性别"] == "en:女"
 
 
 @pytest.mark.unit
@@ -3024,7 +2963,7 @@ async def test_rename_catgirl_moves_runtime_and_legacy_memory_storage(monkeypatc
             fake_client.__aexit__.return_value = False
             fake_client.post.return_value = fake_response
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client):
+            with _memory_http_clients(fake_client):
                 add_result = await characters_router_module.add_catgirl(
                     _DummyRequest({"档案名": "旧角色"})
                 )
@@ -3100,7 +3039,7 @@ async def test_rename_catgirl_moves_runtime_and_legacy_memory_storage(monkeypatc
 
             outbox_replay = AsyncMock(side_effect=record_replay)
             with (
-                patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client),
+                _memory_http_clients(fake_client),
                 patch.object(characters_router_module, "get_session_manager", return_value=sessions),
                 patch.object(characters_router_module, "finalize_character_recent_rename", record_finalize),
                 patch.object(characters_router_module, "notify_memory_server_outbox_replay", outbox_replay),
@@ -3391,7 +3330,7 @@ async def test_rename_catgirl_rolls_back_memory_and_suppresses_switch_notice_on_
             fake_client.__aexit__.return_value = False
             fake_client.post.return_value = fake_response
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client):
+            with _memory_http_clients(fake_client):
                 add_result = await characters_router_module.add_catgirl(
                     _DummyRequest({"档案名": "旧角色"})
                 )
@@ -3428,7 +3367,7 @@ async def test_rename_catgirl_rolls_back_memory_and_suppresses_switch_notice_on_
                     bypass_write_fence=bypass_write_fence,
                 )
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client), patch.object(
+            with _memory_http_clients(fake_client), patch.object(
                 cm,
                 "save_characters",
                 side_effect=_fail_primary_save,
@@ -3497,7 +3436,7 @@ async def test_rename_catgirl_returns_503_and_keeps_disk_unchanged_when_memory_r
             fake_client.__aexit__.return_value = False
             fake_client.post.return_value = fake_response
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client):
+            with _memory_http_clients(fake_client):
                 add_result = await characters_router_module.add_catgirl(
                     _DummyRequest({"档案名": "旧角色"})
                 )
@@ -3769,6 +3708,7 @@ async def test_workshop_sync_imports_legacy_dotted_name_but_rejects_unsafe_names
             reload_memory.assert_awaited_once_with(
                 reason="创意工坊角色卡同步",
                 resume_derived_task_names=["N.E.K.O"],
+                workshop_publication_uids={"N.E.K.O": current_catgirls["N.E.K.O"]["_reserved"]["character_uid"]},
             )
 
 
@@ -3815,7 +3755,7 @@ async def test_deleted_workshop_character_casefold_variant_is_not_restored_by_st
             fake_client.__aexit__.return_value = False
             fake_client.post.return_value = fake_response
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client):
+            with _memory_http_clients(fake_client):
                 delete_result = await characters_router_module.delete_catgirl("N.E.K.O")
             assert delete_result["success"] is True
             assert "N.E.K.O" not in cm.load_characters().get("猫娘", {})
@@ -3967,7 +3907,7 @@ async def test_delete_catgirl_skips_tombstone_state_when_cloudsave_local_state_i
 
             monkeypatch.setenv(CLOUDSAVE_DISABLED_ENV, "local_state_unavailable")
             with (
-                patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client),
+                _memory_http_clients(fake_client),
                 patch.object(
                     cm,
                     "load_character_tombstones_state",
@@ -5590,7 +5530,7 @@ async def test_delete_catgirl_returns_error_when_memory_cleanup_fails():
             fake_client.post.return_value = fake_response
 
             with (
-                patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client),
+                _memory_http_clients(fake_client),
                 patch(
                     "main_routers.characters_router.crud.delete_character_memory_storage",
                     side_effect=OSError("time_indexed.db is locked"),
@@ -5741,7 +5681,7 @@ async def test_delete_catgirl_rolls_back_tombstone_and_memory_when_persist_failu
                     bypass_write_fence=bypass_write_fence,
                 )
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client), patch.object(
+            with _memory_http_clients(fake_client), patch.object(
                 cm,
                 "save_characters",
                 side_effect=_fail_primary_save,
@@ -5845,7 +5785,7 @@ async def test_delete_catgirl_erases_quarantined_public_archives_inside_snapshot
                     bypass_write_fence=bypass_write_fence,
                 )
 
-            with patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client), patch.object(
+            with _memory_http_clients(fake_client), patch.object(
                 cm,
                 "save_characters",
                 side_effect=_save_characters,
@@ -6301,6 +6241,8 @@ async def test_synced_delete_cancel_during_successful_finalize_publishes_fallbac
     assert name not in stored["猫娘"]
     socket.send_text.assert_awaited_once()
     frame = json.loads(socket.send_text.await_args.args[0])
+    assert list(frame) == ["type", "old_catgirl", "new_catgirl", "switch_revision"]
+    assert frame["type"] == "catgirl_switched"
     assert (frame["old_catgirl"], frame["new_catgirl"]) == (name, fallback)
     assert frame["switch_revision"] == crud._catgirl_switch_revision > 71
     assert crud._catgirl_switch_revision_target == fallback
@@ -6482,6 +6424,8 @@ async def test_current_rename_cancel_after_finalize_notifies_all_pages_before_pr
         for socket in (old_socket, watcher_socket, reconnected_watcher_socket):
             socket.send_text.assert_awaited_once()
             frame = json.loads(socket.send_text.await_args.args[0])
+            assert list(frame) == ["type", "new_catgirl", "old_catgirl", "switch_revision"]
+            assert frame["type"] == "catgirl_switched"
             assert (frame["old_catgirl"], frame["new_catgirl"]) == ("Old", "New")
             assert frame["switch_revision"] == crud._catgirl_switch_revision
 
@@ -6958,9 +6902,9 @@ def test_timeindexed_engine_init_failure_disposes_engine_and_clears_temp_cache(m
         monkeypatch.setattr("memory.timeindex.create_engine", lambda _connection_string: created_engine)
 
         manager = TimeIndexedMemory(recent_history_manager=None)
-        monkeypatch.setattr(manager, "_assert_timeindex_writable", lambda _lanlan_name: None)
+        monkeypatch.setattr(manager, "_assert_timeindex_writable", lambda _character_name: None)
 
-        def _explode_after_cache(_engine, _connection_string, _lanlan_name):
+        def _explode_after_cache(_engine, _connection_string, _character_name):
             SQLChatMessageHistory._engine_cache[_connection_string] = cached_engine
             raise RuntimeError("force init failure")
 
@@ -7004,16 +6948,16 @@ def test_timeindexed_readonly_open_still_runs_writable_bootstrap_on_first_write(
     monkeypatch.setattr("memory.timeindex.create_engine", lambda _connection_string: created_engines.pop(0))
 
     manager = TimeIndexedMemory(recent_history_manager=None)
-    monkeypatch.setattr(manager, "_assert_timeindex_writable", lambda _lanlan_name: None)
+    monkeypatch.setattr(manager, "_assert_timeindex_writable", lambda _character_name: None)
     monkeypatch.setattr(
         manager,
         "_ensure_tables_exist_with",
-        lambda _engine, _connection_string, _lanlan_name: ensure_calls.append((_lanlan_name, _engine)),
+        lambda _engine, _connection_string, _character_name: ensure_calls.append((_character_name, _engine)),
     )
     monkeypatch.setattr(
         manager,
         "_check_and_migrate_schema",
-        lambda _engine, _lanlan_name: migrate_calls.append((_lanlan_name, _engine)),
+        lambda _engine, _character_name: migrate_calls.append((_character_name, _engine)),
     )
 
     assert manager._ensure_engine_exists("测试角色", db_path=str(db_path), readonly=True) is True
@@ -7082,16 +7026,16 @@ def test_timeindexed_dispose_and_rebuild_when_memory_dir_drifts(monkeypatch, tmp
     )
 
     manager = TimeIndexedMemory(recent_history_manager=None)
-    monkeypatch.setattr(manager, "_assert_timeindex_writable", lambda _lanlan_name: None)
+    monkeypatch.setattr(manager, "_assert_timeindex_writable", lambda _character_name: None)
     monkeypatch.setattr(
         manager,
         "_ensure_tables_exist_with",
-        lambda _engine, _connection_string, _lanlan_name: ensure_calls.append((_lanlan_name, _engine)),
+        lambda _engine, _connection_string, _character_name: ensure_calls.append((_character_name, _engine)),
     )
     monkeypatch.setattr(
         manager,
         "_check_and_migrate_schema",
-        lambda _engine, _lanlan_name: migrate_calls.append((_lanlan_name, _engine)),
+        lambda _engine, _character_name: migrate_calls.append((_character_name, _engine)),
     )
 
     # First initialization resolves old_db_path through time_store and caches the engine.
@@ -7148,16 +7092,16 @@ def test_timeindexed_short_circuits_when_memory_dir_unchanged(monkeypatch, tmp_p
     monkeypatch.setattr("memory.timeindex.create_engine", _fake_create_engine)
 
     manager = TimeIndexedMemory(recent_history_manager=None)
-    monkeypatch.setattr(manager, "_assert_timeindex_writable", lambda _lanlan_name: None)
+    monkeypatch.setattr(manager, "_assert_timeindex_writable", lambda _character_name: None)
     monkeypatch.setattr(
         manager,
         "_ensure_tables_exist_with",
-        lambda _engine, _connection_string, _lanlan_name: ensure_calls.append(_lanlan_name),
+        lambda _engine, _connection_string, _character_name: ensure_calls.append(_character_name),
     )
     monkeypatch.setattr(
         manager,
         "_check_and_migrate_schema",
-        lambda _engine, _lanlan_name: migrate_calls.append(_lanlan_name),
+        lambda _engine, _character_name: migrate_calls.append(_character_name),
     )
 
     assert manager._ensure_engine_exists("测试角色") is True

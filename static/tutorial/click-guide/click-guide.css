@@ -1,4 +1,4 @@
-.click-guide-layer { position: fixed; inset: 0; z-index: 2147483000; pointer-events: none; font-family: system-ui, sans-serif; color: #382b22; }
+.click-guide-layer { position: fixed; inset: 0; z-index: 2147483000; pointer-events: none; }
 .click-guide-mask-visual { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .click-guide-mask { position: fixed; background: transparent; pointer-events: auto; touch-action: none; }
 .click-guide-highlight.yui-guide-spotlight-frame { transition: none; animation: none !important; }
@@ -19,25 +19,20 @@
 @keyframes click-guide-cursor-float { 0%, 100% { transform: translate(0, 0); } 50% { transform: translate(-5px, -4px); } }
 @keyframes click-guide-cursor-default { 0%, 69% { opacity: 1; } 70%, 80% { opacity: 0; } 81%, 100% { opacity: 1; } }
 @keyframes click-guide-cursor-click { 0%, 69% { opacity: 0; } 70%, 80% { opacity: 1; } 81%, 100% { opacity: 0; } }
-.click-guide-card { position: fixed; z-index: 2; box-sizing: border-box; width: min(360px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; padding: 18px 20px 18px; background-color: #fff8f2; background-image: linear-gradient(160deg, rgba(255, 252, 248, .65), rgba(255, 244, 235, .65)), url('/static/assets/tutorial/click-guide/card-background.png'); background-position: center; background-size: cover; background-repeat: no-repeat; border-radius: 14px; box-shadow: 0 20px 52px rgba(58, 42, 30, .2), 0 8px 22px rgba(58, 42, 30, .12); pointer-events: auto; line-height: 1.6; scrollbar-gutter: stable; }
-.click-guide-card h2 { font-size: 19px; line-height: 1.35; color: #382b22; margin: 8px 0; }
-.click-guide-card p { font-size: 14px; margin: 8px 0 16px; white-space: pre-line; overflow-wrap: anywhere; }
-.click-guide-progress { display: inline-flex; align-items: center; min-height: 23px; padding: 2px 9px; border-radius: 999px; background: rgba(47, 131, 255, .13); color: #2f83ff; font-size: 12px; font-weight: 700; }
-.click-guide-status { color: #a65620; }
+/* 引导卡片：样式库的小弹窗（.nk-popup），这里只管位置、宽度和她趴在上沿的那张图。
+   有的页面里 neko-ui.css 排在这份后面，所以写成两个类名，免得定位被盖掉 */
+.click-guide-card.nk-popup { position: fixed; z-index: 2; width: min(372px, calc(100vw - 24px)); max-height: calc(100vh - 24px); pointer-events: auto; }
+.click-guide-card p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.click-guide-progress { flex: none; max-width: 45%; color: var(--nk-ink-2); font: var(--nk-type-value); letter-spacing: .06em; text-align: right; }
+.click-guide-section { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.click-guide-card .click-guide-status { margin-top: 8px; color: var(--nk-warn); font: var(--nk-type-hint); }
 .click-guide-status:empty { display: none; }
-.click-guide-actions { display: flex; gap: 10px; justify-content: space-between; flex-wrap: wrap; }
-.click-guide-actions button { font: inherit; font-size: 13px; border: 1px solid rgba(47, 131, 255, .3); border-radius: 10px; background: rgba(255, 255, 255, .6); color: #4b5b70; padding: 9px 14px; cursor: pointer; min-height: 40px; }
-.click-guide-actions .click-guide-next { color: #fff; background: #2f83ff; border-color: #2f83ff; font-weight: 700; }
-.click-guide-actions button:disabled { opacity: .45; cursor: default; }
-.click-guide-actions button:focus-visible { outline: 3px solid #2f83ff; outline-offset: 2px; }
-.click-guide-choice { inset: 0; position: fixed; background: #080d19b8; display: grid; place-items: center; z-index: 2147483000; }
-.click-guide-choice .click-guide-card { position: relative; }
+.click-guide-actions > .click-guide-skip { order: -1; margin-inline: -8px auto; }
+/* 开头那一步：她托腮趴在卡片上沿。图高 118，底下 32 藏在卡片后面（和离开挽留弹窗同一种趴法）；只是装饰，不拦点击 */
+.click-guide-card.has-lean::after { content: ""; position: absolute; right: 20px; bottom: 100%; width: 112px; height: 86px; background: url('/static/assets/ui/yui-lean.png') top / 112px auto no-repeat; pointer-events: none; }
+.click-guide-choice { inset: 0; position: fixed; background: var(--nk-scrim); display: grid; place-items: center; z-index: 2147483000; }
+.click-guide-choice > .click-guide-card.nk-popup { position: relative; }
 .click-guide-hidden-control { visibility: hidden !important; pointer-events: none !important; }
-.click-guide-window-return { position: fixed; right: 20px; bottom: 20px; z-index: 2147483001; }
-html[data-theme='dark'] .click-guide-card, html.dark .click-guide-card { background-color: #141b26; background-image: linear-gradient(160deg, rgba(20, 27, 38, .65), rgba(27, 36, 51, .65)), url('/static/assets/tutorial/click-guide/card-background.png'); color: #f4f7fb; }
-html[data-theme='dark'] .click-guide-card h2, html.dark .click-guide-card h2 { color: #f4f7fb; }
-html[data-theme='dark'] .click-guide-progress, html.dark .click-guide-progress { color: #b8dcff; background: rgba(15, 35, 60, .85); }
-html[data-theme='dark'] .click-guide-actions button, html.dark .click-guide-actions button { background: rgba(255, 255, 255, .06); color: #d9e4f2; }
-html[data-theme='dark'] .click-guide-actions .click-guide-next, html.dark .click-guide-actions .click-guide-next { background: #68b7ff; border-color: #68b7ff; color: #142236; }
+.click-guide-card.click-guide-window-return { right: 20px; bottom: 20px; z-index: 2147483001; }
 @media (prefers-reduced-motion: reduce) { .click-guide-highlight, .click-guide-ghost-cursor, .click-guide-ghost-cursor::before, .click-guide-ghost-cursor::after { animation: none; }
   .click-guide-highlight.yui-guide-spotlight-frame.animate-focus { transition: none; } }

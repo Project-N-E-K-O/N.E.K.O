@@ -103,8 +103,9 @@ __import__(
     __name__,
     {
         "_LLM_RETRY_ERROR_TYPES": "_shared",
-        "_GENAI_AVAILABLE": "_genai_support",
-        "_genai": "_genai_support",
-        "_genai_types": "_genai_support",
     },
 )
+__import__(
+    "utils.llm_client.genai_support",
+    fromlist=["_install_genai_state_proxy"],
+)._install_genai_state_proxy(__name__)

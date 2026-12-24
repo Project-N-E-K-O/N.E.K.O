@@ -27,10 +27,22 @@
         "handling": "Change signature (inode, size, mtime) of the files the one-off in-game cleanup works on, to notice a writer in between; never compared with 'now'."
       }
     },
+    "app/memory_server/long_term_sync.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Change signature of the memory views while a blocked sync deletion waits for the user; never compared with 'now'. Long-term sync has no binding in a sandbox anyway."
+      }
+    },
     "memory/_embeddings/resources.py": {
       "file_mtime": {
         "count": 2,
         "handling": "Change signature of the model files (compared with an earlier stat of the same file, never with 'now')."
+      }
+    },
+    "memory/analytics/export.py": {
+      "file_mtime": {
+        "count": 3,
+        "handling": "Keepsake export compares directory identity and file revisions before and during reads. These timestamps detect replacement or modification and are never compared with the simulated clock."
       }
     },
     "memory/analytics/snapshots.py": {

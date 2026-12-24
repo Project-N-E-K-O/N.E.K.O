@@ -93,7 +93,8 @@ def test_card_maker_embed_fixes_vrm_mmd_and_pngtuber_without_scanning_live2d() -
     assert "if (!embed) {" in vrm_core
     assert "if (!embed && !hasSavedRotation" in vrm_core
     assert "window.mmdManager.loadModel(modelPath, { embed: isEmbedMode })" in script
-    assert "await loadMMDIdlePoseForEmbed(window.mmdManager);" in script
+    assert "await loadMMDModel(cfg.model_path, cfg.mmd_idle_animation);" in script
+    assert "await loadMMDIdleAnimation(window.mmdManager, idleAnimation);" in script
     assert "mgr.pauseAnimation?.();" in script
     assert "const embed = options.embed === true;" in mmd_core
     assert "if (!embed) {\n                await this._restoreUserPreferences(mmd, modelUrl);" in mmd_core
@@ -197,4 +198,4 @@ def test_template_versioned_static_assets_are_tracked() -> None:
     assert ROOT / "static/js/card_maker_embed_bootstrap.js" in referenced_paths
     assert ROOT / "static/js/card_maker_embed_layout.js" in referenced_paths
     assert referenced_paths <= tracked_paths
-    assert ROOT / "static/app/app-chat.js" in tracked_paths
+    assert ROOT / "static/dist/app-shell/neko-pet-shell.iife.js" in tracked_paths

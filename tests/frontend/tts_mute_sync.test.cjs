@@ -4,23 +4,23 @@
 // The backend field behind POST /api/config/tts_mute is the same one the AI Service
 // page's "disable speech" switch writes. So the volume control only undoes what it
 // turned off itself, and never treats that switch as "muted" on its own.
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 
-const root = path.resolve(__dirname, '../..');
-const source = fs.readFileSync(path.join(root, 'static/app/app-audio-playback.js'), 'utf8');
+const { readMigratedPartSource } = require('../../static/app-part-test-utils.cjs');
+const legacyPath = 'static/app/app-audio-playback.js';
+const source = flatDomainScript(legacyPath);
 
-function extractFunction(name) {
-    const start = source.indexOf('function ' + name + '(');
+function extractFunction(name, sourceText = source) {
+    const start = sourceText.indexOf('function ' + name + '(');
     assert.ok(start >= 0, name + ' must exist');
     let depth = 0;
-    for (let i = source.indexOf('{', start); i < source.length; i += 1) {
-        if (source[i] === '{') depth += 1;
-        else if (source[i] === '}') {
+    for (let i = sourceText.indexOf('{', start); i < sourceText.length; i += 1) {
+        if (sourceText[i] === '{') depth += 1;
+        else if (sourceText[i] === '}') {
             depth -= 1;
-            if (depth === 0) return source.slice(start, i + 1);
+            if (depth === 0) return sourceText.slice(start, i + 1);
         }
     }
     throw new Error('unbalanced braces in ' + name);
@@ -186,9 +186,10 @@ test('another window unmuting while the mute is still out gets synthesis restore
 
 test('the voice channel reports only settled changes, and silence means muted or zero', () => {
     // Dragging sends previews (not persisted); only a release or the mute button settles.
-    const channel = extractFunction('createVolumeChannel');
+    const raw = readMigratedPartSource(legacyPath);
+    const channel = extractFunction('createVolumeChannel', raw);
     assert.match(channel, /if \(persist !== false\) settled\(\);/);
     assert.match(channel, /isSilent: function \(\) \{ return S\[spec\.mutedField\] === true \|\| !\(S\[spec\.volumeField\] > 0\); \}/);
-    assert.ok(source.includes("onSettled: function () { syncTtsMute(); }"));
-    assert.ok(source.includes("var TTS_MUTE_ENDPOINT = '/api/config/tts_mute';"));
+    assert.ok(raw.includes("onSettled: function () { syncTtsMute(); }"));
+    assert.ok(raw.includes("var TTS_MUTE_ENDPOINT = '/api/config/tts_mute';"));
 });

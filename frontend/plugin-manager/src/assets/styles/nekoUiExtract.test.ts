@@ -7,13 +7,17 @@ import { Linter } from 'eslint'
 import { afterEach, describe, expect, it } from 'vitest'
 import nekoUiScript from '../../../../../static/neko-ui.js?raw'
 import {
+  extractNekoUiAgency,
   extractNekoUiBlackgold,
   extractNekoUiCore,
   extractNekoUiFloatbarScript,
+  extractNekoUiIconMotion,
   extractNekoUiPaw,
   NEKO_UI_FLOATBAR_SCRIPT_SECTION,
+  REQUIRED_AGENCY_TOKENS,
   REQUIRED_BLACKGOLD_TOKENS,
   REQUIRED_CONTRACT_TOKENS,
+  REQUIRED_ICON_MOTION_TOKENS,
   REQUIRED_PAW_TOKENS,
 } from './nekoUiExtract.mjs'
 
@@ -36,6 +40,22 @@ describe('extractNekoUiCore', () => {
     expect(extracted).not.toContain('--nk-paw-mask:')
   })
 
+  it('slices what only the agency draws into a sheet of its own, and keeps it off the first screen', () => {
+    const agency = extractNekoUiAgency(source)
+    for (const token of REQUIRED_AGENCY_TOKENS) expect(agency).toContain(token)
+    expect((agency.match(/\{/g) ?? []).length).toBe((agency.match(/\}/g) ?? []).length)
+    // Every language has her round hand, both themes their own colors.
+    expect(agency).toMatch(/:lang\(ko\) \{ --nk-font-voice-round:/)
+    expect(agency.match(/--nk-cat-1:/g)).toHaveLength(2)
+    const core = extractNekoUiCore(source)
+    expect(core).toContain('.nk-quietlink--sm')
+    // The chat window's yarn ball is no part of the console, wherever its variables stand.
+    expect(core).not.toMatch(/--nk-(?:t-)?(?:hang|yarn)/)
+    // Nor is its night look, the chart of stars.
+    expect(core).not.toContain('--nk-chart')
+    for (const only of ['--nk-cat-1:', '.nk-fam', '.nk-ktag', '.nk-diff', '.nk-guide', '--nk-font-voice-round']) expect(core).not.toContain(only)
+  })
+
   it('extracts blackgold overrides cleanly for on-demand loading', () => {
     const blackgold = extractNekoUiBlackgold(source)
     for (const token of REQUIRED_BLACKGOLD_TOKENS) {
@@ -49,6 +69,20 @@ describe('extractNekoUiCore', () => {
     for (const token of REQUIRED_PAW_TOKENS) {
       expect(paw).toContain(token)
     }
+  })
+
+  it('keeps the icon motion off the first screen, in a sheet of its own with only icon rules', () => {
+    const core = extractNekoUiCore(source)
+    const motion = extractNekoUiIconMotion(source)
+    for (const token of REQUIRED_ICON_MOTION_TOKENS) {
+      expect(motion).toContain(token)
+      expect(core).not.toContain(token)
+    }
+    // the icons at rest stay on the first screen
+    expect(core).toContain('.nk-icon--entry .nk-i-cut')
+    expect(motion).not.toContain('.nk-sticker')
+    expect(motion).not.toContain('.nk-page')
+    expect(core).not.toContain('.nk-sticker')
   })
 
   it('prunes main-window-only sections that belong outside plugin-manager', () => {
@@ -177,6 +211,9 @@ describe('extractNekoUiFloatbarScript', () => {
   it('carries the hover scroll of text cut off by an ellipsis', () => {
     const script = extractNekoUiFloatbarScript(nekoUiScript)
     expect(script).toContain('function installHoverScroll()')
+    // the marks the console's own markup uses: it has no window.NekoUI to call
+    expect(script).toContain("'data-nk-hover-row'")
+    expect(script).toContain("'data-nk-hover-line'")
     expect(() => extractNekoUiFloatbarScript(nekoUiScript.replace(/\n\s*installHoverScroll\(\);\n/, '\n'))).toThrow(
       /missing required symbol: installHoverScroll\(\);/,
     )

@@ -6,9 +6,11 @@ the value changes, and the components keep their look when the page ships a
 global rule aimed at every range input (dark-mode.css has one).
 """
 
+import io
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from playwright.sync_api import Page
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1460,6 +1462,194 @@ def test_hover_scroll_survives_a_blur_elsewhere_and_a_ticking_number(page: Page)
     page.evaluate("() => { document.getElementById('clip').textContent = 'Now something rather long again'; }")
     page.wait_for_timeout(600)
     assert page.evaluate(moved) > 5
+
+
+@pytest.mark.frontend
+def test_text_cut_off_by_a_pixel_scrolls_and_text_that_fits_never_moves(page: Page) -> None:
+    # An ellipsis that shows up must be readable by scrolling, even when only a pixel is missing.
+    # Widths are fractional in real layouts: a box the text just fits must stay still.
+    _install(page)
+    page.evaluate(
+        """() => {
+            const cut = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:13px/20px sans-serif;';
+            const host = document.getElementById('host');
+            host.innerHTML = '<span id="probe" style="font:13px/20px sans-serif;white-space:nowrap">Voice recognition model</span>';
+            const width = document.getElementById('probe').getBoundingClientRect().width;
+            const add = (id, room, marquee) => {
+                const el = document.createElement('div');
+                el.id = id;
+                el.style.cssText = cut + 'width:' + (width + room) + 'px';
+                el.textContent = 'Voice recognition model';
+                host.appendChild(el);
+                if (marquee) NekoUI.attachMarquee(el);
+            };
+            [-2, 0, 0.1, 0.5, 0.9].forEach((room, index) => { add('auto' + index, room, false); add('own' + index, room, true); });
+        }"""
+    )
+    read = """(id) => {
+        const el = document.getElementById(id);
+        const style = getComputedStyle(el);
+        return { moved: el.scrollLeft - parseFloat(style.textIndent), ellipsis: style.textOverflow };
+    }"""
+    for kind in ("auto", "own"):
+        for index in range(5):
+            page.hover(f"#{kind}{index}")
+            page.wait_for_timeout(1700 if index == 0 else 350)
+            state = page.evaluate(read, f"{kind}{index}")
+            if index == 0:
+                # Only as far as it takes, not a jump of a finger's width for two pixels.
+                assert 1 < state["moved"] < 8 and state["ellipsis"] == "clip", kind
+            else:
+                assert state == {"moved": 0, "ellipsis": "ellipsis"}, (kind, index)
+
+
+FADE = r"""(id) => {
+    const el = document.getElementById(id);
+    const style = getComputedStyle(el);
+    const image = style.maskImage !== 'none' ? style.maskImage : style.backgroundImage;
+    // the right end reads "calc(100% - 10px)", and plain "100%" once nothing is hidden there
+    const ink = '(?:rgb\\([^)]*\\)|currentcolor)';
+    const px = new RegExp(ink + ' ([\\d.]+)px, ' + ink + ' (?:calc\\(100% - ([\\d.]+)px\\)|100%)').exec(image);
+    return {
+        moved: el.scrollLeft - parseFloat(style.textIndent), clips: style.overflowX,
+        way: style.maskImage !== 'none' ? 'mask' : style.backgroundImage !== 'none' ? 'ink' : '',
+        left: px ? parseFloat(px[1]) : null, right: px ? parseFloat(px[2] || 0) : null, image,
+        inline: Object.fromEntries([...el.style].map((key) => [key, el.style.getPropertyValue(key)])),
+    };
+}"""
+
+
+@pytest.mark.frontend
+def test_scrolling_text_fades_at_the_edges_it_is_hidden_behind_and_only_while_it_scrolls(page: Page) -> None:
+    _install(page)
+    name = "A name that is clearly too long for the box it is in"
+    page.evaluate(
+        """(name) => {
+            const cut = 'width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:13px/20px sans-serif;';
+            document.getElementById('host').innerHTML = `
+                <div id="plain" style="${cut}">${name}</div>
+                <div id="pill" style="${cut}background:#fde;border:1px solid #c69;border-radius:12px;padding:0 10px">${name}</div>
+                <div id="face" style="${cut}background:#fde">&#x1F431; ${name}</div>
+                <div id="path" style="${cut}direction:rtl">C:/projects/a-rather-long-folder/plugin</div>
+                <span id="own" style="font:13px/20px sans-serif">${name}</span>`;
+            NekoUI.attachMarquee(document.getElementById('own'));
+        }""",
+        name,
+    )
+    for target, way in (("plain", "mask"), ("pill", "ink"), ("own", "mask")):
+        idle = page.evaluate(FADE, target)
+        assert idle["way"] == "", target
+        page.hover(f"#{target}")
+        page.wait_for_timeout(450)
+        middle = page.evaluate(FADE, target)
+        assert (middle["way"], middle["left"], middle["right"]) == (way, 10, 10), target
+        # Letters filled with a gradient are painted where they would be unscrolled: they may only move by indent.
+        assert middle["moved"] > 10 and (way == "mask" or middle["clips"] == "clip"), target
+        page.wait_for_timeout(2600)
+        end = page.evaluate(FADE, target)
+        assert (end["left"], end["right"]) == (10, 0), target
+        page.mouse.move(2, 2)
+        page.wait_for_timeout(100)
+        assert page.evaluate(FADE, target) == idle, target
+    # Filling the letters with a gradient would turn an emoji into a blot: it goes without.
+    page.hover("#face")
+    page.wait_for_timeout(700)
+    assert page.evaluate(FADE, "face")["way"] == ""
+    # Laid out right to left the start is on the right.
+    page.hover("#path")
+    page.wait_for_function("() => document.getElementById('path').scrollLeft < -20")
+    path = page.evaluate(FADE, "path")
+    assert path["left"] == 10 and path["right"] == 10
+    page.wait_for_timeout(2500)
+    path = page.evaluate(FADE, "path")
+    assert path["left"] == 0 and path["right"] == 10
+
+
+@pytest.mark.frontend
+def test_the_fade_does_not_cut_letters_taller_than_their_box(page: Page) -> None:
+    # .nk-capbox trims the box to the capitals: accents and descenders stick out above and below it.
+    _install(page)
+    page.evaluate(
+        """() => {
+            document.getElementById('host').innerHTML = '<div id="row" style="width:160px;padding:12px 0;color:#000"><span class="nk-capbox" style="font:16px sans-serif">gypq gypq gypq gypq gypq gypq gypq gypq</span></div>';
+            NekoUI.attachMarquee(document.querySelector('#row span'), document.getElementById('row'));
+        }"""
+    )
+    box = page.locator("#row span").bounding_box()
+    below = {"x": box["x"] + 20, "y": box["y"] + box["height"] + 1, "width": 120, "height": 4}
+
+    def darkest() -> int:
+        return Image.open(io.BytesIO(page.screenshot(clip=below))).convert("L").getextrema()[0]
+
+    assert darkest() < 120
+    page.hover("#row")
+    page.wait_for_timeout(600)
+    assert page.evaluate("() => getComputedStyle(document.querySelector('#row span')).maskImage") != "none"
+    assert darkest() < 120
+
+
+@pytest.mark.frontend
+def test_a_marked_card_scrolls_its_name_and_a_two_line_name_becomes_one_line(page: Page) -> None:
+    _install(page)
+    page.evaluate(
+        """() => {
+            const cut = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+            const name = 'A familiar with quite a long name that does not fit';
+            document.getElementById('host').innerHTML = `
+                <div id="card" data-nk-hover-row=".name" style="width:160px;height:150px;font:13px/20px sans-serif">
+                    <div class="name" style="${cut}">${name}</div>
+                    <div class="about" style="${cut}">What it does, in a sentence that does not fit either</div>
+                    <button>Stop</button>
+                </div>
+                <div style="display:flex;width:220px;font:11px/14px sans-serif">
+                    <button id="tile" style="width:60px;padding:0;text-align:center;font:inherit;flex:none"><i style="display:block;height:30px"></i><span id="label"
+                        data-nk-hover-line style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;text-wrap:balance">A tool with a long name of its own</span></button>
+                    <button style="width:60px;padding:0;font:inherit;flex:none"><i style="display:block;height:30px"></i><span id="fits"
+                        data-nk-hover-line style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden">Paper plane</span></button>
+                </div>
+                <p id="below">below</p>`;
+        }"""
+    )
+    moved = "(selector) => document.querySelector(selector).scrollLeft"
+    boxes = "() => JSON.stringify([...document.querySelectorAll('#host *')].map((el) => { const b = el.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; }))"
+    before = page.evaluate(boxes)
+    # Anywhere in the card, its empty bottom and its button included: the name, and only the name.
+    box = page.locator("#card").bounding_box()
+    page.mouse.move(box["x"] + 100, box["y"] + 140)
+    page.wait_for_timeout(500)
+    assert page.evaluate(moved, "#card .name") > 10 and page.evaluate(moved, "#card .about") == 0
+    page.hover("#card button")
+    page.wait_for_timeout(200)
+    assert page.evaluate(moved, "#card .name") > 20
+    # Right on another cut-off text it is that one's turn.
+    page.hover("#card .about")
+    page.wait_for_timeout(500)
+    assert page.evaluate(moved, "#card .name") == 0 and page.evaluate(moved, "#card .about") > 10
+    # It turns short for a moment while the pointer moves about inside it, then long again: still its turn.
+    about = page.locator("#card .about").inner_html()
+    page.evaluate("() => { document.querySelector('#card .about').innerHTML = '<b>Sav</b><i>ing</i>'; }")
+    page.hover("#card .about i")
+    page.hover("#card .about b")
+    page.evaluate("() => { document.querySelector('#card .about i').textContent = 'ing what it does, in a sentence that does not fit'; }")
+    page.wait_for_timeout(600)
+    assert page.evaluate(moved, "#card .name") == 0 and page.evaluate(moved, "#card .about") > 10
+    page.evaluate("(html) => { document.querySelector('#card .about').innerHTML = html; }", about)
+
+    inline = "() => { const { style } = document.getElementById('label'); return Object.fromEntries([...style].map((key) => [key, style.getPropertyValue(key)])); }"
+    style = page.evaluate(inline)
+    page.hover("#tile")
+    page.wait_for_timeout(600)
+    label = page.evaluate(
+        "() => { const el = document.getElementById('label'); const range = document.createRange(); range.selectNodeContents(el); return { lines: range.getClientRects().length, scroll: el.scrollLeft }; }"
+    )
+    assert label["lines"] == 1 and label["scroll"] > 10
+    assert page.evaluate(boxes) == before
+    page.hover("#fits")
+    page.wait_for_timeout(500)
+    assert page.evaluate("() => getComputedStyle(document.getElementById('fits')).webkitLineClamp") == "2"
+    assert page.evaluate("() => document.getElementById('label').scrollLeft") == 0
+    assert page.evaluate(inline) == style
+    assert page.evaluate(boxes) == before
 
 
 @pytest.mark.frontend

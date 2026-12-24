@@ -19,6 +19,20 @@
 
 主服务所有启动入口开启 Uvicorn 代理头解析，并显式仅信任 `127.0.0.1,::1`，不受 `FORWARDED_ALLOW_IPS=*` 覆盖。桌面本机调试代理报告 XFF 为回环地址时保持可用；同机 HTTP 隧道报告远程地址时，本机账户/资源守卫拒绝。`NEKO_BEHIND_PROXY=1/true/yes` 还会启用更严格的本机资源转发元数据检查；插件原生变更、开发接口、UI push 和 bridge-token 始终拒绝转发元数据。外置代理必须保留真实客户端 XFF 链，不能覆盖成回环地址；不含 XFF、只带 X-Real-IP/Forwarded 的代理不被 Uvicorn 解析为客户端身份，纯 TCP 隧道也无法靠 HTTP 元数据识别，因此远程部署仍须声明并提供实例访问认证。
 
+## 从源码构建前端
+
+在仓库根目录运行以下命令，构建上下文要同时包含根锁文件、五个前端工作区和共享静态资源。两个版本共用相同的前端构建流程。
+
+```sh
+docker build --target frontend-builder -f docker/Dockerfile .
+docker build -f docker/Dockerfile -t neko:latest .
+docker build -f docker/Dockerfile.full -t neko:full .
+```
+
+第一条命令只检查前端，后两条分别构建标准版和完整版。使用 BuildKit。首次安装需要能获取锁文件指定的 npm 包。安装层先复制根清单、根锁文件和五个工作区清单，在 `/src` 执行一次 `npm ci`。改动业务源码可以复用这一层。后续编译关闭网络，在根目录运行 `npm run build`。应用壳、React 聊天与插件管理页都会执行类型检查和构建，插件管理页还需要工作区外的 `plugin/sdk/hosted-ui` 类型声明。
+
+运行镜像只从前端阶段接收 `frontend/plugin-manager/dist`、`static/react/neko-chat` 和 `static/dist/app-shell` 三份产物。宿主机的 `node_modules`、`.npmrc` 与旧产物由根目录 `.dockerignore` 排除。
+
 ## 📋 目录结构
 
 ```
@@ -326,6 +340,19 @@ sudo sh preflight.sh /覆盖文件里的/neko-home /覆盖文件里的/logs   # 
 `docker/backup.sh` 在**宿主机**运行，只做三件客观的事：按固定清单打包**不可重建的主副本**、
 排除可以从镜像 / 网络重建的内容、生成校验和与清单让恢复方能验证。频率与保留份数由你决定。
 
+恢复时另存的作品副本（`companion/hobbies.neko-kept-*`）不在归档内，请核对位置并单独保存。
+
+**如果脚本提示迁移事务仍可能持有作品，先保留原件和旧归档。** 脚本在列清单和打包前都会检查
+`.smtx/<事务号>/` 下 `backup`、`trash`、`stage` 三处各自的 `companion/hobbies` 目录。
+恢复程序会在移动作品前留下同一事务下的 `hobby-handoff.pending` 标志，确认另存位置后才解除。
+即使正式目录里能看到作品，事务中仍可能有原稿或尚未交接的修改。任一作品目录或交接标志仍在、或无法核实，
+脚本就会中止本次备份，不生成新归档，也不轮转旧归档。
+
+**升级或回退前先暂停定时轮转并保留旧归档。** 旧版恢复程序可能已经移出作品却没有留下交接标志，旧版宿主脚本也不会识别新标志。
+先核对容器和宿主备份脚本版本，在原实例中完成迁移恢复，检查目标目录下另存的作品并单独备份，确认无待处理交接后再恢复轮转。
+如果应用已显示完成但脚本仍提示停备，请保留事务目录并联系维护者核对，切勿自行删除。
+处理后，用原命令加 `--dry-run` 检查同一实例的清单，再运行正式备份。
+
 ```bash
 sudo sh backup.sh                        # 冷备到 docker/backups/（默认先停容器）
 sudo sh backup.sh --keep 7               # 只保留最近 7 份
@@ -367,6 +394,13 @@ sudo sh backup.sh --container neko-2 --home ./neko-home-2    # 多实例
 
 > 备份包含 `config/core_config.json`（含 API Key）与 `instance_access.key`，
 > **按机密对待**：不要贴到 issue、聊天或公开的存储。
+
+> 给使魔登记的账号（`.local/share/N.E.K.O/state/familiar_accounts/`：各家的登录和密钥，以及那几家自己存的对话）
+> **不在备份里**：同一份登录有了两份，两边会互相作废。
+> 恢复到干净的数据目录后，用着登记账号的使魔会停在「账号已经删了」，不会悄悄换成别的账号：
+> 要接着用就重新登记账号、另请一只。
+> 第 2 步留档的旧 `neko-home` 还在的话，可以把里面的这个目录整个放回原处，但要在**第 4 步启动之前**放。
+> 容器已经起来了，就先 `docker compose down`，放好再 `docker compose up -d`：运行中的程序不会重新读它，之后改账号还会把它盖掉。
 
 回归测试：`sh test-backup.sh`（只碰临时目录，不停任何容器）。
 

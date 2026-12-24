@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import threading
 from pathlib import Path
 import time
 from typing import Any
@@ -63,7 +64,7 @@ class StandbyDemoPlugin(NekoPluginBase):
         self.unfrozen = False
 
     @lifecycle(id="unfreeze")
-    def on_unfreeze(self):
+    async def on_unfreeze(self):
         self.unfrozen = True
 
     @lifecycle(id="can_freeze")
@@ -523,6 +524,19 @@ async def test_sync_blocking_can_freeze_hook_respects_probe_timeout_and_preserve
     assert replies[-1]["data"]["allow"] is True
     assert seen_handler_ctx == ["lifecycle.can_freeze"]
 
+    # A probe sent right after the last one was answered is a new one, even when
+    # the last one's thread is slow to finish after the hook returned.
+    class _SlowClear(threading.Event):
+        def clear(self) -> None:
+            time.sleep(0.2)
+            super().clear()
+
+    k_again = _make_kernel(lambda: {"allow": True})
+    k_again._sync_can_freeze_inflight = _SlowClear()
+    for req_id in ("r1", "r2"):
+        assert await k_again.dispatch_message(CH_CMD, {"type": "CAN_FREEZE", "req_id": req_id, "timeout": 2.0}) is True
+        assert replies[-1]["data"]["allow"] is True, replies[-1]["data"]["reason"]
+
     sync_invocations = 0
 
     def _blocking_sync() -> bool:
@@ -725,6 +739,75 @@ async def test_standby_pool_ensure_warm_zero_retires_idle_shells_without_closing
             shell_proc.kill()
             shell_proc.join(timeout=1.0)
         await pool.shutdown(timeout=2.0)
+
+
+@pytest.mark.asyncio
+async def test_tenant_kernel_freeze_requires_async_handler() -> None:
+    """Reject sync freeze handlers before execution and allow async callable objects."""
+    from plugin.core.tenant_kernel import ensure_async_lifecycle_handler, is_async_lifecycle_handler
+
+    replies: list[dict[str, Any]] = []
+    downlink_calls: list[str] = []
+
+    def _make_kernel(hook: Any) -> TenantCommandKernel:
+        return TenantCommandKernel(
+            plugin_id="freeze_check",
+            instance=object(),
+            ctx=_DummyCtx(),
+            logger=MagicMock(),
+            res_sender=type("S", (), {"put": lambda _self, p, timeout=None: replies.append(p)})(),
+            events_by_type={"lifecycle": {"freeze": hook}},
+            entry_map={},
+            entry_meta_map={},
+            freezable_keys=[],
+            persist_mode="off",
+            ui_context_map={},
+            executor=MagicMock(),
+            run_tasks={},
+            iter_methods=lambda _inst: (),
+            ui_context_budget_fn=lambda _val: 5.0,
+            await_within_budget_fn=_await_within_budget,
+            resolve_cancel_run_id_fn=lambda _msg: None,
+            resolve_trigger_task_key_fn=lambda _msg: "t",
+            persist_state_fn=lambda *_a: asyncio.sleep(0),
+            run_with_downlink_fn=lambda aw, label: (downlink_calls.append(label), aw)[1],
+            handle_config_update_fn=lambda _msg: asyncio.sleep(0),
+            send_control_response_via_thread=False,
+        )
+
+    sync_called = False
+
+    def _sync_freeze() -> None:
+        nonlocal sync_called
+        sync_called = True
+
+    assert is_async_lifecycle_handler(_sync_freeze) is False
+    with pytest.raises(TypeError, match="Lifecycle handler 'freeze' must be 'async def'"):
+        ensure_async_lifecycle_handler(_sync_freeze, "freeze")
+
+    k_sync = _make_kernel(_sync_freeze)
+    keep_running = await k_sync.dispatch_message(CH_CMD, {"type": "FREEZE", "req_id": "frz-sync"})
+    assert keep_running is True
+    assert sync_called is False
+    assert downlink_calls == []
+    assert replies[-1]["success"] is False
+    assert "Lifecycle handler 'freeze' must be 'async def'" in str(replies[-1]["error"])
+
+    callable_called = False
+
+    class _AsyncCallableFreeze:
+        async def __call__(self) -> None:
+            nonlocal callable_called
+            callable_called = True
+
+    async_callable = _AsyncCallableFreeze()
+    assert is_async_lifecycle_handler(async_callable) is True
+    k_async = _make_kernel(async_callable)
+    keep_running_async = await k_async.dispatch_message(CH_CMD, {"type": "FREEZE", "req_id": "frz-async"})
+    assert keep_running_async is False
+    assert callable_called is True
+    assert downlink_calls == ["lifecycle.freeze"]
+    assert replies[-1]["success"] is True
 
 
 

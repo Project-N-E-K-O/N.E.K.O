@@ -23,6 +23,7 @@ from main_logic.proactive_chat import contracts
 from main_routers import numeric_theater_router
 from main_routers.system_router import proactive_chat_flow
 from tests.unit.test_proactive_service_boundary import _wire_router_dependencies
+from tests.unit.test_terminal_control import _scope_frame, scopes_enabled  # noqa: F401 - shared fixture
 from tests.unit.test_theater_numeric_v2_router import _client
 from tests.unit.test_websocket_binary_audio import (
     _EventWebSocket,
@@ -30,6 +31,8 @@ from tests.unit.test_websocket_binary_audio import (
     _ProtocolManager,
 )
 from utils import theater_activity
+
+from tests.support.websocket_source_harness import read_websocket_source
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -291,8 +294,23 @@ async def test_proactive_chat_passes_while_theater_is_active(monkeypatch):
     assert handle.await_count == 2
 
 
+class _OrdinaryVoiceSocket(_EventWebSocket):
+    async def receive(self):
+        # Capture the live grant before disconnect revokes it.
+        self.grant = _scope_frame(self) if getattr(self, "_neko_action_scope", None) else None
+        return await super().receive()
+
+    def assert_no_theater_response(self, enabled):
+        if enabled:
+            assert self.grant is not None
+            assert [json.loads(payload) for payload in self.sent_text] == [self.grant]
+        else:
+            assert self.grant is None and self.sent_text == []
+        assert not getattr(self, "_neko_action_scope", None)
+
+
 @pytest.mark.asyncio
-async def test_ordinary_voice_start_is_declined_while_theater_is_active(monkeypatch):
+async def test_ordinary_voice_start_is_declined_while_theater_is_active(monkeypatch, scopes_enabled):
     """Decline audio start before claiming the voice lease; text start and expired signals are unaffected."""
     theater_activity.mark_theater_activity("Lan")
     manager = _ProtocolManager()
@@ -315,11 +333,11 @@ async def test_ordinary_voice_start_is_declined_while_theater_is_active(monkeypa
     # Once the signal is gone the ordinary voice start proceeds unchanged.
     theater_activity.clear_all_theater_activity()
     manager = _ProtocolManager()
-    websocket = _EventWebSocket([{"action": "start_session", "input_type": "audio"}])
+    websocket = _OrdinaryVoiceSocket([{"action": "start_session", "input_type": "audio"}])
     _install_protocol_endpoint(monkeypatch, manager=manager, websocket=websocket)
     await websocket_router.websocket_endpoint(websocket, "Lan")
     assert [name for name, _ in manager.calls if name == "start_session"] == ["start_session"]
-    assert websocket.sent_text == []
+    websocket.assert_no_theater_response(scopes_enabled)
 
 
 class _LiveVoiceManager(_ProtocolManager):
@@ -443,7 +461,7 @@ async def test_theater_voice_teardown_leaves_a_session_that_changed_before_it_ra
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("release", ["cleared", "expired"])
-async def test_ordinary_audio_frames_flow_once_the_theater_signal_is_gone(monkeypatch, release):
+async def test_ordinary_audio_frames_flow_once_the_theater_signal_is_gone(monkeypatch, release, scopes_enabled):
     """Ended or TTL-expired theater activity leaves ordinary voice untouched."""
     if release == "expired":
         stale = time.monotonic() - theater_activity.THEATER_ACTIVITY_TTL_SECONDS - 1
@@ -452,7 +470,7 @@ async def test_ordinary_audio_frames_flow_once_the_theater_signal_is_gone(monkey
         theater_activity.mark_theater_activity("Lan")
         theater_activity.clear_theater_activity("Lan")
     manager = _LiveVoiceManager()
-    websocket = _EventWebSocket([dict(_AUDIO_FRAME), dict(_AUDIO_FRAME)])
+    websocket = _OrdinaryVoiceSocket([dict(_AUDIO_FRAME), dict(_AUDIO_FRAME)])
     _install_protocol_endpoint(monkeypatch, manager=manager, websocket=websocket)
 
     await websocket_router.websocket_endpoint(websocket, "Lan")
@@ -461,7 +479,7 @@ async def test_ordinary_audio_frames_flow_once_the_theater_signal_is_gone(monkey
     assert names.count("stream_data") == 2
     assert "begin" in names
     assert "end_session" not in names and "session_ended_by_server" not in names
-    assert websocket.sent_text == []
+    websocket.assert_no_theater_response(scopes_enabled)
 
 
 class _AvatarProtocolManager(_ProtocolManager):
@@ -480,6 +498,8 @@ _ORDINARY_INPUTS = [
     {"action": "stream_data", "input_type": "avatar_drop_image", "data": "data:image/png;base64,AA=="},
     {"action": "stream_data", "input_type": "user_image", "data": "data:image/png;base64,AA=="},
     {"action": "avatar_interaction", "interaction_id": "tap-1", "tool_id": "fist", "action_id": "poke"},
+    {"action": "stream_data", "input_type": "screen", "request_id": "r1", "data": "data:image/png;base64,AA=="},
+    {"action": "stream_data", "input_type": "camera", "request_id": "r2", "data": "data:image/png;base64,AA=="},
 ]
 
 
@@ -499,7 +519,7 @@ async def test_ordinary_text_and_avatar_turns_are_declined_while_theater_is_acti
     statuses = [json.loads(item["message"]) for item in sent if item.get("type") == "status"]
     assert statuses == [
         {"code": "THEATER_SESSION_ACTIVE", "details": {"reason": "theater_session_active", "input_type": kind}}
-        for kind in ("text", "avatar_drop_image", "user_image", "avatar_interaction")
+        for kind in ("text", "avatar_drop_image", "user_image", "avatar_interaction", "screen", "camera")
     ]
 
     # A character that is not performing, and the same one once released, proceed unchanged.
@@ -511,7 +531,7 @@ async def test_ordinary_text_and_avatar_turns_are_declined_while_theater_is_acti
     await websocket_router.websocket_endpoint(websocket, "Lan")
     for _ in range(5):
         await asyncio.sleep(0)
-    assert [name for name, _ in manager.calls if name == "stream_data"] == ["stream_data"] * 3
+    assert [name for name, _ in manager.calls if name == "stream_data"] == ["stream_data"] * 5
     assert ("avatar_ingress", "tap-1") in manager.calls
     assert ("avatar_interaction", "tap-1") in manager.calls
     assert not [
@@ -522,10 +542,23 @@ async def test_ordinary_text_and_avatar_turns_are_declined_while_theater_is_acti
 
 def test_frontend_maps_the_decline_status_to_the_theater_voice_notice():
     """The client shows the theater notice matching the declined input instead of a raw error token."""
-    source = (ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
+    source = read_websocket_source()
     branch = source.index("statusCode === 'THEATER_SESSION_ACTIVE'")
     block = source[branch:source.index("var isGoodbyeActive", branch)]
     assert "theater.voiceUnavailable" in block
     assert "theater.chatUnavailable" in block
     assert "statusDetails.input_type" in block
     assert branch < source.index("var translatedMessage = window.translateStatusMessage")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields", [{"live_share": True, "request_id": "r1"}, {"live_share": True}, {}])
+async def test_live_share_frames_get_no_theater_notice(monkeypatch, fields):
+    """A share running in the background must not raise a notice for every frame."""
+    theater_activity.mark_theater_activity("Lan")
+    manager = _AvatarProtocolManager()
+    frame = {"action": "stream_data", "input_type": "screen", "data": "data:image/png;base64,AA==", **fields}
+    websocket = _EventWebSocket([frame])
+    _install_protocol_endpoint(monkeypatch, manager=manager, websocket=websocket)
+    await websocket_router.websocket_endpoint(websocket, "Lan")
+    assert not any("THEATER_SESSION_ACTIVE" in payload for payload in websocket.sent_text)

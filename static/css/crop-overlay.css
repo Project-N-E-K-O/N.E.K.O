@@ -1,0 +1,334 @@
+/* =====================================================================
+   截图框选层（frontend/app-shell/src/media/app-crop.ts）
+   ---------------------------------------------------------------------
+   由 index.css 用 @import 带进来，不单独挂 <link>：桌面端的截图浮层是壳拼的一张单独的页，只加载 index.css 和
+   框选脚本。框选脚本在那张页上会自己把 neko-ui.css 和图标登记表补上，首页、聊天窗本来就有。
+   - 顶上的页签、工具条、选项条、尺寸标签：晴空玻璃加样式库的按钮（总纲规矩 5、4.3），颜色只用 --nk-* 变量。
+   - 遮罩、选区线、把手、十字线、文字输入框画在用户的截图上面，底下可能是任何颜色，用固定的白线加深色影子，
+     不跟主题走；位置和大小是命中区，app-crop.ts 按它们算，别改。
+   - 本文件排在 neko-ui.css 前面，要压过它的地方选择器多写一层。
+   ===================================================================== */
+
+.crop-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 100040;
+    display: block;
+    background: #090b10;
+    pointer-events: auto;
+    animation: crop-fade-in 0.2s ease;
+    font-family: var(--nk-font);
+}
+
+@keyframes crop-fade-in {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+}
+
+.crop-workspace {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+}
+
+/* ---------- 截图上的东西：底图、选区、十字线 ---------- */
+.crop-bg-image {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.crop-canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+    touch-action: none;
+    z-index: 1;
+}
+
+.crop-selection-box {
+    position: absolute;
+    z-index: 3;
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    box-shadow:
+        0 0 0 1px rgba(68, 183, 254, 0.9),
+        inset 0 0 0 1px rgba(68, 183, 254, 0.25),
+        0 12px 30px rgba(0, 0, 0, 0.22);
+    pointer-events: none;
+}
+
+.crop-selection-grid-line {
+    position: absolute;
+    background: rgba(255, 255, 255, 0.38);
+}
+
+.crop-selection-grid-line.h1,
+.crop-selection-grid-line.h2 {
+    left: 0;
+    right: 0;
+    height: 1px;
+}
+
+.crop-selection-grid-line.v1,
+.crop-selection-grid-line.v2 {
+    top: 0;
+    bottom: 0;
+    width: 1px;
+}
+
+.crop-selection-grid-line.h1 { top: 33.333%; }
+.crop-selection-grid-line.h2 { top: 66.666%; }
+.crop-selection-grid-line.v1 { left: 33.333%; }
+.crop-selection-grid-line.v2 { left: 66.666%; }
+
+.crop-selection-handle {
+    position: absolute;
+    box-sizing: border-box;
+    width: 10px;
+    height: 10px;
+    margin-left: -5px;
+    margin-top: -5px;
+    border-radius: 50%;
+    background: #fff;
+    border: 2px solid #44b7fe;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+
+.crop-selection-handle.nw { left: 0; top: 0; }
+.crop-selection-handle.n  { left: 50%; top: 0; }
+.crop-selection-handle.ne { left: 100%; top: 0; }
+.crop-selection-handle.e  { left: 100%; top: 50%; }
+.crop-selection-handle.se { left: 100%; top: 100%; }
+.crop-selection-handle.s  { left: 50%; top: 100%; }
+.crop-selection-handle.sw { left: 0; top: 100%; }
+.crop-selection-handle.w  { left: 0; top: 50%; }
+
+/* 绘图工具激活时隐藏选区手柄与网格线，避免误触 */
+.crop-selection-box.crop-selection-box--drawing .crop-selection-handle,
+.crop-selection-box.crop-selection-box--drawing .crop-selection-grid-line {
+    display: none;
+}
+
+.crop-crosshair {
+    position: absolute;
+    z-index: 2;
+    pointer-events: none;
+    background: rgba(255, 255, 255, 0.2);
+}
+
+.crop-crosshair-x {
+    left: 0;
+    right: 0;
+    height: 1px;
+}
+
+.crop-crosshair-y {
+    top: 0;
+    bottom: 0;
+    width: 1px;
+}
+
+/* 文字工具的浮层 textarea：字的颜色是用户选的画笔色 */
+.crop-text-editor {
+    position: absolute;
+    z-index: 7;
+    margin: 0;
+    padding: 1px 2px;
+    min-width: 40px;
+    border: 1px dashed rgba(68, 183, 254, 0.9);
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.18);
+    color: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-weight: 600;
+    line-height: 1.28;
+    white-space: pre;
+    overflow: hidden;
+    outline: none;
+    resize: none;
+    pointer-events: auto;
+    caret-color: currentColor;
+}
+
+/* ---------- 浮在截图上的玻璃条：页签、工具条、选项条 ---------- */
+.crop-overlay .crop-topbar,
+.crop-overlay .crop-toolbar,
+.crop-overlay .crop-options-bar {
+    --nk-refract-opacity: var(--nk-menu-refract-opacity, .2);
+    position: absolute;
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    border: var(--nk-stroke) solid var(--nk-line-strong);
+    box-shadow: var(--nk-shadow-2);
+    color: var(--nk-ink);
+    pointer-events: auto;
+    user-select: none;
+}
+
+.crop-overlay .crop-topbar {
+    top: 18px;
+    left: 50%;
+    z-index: 5;
+    transform: translateX(-50%);
+    gap: 6px;
+    padding: 7px 8px;
+    border-radius: var(--nk-r-pill);
+}
+
+.crop-overlay .crop-toolbar {
+    z-index: 6;
+    flex-wrap: wrap;
+    gap: 4px;
+    max-width: calc(100vw - 24px);
+    padding: 7px 12px;
+    border-radius: var(--nk-r-popup);
+    animation: crop-fade-in var(--nk-t-fast, .2s) ease;
+}
+
+/* 选项条随当前工具浮在工具条旁边，展示这个工具能调的几样 */
+.crop-overlay .crop-options-bar {
+    z-index: 6;
+    flex-wrap: wrap;
+    gap: 8px 20px;
+    max-width: calc(100vw - 24px);
+    min-height: 46px;
+    padding: 6px 18px;
+    border-radius: var(--nk-r-popup);
+    animation: crop-fade-in var(--nk-t-fast, .2s) ease;
+}
+
+/* 当前的页签点亮；「取消」是退路，只有字 */
+:root .crop-overlay .crop-tab.crop-tab-active {
+    color: var(--nk-on-lit);
+    background: var(--nk-lit) border-box;
+    box-shadow: var(--nk-lit-glow);
+}
+:root .crop-overlay .crop-tab.crop-tab-active:hover { filter: var(--nk-hover); }
+:root .crop-overlay .crop-tab:disabled { opacity: .5; cursor: wait; }
+
+/* 尺寸和坐标的小标签 */
+.crop-overlay .crop-selection-badge,
+.crop-overlay .crop-pointer-badge {
+    --nk-refract-opacity: var(--nk-menu-refract-opacity, .2);
+    position: absolute;
+    z-index: 4;
+    box-sizing: border-box;
+    min-width: 70px;
+    padding: 6px 12px;
+    border: 1px solid var(--nk-line-strong);
+    border-radius: var(--nk-r-pill);
+    box-shadow: var(--nk-shadow-1);
+    color: var(--nk-ink);
+    font: var(--nk-type-value);
+    letter-spacing: .04em;
+    text-align: center;
+    pointer-events: none;
+    white-space: nowrap;
+}
+
+/* ---------- 工具条里面 ---------- */
+.crop-tool-group {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 2px;
+}
+
+.crop-tool-divider {
+    flex: 0 0 auto;
+    width: 1px;
+    height: 20px;
+    margin: 0 6px;
+    background: var(--nk-line-strong);
+}
+
+/* 一排十几颗：平时只有图标，不各画一圈边；悬停垫一层浅底，选中的那颗点亮（点亮的样子由 .nk-iconbtn 给） */
+:root .crop-toolbar .crop-tool-btn.nk-iconbtn:not([aria-pressed="true"]) {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+}
+:root .crop-toolbar .crop-tool-btn.nk-iconbtn:not([aria-pressed="true"]):hover:not(:disabled) {
+    background: var(--nk-glass-raise);
+    border-color: var(--nk-line);
+    box-shadow: var(--nk-hover-ring);
+}
+:root .crop-toolbar .crop-tool-btn:disabled { opacity: .38; cursor: not-allowed; }
+/* dark-mode.css 夜里把类名里带 -icon 的整片压暗，.nk-iconbtn 也被它扫到；点亮的那颗会发灰 */
+:root .crop-toolbar .crop-tool-btn.nk-iconbtn:not(:hover) { filter: none; }
+:root .crop-overlay .crop-tool-btn > .nk-icon {
+    display: block;
+    width: 20px;
+    height: 20px;
+    filter: none;
+    pointer-events: none;
+}
+:root .crop-toolbar .crop-tool-confirm.nk-iconbtn { color: var(--nk-ok); }
+:root .crop-toolbar .crop-tool-cancel.nk-iconbtn { color: var(--nk-danger); }
+:root .crop-toolbar .crop-tool-pin { margin: 0 4px; }
+
+/* 调色板：颜色是画笔色（写在元素上），这里只画外圈 */
+.crop-color-group { gap: 6px; }
+.crop-color-swatch {
+    box-sizing: border-box;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    padding: 0;
+    border: 2px solid var(--nk-surface-solid);
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px var(--nk-edge);
+    cursor: pointer;
+    transition: transform var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-fast) var(--nk-ease);
+}
+.crop-color-swatch:hover { transform: scale(1.12); }
+.crop-color-swatch.is-active { box-shadow: 0 0 0 2.5px var(--nk-primary-ink-base); }
+:root .crop-overlay .crop-color-swatch:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 4px; }
+
+/* 线宽 S / M / L：分段条，尺寸收到和旁边的图标钮一样高 */
+:root .crop-toolbar .crop-width-group { margin-left: 6px; }
+:root .crop-toolbar .crop-width-group > .crop-width-btn { min-width: 26px; height: 24px; padding: 0 8px; letter-spacing: 0; text-indent: 0; }
+
+/* ---------- 选项条里面 ---------- */
+.crop-opt-row { display: inline-flex; align-items: center; gap: 10px; }
+.crop-opt-label { color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); white-space: nowrap; }
+:root .crop-options-bar input[type="range"].crop-opt-slider { width: 130px; }
+.crop-opt-value { min-width: 26px; color: var(--nk-ink-2); font: var(--nk-type-value); font-variant-numeric: tabular-nums; text-align: right; }
+.crop-opt-text {
+    box-sizing: border-box;
+    width: 150px;
+    height: 32px;
+    padding: 0 12px;
+    border: var(--nk-stroke) solid var(--nk-edge);
+    border-radius: var(--nk-r-pill);
+    background: var(--nk-surface-solid);
+    color: var(--nk-ink);
+    font: var(--nk-fw-text) var(--nk-fs-sm)/1 var(--nk-font);
+    letter-spacing: var(--nk-track);
+    outline: none;
+}
+.crop-opt-text:focus { border-color: var(--nk-primary); box-shadow: 0 0 0 4px var(--nk-primary-soft); }
+
+/* ---------- 窄屏 ---------- */
+@media (max-width: 768px) {
+    .crop-overlay .crop-topbar { top: 14px; padding: 5px 6px; max-width: calc(100vw - 20px); }
+    .crop-overlay .crop-toolbar { padding: 7px 10px; }
+    .crop-overlay .crop-selection-badge,
+    .crop-overlay .crop-pointer-badge { padding: 5px 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .crop-overlay,
+    .crop-overlay .crop-toolbar,
+    .crop-overlay .crop-options-bar { animation-duration: 0.01ms !important; }
+}

@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from tests.chat_sync_writer_fixture import isolated_chat_sync_writer  # noqa: F401
@@ -528,7 +528,7 @@ async def test_remote_rename_waits_for_explicit_confirmation_and_passes_real_com
 
 @pytest.mark.asyncio
 async def test_import_initializes_the_manager_with_the_cloud_selector(tmp_path, config, monkeypatch):
-    from config.prompts.prompts_chara import get_lanlan_prompt
+    from config.prompts.prompts_chara import get_character_prompt
     from utils.config_manager.persona_payload import _resolve_effective_character_prompt
 
     config.data["猫娘"].pop("Synthetic")
@@ -537,7 +537,7 @@ async def test_import_initializes_the_manager_with_the_cloud_selector(tmp_path, 
     monkeypatch.setattr("utils.api_config_loader.get_new_character_default_voice_id", lambda: "local")
     path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
     service.versions[path] = "v1"
-    service.head = head({**PROFILE, "systemPrompt": get_lanlan_prompt(None, "v2"), "persona": None})
+    service.head = head({**PROFILE, "systemPrompt": get_character_prompt(None, "v2"), "persona": None})
     observed = []
     async def initialize(name, **kwargs):
         observed.append(_resolve_effective_character_prompt(config.data["猫娘"][name]))
@@ -545,7 +545,7 @@ async def test_import_initializes_the_manager_with_the_cloud_selector(tmp_path, 
     try:
         await runtime.configure("https://sync.test")
         await runtime.profiles.import_role(UID, 1, service.head["profileHash"])
-        assert [prompt.strip() for prompt in observed] == [get_lanlan_prompt(None, "v1").strip()]
+        assert [prompt.strip() for prompt in observed] == [get_character_prompt(None, "v1").strip()]
         assert config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] == "v1"
         assert runtime.profiles.store.pending_default_version(runtime.state.binding(UID)["binding_id"]) is None
         assert config.data["当前猫娘"] == "Other"
@@ -674,6 +674,36 @@ async def test_import_name_collision_keeps_both_roles_without_overwrite(tmp_path
         assert config.data == before and not config.saves
         assert not any(req.url.path.endswith("/bindings") for req in service.requests)
         assert not (runtime.state.binding(UID) or {}).get("enabled")
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_import_case_insensitive_name_collision_blocks_cloud_create(tmp_path, config):
+    runtime, service, _ = setup_runtime(tmp_path, ProfileService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        config.data["猫娘"]["Synthetic"]["_reserved"]["character_uid"] = "b" * 32
+        config.data["猫娘"]["YUI"] = {
+            "昵称": "YUI",
+            "_reserved": {"character_uid": "d" * 32},
+        }
+        cloud_yui = {**copy.deepcopy(PROFILE), "name": "Yui", "nickname": "Yui"}
+        service.head = head(cloud_yui)
+        before = copy.deepcopy(config.data)
+        with pytest.raises(ValueError, match="character_profile_name_conflict"):
+            await runtime.profiles.import_role(UID, 1, service.head["profileHash"])
+        assert config.data == before and not config.saves
+        assert not any(req.url.path.endswith("/bindings") for req in service.requests)
+        assert not (runtime.state.binding(UID) or {}).get("enabled")
+
+        # Recheck under character_config_mutation_lock during installation also rejects case-only collisions.
+        commit = AsyncMock()
+        with pytest.raises(ValueError, match="character_profile_name_conflict"):
+            await runtime.profiles.adapter.import_new(UID, cloud_yui, commit)
+        assert config.data == before and not config.saves
+        commit.assert_not_awaited()
     finally:
         await runtime.close()
 
@@ -1814,7 +1844,7 @@ async def test_retirement_pause_cannot_adopt_a_newer_activation(tmp_path, config
 @pytest.mark.asyncio
 async def test_default_base_prompt_version_survives_profile_sync_apply_and_import(config, tmp_path):
     """Default-base v1/v2 selection survives export -> apply and export -> import_new without hash drift."""
-    from config.prompts.prompts_chara import get_lanlan_prompt
+    from config.prompts.prompts_chara import get_character_prompt
     from utils.config_manager.persona_payload import (
         _resolve_character_prompt_version,
         _resolve_effective_character_prompt,
@@ -1848,7 +1878,7 @@ async def test_default_base_prompt_version_survives_profile_sync_apply_and_impor
 
     # 3) Switching back to v2 (or receiving a custom prompt) updates/clears persona_prompt_version cleanly.
     exported_v2 = copy.deepcopy(exported_v1)
-    exported_v2["systemPrompt"] = get_lanlan_prompt("zh", "v2")
+    exported_v2["systemPrompt"] = get_character_prompt("zh", "v2")
     store.observe(domain, await adapter.read(UID))
     store.remote(domain, head(exported_v1, 2))
     store.remote(domain, head(exported_v2, 3))
@@ -1933,13 +1963,13 @@ async def test_default_base_prompt_version_survives_profile_sync_apply_and_impor
     assert _resolve_character_prompt_version(pre_pr_synced) == "v1"
 
     # 7) Empty system_prompt + v1 exports deterministically (fixed canonical locale) regardless of global language.
-    assert exported_v1["systemPrompt"] == get_lanlan_prompt("en", "v1")
+    assert exported_v1["systemPrompt"] == get_character_prompt("en", "v1")
 
     # 8) Legacy stored prompt containing default v1 text + <NEKO_PERSONA_SELECTION> upgrades to v2 once stripped,
     # whereas custom text + <NEKO_PERSONA_SELECTION> keeps the custom text.
     legacy_with_tag = {
         "_reserved": {
-            "system_prompt": f"{get_lanlan_prompt('zh', 'v1')}\n\n<NEKO_PERSONA_SELECTION>\n- old\n</NEKO_PERSONA_SELECTION>"
+            "system_prompt": f"{get_character_prompt('zh', 'v1')}\n\n<NEKO_PERSONA_SELECTION>\n- old\n</NEKO_PERSONA_SELECTION>"
         }
     }
     resolved_legacy_tag = _resolve_effective_character_prompt(legacy_with_tag)
@@ -1984,7 +2014,7 @@ async def test_version_only_roundtrip_on_a_custom_role_keeps_profile_and_active_
 @pytest.mark.parametrize("setting", ["I restore silver postcards at a lighthouse.", "你是古书店老板 Clara，从不使用猫娘口癖。"])
 async def test_authored_card_recovers_its_own_prompt_after_remote_v1(tmp_path, config, monkeypatch, setting):
     from utils.config_manager.persona_payload import _resolve_effective_character_prompt
-    from config.prompts.prompts_chara import get_lanlan_prompt
+    from config.prompts.prompts_chara import get_character_prompt
 
     # Both a mobile biography and a hand-written desktop instruction use the same static field.
     profile = {**PROFILE, "name": "Clara", "systemPrompt": setting, "fields": []}
@@ -2000,7 +2030,7 @@ async def test_authored_card_recovers_its_own_prompt_after_remote_v1(tmp_path, c
     for version in ("v2", "v1"):
         await adapter.sync_default_version(UID, "grant", store, AsyncMock(return_value={"defaultPromptVersion": version}), commit)
         prompt = _resolve_effective_character_prompt(config.data["猫娘"]["Clara"])
-        assert prompt == (get_lanlan_prompt(version=version) + "\n\n" + setting if version == "v2" else setting)
+        assert prompt == (get_character_prompt(version=version) + "\n\n" + setting if version == "v2" else setting)
         assert await adapter.read(UID) == profile
 
 

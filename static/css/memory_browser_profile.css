@@ -261,14 +261,12 @@ body.memory-browser-page #memory-panel-profile {
     background: var(--nk-danger);
 }
 
+/* 展开箭头：登记表 chev-down（svg），展开时转半圈 */
 .profile-caret {
     display: block;
     flex: none;
     width: 16px;
     height: 16px;
-    background: currentColor;
-    -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
-    mask: var(--nk-caret-mask) center / contain no-repeat;
     transition: rotate var(--nk-t-base) var(--nk-ease);
 }
 
@@ -297,15 +295,7 @@ body.memory-browser-page #memory-panel-profile {
     opacity: .7;
 }
 
-.profile-link:not(.profile-back)::after {
-    content: '›';
-    font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font);
-}
-
-.profile-back::before {
-    content: '‹';
-    font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font);
-}
+/* 字旁边的小箭头是脚本放进去的登记表 chev-right / chev-left（16px），和字一起按 inline-flex 居中 */
 
 .profile-note {
     margin: 0;
@@ -1017,11 +1007,6 @@ body.memory-browser-page #memory-panel-profile {
     opacity: .7;
 }
 
-.profile-versions-toggle > .profile-caret {
-    width: 14px;
-    height: 14px;
-}
-
 .profile-versions-list {
     margin: 0;
     padding: 0 0 0 var(--nk-s-3);
@@ -1300,8 +1285,13 @@ body.memory-browser-page #memory-panel-profile {
     letter-spacing: var(--nk-type-hint-track);
 }
 
-/* 六个维度：一维一行，线的长短就是分数。行与行之间不画线，靠对齐 */
+/* 六个维度：一维一行，线的长短就是分数。行与行之间不画线，靠对齐：
+   六行共用一套列，名字那一列跟着最长的名字走，线的起点始终在一条竖线上。
+   名字只占一行，把线挤到只剩 40px 还放不下才省略，鼠标移上去滚动着看全（样式库的悬停滚动） */
 .profile-dims {
+    display: grid;
+    grid-template-columns: minmax(5.6em, auto) minmax(40px, 1fr) 2.2em 12px;
+    column-gap: var(--nk-s-2);
     margin: var(--nk-s-3) var(--nk-s-4) 0;
     padding: var(--nk-s-3) 0 var(--nk-s-2);
     border-top: 1px solid var(--nk-line);
@@ -1309,18 +1299,21 @@ body.memory-browser-page #memory-panel-profile {
 }
 
 .profile-dim {
+    grid-column: 1 / -1;
     display: grid;
-    grid-template-columns: minmax(5.6em, auto) minmax(0, 1fr) 2.2em 12px;
+    grid-template-columns: subgrid;
     align-items: center;
-    column-gap: var(--nk-s-2);
     min-height: 24px;
 }
 
 .profile-dim-name {
+    min-width: 0;
     color: var(--nk-ink);
     font: var(--nk-type-hint);
     letter-spacing: var(--nk-type-hint-track);
     white-space: nowrap;
+    overflow-x: clip;
+    text-overflow: ellipsis;
 }
 
 .profile-dim-bar {
@@ -1423,6 +1416,29 @@ body.memory-browser-page #memory-panel-profile {
     font: var(--nk-type-note);
     letter-spacing: 0;
     white-space: nowrap;
+}
+
+/* 拉丁和西里尔字母的名字长，五个排不进一行：改成两列，数字和名字写在同一行，数字右对齐 */
+:is(:lang(en), :lang(ru), :lang(es), :lang(pt)) .profile-flow-cells {
+    display: grid;
+    grid-template-columns: repeat(2, auto);
+    gap: var(--nk-s-1) var(--nk-s-2);
+}
+
+:is(:lang(en), :lang(ru), :lang(es), :lang(pt)) .profile-flow-cells > div {
+    grid-template-columns: minmax(1.75em, auto) minmax(0, 1fr);
+    align-items: baseline;
+    column-gap: 6px;
+}
+
+:is(:lang(en), :lang(ru), :lang(es), :lang(pt)) .profile-flow-cells dd {
+    text-align: end;
+}
+
+:is(:lang(en), :lang(ru), :lang(es), :lang(pt)) .profile-flow-cells dt {
+    min-width: 0;
+    overflow-x: clip;
+    text-overflow: ellipsis;
 }
 
 /* 最下面一行：去完整诊断。带小箭头的字，不是按钮：这一屏的主按钮在舞台上。

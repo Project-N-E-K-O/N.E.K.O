@@ -331,7 +331,7 @@ def test_post_turn_passes_the_outbox_operation_id(monkeypatch):
     post_turn, spawned = _post_turn_env(monkeypatch, powerful=False)
     seen = {}
 
-    async def _fake(lanlan_name, messages, lang, **kwargs):
+    async def _fake(character_name, messages, lang, **kwargs):
         seen.update(kwargs)
 
     monkeypatch.setattr(dx, "aextract_and_record_directives", _fake)
@@ -743,7 +743,7 @@ def test_spawn_records_context_in_the_outbox_payload(monkeypatch):
 
     monkeypatch.setattr(post_turn.runtime, "outbox", SimpleNamespace(aappend_pending=_append), raising=False)
     monkeypatch.setattr(post_turn.runtime, "_spawn_background_task", lambda coro: coro.close() or MagicMock())
-    monkeypatch.setattr(post_turn, "_track_character_post_turn_task", lambda name, task: task)
+    monkeypatch.setattr(post_turn, "_character_post_turn_tasks", {})
     turn_a = [HumanMessage(content="最近在准备考研"), AIMessage(content="考研复习得怎么样了？")]
     turn_b = [HumanMessage(content="别提这个了")]
     asyncio.run(post_turn._spawn_outbox_post_turn_signals("Neko", turn_a))
@@ -774,7 +774,7 @@ def test_snapshot_survives_an_earlier_turn_still_suspended(monkeypatch):
 
     monkeypatch.setattr(post_turn.runtime, "outbox", SimpleNamespace(aappend_pending=_append), raising=False)
     monkeypatch.setattr(post_turn.runtime, "_spawn_background_task", lambda coro: coro.close() or MagicMock())
-    monkeypatch.setattr(post_turn, "_track_character_post_turn_task", lambda name, task: task)
+    monkeypatch.setattr(post_turn, "_character_post_turn_tasks", {})
     turn_a = [HumanMessage(content="最近在准备考研"), AIMessage(content="考研复习得怎么样了？")]
     turn_b = [HumanMessage(content="别提这个了")]
 
@@ -799,7 +799,7 @@ def test_outbox_replay_hands_the_stored_context_to_extraction(monkeypatch):
 
     seen = {}
 
-    async def _fake_run(messages, lanlan_name, **kwargs):
+    async def _fake_run(messages, character_name, **kwargs):
         seen.update(kwargs)
 
     monkeypatch.setattr(post_turn, "_run_post_turn_signals", _fake_run)
@@ -896,7 +896,9 @@ def _post_turn_env(monkeypatch, *, powerful):
     spawned = []
     runtime = post_turn.runtime
     monkeypatch.setattr(runtime, "_spawn_background_task", lambda coro: spawned.append(coro) or MagicMock())
-    monkeypatch.setattr(post_turn, "_track_character_post_turn_task", lambda name, task: task)
+    # long_term_sync can first import the tracker here and retain it after teardown.
+    # Isolate the registry contents without replacing the function.
+    monkeypatch.setattr(post_turn, "_character_post_turn_tasks", {})
     monkeypatch.setattr(post_turn.gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=powerful))
     monkeypatch.setattr(post_turn, "_record_user_profile_activity", AsyncMock())
     monkeypatch.setattr(post_turn, "_record_pinned_mentions", AsyncMock())
@@ -916,8 +918,8 @@ def test_post_turn_runs_extraction_with_or_without_powerful_memory(monkeypatch, 
     post_turn, spawned = _post_turn_env(monkeypatch, powerful=powerful)
     seen = []
 
-    async def _fake(lanlan_name, messages, lang, **kwargs):
-        seen.append((lanlan_name, [m.content for m in messages]))
+    async def _fake(character_name, messages, lang, **kwargs):
+        seen.append((character_name, [m.content for m in messages]))
 
     monkeypatch.setattr(dx, "aextract_and_record_directives", _fake)
     asyncio.run(post_turn._run_post_turn_signals.__wrapped__(
@@ -937,7 +939,7 @@ def test_post_turn_never_hands_theater_lines_to_extraction(monkeypatch):
     post_turn, spawned = _post_turn_env(monkeypatch, powerful=False)
     seen = []
 
-    async def _fake(lanlan_name, messages, lang, **kwargs):
+    async def _fake(character_name, messages, lang, **kwargs):
         seen.append([m.content for m in messages])
 
     monkeypatch.setattr(dx, "aextract_and_record_directives", _fake)

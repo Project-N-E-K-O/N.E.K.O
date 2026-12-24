@@ -25,6 +25,7 @@
     "format": "prettier --write src/"
   },
   "dependencies": {
+    "@neko/shared-yui-guide": "0.0.1",
     "@element-plus/icons-vue": "^2.3.1",
     "@tanstack/vue-virtual": "^3.13.54",
     "@vueuse/core": "^14.4.0",
@@ -33,6 +34,7 @@
     "diff": "^8.0.2",
     "dompurify": "^3.5.0",
     "element-plus": "^2.14.9",
+    "highlight.js": "^11.13.0",
     "marked": "^18.3.0",
     "pinia": "^3.0.4",
     "pinyin-pro": "^3.29.5",

@@ -28,7 +28,7 @@ decides whether the ``query_public_knowledge`` tool is offered.
 
 from __future__ import annotations
 
-import httpx
+import httpx2 as httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 

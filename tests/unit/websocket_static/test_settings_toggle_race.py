@@ -3,11 +3,10 @@ import textwrap
 from pathlib import Path
 import pytest
 
-from tests.unit.websocket_static._scenarios import (
-    _block_after,
-)
+from tests.static_app_parts import read_path_or_parts
 
 from tests.support.websocket_source_harness import (
+    _block_after,
     _run_settings_node_harness,
 )
 
@@ -28,7 +27,7 @@ def test_rapid_asr_toggle_double_flip_persists_final_state_harness():
         const fs = require('node:fs');
         const vm = require('node:vm');
 
-        const source = fs.readFileSync(__APP_SETTINGS_PATH__, 'utf8');
+        const source = require(process.cwd() + '/tests/helpers/flat-domain-source.cjs').flatDomainScript(__APP_SETTINGS_PATH__);
 
         function assert(cond, msg) {
           if (!cond) throw new Error('ASSERT: ' + msg);
@@ -261,7 +260,7 @@ def test_shared_settings_writes_carry_explicit_change_metadata():
     # Pin the metadata contract: every shared write goes through
     # _writeSharedSettings, which stamps a monotonic write id, the keys the user
     # explicitly changed, and whether the writer had hydrated.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     # No raw write of the shared key may bypass the metadata stamp.
     assert (
@@ -269,7 +268,7 @@ def test_shared_settings_writes_carry_explicit_change_metadata():
         not in settings_source
     )
     assert settings_source.count("_writeSharedSettings(") == 4  # 1 def + 3 writes
-    save_fn = _block_after(settings_source, "function saveSettings(options) {")
+    save_fn = _block_after(settings_source, "function saveSettings(options?: SaveOptions) {")
     assert "serverMerged ? [] : _collectExplicitSharedKeys(settings)" in save_fn
     assert "const serverMerged = !!(options && options.serverMerged);" in save_fn
     assert "const pendingRecovery = !!(options && options.pendingRecovery);" in save_fn
@@ -310,7 +309,7 @@ def test_shared_settings_writes_carry_explicit_change_metadata():
     # baseline (the ASR toggle handler persists locally before its userInitiated
     # sync rolls that baseline). The monotone boot-merge dirty set must not mint
     # a new per-key token for an already-acknowledged value.
-    collect_fn = settings_source.split("function _collectExplicitSharedKeys(snapshot) {", 1)[
+    collect_fn = settings_source.split("function _collectExplicitSharedKeys(snapshot: Snapshot) {", 1)[
         1
     ].split("\n    }", 1)[0]
     assert "_pendingSettingsKeys.has(key)" in collect_fn
@@ -322,14 +321,14 @@ def test_shared_settings_writes_carry_explicit_change_metadata():
 
     # Metadata-less payloads (a window still running the previous build) parse
     # to null, which routes the listener back to the legacy fallback.
-    read_fn = settings_source.split("function _readSharedWriteMeta(settings) {", 1)[1].split(
+    read_fn = settings_source.split("function _readSharedWriteMeta(settings: Snapshot | null): ParsedMeta | null {", 1)[1].split(
         "\n    }", 1
     )[0]
     assert "if (!meta || typeof meta !== 'object') return null;" in read_fn
     assert "if (!_isValidAsrWriteId(meta.writeId)) return null;" in read_fn
     id_validator = _block_after(
         settings_source,
-        "function _isValidAsrWriteId(value, serverAuthoritative) {",
+        "function _isValidAsrWriteId(value: unknown, serverAuthoritative?: boolean): value is number {",
     )
     assert "Number.isSafeInteger(value)" in id_validator
     assert "Date.now() + _ASR_WRITE_ID_MAX_FUTURE_SKEW_MS" in id_validator
@@ -345,9 +344,12 @@ def test_shared_settings_writes_carry_explicit_change_metadata():
     assert "Number.isInteger(meta.serverRevision)" in optimization_reader
     assert "isFinite(meta.optimizationDecision.writeId)" not in optimization_reader
 
+    assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
-        "window.addEventListener('storage', function (event) {", 1
-    )[1].split("});", 1)[0]
+        "function _handleIncomingSharedSettingsEvent(event: SettingsEvent) {", 1
+    )[1].split(
+        "\n    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);", 1
+    )[0]
     # Authority requires explicit intent + freshness + outranking this window's
     # own explicit choice; absent metadata falls back to today's
     # value-difference behaviour. The fourth term is load-bearing:

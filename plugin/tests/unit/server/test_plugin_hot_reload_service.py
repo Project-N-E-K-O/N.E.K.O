@@ -10,6 +10,8 @@ from plugin.server.application.plugins import hot_reload_service as module
 from plugin.server.application.plugins.operation_lock import plugin_operation_lock
 from plugin.server.domain.errors import ServerDomainError
 
+from tests.support.loop_waits import WaitBudget
+
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -81,8 +83,8 @@ def _make_service(
 
 
 async def _wait_for(predicate, timeout: float = 5.0) -> bool:
-    deadline = asyncio.get_running_loop().time() + timeout
-    while asyncio.get_running_loop().time() < deadline:
+    budget = WaitBudget(timeout)
+    while not budget.spent():
         if predicate():
             return True
         await asyncio.sleep(0.02)

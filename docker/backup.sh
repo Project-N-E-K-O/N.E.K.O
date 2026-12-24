@@ -106,6 +106,8 @@ nekopower/plugin_short_descriptions.json
 nekopower/model_capabilities.json
 nekopower/role_models.json
 nekopower/usage_limit.json
+nekopower/work_limit.json
+nekopower/runtimes.json
 nekopower/landing.json
 nekopower/storage.json
 nekopower/browser.json
@@ -129,6 +131,7 @@ workshop
 theater
 jukebox
 watch_together
+companion/hobbies
 theme_studio
 self_settings_ledger.db
 self_settings_ledger.db-wal
@@ -146,11 +149,91 @@ cloudsave_backups
 instance_access.key
 "
 
+# 首次盘点、打包前复查及 tar 所用的工作目录必须指向同一份作品。
+hobbies_id=''
+check_hobbies_id() {
+    _current_id=$(stat -c '%d:%i' -- "$1") || _current_id=''
+    if [ -z "$_current_id" ] || [ "${_current_id##*:}" = 0 ] ||
+        { [ -n "$hobbies_id" ] && [ "$_current_id" != "$hobbies_id" ]; }; then
+        echo "backup: 无法确认 companion/hobbies 仍是盘点时的目录，中止备份并保留旧归档" >&2
+        exit 1
+    fi
+    hobbies_id=$_current_id
+}
+
+# 正式目录就绪时，事务仍可能持有原目标、撤下或暂存的作品。只核对
+# 三个固定位置与交接标志，不遍历内容，也不把事务或手动另存的副本加入清单。
+hobby_backup_clear() {
+    _transactions=$state/.smtx
+    [ ! -L "$_transactions" ] || return 1
+    [ -e "$_transactions" ] || return 0
+    [ -d "$_transactions" ] && [ -r "$_transactions" ] && [ -x "$_transactions" ] || return 1
+    for _tx in "$_transactions"/????????????; do
+        case "${_tx##*/}" in *[!0123456789abcdef]*) continue ;; esac
+        [ ! -L "$_tx" ] && [ -d "$_tx" ] && [ -x "$_tx" ] || return 1
+        # The source slot can be empty before recovery confirms the kept copy.
+        _pending=$_tx/hobby-handoff.pending
+        [ ! -L "$_pending" ] && [ ! -e "$_pending" ] || return 1
+        for _area in "$_tx/backup" "$_tx/trash" "$_tx/stage"; do
+            for _parent in "$_area" "$_area/companion"; do
+                [ ! -L "$_parent" ] || return 1
+                [ -e "$_parent" ] || continue 2
+                [ -d "$_parent" ] && [ -x "$_parent" ] || return 1
+            done
+            _held=$_area/companion/hobbies
+            [ ! -L "$_held" ] && [ ! -e "$_held" ] || return 1
+        done
+    done
+    return 0
+}
+
+# 预览和冷备都要重新核对作品目录。未开始创作时目录可缺失；
+# 路径不明确时中止，避免用一份缺少作品的备份轮换掉旧副本。
+backup_item_present() {
+    if [ "$1" != "companion/hobbies" ]; then
+        [ -e "$state/$1" ]
+        return
+    fi
+    if ! hobby_backup_clear; then
+        echo "backup: 无法确认迁移事务中的 companion/hobbies 作品已处理完毕，中止备份并保留旧归档。" >&2
+        echo "backup: 请先在原实例用 N.E.K.O. 完成恢复。若仍停备或状态不明，请保留事务目录并联系维护者核对，勿自行删除。" >&2
+        exit 1
+    fi
+    _dir=$home_dir
+    _linked_state=0
+    for _part in .local share N.E.K.O companion hobbies; do
+        _dir=$_dir/$_part
+        if [ ! -L "$_dir" ] && [ ! -e "$_dir" ]; then
+            return 1
+        fi
+        # 旧安装的共享数据路径可能经过链接。只允许继续确认作品缺失，
+        # 不沿用这种路径打包作品，也不放宽 companion 自身的目录要求。
+        case "$_part" in
+            .local|share|N.E.K.O)
+                if [ -L "$_dir" ] && [ -d "$_dir" ] && [ -x "$_dir" ]; then
+                    _linked_state=1
+                    continue
+                fi
+                ;;
+        esac
+        if [ -L "$_dir" ] || [ ! -d "$_dir" ] || [ ! -x "$_dir" ] ||
+            { [ "$_part" = hobbies ] && [ "$_linked_state" = 1 ]; }; then
+            echo "backup: 无法确认 companion/hobbies 是本实例的普通目录，中止备份" >&2
+            exit 1
+        fi
+    done
+    if [ ! -r "$_dir" ]; then
+        echo "backup: companion/hobbies 不可读，中止备份" >&2
+        exit 1
+    fi
+    check_hobbies_id "$_dir"
+}
+
 found=''
 missing=''
 for item in $MUST_LIST; do
     [ -n "$item" ] || continue
-    if [ -e "$state/$item" ]; then
+    if backup_item_present "$item"; then
         found="$found $item"
     else
         missing="$missing $item"
@@ -164,6 +247,9 @@ unset _scoped_state
 
 echo "backup: 数据目录 $home_dir"
 echo "backup: 将打包:$found"
+echo "backup: 恢复时另存的作品副本（companion/hobbies.neko-kept-*）不在备份内，请核对位置并单独保存。"
+[ -d "$state/state/familiar_accounts" ] \
+    && echo "backup: 给使魔登记的账号（state/familiar_accounts：登录、密钥和那几家自己存的对话）不在备份内，恢复办法见 README_Docker.md。"
 [ -n "$missing" ] && echo "backup: 不存在（跳过，全新安装属正常）:$missing"
 
 # ssl/ 与 instance_access.key 决定"终端要不要重新配对"，单独点名提示
@@ -173,7 +259,10 @@ echo "backup: 将打包:$found"
 # 默认**不排除**插件的 vendor/：那是插件的 Python 依赖，容器启动时不会重建，
 # 少了它恢复出来的插件会直接报「依赖缺失」并被跳过 —— 恢复了数据却少了能力。
 # 想让备份瘦身，用 --slim 明确接受"恢复后要重新安装插件依赖"。
+# 给使魔登记的账号一律不打包：里面是用户在 Codex、Claude Code 这些程序里的登录
+# 和密钥。同一份登录有了两份，两边会各自刷新、互相作废。
 EXCLUDES="
+--exclude=*/N.E.K.O/state/familiar_accounts
 --exclude=*/__pycache__
 --exclude=*.pyc
 --exclude=.DS_Store
@@ -402,10 +491,21 @@ fi
 # 只带清单里的子树，不整包 home：/home/neko 是挂载点，用户完全可能往里再挂别的
 # 东西（备份不该把那部分一起打走，也不该因为读不到而整包失败）。
 set --
+include_hobbies=0
 for item in $MUST_LIST; do
     [ -n "$item" ] || continue
-    [ -e "$state/$item" ] && set -- "$@" ".local/share/N.E.K.O/$item"
+    backup_item_present "$item" || continue
+    if [ "$item" = "companion/hobbies" ]; then
+        include_hobbies=1
+    else
+        set -- "$@" ".local/share/N.E.K.O/$item"
+    fi
 done
+# 首次盘点已确认的作品不能在打包前静默缺席，否则轮转会淘汰完整备份。
+if [ -n "$hobbies_id" ] && [ "$include_hobbies" = 0 ]; then
+    echo "backup: companion/hobbies 在盘点后消失，中止备份并保留旧归档" >&2
+    exit 1
+fi
 for _scoped_state in "$state"/plugin_host_state.*.json "$state"/plugins.*.lock.json; do
     [ -e "$_scoped_state" ] || continue
     set -- "$@" ".local/share/N.E.K.O/$(basename -- "$_scoped_state")"
@@ -413,7 +513,7 @@ done
 unset _scoped_state
 [ -e "$home_dir/ssl" ] && set -- "$@" "ssl"
 
-if [ "$#" -eq 0 ]; then
+if [ "$#" -eq 0 ] && [ "$include_hobbies" = "0" ]; then
     echo "backup: ❌ 清单里一个数据项都不存在，没有任何可备份的内容" >&2
     echo "backup:    确认 --home 指向的是容器挂载的目录（默认 docker/neko-home）" >&2
     exit 1
@@ -430,8 +530,23 @@ echo "backup: 写入 $archive"
 #.tar 的非零退出码必须当失败处理：源文件读不到或打包中消失时，tar 仍可能留下
 # 一个"可解压、非空"的残缺归档，只靠后面的 tar -tzf 是发现不了的 ——
 # 那样脚本会报成功，还可能借着 --keep 把上一份完好备份删掉。
-# shellcheck disable=SC2086
-if ! tar -czf "$archive" $EXCLUDES -C "$home_dir" -- "$@"; then
+create_archive() (
+    if [ "$#" -gt 0 ]; then
+        set -- -C "$home_dir" -- "$@"
+    fi
+    if [ "$include_hobbies" = "1" ]; then
+        # 从核对过的工作目录打包，避免 tar 再次解析作品的父路径。
+        # 只还原 . 和 ./ 子项的归档名及硬链接，不改符号链接的内容。
+        cd -P -- "$state/companion/hobbies" || exit 1
+        [ "$(pwd -P)" = "$resolved_home/.local/share/N.E.K.O/companion/hobbies" ] || exit 1
+        check_hobbies_id .
+        set -- '--transform=flags=rh;s,^\.\(/\|$\),.local/share/N.E.K.O/companion/hobbies\1,' . "$@"
+    fi
+    set -f
+    # shellcheck disable=SC2086
+    tar -czf "$archive" $EXCLUDES "$@"
+)
+if ! create_archive "$@"; then
     echo "backup: ❌ tar 执行失败，本次备份作废（不保留残缺归档）" >&2
     rm -f "$archive" "$archive.manifest.txt"
     exit 1

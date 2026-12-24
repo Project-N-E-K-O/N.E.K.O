@@ -38,6 +38,8 @@ from plugin.server.domain.errors import ServerDomainError
 from plugin.server.messaging import lifecycle_events as lifecycle_events_module
 from plugin.settings import STATUS_CONSUMER_SLEEP_INTERVAL, STATUS_MESSAGE_DEFAULT_MAX_COUNT
 
+from tests.support.loop_waits import WaitBudget
+
 pytestmark = pytest.mark.asyncio
 
 # Captured before any spy is installed, so the tests themselves can still wait.
@@ -76,9 +78,9 @@ def waits(monkeypatch):
 
 
 async def until(predicate, timeout=5.0):
-    deadline = time.monotonic() + timeout
+    budget = WaitBudget(timeout)
     while not predicate():
-        assert time.monotonic() < deadline, "condition not reached in time"
+        assert not budget.spent(), "condition not reached in time"
         await REAL_SLEEP(0.005)
 
 

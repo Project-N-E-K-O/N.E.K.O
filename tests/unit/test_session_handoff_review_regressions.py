@@ -9,7 +9,9 @@ import pytest
 
 from main_logic.core import LLMSessionManager
 from main_logic.core.game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE
-from tests.unit.session_handoff_harness import drain_manager, make_full_manager
+from main_logic.core.session_records import AttachmentRequest
+from main_logic.core.session_start_guard import ManagerSessionStartGuardHost
+from tests.unit.session_handoff_harness import ProviderClient, drain_manager, make_full_manager
 from tests.unit.test_session_handoff_lifecycle import make_manager
 from tests.unit.test_tts_handoff_ownership import Manager, install
 from tests.unit.test_realtime_close_ownership import _make_client
@@ -291,10 +293,67 @@ async def test_memory_settlement_receives_its_own_budget(monkeypatch):
         timer.cancel()
 
 
+@pytest.mark.parametrize("failure", ["connect", "handoff"])
+async def test_failed_start_cannot_restart_from_a_late_caption(monkeypatch, failure):
+    manager, _, clients = await make_full_manager(monkeypatch)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def fail(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        raise TimeoutError("start failed")
+
+    if failure == "connect":
+        monkeypatch.setattr(ProviderClient, "connect", fail)
+    else:
+        monkeypatch.setattr(manager, "_wait_session_handoff", fail)
+    socket = manager.websocket
+    starting = asyncio.create_task(manager.start_session(socket, input_mode="audio", request_id="boot"))
+    try:
+        async with asyncio.timeout(5):
+            await entered.wait()
+            await manager.stream_data({"input_type": "user_image", "data": "held", "request_id": "A"})
+            assert len(manager.pending_input_data) == 1
+            release.set()
+            await starting
+            await asyncio.gather(*manager._session_cleanup_tasks)
+            assert not manager.pending_input_data
+
+            manager.start_session = AsyncMock()
+            await manager.stream_data({"input_type": "text", "data": "caption", "request_id": "A"})
+            manager.start_session.assert_not_awaited()
+            assert [(m["data"], m.get("request_id")) for m in socket.messages if m["type"] == "system"] == [
+                ("turn abandoned", "A"),
+            ]
+    finally:
+        release.set()
+        await drain_manager(manager, clients, starting)
+
+
+@pytest.mark.parametrize("clear", ["failed_start", "new_dialog"])
+async def test_clearing_buffered_photos_retires_their_receipt(monkeypatch, clear):
+    manager, _, clients = await make_full_manager(monkeypatch)
+    try:
+        manager._starting_session_count = 1
+        await manager.stream_data({"input_type": "avatar_drop_image", "data": "held", "request_id": "A"})
+        receipt = manager.pending_input_data[0][AttachmentRequest]
+        if clear == "new_dialog":
+            await manager._start_session_reset_state_for_new()
+        else:
+            async with manager.input_cache_lock:
+                ManagerSessionStartGuardHost(manager).clear_failed_start_input_state()
+        assert not manager.pending_input_data
+        assert receipt.retired
+    finally:
+        await drain_manager(manager, clients)
+
+
 async def test_retirement_keeps_inputs_of_reserved_successor():
     manager = make_manager()
     manager.session.allow_close.set()
-    manager.pending_input_data = [{"data": "old"}]
+    old, fresh = AttachmentRequest(), AttachmentRequest()
+    photo = {"input_type": "user_image", "request_id": "A", "data": "same"}
+    manager.pending_input_data = [{**photo, AttachmentRequest: old}]
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def close_asr(**kwargs):
@@ -305,12 +364,13 @@ async def test_retirement_keeps_inputs_of_reserved_successor():
     ending = manager.request_end_session(by_server=True)
     await entered.wait()
     operation, token = manager._claim_start_operation(manager.websocket, "new", "audio", asyncio.get_running_loop().time() + 15, advance_generation=False)
-    new_input = {"data": "new"}
+    new_input = {**photo, AttachmentRequest: fresh}
     manager.pending_input_data.append(new_input)
     try:
         release.set()
         await ending
         assert manager.pending_input_data == [new_input]
+        assert old.retired and not fresh.retired
         assert manager._starting_session_count == 1
     finally:
         manager._finish_start_operation(operation, token)

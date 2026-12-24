@@ -32,15 +32,10 @@ dependencies = [
   "pyperclip",
   "backoff",
   "toml",
-  # Capped below the first release of each SDK that depends on httpx2 instead of
-  # httpx: openai 3.0.0, anthropic 1.0.0, google-genai 3.0.0 (google-genai 2.x
-  # still uses httpx; the cap keeps it inside the major that is locked today).
-  # Product code builds its own httpx clients and catches httpx exceptions, and
-  # neither works across the two packages. Raise the caps together with the
-  # httpx2 migration tracked in #4463.
-  "openai<3",
-  "google-genai>=1.56.0,<2",
-  "anthropic<1",
+  # Keep the host, workbench and provider SDKs on the same HTTP types (#4463).
+  "openai>=3,<4",
+  "google-genai>=3.11,<4",
+  "anthropic>=2,<3",
   "uvicorn",
   "pyobjc; sys_platform == 'darwin'",
   "pytesseract",
@@ -83,7 +78,7 @@ dependencies = [
   "requests>=2.32.5",
   "sqlalchemy>=2.0.0",
   "qrcode>=8.2",
-  "httpx[socks]>=0.28.1",
+  "httpx2[socks]>=2.18,<3",
   "psutil>=7.0.0",
   "portalocker>=2.10.1",
   "filelock>=4.2.1",
@@ -253,13 +248,7 @@ constraint-dependencies = [
     "pyasn1>=0.6.5",
     # Fixed soupsieve releases require Python >=3.11.5; 3.11.0-3.11.4 stay on 2.10.
     "soupsieve>=4.1.1 ; python_full_version >= '3.11.5'",
-    # Not a security floor: huggingface-hub (pulled in by tokenizers and
-    # faster-whisper) depends on httpx2 instead of httpx from 2.0.0. Capped for
-    # the same reason as openai / anthropic / google-genai above; see #4463.
-    # Unlike those three, a constraint only applies when uv resolves this
-    # project (uv lock / uv sync). It is not written into the package metadata,
-    # so an install that does not go through uv does not see this cap.
-    "huggingface-hub<2",
+    "huggingface-hub>=2,<3",
 ]
 override-dependencies = [
     "python3-xlib ; sys_platform == 'never'",
@@ -282,11 +271,9 @@ plugin-tools = [
     "fastapi",
     # utils.preferences (read lazily by plugin.sdk.plugin.activity) imports it.
     "filelock",
-    "httpx[socks]",
+    "httpx2[socks]>=2.18,<3",
     # PluginContext.models.get_client() returns an AsyncOpenAI client.
-    # Same cap as the host dependency above: openai 3.0.0 depends on httpx2
-    # instead of httpx (#4463).
-    "openai<3",
+    "openai>=3,<4",
     "orjson",
     "ormsgpack",
     "packaging",
@@ -356,7 +343,7 @@ galgame = [
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Ruff: enforce zero-blocking-call policy in async def bodies.
-# Covers: time.sleep / requests / urllib.request / subprocess.* (run, Popen…).
+# Covers: open() / time.sleep / requests / urllib.request / subprocess.* (run, Popen…).
 # Gaps (threading.Thread.join timeout, queue.Queue.get, threading.Event.wait
 # timeout, raw socket.recv/send/accept/connect) are caught by the companion
 # script scripts/check_async_blocking.py which the CI Analyze job also runs.
@@ -375,8 +362,14 @@ select = [
   "ASYNC220",  # create-subprocess (Popen) in async function
   "ASYNC221",  # subprocess.run / call / check_output / check_call
   "ASYNC222",  # Popen.wait / Popen.communicate
+  "ASYNC230",  # blocking open() in async function
   "ASYNC251",  # time.sleep in async function
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# Legacy async test fixtures/helpers open small temp files directly; keep ASYNC230
+# strict across all production modules and clean up tests/ separately if needed.
+"tests/**" = ["ASYNC230"]
 
 [tool.coverage.report]
 fail_under = 80

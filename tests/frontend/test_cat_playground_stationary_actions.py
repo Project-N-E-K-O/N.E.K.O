@@ -3,6 +3,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page
 
+from tests.static_app_parts import add_migrated_domain_bundle
+
 from .test_avatar_ui_buttons_split import playground_lifecycle_page
 from .test_cat_playground_basic_interactions import (
     _bubble_point,
@@ -57,6 +59,83 @@ def _assert_visual_cleared(page: Page):
         "active": False, "key": "", "timer": 0, "entryTimer": 0, "audioTimer": 0,
     }
     assert page.evaluate("!cat.hasAttribute('data-neko-cat1-visual-layout') && !cat.classList.contains('is-cat1-visual-action')")
+
+
+def _enter_with_mind(page: Page, mode):
+    _enter(page, mode)
+    page.clock.pause_at(page.evaluate("Date.now() + 1"))
+    add_migrated_domain_bundle(page, "app-cat-mind")
+    page.evaluate("""() => {
+        window.dispatchEvent(new CustomEvent('neko:cat-local-active-change', {
+            detail: {active: true, source: 'manual-goodbye', timestamp: Date.now()}
+        }));
+    }""")
+
+
+@pytest.mark.parametrize("mode", ("ordinary", "gravity", "visit"))
+@pytest.mark.parametrize("mood", ("happy", "angry"))
+def test_cat_mood_default_and_missing_anger_keep_the_selected_asset(stationary_action_page: Page, mode, mood):
+    page = stationary_action_page
+    _enter_with_mind(page, mode)
+    assert page.evaluate("nekoCatMind.getAppearanceState()") == {"name": "happy", "sadVariant": ""}
+    page.evaluate("() => { for (let i = 0; i < 3; i++) nekoCatMind.recordYarnInteraction(false); }")
+    if mood == "angry":
+        page.evaluate("() => { for (let i = 0; i < 2; i++) nekoCatMind.recordYarnInteraction(true); }")
+    assert page.evaluate("nekoCatMind.getAppearanceState().name") == mood
+    assert page.evaluate("startVisual", "laugh")
+    _wait_started(page)
+    assert page.evaluate("""() => {
+        const visual = cat.__nekoIdleCat1VisualActionState;
+        const url = NekoCatResourceRegistry.getAppearance('action.cat1.laugh').url;
+        return visual.actionKey === 'laugh' && visual.assetUrl.startsWith(url) &&
+            _isNekoIdleAnimationRestartUrlForSource(art.src, visual.assetUrl);
+    }""")
+    assert page.evaluate("nekoCatMind.getAppearanceState().name") == mood
+
+
+@pytest.mark.parametrize("mode", ("ordinary", "gravity", "visit"))
+def test_cat_mood_uses_original_visual_owner_and_rest_boundaries(stationary_action_page: Page, mode):
+    page = stationary_action_page
+    _enter_with_mind(page, mode)
+    page.evaluate("nekoCatMind.recordCatImpact(2400)")
+    assert page.evaluate("nekoCatMind.getAppearanceState().sadVariant") == "sad"
+    assert page.evaluate("_isNekoCatMindResting('cat1') && !readVisual().active")
+    assert page.evaluate("startVisual", "happy")
+    _wait_started(page)
+    assert page.evaluate("!_isNekoCatMindResting('cat1') && readVisual().key === 'happy'")
+    assert page.evaluate("""() => {
+        const visual = cat.__nekoIdleCat1VisualActionState;
+        const asset = slot => NekoCatResourceRegistry.getAppearance('action.cat1.' + slot).url;
+        return visual.assetUrl.startsWith(asset('happy')) && visual.geometryAssetUrl.startsWith(asset('happy')) &&
+            _isNekoIdleAnimationRestartUrlForSource(art.src, visual.assetUrl);
+    }""")
+    src = page.evaluate("art.src")
+    duration = page.evaluate("_getNekoIdleAnimationDurationMs(cat.__nekoIdleCat1VisualActionState.assetUrl)")
+    page.evaluate("nekoCatMind.recordCatImpact(2400)")
+    page.clock.run_for(duration - 10)
+    assert page.evaluate("art.src") == src
+    page.clock.run_for(50)
+    _assert_visual_cleared(page)
+    assert page.evaluate("visualResults.map(result => result.result)") == ["done"]
+    assert page.evaluate("_isNekoCatMindResting('cat1')")
+    if mode != "ordinary":
+        assert page.evaluate("catBody.grounded && session.bodies.get('cat') === catBody")
+
+
+@pytest.mark.parametrize("mode", ("ordinary", "gravity"))
+def test_recovery_counts_only_visible_stable_intervals(stationary_action_page: Page, mode):
+    page = stationary_action_page
+    _enter_with_mind(page, mode)
+    page.clock.run_for(6000)
+    page.evaluate("container.style.display = 'none'")
+    page.clock.run_for(12000)
+    page.evaluate("container.style.display = 'block'")
+    page.clock.run_for(3000)
+    page.evaluate("container.style.visibility = 'hidden'")
+    # CAT1 pays the base cost throughout. Only the nine visible seconds earn rest credit.
+    expected_energy = 79.33333 - 0.5622 * 21 / 60 + 0.05 * 9 / 60
+    assert page.evaluate("nekoCatMind.getState().fields.energy") == pytest.approx(expected_energy)
+    assert page.evaluate("nekoCatMind.getState().pendingActionRequest") is None
 
 
 @pytest.mark.parametrize("mode,tier,key", (
@@ -257,7 +336,7 @@ def test_eat_and_stretch_wait_for_image_then_keep_the_full_original_cycle(
     pattern = "**/cat-idle-cat1-eat*.webp*" if kind == "eat" else "**/cat-idle-cat4-2.gif*"
 
     def hold_image(route):
-        # Stretch also fetches the GIF for its duration; delay only decoding.
+        # Hold image decoding independently of the registered duration.
         if route.request.resource_type == "image":
             held.append(route)
             page.evaluate("window.stationaryImageHeld = true")
@@ -446,7 +525,7 @@ def test_release_terminal_callbacks_reject_stationary_reentry_until_off_complete
                 NekoCatIdlePresentation.requestCat1HissStretch(),
                 NekoCatIdlePresentation.requestCat1Banana(),
                 _playNekoCatMindIdleRandomVisualAction(cat, options),
-                _playNekoCatMindInactiveSadAction(cat, options)
+                NekoCatIdlePresentation.requestCat1Sad()
             );
         };
         if (owner === 'eat') {
@@ -533,14 +612,8 @@ def test_sleep_back_finishes_through_real_tier_controller_without_leaving_gravit
         window.live2dManager = manager;
         manager._goodbyeClicked = true;
         container.setAttribute('data-neko-return-visible', 'true');
-        window.__appUiParts = {
-            normalizeNekoGoodbyeIdleAppearance: value => value === 'ball' ? 'ball' : 'cat',
-            getVisibleIdleReturnBallContainer: () => container,
-            NEKO_GOODBYE_IDLE_APPEARANCE_BALL: 'ball',
-            NEKO_GOODBYE_IDLE_APPEARANCE_ATTR: 'data-neko-goodbye-idle-appearance'
-        };
     }""")
-    page.add_script_tag(path=str(PROJECT_ROOT / "static/app/app-auto-goodbye.js"))
+    add_migrated_domain_bundle(page, "app-auto-goodbye")
     page.wait_for_function("nekoAutoGoodbye.getState().started", polling=10)
     page.evaluate("""tier => {
         nekoAutoGoodbye.clearTimers('back-action-browser-test');

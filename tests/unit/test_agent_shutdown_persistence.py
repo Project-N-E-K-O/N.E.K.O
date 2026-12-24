@@ -8,6 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.support.loop_waits import wait_until
+
 
 class _ThreadingWith:
     """``threading`` as ``api_runtime`` sees it, with some members swapped.
@@ -133,9 +135,7 @@ async def test_file_lock_and_repeated_cancellation_preserve_cleanup_and_disk(shu
             task = asyncio.create_task(fixture.api.shutdown())
             # save swaps out dirty deltas immediately before taking the real
             # file lock. It cannot finish until this lock is released.
-            async with asyncio.timeout(3):
-                while tracker._dirty:
-                    await asyncio.sleep(.01)
+            await wait_until(lambda: not tracker._dirty, 3)
             assert not task.done()
             assert fixture.events[:2] == ["tools-stop", "watchdog-stop"]
             assert set(fixture.events) >= {"host", "plugin", "embedded", "bridge", "browser", "keys"}
@@ -220,9 +220,7 @@ async def test_browser_last_resort_survives_slow_host_cleanup(shutdown_fixture, 
     task = asyncio.create_task(fixture.api.shutdown())
     try:
         await asyncio.wait_for(entered.wait(), 2)
-        async with asyncio.timeout(2):
-            while "browser-killed" not in fixture.events:
-                await asyncio.sleep(.01)
+        await wait_until(lambda: "browser-killed" in fixture.events, 2)
         assert not task.done(), "the host must still be blocked when the timer fires"
         release.set()
         await asyncio.wait_for(task, 2)
@@ -278,9 +276,7 @@ async def test_browser_last_resort_fired_ahead_of_loop_clock_is_not_closed(shutd
     task = asyncio.create_task(fixture.api.shutdown())
     try:
         await asyncio.wait_for(entered.wait(), 2)
-        async with asyncio.timeout(2):
-            while "browser-killed" not in fixture.events:
-                await asyncio.sleep(.01)
+        await wait_until(lambda: "browser-killed" in fixture.events, 2)
         release.set()
         await asyncio.wait_for(task, 2)
         assert "browser" not in fixture.events, "do not close a browser the last resort has killed"

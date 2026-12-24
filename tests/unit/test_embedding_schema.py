@@ -1089,7 +1089,7 @@ def test_apply_character_card_sync_invalidates_embedding_on_text_change():
     pm._apply_character_card_sync(
         "test", persona,
         master_basic_config={field_name: "new card text"},
-        lanlan_basic_config={},
+        character_basic_config={},
     )
     entry = persona["master"]["facts"][0]
     assert entry["text"] == f"{field_name}: new card text"

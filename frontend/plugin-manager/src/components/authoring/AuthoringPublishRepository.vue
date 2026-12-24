@@ -4,7 +4,7 @@
       <el-button
         v-if="canCreate"
         type="primary"
-        :icon="Plus"
+        :icon="PlusIcon"
         :loading="creating"
         :disabled="environmentBlocked"
         @click="createRepo"
@@ -72,7 +72,8 @@
 import { computed, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useLocalizedError } from '@/composables/useLocalizedError'
-import { Plus } from '@element-plus/icons-vue'
+import { iconPlus } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import {
   applyProjectWorkflows,
   createPluginProjectRepo,
@@ -83,6 +84,7 @@ import {
 import type { FlowMessage } from '@/components/authoring/publishFlow'
 import { useProjectErrorMessage } from '@/composables/useAuthoringProjects'
 import { toolEnvironmentReady } from '@/components/authoring/toolEnvironment'
+const PlusIcon = nekoElIcon(iconPlus)
 
 /**
  * Step 1 extras: repository creation, offered only when the project is a git

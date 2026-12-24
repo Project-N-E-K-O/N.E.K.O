@@ -25,7 +25,7 @@ import stat
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-import httpx
+import httpx2 as httpx
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -473,10 +473,10 @@ _card_drop_active_character: dict[str, str] = {}
 async def _fallback_active_character_identity() -> tuple[str, str]:
     """Use the configured active character when Pet has not posted a snapshot."""
     try:
-        master_name, lanlan_name, *_rest = await _config_manager.aget_character_data()
+        master_name, character_name, *_rest = await _config_manager.aget_character_data()
     except Exception:
         return "", ""
-    return str(lanlan_name or "").strip(), str(master_name or "").strip()
+    return str(character_name or "").strip(), str(master_name or "").strip()
 
 
 def _active_character_cors_headers(request: Request) -> dict[str, str] | None:
@@ -1026,10 +1026,11 @@ async def proxy_user_plugin_market_bridge(request: Request, path: str = ""):
     from utils.http.knowledge_proxy import BodyTooLarge, is_body_too_large
 
     try:
-        # Publication owns a 240-second download/validation/upload deadline.
-        # This exact hop must wait for that result; other Market calls retain
-        # their existing short request budget.
-        market_timeout = 245.0 if request.method == "POST" and path == "knowledge/publish" else 30.0
+        # Publishing can take 240s. Target lookup may also validate a legacy archive.
+        publication = (request.method, path) in {
+            ("POST", "knowledge/publish"), ("GET", "knowledge/publication-targets"),
+        }
+        market_timeout = 245.0 if publication else 30.0
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(market_timeout, connect=3.0), proxy=None, trust_env=False
         ) as client:

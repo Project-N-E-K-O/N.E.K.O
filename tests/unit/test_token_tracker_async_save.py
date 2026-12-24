@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.support.loop_waits import wait_until
+
 
 @pytest.fixture
 def tracker_factory(tmp_path, monkeypatch):
@@ -171,9 +173,7 @@ async def test_cancelled_wait_does_not_cancel_a_queued_save(tracker_factory, mon
     monkeypatch.setattr(tracker, "submit_save", submit)
     task = asyncio.create_task(tracker.asave(report_timeout=1))
     try:
-        async with asyncio.timeout(2):
-            while not submitted:
-                await asyncio.sleep(0)
+        await wait_until(lambda: submitted, 2, poll=0)
         task.cancel("stop waiting")
         with pytest.raises(asyncio.CancelledError, match="stop waiting"):
             await task
@@ -731,6 +731,9 @@ def test_storage_dir_sync_failure_retries_only_fsync_without_replaying_deltas(
     sync_calls = []
 
     def flaky_fsync_dir(path):
+        # The patch covers the whole process: another thread may be writing a file elsewhere.
+        if path != tracker._storage_path.parent:
+            return
         sync_calls.append(path)
         if len(sync_calls) <= 2:
             raise OSError(errno.EIO, "directory sync failed")
@@ -785,6 +788,9 @@ async def test_periodic_save_loop_retries_pending_dir_sync_and_unread_queue_whil
     sync_calls = []
 
     def flaky_fsync_dir(path):
+        # The patch covers the whole process: another thread may be writing a file elsewhere.
+        if path != tracker._storage_path.parent:
+            return
         sync_calls.append(path)
         if len(sync_calls) == 1:
             raise OSError(errno.EIO, "directory sync failed")
@@ -800,9 +806,7 @@ async def test_periodic_save_loop_retries_pending_dir_sync_and_unread_queue_whil
     tracker._save_interval = 0.01
     tracker.start_periodic_save()
     try:
-        async with asyncio.timeout(2):
-            while tracker._storage_dir_sync_pending:
-                await asyncio.sleep(0.01)
+        await wait_until(lambda: not tracker._storage_dir_sync_pending, 2)
         await asyncio.sleep(0.05)
     finally:
         if tracker._save_task is not None:
@@ -1304,6 +1308,9 @@ def test_unsent_queue_dir_sync_error_defers_send_and_reuses_batch_seq(tracker_fa
     sync_calls = []
 
     def flaky_fsync_dir(path):
+        # The patch covers the whole process: another thread may be writing a file elsewhere.
+        if path != tracker._unsent_queue_path.parent:
+            return real_fsync_dir(path)
         sync_calls.append(path)
         if sync_should_fail:
             raise OSError(errno.EIO, "directory sync failed")
@@ -1333,4 +1340,58 @@ def test_unsent_queue_dir_sync_error_defers_send_and_reuses_batch_seq(tracker_fa
     assert [r["model"] for r in sent[0][1]] == ["queued-model"]
     assert tracker._pending_batch_seq is None
     assert not tracker._unsent_queue_path.exists()
+
+
+@pytest.mark.unit
+def test_token_extraction_all_providers():
+    """Verify cached token extraction across all supported provider usage shapes."""
+    from utils.token_tracker import _extract_cached_tokens
+
+    test_cases = {
+        "qwen/openai": {
+            "prompt_tokens": 10000,
+            "completion_tokens": 100,
+            "prompt_tokens_details": {"cached_tokens": 9000},
+        },
+        "glm/step": {
+            "prompt_tokens": 10000,
+            "completion_tokens": 100,
+            "cached_tokens": 9000,
+        },
+        "silicon/kimi": {
+            "prompt_tokens": 10000,
+            "completion_tokens": 100,
+            "prompt_cache_hit_tokens": 9000,
+        },
+        "gemini": {
+            "prompt_tokens": 10000,
+            "completion_tokens": 100,
+            "cached_content_token_count": 9000,
+        },
+    }
+    for provider_name, usage_dict in test_cases.items():
+        cached = _extract_cached_tokens(usage_dict)
+        assert cached == 9000, f"{provider_name}: got {cached}, expected 9000"
+
+
+@pytest.mark.unit
+def test_cache_hit_rate_scenarios():
+    """Verify cache hit rate calculation across edge and representative ratios."""
+    from utils.token_tracker import calculate_cache_hit_rate
+
+    scenarios = [
+        (2911, 2888),
+        (10000, 9000),
+        (10000, 5000),
+        (10000, 1000),
+        (10000, 0),
+        (0, 0),
+    ]
+    for prompt_tokens, cached_tokens in scenarios:
+        hit_rate = calculate_cache_hit_rate(prompt_tokens, cached_tokens)
+        assert 0.0 <= hit_rate <= 1.0, (
+            f"({prompt_tokens}, {cached_tokens}): hit_rate {hit_rate} out of range"
+        )
+        expected = (cached_tokens / prompt_tokens) if prompt_tokens > 0 else 0.0
+        assert abs(hit_rate - expected) < 1e-9
 

@@ -26,7 +26,6 @@ import dataclasses
 from typing import Any
 
 from nekopower.host.ledger import Session
-from nekopower.host.runtimes import RUNTIME_BUILTIN
 from .types import (
     logger,
     _IDLE_COMPACT_KINDS,
@@ -390,8 +389,11 @@ class IdleCompactMixin:
 
         if kept is None or kept.status != "closed" or kept.kind not in _IDLE_COMPACT_KINDS:
             return False
-        if kept.runtime != RUNTIME_BUILTIN or kept.context_tokens < TASK_AGENT_IDLE_COMPACT_MIN_TOKENS:
-            # dsh sums up by itself; a short conversation costs more to sum up than it saves.
+        if (
+            not self._runtimes.live_capabilities(kept.runtime).host_compacts
+            or kept.context_tokens < TASK_AGENT_IDLE_COMPACT_MIN_TOKENS
+        ):
+            # Its runtime sums up by itself; a short conversation costs more to sum up than it saves.
             return False
         if now - kept.last_active_at < after:
             return False
@@ -840,6 +842,27 @@ class IdleCompactMixin:
                     self._note_quota(False, now=checked_at)
                 else:
                     self._note_quota(False)
+        self._note_request_of_session(session_id, event)
+
+    def _note_request_of_session(self, session_id: str, event: dict[str, Any]) -> None:
+        """Have a request made for no commission put on record among the rows of its session (``SESSION_ROWS_PREFIX``).
+
+        What the counts of the session do not tell: when it was made, and how much of what it read it had read
+        before (``host/usage_board.py``). It is only shown, so nobody waits for it: neither the reply the request
+        was made for, nor the counting of what it used. Shutting down does.
+        """
+        self._spawn(self._write_request_of_session(session_id, self._compact(event)))
+
+    async def _write_request_of_session(self, session_id: str, used: dict[str, Any]) -> None:
+        """Write that row. One that cannot be written is left out; what it used is counted already."""
+        from nekopower.host.ledger import SESSION_ROWS_PREFIX
+
+        try:
+            await self._ledger.append_event(f"{SESSION_ROWS_PREFIX}{session_id}", "usage", used)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - only shown
+            logger.debug("noting a request of session %s failed", session_id, exc_info=True)
 
     async def _idle_compact_over(
         self,

@@ -127,7 +127,7 @@ async def test_retired_output_callbacks_cannot_cross_the_memory_boundary(monkeyp
         memory = [item["data"].get("text") if item["type"] == "json" else item["data"]
                   for item in list(manager.sync_message_queue.queue)
                   if item["type"] == "system" or
-                  (item["type"] == "json" and item["data"].get("type") == "gemini_response")]
+                  (item["type"] == "json" and item["data"].get("type") == "assistant_response")]
         assert memory == ["old valid", "session end", "new valid"]
         assert not any(message.get("text") == "old stale" for message in socket.messages)
     finally:

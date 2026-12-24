@@ -269,6 +269,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
 
       - name: Build production frontend projects
         shell: bash
@@ -508,7 +510,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          .venv/bin/python scripts/check_nuitka_dist.py dist/Xiao8 --plugin-stage build/nuitka-plugins
+          uv run --no-sync python scripts/check_nuitka_dist.py dist/Xiao8 --plugin-stage build/nuitka-plugins --frontend-source .
           .venv/bin/python scripts/check_frozen_media.py dist/Xiao8
 
       # 与 build-desktop.yml 的同名步骤对偶（#2898）。这个 workflow 只有 linux x64

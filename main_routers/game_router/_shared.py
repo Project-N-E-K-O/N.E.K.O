@@ -13,39 +13,34 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared APIRouter instance, logger and debug-material logging for the
-game_router package.
+"""Shared APIRouter instance, logger, and facade re-exports for ``game_router``.
 
-Split out of the former monolithic ``main_routers/game_router.py``.
+Pure domain helpers now live in ``services/game/common.py``; this module keeps
+the HTTP ``APIRouter``, the router-scoped ``logger``, and backward-compatible
+symbol bindings.
 """
 
-import json
-import math
-import os
-import re
-from typing import Any, Dict
-from urllib.parse import urlparse
-from fastapi import APIRouter
-from utils.logger_config import get_module_logger
+from typing import Any
 
+from fastapi import APIRouter
+
+from services.game import common as _svc_common
+from services.game.common import (  # noqa: F401
+    _ACCIDENTAL_GAME_ENTRY_GRACE_MS,
+    _DEFAULT_LAST_FULL_DIALOGUE_COUNT,
+    _GAME_DEBUG_MATERIAL_LOG_LIMIT,
+    _coerce_payload_bool,
+    _coerce_payload_float,
+    _infer_service_source,
+    _is_repeated_neko_invite,
+    _normalize_short_text,
+    _strip_json_fence,
+)
+from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Game")
 
-
 router = APIRouter(tags=["game"], prefix="/api/game")
-
-
-# External primary-route state during games: whether game took over main voice/main chat entry,
-# not a separate chat entry created inside the game page.
-# Actual container lives in utils/game_route_state.py; reimport preserves existing callers/tests
-# using game_router._game_route_states / _route_state_key.
-_DEFAULT_LAST_FULL_DIALOGUE_COUNT = 8
-
-
-_ACCIDENTAL_GAME_ENTRY_GRACE_MS = 10_000
-
-
-_GAME_DEBUG_MATERIAL_LOG_LIMIT = 24000
 
 
 def _log_game_debug_material(
@@ -54,139 +49,16 @@ def _log_game_debug_material(
     *,
     game_type: str = "",
     session_id: str = "",
-    lanlan_name: str = "",
+    character_name: str = "",
     source: str = "",
 ) -> None:
-    """Log game context/memory material metadata at INFO without writing raw bodies to logger."""
-    if isinstance(material, str):
-        text = material
-    else:
-        try:
-            text = json.dumps(material, ensure_ascii=False, indent=2)
-        except Exception:
-            text = str(material)
-    if not text.strip():
-        return
-    logger.info(
-        "🎮 调试材料[%s]: game=%s session=%s lanlan=%s source=%s chars=%d",
+    """Delegate debug-material metadata logging while preserving router logger routing."""
+    _svc_common._log_game_debug_material(
         label,
-        game_type or "-",
-        session_id or "-",
-        lanlan_name or "-",
-        source or "-",
-        len(text),
+        material,
+        game_type=game_type,
+        session_id=session_id,
+        character_name=character_name,
+        source=source,
+        log=logger,
     )
-    if os.environ.get("NEKO_PRINT_GAME_DEBUG_MATERIAL", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    ):
-        truncated = ""
-        body = text
-        if len(body) > _GAME_DEBUG_MATERIAL_LOG_LIMIT:
-            omitted = len(body) - _GAME_DEBUG_MATERIAL_LOG_LIMIT
-            body = body[:_GAME_DEBUG_MATERIAL_LOG_LIMIT]
-            truncated = f" truncated=+{omitted}"
-        print(
-            f"🎮 调试材料[{label}]: game={game_type or '-'} session={session_id or '-'} "
-            f"lanlan={lanlan_name or '-'} source={source or '-'} chars={len(text)}{truncated}\n{body}"
-        )
-
-
-def _infer_service_source(
-    base_url: str, model: str = "", api_type: str = "", api_protocol: str = "",
-) -> Dict[str, str]:
-    """A compact provider label for logs / debug responses, from the explicit fields only.
-
-    The label is the slot's request dialect (the chosen provider key, or a
-    custom slot's protocol), else its realtime api type, else ``custom``. The
-    address and the model name are reported as they are but never used to name
-    a provider.
-    """
-    raw_url = str(base_url or "").strip()
-    raw_model = str(model or "").strip()
-    raw_api_type = str(api_type or "").strip()
-    raw_dialect = str(api_protocol or "").strip()
-
-    host = ""
-    try:
-        host = (urlparse(raw_url).hostname or "").lower()
-    except Exception:
-        host = ""
-
-    provider = raw_dialect.lower() or raw_api_type.lower() or "custom"
-
-    label_parts = [provider]
-    if raw_model:
-        label_parts.append(raw_model)
-
-    return {
-        "provider": provider,
-        "model": raw_model,
-        "api_type": raw_api_type,
-        "api_protocol": raw_dialect,
-        "base_url": raw_url,
-        "host": host,
-        "label": " / ".join(label_parts),
-    }
-
-
-def _strip_json_fence(text: str) -> str:
-    """Extract the JSON body from an LLM reply, tolerating ```json code fences."""
-    raw = text.strip()
-    code_block = re.search(r"```(?:json)?\s*(.+?)\s*```", raw, flags=re.S)
-    if code_block:
-        return code_block.group(1).strip()
-    if raw.startswith("```"):
-        lines = raw.splitlines()
-        if lines and lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        return "\n".join(lines).strip()
-    json_start = raw.find("{")
-    json_end = raw.rfind("}")
-    if 0 <= json_start < json_end:
-        return raw[json_start:json_end + 1].strip()
-    return raw
-
-
-def _normalize_short_text(value: Any, *, max_chars: int = 120) -> str:
-    text = str(value or "").strip().replace("\n", " ")
-    text = re.sub(r"\s+", " ", text)
-    if max_chars > 0:
-        text = text[:max_chars]
-    return text
-
-
-def _is_repeated_neko_invite(opening_line: str, neko_invite_text: str) -> bool:
-    line = re.sub(r"[\s，。！？、,.!?~～\"'“”‘’]+", "", str(opening_line or ""))
-    invite = re.sub(r"[\s，。！？、,.!?~～\"'“”‘’]+", "", str(neko_invite_text or ""))
-    if not line or not invite:
-        return False
-    return line == invite or line in invite or invite in line
-
-
-def _coerce_payload_bool(value: Any) -> bool | None:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return bool(value)
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"1", "true", "yes", "y", "on"}:
-            return True
-        if normalized in {"0", "false", "no", "n", "off"}:
-            return False
-    return None
-
-
-def _coerce_payload_float(value: Any) -> float | None:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(number):
-        return None
-    return number

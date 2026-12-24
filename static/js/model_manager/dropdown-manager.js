@@ -11,29 +11,34 @@ const _markGlobalStatusErrorDot = () => {
     dot.classList.remove('nk-status-dot--ok', 'nk-status-dot--warn', 'nk-status-dot--primary');
     dot.classList.add('nk-status-dot--error');
 };
+const _showGlobalStatusError = (key, fallback, error) => {
+    const statusSpan = document.getElementById('status-text');
+    if (statusSpan) {
+        // 这里可能比后面的脚本先执行到，翻译和写字的函数不一定已经加载
+        const text = typeof modelManagerText === 'function' ? modelManagerText(key, fallback, { error }) : fallback;
+        if (typeof window.writeModelManagerStatusText === 'function') {
+            window.writeModelManagerStatusText(statusSpan, text);
+        } else {
+            statusSpan.removeAttribute('data-i18n');
+            statusSpan.textContent = text;
+            statusSpan.title = text;
+        }
+    }
+    _markGlobalStatusErrorDot();
+};
 window.addEventListener('error', (event) => {
     // 忽略浏览器扩展/Electron IPC 的已知无害错误
     const msg = event.message || '';
     if (msg.includes('message channel closed') || msg.includes('Extension context invalidated')) return;
     console.error('[model_manager] 全局错误:', event.error || msg);
-    const statusSpan = document.getElementById('status-text');
-    if (statusSpan) {
-        statusSpan.textContent = `初始化错误: ${msg}`;
-        statusSpan.title = statusSpan.textContent;
-    }
-    _markGlobalStatusErrorDot();
+    _showGlobalStatusError('modelManager.initErrorStatus', `初始化错误: ${msg}`, msg);
 });
 window.addEventListener('unhandledrejection', (event) => {
     const reason = event.reason?.message || String(event.reason || '');
     // 忽略浏览器扩展/Electron IPC 的已知无害错误
     if (reason.includes('message channel closed') || reason.includes('Extension context invalidated')) return;
     console.error('[model_manager] 未处理的 Promise 拒绝:', event.reason);
-    const statusSpan = document.getElementById('status-text');
-    if (statusSpan) {
-        statusSpan.textContent = `异步错误: ${reason}`;
-        statusSpan.title = statusSpan.textContent;
-    }
-    _markGlobalStatusErrorDot();
+    _showGlobalStatusError('modelManager.asyncErrorStatus', `异步错误: ${reason}`, reason);
 });
 
 // ===== 选项条统一管理器 =====
@@ -71,29 +76,6 @@ class DropdownManager {
         return option;
     }
 
-    static getVisualWidth(str) {
-        let width = 0;
-        for (const char of str) {
-            width += char.charCodeAt(0) > 127 ? 2 : 1;
-        }
-        return width;
-    }
-
-    static truncateText(text, maxVisualWidth) {
-        if (!text || DropdownManager.getVisualWidth(text) <= maxVisualWidth) {
-            return text;
-        }
-        let truncated = '';
-        let currentWidth = 0;
-        for (const char of text) {
-            const charWidth = char.charCodeAt(0) > 127 ? 2 : 1;
-            if (currentWidth + charWidth > maxVisualWidth - 3) break;
-            truncated += char;
-            currentWidth += charWidth;
-        }
-        return truncated + '...';
-    }
-
     constructor(config) {
         this.config = {
             buttonId: config.buttonId,
@@ -101,7 +83,7 @@ class DropdownManager {
             dropdownId: config.dropdownId,
             textSpanId: config.textSpanId,
             iconClass: config.iconClass,
-            iconSrc: config.iconSrc,
+            iconName: config.iconName,   // 登记表 static/avatar/avatar-ui-icons.js 里的名字
             defaultText: config.defaultText || '选择',
             defaultTextKey: config.defaultTextKey || null,  // i18n key for dynamic translation
             iconAlt: config.iconAlt || config.defaultText,
@@ -144,14 +126,14 @@ class DropdownManager {
 
     getDefaultLabel() {
         if (this.config.defaultTextKey && window.t && typeof window.t === 'function') {
-            return window.t(this.config.defaultTextKey);
+            return window.t(this.config.defaultTextKey, this.config.defaultText);
         }
         return this.config.defaultText;
     }
 
     getIconAltText() {
         if (this.config.iconAltKey && window.t && typeof window.t === 'function') {
-            return window.t(this.config.iconAltKey);
+            return window.t(this.config.iconAltKey, this.config.iconAlt);
         }
         return this.config.iconAlt;
     }
@@ -162,12 +144,10 @@ class DropdownManager {
 
         if (!this.textSpan || !icon) {
             const defaultText = this.getDefaultLabel();
-            const iconAlt = this.getIconAltText();
-
-            const iconElement = document.createElement('img');
-            iconElement.src = this.config.iconSrc;
-            iconElement.alt = iconAlt;
-            iconElement.className = this.config.iconClass;
+            const icons = typeof window !== 'undefined' ? window.NekoIcons : null;
+            const iconElement = icons && this.config.iconName
+                ? icons.create(this.config.iconName, { className: `nk-icon--sm mm-lead-icon ${this.config.iconClass}` })
+                : null;
 
             const textElement = document.createElement('span');
             textElement.className = 'round-stroke-text';
@@ -175,7 +155,8 @@ class DropdownManager {
             textElement.textContent = defaultText;
             textElement.setAttribute('data-text', defaultText);
 
-            this.button.replaceChildren(iconElement, textElement);
+            if (iconElement) this.button.replaceChildren(iconElement, textElement);
+            else this.button.replaceChildren(textElement);
             this.textSpan = textElement;
         }
     }
@@ -213,13 +194,12 @@ class DropdownManager {
             }
         }
 
-        const maxVisualWidth = this.config.maxVisualWidth || 13;
-        const displayText = DropdownManager.truncateText(text, maxVisualWidth);
         const hasFullTextLabel = !!(fullText && fullText !== defaultText);
         const accessibleLabel = hasFullTextLabel ? fullText : this.getIconAltText();
 
-        this.textSpan.textContent = displayText;
-        this.textSpan.setAttribute('data-text', displayText);
+        // 放整句，放不下时由 .round-stroke-text 按按钮的实际宽度省略；按字数截会把俄文、韩文这些窄字多截掉一半
+        this.textSpan.textContent = text;
+        this.textSpan.setAttribute('data-text', text);
 
         if (this.button) {
             this.button.title = accessibleLabel;
@@ -266,29 +246,37 @@ class DropdownManager {
         return target;
     }
 
+    getItemText(option) {
+        const text = this.config.getText(option);
+        // 有些选项的文字本身就是 i18n 键（包含点号，如 "live2d.addMotion"）
+        if (typeof text === 'string' && text.includes('.') && !text.includes(' ')) {
+            try {
+                if (window.t && typeof window.t === 'function') {
+                    return window.t(text) || text;
+                }
+            } catch (e) {
+                // 翻译失败，继续使用原文本
+            }
+        }
+        return text;
+    }
+
+    // 菜单开着时切语言：就地换字，不重建，键盘焦点和滚动位置都不动
+    updateItemText() {
+        if (!this.select) return;
+        this.getOptionItems().forEach((item) => {
+            const option = this.select.options[Number(item.dataset.optionIndex)];
+            const textSpan = item.querySelector('.dropdown-item-text');
+            if (!option || option.value !== item.dataset.value || !textSpan) return;
+            const text = this.getItemText(option);
+            textSpan.textContent = text;
+            textSpan.setAttribute('data-text', text);
+        });
+    }
+
     updateDropdown() {
         if (!this.dropdown || !this.select) return;
         this.dropdown.innerHTML = '';
-
-        // 辅助函数：尝试翻译 i18n 键
-        const translateText = (text) => {
-            if (!text) return text;
-            // 如果文本看起来像 i18n 键（包含点号，如 "live2d.addMotion"）
-            if (typeof text === 'string' && text.includes('.') && !text.includes(' ')) {
-                try {
-                    if (window.t && typeof window.t === 'function') {
-                        const translated = window.t(text);
-                        // 如果翻译成功（返回的不是键本身），使用翻译结果
-                        if (translated && translated !== text) {
-                            return translated;
-                        }
-                    }
-                } catch (e) {
-                    // 翻译失败，继续使用原文本
-                }
-            }
-            return text;
-        };
 
         const selectedOption = this.select.options[this.select.selectedIndex] || null;
         let hasFocusableOption = false;
@@ -309,9 +297,7 @@ class DropdownManager {
                 item.dataset.itemId = option.dataset.itemId;
             }
 
-            let text = this.config.getText(option);
-            // 尝试翻译文本（如果是 i18n 键）
-            text = translateText(text);
+            const text = this.getItemText(option);
 
             // Steam 徽章放在最前面
             if (option.dataset.itemId) {
@@ -385,7 +371,10 @@ class DropdownManager {
     }
 
     static updateAllButtonText() {
-        DropdownManager.instances.forEach(instance => { instance.updateButtonText(); });
+        DropdownManager.instances.forEach(instance => {
+            instance.updateButtonText();
+            instance.updateItemText();
+        });
     }
 
     async showDropdown(options = {}) {

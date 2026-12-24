@@ -12,7 +12,7 @@ import asyncio
 import http
 import json
 
-import httpx
+import httpx2 as httpx
 import pytest
 import websockets
 
@@ -24,6 +24,7 @@ from tests.nekobox.frontend.headless import (
     HeadlessFrontend,
     jpeg_data_url,
 )
+from tests.support.loop_waits import WaitBudget
 
 CHARACTER = "Nana"
 
@@ -82,7 +83,7 @@ class StandInMainServer:
                 elif action == "greeting_check":
                     await send({"type": "session_preparing", "input_mode": "text"})
                     await send({"type": "session_started", "input_mode": "text"})
-                    await send({"type": "gemini_response", "text": "You are back.", "isNewMessage": True, "turn_id": "g1"})
+                    await send({"type": "assistant_response", "text": "You are back.", "isNewMessage": True, "turn_id": "g1"})
                     await send({"type": "system", "data": "turn end agent_callback"})
                 elif action == "start_session":
                     if self.silent_session:
@@ -101,23 +102,23 @@ class StandInMainServer:
                 elif action == "stream_data":
                     request_id = message["request_id"]
                     await send({"type": "user_activity"})
-                    await send({"type": "gemini_response", "text": "echo: ", "isNewMessage": True, "request_id": request_id, "turn_id": "t"})
-                    await send({"type": "gemini_response", "text": message["data"], "isNewMessage": False, "request_id": request_id})
+                    await send({"type": "assistant_response", "text": "echo: ", "isNewMessage": True, "request_id": request_id, "turn_id": "t"})
+                    await send({"type": "assistant_response", "text": message["data"], "isNewMessage": False, "request_id": request_id})
                     await send({"type": "system", "data": "turn end", "request_id": request_id})
                 elif action == "push":
                     # A whole message nobody asked for, then the start of another.
-                    await send({"type": "gemini_response", "text": "are you there?", "isNewMessage": True, "turn_id": "p1"})
+                    await send({"type": "assistant_response", "text": "are you there?", "isNewMessage": True, "turn_id": "p1"})
                     await send({"type": "system", "data": "turn end"})
-                    await send({"type": "gemini_response", "text": "half a sen", "isNewMessage": True, "turn_id": "p2"})
+                    await send({"type": "assistant_response", "text": "half a sen", "isNewMessage": True, "turn_id": "p2"})
                 elif action == "drop":
                     await connection.close()
                 elif action == "say_half_then_close":
                     # Half a message, then an ordinary close (code 1000), as the
                     # product's ``websocket.close()`` sends it.
-                    await send({"type": "gemini_response", "text": "I was just say", "isNewMessage": True, "turn_id": "h1"})
+                    await send({"type": "assistant_response", "text": "I was just say", "isNewMessage": True, "turn_id": "h1"})
                     await connection.close()
                 elif action == "say_half_then_vanish":
-                    await send({"type": "gemini_response", "text": "I was just say", "isNewMessage": True, "turn_id": "h2"})
+                    await send({"type": "assistant_response", "text": "I was just say", "isNewMessage": True, "turn_id": "h2"})
                     connection.transport.abort()  # no close frame at all
                 elif action == "end_session":
                     await send({"type": "status", "message": json.dumps({"code": "CHARACTER_LEFT"})})
@@ -217,9 +218,9 @@ async def test_sending_without_an_open_page_is_refused():
 
 
 async def _until(condition, *, seconds: float = 5.0) -> None:
-    deadline = asyncio.get_running_loop().time() + seconds
+    budget = WaitBudget(seconds)
     while not condition():
-        assert asyncio.get_running_loop().time() < deadline, "condition not met in time"
+        assert not budget.spent(), "condition not met in time"
         await asyncio.sleep(0.01)
 
 

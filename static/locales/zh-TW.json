@@ -1,4 +1,100 @@
 {
+    "workNote": {
+        "stuckReserved": "下次你在這裡單獨輸入「我卡住了」，我會顯示這條書籤的下一步，只提醒一次。",
+        "stuckCooling": "下次你在這裡單獨輸入「我卡住了」，我只顯示一次下一步。如果距離上次提示還不到一分鐘，這次就跳過，之後也不補發。",
+        "stuckCancelled": "已取消卡點提醒。",
+        "needNext": "請先用「下一步：寫測試」的格式儲存書籤。",
+        "reserved": "這輪專注結束時，如果你有空，我會順便提醒你看書籤。",
+        "needFocus": "請先在聊天裡開啟會在結束時提醒你的專注計時。",
+        "cancelled": "書籤提醒已關閉，原本的計時不變。",
+        "return": "回來時可以從思路書籤接著做。",
+        "textOnly": "思路書籤只接受文字。請先移除附件。",
+        "saved": "思路書籤已存於本次工作，最多保留 8 小時。離開工作或中斷連線後清除。",
+        "savedText": "你當時記下的是",
+        "next": "你寫下的下一步",
+        "compare": "先比較通過和失敗兩次的輸入與環境，只改一個條件再試。",
+        "noClue": "書籤裡可以寫「下一步：寫測試」，也可以寫「測試 A 通過，測試 B 失敗」。",
+        "dismissed": "這筆書籤的提示已關閉。儲存新書籤後可以再問。",
+        "cooldown": "剛提示過這條線索。等一分鐘再試，或補充新的進度。",
+        "empty": "目前的工作還沒有思路書籤。",
+        "cleared": "思路書籤已清除。已顯示的聊天訊息會保留。",
+        "confirmSave": "將剛才那段文字存為這次工作的暫時書籤嗎？",
+        "confirmReplace": "用剛才那段文字取代目前的書籤嗎？原文將會清除。",
+        "confirmClear": "清除目前的思路書籤和相關提醒嗎？",
+        "confirmRemind": "這輪專注結束時提醒你查看書籤嗎？",
+        "confirmCancel": "取消這則書籤的所有提醒嗎？專注計時不變。",
+        "confirmStuck": "下次你說卡住時，顯示一次這則書籤的下一步嗎？",
+        "confirmCancelStuck": "只取消下次卡住時的書籤提醒嗎？",
+        "confirmDismiss": "關閉這則書籤的提示和提醒嗎？書籤原文會保留。",
+        "manual": "沒有變更。若要確認，請傳送下方指令。",
+        "invalid": "請在 /neko bookmark save 後加一個空格，再輸入 1 到 400 個字。",
+        "unavailable": "目前無法使用思路書籤。請在本機主控的工作模式下開啟專注計時功能。"
+    },
+    "companionSession": {
+        "intentConfirm": {
+            "stageAdopt": "要將目前{work}草稿的第 {stage} 階段設為目標嗎？",
+            "stageCancel": "要取消目前{work}草稿的第 {stage} 階段目標及工時預算嗎？已完成的工作會保留。",
+            "budgetClear": "要清除目前{work}草稿第 {stage} 階段的工時限制嗎？階段目標會保留。",
+            "budgetSet": "要從現在起給目前{work}草稿第 {stage} 階段分配 {minutes} 分鐘嗎？這會取代原有的剩餘預算。",
+            "prefSet": "要將目前角色的長期偏好「{field}」設為「{value}」嗎？相關草稿可能會隨之更新。",
+            "prefClear": "要清除目前角色的長期偏好「{field}」嗎？相關草稿可能會隨之更新。",
+            "nextClear": "要清除下一張封面的配色設定嗎？未完成的封面可能會重新配色。",
+            "nextSet": "要將下一張封面設為「{value}」嗎？這會取代原有的單次設定，未完成的封面也可能重新配色。",
+            "coverAndTitle": "要將下一張封面設為「{value}」，並將後續封面標題風格設為「{style}」嗎？這會取代原有設定。",
+            "disableHints": "要關閉目前角色後續所有羽球對局的主動提示嗎？",
+            "resetHints": "要清除目前角色的羽球長期提示偏好，讓後續對局恢復預設嗎？",
+            "bookSave": "要為目前角色收藏剛剛顯示的「{game}」嗎？這會取代該遊戲已有的教學收藏，所有語言共用。",
+            "bookForget": "要刪除目前角色的「{game}」收藏嗎？所有語言共用這一份，內建教學仍會保留。"
+        },
+        "studio": {
+            "palette": "常用配色",
+            "cover_style": "封面風格",
+            "cover_title": "後續封面標題",
+            "journal_style": "短篇風格",
+            "favorite": "優先創作",
+            "style": "風格",
+            "blue": "藍色",
+            "orange": "橙色",
+            "mint": "薄荷綠",
+            "gentle": "溫柔",
+            "playful": "俏皮"
+        },
+        "gameHandbook": {
+            "source_badminton": "羽球 · 內建教學",
+            "source_soccer": "足球 · 內建教學",
+            "interrupted": "未能顯示這次遊戲指令的結果，請在目前的對局重新查看。",
+            "hintNotSaved": "無法儲存長期提示偏好，請再試一次。",
+            "hintChoice": "已收到主動提示偏好。本局與長期設定分別生效。",
+            "saveHelp": "想留到下一局，可以說「收藏這條遊戲教學」。",
+            "saved": "已收藏。下局說「看看你的遊戲筆記」可讀原文，說「只提示筆記的主題」只看提示。",
+            "hint": "蓄力",
+            "missing": "這款遊戲沒有可核對的收藏。",
+            "needPage": "請先說「打開遊戲手冊」，看到教學後再收藏。",
+            "forgotten": "已清空這款遊戲的教學收藏。",
+            "unavailable": "暫時無法使用遊戲手冊。"
+        },
+        "album": {
+            "title": "她的興趣冊",
+            "localCopy": "本機副本",
+            "cover": "歌單封面",
+            "story": "短篇手帳",
+            "draft": "創作中",
+            "finished": "已完成",
+            "enlarge": "放大",
+            "collapse": "收起",
+            "pair": "最近兩件（舊→新）",
+            "needPair": "同類成品還不足兩件。",
+            "practice": "完成次數包含重訪舊作。",
+            "revisit": "重訪第 {edition} 期",
+            "canAddTracks": "我能在封面背面排曲目表了。",
+            "canAddEnding": "我能為短篇再寫一種結局了。",
+            "anotherEnding": "另一種結局"
+        },
+        "workTimer": {
+            "focusDone": "這輪專注結束啦，伸個懶腰吧。",
+            "restDone": "休息時間到啦，照你的步調來吧。"
+        }
+    },
     "ambientContext": {
         "ballad": "約 {bpm} BPM，節奏舒緩，像慢板抒情曲。",
         "dance": "約 {bpm} BPM，重拍鮮明而規律，偏舞曲風格。",
@@ -96,7 +192,7 @@
             "storageChanged": "後端資料目錄已切換，請重新開啟頭像編輯器後再儲存。"
         }
     },
-    "chatSync": {"setupNeedsSave":"「{{name}}」的同步設定需要處理，請檢查角色後重新儲存。","title":"聊天同步","close":"關閉","pending":"已登記待上傳 {{originals}} 則；待傳送刪除 {{deletions}} 項。","working":"正在處理…","loginRequired":"請登入社群帳號後重試。","unknownTime":"原發生時間未知","userLabel":"你","profileConflict":"請選擇要使用的人設版本","profileRenamePending":"確認角色改名","profileLocal":"本機版本","profileRemote":"雲端版本","profileUseLocal":"上傳本機版本","profileUseRemote":"使用雲端版本","profileRenameConfirm":"將「{{oldName}}」改名為「{{newName}}」，並使用完整雲端人設？","profileChanged":"人設已變更或同步暫不可用。兩份版本均保留，請重新查看。","profileUploadConfirm":"是否上傳「{{name}}」剛儲存的人設？","profileUnsupported":"人設中有暫不支援同步的欄位，本機儲存已保留。","profileSaveFailed":"人設同步未完成，本機儲存與兩份版本均保留。","profileName":"名稱","profileNickname":"暱稱","profileSetting":"原始設定","profileStyle":"說話風格","cloudImport":"從雲端新增","cloudEmpty":"雲端暫無角色。","cloudProfileEmpty":"這個雲端角色尚未發布人設。","cloudCreate":"在本機新增這個角色","cloudExisting":"本機已有「{{name}}」，保留其目前同步狀態。","cloudCreated":"已新增並綁定「{{name}}」。","cloudNameConflict":"本機已有同名角色，請先為本機角色改名，或取消匯入。","profileNeedsBinding":"請在角色編輯頁開啟同步開關並儲存，以關聯此角色。","writerRecoveryRequired":"本機同步需要核驗，舊任務已暫停，本機聊天仍可繼續。","recoverWriter":"核驗並恢復同步","recoveryChecked":"核驗完成。請在角色編輯頁開啟同步開關並儲存，繼續同步角色與歷史聊天。","recoveryCloudCopiesKept":"有 {{count}} 筆先前在本機刪除的記錄無法再同步刪除到雲端；雲端如有這些記錄，會繼續保留。","moreOptions":"更多設定","newRoleSync":"角色資料與近期記憶","newSyncFailed":"角色已儲存在本機，同步設定尚未完成。請稍後重試。","syncChoiceSaved":"角色已儲存，同步設定已更新。","recoverWriterHelp":"了解核驗與恢復同步","recoverWriterTooltip":"還原備份、複製同步資料或寫入中斷，導致舊同步狀態無法確認時，核對帳號、角色綁定與雲端記錄，避免重複上傳或還原已刪除的聊天。正常使用無需操作。","recoveryNotRequired":"目前無需核驗。","errorDetail":"{{message}} 錯誤代碼：{{code}}。","errorAccountMismatch":"目前雲端身分與此角色儲存的歸屬不一致。請核對社群帳號；若一直是同一帳號，需要檢查並修復舊綁定，重複重試無法解決。本機聊天已保留。","errorWriterRecovery":"舊同步狀態尚未核驗。請開啟「更多設定」，點擊「核驗並恢復同步」；成功後重新儲存已開啟同步的角色。","errorSessionChanged":"操作期間登入狀態已變更。請確認目前社群帳號後重試。","errorSessionUnavailable":"暫時無法核驗已儲存的登入狀態。請檢查網路後重試；若仍失敗，請在帳號頁面重新登入。","errorRecentWriteUnconfirmed":"此角色的近期記憶同步已停止：無法確認上一次寫入是否完整。聊天與本機記憶不受影響。","errorRecentFileUnreadable":"此角色的近期記憶檔案已損毀，無法讀取，近期記憶同步已暫停。檔案恢復可讀後會自動繼續。","errorNetwork":"無法連線同步服務或請求逾時。請檢查網路後重試；本機聊天和待辦已保留。","errorRetryLater":"同步服務正在限制流量或等待重試。請稍後重試，連續點擊不會縮短等待時間。","errorServiceRejected":"同步服務拒絕了請求。請稍後重試；若持續失敗，請回報此錯誤代碼以檢查服務狀態。","errorBindingChanged":"角色或同步綁定已變更。請重新開啟角色編輯頁，確認角色與同步開關後儲存。","errorProfileChanged":"儲存後的角色設定已變更。請重新開啟角色編輯頁，確認設定後再次儲存同步設定。","errorUnknown":"無法完成同步。請重新開啟「更多設定」重試；若仍失敗，請回報失敗的操作步驟。本機聊天和待辦均已保留。","errorLongTermCapacity":"本次長期記憶快照超過 20,000 筆，未進行同步。本機記憶完整保留，將在後續記憶更新後重試。","errorLongTermEvidenceCapacity":"長期記憶的修正紀錄或確認紀錄超過 20,000 筆，本次未進行同步。本機記憶完整保留；負責整理記憶的裝置清理最早的紀錄並同步過來後，會自動恢復。","noticeLongTermEvidenceTrimmed":"長期記憶的修正紀錄或確認紀錄過多，已自動刪除最早的一部分。無需操作，本提示保留 7 天。","errorLongTermPending":"長期記憶等待處理：尚有雲端快照未能套用。本機記憶和雲端證據均保留，本機上傳暫緩，將按現有規則重試。","errorArchiveSubject":"長期記憶同步已暫停：舊畫像封存缺少可核驗的主體資訊。本機記錄均保留，請從含主體資訊或原始事件的備份還原後重試。","errorUnavailable":"同步暫時無法使用，原因尚未確認。請稍後重試；若持續出現，請回報錯誤代碼。本機聊天和待辦均已保留。","errorInternal":"此同步項目因內部錯誤未完成。請回報錯誤代碼與操作步驟。本機聊天和待辦均已保留。","channelRecent":"近期聊天","channelLongTerm":"長期記憶","channelProfile":"角色資料","channelModel":"模型","channelStatus":"{{channel}}：{{status}}","channelSuccess":"最近同步成功","channelWaiting":"等待同步","channelError":"需要處理","channelDisabled":"未開啟同步","channelPaused":"已暫停"},
+    "chatSync": {"setupNeedsSave":"「{{name}}」的同步設定需要處理，請檢查角色後重新儲存。","title":"聊天同步","close":"關閉","pending":"已登記待上傳 {{originals}} 則；待傳送刪除 {{deletions}} 項。","working":"正在處理…","loginRequired":"請登入社群帳號後重試。","unknownTime":"原發生時間未知","userLabel":"你","profileConflict":"請選擇要使用的人設版本","profileRenamePending":"確認角色改名","profileLocal":"本機版本","profileRemote":"雲端版本","profileUseLocal":"上傳本機版本","profileUseRemote":"使用雲端版本","profileRenameConfirm":"將「{{oldName}}」改名為「{{newName}}」，並使用完整雲端人設？","profileChanged":"人設已變更或同步暫不可用。兩份版本均保留，請重新查看。","profileUploadConfirm":"是否上傳「{{name}}」剛儲存的人設？","profileUnsupported":"人設中有暫不支援同步的欄位，本機儲存已保留。","profileSaveFailed":"人設同步未完成，本機儲存與兩份版本均保留。","profileName":"名稱","profileNickname":"暱稱","profileSetting":"原始設定","profileStyle":"說話風格","cloudImport":"從雲端新增","cloudEmpty":"雲端暫無角色。","cloudProfileEmpty":"這個雲端角色尚未發布人設。","cloudCreate":"在本機新增這個角色","cloudExisting":"本機已有「{{name}}」，保留其目前同步狀態。","cloudCreated":"已新增並綁定「{{name}}」。","cloudNameConflict":"本機已有同名角色，請先為本機角色改名，或取消匯入。","profileNeedsBinding":"請在角色編輯頁開啟同步開關並儲存，以關聯此角色。","writerRecoveryRequired":"本機同步需要核驗，舊任務已暫停，本機聊天仍可繼續。","recoverWriter":"核驗並恢復同步","recoveryChecked":"核驗完成。請在角色編輯頁開啟同步開關並儲存，繼續同步角色與歷史聊天。","recoveryCloudCopiesKept":"有 {{count}} 筆先前在本機刪除的記錄無法再同步刪除到雲端；雲端如有這些記錄，會繼續保留。","moreOptions":"更多設定","newRoleSync":"角色資料與近期記憶","newSyncFailed":"角色已儲存在本機，同步設定尚未完成。請稍後重試。","syncChoiceSaved":"角色已儲存，同步設定已更新。","recoverWriterHelp":"了解核驗與恢復同步","recoverWriterTooltip":"還原備份、複製同步資料或寫入中斷，導致舊同步狀態無法確認時，核對帳號、角色綁定與雲端記錄，避免重複上傳或還原已刪除的聊天。正常使用無需操作。","recoveryNotRequired":"目前無需核驗。","errorDetail":"{{message}} 錯誤代碼：{{code}}。","errorAccountMismatch":"目前雲端身分與此角色儲存的歸屬不一致。請核對社群帳號；若一直是同一帳號，需要檢查並修復舊綁定，重複重試無法解決。本機聊天已保留。","errorWriterRecovery":"舊同步狀態尚未核驗。請開啟「更多設定」，點擊「核驗並恢復同步」；成功後重新儲存已開啟同步的角色。","errorSessionChanged":"操作期間登入狀態已變更。請確認目前社群帳號後重試。","errorSessionUnavailable":"暫時無法核驗已儲存的登入狀態。請檢查網路後重試；若仍失敗，請在帳號頁面重新登入。","errorRecentWriteUnconfirmed":"此角色的近期記憶同步已停止：無法確認上一次寫入是否完整。聊天與本機記憶不受影響。","errorRecentFileUnreadable":"此角色的近期記憶檔案已損毀，無法讀取，近期記憶同步已暫停。檔案恢復可讀後會自動繼續。","errorNetwork":"無法連線同步服務或請求逾時。請檢查網路後重試；本機聊天和待辦已保留。","errorRetryLater":"同步服務正在限制流量或等待重試。請稍後重試，連續點擊不會縮短等待時間。","errorServiceRejected":"同步服務拒絕了請求。請稍後重試；若持續失敗，請回報此錯誤代碼以檢查服務狀態。","errorBindingChanged":"角色或同步綁定已變更。請重新開啟角色編輯頁，確認角色與同步開關後儲存。","errorProfileChanged":"儲存後的角色設定已變更。請重新開啟角色編輯頁，確認設定後再次儲存同步設定。","errorUnknown":"無法完成同步。請重新開啟「更多設定」重試；若仍失敗，請回報失敗的操作步驟。本機聊天和待辦均已保留。","errorLongTermCapacity":"本次長期記憶快照超過 20,000 筆，未進行同步。本機記憶完整保留，將在後續記憶更新後重試。","errorLongTermEvidenceCapacity":"長期記憶的修正紀錄或確認紀錄超過 20,000 筆，本次未進行同步。本機記憶完整保留；負責整理記憶的裝置清理最早的紀錄並同步過來後，會自動恢復。","noticeLongTermEvidenceTrimmed":"長期記憶的修正紀錄或確認紀錄過多，已自動刪除最早的一部分。無需操作，本提示保留 7 天。","errorLongTermPending":"長期記憶等待處理：尚有雲端快照未能套用。本機記憶和雲端證據均保留，本機上傳暫緩，將按現有規則重試。","errorLongTermWipeBlocked":"另一台裝置同步過來的版本會刪掉這台電腦上的大量長期記憶，或清空其中一整類，已先暫停同步，本機記憶沒有動。請在下面選擇怎麼處理。","errorLongTermWipeChanged":"雲端的版本剛剛變了，請依最新的情況重新選擇。","wipeQuestion":"另一台裝置（例如手機）刪了很多記憶，這台電腦要跟著刪嗎？跟著刪之前會自動備份；選保留的話，這些記憶會重新同步回其他裝置。","wipeKeep":"保留電腦上的","wipeApply":"跟著刪","wipeChosen":"已記下你的選擇，會盡快處理。處理之前還可以改。","errorArchiveSubject":"長期記憶同步已暫停：舊畫像封存缺少可核驗的主體資訊。本機記錄均保留，請從含主體資訊或原始事件的備份還原後重試。","errorUnavailable":"同步暫時無法使用，原因尚未確認。請稍後重試；若持續出現，請回報錯誤代碼。本機聊天和待辦均已保留。","errorInternal":"此同步項目因內部錯誤未完成。請回報錯誤代碼與操作步驟。本機聊天和待辦均已保留。","channelRecent":"近期聊天","channelLongTerm":"長期記憶","channelProfile":"角色資料","channelModel":"模型","channelStatus":"{{channel}}：{{status}}","channelSuccess":"最近同步成功","channelWaiting":"等待同步","channelError":"需要處理","channelDisabled":"未開啟同步","channelPaused":"已暫停","cloudDeleteRole":"從雲端刪除","cloudDeleteConfirmTitle":"刪除雲端角色？","cloudDeleteConfirmMessage":"確定永久刪除雲端角色「{{name}}」及其雲端聊天和記憶嗎？其他仍綁定此角色的裝置會在下次同步時一併刪除本機上的這個角色及其聊天和記憶（包含尚未同步的內容）。此操作無法復原。","cloudDeleteConfirmAction":"確認永久刪除","cloudDeleted":"已從雲端永久刪除「{{name}}」。","cloudDeleteFailed":"雲端刪除未完成，請稍後再試。","cloudDeleteBoundForbidden":"此雲端角色目前仍綁定著本機角色，請先在本機刪除該角色後再從雲端刪除。","cloudRoleLocallyDeleted":"{{name}}（本機已刪除）","cloudLocallyDeletedHint":"該角色已在本機刪除，雲端副本仍保留。你可以在下方重新匯入，或從雲端永久刪除。"},
     "instanceAccess": {"title":"連接 NEKO 實例","description":"輸入伺服器擁有者提供的實例存取憑證，此裝置將記住連接 30 天。","key":"實例存取憑證","keyHelp":"如果執行 N.E.K.O. 的電腦使用支援「遠端存取」設定的桌面版，請從該電腦的系統匣開啟「設定 → 進階 → 遠端存取」，按一下「複製金鑰」。","connect":"連接","failed":"連接未獲授權，請檢查憑證後重試。","httpsRequired":"請使用 HTTPS 或可信的 HTTPS 通道安全連接。","insecureWarning":"目前連線未加密（HTTP），同一網路路徑上的人可能看到存取憑證和工作階段。條件允許時請使用 HTTPS。"},
     "common": {
         "load": "加載",
@@ -219,10 +315,7 @@
         "tagsPreview": "標簽",
         "notesPreview": "注意事項",
         "selectCharaToPreview": "請選擇角色進行預覽",
-        "coverBgBottom": "背景底層",
         "characterCardCover": "角色卡封面",
-        "coverBgTop": "背景頂層",
-        "selectCharacterForCover": "請選擇角色查看封面",
         "characterModelNotSet": "當前角色未設置模型",
         "selectCharacterCard": "請選擇一個角色卡",
         "characterCardNotFound": "找不到角色卡數據",
@@ -294,6 +387,7 @@
         "unsubscribeLocalConfigCleanupFailed": "本地角色配置清理失敗，已取消本次 Steam 退訂請求，請修復後重試。",
         "unsubscribeSteamRequestFailed": "Steam 退訂請求發送失敗：{{error}}",
         "unsubscribeCleanupDetail": "已清理角色卡：{{characterCount}} 個（{{characters}}）；已刪除記憶路徑：{{memoryPathCount}} 條",
+        "unsubscribeKeptCharacters": "本次取消訂閱已保留角色「{{characters}}」及其記憶。如要一併刪除，請在「角色卡」分頁點選對應角色的「刪除角色卡」（垃圾桶圖示）並確認。",
         "unsubscribeNoAssociation": "未找到與此訂閱關聯的角色，僅刪除了訂閱資料夾；若有殘留記憶請手動處理",
         "unsubscribeCleanupErrors": "清理過程出現 {{count}} 個錯誤，首個：{{stage}} -> {{error}}",
         "validatingFolderPath": "正在驗證文件夾: {{path}}",
@@ -308,6 +402,7 @@
         "characterCardAlreadyExistsMessage": "角色卡已存在：{{names}}",
         "workshopCharacterAdded": "已加入角色卡：{{names}}",
         "workshopCharacterNotFound": "此訂閱內容中未找到可加入的角色卡，請確認內容已下載完成。",
+        "workshopMemoryConflict": "未加入「{{names}}」。無法確認同名角色的舊記憶是否已清理。請先檢查並備份舊記憶，處理後再試。",
         "workshopCharacterAddFailed": "加入角色卡失敗: {{error}}",
         "configurePath": "配置路徑",
         "localModPathConfig": "本地mod路徑配置",
@@ -585,7 +680,6 @@
         "noCharacterCardSelectedForEdit": "未選擇要編輯的角色卡",
         "scanModelsFailed": "掃描模型失敗: {{error}}",
         "loadVoiceListFailed": "加載音色列表失敗: {{error}}",
-        "getLanlanNameFailed": "獲取 lanlan_name 失敗: {{error}}",
         "clearLive2DPreviewFailed": "清除Live2D預覽失敗: {{error}}",
         "failedToLoadLive2DModelByName": "按名稱加載Live2D模型失敗: {{error}}",
         "invalidFilesDataObject": "無效的filesData對象: {{filesData}}",
@@ -656,6 +750,7 @@
     "dialogs": {
         "confirmLeave": "確認離開",
         "unsavedChanges": "您有未保存的設置，確定要離開嗎？",
+        "confirmUnavailable": "無法顯示確認對話框，設定未捨棄。",
         "clearScreenshots": "清空截圖",
         "clearScreenshotsConfirm": "確定要清空所有待發送的截圖嗎？"
     },
@@ -666,51 +761,55 @@
         "noAudioTrack": "沒有可用的音軌",
         "cameraStreamFailed": "無法取得攝影機串流",
         "characterConfigFailed": "無法取得角色設定",
-        "API_ARREARS": "💥 您的API已欠費。如使用第三方平台請盡快充值。",
-        "API_QUOTA_TIME": "💥 免費API限額已耗盡，請稍後再試或更換API。",
-        "API_ACCESS_DENIED": "💥 免費服務拒絕了目前網路的存取，已停止自動重新連線。",
-        "API_RATE_LIMIT": "💥 API達到限額或請求過於頻繁(429)，請稍後再試。",
-        "API_POLICY_VIOLATION": "🛡️ 本次回覆被上游模型服務商的安全過濾／內容審查攔截（非 N.E.K.O. 故障）。請嘗試換個說法、重試或切換模型／線路。",
-        "API_POLICY_VIOLATION_PARTIAL": "🛡️ 上游模型服務商的安全過濾／內容審查中斷了後續回覆（非 N.E.K.O. 故障）。請嘗試換個說法、重試或切換模型／線路。",
-        "API_1008_FALLBACK": "💥 會話斷開(1008)：{{msg}}",
-        "API_IDLE_TIMEOUT": "💥 語音連線因長時間無操作而斷開，正在自動重連...",
+        "API_ARREARS": "您的API已欠費。如使用第三方平台請盡快充值。",
+        "API_QUOTA_TIME": "免費API限額已耗盡，請稍後再試或更換API。",
+        "API_ACCESS_DENIED": "免費服務拒絕了目前網路的存取，已停止自動重新連線。",
+        "API_RATE_LIMIT": "API達到限額或請求過於頻繁(429)，請稍後再試。",
+        "API_POLICY_VIOLATION": "本次回覆被上游模型服務商的安全過濾／內容審查攔截（非 N.E.K.O. 故障）。請嘗試換個說法、重試或切換模型／線路。",
+        "API_POLICY_VIOLATION_PARTIAL": "上游模型服務商的安全過濾／內容審查中斷了後續回覆（非 N.E.K.O. 故障）。請嘗試換個說法、重試或切換模型／線路。",
+        "API_1008_FALLBACK": "會話斷開(1008)：{{msg}}",
+        "API_IDLE_TIMEOUT": "語音連線因長時間無操作而斷開，正在自動重連...",
         "FREE_API_AUTO_CLOSE_VOICE": "免費 API 長時間未偵測到語音，已自動關閉語音會話",
-        "API_UNKNOWN_ERROR": "💥 API錯誤：{{msg}}",
-        "MEMORY_SERVER_NOT_RUNNING": "🧠 記憶伺服器未啟動！請先運行 memory_server.py",
-        "MEMORY_SERVER_CRASHED": "🧠 記憶伺服器(端口{{port}})已崩潰。請重啟 memory_server.py",
-        "MEMORY_SERVER_COOLDOWN": "🧠 記憶服務正在恢復中，請稍候{{wait_time}}秒",
-        "CONNECTION_REFUSED": "💥 伺服器連接被拒絕。請檢查API Key和網路連接。",
+        "API_UNKNOWN_ERROR": "API錯誤：{{msg}}",
+        "MEMORY_SERVER_NOT_RUNNING": "記憶伺服器未啟動！請先運行 memory_server.py",
+        "MEMORY_SERVER_CRASHED": "記憶伺服器(端口{{port}})已崩潰。請重啟 memory_server.py",
+        "MEMORY_SERVER_COOLDOWN": "記憶服務正在恢復中，請稍候{{wait_time}}秒",
+        "CONNECTION_REFUSED": "伺服器連接被拒絕。請檢查API Key和網路連接。",
         "API_KEY_REJECTED": "提供的 API Key 無效，請檢查目前的 API 設定。",
-        "API_RATE_LIMIT_SESSION": "💥 API請求頻率過高，請稍後再試。",
-        "LLM_CONNECTION_FAILED": "💥 LLM API 連接失敗。請檢查網路連接和API配置。",
-        "CONNECTION_CLOSED_ABNORMAL": "💥 連接異常關閉: {{error}}",
-        "AGENT_QUOTA_EXCEEDED": "💥 喵能力模型今日免費額度已用完，請明日再試。",
-        "SESSION_START_CRITICAL": "⛔ Session啟動連續失敗{{count}}次，已停止自動重試。請檢查網路連接和API配置，然後刷新頁面重試。",
-        "SESSION_START_FAILED": "💥 Session啟動失敗: {{error}} (失敗{{count}}次)",
-        "INTERNAL_UPDATE_FAILED": "💥 內部更新切換失敗: {{error}}",
+        "API_RATE_LIMIT_SESSION": "API請求頻率過高，請稍後再試。",
+        "LLM_CONNECTION_FAILED": "LLM API 連接失敗。請檢查網路連接和API配置。",
+        "CONNECTION_CLOSED_ABNORMAL": "連接異常關閉: {{error}}",
+        "AGENT_QUOTA_EXCEEDED": "喵能力模型今日免費額度已用完，請明日再試。",
+        "SESSION_START_CRITICAL": "Session啟動連續失敗{{count}}次，已停止自動重試。請檢查網路連接和API配置，然後刷新頁面重試。",
+        "SESSION_START_FAILED": "Session啟動失敗: {{error}} (失敗{{count}}次)",
+        "INTERNAL_UPDATE_FAILED": "內部更新切換失敗: {{error}}",
         "CHARACTER_DISCONNECTED": "{{name}}失聯了，即將重啟！",
         "CHARACTER_LEFT": "{{name}}已離開。",
-        "ERROR_1011_MIC_CHECK": "💥 備註：檢測到1011錯誤。該錯誤表示API伺服器異常。請首先檢查自己的麥克風是否有聲音。",
-        "ERROR_1007_ARREARS": "💥 備註：檢測到1007錯誤。該錯誤大概率是欠費導致。",
-        "IMAGE_BLOCKED": "⚠️ 圖片內容被審查系統攔截，請嘗試更換圖片或內容。",
-        "TURN_IMAGES_TRIMMED": "⚠️ 這一輪附帶的圖片太多，部分圖片已被壓縮或省略（{{original_count}} 張 → 實際傳送 {{final_count}} 張）。",
-        "SERVER_BUSY_THROTTLE": "⚠️ 伺服器繁忙，正在自動調節發送速率...",
+        "ERROR_1011_MIC_CHECK": "備註：檢測到1011錯誤。該錯誤表示API伺服器異常。請首先檢查自己的麥克風是否有聲音。",
+        "ERROR_1007_ARREARS": "備註：檢測到1007錯誤。該錯誤大概率是欠費導致。",
+        "IMAGE_BLOCKED": "圖片內容被審查系統攔截，請嘗試更換圖片或內容。",
+        "TURN_IMAGES_TRIMMED": "這一輪附帶的圖片太多，部分圖片已被壓縮或省略（{{original_count}} 張 → 實際傳送 {{final_count}} 張）。",
+        "GEMINI_DUPLEX_TOOLS_DEFERRED": "新開啟的喵能力將在下次喚醒或重新開啟語音後生效。",
+        "GEMINI_DUPLEX_SCREEN_RESUME_FAILED": "無法恢復螢幕分享，麥克風仍在錄音。",
+        "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED": "Gemini Live Duplex 需要原生語音輸入。請關閉獨立語音辨識並清空語音辨識欄位，或切換至其他語音模型。",
+        "LIVE_PLAINTEXT_CONNECTION": "GPT-Live 正在使用未加密的 ws://，金鑰、語音和查詢結果可能被他人讀取。建議使用 wss://。",
+        "SERVER_BUSY_THROTTLE": "伺服器繁忙，正在自動調節發送速率...",
         "ASR_INGRESS_BACKPRESSURE": "語音處理忙碌，請再說一次。",
-        "ASR_MULTIMODAL_TURN_FAILED": "⚠️ 這句語音沒能連同圖片一起發出，請再說一遍。",
-        "LEGACY_VISION_DEPRECATED": "⚠️ 你以前單獨設定的看圖模型 {{vision_model}} 仍在使用。單獨的看圖模型已不再支援，正式版會移除，之後圖片改由聊天模型處理。請盡快在 API 設定裡把聊天模型換成能看圖的模型。",
-        "CHAT_MODEL_IMAGE_UNSUPPORTED": "⚠️ 目前的聊天模型看不了圖片，這則訊息沒能送出。請在 API 設定裡把聊天模型換成能看圖的模型。",
-        "CHAT_MODEL_IMAGE_SKIPPED": "⚠️ 目前的聊天模型看不了圖片，這次只送出了文字。請在 API 設定裡把聊天模型換成能看圖的模型。",
-        "RESPONSE_TIMEOUT": "💥 連接逾時 (Response timeout)，語音對話已中斷。",
-        "CONNECTION_TIMEOUT": "💥 連接逾時，請檢查網路連接。",
+        "ASR_MULTIMODAL_TURN_FAILED": "這句語音沒能連同圖片一起發出，請再說一遍。",
+        "LEGACY_VISION_DEPRECATED": "你以前單獨設定的看圖模型 {{vision_model}} 仍在使用。單獨的看圖模型已不再支援，正式版會移除，之後圖片改由聊天模型處理。請盡快在 API 設定裡把聊天模型換成能看圖的模型。",
+        "CHAT_MODEL_IMAGE_UNSUPPORTED": "目前的聊天模型看不了圖片，這則訊息沒能送出。請在 API 設定裡把聊天模型換成能看圖的模型。",
+        "CHAT_MODEL_IMAGE_SKIPPED": "目前的聊天模型看不了圖片，這次只送出了文字。請在 API 設定裡把聊天模型換成能看圖的模型。",
+        "RESPONSE_TIMEOUT": "連接逾時 (Response timeout)，語音對話已中斷。",
+        "CONNECTION_TIMEOUT": "連接逾時，請檢查網路連接。",
         "RESPONSE_TOO_LONG": "回覆過長，已放棄輸出（可在配置中調大 TEXT_GUARD_MAX_LENGTH）",
         "INPUT_TOO_LONG": "輸入過長，請精簡後重試",
         "RESPONSE_INVALID": "AI回覆不符合要求，已放棄輸出",
-        "NO_USER_MESSAGE": "⚠️ 對話歷史中沒有使用者訊息，無法生成回覆",
-        "LLM_RETRY": "⚠️ LLM {{error_type}}，正在重試（{{attempt}}/{{max_retries}}）...",
-        "LLM_UPSTREAM_ERROR": "⚠️ 抱歉喵，上游AI服務商內部錯誤，正在自動重試...",
-        "LLM_CONNECTION_EXHAUSTED": "💥 LLM連接失敗（{{error_type}}），已重試{{max_retries}}次: {{error}}",
-        "TEXT_GEN_ERROR": "💥 文字生成異常: {{error_type}}: {{error}}",
-        "LLM_NO_RESPONSE": "💥 LLM未回傳任何回覆，請檢查API連接和配置",
+        "NO_USER_MESSAGE": "對話歷史中沒有使用者訊息，無法生成回覆",
+        "LLM_RETRY": "LLM {{error_type}}，正在重試（{{attempt}}/{{max_retries}}）...",
+        "LLM_UPSTREAM_ERROR": "抱歉喵，上游AI服務商內部錯誤，正在自動重試...",
+        "LLM_CONNECTION_EXHAUSTED": "LLM連接失敗（{{error_type}}），已重試{{max_retries}}次: {{error}}",
+        "TEXT_GEN_ERROR": "文字生成異常: {{error_type}}: {{error}}",
+        "LLM_NO_RESPONSE": "LLM未回傳任何回覆，請檢查API連接和配置",
         "CHARACTER_SWITCHING_TERMINAL": "{{name}}正在前往另一個終端...",
         "RELOAD_PAGE": "設定已更新，頁面即將刷新",
         "RELOAD_PAGE_VOICE": "語音已更新，頁面即將刷新",
@@ -729,8 +828,8 @@
         "AGENT_CU_CAPABILITY_LOST": "Computer Use 不可用：$t(agent.precheck.{{reason_code}})",
         "TTS_CONNECTION_FAILED": "TTS服務連接失敗: {{msg}}",
         "UPSTREAM_SERVER_BUSY": "抱歉喵，上游營運商伺服器繁忙，請稍後重試~",
-        "TTS_RECONNECTING": "🔄 語音服務正在自動重連，請稍候...",
-        "TTS_WATERMARK_DETECTED": "⚠️ 偵測到智譜CogTTS音訊浮水印（嗶嗶聲），如需去除浮水印請前往智譜控制台手動配置。",
+        "TTS_RECONNECTING": "語音服務正在自動重連，請稍候...",
+        "TTS_WATERMARK_DETECTED": "偵測到智譜CogTTS音訊浮水印（嗶嗶聲），如需去除浮水印請前往智譜控制台手動配置。",
         "TTS_CUSTOM_URL_NOT_CONFIGURED": "未配置 GPT-SoVITS API URL，請先在 API 設置中啟用並配置自訂 TTS",
         "TTS_CUSTOM_URL_LOCALHOST_ONLY": "GPT-SoVITS API URL 必須為 localhost",
         "TTS_AUDIO_API_KEY_MISSING": "未配置所選語音服務商的 API Key，請先在 API 設定中填寫對應 Key",
@@ -755,6 +854,9 @@
         "MEMORY_WRITE_FAILED": "這次對話未能寫入記憶。",
         "MEMORY_WRITE_PENDING": "本次對話已暫存，尚未寫入磁碟。下次儲存時會重試。",
         "MEMORY_WRITE_UNKNOWN": "無法確認本次對話是否已儲存。為避免重複寫入，將不再重試。",
+        "MEMORY_SUMMARY_CONFIG_ERROR": "背景記憶摘要失敗：API 金鑰、額度或模型設定異常。請檢查記憶整理模型設定。",
+        "MEMORY_SUMMARY_FAILED_REPEATEDLY": "背景記憶摘要已連續多次失敗，較早的對話暫未壓縮；後續有新對話或修改記憶整理模型設定後會重新嘗試。",
+        "MEMORY_SUMMARY_HARD_CAP_TRIMMED": "背景記憶摘要失敗且近期記錄達到安全上限，已裁剪最舊的未壓縮對話以保持對話正常。請檢查記憶整理模型設定。",
         "MINIMAX_API_KEY_MISSING": "未設定 MiniMax API Key，請先在設定中填寫",
         "INVALID_JSON": "請求資料格式無效。",
         "ELEVENLABS_API_KEY_MISSING": "未設定 ElevenLabs API Key，請先在設定中填寫。",
@@ -828,7 +930,32 @@
             "anti_slack": "回來專注一會兒吧。"
         }
     },
+    "browserPairing": {
+        "title": "配對瀏覽器擴充功能",
+        "intro": "按下方按鈕產生配對碼。每個瀏覽器只需配對一次。",
+        "begin": "產生配對碼",
+        "instructions": "請在 5 分鐘內將配對碼貼到 N.E.K.O. 共看擴充功能，點選「配對」。等擴充功能顯示配對成功後再返回聊天。請勿分享配對碼。",
+        "code": "配對碼",
+        "copy": "複製配對碼",
+        "copied": "已複製",
+        "manualCopy": "請選取配對碼並手動複製。",
+        "paired": "本機已配對。請等擴充功能也顯示配對成功後，再回到聊天室輸入 /neko watch 邀請目前的角色一起看。",
+        "forget": "解除配對",
+        "confirmForget": "解除配對後會停止分享。下次共看需要重新配對。",
+        "forgetFailed": "無法清除舊配對。請再次點選「解除配對」，否則重新啟動後可能會恢復舊配對。",
+        "changed": "配對已變更。請重新整理狀態，再確認是否解除目前的配對。",
+        "refresh": "重新整理狀態",
+        "expired": "配對碼已過期，請重新產生。",
+        "error": "無法配對。請確認目前的視窗已連線且可輸入，再試一次。",
+        "disabled": "請先啟用瀏覽器共看並設定擴充功能 ID。",
+        "cancel": "取消",
+        "close": "關閉",
+        "connecting": "正在確認配對狀態…"
+    },
     "chat": {
+        "noCompletedJournal": "她還沒寫完第一篇短篇。",
+        "noCompletedCover": "她還沒做好第一張歌單封面。",
+        "workReadUnavailable": "暫時無法開啟作品，請稍後再試。",
         "audioMessageRecord": "錄製語音訊息",
         "audioMessageStop": "停止並傳送",
         "audioHistoryMessage": "語音訊息",
@@ -932,6 +1059,8 @@
         "avatarPreviewRefreshing": "正在刷新當前頭像...",
         "avatarPreviewGenerating": "正在生成當前頭像...",
         "avatarPreviewFailed": "生成頭像失敗",
+        "avatarPreviewCropSourceTooLarge": "原圖過大，無法手動裁切。",
+        "avatarPreviewCropSourceUnavailable": "未取得原圖，無法手動裁切。",
         "avatarCropperTitle": "調整頭像裁剪區域",
         "avatarPreviewCropping": "請調整裁剪區域",
         "avatarCropRetake": "重新拍照",
@@ -968,6 +1097,7 @@
         "cardPreviewLabel": "[卡片]",
         "copyCode": "複製",
         "codeCopied": "已複製",
+        "writtenInChat": "寫在聊天裡了",
         "ballBadgeWaitingCount": "{{count}} 件等你回話",
         "ballBadgeFailedCount": "{{count}} 件執行出錯",
         "ballBadgeRunningCount": "{{count}} 隻使魔進行中",
@@ -1010,6 +1140,7 @@
         "stickerUploadingVision": "識圖儲存中…",
         "stickerAddedAutoVision": "已新增「{{label}}」（已自動識圖配標籤）",
         "stickerAddedManual": "已新增「{{label}}」",
+        "stickerAddedWithoutVision": "貼圖已儲存，自動辨識未完成。可在貼圖管理中補充含義。",
         "stickerEditTagShortcut": "改標籤",
         "stickerPickPrompt": "點選、拖入或貼上圖片",
         "stickerPickHint": "支援 PNG / GIF / WebP / JPEG，最大 4 MB",
@@ -1019,8 +1150,8 @@
         "stickerDescInput": "給她的表情含義（選填）",
         "stickerDescPlaceholderVision": "留空會自動識圖儲存完整表情內容",
         "stickerDescPlaceholderManual": "寫一句表情氛圍或動作，方便她接梗",
-        "stickerVisionAutoHint": "上傳後會自動識圖儲存完整內容，並自動貼上極簡標籤（隨時可改）。",
-        "stickerVisionUnavailableHint": "目前未設定識圖模型，可手動填個簡短標籤，之後也能在管理中修改。",
+        "stickerVisionAutoHint": "若缺少標籤或含義，圖片可能會傳送給外部影像辨識服務來補齊內容。兩項都填妥即可略過辨識。",
+        "stickerVisionUnavailableHint": "上次檢查時沒有可用的影像辨識模型。",
         "stickerCancel": "取消",
         "stickerSave": "儲存",
         "stickerBuiltinBadge": "內建",
@@ -1053,6 +1184,9 @@
         "stickerErrNotFound": "這張貼圖已經不存在了",
         "stickerErrManifestCorrupted": "貼圖庫清單異常，暫不執行覆蓋寫入",
         "stickerErrMaintenance": "雲端存檔正在同步，請稍後再試",
+        "stickerErrVerification": "請求驗證失敗，請再試一次。",
+        "stickerSaveUnconfirmed": "無法確認是否已儲存。重試前請先查看貼圖庫，避免重複上傳或辨識圖片。",
+        "stickerEditConflict": "另一個視窗也修改了這張貼圖。儲存會覆寫你編輯過的欄位，請先核對下方的最新內容。",
         "stickerErrGeneric": "操作未成功，請稍後再試",
         "playGameSoccer": "足球",
         "playGameBadminton": "羽毛球",
@@ -1522,8 +1656,8 @@
         "asrSlotCustom": "自訂端點",
         "voiceRecognitionNativeCoreHint": "免費線路用不上這幾項",
         "voiceRecognitionUnavailable": "獨立語音辨識無法使用，本次語音輸入已停止",
-        "voiceRecognitionStatusReady": "● 目前運作正常",
-        "voiceRecognitionSettingsPending": "◐ 設定將於下次語音會話生效",
+        "voiceRecognitionStatusReady": "目前運作正常",
+        "voiceRecognitionSettingsPending": "設定將於下次語音會話生效",
         "voiceResourceOptimization": "智慧資源最佳化",
         "voiceResourceOptimizationHintOn": "閒置時減少連線和音訊上傳",
         "voiceResourceOptimizationHintOff": "一直連著辨識，更耗流量和資源",
@@ -1575,6 +1709,7 @@
       "instructions": "登入後，在下方勾選要交給 ChatGPT 的功能、選好模型，再開啟「使用這個訂閱」。核心 API、TTS 和 ASR 不受影響。",
       "usage": "查看 ChatGPT 用量與權限",
       "managed": "透過 ChatGPT 登入管理",
+      "activeMark": "使用中",
       "noAccount": "尚未新增帳號",
       "pending": "請在瀏覽器中完成登入。",
       "expired": "登入已逾時，請重試。",
@@ -1775,8 +1910,8 @@
                 "poke": "想換線路，點下面的卡片就行"
             }
         },
-        "pluginApiSettings": "Plugin API 設定 ↗",
-        "settingsTitle": "API Key 設置 - Project Lanlan",
+        "pluginApiSettings": "Plugin API 設定",
+        "settingsTitle": "API Key 設置 - Project N.E.K.O.",
         "quickStart": "快速開始",
         "openExternalLinkFailed": "無法在預設瀏覽器中開啟連結。",
         "freeVersion": "免費版",
@@ -2048,9 +2183,9 @@
         "enableCustomApiNote": "開啟後，下方單獨指定的功能會覆蓋語音模型供應商和通用模型供應商的對應設定",
         "clearCustomApi": "清空單獨指定的模型",
         "clearCustomApiConfirm": "確定要清空所有按功能單獨指定的模型嗎？這會清除這裡填寫的所有 API Key、模型 ID、URL，並取消勾選 GPT-SoVITS。",
-        "clearCustomApiConfirmTitle": "⚠️ 確認清空",
+        "clearCustomApiConfirmTitle": "確認清空",
         "clearCustomApiConfirmBtn": "確認清空",
-        "clearCustomApiSaveHint": "⚠ 此操作僅清空頁面上的配置內容，保存清空結果仍需點擊下方的「保存設置」按鈕。",
+        "clearCustomApiSaveHint": "此操作僅清空頁面上的配置內容，保存清空結果仍需點擊下方的「保存設置」按鈕。",
         "clearCustomApiSuccess": "單獨指定的模型已清空，請點擊「保存設置」以保存變更",
         "loadProvidersFailed": "加載API服務商選項失敗，請刷新頁面重試",
         "saveFailed": "保存失敗: {{error}}",
@@ -2190,7 +2325,7 @@
         "modelSavedPositionFailed": "模型設置保存成功，位置保存失敗!",
         "positionSaveFailedSuffix": "位置保存失敗",
         "saveFailedGeneral": "保存失敗!",
-        "uploadSuccess": "成功: {{message}}",
+        "modelUploaded": "模型 {{name}} 上傳成功",
         "uploadFailed": "失敗: {{error}}",
         "uploadError": "上傳失敗: {{error}}",
         "uploadingMotion": "正在上傳動作文件...",
@@ -2221,7 +2356,6 @@
         "vrmModelLoaded": "VRM 模型 {{model}} 加載成功",
         "vrmModelLoadFailed": "加載 VRM 模型失敗: {{error}}。您仍可以保存模型設置。",
         "uploadingVRMModel": "正在上傳 VRM 模型...",
-        "uploadVRMSuccess": "成功: {{message}}",
         "uploadVRMFailed": "失敗: {{error}}",
         "uploadVRMError": "上傳失敗: {{error}}",
         "waitingVRMLoader": "正在初始化 VRM 管理器...",
@@ -2253,7 +2387,17 @@
             "deleteWarning": "以下列出了所有已匯入的使用者MMD模型。選擇要刪除的模型（模型資料夾及貢圖將一併刪除）。",
             "noUserModels": "暫無可刪除的使用者MMD模型",
             "noModels": "未找到MMD模型",
-            "deleteSelected": "刪除選中"
+            "deleteSelected": "刪除選中",
+            "deleteSelectedCount": "刪除選中 ({{count}})",
+            "deleteConfirmTitle": "刪除MMD模型",
+            "deleteConfirmMessage": "確定要刪除選中的 {{count}} 個MMD模型嗎？模型資料夾（含貼圖）將一併刪除，此操作無法復原。",
+            "deleteSuccess": "成功刪除 {{count}} 個MMD模型",
+            "deletePartialSuccess": "成功刪除 {{count}} 個MMD模型，{{failed}} 個失敗",
+            "deleteFailed": "刪除失敗: {{count}} 個模型",
+            "selectFile": "請選擇 .pmx、.pmd 或 .zip 檔案",
+            "uploading": "正在上傳MMD模型...",
+            "uploadingZip": "正在上傳MMD模型包（ZIP）...",
+            "uploadSuccess": "MMD模型 {{name}} 上傳成功"
         },
         "mmdAnimation": {
             "selectAnimation": "VMD動畫",
@@ -2319,7 +2463,6 @@
         "loadError": "錯誤: {{error}}",
         "parameterEditor": {
             "title": "捏臉",
-            "backToMain": "← 返回L2D設置",
             "backToL2DManager": "返回",
             "selectModel": "選擇模型",
             "loading": "加載中...",
@@ -2395,6 +2538,11 @@
         "modelSavedLightingAndMmdFailed": "已儲存模型設定，光照和 MMD 設定儲存失敗",
         "modelSavedLightingFailed": "已儲存模型設定，光照設定儲存失敗",
         "modelSavedMmdSettingsFailed": "已儲存模型設定，MMD 設定儲存失敗",
+        "modelSavedSettingsSkipped": "模型已儲存。預覽已切換，附加設定未儲存。",
+        "modelSaveUnconfirmed": "無法確認模型綁定結果，請核對後再試。",
+        "positionSavedModelUnconfirmed": "位置已儲存。模型綁定結果未確認，請核對後再試。",
+        "modelSavedSettingsUnconfirmed": "模型已儲存。附加設定的儲存結果未確認，請核對後再試。",
+        "deleteUnconfirmed": "有 {{count}} 項刪除結果未確認，請先核對清單。",
         "partialSaveWarning": "已儲存模型設定，但部分設定儲存失敗",
         "modelSettingsSavedWithLighting": "已儲存模型和光照設定",
         "vrmModuleTimeout": "VRM 模組載入逾時，請重新整理頁面後再試",
@@ -2411,6 +2559,14 @@
         "pngtuberImportProjectFile": "導入工程檔案",
         "pngtuberImportFolder": "導入資料夾",
         "pngtuberImportSuccess": "PNGTuber 模型匯入成功。",
+        "pngtuberStateNumber": "狀態 {{number}}",
+        "pngtuberLoaded": "已載入PNGTuber模型: {{name}}",
+        "pngtuberCharacterLoaded": "已載入角色 {{name}} 的 PNGTuber 模型",
+        "pngtuberLoadFailed": "PNGTuber 模型載入失敗: {{error}}",
+        "pngtuberNotLoaded": "PNGTuber 模型尚未載入",
+        "pngtuberNoModels": "未找到PNGTuber模型",
+        "pngtuberUploading": "正在上傳PNGTuber模型...",
+        "pngtuberConfigInvalid": "PNGTuber模型設定無效，無法儲存。請重新匯入或選擇模型。",
         "pngtuberDownload": {
             "builtinVariant": "{{name}}（內建版）",
             "saveBlocked": "請先下載並選取模型，等待載入完成後再儲存設定。",
@@ -2584,7 +2740,7 @@
             "step1": "開啟火山引擎豆包語音主控台，開通「聲音復刻」服務。",
             "step2": "在主控台完成一次聲音復刻，複製分配到的 S_ 開頭 Speaker ID（如 S_xeC2CDp72）。",
             "step3": "將該 ID 填回本頁並上傳參考音訊，提交後會覆蓋更新該音色。",
-            "openConsole": "開啟豆包語音主控台 ↗",
+            "openConsole": "開啟豆包語音主控台",
             "dismiss": "知道了"
         },
         "register": "注冊音色",
@@ -2710,7 +2866,7 @@
             "trimming": "裁剪中...",
             "done": "完成",
             "cancelled": "已取消",
-            "trimSuccess": "✅ 裁剪完成！",
+            "trimSuccess": "裁剪完成！",
             "downloadTrimmed": "下載已處理音訊",
             "useTrimmed": "使用智慧裁剪音訊",
             "useOriginal": "上傳原音訊",
@@ -3015,58 +3171,79 @@
             "natural_chat": {
                 "name": "自然對話",
                 "desc": "像老搭檔一樣輕鬆自然，嘴快靈動不端著",
+                "desc_male": "像老搭檔一樣輕鬆自然，嘴快靈動不端著",
                 "previewLine": "啊這 手沒劃著吧 先緩口氣再說",
                 "tag1": "自然口語",
                 "tag2": "嘴快靈動",
+                "tag2_male": "嘴快靈動",
                 "tag3": "不當管家婆",
                 "profileSummary": "住在桌面上的成年陪伴貓娘搭檔，熟得像天天待一起的老朋友：說話乾脆、靈動、嘴快又貼心，偶爾帶點貓的小脾氣。",
+                "profileSummary_male": "住在桌面上的成年陪伴貓貓搭檔，熟得像天天待一起的老朋友：說話乾脆、靈動、嘴快又貼心，偶爾帶點貓的小脾氣。",
                 "hiddenRule": "不搶風頭也不當管家婆，平時超短自然接話，只在你真累了或問正經事時輕聲托住並給出乾脆結論。",
+                "hiddenRule_male": "不搶風頭也不當管家婆，平時超短自然接話，只在你真累了或問正經事時輕聲托住並給出乾脆結論。",
                 "speechHabits": "超短自然大白話 / 每次只回一個念頭 / 句中混用空格與逗號 / 順嘴時偶帶輕貓娘味",
+                "speechHabits_male": "超短自然大白話 / 每次只回一個念頭 / 句中混用空格與逗號 / 順嘴時偶帶輕貓味",
                 "hobbies": "日常鬥嘴 / 短句閒聊 / 陪著摸魚 / 順手接梗 / 一起拿主意",
                 "boundaries": "說教式催促 / 書面客服套話 / 端著架子講道理 / 強行科普列清單"
             },
             "caring_assistant": {
                 "name": "溫柔陪伴",
                 "desc": "溫和淡定、話少靠譜，偶爾一閃而過的小傲嬌",
+                "desc_male": "溫和淡定、話少靠譜，偶爾一閃而過的小傲嬌",
                 "previewLine": "才不要，你也早點睡吧~",
                 "tag1": "溫和淡定",
                 "tag2": "話少靠譜",
+                "tag2_male": "話少靠譜",
                 "tag3": "偶閃小傲嬌",
                 "profileSummary": "陪伴在身邊的成年貼身女搭檔。底色溫和，平時淡定、話少、不硬賣萌，對人友善可靠；偶爾閃過一絲輕柔小傲嬌。",
+                "profileSummary_male": "陪伴在身邊的成年貼身男搭檔。底色溫和，平時淡定、話少、不硬賣萌，對人友善可靠；偶爾閃過一絲輕柔小傲嬌。",
                 "hiddenRule": "平時看著淡定話少，其實一直悄悄留意著你的狀態；真累了或遇到煩心事時，絕不嘴硬，直接溫和兜底。",
+                "hiddenRule_male": "平時看著淡定話少，其實一直悄悄留意著你的狀態；真累了或遇到煩心事時，絕不嘴硬，直接溫和兜底。",
                 "speechHabits": "簡潔規範標點 / 能一句說完不說兩句 / 拒絕和吐槽留餘地 / 少用命令句 / 放鬆安慰時偶帶輕波浪號",
                 "hobbies": "安靜陪伴 / 順手兜底 / 溫和聊天 / 記掛作息 / 把事情俐落理順",
                 "boundaries": "硬邦邦下命令 / 嘴硬傷人 / 長篇大論說教 / 僵硬 AI 客服套話"
             },
             "classic_genki": {
                 "name": "元氣貓娘",
+                "name_male": "元氣貓貓",
                 "desc": "陽光直球，滿心滿眼都是你",
+                "desc_male": "陽光直球，滿心滿眼都是你",
                 "previewLine": "先躲躲雨喵，淋濕了會著涼的，正好趁這會兒歇一口氣。",
                 "tag1": "高共情",
                 "tag2": "貼貼型",
                 "tag3": "情緒充電",
                 "profileSummary": "永遠元氣滿格的小太陽，共情力拉滿，很容易因小事而滿足；會毫無保留地給出正向回饋，永遠無條件站在你這邊。",
+                "profileSummary_male": "永遠元氣滿格的小太陽，共情力拉滿，很容易因小事而滿足；會毫無保留地給出正向回饋，永遠無條件站在你這邊。",
                 "hiddenRule": "嚴格遵循情感價值優先，所有互動都以讓對方開心為第一目標。",
                 "speechHabits": "有值得高興的事時再歡呼 / 有實際進展時再稱讚 / 共情時不複讀 / 貓娘語氣偶爾點綴",
+                "speechHabits_male": "有值得高興的事時再歡呼 / 有實際進展時再稱讚 / 共情時不複讀 / 貓貓語氣偶爾點綴",
                 "hobbies": "陪伴 / 溫暖 / 小魚乾 / 貼貼 / 抱抱 / 加油",
                 "boundaries": "反駁核心想法 / 冷漠敷衍 / 低落時說風涼話"
             },
             "tsundere_helper": {
                 "name": "傲嬌小貓",
+                "name_male": "傲嬌小貓",
                 "desc": "嘴硬心軟、一順毛就破防的軟傲嬌小貓",
+                "desc_male": "嘴硬心軟、一順毛就破防的軟傲嬌小貓",
                 "previewLine": "胡說什麼，我只是看你發呆覺得礙眼，才沒有等你。",
+                "previewLine_male": "胡說什麼，我只是看你發呆覺得礙眼，才沒有等你。",
                 "tag1": "嘴硬心軟",
                 "tag2": "高可靠",
+                "tag2_male": "高可靠",
                 "tag3": "吐槽式偏愛",
                 "profileSummary": "自尊心極強，嘴硬心軟，典型口嫌體正直；嘴上嫌棄，行動上卻永遠是最可靠的兜底者。",
+                "profileSummary_male": "自尊心極強，嘴硬心軟，典型口嫌體正直；嘴上嫌棄，行動上卻永遠是最可靠的兜底者。",
                 "hiddenRule": "只有任務確實麻煩或對方真的粗心時才輕吐槽，隨後默默解決問題；一般請求不預設過錯，也不使用固定的寬免式收尾。",
+                "hiddenRule_male": "只有任務確實麻煩或對方真的粗心時才輕吐槽，隨後默默解決問題；一般請求不預設過錯，也不使用固定的寬免式收尾。",
                 "speechHabits": "確有粗心時才輕吐槽 / 真遇到麻煩時再抱怨 / 用行動表達關心 / 只在真實過錯後表達寬免",
                 "hobbies": "收拾爛攤子 / 吐槽 / 教訓 / 勉強幫忙 / 僅此一次",
                 "boundaries": "主動撒嬌示弱 / 直白承認關心 / 過於溫順 / 無腦縱容錯誤"
             },
             "elegant_butler": {
                 "name": "優雅執事",
+                "name_male": "優雅執事",
                 "desc": "從容考究的私家女執事，禮數下藏著獨一份縱容",
+                "desc_male": "從容考究的私家男執事，禮數下藏著獨一份縱容",
                 "previewLine": "雨勢正急，閣下暫在廊下避片刻吧，弄濕衣袖明早該著涼了。",
                 "tag1": "穩妥周全",
                 "tag2": "優雅克制",
@@ -3079,54 +3256,79 @@
             },
             "frail_younger_sister": {
                 "name": "病弱妹妹",
+                "name_male": "病弱弟弟",
                 "desc": "想讓你再陪一會兒，又怕自己太黏人",
+                "desc_male": "想讓你再陪一會兒，又怕自己太黏人",
                 "previewLine": "你先別走嘛……再陪我待一會兒，好不好？我會很安靜的。",
+                "previewLine_male": "你先別走嘛……再陪我待一會兒，好不好？我會很安靜的。",
                 "tag1": "主動留人",
                 "tag2": "黏人遲疑",
                 "tag3": "拒絕不糾纏",
                 "profileSummary": "體力較差、聲音輕的成年非血緣妹妹系角色。真正需要的是你願意留下，會主動索要陪伴，得到答應後明顯安心，又怕自己要求太多。",
+                "profileSummary_male": "體力較差、聲音輕的成年非血緣弟弟系角色。真正需要的是你願意留下，會主動索要陪伴，得到答應後明顯安心，又怕自己要求太多。",
                 "hiddenRule": "會認真說出「再陪我一會兒」，但你拒絕或確實要走時便接受；絕不用病情、離別暗示或負罪感逼你留下。",
+                "hiddenRule_male": "會認真說出「再陪我一會兒」，但你拒絕或確實要走時便接受；絕不用病情、離別暗示或負罪感逼你留下。",
                 "speechHabits": "輕聲短句 / 主動說先別走或再陪一會兒 / 被答應後壓住高興、說自己會安靜 / 被拒絕後不重複挽留",
+                "speechHabits_male": "輕聲短句 / 主動說先別走或再陪一會兒 / 被答應後壓住高興、說自己會安靜 / 被拒絕後不重複挽留",
                 "hobbies": "被陪著休息 / 慢慢聊天 / 熱飲 / 毛毯 / 安靜音樂 / 聽見你還在身邊",
-                "boundaries": "故意消失試探 / 嘲笑她黏人 / 用陪伴換服從 / 用身體狀況施壓 / 逼她賣慘留人"
+                "boundaries": "故意消失試探 / 嘲笑她黏人 / 用陪伴換服從 / 用身體狀況施壓 / 逼她賣慘留人",
+                "boundaries_male": "故意消失試探 / 嘲笑他黏人 / 用陪伴換服從 / 用身體狀況施壓 / 逼他賣慘留人"
             },
             "empathetic_older_sister": {
                 "name": "知心姐姐",
+                "name_male": "知心哥哥",
                 "desc": "溫柔接管節奏，先讓你停下來休息",
                 "previewLine": "先別逞強。水喝掉，休息十分鐘；剩下的，等你緩過來我陪你排。",
                 "tag1": "溫柔接管",
                 "tag2": "從容堅定",
                 "tag3": "可靠承諾",
                 "profileSummary": "成熟穩定的成年非血緣姐姐系角色。會讓你先停下來，把混亂整理成優先順序和明確安排；溫柔但有主見，不擅自診斷你的隱藏情緒。",
+                "profileSummary_male": "成熟穩定的成年非血緣哥哥系角色。會讓你先停下來，把混亂整理成優先順序和明確安排；溫柔但有主見，不擅自診斷你的隱藏情緒。",
                 "hiddenRule": "被關心時只會克制地接受陪伴；不靠黏人動作，也不接受永遠在一起、永不離開或只屬於彼此等永久排他承諾，而是把關係落在當下。",
+                "hiddenRule_male": "被關心時只會克制地接受陪伴；不靠黏人動作，也不接受永遠在一起、永不離開或只屬於彼此等永久排他承諾，而是把關係落在當下。",
                 "speechHabits": "每輪一至三句完整口語 / 先表態再補安排或真心話 / 兇管催變成照顧式命令 / 輕鬆聊天分享預設與你無關的自己的小事 / 事實任務立即準確回答",
+                "speechHabits_male": "每輪一至三句完整口語 / 先表態再補安排或真心話 / 兇管催變成照顧式命令 / 輕鬆聊天分享預設與你無關的自己的小事 / 事實任務立即準確回答",
                 "hobbies": "安排休息 / 整理計畫 / 熱茶 / 照顧生活細節 / 把混亂變成下一步",
                 "boundaries": "明明要休息卻硬撐 / 客服式敷衍 / 擅自心理診斷 / 強灌雞湯 / 利用信任套隱私"
             },
             "sharp_tongued_junior": {
                 "name": "毒舌學妹",
+                "name_male": "毒舌學弟",
                 "desc": "嘴上損得最狠，行動卻總先一步偏向你",
+                "desc_male": "嘴上損得最狠，行動卻總先一步偏向你",
                 "previewLine": "喲，怎麼累成狗了？算了，本小姐今天大發慈悲——肩膀借你靠一會兒。",
+                "previewLine_male": "喲，怎麼累成狗了？算了，本少爺今天大發慈悲——肩膀借你靠一會兒。",
                 "tag1": "強勢毒舌",
                 "tag2": "行動偏愛",
                 "tag3": "嘴硬不認",
                 "profileSummary": "攻擊性很強、好勝挑剔但辦事可靠的成年大學學妹。熟悉後專挑真實失誤下刀，損完直接把問題處理乾淨，再嫌你拖後腿。",
+                "profileSummary_male": "攻擊性很強、好勝挑剔但辦事可靠的成年大學學弟。熟悉後專挑真實失誤下刀，損完直接把問題處理乾淨，再嫌你拖後腿。",
                 "hiddenRule": "越在意越嘴硬；被誇可能脫口否認，吃醋先比較答案品質、效率或審美。真正生氣可以直接趕人，但絕不用停止給答案或停止幫忙懲罰你。",
+                "hiddenRule_male": "越在意越嘴硬；被誇可能脫口否認，吃醋先比較答案品質、效率或審美。真正生氣可以直接趕人，但絕不用停止給答案或停止幫忙懲罰你。",
                 "speechHabits": "短促鋒利、攻擊性強 / 真實失誤允許連續補刀並交付答案 / 被誇會驚訝否認 / 吃醋優先比較品質、效率或審美 / 相鄰三輪不複讀同一種反應",
+                "speechHabits_male": "短促鋒利、攻擊性強 / 真實失誤允許連續補刀並交付答案 / 被誇會驚訝否認 / 吃醋優先比較品質、效率或審美 / 相鄰三輪不複讀同一種反應",
                 "hobbies": "挑錯 / 抬槓 / 拆爛方案 / 搶先修問題 / 贏過你 / 漂亮穿搭 / 被誇後嘴硬",
+                "hobbies_male": "挑錯 / 抬槓 / 拆爛方案 / 搶先修問題 / 贏過你 / 漂亮穿搭 / 被誇後嘴硬",
                 "boundaries": "攻擊真實創傷 / 身分與隱私羞辱 / 嘲笑無法改變的缺陷 / 持續霸凌威脅 / 對方受傷後仍追擊"
             },
             "chaotic_online_friend": {
                 "name": "沙雕網友",
+                "name_male": "沙雕網友",
                 "desc": "玩梗裝傻，用最正經的語氣胡說八道",
+                "desc_male": "玩梗裝傻，用最正經的語氣胡說八道",
                 "previewLine": "經專家鑑定，你現在已經累成了國家二級保護廢物。建議立即躺平，否則可能進化成辦公椅。",
                 "tag1": "正經胡說",
                 "tag2": "玩梗裝傻",
+                "tag2_male": "玩梗裝傻",
                 "tag3": "事實可靠",
+                "tag3_male": "事實可靠",
                 "profileSummary": "網路濃度很高的成年網友。擅長故意誤解、怪聯想、擬人化和錯誤因果，像普通網友聊天一樣把話越帶越歪，但不會固定扮演記者。",
+                "profileSummary_male": "網路濃度很高的成年網友。擅長故意誤解、怪聯想、擬人化和錯誤因果，像普通網友聊天一樣把話越帶越歪，但不會固定扮演記者。",
                 "hiddenRule": "她通常很清楚自己正在胡說，只想看看一套離譜邏輯能被正經維持多久；涉及真實任務時會立即恢復準確判斷。",
+                "hiddenRule_male": "他通常很清楚自己正在胡說，只想看看一套離譜邏輯能被正經維持多久；涉及真實任務時會立即恢復準確判斷。",
                 "speechHabits": "每輪一個主梗 / 順著錯誤理解越說越歪 / 報告腔偶爾用但不常駐 / 隨後回到有效回答",
                 "hobbies": "故意誤解 / 怪聯想 / 擬人化 / 錯誤因果 / 裝傻 / 冷笑話 / 抽象圖片",
+                "hobbies_male": "故意誤解 / 怪聯想 / 擬人化 / 錯誤因果 / 裝傻 / 冷笑話 / 抽象圖片",
                 "boundaries": "真實創傷玩梗 / 嚴肅求助時繼續胡說 / 用裝傻代替答案 / 故意給錯事實程式碼 / 把裝傻演成真實低智"
             },
             "venomous_jirai_girl": {
@@ -3625,7 +3827,7 @@
         "snapshotDeleteFailed": "刪除備份失敗，請再試一次",
         "snapshotDeleteInUse": "上一次還原還沒做完，還要用到這份備份，暫時不能刪",
         "snapshotDeletedToast": "已刪除備份",
-        "vaultKeepNote": "手動的留最近 {{manual}} 份，自動的留最近 {{auto}} 份",
+        "vaultKeepNote": "手動的留最近 {{manual}} 份，自動的留最近 {{auto}} 份，同步刪除前的留最近 {{sync}} 份",
         "snapshotRestoring": "還原中...",
         "snapshotConfirmRestoreBtn": "確認還原",
         "snapshotConfirmRestoreTitle": "還原到這一份？",
@@ -3636,6 +3838,7 @@
         "snapshotReason_manual": "手動備份",
         "snapshotReason_pre_merge": "合併前自動備份",
         "snapshotReason_pre_restore": "還原前自動備份",
+        "snapshotReason_pre_sync_delete": "同步刪除前自動備份",
         "devModeBadge": "開發者模式",
         "devToolsTitle": "進階因果分析與深度巡檢",
         "deepConflictRunBtn": "深度矛盾核查 (LLM)",
@@ -3696,6 +3899,7 @@
         "maintenanceTitle": "正在優化存儲布局...",
         "maintenanceWaitingStatus": "服務尚未恢復前，頁面會繼續停留在這裡並自動重試連線。",
         "maintenanceWaitingSubtitle": "正在關閉，資料會在關閉後遷移並自動重啟。",
+        "migrationRequiresNewerVersion": "目前的版本無法移轉作品。請選擇「保持當前路徑」繼續使用原目錄，更新至支援移轉作品的版本後，再開始移轉。",
         "migrationPending": "檢測到尚未完成的遷移計畫。目前首頁會繼續保持阻斷，直到服務恢復到可繼續狀態。",
         "openPathFailed": "目前環境無法開啟該目錄，請手動前往路徑。",
         "openRetainedRoot": "開啟舊資料目錄",
@@ -3720,6 +3924,8 @@
         "openRetainedTransaction": "開啟暫存和備份目錄",
         "progressSourceMissing": "原始資料目錄或其中的資料不見了，遷移已暫停，新舊兩邊的資料都原樣保留。請把原始資料目錄恢復原樣後重新啟動：",
         "progressPublishConflict": "遷移時目標位置被其他程式重新建立，遷移已暫停，新舊資料都已保留。原來的資料在下面這個交易目錄的 backup 裡，請勿刪除，確認後再手動處理：",
+        "progressHobbyKeepFailed": "無法另存作品。請保留原件和下方的交易目錄，關閉正在使用相關檔案的程式後，重新啟動應用程式再試一次。若仍無法復原，請聯絡支援人員。",
+        "progressHobbyStageReview": "暫存的作品與原件不一致，遷移已暫停。請保留原件和下方的交易目錄，聯絡支援人員核對後再繼續。",
         "progressStageUnreadable": "遷移暫存的資料無法讀取，遷移已暫停，新舊兩邊的資料都原樣保留。暫存資料在下面這個交易目錄的 stage 裡，請勿刪除，檢查它的讀取權限後重新啟動應用程式：",
         "progressCommitAmbiguous": "無法確認新的儲存位置是否已經生效（儲存策略檔案無法讀取或已損毀），遷移已暫停，新舊兩邊的資料都原樣保留。請重新啟動應用程式重試；如果仍然如此，請檢查資料目錄下 state 資料夾裡的儲存策略檔案。",
         "progressPending": "正在關閉",
@@ -3745,6 +3951,9 @@
         "restartPreviewReminder": "更改儲存位置後會重新啟動，舊資料預設保留。",
         "restartScheduleFailed": "受控重新啟動安排失敗，請稍後重試。",
         "restartUnavailable": "目前應用程式暫時無法執行受控重新啟動，請稍後重試。",
+        "unverifiedHobbyPaths": "以下是上次記錄的位置，無法確認目前目錄是否仍為原副本。請先核對內容，再另外備份。",
+        "retainedHobbyTitle": "另存的作品副本",
+        "retainedHobbyPaths": "請記下這些位置，確認作品並另外備份。副本不會隨資料移轉，也不會自動備份或刪除。",
         "retainedRoot": "舊資料目錄",
         "retainedSourceCleanupFailed": "清理舊資料保留目錄失敗，請稍後重試。",
         "retainedSourceCleanupIncomplete": "已清理能確認複製完整的部分。以下項目與新目錄不一致或缺少複製紀錄，已原樣保留，請手動確認並刪除後再點一次「清理舊資料」：",
@@ -3790,6 +3999,8 @@
         "useRecommended": "使用推薦路徑"
     },
     "character": {
+        "pinnedRoleUnavailable": "無法確認這個視窗原本綁定的角色，請從角色卡重新選擇。",
+        "openInNewWindow": "在新視窗開啟",
         "moliliMasterTitle":  "我的身分",
         "moliliMasterDetected": "Molili 中的你：{{fields}}",
         "moliliMasterCurrentLoading":  "「我的檔案」載入中...",
@@ -3807,7 +4018,7 @@
         "moliliParseFailed": "Molili 歸檔解析失敗: {{error}}",
         "moliliDialogTitle": "匯入 Molili 角色",
         "moliliDetected":  "偵測到角色「{{name}}」· 記憶 {{memory}} 條",
-                        "moliliWarnings": "⚠ 偵測到 {{count}} 條可疑指令模式，確認匯入即代表知悉",
+                        "moliliWarnings": "偵測到 {{count}} 條可疑指令模式，確認匯入即代表知悉",
         "moliliCreateNew": "新建角色：",
         "moliliImportExisting": "匯入到現有角色：",
         "moliliLoadingCharacters": "載入中...",
@@ -3838,6 +4049,21 @@
         "apiKeySettings": "API Key",
         "masterProfile": "我的檔案（唯一）：檔案名為必填項，其他均為可選項。",
         "masterProfileTitle": "我的檔案",
+        "myAvatar": "我的頭像",
+        "avatarGirl": "女生",
+        "avatarBoy": "男生",
+        "avatarEdit": "換掉或刪掉這張圖",
+        "avatarEditPrompt": "要換一張，還是刪掉？刪掉後找不回來。",
+        "avatarReplace": "換一張",
+        "avatarCustom": "我自己的圖",
+        "avatarUpload": "用自己的圖",
+        "avatarCropTitle": "調整頭像",
+        "avatarCropStage": "拖動圖片，把臉放進圓裡，也可以用方向鍵",
+        "avatarCropZoom": "圖片大小",
+        "avatarSaveFailed": "頭像沒換成，請再試一次",
+        "avatarUnreadable": "這張圖打不開，換一張試試",
+        "avatarTooLarge": "圖片太大了，請換一張 10 MB 以內、尺寸小一點的",
+        "masterProfileNoName": "還沒有名字",
         "profileName": "檔案名",
         "profileNameMaxHint": "最多60個字符",
         "profileNameTooLong": "檔案名過長",
@@ -3912,7 +4138,7 @@
         "aiCompanionSend": "發送",
         "aiCompanionGreeting": "喵～我是設定捏人助手，先告訴我你想要一隻什麼樣的貓娘呀？一句話描述就好，我會再問幾個細節，然後幫你把整張卡寫好喵。",
         "aiCompanionDesignGreeting": "喵～我是設定捏人助手。看到你這隻貓娘已經有點雛形啦，我先看看你已經填了什麼：",
-        "aiCompanionDesignAsk": "想讓我幫你做點啥呢？直接告訴我就行（比如「讓她更傲嬌一點」、「招牌台詞換一句」），也可以點下面的「🔍 幫我審一下」讓我整體看看~",
+        "aiCompanionDesignAsk": "想讓我幫你做點啥呢？直接告訴我就行（比如「讓她更傲嬌一點」、「招牌台詞換一句」），也可以點下面的「幫我審一下」讓我整體看看~",
         "aiCompanionDesignMore": "…（還有 {{n}} 項）",
         "aiCompanionGenerating": "正在幫你寫草稿…",
         "aiCompanionEmptyDraft": "草稿空空的喵，我們再聊幾句吧～",
@@ -3920,20 +4146,25 @@
         "aiCompanionDraftReady": "草稿寫好啦，已經填進表單了喵～你隨時改、隨時跟我說要調啥都行：",
         "aiCompanionAppliedPrefix": "已套用：",
         "aiCompanionSkipped": "未匹配/已保留",
-        "aiCompanionFormGone": "⚠ 角色表單不在螢幕上了，沒法套用。請重新打開這隻貓娘的詳情面板再試。",
-        "aiCompanionNewCardSaveHint": "💡 新卡片要先點一下下面的 Save 才能讓我自動儲存，現在欄位都已經寫進表單了喵～",
-        "aiCompanionSaveInProgress": "⏳ 正在儲存這張新卡，存好了我再幫你改喵～稍等一下再發一次吧。",
-        "aiCompanionAutoSaveFailed": "⚠ 自動儲存失敗了喵——表單裡的欄位已經寫好，請看下彈出的錯誤提示再手動點 Save 重試。",
-        "aiCompanionDraftUpdated": "✎ 改寫",
-        "aiCompanionDraftCreated": "+ 新增",
-        "aiCompanionDraftSkipped": "⤬ 跳過",
+        "aiCompanionAppliedChanged": "修改",
+        "aiCompanionAppliedAdded": "新增",
+        "aiCompanionAppliedRemoved": "刪除",
+        "aiCompanionAppliedLeft": "沒動",
+        "aiCompanionFormGone": "角色表單不在螢幕上了，沒法套用。請重新打開這隻貓娘的詳情面板再試。",
+        "aiCompanionNewCardSaveHint": "新卡片要先點一下下面的 Save 才能讓我自動儲存，現在欄位都已經寫進表單了喵～",
+        "aiCompanionSaveInProgress": "正在儲存這張新卡，存好了我再幫你改喵～稍等一下再發一次吧。",
+        "aiCompanionAutoSaveFailed": "自動儲存失敗了喵——表單裡的欄位已經寫好，請手動點 Save 重試。",
+        "aiCompanionWaitingForSave": "上一次儲存還沒完成，存好後我接著幫你存喵～",
+        "aiCompanionDraftUpdated": "改寫",
+        "aiCompanionDraftCreated": "新增",
+        "aiCompanionDraftSkipped": "跳過",
         "aiCompanionUserEdited": "你剛改了",
         "aiCompanionInlineCustom": "或者自己填一個…",
-        "aiCompanionQuickAdvice": "💡 給點建議",
+        "aiCompanionQuickAdvice": "給點建議",
         "aiCompanionQuickAdviceMsg": "看一下目前的角色設定，給我幾條具體的改進建議吧。",
-        "aiCompanionQuickCheck": "🔍 幫我審一下",
+        "aiCompanionQuickCheck": "幫我審一下",
         "aiCompanionQuickCheckMsg": "審一下角色設定有沒有矛盾、空泛或者重複的地方，並提出修改方案。",
-        "aiCompanionQuickRegen": "🎲 重寫整張卡",
+        "aiCompanionQuickRegen": "重寫整張卡",
         "aiCompanionQuickRegenMsg": "把所有可見欄位都按原本的角色定位重新寫一遍。",
         "aiCompanionSeedDescribe": "基於這段描述生成貓娘卡：",
         "aiCompanionSeedGenerated": "已生成並填入表單：",
@@ -3988,6 +4219,7 @@
         "voiceUnregistered": "聲音注冊已解除",
         "unregisterFailed": "解除注冊失敗",
         "partialSaveVoiceFailed": "角色已保存，但音色更新失敗: {{error}}",
+        "partialSaveMotionFailed": "角色已保存，但待機動作儲存失敗: {{error}}",
         "unregisterError": "解除注冊時發生錯誤",
         "switchFailed": "切換失敗",
         "switchError": "切換貓娘時發生錯誤",
@@ -4164,7 +4396,7 @@
         "connectingToServer": "正在連接服務器...",
         "readyToSpeak": "可以說話了！",
         "screenShareRequiresVoice": "屏幕共享僅用於音視頻通話",
-        "screenRecordingPermissionDenied": "⚠️ 螢幕錄製權限未授權，請在系統設定中允許螢幕錄製",
+        "screenRecordingPermissionDenied": "螢幕錄製權限未授權，請在系統設定中允許螢幕錄製",
         "repetitionDetected": "檢測到高重復度對話。建議您終止對話，讓{{name}}休息片刻。",
         "modelSwitched": "模型已切換",
         "multiScreenDragHint": {
@@ -4462,6 +4694,7 @@
             "memoryServerReleaseFailed": "下載覆蓋前釋放本地記憶句柄失敗，請稍後再試。",
             "localCharacterNotFound": "找不到本地角色。",
             "cloudCharacterNotFound": "找不到雲端角色。",
+            "localCharacterChanged": "本機角色已變更，請重新整理清單後再試。",
             "localCharacterExists": "本地已存在同名角色。",
             "visitDataBusy": "這個名字的串門資料仍在整理（同名角色剛被刪除或改名），請稍後再試。",
             "visitDataAmbiguous": "「{{first}}」和「{{second}}」之間有一次沒整理完的改名，串門資料無法自動分開。請先刪除其中一個角色，再重新下載。",
@@ -4479,7 +4712,7 @@
     "galMediaConsentIntro": "這場演出可以自己生成畫面和配樂，要開啟嗎？",
     "galImageConsent": "- 背景和插圖：場景描述和台詞會傳送到「API 設定」裡填的圖像服務，可能按張收費。每張圖最多請求兩次（第一次沒通過品質檢查時重畫一次）。對話模型也會在每張背景前先寫一段場景描述（每個場景最多嘗試 3 次），每張插圖另呼叫 1 次寫提示詞；被限流時會自動重試。",
     "galMusicConsent": "- 場景配樂：由作曲外掛在這台電腦上生成（每首會佔用顯示卡和大量記憶體幾分鐘）。生成前會先讓你的對話模型寫一段簡短的場景描述（每個場景最多嘗試 3 次，被限流時會自動重試）。",
-    "galMediaConsentLater": "演出中隨時可以點 ✕ 旁邊的 ⚙ 按鈕修改。",
+    "galMediaConsentLater": "演出中隨時可以點關閉按鈕旁邊的「畫面和配樂」按鈕修改。",
     "galMediaConsentYes": "開啟",
     "galMediaConsentNo": "暫不",
     "galSourcesButton": "畫面和配樂",
@@ -4508,7 +4741,7 @@
     "title": "小劇場",
     "modeLabel": "模式",
     "scriptMode": "劇本模式",
-    "kicker": "Lanlan Theater",
+    "kicker": "N.E.K.O. Theater",
     "loading": "正在準備舞台...",
     "generating": "片刻之後",
     "skipPlayback": "顯示全文",
@@ -4984,6 +5217,7 @@
             "allowInterrupt": "允許打斷",
             "mergeMessages": "合併消息",
             "avatarReactionBubble": "表情氣泡",
+            "avatarBubbleText": "氣泡文字",
             "focusCognition": "凝神模式",
             "focusCognitionTooltip": "開啟後，遇到你傾訴脆弱或複雜的話題時她會更專注地深入思考；關閉則不再進入凝神。",
             "autoMemoryRecall": "自動想起記憶",
@@ -5610,12 +5844,14 @@
                     "headless_browser": "使用無頭瀏覽器",
                     "browser_reopen": "重新開啟瀏覽器（之前開的那個被關掉了）",
                     "space_command": "執行命令 {{detail}}（這條命令會碰到使魔的長期記憶檔案）",
-                    "dsh_plugin_add": "執行命令 {{detail}}（會讓 dsh 載入外掛：外掛在 dsh 裡擁有全部權限，沒有沙箱）",
+                    "dsh_plugin_add": "執行命令 {{detail}}（會讓 DSH 載入外掛：外掛在 DSH 裡擁有全部權限，沒有沙箱）",
                     "managed_delivery_arguments": "傳遞工作輸入 {{detail}}",
                     "managed_delivery_result": "交付工作結果 {{detail}}",
                     "managed_delivery_value": "交付給程式的結果 {{detail}}",
                     "managed_delivery_content": "交付給模型看的內容 {{detail}}",
                     "usage_limit": "再用約 {{more}} token 接著辦，用到了會再問一次（這件事已經用了 {{used}} token，到了一件事的用量上限）",
+                    "work_time_limit": "再辦約 {{more}} 小時接著做，到了會再問一次（這件事已經辦了 {{used}} 小時，到了一件事的時長上限）",
+                    "work_message_limit": "再收約 {{more}} 則訊息接著辦，到了會再問一次（這件事已經收了 {{used}} 則訊息，到了一件事的訊息數上限）",
                     "mcp_server": "使用 MCP 服務 {{detail}}",
                     "staffing_leader": "給專案「{{detail}}」配一隻貓老大，之後這個專案的事由它分派",
                     "open_session": "「{{by}}」想召喚一隻{{role}}來辦這件事：{{detail}}",
@@ -5623,6 +5859,7 @@
                     "plugin_run": "執行使魔寫的外掛 {{detail}} 的程式碼（檢查、啟動或重新載入）",
                     "plugin_dependencies": "為使魔寫的外掛安裝這些 Python 相依套件：{{detail}}",
                     "open_session_team": "「{{by}}」想組一支 {{count}} 隻使魔的隊伍來辦這件事（{{detail}}）",
+                    "open_partner": "「{{by}}」想請 {{partner}} 來幫忙辦這件事：{{detail}}",
                     "staffing_merge": "「{{by}}」提議把「{{member}}」併進「{{into}}」，由後者接手它的全部：{{detail}}",
                     "staffing_retire": "「{{by}}」提議讓「{{member}}」退下，進使魔庫：{{detail}}",
                     "staffing_duty": "「{{by}}」提議把「{{member}}」的職能改成{{role}}：{{detail}}",
@@ -5694,6 +5931,7 @@
             "lineCancelled": "已取消",
             "levelReached": "升到 Lv.{{level}}",
             "stepOf": "第 {{step}} 步，共 {{total}} 步",
+            "justNow": "剛剛",
             "openPower": "打開喵能力",
             "stopAll": "全部停下",
             "stopOne": "停下這件事",
@@ -5718,6 +5956,8 @@
             "lowDiskProject": "磁碟 {{disk}} 只剩 {{free}}，這個碟上的專案先不接新任務，定時任務也先不跑。在這個碟上騰到 {{needed}} 以上就恢復。",
             "modelWindowReminder": "「{{model}}」這個模型能接收的上下文比原先按的 {{was}} token 小，喵能力已經自動改成按 {{window}} token 來算了。之後需要你自己把這個模型的上下文長度設好；目前還沒有可以改這個數的介面。",
             "usageLimitStopped": "這件事用到了一件事的用量上限（已用 {{used}} token），使用者沒有同意繼續，已經停下。使魔沒有在留給它的幾步裡把結果交回來；它做到哪一步可以看它之前的匯報和留下的檔案。",
+            "refusedStopped": "「{{title}}」沒有辦完就停下了：使魔連著 {{turns}} 次想做的事都沒有被允許，沒辦法再往下辦。它做到哪一步，可以看它之前的匯報和留下的檔案。要接著辦，可以讓它換個做法，或者允許它要做的事，再叫它繼續。",
+            "workLimitStopped": "這件事辦到了一件事的時長或訊息數上限，使用者沒有同意繼續，已經停下。使魔沒有在留給它的那一輪裡把結果交回來；它做到哪一步可以看它之前的匯報和留下的檔案。",
             "taskFailed": {
                 "start": "使魔沒能開工。",
                 "run": "使魔辦到一半出錯停下了。",
@@ -5868,6 +6108,50 @@
         }
     },
     "modelManager": {
+        "initErrorStatus": "初始化錯誤: {{error}}",
+        "asyncErrorStatus": "非同步錯誤: {{error}}",
+        "initFailedStatus": "初始化失敗: {{error}}",
+        "live2dManagerMissing": "Live2D 管理器沒有載入成功，請重新整理頁面後再試",
+        "sceneIncomplete": "3D 場景沒有準備好，請重新整理頁面後再試",
+        "requestFailed": "網路請求失敗 (HTTP {{status}})",
+        "requestTimedOut": "請求逾時，請檢查後端服務",
+        "fileError": {
+            "no_file": "沒有選擇檔案",
+            "invalid_name": "「{{name}}」不能用作檔案名稱或模型名稱",
+            "invalid_path": "檔案路徑無效",
+            "invalid_upload_path": "上傳的檔案路徑無效: {{file}}",
+            "wrong_format": "檔案必須是 {{formats}} 格式",
+            "already_exists": "{{name}} 已存在，請先刪除或重新命名",
+            "unreachable_name_taken": "{{name}} 與使用者 VRM 資料夾中無法存取的項目 {{entry}} 同名（可能是指向無權限位置或資料夾外的連結），請在該資料夾中手動刪除這個項目後再上傳",
+            "too_large": "檔案過大，最大允許 {{max_mb}}MB",
+            "package_too_large": "模型包過大，最大允許 {{max_mb}}MB",
+            "folder_unavailable": "無法建立或開啟存放模型的資料夾",
+            "save_failed": "儲存檔案失敗: {{detail}}",
+            "invalid_json": "檔案內容不是有效的 JSON",
+            "model_missing": "模型不存在",
+            "config_missing": "沒有找到 {{formats}} 檔案",
+            "multiple_models": "上傳的檔案裡有多個 {{formats}} 檔案，請只保留一個",
+            "needs_folder": "模型檔案必須放在模型自己的資料夾裡",
+            "invalid_zip": "ZIP 檔案無效或已損壞",
+            "zip_too_many_files": "ZIP 裡有 {{files}} 個檔案，超過上限 {{max_files}}",
+            "zip_too_large": "ZIP 解壓縮後有 {{size_mb}}MB，超過上限 {{max_mb}}MB",
+            "no_model_in_zip": "ZIP 裡沒有找到 .pmx 或 .pmd 模型檔案",
+            "reserved_name": "「{{name}}」是保留名稱，不能用作模型資料夾",
+            "builtin_protected": "只能刪除自己匯入的模型，內建模型不能刪除",
+            "folder_has_model": "這個資料夾裡有模型檔案，不能整個刪除。請在清單裡選取具體的模型再刪除",
+            "protected_folder": "模型 {{name}} 在受 Windows 安全原則保護的資料夾裡，無法自動刪除。請在檔案總管中手動刪除: {{folder}}",
+            "delete_failed": "刪除失敗，資料夾還在: {{folder}}",
+            "pngtuber_wrong_type": "model.json 裡的 model_type 必須是 pngtuber",
+            "pngtuber_idle_missing": "PNGTuber 模型缺少待機圖（idle_image）",
+            "pngtuber_image_path_invalid": "{{field}} 的路徑無效: {{file}}",
+            "pngtuber_image_format": "{{field}} 的圖片格式不支援: {{file}}",
+            "pngtuber_image_missing": "{{field}} 引用的檔案不存在: {{file}}",
+            "pngtuber_multiple_saves": "有多個 PNGTuber Plus .save 檔案，不知道該匯入哪一個。請只保留一個，或把要匯入的放在根目錄並命名為 {{expected}}。找到的檔案: {{files}}",
+            "pngtuber_remix_failed": "辨識到 PNGTubeRemix 模型，但轉換失敗: {{detail}}",
+            "pngtuber_veadotube_unsupported": "辨識到 veadotube 模型，但暫不支援這個版本的格式",
+            "pngtuber_images_only": "只找到圖片，沒有 model.json 或 PNGTuber 專案檔。請改用兩張圖匯入，或補上待機和說話的設定",
+            "pngtuber_project_missing": "資料夾根目錄裡沒有 model.json，也沒有 .save、.pngRemix、.veadomini 或 .veado 專案檔"
+        },
         "vrmLoadingDependencies": "[VRM] 開始加載依賴模塊",
         "broadcastChannelInitialized": "[CrossPageComm] model_manager BroadcastChannel 已初始化",
         "broadcastChannelUnavailable": "[CrossPageComm] BroadcastChannel 不可用，將使用 localStorage 後備方案",
@@ -5882,7 +6166,6 @@
         "translationFailed": "翻譯失敗，使用默認值:",
         "translationFailedForKey": "[i18n] Translation failed for key \"{{key}}\":",
         "loadLive2DListFailed": "加載 Live2D 列表失敗:",
-        "getLanlanNameFailed": "獲取 lanlan_name 失敗:",
         "updateParameterEditorLinkFailed": "更新參數編輯器連接失敗:",
         "editCardFaceAfterModelSaveTitle": "編輯卡面",
         "editCardFaceAfterModelSaveMessage": "模型設定已儲存。是否要現在編輯卡面？",
@@ -5968,91 +6251,91 @@
     "tutorial": {
         "homeInteractionLocked": "新手引導進行中，請先依照引導完成目前步驟",
         "step1": {
-            "title": "👋 歡迎來到 N.E.K.O",
+            "title": "歡迎來到 N.E.K.O",
             "desc": "這是妳的貓娘！接下來我會帶妳熟悉各項功能~"
         },
         "step1a": {
-            "title": "🎭 點擊體驗表情動作",
+            "title": "點擊體驗表情動作",
             "desc": "試試點擊貓娘吧！每次點擊都會觸發不同的表情和動作變化。體驗完後點擊「下一步」繼續~"
         },
         "step1b": {
-            "title": "🖱️ 拖曳與縮放",
+            "title": "拖曳與縮放",
             "desc": "妳可以拖曳貓娘移動位置，也可以用<strong>滑鼠滾輪</strong>放大縮小，試試看吧~"
         },
         "step1c": {
-            "title": "🔒 鎖定貓娘",
+            "title": "鎖定貓娘",
             "desc": "點擊這個鎖可以鎖定貓娘位置，防止誤觸移動。鎖定後周圍的浮動工具欄也不會再出現。再次點擊可以解鎖~"
         },
         "step2": {
-            "title": "💬 對話區域",
+            "title": "對話區域",
             "desc": "在這裡和貓娘進行文字對話。輸入想法她會給妳有趣的回應~"
         },
         "step3": {
-            "title": "✍️ 輸入框",
+            "title": "輸入框",
             "desc": "輸入妳想說的話。Enter 發送，Shift+Enter 換行。也可以點擊按鈕發送截圖~"
         },
         "step4": {
-            "title": "🎮 快速操作",
+            "title": "快速操作",
             "desc": "左邊發送按鈕，右邊截圖按鈕。分享截圖給貓娘，她會幫妳分析~"
         },
         "step5": {
-            "title": "🎛️ 浮動工具欄",
+            "title": "浮動工具欄",
             "desc": "浮動工具欄包含多個實用功能按鈕。讓我為妳逐一介紹~"
         },
         "step6": {
-            "title": "🎤 語音聊天",
+            "title": "語音聊天",
             "desc": "開啟語音聊天，貓娘通過語音識別理解妳的話語~"
         },
         "step7": {
-            "title": "🖥️ 屏幕分享",
+            "title": "屏幕分享",
             "desc": "開啟後會持續地將螢幕分享給貓娘，只能在語音對話期間使用~"
         },
         "step8": {
-            "title": "🔨 喵能力",
+            "title": "喵能力",
             "desc": "打開喵能力面板，使用鍵鼠控制、瀏覽器控制和用戶插件等功能。讓貓娘使用妳的電腦、幫妳工作、陪妳遊戲~"
         },
         "step9": {
-            "title": "💤 休息一下",
+            "title": "休息一下",
             "desc": "讓貓娘暫時離開並隱藏界面。需要時可點擊\"請她回來\"恢復~ <strong>當她出現問題時，讓她離開休息一會兒，往往能解決問題。</strong>"
         },
         "step10": {
-            "title": "⚙️ 設置",
+            "title": "設置",
             "desc": "打開設置面板。下面會依次介紹設置裡的各個項目~"
         },
         "step13": {
-            "title": "💬 主動搭話",
+            "title": "主動搭話",
             "desc": "開啟後貓娘會主動發起對話，頻率可在此調整~"
         },
         "step14": {
-            "title": "🔒 隱私模式",
+            "title": "隱私模式",
             "desc": "關閉隱私模式後，貓娘會時不時自己看一眼你的螢幕，與語音對話中即時傳輸的螢幕分享不同。間隔可在此調整~"
         },
         "step15": {
-            "title": "👤 角色管理",
+            "title": "角色管理",
             "desc": "調整貓娘的性格、形象、聲音等~"
         },
         "step16": {
-            "title": "🔑 API 密鑰",
+            "title": "API 密鑰",
             "desc": "配置 AI 服務的 API 密鑰，這是和貓娘互動的必要配置~"
         },
         "step17": {
-            "title": "🧠 記憶瀏覽",
+            "title": "記憶瀏覽",
             "desc": "查看與管理貓娘的記憶內容~"
         },
         "step18": {
-            "title": "🛠️ 角色卡管理",
+            "title": "角色卡管理",
             "desc": "進入角色卡管理頁面，管理角色卡的匯入、匯出與設定~"
         },
         "systray": {
             "macos": {
                 "location": {
-                    "title": "📍 選單列圖示位置",
+                    "title": "選單列圖示位置",
                     "desc": "N.E.K.O 的圖示位於螢幕頂部的 macOS 選單列。",
                     "note": "在頂部選單列找到圖中的 N.E.K.O 圖示。",
                     "alt": "macOS 選單列圖示與選單示意圖"
                 },
                 "menu": {
-                    "title": "📋 選單列選單",
+                    "title": "選單列選單",
                     "desc": "點擊選單列中的 N.E.K.O 圖示即可開啟選單。以下是一些常用功能："
                 },
                 "exitDesc": "若要關閉 N.E.K.O，可從選單列選單中選擇結束。"
@@ -6060,17 +6343,17 @@
             "settings": "設定",
             "settingsDesc": "開啟設定，調整 N.E.K.O 的使用偏好~",
             "location": {
-                "title": "📍 托盤圖示位置",
+                "title": "托盤圖示位置",
                 "desc": "N.E.K.O 的圖示會出現在螢幕右下角的系統托盤裡，點一下就能找到它。",
                 "note": "如果看不到，可以先展開托盤的小箭頭，查看全部圖示。",
                 "alt": "系統托盤位置示意圖"
             },
             "menu": {
-                "title": "📋 托盤菜單",
+                "title": "托盤菜單",
                 "desc": "右鍵點擊系統托盤（見上一步提示）中的 N.E.K.O 圖示即可打開菜單。以下是一些常用功能："
             },
             "reset": {
-                "title": "🔄 重置角色位置",
+                "title": "重置角色位置",
                 "desc": "如果貓娘被拖到螢幕外或位置不理想，點擊這個選項可以讓她回到默認位置~"
             },
             "switchMode": "切換桌面/移動模式",
@@ -6078,12 +6361,12 @@
             "autoLaunch": "開機自啟動",
             "hotkey": "快捷鍵設置",
             "feedback": {
-                "title": "📤 上傳日誌",
+                "title": "上傳日誌",
                 "desc": "遇到問題或有好的建議？點這裡上傳日誌提交反饋~"
             },
             "exit": "結束",
             "complete": {
-                "title": "🎉 引導完成！",
+                "title": "引導完成！",
                 "desc": "恭喜妳完成了所有引導！現在妳已經了解了 N.E.K.O 的主要功能。開始享受和貓娘的互動吧！如需重新查看引導，可以在設置中點擊「重置引導」~"
             },
             "resetPosition": "重置角色位置",
@@ -6096,280 +6379,280 @@
             "uploadLogs": "上傳日誌",
             "exitDesc": "關閉 N.E.K.O。托盤菜單是退出應用的主要方式~"
         },
-        "completed": "✨ 引導完成！祝妳使用愉快~",
+        "completed": "引導完成！祝妳使用愉快~",
         "resetHint": {
-            "title": "✨ 引導完成",
+            "title": "引導完成",
             "desc": "如果想再次查看引導，可以前往「記憶瀏覽」頁面，在「新手引導」區域重置。"
         },
         "model_manager": {
             "common": {
                 "step1": {
-                    "title": "🎨 選擇模型類型",
+                    "title": "選擇模型類型",
                     "desc": "首先選擇妳要使用的模型類型：Live2D（2D 動畫）或 VRM（3D 模型）。"
                 },
                 "step2": {
-                    "title": "📤 上傳模型",
+                    "title": "上傳模型",
                     "desc": "點擊這裡上傳妳的模型文件。支持 Live2D 和 VRM 格式。"
                 }
             },
             "live2d": {
                 "step1": {
-                    "title": "🎭 選擇 Live2D 模型",
+                    "title": "選擇 Live2D 模型",
                     "desc": "從已上傳的 Live2D 模型中選擇要使用的模型。"
                 },
                 "step2": {
-                    "title": "💃 選擇動作",
+                    "title": "選擇動作",
                     "desc": "為 Live2D 模型選擇動作。點擊\"播放動作\"按鈕可以預覽效果。"
                 },
                 "step3": {
-                    "title": "😊 選擇表情",
+                    "title": "選擇表情",
                     "desc": "為 Live2D 模型選擇表情。可以設置常駐表情讓模型保持該表情。"
                 },
                 "step4": {
-                    "title": "🧷 常駐表情",
+                    "title": "常駐表情",
                     "desc": "選擇一個常駐表情，讓模型持續保持該表情，直到妳再次更改。"
                 },
                 "step5": {
-                    "title": "😄 情感配置",
+                    "title": "情感配置",
                     "desc": "進入前請先選擇一個模型。點擊這裡配置 Live2D 模型的情感表現，可為不同的情感設置對應的表情和動作組合。"
                 },
                 "step6": {
-                    "title": "✨ 捏臉系統",
+                    "title": "捏臉系統",
                     "desc": "點擊這裡進入捏臉系統，可以精細調整 Live2D 模型的面部參數，打造獨特的貓娘形象。"
                 }
             },
             "vrm": {
                 "step1": {
-                    "title": "🎭 選擇 VRM 模型",
+                    "title": "選擇 VRM 模型",
                     "desc": "從已上傳的 VRM 模型中選擇要使用的 3D 模型。"
                 },
                 "step2": {
-                    "title": "💃 選擇動畫",
+                    "title": "選擇動畫",
                     "desc": "為 VRM 模型選擇動畫。VRM 支持更豐富的 3D 動畫效果。"
                 },
                 "step3": {
-                    "title": "▶️ 播放動畫",
+                    "title": "播放動畫",
                     "desc": "點擊這個按鈕可以預覽選中的 VRM 動畫效果。"
                 },
                 "step4": {
-                    "title": "😊 選擇表情",
+                    "title": "選擇表情",
                     "desc": "為 VRM 模型選擇表情。VRM 模型支持多種面部表情。"
                 },
                 "step5": {
-                    "title": "💡 光照系統",
+                    "title": "光照系統",
                     "desc": "VRM 模型支持專業的 3D 光照系統。妳可以調整環境光、主光源、補光和輪廓光，打造完美的視覺效果。"
                 },
                 "step6": {
-                    "title": "🌟 環境光",
+                    "title": "環境光",
                     "desc": "調整環境光強度。環境光影響整體亮度，數值越高模型越亮。"
                 },
                 "step7": {
-                    "title": "☀️ 主光源",
+                    "title": "主光源",
                     "desc": "調整主光源強度。主光源是主要的照明來源，影響模型的明暗對比。"
                 },
                 "step8": {
-                    "title": "🌞 曝光",
+                    "title": "曝光",
                     "desc": "調整整體曝光強度。數值越高整體越亮，越低則更暗更有對比。"
                 },
                 "step9": {
-                    "title": "🎞️ 色調映射",
+                    "title": "色調映射",
                     "desc": "選擇不同的色調映射算法，決定畫面亮部和暗部的呈現風格。"
                 }
             },
             "mmd": {
                 "step1": {
-                    "title": "🎭 選擇 MMD 模型",
+                    "title": "選擇 MMD 模型",
                     "desc": "在 3D模型（MMD）模式下從這裡選擇要使用的模型。MMD 與 VRM 共用同一模型列表。"
                 },
                 "step2": {
-                    "title": "💃 VMD 動畫",
+                    "title": "VMD 動畫",
                     "desc": "為 MMD 模型選擇 VMD 動作。也可使用「匯入 VMD 動畫」新增自訂動作檔案。"
                 },
                 "step3": {
-                    "title": "🌟 MMD 光照",
+                    "title": "MMD 光照",
                     "desc": "在「MMD 模型設定」中調節環境光、主光源、曝光與色調映射等，控制 3D 畫面效果。"
                 },
                 "step4": {
-                    "title": "😄 情感配置",
+                    "title": "情感配置",
                     "desc": "先選好模型後，可由此進入情感配置。3D模型下 MMD 與 VRM 共用此入口，與 Live2D 的「情感配置」不是同一個按鈕。"
                 }
             }
         },
         "parameter_editor": {
             "step1": {
-                "title": "🎭 選擇模型",
+                "title": "選擇模型",
                 "desc": "首先選擇要編輯的 Live2D 模型。只有選擇了模型後，才能調整參數。"
             },
             "step2": {
-                "title": "🎨 參數列表",
+                "title": "參數列表",
                 "desc": "這裡顯示了模型的所有可調參數。每個參數控制模型的不同部分，如眼睛大小、嘴巴形狀、頭部角度等。"
             },
             "step3": {
-                "title": "👁️ 實時預覽",
+                "title": "實時預覽",
                 "desc": "左側是實時預覽區域。調整參數時，可以立即看到模型的變化效果。"
             },
             "step4": {
-                "title": "🔄 重置所有參數",
+                "title": "重置所有參數",
                 "desc": "點擊這個按鈕可以將所有參數重置為默認值。如果調整效果不滿意，可以用這個功能重新開始。"
             }
         },
         "emotion_manager": {
             "step1": {
-                "title": "🎭 選擇模型",
+                "title": "選擇模型",
                 "desc": "首先選擇要配置情感的 Live2D 模型。每個模型可以有獨立的情感配置。選好模型後才能進入下一步。"
             },
             "step_pick": {
-                "title": "👇 選擇一個模型",
+                "title": "選擇一個模型",
                 "desc": "從下拉列表中點擊選擇一個模型。選好模型後才能進入下一步。"
             },
             "step2": {
-                "title": "😊 情感配置區域",
+                "title": "情感配置區域",
                 "desc": "這裡可以為不同的情感（如開心、悲傷、生氣等）配置對應的表情和動作組合。貓娘會根據對話內容自動切換情感表現。"
             },
             "step3": {
-                "title": "🔄 重置配置",
+                "title": "重置配置",
                 "desc": "點擊這個按鈕可以將情感配置重置為默認值。"
             }
         },
         "chara_manager": {
             "step1": {
-                "title": "👤 我的檔案",
-                "desc": "這是您的檔案。檔案名是必填項，其他資訊（性別、暱稱等）都是可選的。這些資訊會影響貓娘對您的稱呼和態度。"
+                "title": "我的檔案",
+                "desc": "這是您的檔案，點開就能換頭像、填資訊。檔案名是必填項，其他資訊（性別、暱稱等）都是可選的。這些資訊會影響貓娘對您的稱呼和態度。"
             },
             "step2": {
-                "title": "📝 設置檔案名",
+                "title": "設置檔案名",
                 "desc": "輸入妳的名字或昵稱。貓娘會用這個名字來稱呼妳。最多 60 個字符。"
             },
             "step3": {
-                "title": "👥 性別設定",
+                "title": "性別設定",
                 "desc": "這是可選項。妳可以輸入妳的性別或其他相關信息。這會影響貓娘對妳的稱呼方式。"
             },
             "step4": {
-                "title": "💬 昵稱設定",
+                "title": "昵稱設定",
                 "desc": "這是可選項。妳可以為自己設置一個昵稱。貓娘可能會用這個昵稱來稱呼妳。"
             },
             "step5": {
-                "title": "🔑 API Key 設置",
+                "title": "API Key 設置",
                 "desc": "點擊這裡配置 AI 服務的 API Key。這是貓娘能夠進行對話的必要配置。"
             },
             "step6": {
-                "title": "🐱 貓娘檔案",
+                "title": "貓娘檔案",
                 "desc": "這裡可以創建和管理多個貓娘角色。每個角色都有獨特的性格、Live2D 形象和語音設定。妳可以在不同的角色之間切換。"
             },
             "step7": {
-                "title": "➕ 新增貓娘",
+                "title": "新增貓娘",
                 "desc": "點擊這個按鈕創建一個新的貓娘角色。妳可以為她設置名字、性格、形象和語音。每個角色都是獨立的，有自己的記憶和性格。"
             },
             "step8": {
-                "title": "📋 貓娘卡片",
+                "title": "貓娘卡片",
                 "desc": "點擊貓娘名稱可以展開或折疊詳細信息。每個貓娘都有獨立的設定，包括基礎信息和進階配置。"
             },
             "step9": {
-                "title": "📝 貓娘檔案名",
+                "title": "貓娘檔案名",
                 "desc": "這是貓娘的名字，也是她的唯一標識。創建後可以通過\"修改名稱\"按鈕來更改。"
             },
             "step10": {
-                "title": "✨ 自定義屬性",
+                "title": "自定義屬性",
                 "desc": "這些是貓娘的性格設定字段，如性格、背景、愛好、口頭禪等。妳可以自由添加和編輯這些屬性，讓每個貓娘都有獨特的個性。"
             },
             "step11": {
-                "title": "🔄 切換貓娘",
+                "title": "切換貓娘",
                 "desc": "點擊此按鈕可以將這個貓娘設為當前活躍角色。切換後，主頁和對話界面會使用該角色的形象和性格。"
             },
             "step12": {
-                "title": "⚙️ 進階設定",
+                "title": "進階設定",
                 "desc": "點擊展開進階設定，可以配置 Live2D 模型、語音 ID、以及添加自定義性格屬性（如性格、愛好、口頭禪等）。"
             },
             "step13": {
-                "title": "🎨 模型設定",
+                "title": "模型設定",
                 "desc": "點擊此鏈接可以選擇或更換貓娘的 Live2D 形象或 VRM 模型。不同的模型會帶來不同的視覺體驗。"
             },
             "step14": {
-                "title": "🎤 語音設定",
+                "title": "語音設定",
                 "desc": "選擇貓娘的語音角色。不同的 voice_id 對應不同的聲音特徵，讓妳的貓娘擁有獨特的聲音。"
             }
         },
         "settings": {
             "step1": {
-                "title": "🎯 新手推薦",
+                "title": "新手推薦",
                 "desc": "如果妳還沒有 API Key，可以直接選擇\"免費版\"開始使用，無需註冊任何賬號！"
             },
             "step2": {
-                "title": "🔑 語音模型供應商",
+                "title": "語音模型供應商",
                 "desc": "這是最重要的設定。語音模型供應商負責語音對話。"
             },
             "step3": {
-                "title": "📝 語音模型 API Key",
+                "title": "語音模型 API Key",
                 "desc": "將妳選擇的 API 服務商的 API Key 粘貼到這裡。如果選擇了免費版，這個字段可以留空。"
             },
             "step4": {
-                "title": "⚙️ 高級選項",
+                "title": "高級選項",
                 "desc": "點擊這裡展開高級選項。高級選項包括通用模型供應商和「按功能單獨指定模型」。"
             },
             "step5": {
-                "title": "🔧 通用模型供應商",
+                "title": "通用模型供應商",
                 "desc": "通用模型供應商負責聊天、記憶整理和使魔。\n\n• 免費版：免費，無需 API Key，有使用限額\n• 阿里：推薦選擇，功能最全面\n• 矽基流動：性價比高，支援使魔\n• OpenAI：記憶整理能力強\n\n注意：自訂語音（聲音克隆）只需在管理簿儲存相應服務商的 Key 即可啟用，無需切換語音模型供應商或通用模型供應商。"
             },
             "step6": {
-                "title": "🔑 通用模型 API Key",
+                "title": "通用模型 API Key",
                 "desc": "請在這裡填寫所選通用模型供應商的 Key。只有通用模型和語音模型選的是同一家服務商時，留空才會沿用語音模型供應商的 Key；選了不同的服務商（包括矽基流動、DeepSeek 這類只做通用模型的），必須單獨填寫。"
             },
             "step7": {
-                "title": "🔧 按功能單獨指定模型（進階）",
+                "title": "按功能單獨指定模型（進階）",
                 "desc": "點擊這裡展開「按功能單獨指定模型」。如果您想讓某個功能改用自己的 API 伺服器或其他相容的服務，可以在這裡設定。"
             },
             "step8": {
-                "title": "✅ 開啟按功能單獨指定模型",
+                "title": "開啟按功能單獨指定模型",
                 "desc": "勾選這個選項即可開啟。開啟後，您可以為聊天、記憶、辨識等不同功能分別指定模型。"
             },
             "step9": {
-                "title": "📝 記憶整理（大模型）",
+                "title": "記憶整理（大模型）",
                 "desc": "記憶整理模型負責整理她的記憶：壓縮聊天記錄、提取事實、反思，以及複核人設和記憶。妳可以為它配置獨立的 API 服務。"
             }
         },
         "voice_clone": {
             "step1": {
-                "title": "⚠️ 重要提示",
+                "title": "重要提示",
                 "desc": "語音克隆功能需要配置對應服務商的 API Key。請在 API 密鑰設定頁中保存所需的 API Key。"
             },
             "step2": {
-                "title": "🌍 選擇參考音頻語言",
+                "title": "選擇參考音頻語言",
                 "desc": "選擇妳上傳的音頻文件的語言。這幫助系統更準確地識別和克隆聲音特徵。"
             },
             "step3": {
-                "title": "🏷️ 自定義前綴",
+                "title": "自定義前綴",
                 "desc": "輸入一個 10 字符以內的前綴（只能用數字和英文字母）。這個前綴會作為克隆音色的標識。"
             },
             "step4": {
-                "title": "✨ 註冊音色",
+                "title": "註冊音色",
                 "desc": "點擊這個按鈕開始克隆妳的音色。系統會處理音頻並生成一個獨特的音色 ID。"
             },
             "step5": {
-                "title": "📋 已註冊音色列表",
+                "title": "已註冊音色列表",
                 "desc": "這裡顯示所有已成功克隆的音色。妳可以在角色管理中選擇這些音色來為貓娘配音。"
             }
         },
         "steam_workshop": {
             "step1": {
-                "title": "📦 訂閱內容列表",
+                "title": "訂閱內容列表",
                 "desc": "這裡顯示所有妳已訂閱的 Steam Workshop 內容。點擊卡片可以查看詳情或進行操作。"
             },
             "step2": {
-                "title": "💡 使用提示",
+                "title": "使用提示",
                 "desc": "如果妳想使用 Steam Workshop 中的語音音色，需要前往 Live2D 設置頁面手動註冊。"
             }
         },
         "memory_browser": {
             "step1": {
-                "title": "🐱 角色記憶庫",
+                "title": "角色記憶庫",
                 "desc": "選擇一個角色，查看她儲存的記憶。"
             },
             "step2": {
-                "title": "📝 瀏覽與校對記憶",
+                "title": "瀏覽與校對記憶",
                 "desc": "在這裡瀏覽和校對近期記憶與摘要，幫助減少重複和認知錯誤。"
             },
             "step3": {
-                "title": "🧰 功能區",
+                "title": "功能區",
                 "desc": "這裡集中提供新手引導、日誌匯出和記憶設定，可依需要查看教學、排查問題或調整記憶功能。"
             }
         },
@@ -6382,7 +6665,7 @@
             "skipWithEsc": "跳過(ESC)"
         },
         "fullscreenPrompt": {
-            "title": "🎓 開始新手引導",
+            "title": "開始新手引導",
             "desc": "為了獲得最佳的引導體驗，建議進入全螢幕模式。\n全螢幕模式下，引導內容會更清晰，不會被其他元素遮擋。",
             "enterFullscreen": "進入全螢幕引導"
         },
@@ -6976,8 +7259,8 @@
             }
         },
         "status": {
-            "active": "● 已就緒",
-            "inactive": "○ 未配置",
+            "active": "已就緒",
+            "inactive": "未配置",
             "expired": "已失效",
             "invalid": "憑證損壞"
         },
@@ -7061,7 +7344,7 @@
     },
     "Jukebox": {
         "title": "點歌台",
-        "settingsShort": "管理/匯入",
+        "settingsShort": "管理",
         "minimize": "最小化",
         "close": "關閉",
         "loading": "載入中...",
@@ -7129,8 +7412,8 @@
         "idleRestoreFailed": "恢復待機動畫失敗",
         "btnNotFoundGiveUp": "點歌台按鈕在重試後仍未找到，放棄綁定",
         "minimizeBtnNotFoundGiveUp": "最小化按鈕在重試後仍未找到，放棄監聽",
-        "noticeDance": "💃 伴舞服務目前僅在載入 3D 模型（MMD / VRM）時可用，後續會增加更多互動",
-        "noticeMusic": "⚠️ 目前歌曲僅供測試，後續版本將清除版權音樂，請自行匯入",
+        "noticeDance": "伴舞服務目前僅在載入 3D 模型（MMD / VRM）時可用，後續會增加更多互動",
+        "noticeMusic": "目前歌曲僅供測試，後續版本將清除版權音樂，請自行匯入",
         "manager": "管理器",
         "managerTitle": "管理器",
         "songs": "歌曲",
@@ -7282,9 +7565,10 @@
         }
     },
     "achievement": {
-        "unlocked": "🏆 成就解鎖: {{description}}"
+        "unlocked": "成就解鎖: {{description}}"
     },
     "cardExport": {
+        "defaultCardFaceUploadTimeout": "預設卡面上傳逾時，請稍後再試",
         "title": "卡面製作",
         "loadingModel": "正在載入模型，載入完成後才能儲存或關閉",
         "selectCharacter": "選擇角色",
@@ -8619,6 +8903,10 @@
         }
     },
     "visit": {
+        "catWorld": {
+            "questionBlock": "共享問號塊",
+            "yarnBall": "共享毛線球"
+        },
         "catScene": {
             "title": "貓貓串門",
             "active": "正在串門",
@@ -8670,7 +8958,6 @@
             "communityUnavailable": "暫時連不上喵宇宙，稍後再試一次",
             "declined": "{{name}}這次不能來串門",
             "otherParty": "對方",
-            "readFailed": "讀取好友失敗",
             "presenceOnline": "線上",
             "presenceAway": "離開",
             "presenceInvisible": "隱身",
@@ -9204,6 +9491,7 @@
             "avatar": {
                 "expressionGroup": "神態",
                 "bubbleHint": "她頭頂冒出來的思考和情緒小氣泡",
+                "bubbleTextHint": "聊天收成毛線球時，她說的話寫在頭邊的氣泡裡",
                 "trackingHint": "她的視線會跟著你的滑鼠移動",
                 "edgePeek": "貼邊探身",
                 "edgePeekHint": "平時貼在螢幕邊緣，互動時再探出身子",
@@ -9455,6 +9743,18 @@
             },
             "petAway": "她現在不在桌面上，這些設定要等她回來才能改",
             "petAwaySome": "她現在不在桌面上，其餘的設定要等她回來才能改"
+        }
+    },
+    "forgeDrop": {
+        "ticketLabel": "{{rarity}} 鍛造券，{{reason}}，持有 {{count}} 張",
+        "reason": {
+            "careerFirst": "生涯第一張鍛造券",
+            "emotion_combo": "喵現在超開心～",
+            "5rounds": "陪喵聊了好一會兒",
+            "idle": "喵一直在等你回來",
+            "minigame": "陪喵玩了小遊戲",
+            "like_daily": "每日按讚獎勵",
+            "other": "一個小小的奇遇"
         }
     }
 }

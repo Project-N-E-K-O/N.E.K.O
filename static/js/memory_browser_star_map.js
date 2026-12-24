@@ -58,6 +58,41 @@
     const SPOTLIGHT_NAME_SIZE = 15;
     const CLUSTER_NAME_SIZE = 13;
 
+    // ── 星座的画像 ───────────────────────────────────────────────────
+    // 老星图上每个星座背后都淡淡地画着它的形象。后端给星团起名时顺手挑了一款贴纸（clusters[].motif），
+    // 画在这一团星的后面，跟着拖动和缩放走；没挑到的星团只有星。
+    // 最多画几幅，星多的星团先画。调大，星图更热闹，也更容易抢了星。
+    const FIGURE_MAX = 8;
+    // 一幅画多宽：星团外框长边的这么多倍，镜头拉近时跟着星团一起变大。
+    const FIGURE_FILL = 1.15;
+    // 最窄、最宽（像素）。星挨得很紧的小星团也有一幅看得清的画；最宽是全景时的数，镜头拉近几倍就放宽几倍。
+    const FIGURE_WIDTH_MIN = 132;
+    const FIGURE_WIDTH_MAX = 196;
+    // 画布矮、窄的时候，最窄那一档再收到画布短边的这么多，几幅画不挤在一起。
+    const FIGURE_WIDTH_MIN_SHARE = 0.24;
+    // 镜头再近，画也不超过这么宽（像素）：再大就是它在前面、星在后面了。
+    const FIGURE_WIDTH_LARGEST = 340;
+    // 也不超过画布短边的这么多：上面或者下面总留得出写名字的地方。
+    const FIGURE_WIDTH_LARGEST_SHARE = 0.66;
+    // 平时、当前星团各有多不透明。晴窗的剪纸是整块的颜色，比星辉的细线更抢眼，要更淡。
+    const FIGURE_ALPHA_DAY = 0.13;
+    const FIGURE_ALPHA_DAY_CURRENT = 0.38;
+    const FIGURE_ALPHA_NIGHT = 0.2;
+    const FIGURE_ALPHA_NIGHT_CURRENT = 0.58;
+    // 画越大越淡：从最窄放大到它的两倍，透明度一路减到几成。一大块颜色、一大片线不减就盖过星了。
+    const FIGURE_LARGE_FADE_DAY = 0.5;
+    const FIGURE_LARGE_FADE_NIGHT = 0.8;
+    // 细线版放大以后，线还是细的（星、连线也不跟着变粗）：到两倍宽时换成线宽只有几成的那一张。
+    const FIGURE_LARGE_STROKE = 0.5;
+    // 星团的名字离画的正中至少这么远（占画高的比例），不写在画上。
+    const FIGURE_NAME_CLEAR = 0.42;
+    // 名字被画布的边挤回来一点没关系；挤得只剩这么多（占上面那段距离的比例），就写到画的另一头去。
+    const FIGURE_NAME_SQUEEZE = 0.8;
+    // 存下来的那张图有多宽（像素，再乘设备像素比）：比最宽的时候大一点，贴上去不发虚。
+    const FIGURE_BITMAP_WIDTH = 360;
+    // 贴纸的格子（140×120），和样式库 .nk-sticker 的宽高比是一对。
+    const FIGURE_ASPECT = 120 / 140;
+
     // 画布四周留白：星点、星团名字和四边的渐隐都落在这一圈里。
     const STAGE_PAD_X = 56;
     const STAGE_PAD_Y = 46;
@@ -172,6 +207,88 @@
         ctx.strokeStyle = color;
         ctx.lineWidth = width;
         ctx.stroke();
+    }
+
+    // ── 画像用的图 ───────────────────────────────────────────────────
+
+    // 上色只认这几样：样式库给每一笔算出来是什么，就抄到那一笔上。
+    const FIGURE_PAINT = ['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'opacity'];
+
+    // 存着的图：上好色的贴纸标记 → { picture, ready }。标记里带着颜色，换了主题、配色就是另一张。
+    // 放在 mount 外面：页面后台刷新会把星图卸了重挂，图还在，第一帧就有画，不闪。
+    const figurePictures = new Map();
+
+    // 一款贴纸按现在的主题上好色：{ markup, fine, shift }。
+    //   markup  SVG 标记，颜色都写在里面。颜色不在这里另存一份：真的在页面里建一张藏着的贴纸，让样式库给它上色，再抄下来
+    //   fine    同一张、线更细的，放大以后用；晴窗的剪纸没有线稿，是 null
+    //   shift   摆正要挪多少（占宽、高的比例）。贴纸是给卡片右上角画的，画面在格子里偏右，每款差多少是量好的，
+    //           由 neko-stickers.js 写在每一层上（.nk-sticker--stage 用的也是它）
+    function paintSticker(motif, host, width) {
+        const hidden = document.createElement('div');
+        hidden.hidden = true;
+        hidden.appendChild(window.NekoStickers.create(motif, { className: 'nk-sticker--stage' }));
+        host.appendChild(hidden);
+        // 剪纸、细线两层都在，显哪一层由样式库按主题定
+        const layer = Array.from(hidden.querySelectorAll('.nk-sticker__svg')).reduce(function (shown, svg) {
+            return Number(window.getComputedStyle(svg).opacity) > Number(window.getComputedStyle(shown).opacity) ? svg : shown;
+        });
+        const shapes = Array.from(layer.querySelectorAll('path, rect, circle, ellipse'));
+        const paints = shapes.map(function (shape) {
+            const style = window.getComputedStyle(shape);
+            return FIGURE_PAINT.map(function (name) { return style.getPropertyValue(name); });
+        });
+        // 呆猫的细线版下摆是淡出去的
+        const fade = window.getComputedStyle(layer).maskImage;
+        hidden.remove();
+
+        shapes.forEach(function (shape, index) {
+            FIGURE_PAINT.forEach(function (name, at) { shape.setAttribute(name, paints[index][at]); });
+        });
+        // 蒙版的编号每建一张都是新的，定死它，同一张画的标记才每次一样
+        layer.querySelectorAll('mask').forEach(function (mask) { mask.id = 'cut'; });
+        layer.querySelectorAll('[mask]').forEach(function (shape) { shape.setAttribute('mask', 'url(#cut)'); });
+        if (fade && fade !== 'none') layer.style.maskImage = fade;
+        layer.setAttribute('width', String(width));
+        layer.setAttribute('height', String(Math.round(width * FIGURE_ASPECT)));
+        const shift = layer.style.getPropertyValue('--nk-sticker-center').split(' ').map(function (part) {
+            return (parseFloat(part) || 0) / 100;
+        });
+        const serializer = new XMLSerializer();
+        const markup = serializer.serializeToString(layer);
+        let fine = null;
+        if (layer.classList.contains('nk-sticker__night')) {
+            shapes.forEach(function (shape) {
+                shape.setAttribute('stroke-width', String(parseFloat(shape.getAttribute('stroke-width')) * FIGURE_LARGE_STROKE));
+            });
+            fine = serializer.serializeToString(layer);
+        }
+        return { markup: markup, fine: fine, shift: shift };
+    }
+
+    // 标记画成图。先画到一张画布上存着，每帧贴的是现成的图，不用每帧重画一遍矢量和镂空。
+    function figurePicture(markup, width) {
+        let entry = figurePictures.get(markup);
+        if (!entry) {
+            entry = { picture: null, ready: null };
+            const image = new Image();
+            entry.ready = new Promise(function (resolve) {
+                image.onload = function () {
+                    const picture = document.createElement('canvas');
+                    picture.width = width;
+                    picture.height = Math.round(width * FIGURE_ASPECT);
+                    const ctx = picture.getContext('2d');
+                    if (ctx) {
+                        ctx.drawImage(image, 0, 0, picture.width, picture.height);
+                        entry.picture = picture;
+                    }
+                    resolve();
+                };
+                image.onerror = function () { resolve(); };
+            });
+            image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup);
+            figurePictures.set(markup, entry);
+        }
+        return entry;
     }
 
     // ── 一颗星怎么画 ─────────────────────────────────────────────────
@@ -448,6 +565,13 @@
             return sameCluster(p, latest) && String(p.created_at || '') > String(latest.created_at || '') ? p : latest;
         }, points[0]);
 
+        // 有画像的星团：后端挑了款、这一款也真有的，星多的先，最多 FIGURE_MAX 个。
+        const figured = clusters.map(function (c) {
+            return { id: c.id, motif: c.motif, stars: points.filter(function (p) { return p.cluster_id === c.id; }) };
+        }).filter(function (c) {
+            return c.motif && c.stars.length && window.NekoStickers && window.NekoStickers.has(c.motif);
+        }).sort(function (a, b) { return b.stars.length - a.stars.length; }).slice(0, FIGURE_MAX);
+
         const layout = document.createElement('div');
         layout.className = 'starmap-layout';
 
@@ -518,6 +642,10 @@
         let cameraFrame = null;
         // 每个星团现在有多亮（1 是照常，SPOTLIGHT_DIM 是退后）。换星团时一帧一帧挪过去。
         const clusterLight = {};
+        // 每幅画现在亮到几成（1 是当前星团的那一档，0 是平时的那一档），和上面一样一帧一帧挪。
+        const figureGlow = {};
+        // 现在这个主题下的画：星团编号 → { entry, fine, shift }。
+        let figures = {};
         // 排着的一次重画：刚挂上的第一帧，或者星团的亮暗还没走到位时的下一帧。卸载时取消。
         let redrawFrame = null;
         let hoveredUid = null;
@@ -588,26 +716,30 @@
             resetBtn.hidden = !picked && scale === 1 && offsetX === 0 && offsetY === 0;
 
             let lightsMoving = false;
-            const lightOf = {};
-            clusters.map(function (c) { return c.id; }).concat(-1).forEach(function (cid) {
-                const target = !options.spotlight || !picked || selectedCluster === undefined || cid === selectedCluster ? 1 : SPOTLIGHT_DIM;
-                let value = clusterLight[cid];
+            // 亮暗往 target 挪一步，记在 lights 里
+            const ease = function (lights, cid, target) {
+                let value = lights[cid];
                 if (value === undefined || reducedMotion.matches || Math.abs(target - value) < 0.01) {
                     value = target;
                 } else {
                     value += (target - value) * SPOTLIGHT_EASE;
                     lightsMoving = true;
                 }
-                clusterLight[cid] = value;
-                lightOf[cid] = value;
+                lights[cid] = value;
+            };
+            clusters.map(function (c) { return c.id; }).concat(-1).forEach(function (cid) {
+                ease(clusterLight, cid, !options.spotlight || !picked || selectedCluster === undefined || cid === selectedCluster ? 1 : SPOTLIGHT_DIM);
             });
-            const light = function (cid) { return lightOf[cid] ?? lightOf[-1]; };
+            figured.forEach(function (c) { ease(figureGlow, c.id, c.id === selectedCluster ? 1 : 0); });
+            const light = function (cid) { return clusterLight[cid] ?? clusterLight[-1]; };
             legendItems.forEach(function ({ button, dot, clusterId }) {
                 dot.style.backgroundColor = colorForCluster(clusterId, dark);
                 button.setAttribute('aria-pressed', String(clusterId === selectedCluster));
             });
 
             const screen = new Map(points.map(function (p) { return [p.uid, worldToScreen(p.x, p.y, w, h)]; }));
+
+            drawFigures(ctx, screen, dark, w, h, light);
 
             // Draw a sparse set of short links behind the active memory's connections.
             ambientEdges.forEach(function ([point, neighbor], index) {
@@ -693,6 +825,67 @@
             });
         }
 
+        // 画按现在的主题、配色备好；换了就重备一遍。图要等浏览器解出来，好了再补画一帧。
+        function prepareFigures() {
+            const width = Math.round(FIGURE_BITMAP_WIDTH * Math.min(window.devicePixelRatio || 1, 2));
+            const wanted = new Set();
+            figures = {};
+            figured.forEach(function (c) {
+                const sticker = paintSticker(c.motif, stage, width);
+                const figure = { entry: figurePicture(sticker.markup, width), fine: null, shift: sticker.shift };
+                wanted.add(sticker.markup);
+                if (sticker.fine) {
+                    figure.fine = figurePicture(sticker.fine, width);
+                    wanted.add(sticker.fine);
+                }
+                figures[c.id] = figure;
+                [figure.entry, figure.fine].forEach(function (entry) {
+                    if (entry && !entry.picture) entry.ready.then(function () { if (figures[c.id] === figure) scheduleRedraw(); });
+                });
+            });
+            figurePictures.forEach(function (_entry, markup) { if (!wanted.has(markup)) figurePictures.delete(markup); });
+        }
+
+        // 一团星背后的画现在摆在哪：{ x, y, width, height }，x、y 是正中（星团外框的正中）。
+        function figureBox(left, top, right, bottom, w, h) {
+            const shorter = Math.min(w, h);
+            const least = Math.min(FIGURE_WIDTH_MIN, shorter * FIGURE_WIDTH_MIN_SHARE) * Math.min(1, scale);
+            const most = Math.min(FIGURE_WIDTH_LARGEST, shorter * FIGURE_WIDTH_LARGEST_SHARE, FIGURE_WIDTH_MAX * scale);
+            const width = Math.max(least, Math.min(most, Math.max(right - left, bottom - top) * FIGURE_FILL));
+            return { x: (left + right) / 2, y: (top + bottom) / 2, width: width, height: width * FIGURE_ASPECT };
+        }
+
+        // 星团背后的画像，在连线和星的下面。
+        function drawFigures(ctx, screen, dark, w, h, light) {
+            const rest = dark ? FIGURE_ALPHA_NIGHT : FIGURE_ALPHA_DAY;
+            const current = dark ? FIGURE_ALPHA_NIGHT_CURRENT : FIGURE_ALPHA_DAY_CURRENT;
+            const largeFade = dark ? FIGURE_LARGE_FADE_NIGHT : FIGURE_LARGE_FADE_DAY;
+            ctx.save();
+            ctx.imageSmoothingQuality = 'high';
+            figured.forEach(function (c) {
+                const figure = figures[c.id];
+                if (!figure || !figure.entry.picture) return;
+                const spots = c.stars.map(function (p) { return screen.get(p.uid); });
+                const xs = spots.map(function (pos) { return pos[0]; });
+                const ys = spots.map(function (pos) { return pos[1]; });
+                const box = figureBox(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), w, h);
+                // 0 是最窄，1 是放大到两倍及以上
+                const large = Math.max(0, Math.min(1, box.width / FIGURE_WIDTH_MIN - 1));
+                const alpha = (rest + (current - rest) * figureGlow[c.id]) * (1 - (1 - largeFade) * large) * light(c.id);
+                const paint = function (entry, share) {
+                    if (!share) return;
+                    ctx.globalAlpha = alpha * share;
+                    ctx.drawImage(entry.picture,
+                        box.x + (figure.shift[0] - 0.5) * box.width, box.y + (figure.shift[1] - 0.5) * box.height,
+                        box.width, box.height);
+                };
+                const fineShare = figure.fine && figure.fine.picture ? large : 0;
+                paint(figure.entry, 1 - fineShare);
+                paint(figure.fine, fineShare);
+            });
+            ctx.restore();
+        }
+
         // 外面说要留空的那一块（options.keepClear），换成画布里的坐标、四周各让出一点；没有、不压在画布上时是 null。
         function reservedBox(w, h) {
             if (typeof options.keepClear !== 'function') return null;
@@ -753,12 +946,25 @@
                     return Boolean(reserved) && at + half > reserved.left && at - half < reserved.right
                         && y + size / 2 > reserved.top && y - size / 2 < reserved.bottom;
                 };
-                // 三个位置：星团中间、上面、下面。先挑不碰星的；都碰星就写在上面。
-                const above = Math.min(...ys) - 26;
-                const places = [middle, above, Math.max(...ys) + 26];
+                // 三个位置：星团中间、上面、下面。先挑不碰星的（看被画布边挤回来以后的落点）；都碰星就写在上面。
+                // 背后有画的星团先挑上面、下面，并且让到画的外面：名字不写在画上。
+                let above = Math.min(...ys) - 26;
+                let below = Math.max(...ys) + 26;
+                let places = [middle, above, below];
+                if (figured.some(function (f) { return f.id === c.id; })) {
+                    const box = figureBox(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), w, h);
+                    const reach = box.height * FIGURE_NAME_CLEAR + size / 2;
+                    above = Math.min(above, middle - reach);
+                    below = Math.max(below, middle + reach);
+                    const beside = [above, below].filter(function (y) {
+                        return Math.abs(settle(y) - middle) >= reach * FIGURE_NAME_SQUEEZE;
+                    });
+                    places = (beside.length ? beside : [above, below]).concat(middle);
+                }
                 const open = places.filter(function (y) { return !reservedAt(x, settle(y)); });
                 let nameX = x;
-                let nameY = settle(open.find(clear) ?? (open.includes(above) ? above : open[0]) ?? above);
+                let nameY = settle(open.find(function (y) { return clear(settle(y)); })
+                    ?? (open.includes(above) ? above : open[0]) ?? above);
                 if (!open.length) {
                     // 三个位置都落在留空的那一块里：从它的下、右、上、左挪出去，取挪得最少的一边；哪一边都放不下就不写
                     const moves = [
@@ -1014,6 +1220,7 @@
             draw();
         });
 
+        prepareFigures();
         if (tracking) reframe();
         scheduleRedraw();
         announceSelection(true);
@@ -1026,8 +1233,11 @@
             });
             ro.observe(stage);
         }
-        const themeObserver = new MutationObserver(draw);
-        themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+        const themeObserver = new MutationObserver(function () {
+            prepareFigures();
+            draw();
+        });
+        themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-nk-palette'] });
 
         function unmount() {
             stopCameraAnimation();
@@ -1037,6 +1247,8 @@
                 redrawFrame = null;
             }
             themeObserver.disconnect();
+            // 还没解出来的画到了也不再补画
+            figures = {};
             if (ro) {
                 ro.disconnect();
                 ro = null;

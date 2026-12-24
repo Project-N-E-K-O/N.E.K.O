@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.support.loop_waits import wait_until
+
 
 @pytest.fixture
 def memory_shutdown(monkeypatch):
@@ -89,9 +91,7 @@ async def test_cancelling_the_wait_for_the_save_does_not_cancel_it(memory_shutdo
     task = asyncio.create_task(rig.runtime.shutdown_event_handler())
     try:
         # Cleanup finishes normally; the handler is then waiting for the save.
-        async with asyncio.timeout(2):
-            while "embedding-released" not in rig.events:
-                await asyncio.sleep(.01)
+        await wait_until(lambda: "embedding-released" in rig.events, 2)
         await asyncio.sleep(.02)
         assert not task.done()
         task.cancel()
@@ -140,9 +140,7 @@ async def test_shutdown_waits_for_a_save_that_finishes_in_time(memory_shutdown):
     rig = memory_shutdown
     task = asyncio.create_task(rig.runtime.shutdown_event_handler())
     try:
-        async with asyncio.timeout(2):
-            while "embedding-released" not in rig.events:
-                await asyncio.sleep(.01)
+        await wait_until(lambda: "embedding-released" in rig.events, 2)
         await asyncio.sleep(.02)
         assert not task.done(), "a save still under way is waited for"
         rig.saved.set_result(None)

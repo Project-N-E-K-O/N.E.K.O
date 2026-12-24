@@ -62,7 +62,7 @@ def test_avatar_ingress_failure_isolated_from_websocket_loop():
     reserved = websocket_router._reserve_avatar_interaction_ingress(
         FailingManager(),
         {"action": "avatar_interaction"},
-        lanlan_name="Test",
+        character_name="Test",
     )
 
     assert reserved is False
@@ -95,7 +95,7 @@ def test_one_shot_engagement_is_visible_before_stream_routing(input_type, data):
     recorded = websocket_router._record_stream_engagement_ingress(
         manager,
         message,
-        lanlan_name="Test",
+        character_name="Test",
     )
 
     assert recorded is True

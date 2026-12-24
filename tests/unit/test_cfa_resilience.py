@@ -16,6 +16,8 @@ import pytest
 import logging
 from unittest.mock import patch, MagicMock
 
+from tests.env_overrides import override_environment
+
 # Add project root to path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../..')))
 
@@ -273,7 +275,7 @@ class TestDocumentsDirectoryFallback:
         from utils.config_manager import ConfigManager
 
         with patch('sys.platform', 'win32'):
-            with patch.dict(os.environ, {'LOCALAPPDATA': 'C:\\Users\\Test\\AppData\\Local'}):
+            with override_environment({'LOCALAPPDATA': 'C:\\Users\\Test\\AppData\\Local'}):
                 # We can't easily test the full _get_documents_directory without
                 # affecting the singleton, but we can verify the logic by
                 # checking the code path through a fresh instance

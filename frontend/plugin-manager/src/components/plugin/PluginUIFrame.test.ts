@@ -18,11 +18,6 @@ const messages = { 'en-US': en, es, ja, ko, pt, ru, 'zh-CN': zhCN, 'zh-TW': zhTW
 const apiMocks = vi.hoisted(() => ({ get: vi.fn() }))
 
 vi.mock('@/api', () => ({ get: apiMocks.get }))
-vi.mock('@element-plus/icons-vue', () => ({
-  InfoFilled: defineComponent(() => () => h('span')),
-  Loading: defineComponent(() => () => h('span')),
-  WarningFilled: defineComponent(() => () => h('span')),
-}))
 
 async function mountFrame(locale = 'zh-CN', { dispatchIframeLoad = true } = {}) {
   const openSurface = vi.fn()

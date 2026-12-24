@@ -248,7 +248,7 @@ class ExternalImportMixin:
         )
 
     async def aimport_external_daily(
-        self, lanlan_name: str, candidates: list[dict], source_format: str,
+        self, character_name: str, candidates: list[dict], source_format: str,
         imported_at: str,
         on_progress: Callable[[dict], None] | None = None,
     ) -> dict:
@@ -325,14 +325,14 @@ class ExternalImportMixin:
         # Daily fingerprint idempotency (symmetric with persona folded_fingerprints): unchanged already imported
         # days skip LLM. Two carriers: days with facts use provenance (including archives), days without
         # facts use sidecars.
-        sidecar_fps, provenance_fps = await self._acollect_day_fp_sources(lanlan_name)
+        sidecar_fps, provenance_fps = await self._acollect_day_fp_sources(character_name)
         # Self-heal before skipping: sidecar fingerprints also present in fact provenance are stale (day already has
         # a fact carrier, so sidecar unnecessary); clear them. Covers exact-hash upgrade residue, concurrent
         # sidecar-only residue, and failed immediate cleanup/process interruption after successful days; that post-persist
         # cleanup would otherwise be bypassed forever by skips here (CodeRabbit + Codex).
         stale_sidecar = sidecar_fps & provenance_fps
         if stale_sidecar:
-            await self._aclear_day_fps(lanlan_name, stale_sidecar)
+            await self._aclear_day_fps(character_name, stale_sidecar)
         imported_day_fps = sidecar_fps | provenance_fps
 
         day_dates = {
@@ -386,10 +386,10 @@ class ExternalImportMixin:
             #   and if they came first they would be re-selected every time and fill the budget, starving the genuinely new dates.
             # Days just tried in this process whose facts all deduped go last: otherwise they are re-selected every time and
             # fill the budget, so deferred days never get their turn (e.g. the same history was already imported from another source).
-            recently_deduped = self._external_daily_deduped_fps.get(lanlan_name, set())
+            recently_deduped = self._external_daily_deduped_fps.get(character_name, set())
             previously_imported_files = {
                 str(meta.get('file'))
-                for f in await self.aload_facts_full(lanlan_name, include_cold_stubs=True)
+                for f in await self.aload_facts_full(character_name, include_cold_stubs=True)
                 if isinstance(meta := f.get('external_import'), dict) and meta.get('file')
             }
             ordered = sorted(
@@ -419,7 +419,7 @@ class ExternalImportMixin:
                 # them as skipped and let this import finish. The hint is in-memory only:
                 # a reload / restart clears it and the next import tries them again.
                 _facts_facade.logger.info(
-                    f"[FactStore] {lanlan_name}: {len(selectable)} remaining daily journal(s) "
+                    f"[FactStore] {character_name}: {len(selectable)} remaining daily journal(s) "
                     "already deduped entirely in this process; finishing the import"
                 )
                 skipped_days += len(selectable)
@@ -435,7 +435,7 @@ class ExternalImportMixin:
             deferred_days = len(selectable) - len(selected)
             oversized_days = len(oversized)
             _facts_facade.logger.info(
-                f"[FactStore] {lanlan_name}: 外部 daily 导入超过单次 "
+                f"[FactStore] {character_name}: 外部 daily 导入超过单次 "
                 f"{_facts_facade.EXTERNAL_IMPORT_DAILY_MAX_FILES} 次调用上限，本次先导 "
                 f"{len(selected)} 天（{used_calls} 次调用），{deferred_days} 天顺延到下次导入，"
                 f"{oversized_days} 天单独超上限"
@@ -508,7 +508,7 @@ class ExternalImportMixin:
                 failure: dict = {}
                 async with llm_slots:
                     extracted = await self._allm_extract_facts(
-                        lanlan_name, messages, treat_malformed_as_failure=True,
+                        character_name, messages, treat_malformed_as_failure=True,
                         failure_info=failure,
                         # The courtesy interval runs before every actual request (including internal network retries): under rate limiting
                         # retries must queue too instead of starting alongside other batches.
@@ -534,7 +534,7 @@ class ExternalImportMixin:
                         split_budget['left'] -= 2
                         mid = len(fragments) // 2
                         _facts_facade.logger.warning(
-                            f"[FactStore] {lanlan_name}: 外部 daily 抽取批次失败，"
+                            f"[FactStore] {character_name}: 外部 daily 抽取批次失败，"
                             f"拆半重试（{len(fragments)} 片段 → {mid}+{len(fragments) - mid}）"
                         )
                         left = await _extract_group(fragments[:mid], depth + 1)
@@ -545,7 +545,7 @@ class ExternalImportMixin:
                             return None
                         return left + right
                     _facts_facade.logger.warning(
-                        f"[FactStore] {lanlan_name}: 外部 daily 抽取 LLM 失败，"
+                        f"[FactStore] {character_name}: 外部 daily 抽取 LLM 失败，"
                         f"放弃 {source_file}（整天重试重抽）"
                     )
                     return None
@@ -571,7 +571,7 @@ class ExternalImportMixin:
                 # _arecord rechecks under lock that active facts lack that day's provenance before writing
                 # (covering concurrent real fact persistence). Best-effort write failure falls back to re-extraction, no escalation.
                 # failed_day。
-                await self._arecord_unpersisted_day_fp(lanlan_name, day_fps[source_file])
+                await self._arecord_unpersisted_day_fp(character_name, day_fps[source_file])
                 return 0, False
             # Narrow concurrency race by rechecking: two same-character commits may both read imported_day_fps
             # initially then call LLM. Before persistence reread; if another already persisted actual facts,
@@ -581,10 +581,10 @@ class ExternalImportMixin:
             # Check active fact provenance only, never sidecars: this request extracted nonempty
             # facts, which concurrent sidecar-only results (empty/all-dedup, no fact carrier)
             # must not displace; otherwise fact-free sidecars suppress real extracted facts (Codex).
-            active_now = await self.aload_facts(lanlan_name)
+            active_now = await self.aload_facts(character_name)
             if self._facts_have_day_fingerprint(active_now, day_fps[source_file]):
                 _facts_facade.logger.info(
-                    f"[FactStore] {lanlan_name}: {source_file} 已被并发导入落盘，"
+                    f"[FactStore] {character_name}: {source_file} 已被并发导入落盘，"
                     "放弃本次写入"
                 )
                 return 0, False
@@ -602,7 +602,7 @@ class ExternalImportMixin:
                 }
             try:
                 new_facts = await self._apersist_new_facts(
-                    lanlan_name, day_extracted, semantic_dedup=True,
+                    character_name, day_extracted, semantic_dedup=True,
                 )
             except Exception:
                 # Clear this day's sidecar on persistence failure too (FTS/JSON write errors, etc.): real facts were extracted,
@@ -611,7 +611,7 @@ class ExternalImportMixin:
                 # cannot cover empty-result sidecars persisted after this cleanup; failed-day markers lack persistence
                 # and cross-request fences, matching the accepted possibility of later imports legitimately
                 # checkpointing when LLM returns empty. gather counts failed_days; retries re-extract from scratch.
-                await self._aclear_day_fps(lanlan_name, {day_fps[source_file]})
+                await self._aclear_day_fps(character_name, {day_fps[source_file]})
                 raise
             # Days with extracted facts (new persistence or all deduplicated) clear possible residual
             # sidecar fingerprints from concurrent empty extraction; these days do not belong in sidecars:
@@ -620,10 +620,10 @@ class ExternalImportMixin:
             #  - All deduplicated: no sidecar; repeat extraction self-heals rollback (reappend rolled-back facts).
             #    A concurrent empty-extraction sidecar would defeat that recovery.
             # Most days lack this sidecar fingerprint, returning after one stat (Codex).
-            await self._aclear_day_fps(lanlan_name, {day_fps[source_file]})
+            await self._aclear_day_fps(character_name, {day_fps[source_file]})
             if not new_facts:
                 # Facts were extracted but all deduped: record no completion marker (see above), only the in-process ordering hint
-                self._external_daily_deduped_fps.setdefault(lanlan_name, set()).add(
+                self._external_daily_deduped_fps.setdefault(character_name, set()).add(
                     day_fps[source_file]
                 )
             return len(new_facts), False
@@ -638,7 +638,7 @@ class ExternalImportMixin:
             if isinstance(outcome, BaseException):
                 failed_days += 1
                 _facts_facade.logger.error(
-                    f"[FactStore] {lanlan_name}: 外部 daily 抽取单日崩溃，已跳过该日",
+                    f"[FactStore] {character_name}: 外部 daily 抽取单日崩溃，已跳过该日",
                     exc_info=outcome,
                 )
                 continue
@@ -671,12 +671,13 @@ class ExternalImportMixin:
 
     async def aextract_facts_with_known_pool(
         self,
-        lanlan_name: str,
+        character_name: str,
         messages: list,
         known_pool: list[dict],
         *,
         subject: MemorySubject | dict | None = None,
         conversation_at: datetime | None = None,
+        handoff=None,
     ) -> list[dict] | None:
         """AI-aware Stage-1 (path B) extraction — input is the role-tagged full
         user+ai message set; the prompt embeds ``known_pool`` (facts path A
@@ -715,41 +716,42 @@ class ExternalImportMixin:
         from memory.long_term_sync import conversation_present
         conversation_at = conversation_present(messages) or conversation_at
         extracted = await self._allm_extract_facts_with_known_pool(
-            lanlan_name, messages, known_pool,
+            character_name, messages, known_pool,
         )
         if extracted is None:
             return None
         if not extracted:
             # A run that found nothing new is data too: how often path B
             # adds nothing. Failures (None, above) stay unlogged here.
-            self._log_path_b_labels(lanlan_name, [], [])
+            self._log_path_b_labels(character_name, [], [])
             if coerce_subject(subject) is None:
                 # Same as a non-empty run: held-back candidates drain, progress is recorded.
                 drained: list[dict] = []
-                await self._apersist_new_facts(lanlan_name, [], default_source='ai_disclosure', source_messages=messages,
-                                               extraction_path=EXTRACTION_PATH_B, progress_pass='b', source_accepted=drained)
-                await self._aadmit_pinned_candidates(lanlan_name, drained, default_source='ai_disclosure',
-                                                     conversation_at=conversation_at)
+                await self._apersist_new_facts(character_name, [], default_source='ai_disclosure', source_messages=messages,
+                                               extraction_path=EXTRACTION_PATH_B, progress_pass='b',
+                                               source_accepted=drained, handoff=handoff)
+                await self._aadmit_pinned_candidates(character_name, drained, default_source='ai_disclosure',
+                                                     conversation_at=conversation_at, handoff=handoff)
             return []
         source_accepted: list[dict] = []
         persisted = await self._apersist_new_facts(
-            lanlan_name, extracted, default_source='ai_disclosure', subject=subject, source_messages=messages,
+            character_name, extracted, default_source='ai_disclosure', subject=subject, source_messages=messages,
             source_accepted=source_accepted,
             extraction_path=EXTRACTION_PATH_B,
-            progress_pass='b',
+            progress_pass='b', handoff=handoff,
         )
-        self._log_path_b_labels(lanlan_name, extracted, persisted)
+        self._log_path_b_labels(character_name, extracted, persisted)
         if coerce_subject(subject) is None:
             # Same private-only rule and source default as the persistence above:
             # a fact without an explicit user_observation source is never pinned.
             await self._aadmit_pinned_candidates(
-                lanlan_name, source_accepted, default_source='ai_disclosure',
-                conversation_at=conversation_at,
+                character_name, source_accepted, default_source='ai_disclosure',
+                conversation_at=conversation_at, handoff=handoff,
             )
         return persisted
 
     def _log_path_b_labels(
-        self, lanlan_name: str, extracted: list, persisted: list[dict],
+        self, character_name: str, extracted: list, persisted: list[dict],
     ) -> None:
         """Log how path B's model labeled the facts it returned, and what was
         written: the data for deciding whether its own ``source`` labels can
@@ -771,7 +773,7 @@ class ExternalImportMixin:
         note_label_suffix = f" / 笔记 {labels['messenger_note']}" if labels['messenger_note'] else ""
         note_written_suffix = f" / 笔记 {written['messenger_note']}" if written['messenger_note'] else ""
         _facts_facade.logger.info(
-            f"[PathB] {lanlan_name}: 模型标注 用户 {labels['user_observation']} / "
+            f"[PathB] {character_name}: 模型标注 用户 {labels['user_observation']} / "
             f"猫娘自述 {labels['ai_disclosure']}{note_label_suffix} / 未标 {labels['unlabeled']}；"
             f"新写入 用户 {written['user_observation']} / "
             f"猫娘自述 {written['ai_disclosure']}{note_written_suffix}"
@@ -779,7 +781,7 @@ class ExternalImportMixin:
 
     async def _allm_extract_facts_with_known_pool(
         self,
-        lanlan_name: str,
+        character_name: str,
         messages: list,
         known_pool: list[dict],
     ) -> list[dict] | None:
@@ -796,7 +798,7 @@ class ExternalImportMixin:
 
         _, _, _, _, name_mapping, _, _, _, _ = await self._config_manager.aget_character_data()
         name_mapping = dict(name_mapping or {})
-        name_mapping['ai'] = lanlan_name
+        name_mapping['ai'] = character_name
         prompt_lang = _detect_fact_extraction_prompt_language(
             self._messages_locale_text(
                 messages,
@@ -813,7 +815,7 @@ class ExternalImportMixin:
         wall_clock = datetime.now()
         now = conversation_present(messages, wall_clock) or wall_clock
         conversation_text, source_instruction = retirement_source_prompt(
-            os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None, messages, "", name_mapping,
+            os.path.join(self._config_manager.memory_dir, character_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None, messages, "", name_mapping,
             lang=prompt_lang, now=now)
 
         # Render known pool sorted importance DESC, strongest signals first
@@ -858,7 +860,7 @@ class ExternalImportMixin:
             {
                 'CONVERSATION': fence_safe(conversation_text),
                 'KNOWN_POOL': fence_safe(known_block),
-                'LANLAN_NAME': lanlan_name,
+                'LANLAN_NAME': character_name,
                 'MASTER_NAME': master_name,
                 'NOW': render_prompt_now(now, prompt_lang),
             },
@@ -867,7 +869,7 @@ class ExternalImportMixin:
         prompt += source_instruction
 
         extracted = await self._allm_call_with_retries(
-            prompt, lanlan_name,
+            prompt, character_name,
             tier=EVIDENCE_EXTRACT_FACTS_MODEL_TIER,
             call_type="memory_fact_extraction_ai_aware",
         )
@@ -879,7 +881,7 @@ class ExternalImportMixin:
             # retains cursor and retries same window next trigger, rather than successful zero extraction
             # advancing cursor and permanently skipping messages (Codex P1 round-9 on PR #1408).
             _facts_facade.logger.warning(
-                f"[FactStore] {lanlan_name}: path-B Stage-1 返回非数组 "
+                f"[FactStore] {character_name}: path-B Stage-1 返回非数组 "
                 f"{type(extracted).__name__}，按 terminal failure 处理 (cursor 不推进)"
             )
             return None

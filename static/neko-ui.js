@@ -21,10 +21,11 @@
  *   NekoUI.createStatePill({ kind, title, statusText })   状态胶囊：一屏只回答「现在是好的吗」（圆记号、一句大的状态、小状态点、右端一个动作）
  *   NekoUI.createPlanCard({ icon, title, hint, current }) 大方案卡：几条路里选一条，并排放进 .nk-plancards
  *   NekoUI.createScreenHead({ title, onBack, extra })     屏标题那一行：返回圆钮、这一屏的名字、名字后面一个小标签
- *   NekoUI.createQuietLink({ label, onClick })            安静的文字入口：一般不用进去的地方（「进阶」）
+ *   NekoUI.createQuietLink({ label, onClick, opensWindow })  安静的文字入口：一般不用进去的地方（「进阶」）；去另一个窗口的给 opensWindow
  *   NekoUI.createGuide({ say, onPoke })                   她和气泡：页面角落里的她，加一句她说的话；图从哪来在 NekoUI.guideImage 一处定
  *   NekoUI.createChip({ label })                          小胶囊标签（「一般不用改」），只用来看
  *   NekoUI.attachMarquee(text, row)                       一行放不下的文字：省略号，鼠标移上去滚动着看全
+ *   NekoUI.scrollFade(box, scrolled, overflow)            自己写滚动的字套同一个两端渐隐：scrolled() 返回滚出去多少，返回收掉它的函数
  *   NekoUI.attachScrollHint(scroller)                     没滚到底时，底部出渐隐和小三角
  *   NekoUI.floatMenu(menu, anchor, { maxHeight, gap, width, onLost })  把页面自己的下拉贴着按钮画到最上层，返回收起
  *   NekoUI.updateScrollbars()                             浮动滚动条马上重量一次（范围用 data-nk-scrollbar="float" 标，平时不用调）
@@ -39,6 +40,12 @@
  *   NekoUI.icon(name)                                     线性图标（static/avatar/avatar-ui-icons.js）
  *
  * 不用调、加载了这个文件就有的：浮动滚动条；悬停滚动（写了 text-overflow: ellipsis 又放不下的一行字，鼠标移上去滚动着看全）。
+ * 悬停滚动还认两个写在 HTML 上的标记（Vue、React、原生页面都一样写，不用 window.NekoUI，控制台也能用）：
+ *   data-nk-hover-row                    写在整张卡、整行、整格上：鼠标移到它里面任何地方，里面放不下的字就滚。
+ *                                        高度 96 以内的按钮、li、tr、label 等本来就算「一行」，不用写。
+ *   data-nk-hover-row=".card-name"       同上，只滚选择器选中的那几段（要选中带省略号的那个元素自己）；指针落在别的放不下的字上时滚那一段。
+ *   data-nk-hover-line                   写在平时折两行、放不下末尾省略的字上（-webkit-line-clamp: 2）：悬停时变成一行滚动，宽高锁住不跳，移开恢复。
+ *                                        里面只放文字，不放 <br> 和块级元素。
  *
  * 工厂只管「长什么样、怎么交互」，不管业务：读写哪个设置由调用方在回调里做。
  * 返回的都是原生元素（<input>、<button>），可以照常加类名、data- 属性、事件。
@@ -670,13 +677,18 @@
     // 做法和聊天输入框里的选项文字（react-neko-chat 的 composer-option-marquee）一样，速度、停顿用同一组数。
     // text：显示文字的元素；trigger：鼠标移到谁身上就开始滚（一般是文字所在的那一行），不给就是文字自己。
     // 滚动靠 text-indent，不往文字外面套元素：调用方以后直接给 text.textContent 赋值也不会弄坏它。
-    // 只是写了省略号的字不用调它：「悬停滚动」那一节整页自动管。要保证这段字只占一行、或者要整行都触发时才用。速度的几个数也在那一节。
+    // 只是写了省略号的字不用调它：「悬停滚动」那一节整页自动管。要保证这段字只占一行、或者要整行都触发时才用。速度的几个数、两端的渐隐也在那一节。
+    // trigger 可以是整张卡。平时要折两行的字不能用它（它只排一行），用那一节的 data-nk-hover-line。
     function attachMarquee(text, trigger) {
         if (!text || text._nekoMarquee) return text;
         text._nekoMarquee = true;
         text.classList.add('nk-marquee');
         const host = trigger || text;
+        let inside = false;
+        let clearFade = null;
         const stop = () => {
+            if (clearFade) clearFade();
+            clearFade = null;
             text.removeAttribute('data-nk-marquee');
             text.style.removeProperty('--nk-marquee-distance');
             text.style.removeProperty('--nk-marquee-duration');
@@ -684,17 +696,19 @@
         const start = () => {
             stop();
             const overflow = Math.ceil(text.scrollWidth - text.clientWidth);
-            if (overflow <= MARQUEE_MIN_DISTANCE) return;
-            const distance = overflow + MARQUEE_END_PADDING;
+            if (overflow < MARQUEE_MIN_DISTANCE) return;
+            const distance = overflow + marqueeEndPadding(overflow);
             const duration = marqueeDuration(distance);
             text.style.setProperty('--nk-marquee-distance', distance + 'px');
             text.style.setProperty('--nk-marquee-duration', duration + 'ms');
             text.setAttribute('data-nk-marquee', 'true');
+            clearFade = scrollFade(text, () => -parseFloat(getComputedStyle(text).textIndent), overflow);
         };
-        host.addEventListener('pointerenter', start);
-        host.addEventListener('pointerleave', stop);
-        host.addEventListener('focusin', start);
-        host.addEventListener('focusout', stop);
+        host.addEventListener('pointerenter', () => { inside = true; start(); });
+        host.addEventListener('pointerleave', () => { inside = false; stop(); });
+        // 指针停在整张卡上、点了卡里的按钮：焦点进出不关正在滚的字的事，别从头再来
+        host.addEventListener('focusin', () => { if (!inside || !clearFade) start(); });
+        host.addEventListener('focusout', () => { if (!inside) stop(); });
         return text;
     }
 
@@ -2140,10 +2154,14 @@
     // 一行放不下、被省略号截断的字：鼠标移到它所在的那一行上（或者用键盘聚焦到那一行），就滚动着把后半截露出来，移开回到开头。
     // 加载了样式库的页面自动生效，不用每处各接一遍：整页只在文档上听一次指针，凡是写了
     // text-overflow: ellipsis、又真的放不下的字都算。自己已经会滚的、表格里带 show-overflow-tooltip 的不管（HOVER_SCROLL_SKIP）。
+    // 页面可以写两个标记（用法在文件头）：data-nk-hover-row 把整张卡算成「一行」；data-nk-hover-line 让平时折两行的字悬停时排成一行滚。
     // 喵能力控制台也跑这一段（和浮动滚动条一起切过去的），所以这里只用浏览器自己的东西和本节、上一节的函数。
-    // attachMarquee 的速度也用下面这组数。
-    const MARQUEE_MIN_DISTANCE = 6;
+    // attachMarquee 的速度、渐隐也用下面这组数。
+    // 门槛是 1：省略号一出现就得滚得起来，不然那几个像素永远看不全。scrollWidth 和 clientWidth 都是整数，
+    // 放得下的字两个数相等，差到 1 就是真的超出了，零点几像素的宽度不会让放得下的字动起来。
+    const MARQUEE_MIN_DISTANCE = 1;
     const MARQUEE_END_PADDING = 28;
+    const MARQUEE_FADE = 10;         // 滚动时两端淡掉这么宽
     const MARQUEE_PIXELS_PER_SECOND = 96;
     const MARQUEE_MIN_DURATION_MS = 1400;
     const MARQUEE_MAX_DURATION_MS = 12000;
@@ -2156,7 +2174,9 @@
     const HOVER_SCROLL_ROW = 'button, a, label, li, tr, summary, [role="button"], [role="option"], [role="listitem"], '
         + '[role="menuitem"], [role="menuitemradio"], [role="tab"], [role="row"]';
     const HOVER_SCROLL_SKIP = 'input, textarea, select, [contenteditable="true"], .nk-marquee, [data-neko-marquee], .is-marquee, '
-        + '.composer-galgame-option, .el-tooltip';
+        + '.compact-chat-choice-anchor .composer-galgame-option, .el-tooltip';
+    const HOVER_SCROLL_CARD = 'data-nk-hover-row';
+    const HOVER_SCROLL_LINE = 'data-nk-hover-line';
     const hoverScroll = { host: null, byFocus: false, timer: 0, items: [], watch: null };
     const hoverScrollOurs = new WeakMap();   // 正在被我们挪滚动位置的元素 → 哪一次；它们的 scroll 事件不往外传
 
@@ -2165,9 +2185,22 @@
         return Math.min(Math.max(ms, MARQUEE_MIN_DURATION_MS), MARQUEE_MAX_DURATION_MS);
     }
 
+    // 靠缩进滚的，末尾多走一截留白。只超出几个像素的少走一点，不然字为了露出 1px 要挪半个手指宽
+    function marqueeEndPadding(overflow) {
+        return Math.min(MARQUEE_END_PADDING, overflow);
+    }
+
     function hoverScrollClipped(el) {
         if (hoverScroll.items.some((item) => item.el === el)) return true;   // 正在滚的：样式已经换过，别再量
-        if (!el.clientWidth || el.scrollWidth - el.clientWidth <= MARQUEE_MIN_DISTANCE || el.closest(HOVER_SCROLL_SKIP)) return false;
+        if (!el.clientWidth || el.closest(HOVER_SCROLL_SKIP)) return false;
+        const over = el.scrollWidth - el.clientWidth >= MARQUEE_MIN_DISTANCE;
+        if (el.hasAttribute(HOVER_SCROLL_LINE)) {
+            // 藏着整整一行才算：行高排得紧时，字的上下边会比行高多出几像素
+            const style = getComputedStyle(el);
+            const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+            return (over || el.scrollHeight - el.clientHeight > line / 2) && !!el.textContent.trim();
+        }
+        if (!over) return false;
         const style = getComputedStyle(el);
         return style.textOverflow.indexOf('ellipsis') !== -1
             && (style.whiteSpace === 'nowrap' || style.whiteSpace === 'pre')
@@ -2177,9 +2210,32 @@
             && !!el.textContent.trim();
     }
 
+    // 页面标了 data-nk-hover-row 的整张卡：多高都算。从卡里伸到外面去的（展开的菜单）不算在卡里
+    function hoverScrollCard(target) {
+        const card = target.closest('[' + HOVER_SCROLL_CARD + ']');
+        if (!card) return null;
+        const box = card.getBoundingClientRect();
+        const rect = target.getBoundingClientRect();
+        const middle = (rect.top + rect.bottom) / 2;
+        return middle >= box.top && middle <= box.bottom ? card : null;
+    }
+
+    // 指针落在卡里别的放不下的字上（卡只滚名字，指针在简介上）：滚那一段，其余地方都算整张卡
+    function hoverScrollHost(target) {
+        const near = hoverScrollNear(target);
+        const card = hoverScrollCard(target);
+        if (!card) return near;
+        if (near && near !== card && card.contains(near)) {
+            if (near === hoverScroll.host) return near;   // 正盯着的那段：暂时变短了也留着，过一会儿可能又变长
+            const wanted = hoverScrollFind(card);
+            if (hoverScrollFind(near).some((el) => !wanted.includes(el))) return near;
+        }
+        return card;
+    }
+
     // 指针底下算哪一行：一层层往外找，到不再是「一行」为止。展开的下拉菜单挂在某一行里时，
     // 菜单项落在那一行的外面，各算各的
-    function hoverScrollHost(target) {
+    function hoverScrollNear(target) {
         let host = null;
         let box = null;
         for (let row = target.closest(HOVER_SCROLL_ROW); row; row = row.parentElement && row.parentElement.closest(HOVER_SCROLL_ROW)) {
@@ -2205,6 +2261,79 @@
             });
             el.style.setProperty(name, values[name], 'important');
         });
+    }
+
+    // ── 滚动时两端的渐隐 ──
+    // 字滚起来以后硬切在边上会露出半个字母，所以两端各淡掉约 10px。藏着多少淡多少：开头那侧滚出去才有，末尾那侧滚到头就没有，
+    // 不滚的时候什么都不加。只动画面，不动尺寸。
+    // 用遮罩：竖着重复、不裁盒子外面（no-clip），盒子裁矮了的字（.nk-capbox）上下才不会被切。光写 no-clip，Chrome 还是只画到盒子的边，
+    // 要再加一圈透明的阴影把它画的范围撑大。
+    // 遮罩会连元素自己的底、边框、阴影、焦点框一起淡掉，所以有这些的（胶囊、页签、链接）换一种：字改用「从透明到字色」的渐变来填。
+    // 那样填出来的表情符号会变成一块纯色，字里有表情、有文字阴影、有几种颜色、底本身是图的，宁可不加。
+    // 而且这样填的字不跟着 scrollLeft 走（Chrome 照没滚的位置画），只能靠缩进滚：hoverScrollRun 会先把它换成 overflow: clip。
+    function scrollFadeWay(el) {
+        const style = getComputedStyle(el);
+        const clear = (color) => /^transparent$|^rgba\(.*, 0\)$|\/ 0\)$/.test(color);
+        const inked = (style.backgroundClip || '').indexOf('text') !== -1;   // 渐变色的字：底就是字，不是一块看得见的底
+        const lined = ['Top', 'Right', 'Bottom', 'Left'].some((side) => parseFloat(style['border' + side + 'Width']) > 0
+            && style['border' + side + 'Style'] !== 'none' && !clear(style['border' + side + 'Color']));
+        const boxed = el.tabIndex >= 0 || lined || style.boxShadow !== 'none' || style.outlineStyle !== 'none'
+            || (!inked && (!clear(style.backgroundColor) || style.backgroundImage !== 'none'));
+        if (!boxed) return style.maskImage === 'none' ? 'mask' : '';
+        const plain = style.backgroundImage === 'none' && style.textShadow === 'none' && !/\p{Extended_Pictographic}/u.test(el.textContent)
+            && Array.from(el.querySelectorAll('*')).every((child) => getComputedStyle(child).color === style.color);
+        const clip = style.overflowX === 'clip';
+        // 换成 clip 会让行内块换一条基线，和旁边的字错开；flex 里的图标不跟着缩进走
+        const turns = clip || !(/^inline/.test(style.display) || (/flex|grid/.test(style.display) && el.children.length));
+        return plain && turns ? 'ink' : '';
+    }
+
+    // 返回 paint(滚出去多少, 末尾还藏着多少)
+    function scrollFadePainter(item, el) {
+        const way = scrollFadeWay(el);
+        if (!way) return () => {};
+        const rtl = getComputedStyle(el).direction === 'rtl';
+        const ink = way === 'mask' ? '#000' : 'currentColor';
+        const width = (hidden) => Math.round(Math.min(Math.max(hidden, 0), MARQUEE_FADE) * 10) / 10;
+        const image = (left, right) => 'linear-gradient(90deg, transparent 0, ' + ink + ' ' + left + 'px, '
+            + ink + ' calc(100% - ' + right + 'px), transparent 100%)';
+        const name = way === 'mask' ? 'mask' : 'background-image';
+        const value = (left, right) => image(left, right) + (way === 'mask' ? ' 0 0 / 100% 100% repeat-y padding-box no-clip' : ', none');
+        let shown = '';
+        return (before, after) => {
+            const left = width(rtl ? after : before);
+            const right = width(rtl ? before : after);
+            if (!shown) {
+                const values = { [name]: value(left, right) };
+                if (way === 'mask' && getComputedStyle(el).overflowY === 'visible') values['box-shadow'] = '0 0 0 1em transparent';
+                if (way === 'ink') Object.assign(values, { 'background-clip': 'text, border-box', '-webkit-text-fill-color': 'transparent' });
+                hoverScrollStyle(item, el, values);
+            } else if (shown !== left + ' ' + right) {
+                el.style.setProperty(name, value(left, right), 'important');
+            }
+            shown = left + ' ' + right;
+        };
+    }
+
+    // 不归这一节滚的字（attachMarquee、页面自己写的滚动）套同一个渐隐。box：裁切文字、自己不动的那个元素；
+    // scrolled()：这一刻滚出去多少像素；overflow：一共藏着多少像素。返回收掉渐隐的函数，不滚了就调。
+    // 例（字在 inner 里靠 transform 滚，外面 box 裁切）：
+    //   const clear = NekoUI.scrollFade(box, () => -new DOMMatrix(getComputedStyle(inner).transform).m41, inner.scrollWidth - box.clientWidth);
+    function scrollFade(box, scrolled, overflow) {
+        const item = { undo: [] };
+        const paint = scrollFadePainter(item, box);
+        let frame = 0;
+        const step = () => {
+            const at = scrolled();
+            paint(at, overflow - at);
+            frame = box.isConnected ? requestAnimationFrame(step) : 0;   // 整行被重画掉了，不会再有「移开」
+        };
+        step();
+        return () => {
+            cancelAnimationFrame(frame);
+            item.undo.reverse().forEach((undo) => undo());
+            item.undo = [];
+        };
     }
 
     // 从头匀速挪到末尾，put(x) 是怎么挪。中途字长了一点，终点跟着往后，已经停住的再动起来
@@ -2237,7 +2366,8 @@
             // 回到开头的这一下也会发事件，要等下一帧才发，等它过去再放开：这个元素以后可能真的要滚（状态文字报错时变成多行）
             requestAnimationFrame(() => requestAnimationFrame(() => { if (hoverScrollOurs.get(el) === item) hoverScrollOurs.delete(el); }));
         });
-        hoverScrollMove(item, (x) => { el.scrollLeft = sign * x; }, 0);
+        const paint = scrollFadePainter(item, el);
+        hoverScrollMove(item, (x) => { el.scrollLeft = sign * x; paint(x, item.distance - x); }, 0);
     }
 
     // overflow-x: clip 的不是滚动容器，只能和 attachMarquee 一样动 text-indent。缩进会让这段字的固有宽度变小，
@@ -2253,13 +2383,40 @@
         Array.from(el.children).forEach((child) => {
             if (/^inline-/.test(getComputedStyle(child).display)) hoverScrollStyle(item, child, { 'text-indent': '0px' });
         });
+        const paint = scrollFadePainter(item, el);
         const put = (x) => el.style.setProperty('text-indent', -x + 'px', 'important');
-        const at = hoverScrollMove(item, put, MARQUEE_END_PADDING);
+        const at = hoverScrollMove(item, (x) => { put(x); paint(x, item.distance - x); }, marqueeEndPadding(item.distance));
         // 缩进着的时候 scrollWidth 少算了滚出去的那截，要回到开头才量得准
         item.measure = () => { put(0); const overflow = el.scrollWidth - el.clientWidth; put(at()); return overflow; };
     }
 
+    // 平时折两行的字排成一行。宽高先锁成折行时的样子：下面的东西不许跳，字也不许把格子撑宽
+    function hoverScrollOneLine(item) {
+        const el = item.el;
+        const style = getComputedStyle(el);
+        const parent = el.parentElement ? getComputedStyle(el.parentElement) : null;
+        const values = {
+            width: style.width, 'min-width': style.width, 'max-width': style.width,
+            height: style.height, 'min-height': style.height, 'max-height': style.height,
+            display: 'block', '-webkit-line-clamp': 'none', 'white-space-collapse': 'collapse', 'text-wrap-mode': 'nowrap', 'text-align': 'start'
+        };
+        if (parent && /flex/.test(parent.display)) Object.assign(values, { 'flex-grow': '0', 'flex-shrink': '0', 'flex-basis': 'auto' });
+        hoverScrollStyle(item, el, values);
+    }
+
+    // 要滚多远。折两行的先排成一行量一下再还回去，这中间不会画出来
+    function hoverScrollDistance(el) {
+        if (!el.hasAttribute(HOVER_SCROLL_LINE)) return el.scrollWidth - el.clientWidth;
+        const trial = { el, undo: [] };
+        hoverScrollOneLine(trial);
+        const distance = el.scrollWidth - el.clientWidth;
+        trial.undo.reverse().forEach((undo) => undo());
+        return distance;
+    }
+
     function hoverScrollRun(item) {
+        if (item.el.hasAttribute(HOVER_SCROLL_LINE)) hoverScrollOneLine(item);
+        if (scrollFadeWay(item.el) === 'ink') hoverScrollStyle(item, item.el, { 'overflow-x': 'clip', 'overflow-y': 'clip' });
         const clip = getComputedStyle(item.el).overflowX === 'clip';
         item.distance = item.el.scrollWidth - item.el.clientWidth;   // 停着等的那一会儿字可能变过
         hoverScrollStyle(item, item.el, { 'text-overflow': 'clip' });
@@ -2278,7 +2435,9 @@
     // 这一行里要滚的是哪几段
     function hoverScrollFind(host) {
         const box = host.getBoundingClientRect();
-        return [host].concat(Array.from(host.querySelectorAll('*')).slice(0, HOVER_SCROLL.maxNodes)).filter((el) => {
+        const only = host.getAttribute(HOVER_SCROLL_CARD);
+        const inner = only ? Array.from(host.querySelectorAll(only)) : [host].concat(Array.from(host.querySelectorAll('*')).slice(0, HOVER_SCROLL.maxNodes));
+        return inner.filter((el) => {
             if (!hoverScrollClipped(el)) return false;
             const rect = el.getBoundingClientRect();
             const middle = (rect.top + rect.bottom) / 2;
@@ -2303,7 +2462,7 @@
                 });
                 const same = found && found.length === items.length
                     && items.every((item, index) => item.el === found[index]
-                        && now[index] > MARQUEE_MIN_DISTANCE   // 放得下了就得回到开头，哪怕原来只超出一点点
+                        && now[index] >= MARQUEE_MIN_DISTANCE   // 放得下了就得回到开头，哪怕原来只超出一点点
                         && Math.abs(now[index] - item.distance) < MARQUEE_END_PADDING);
                 if (!same) hoverScrollEnter(found ? host : null, hoverScroll.byFocus);
                 else items.forEach((item, index) => { if (item.retarget) item.retarget(now[index]); });
@@ -2312,7 +2471,7 @@
         }
         const slower = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 1.6 : 1;   // 只有滚起来才读得全，所以照滚，放慢
         hoverScroll.items = hoverScrollFind(host).map((el) => {
-            const distance = el.scrollWidth - el.clientWidth;
+            const distance = hoverScrollDistance(el);
             return { el, distance, duration: marqueeDuration(distance) * slower, undo: [] };
         });
         if (!hoverScroll.items.length) return;
@@ -3374,7 +3533,7 @@
         root.className = 'nk-card nk-plancard';
         addClasses(root, opts.className);
         if (opts.id) root.id = opts.id;
-        if (opts.icon) root.appendChild(icon(opts.icon));
+        if (opts.icon) root.appendChild(icon(opts.icon, { entry: true }));
         const title = document.createElement('span');
         title.className = 'nk-plancard__title';
         setText(title, opts.titleKey, opts.title);
@@ -3432,6 +3591,8 @@
 
     // 安静的文字入口：一般不用进去的地方（「进阶」）。一行带下划线的字加一个小箭头，是一颗按钮。一屏一两个。
     // label / labelKey：字；onClick：点了做什么。返回元素本身。
+    // opensWindow：点了会打开另一个窗口（「打开事务所」）。字前面放开新窗口的图标，后面不再有小箭头。
+    // 和页面标题、一颗按钮排在同一条上时用小号：className: 'nk-quietlink--sm'。
     function createQuietLink(options) {
         const opts = options || {};
         const root = document.createElement('button');
@@ -3441,8 +3602,8 @@
         if (opts.id) root.id = opts.id;
         const text = document.createElement('span');
         setText(text, opts.labelKey, opts.label);
-        root.appendChild(text);
-        root.appendChild(icon('chev-right'));
+        if (opts.opensWindow) root.append(icon('external'), text);
+        else root.append(text, icon('chev-right'));
         if (typeof opts.onClick === 'function') root.addEventListener('click', opts.onClick);
         return root;
     }
@@ -3583,6 +3744,7 @@
         guideImage,
         createChip,
         attachMarquee,
+        scrollFade,
         attachScrollHint,
         floatMenu,
         updateScrollbars: floatbarKick,

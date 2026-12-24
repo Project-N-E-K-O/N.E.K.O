@@ -1,97 +1,183 @@
-# HTML 聊天卡片
+# 聊天卡片和视图
 
-插件可以推送 HTML/CSS 卡片，用声明式按钮调用已有的 `@ui.action`。不需要 TSX、前端 JavaScript、panel 声明或 `@ui.context`。
+显示一小块带按钮的 HTML：作为一条消息放在聊天里，叫卡片；作为一个标签页放在喵能力的任务窗口里，叫视图。不用写 TSX 和 JavaScript，也不用做面板。
 
-## 创建与更新
+| | 卡片 | 视图 |
+|---|------|------|
+| 位置 | 聊天里，夹在消息之间 | 喵能力的任务窗口里，挨着**任务**标签页 |
+| 创建 | `await self.ctx.create_card(...)` | `await self.ctx.create_view(...)` |
+| 数量 | 发多少有多少 | 每个插件在每个角色那里只有一个，新的会替换旧的 |
+| 适合 | 提议、结果、选择 | 进度，以及要一直看得见的内容 |
 
-```python
-card = await self.ctx.create_card(
-    html="""
-        <section>
-            <strong>找到歌曲：夜曲</strong>
-            <button data-neko-action="play">播放</button>
-        </section>
-    """,
-    css="section { padding: 12px; } button { margin-left: 8px; }",
-    actions={
-        "play": {"entry": "play_track", "args": {"track_id": "123"}},
-    },
-    summary="找到歌曲：夜曲",
-    # target_lanlan="角色名",  # 可选；角色相关任务建议明确传入
-)
-
-await card.update(summary="正在播放：夜曲")
-await card.update(html="<p>播放结束</p>", actions={})
-```
-
-- `card.id` 是稳定 ID。句柄保留创建时的目标；未指定目标的卡片由主服务在首次创建时选择聊天，并在本次运行内为后续更新保留投递目标。
-- `update()` 只替换提供的字段；省略的字段保留，`actions={}` 清空动作绑定，`css=""` 清空自定义样式。
-- 创建必须提供 `html` 和 `summary`；`css`、`actions` 和 `target_lanlan` 可选。
-- 省略 `target_lanlan` 时，卡片/视图助手使用当前调用的 `_ctx.lanlan_name`，并发调用之间相互隔离；没有角色上下文时留空，交给主服务路由，不沿用上一次调用的角色。显式目标优先。
-- `await` 表示本地消息提交完成，不是用户已看到的回执。提交失败抛出 `CardSubmissionError`（可从 `plugin.sdk.plugin` 导入）。
-- 卡片是插件来源的显示消息，不触发 AI 回复，也不把 HTML/CSS 注入模型。
-
-## 按钮动作
+## 一张带按钮的卡片 {#a-card-with-a-button}
 
 ```python
-from plugin.sdk.plugin import plugin_entry, ui, Ok
+from plugin.sdk.plugin import NekoPluginBase, Ok, neko_plugin, plugin_entry, ui
 
-@ui.action(id="play_track", label="播放歌曲")
-@plugin_entry(id="play_track")
-async def play_track(self, track_id: str, _ctx: dict):
-    await self.player.play(track_id)  # 插件自己的业务逻辑
 
-    card = self.ctx.get_card(
-        _ctx["card_id"],
-        target_lanlan=_ctx["lanlan_name"],
+@neko_plugin
+class TeaTimerPlugin(NekoPluginBase):
+    @plugin_entry(id="offer_tea", description="显示一张卡片，问要不要开始泡茶计时。")
+    async def offer_tea(self, **_):
+        card = await self.ctx.create_card(
+            html='<p>泡茶 3 分钟？</p><button data-neko-action="start">开始</button>',
+            css="button { padding: 8px 16px; }",
+            actions={"start": {"entry": "start_tea", "args": {"minutes": 3}}},
+            summary="要开始泡茶计时吗？",
+        )
+        return Ok({"card_id": card.id})
+
+    @ui.action()
+    @plugin_entry(
+        id="start_tea",
+        description="开始泡茶计时。",
+        metadata={"agent_hidden": True},
     )
-    await card.update(html="<p>正在播放</p>", summary="正在播放", actions={})
-    return Ok({"message": "已开始播放"})
+    async def start_tea(self, minutes: int, _ctx: dict | None = None, **_):
+        # 在这里启动你自己的计时器。
+        card_id = (_ctx or {}).get("card_id")
+        if card_id:
+            card = self.ctx.get_card(card_id)
+            await card.update(
+                html=f"<p>{minutes} 分钟，现在开始。</p>",
+                summary="泡茶计时已开始",
+                actions={},
+            )
+        return Ok({"message": "计时开始了"})
 ```
 
-HTML 中的 `data-neko-action` 对应 `actions` 字典的键；`entry` 对应本插件的 UI action/entry ID。`args` 是固定的 JSON 参数。`_ctx` 由宿主提供，包含 `card_id`、`lanlan_name`、`run_id`。不需要更新卡片的动作可以不接收 `_ctx`。
+在 `plugin.toml` 里声明权限，没有声明的话 `neko-plugin check` 会提醒你：
 
-按钮点击时显示执行状态；正常返回值中的 `message` 字符串可作为完成提示。`Err(...)`、异常或 HTTP 错误显示为失败。重复点击同一个执行中的按钮会被忽略；这不是业务幂等保证，跨窗口等重复操作仍由业务自行处理。超时可能发生在业务完成之后，不代表回滚。
+```toml
+[permissions.require]
+"plugin_sdk.main_agent.messages:push" = { reason = "在聊天里显示一张带按钮的卡片" }
+```
 
-## 展示约定
+按钮是这样工作的：
 
-`_ctx` 中的卡片和角色标识是 UI 请求上下文，不是经过认证的身份或授权令牌。动作沿用 hosted panel 的插件级公开范围；卡片 `actions` 字典用于按钮映射，不构成逐卡片的访问控制边界。这遵循应用现有的可信第一方 UI 模型，不为每个角色建立独立权限。
+1. `data-neko-action="start"` 对应 `actions` 里的一个键。只有真正的 `<button>` 才行。
+2. `entry` 是同一个插件里的入口。这个入口必须有 `@ui.action`，否则点击会失败。
+3. `args` 是参数，创建卡片时就定死了。卡片读不了输入框。
+4. 入口运行期间，按钮点不了，卡片下方的那行字显示「正在执行…」。
+5. 入口结束后，那行字显示 `Ok({...})` 里的 `message`，没有就显示「操作完成」。
 
-HTML/CSS 由已安装插件提供，运行于禁止脚本的 iframe；父页面绑定按钮事件。插件不用写 `onclick`、`script` 或请求代码，这些脚本不会执行。按钮请使用 `<button data-neko-action="...">`。不提供通用表单、数据绑定或 JavaScript 运行时。
+关于卡片下方的那行字，要知道这几点：
 
-样式仅作用于卡片，内容超过最大高度时在卡片内滚动。网址由宿主按现有外链规则打开。图片可使用浏览器可访问的 URL；上传到插件媒体存储的图片可使用同源 `/media/<id>`，该存储为临时缓存，不能保证历史长期可用。
+- `update()` 如果去掉了刚点的按钮，或者在入口结束之后才到，那行字就会消失。所以更新卡片时，把结果写进 `html`，就像例子里那样。
+- 抛出异常时，那行字显示异常的内容。返回 `Err(...)`，文字前面会带一段技术性的前缀：`Plugin '...' entry '...' execution failed:`。能预料到的问题，用 `Ok({...})` 返回一句清楚的 `message`。
+- 点击不会启动插件。插件关着或者在[待命](./runtime-model#start-on-demand)时，那行字会说插件没有运行。卡片上有按钮的插件，不要用 `activation = "on_demand"`。
 
-复制、导出和导出预览使用 `summary`，不执行卡片动作，也不承诺原样截图任意 HTML/CSS。普通聊天里的卡片保持可交互。
+## 有哪些调用 {#the-calls}
 
-这是在线、尽力投递的功能：不持久化、不离线补发。已从当前聊天清除或被消息上限淘汰的卡片，不会因一条更新重新出现；需要重新展示时调用 `create_card()`。
+| 调用 | 参数 |
+|------|------------|
+| `create_card` | `html` 和 `summary` 必填。`css`、`actions` 和 `target_lanlan` 可选 |
+| `create_view` | `title` 和 `html` 必填。`css`、`actions`、`summary`（默认用标题）和 `target_lanlan` 可选 |
+| `card.update`、`view.update` | `html`、`css`、`summary`、`actions` 里的任意几个；视图还可以改 `title` |
+| `view.close()` | 移除视图。卡片没有这个调用 |
+| `get_card(id)`、`get_view(id)` | 凭 id 重新拿到卡片或视图。`target_lanlan` 可选。它不检查卡片还在不在 |
 
-## AgentHUD 插件内容
+- `update()` 只改你传的部分。`actions={}` 会让按钮失效，所以 `html` 也要一起改。`css=""` 去掉你的样式。
+- `summary` 是纯文字版。复制或导出聊天时用它，屏幕阅读器也用它当名称。
+- `target_lanlan` 是卡片所属的角色。不写，就属于当前这次调用的角色。以后的更新都发给同一个角色。
+- 定时器和线程里没有「当前这次调用」，要写上 `target_lanlan`。不写的话，只有正好一个角色开着页面时卡片才会显示，否则就丢掉。
+- `await` 返回，表示卡片已经交出去了，不表示用户看到了。交不出去时会抛出 `CardSubmissionError`（从 `plugin.sdk.plugin` 导入），它的文字末尾是这些[原因](./push-message#submission-result)之一。
 
-需要独立于聊天消息显示的内容时，使用 `create_view()`。它复用现有 AgentHUD 的插件内容页签，不创建新的原生窗口，也不需要 `plugin.toml` panel 声明或 `@ui.context`。
+## 按钮入口会收到什么 {#what-the-button-entry-receives}
+
+需要的话，给入口加上 `_ctx: dict | None = None`：
+
+| `_ctx` 里的键 | 什么时候有 |
+|---------------|--------------|
+| `card_id` | 调用来自卡片或视图 |
+| `view_id` | 调用来自视图 |
+| `lanlan_name` | 调用来自卡片、视图或 Agent |
+
+Agent、其他插件和你的面板也能调用同一个入口。像例子里那样用 `.get()`，没有卡片时也能正常运行。其他键见[入口会收到什么](./entries#what-your-entry-receives)。
+
+同一个按钮可能在另一个窗口里再被点一次。如果跑两遍会出问题，就让入口经得起重复运行。
+
+入口由按钮调用时，里面的 `run_update()` 和 `export_push()` 会报错：[不是每次调用都算一次运行](./sdk-reference#run-update)。要显示进度，改用 `update()`。
+
+## 要花几分钟的任务 {#work-that-takes-minutes}
+
+入口结束之前，按钮一直处于忙碌状态，最多大约 5 分钟。到了时间，还在运行的 `async` 入口会被取消，`timeout` 写得更长也一样。别让用户等这么久。做法是：启动一个后台任务，马上返回，再由任务来更新视图：
 
 ```python
-view = await self.ctx.create_view(
-    title="下载任务",
-    html='<p>文件已准备好</p><button data-neko-action="download">下载</button>',
-    actions={"download": {"entry": "download_file", "args": {"file_id": "123"}}},
-    target_lanlan=_ctx["lanlan_name"],
-)
-@ui.action(id="download_file")
-@plugin_entry(id="download_file")
-async def download_file(self, file_id: str, _ctx: dict):
-    view = self.ctx.get_view(
-        _ctx["view_id"], target_lanlan=_ctx["lanlan_name"],
+import asyncio
+from html import escape
+
+from plugin.sdk.plugin import CardSubmissionError, NekoPluginBase, Ok, neko_plugin, plugin_entry, ui
+
+
+@neko_plugin
+class DownloaderPlugin(NekoPluginBase):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self._jobs = set()
+
+    @plugin_entry(id="offer_file", description="显示一个可以下载的文件。")
+    async def offer_file(self, name: str, **_):
+        await self.ctx.create_view(
+            title="下载",
+            html=f'<p>{escape(name)}</p><button data-neko-action="get">下载</button>',
+            actions={"get": {"entry": "download_file", "args": {"name": name}}},
+        )
+        return Ok({"shown": True})
+
+    @ui.action()
+    @plugin_entry(
+        id="download_file",
+        description="下载一个文件。",
+        metadata={"agent_hidden": True},
     )
-    await view.update(summary="正在下载")
-    await self.download(file_id)
-    await view.update(html="<p>下载完成</p>", summary="下载完成", actions={})
-    return Ok({"message": "下载完成"})
+    async def download_file(self, name: str, _ctx: dict | None = None, **_):
+        view_id = (_ctx or {}).get("view_id")
+        view = self.ctx.get_view(view_id) if view_id else None
+        job = asyncio.create_task(self._download(name, view))
+        self._jobs.add(job)
+        job.add_done_callback(self._jobs.discard)
+        return Ok({"message": "开始下载"})
+
+    async def _download(self, name, view):
+        await self._show(view, f"<p>正在下载 {escape(name)}……</p>")
+        try:
+            await asyncio.sleep(40)  # 真正要做的事写在这里。
+            result = "下载好了"
+        except Exception as error:
+            self.logger.warning("下载失败：%s", type(error).__name__)
+            result = "没能下载下来"
+        await self._show(view, f"<p>{escape(name)} {result}。</p>")
+
+    async def _show(self, view, html):
+        if view is None:
+            return
+        try:
+            await view.update(html=html, actions={})
+        except CardSubmissionError as error:
+            self.logger.warning("视图没有更新：%s", error)
 ```
 
-`create_view()` 返回可从 `plugin.sdk.plugin` 导入的 `PluginView`。创建必须提供 `title` 和 `html`；`css`、`actions`、`summary` 和 `target_lanlan` 可选，初始 `summary` 默认采用标题。`update()` 可替换标题和卡片的四个内容字段；省略或 `None` 保留，空字符串/空动作字典清空对应字段。`get_view()` 仅恢复发送句柄，不读取内容。回调中的 `view_id`、`card_id`、`lanlan_name` 和 `run_id` 由宿主提供；恢复句柄时可显式传入回调角色，使接收目标清晰。
+见[后台任务](./runtime-model#background-work)。关掉视图，任务不会停。
 
-每个插件在每个角色下保留一个活动视图。重新创建使用新 ID，替换旧实例；旧实例的更新和关闭不会影响新实例。用户关闭或 `await view.close()` 结束该显示实例，后续更新不会重新打开或抢焦点；需要再次显示时重新创建。关闭视图不自动取消插件业务。按钮沿用现有同源动作代理、脚本隔离和错误反馈。
+## HTML 和样式 {#html-and-styles}
 
-窗口内直接以视图标题显示页签，与“任务”并列。第一个视图会打开内容页；后续创建保留用户当前页签和折叠状态，以圆点标记未查看的新内容。更新不切换页签，关闭当前页时切到相邻视图，最后一个关闭后回到任务。
+- 脚本和 `onclick` 不会运行，表单和内嵌框架会被拦下。
+- 链接在用户的浏览器里打开。
+- 图片要用 `https://` 或 `data:` 地址。
+- 一次调用总共最多带 [512 KiB](./push-message#the-whole-push)。更大的卡片，比如带了一张很大的 `data:` 图片，会抛出 `CardSubmissionError`。
+- 外面来的文字，先过一遍 `html.escape()`。
+- `html`、`css`、`summary` 和 `title` 必须是普通字符串，否则会抛出 `TypeError`。不接受 `tr(...)`，文字也不会替你翻译。
+- 卡片沿用聊天的字体、文字颜色和深浅色。背景透明，内边距 12 px。如果设了 `background`，`color` 也要一起设，否则换到另一种主题，文字可能看不清。
+- 卡片最高长到 640 px，再高就在里面滚动。
 
-视图不进入聊天消息、复制/导出或 AI 上下文。投递沿用当前角色活动连接，不承诺多浏览器同步；不持久化、不离线补发。`await` 仍只确认本地提交，失败抛出 `CardSubmissionError`。
+## 卡片和视图做不到的事 {#what-cards-and-views-do-not-do}
+
+- 角色不知道它们的存在。卡片不会引出回复，内容也不会给她。想让她说话，用 [`push_message`](./push-message)。
+- 它们不会保存。重启之后，或者卡片已经从聊天里清掉了，就没了。没有人开着聊天时，卡片会丢失。
+- 卡片或视图没了，更新不会让它回来。要重新创建一个。
+
+视图还有这些规则：
+
+- 第一个视图会打开任务窗口。后来的只在自己的标签页上加一个圆点，用户正在看的内容不变。更新从不切换标签页。
+- 用户随时可以关掉视图。对已关闭或被替换的视图，更新会被忽略。

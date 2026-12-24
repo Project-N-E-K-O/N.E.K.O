@@ -14,7 +14,7 @@ description: 主仓库前端的窗口模型和聊天 surface 的不变式——E
 | 场景 | 路由 → 模板 | 判定信号 |
 |---|---|---|
 | 浏览器单窗口 | `/` → `index.html` | 没有任何 Electron 信号 |
-| Electron pet 窗口 | `/` → `index.html` | `window.__LANLAN_IS_ELECTRON_PET__`，`html` / `body` 带 `lanlan-pet-mode` |
+| Electron pet 窗口 | `/` → `index.html` | `window.__NEKO_IS_ELECTRON_PET__`，`html` / `body` 带 `neko-pet-mode` |
 | Electron chat 窗口 | `/chat`（compact）、`/chat_full`（full）→ `chat.html` | `body.neko-electron-runtime`（运行时打的） |
 | 浏览器直接开 `/chat`、`/chat_full` | `chat.html` | 有 `body.electron-chat-window`，没有 `neko-electron-runtime` |
 
@@ -26,7 +26,7 @@ description: 主仓库前端的窗口模型和聊天 surface 的不变式——E
 
 3. ⚠️ **`body.electron-chat-window` 是 `chat.html` 模板里写死的 class**，浏览器开 `/chat`、`/chat_full` 也带它；`isElectronChatWindow()` 只看这个 class。只该在 Electron 独立窗口生效的样式和逻辑，用 `body.neko-electron-runtime` 或 `window.nekoChatWindow` 这类运行时信号做门。
 
-4. **手机模式由视口宽度触发，Electron 的两种窗口都必须排除**。CSS 里是 `@media (max-width: 768px)`，靠 `lanlan-pet-mode`（pet）和 `electron-chat-window`（chat）排除；JS 里统一调 `window.isMobileWidth()`，不要自己写 `innerWidth <= 768`。
+4. **手机模式由视口宽度触发，Electron 的两种窗口都必须排除**。CSS 里是 `@media (max-width: 768px)`，靠 `neko-pet-mode`（pet）和 `electron-chat-window`（chat）排除；JS 里统一调 `window.isMobileWidth()`，不要自己写 `innerWidth <= 768`。
 
 5. **`index.html` 整页 `pointer-events: none`**（桌宠要点击穿透），可交互的元素自己声明 `auto`。「看得见但点不动」先量 `getComputedStyle(el).pointerEvents`，再怀疑层叠遮挡。
 

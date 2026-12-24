@@ -14,11 +14,16 @@
        hud.slots             { tabs, content }：插件页签、插件内容挂进来的两个常驻位置
        hud.tick()            每秒刷新一次已用时间
        hud.relayout()        外框刚从不显示变成显示、窗口变了时重排
+       hud.isSaying(id, text) / hud.isHeld()：那句话此刻正露着吗（收起着看气泡，展开着看列表里画出来的那一行）、鼠标停在悬浮窗上吗
        hud.answerStart(key, button, input) / hud.answerEnd(key, ok)：问话那一块点了回答、请求有了结果
    一件差事：
-     { id, kind: 'familiar' | 'plugin' | 'none', role, who, title, status, startTime, doing, note, noteTone,
+     { id, kind: 'familiar' | 'plugin' | 'none', role, who, title, status, startTime, endedAt (结束的时刻，毫秒), doing, note, noteTone,
        steps: [当前, 共几步], progress (0–1), level, detail (能不能去详文), ask: { qid, ... }, subs: [...], openSub }
      status：running / ask / queued / done / failed / blocked / cancelled
+   还有一种不是差事：只给悬浮窗的一句话（插件推的、程序自己的提醒，调用方见 common-ui-hud.js 的 showNotice）：
+     { id, kind: 'notice', status: 'note', source（plugin / system）, who, title（就是那句话）, icon, when（不写就是「刚刚」）, speaking }
+     它和差事坐一排、占一行；speaking 的那一句在收起时自己冒出气泡，什么时候收走由调用方定（setTasks 里不再带它）。
+     只有它、没有差事时：悬浮窗按收起的样子出来说一句，不管用户平时是不是展开着（st.peek），来了差事再照用户选的样子
    规矩（体验页第三轮定下的）：一切从窗台出发，回到窗台；两个主题方向一致，只是光和节奏不同。
    - 只有一个壳：收起时它是窗台那一条，展开时它是面板，过渡就是它的范围和圆角连续地变（登记过的数字变量 + clip-path + SVG 描边）。
    - 差事行按要紧程度从窗台往外排；猫到位、字出现、金线亮起都是离窗台近的先、远的后，收起时远的先走。
@@ -37,11 +42,11 @@
     const ART_BASE = '/static/assets/familiars/hud/';
     // 差事的状态 → 小猫的姿态。卡住：画成等着的样子，靠头顶的黄色暂停记号和「卡住了」区分
     const POSE_OF = { running: 'working', queued: 'sleeping', done: 'success', failed: 'unlanded', blocked: 'waiting', cancelled: 'idle' };
-    const MARKS = {
-        ask: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 6.1a2.1 2.1 0 1 1 3 1.9c-.6.3-1 .8-1 1.5v.3"/><path d="M8 12.2v.05"/></svg>',
-        failed: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4.4v4.4"/><path d="M8 11.6v.05"/></svg>',
-        blocked: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 5.2v5.6M9.8 5.2v5.6"/></svg>'
-    };
+    // 头顶记号里的图标：登记表（static/avatar/avatar-ui-icons.js）里的名字。底色和圈是样式表画的（agent-task-hud.css 的 .nkh-mark）。
+    // 毛线球头顶的记号（app-shell 的 minimize-and-idle-dock）和这里是同一套名字。
+    // 问号、感叹号用不带圈的字形（question、exclaim），有底色的小记号里线要粗，加 nk-icon--bold；暂停是实心的两根条，不加
+    const MARK_ICONS = { ask: 'question', failed: 'exclaim', blocked: 'media-pause' };
+    const MARK_BOLD = { ask: true, failed: true };
     // 文案没有翻译时的兜底（简体中文）。翻译由调用方的 options.words 给
     const FALLBACK = {
         panelTitle: '喵能力',
@@ -52,7 +57,7 @@
         levelReached: '升到 Lv.{{level}}', stepOf: '第 {{step}} 步，共 {{total}} 步',
         openPower: '打开喵能力', stopAll: '全部停下', stopOne: '停下这件事', dismissOne: '知道了，收走',
         expand: '展开', collapse: '收起', moreTasks: '还有 {{count}} 件', resizeHint: '拖动改宽度，双击还原',
-        pluginFallback: '插件'
+        pluginFallback: '插件', justNow: '刚刚'
     };
 
     // 几何：都以星的中心为原点
@@ -95,6 +100,8 @@
     }
 
     const isAsk = (t) => t.status === 'ask' || !!(t.subs && t.subs.length);
+    const isNote = (t) => t.kind === 'notice';
+    const onlyNotes = (list) => list.length > 0 && list.every(isNote);
     function poseFor(t) {
         if (isAsk(t)) return 'waiting';
         return POSE_OF[t.status] || 'idle';
@@ -119,11 +126,14 @@
     function mark(type) {
         if (!type) return null;
         const m = h('span', `nkh-mark nkh-mark--${type}`);
-        if (MARKS[type]) m.innerHTML = MARKS[type];
+        if (MARK_ICONS[type] && window.NekoIcons) {
+            m.appendChild(window.NekoIcons.create(MARK_ICONS[type], MARK_BOLD[type] ? { className: 'nk-icon--bold' } : undefined));
+        }
         return m;
     }
-    // 要紧的程度：等你回话 > 没办成或卡住 > 在办的猫 > 插件 > 办完 > 排队、已取消
+    // 要紧的程度：等你回话 > 没办成或卡住 > 在办的猫 > 一句话 > 插件 > 办完 > 排队、已取消
     function rank(t) {
+        if (isNote(t)) return 2.5;
         if (isAsk(t)) return 0;
         if (t.status === 'failed' || t.status === 'blocked') return 1;
         if (t.status === 'running') return t.kind === 'plugin' ? 3 : 2;
@@ -209,7 +219,9 @@
             // quiet：在气泡里刚回答完，鼠标还在窗台这一带——等它离开这一带再回来，才恢复悬停出气泡
             // overPanel：鼠标在展开的面板里（这时差事行不换位置，等它离开再平滑地挪）；bye：最后一件差事也没了，收起后整个退场
             quiet: false, overPanel: false, bye: false,
-            present: false, contentMode: false, gone: true, keep: []
+            present: false, contentMode: false, gone: true, keep: [],
+            // peek：只是出来说一句（见开头「只给悬浮窗的一句话」）；arriving：整个刚露出来、猫还没坐稳，那一句等它坐稳再说
+            peek: false, arriving: false
         };
         let built = false;
         let tr = null;   // 进行中的过渡：{ target, all, core, decor, gen, tk, ... }
@@ -281,11 +293,13 @@
             else if (t.status === 'cancelled') tx.textContent = W('lineCancelled');
             else {
                 const whoEl = h('span', 'nkh-who', t.who || '');
+                if (t.kind === 'plugin') whoEl.dataset.kind = 'plugin';   // 插件名长短没数，样式里只给它限宽
                 if (t.whoFull && t.whoFull !== t.who) whoEl.title = t.whoFull;
                 tx.appendChild(whoEl);
                 let rest = say;
                 if (t.kind === 'plugin' && t.status === 'running' && t.steps) rest = W('stepOf', { step: t.steps[0], total: t.steps[1] });
                 if (t.status === 'queued') rest = W('lineQueued');
+                if (isNote(t)) rest = t.when || W('justNow');
                 if (rest) tx.appendChild(h('span', 'nkh-l2__rest', ` · ${rest}`));   // 单独一段：换字时只有这一段交叉淡变，前面的名字不动
             }
             l.appendChild(tx);
@@ -311,7 +325,7 @@
             }
             const stop = h('button', 'nk-winbtn nkh-stop');
             stop.type = 'button';
-            const label = ['done', 'failed', 'blocked', 'cancelled'].includes(t.status) ? W('dismissOne') : W('stopOne');
+            const label = ['done', 'failed', 'blocked', 'cancelled', 'note'].includes(t.status) ? W('dismissOne') : W('stopOne');
             stop.title = label;
             stop.setAttribute('aria-label', label);
             stop.appendChild(window.NekoUI.icon('x'));
@@ -341,7 +355,8 @@
             }
             return main;
         }
-        function statusLine(tasks) {
+        function statusLine(all) {
+            const tasks = all.filter((t) => !isNote(t));
             const run = tasks.filter((t) => t.status === 'running' && !isAsk(t)).length;
             const ask = tasks.filter(isAsk).length;
             const queued = tasks.filter((t) => t.status === 'queued').length;
@@ -356,9 +371,9 @@
         // 一个座位上的东西：窗台上和面板行首共用（同一只、同样大、同样的画法）
         function perch(t, { count = 0, markType } = {}) {
             let p;
-            if (t.kind === 'plugin') {
+            if (t.kind === 'plugin' || isNote(t)) {
                 p = h('span', 'nkh-perch nkh-perch--plugin');
-                p.appendChild(icon('puzzle'));
+                p.appendChild(icon((isNote(t) && t.icon) || 'puzzle'));
                 if (count > 1) p.appendChild(h('span', 'nkh-count', String(count)));
             } else {
                 p = h('span', 'nkh-perch');
@@ -473,11 +488,16 @@
             const cap = capacity();
             let shown = us, rest = [];
             if (us.length > cap) {
-                const asks = us.filter((u) => u.rank === 0);
-                const others = us.filter((u) => u.rank !== 0);
-                const keepN = Math.max(asks.length, cap - 1);
-                shown = asks.concat(others).slice(0, keepN);
-                rest = asks.concat(others).slice(keepN);
+                // 一句话总有座位：它只待几秒，收进「还有几件」里就看不到了
+                const asks = us.filter((u) => u.rank === 0), notes = us.filter((u) => isNote(u.tasks[0]));
+                const others = us.filter((u) => u.rank !== 0 && !isNote(u.tasks[0]));
+                const left = Math.max(0, cap - 1 - asks.length - notes.length);
+                // 它占掉座位时，刚办完的先坐（越晚办完的越先，早办完的那句已经说过了）：结果只说一次，没有座位就说不出来了
+                const doneAt = (u) => Math.max(0, ...u.tasks.map((t) => (t.status === 'done' ? t.endedAt || 1 : 0)));
+                const said = notes.length ? others.filter(doneAt).sort((a, b) => doneAt(b) - doneAt(a)) : [];
+                const seated = new Set(said.concat(others.filter((u) => !said.includes(u))).slice(0, left));
+                shown = asks.concat(others.filter((u) => seated.has(u)), notes);
+                rest = others.filter((u) => !seated.has(u));
             }
             // 窗台。键盘选中的那只猫：整排重建后按它是哪只重新选中（差事推送频繁时焦点不掉回页面）。
             // 按 unitKey 认：插件那只猫是一组插件，排头那件办完换了别的排头，还是同一只
@@ -538,8 +558,12 @@
             root.hidden = !st.tasks.length && !st.present && !st.bye;   // 没有差事时整个都不出现（最后一件刚没的那一下除外：先收起、再退场）
             layout(!!o.smooth);
             built = true;
+            if (wasHidden !== root.hidden) st.arriving = !root.hidden;
             syncBubble(!o.smooth);
-            if (wasHidden !== root.hidden) presence();
+            if (wasHidden !== root.hidden) {
+                presence();
+                if (st.arriving && !byeAnims.length) { st.arriving = false; syncBubble(true); }   // 没有露出来那一下可播
+            }
         }
         // 面板：标题、差事行、最下面一行。往上开时差事行倒过来排（最要紧的紧挨窗台，在最下面）；标题和最下面一行位置不变
         function buildPanel(us, keep) {
@@ -594,6 +618,7 @@
                 const r = h('div', 'nkh-row');
                 r.dataset.mk = 'row:' + t.id;   // 问答卡收掉时，它要放回这一行后面
                 r.dataset.status = t.status;
+                if (isNote(t)) { r.dataset.kind = 'notice'; r.dataset.long = String(t.title.length > 26); }
                 r.dataset.link = t.detail ? 'true' : 'false';
                 if (t.detail) {
                     r.tabIndex = 0;
@@ -936,20 +961,28 @@
             // ckey 里带上问话那一块是第几个：同一件差事又问了一句（哪怕字一样），气泡也认得是新的一问
             return { seat: s, key: seatKeyOf(s), type: 'ask', entry: e, ckey: ['ask', seatKeyOf(s), e ? e.key : '', e ? askNodeFor(e).dataset.serial : '', ''].join(':') };
         }
+        // 正说着一句话的那个座位。整个刚露出来时先等它坐稳；问话的输入框里正打着字时不抢气泡
+        function noteSeat() {
+            if (st.arriving || (bub.contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName))) return null;
+            return seats.find((x) => x.unit && isNote(x.unit.tasks[0]) && x.unit.tasks[0].speaking) || null;
+        }
         function bubbleWant() {
             if (!seats.length || root.hidden || standalone) return null;
             let s = null, why = 'ask';
             if (st.pinnedKey && (s = seatByKey(st.pinnedKey))) why = 'pin';
             else if (st.hoverKey && (s = seatByKey(st.hoverKey))) why = 'hover';
+            // 差事办完的那句排在一句话前面：它到点就没了；一句话让出气泡时不计时，等它说完再接着说完
             else if (st.say && (s = seatByKey(st.say.key))) why = 'say';
+            else if ((s = noteSeat())) why = 'note';
             else s = seats.find((x) => askOf(x)) || null;
             if (!s) return null;
             const t = s.unit && s.unit.tasks[0];
             let type = 'row';
             if (!s.unit) type = 'more';
+            else if (isNote(t)) type = 'note';   // 鼠标指着它时也是同一页：它自己冒出来的那个气泡不换样子
             else if (why === 'say') type = 'say';
             else if (askOf(s)) return askWant(s);
-            const ckey = [type, seatKeyOf(s), t ? t.status : '', type === 'say' ? st.say.text : '', type === 'more' ? s.more.length : '', t ? (t.doing || '') + '|' + (t.note || '') : ''].join(':');
+            const ckey = [type, seatKeyOf(s), t ? t.status : '', type === 'say' ? st.say.text : '', type === 'more' ? s.more.length : '', t ? (t.doing || '') + '|' + (t.note || '') : ''].concat(type === 'note' ? [t.title, t.when || ''] : []).join(':');
             return { seat: s, key: seatKeyOf(s), type, ckey };
         }
         function makePage(want) {
@@ -976,9 +1009,14 @@
             } else {
                 title = h('div', 'nkh-bubble__title');
                 title.appendChild(h('b', '', (en ? en.who : t.who) || W('pluginFallback')));
-                title.appendChild(document.createTextNode(` · ${en ? en.title : t.title}`));
+                title.appendChild(document.createTextNode(` · ${want.type === 'note' ? t.when || W('justNow') : en ? en.title : t.title}`));
                 el.appendChild(title);
-                if (want.type === 'say') el.appendChild(h('div', 'nkh-bubble__say', st.say.text));
+                if (want.type === 'note') {
+                    el.setAttribute('role', 'status');
+                    const words = h('div', 'nkh-bubble__say nkh-bubble__say--note', t.title);
+                    words.dataset.source = t.source;
+                    el.appendChild(words);
+                } else if (want.type === 'say') el.appendChild(h('div', 'nkh-bubble__say', st.say.text));
                 else {
                     w = cardWidth(en.key);
                     relocate(askNodeFor(en), el);
@@ -1266,6 +1304,8 @@
         wrap.addEventListener('pointermove', () => { if (st.open) st.overPanel = true; }, { passive: true });
         on(window, 'pointermove', () => { if (root.dataset.still) delete root.dataset.still; }, { passive: true });
         wrap.addEventListener('pointerleave', () => { if (!st.overPanel) return; st.overPanel = false; if (st.open) maybeReorder(); });
+        // 打完字离开了输入框：等着的那一句现在可以说了
+        bub.addEventListener('focusout', () => setTimeout(() => { if (!destroyed && noteSeat()) syncBubble(); }, 0));
         // 点别处、按 Esc：松开钉住的气泡
         on(document, 'pointerdown', (e) => {
             if (st.pinnedKey === null) return;
@@ -1511,6 +1551,7 @@
                 scrollHome();
             }
             if (!auto) {
+                st.peek = false;
                 st.wantOpen = target === 'open';
                 if (typeof options.onToggle === 'function') options.onToggle(target === 'open');
             }
@@ -2275,6 +2316,12 @@
         }
         // 最后一件差事也没了：窗台条收回星那里，星淡掉，然后整个不出现
         let byeAnims = [];
+        function asChosen() {
+            st.peek = false;
+            if (standalone || st.open === st.wantOpen) return;
+            st.open = st.wantOpen;
+            root.dataset.state = st.open ? 'open' : 'closed';
+        }
         function farewell() {
             const tk = tokens();
             const done = () => {
@@ -2283,7 +2330,7 @@
                 if (st.tasks.length || st.present) { build(); return; }   // 播的时候又来了差事：照常露出来
                 root.hidden = true;
                 // 退场时是自动收起的：下一批差事来时按用户自己选的开合出现
-                if (!standalone && st.open !== st.wantOpen) { st.open = st.wantOpen; root.dataset.state = st.open ? 'open' : 'closed'; }
+                asChosen();
                 presence();
             };
             if (noMotion() || host.style.display === 'none') { done(); return; }
@@ -2314,7 +2361,8 @@
                 [x.el].concat(x.tag ? [x.tag] : []).forEach((el) => byeAnims.push(el.animate([{ opacity: 0, transform: `translateY(${CAT / 3}px)` }, { opacity: 1, transform: 'none' }], { duration: tk.swap, easing: tk.glide, fill: 'backwards', delay: tk.bub * .6 + i * staggerFor(tk, seats.length) })));
             });
             const mine = byeAnims.slice();
-            Promise.all(mine.map((x) => x.finished)).then(() => { mine.forEach((x) => x.cancel()); byeAnims = byeAnims.filter((x) => mine.indexOf(x) < 0); }).catch(() => {});
+            const settled = () => { if (st.arriving && !destroyed) { st.arriving = false; syncBubble(); } };
+            Promise.all(mine.map((x) => x.finished)).then(() => { mine.forEach((x) => x.cancel()); byeAnims = byeAnims.filter((x) => mine.indexOf(x) < 0); }).then(settled, settled);
         }
         // root.hidden 变了：告诉调用方（外框跟着露出来 / 藏起来）
         function presence() {
@@ -2492,16 +2540,28 @@
             if (tr) { st.pending = next; return; }
             if (M && !instant) { M.next = next; return; }
             st.tasks = next.slice();
+            const notes = !standalone && !st.present && onlyNotes(st.tasks);
+            // 出来说一句的时候来了差事：照用户选的样子接下去（选的是展开就展开；同样不存、不改它）
+            if (st.peek && st.tasks.length && !notes) {
+                st.peek = false;
+                if (st.wantOpen && !st.open && !st.bye && !root.hidden) { build(); go('open', true); return; }
+            }
+            if (notes && (root.hidden || !built || (st.bye && !st.open))) { st.peek = true; st.open = false; root.dataset.state = 'closed'; }
             if (st.tasks.length && st.bye) {
                 // 正在退场时又来了差事：退场的那一下收掉，照常露出来。退场前的自动收起不算用户的选择：
                 // 用户选的是展开，就再展开回去（同样不存、不改它）
                 byeAnims.forEach((a) => a.cancel()); byeAnims = [];
                 st.bye = false;
                 build();
-                if (!standalone && st.wantOpen && !st.open && !tr) go('open', true);
+                if (!standalone && st.wantOpen && !st.open && !tr && !st.peek) go('open', true);
                 return;
             }
-            if (instant || !built || noMotion() || root.hidden || host.style.display === 'none') { st.bye = false; build(); return; }
+            if (instant || !built || noMotion() || root.hidden || host.style.display === 'none') {
+                st.bye = false;
+                build();
+                if (root.hidden && st.peek) asChosen();
+                return;
+            }
             rebuild();
         }
         function say(taskId, text) {
@@ -2524,6 +2584,7 @@
         function setOpen(want, instant) {
             if (standalone) return;
             st.wantOpen = want;
+            st.peek = false;
             if (want === st.open && !tr) return;
             if (instant || root.hidden || host.style.display === 'none' || noMotion()) {
                 if (tr) commit(tr.target === 'open' ? 'open' : 'closed');
@@ -2548,6 +2609,10 @@
             isOpen: () => (tr ? tr.target === 'open' : st.open),
             isMoving: () => !!tr,
             isShown: () => !root.hidden,
+            isHeld: () => (st.open ? st.overPanel : st.inZone || !!st.leaveTimer),
+            isSaying: (id, text) => !tr && (st.open
+                ? !st.contentMode && rows.some((r) => r.task.id === id && r.task.title === text)   // 列表先不换（等回答结果、输入法正在打字）时，新的一行还没画出来
+                : B.shown && B.key === 't:' + id),
             isReduced: () => noMotion(),
             answerStart, answerEnd,
             setPresence(v) {

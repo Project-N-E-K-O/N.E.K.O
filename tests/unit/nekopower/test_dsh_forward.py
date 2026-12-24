@@ -6,11 +6,12 @@ import asyncio
 import json
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from nekopower.dsh.forward import (
     ModelForwarder,
+    Took,
     follows_final_report,
     prepare_request,
     unsupported_reason,
@@ -255,7 +256,7 @@ def _sse(*chunks: dict[str, Any]) -> bytes:
 
 
 def _forwarder(handler: Any, usage: list[tuple[str, dict[str, Any]]]) -> ModelForwarder:
-    forwarder = ModelForwarder(lambda session_id, used: usage.append((session_id, used)), report_tool=REPORT, transport=httpx.MockTransport(handler))
+    forwarder = ModelForwarder(lambda session_id, used, _took: usage.append((session_id, used)), report_tool=REPORT, transport=httpx.MockTransport(handler))
     forwarder.bind(PROCESS, "slot-3", "commission-1", ModelConfig(model="real-model", base_url="http://model.test/v1", api_key="sk-real", auto_extra_body=False))
     return forwarder
 
@@ -304,6 +305,58 @@ async def test_usage_is_found_whatever_way_the_answer_is_cut_into_pieces() -> No
     await forwarder.aclose()
 
     assert asgi.body == stream and usage[0][1]["prompt_tokens"] == 5
+
+
+async def test_how_long_a_request_took_is_handed_on_and_when_the_model_began_to_write() -> None:
+    pieces = (
+        # The answer is open and nothing is written yet: a comment that keeps it open, and who answers.
+        b": still at it\n\n" + b'data: {"choices": [{"index": 0, "delta": {"role": "assistant", "name": "someone", "content": ""}}]}\n\n',
+        b'data: {"choices": [{"index": 0, "delta": {"reasoning_content": "hm"}}]}\n\n',
+        _sse({"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 1}}),
+    )
+
+    class Slow(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for piece in pieces:
+                yield piece
+                await asyncio.sleep(0.1)
+
+    took: list[Took] = []
+    whole = {"choices": [{"message": {"role": "assistant", "content": "hi"}}], "usage": {"prompt_tokens": 9, "completion_tokens": 2}}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["stream"]:
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Slow())
+        return httpx.Response(200, json=whole)
+
+    forwarder = ModelForwarder(lambda _session, _used, how_long: took.append(how_long), report_tool=REPORT, transport=httpx.MockTransport(handler))
+    forwarder.bind(PROCESS, "slot-3", "commission-1", ModelConfig(model="real-model", base_url="http://model.test/v1", api_key="k", auto_extra_body=False))
+    for streamed in (True, False):
+        payload = _payload()
+        if not streamed:
+            payload = {name: value for name, value in payload.items() if name != "stream_options"} | {"stream": False}
+        asgi = _Asgi()
+        await forwarder.serve(PROCESS, json.dumps(payload).encode(), asgi.receive, asgi.send)
+        assert asgi.status == 200
+    await forwarder.aclose()
+
+    # (A tenth of a second each, less what a coarse clock may take off.)
+    assert took[0].first_output_ms >= 70 and took[0].duration_ms - took[0].first_output_ms >= 70
+    # One that comes whole does not tell when it was begun.
+    assert took[1].first_output_ms is None and took[1].duration_ms >= 0
+
+
+async def test_an_answer_with_a_line_that_cannot_be_read_is_passed_back_and_counted_all_the_same() -> None:
+    # Nested deeper than a reader goes: what is only read to tell when the model began must not end the answer.
+    stream = b"data: " + b"[" * 200_000 + b"\n\n" + _sse({"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 1}})
+    usage: list[tuple[str, dict[str, Any]]] = []
+    forwarder = _forwarder(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=stream), usage)
+    asgi = _Asgi()
+
+    await forwarder.serve(PROCESS, json.dumps(_payload()).encode(), asgi.receive, asgi.send)
+    await forwarder.aclose()
+
+    assert asgi.body == stream and usage == [("commission-1", {"prompt_tokens": 5, "completion_tokens": 1})]
 
 
 class _ServerAsgi(_Asgi):
@@ -418,7 +471,7 @@ async def test_a_slot_is_one_processes_and_another_process_has_its_own_of_that_n
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_sse({"choices": [], "usage": {"prompt_tokens": 1}}))
 
     usage: list[tuple[str, dict[str, Any]]] = []
-    forwarder = ModelForwarder(lambda session_id, used: usage.append((session_id, used)), report_tool=REPORT, transport=httpx.MockTransport(handler))
+    forwarder = ModelForwarder(lambda session_id, used, _took: usage.append((session_id, used)), report_tool=REPORT, transport=httpx.MockTransport(handler))
     # Every dsh process numbers its slots from zero.
     forwarder.bind("process-a", "slot-0", "commission-a", ModelConfig(model="model-a", base_url="http://a.test/v1", api_key="key-a", auto_extra_body=False))
     forwarder.bind("process-b", "slot-0", "commission-b", ModelConfig(model="model-b", base_url="http://b.test/v1", api_key="key-b", auto_extra_body=False))
@@ -516,7 +569,7 @@ async def test_an_answer_cut_off_half_way_ends_the_stream_without_usage() -> Non
 
 def _learning_forwarder(handler: Any, learned: list[tuple[str, int, str]]) -> ModelForwarder:
     forwarder = ModelForwarder(
-        lambda session_id, used: None,
+        lambda session_id, used, _took: None,
         report_tool=REPORT,
         transport=httpx.MockTransport(handler),
         on_window=lambda session_id, model, tokens, said: learned.append((session_id, model.model, tokens, said)),
@@ -590,7 +643,7 @@ async def test_a_listener_that_fails_does_not_fail_the_request() -> None:
 
     refusal = {"error": {"message": "The maximum context length is 8192 tokens."}}
     forwarder = ModelForwarder(
-        lambda session_id, used: None,
+        lambda session_id, used, _took: None,
         report_tool=REPORT,
         transport=httpx.MockTransport(lambda request: httpx.Response(400, json=refusal)),
         on_window=broken,

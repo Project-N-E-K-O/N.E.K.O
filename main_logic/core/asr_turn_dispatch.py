@@ -12,7 +12,9 @@ from main_logic.voice_turn.transcript_admission import TranscriptDisposition
 import asyncio
 import json
 from dataclasses import replace
+from config.ws_events import WsEventType
 from main_logic.asr_client.lifecycle import VoiceLifecycleState
+from main_logic.turn_context import with_task_note
 from main_logic.voice_input import VoiceInputDispatchResult
 from main_logic.voice_input.activation import ActivationState
 from main_logic.voice_input.wake_word.transcript import correct_wake_name_prefix
@@ -303,7 +305,12 @@ async def _prepare_core_voice_turn(
                     session_ref=session_ref,
                 )
             return False
-        await self.handle_new_message()
+        record = self._core_multimodal_turns.get(external_turn_id)
+        if (record is not None and getattr(self, "_role_runtime", None) is not None
+                and callable(getattr(session_ref, "resident_turn_context_ids", None))):
+            await self.handle_new_message(asr_turn=record)
+        else:
+            await self.handle_new_message()
         if operation_is_current():
             preparation_succeeded = True
             _asr_facade.logger.info(
@@ -392,6 +399,7 @@ async def _submit_core_voice_turn(
         await self.ensure_tts_pipeline_alive()
     submit = getattr(session_ref, "submit_external_voice_turn", None)
     if callable(submit):
+        turn_context = with_task_note(self, turn_context, session_ref, text)
         if turn_context is not None and hasattr(session_ref, "resident_turn_context_ids"):
             await submit(text, turn_id=turn_id, turn_context=turn_context)
         else:
@@ -495,6 +503,22 @@ async def _dispatch_core_asr_transcript(
         transcript_kwargs["source_game_route_identity"] = (
             source_game_route_identity
         )
+        role_reader = None
+        role_owner = getattr(self, "_role_runtime", None)
+        if (
+            role_owner is not None
+            and session_ref is self.session
+            and callable(getattr(session_ref, "resident_turn_context_ids", None))
+            and role_owner.current()
+        ):
+            def on_role_advice(reader):
+                nonlocal role_reader
+                role_reader = reader
+
+            transcript_kwargs["on_role_advice"] = on_role_advice
+            if turn_record is not None and turn_record.speech_rotation is not None:
+                transcript_kwargs["role_speech_rotation"] = turn_record.speech_rotation
+
         accepted = await self.handle_input_transcript(
             event.text,
             **transcript_kwargs,
@@ -583,10 +607,7 @@ async def _dispatch_core_asr_transcript(
             send_json = getattr(websocket_ref, "send_json", None)
             if callable(send_json):
                 try:
-                    await send_json({
-                        "type": "user_transcript",
-                        "text": event.text.strip(),
-                    })
+                    await send_json(WsEventType.USER_TRANSCRIPT.frame(text=event.text.strip()))
                 except Exception:
                     _asr_facade.logger.warning(
                         "[%s] Offline VLM voice transcript delivery failed",
@@ -660,6 +681,15 @@ async def _dispatch_core_asr_transcript(
             if turn_context_job is not None and session_ref is not turn_context_job.session:
                 # Replacement session selected: excluding knowledge resident in the old session no longer applies.
                 turn_context = None
+            elif (
+                role_reader is not None
+                and session_ref is prepared_session_ref
+                and role_owner.current()
+            ):
+                # Reuse the accepted transcript's reader. Never prepare another turn.
+                from main_logic.role_runtime import expression
+
+                turn_context = expression.with_advice(turn_context, role_reader)
             if multimodal_turn is None:
                 await self._submit_core_voice_turn(
                     event.text,
@@ -862,11 +892,10 @@ async def _send_core_asr_preview(
         getattr(self, "current_speech_id", None)
         or f"asr-preview-{event.session_epoch}"
     )
-    payload = {
-        "type": "user_transcript_preview",
-        "text": event.text,
-        "turn_id": turn_id,
-    }
+    payload = WsEventType.USER_TRANSCRIPT_PREVIEW.frame(
+        text=event.text,
+        turn_id=turn_id,
+    )
     # ``turn_id`` stays the Core speech id (unchanged legacy field). The
     # ASR turn identity travels in its own key so the frontend compares
     # like with like; it is omitted while no turn is prepared, which keeps
@@ -968,12 +997,11 @@ async def _send_core_asr_preview_clear(self, turn_id: str) -> None:
         self._core_asr_preview_turn_token = None
     try:
         await send_json(
-            {
-                "type": "user_transcript_preview",
-                "text": "",
-                "turn_id": turn_id,
-                "asr_turn_id": turn_id,
-            }
+            WsEventType.USER_TRANSCRIPT_PREVIEW.frame(
+                text="",
+                turn_id=turn_id,
+                asr_turn_id=turn_id,
+            )
         )
     except Exception:
         _asr_facade.logger.debug(

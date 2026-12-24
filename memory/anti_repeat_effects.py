@@ -27,6 +27,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
+from memory.sidecar_store import (
+    CharacterSidecarStoreBase,
+    SidecarSingletonController,
+)
+from utils.character_memory import register_character_sidecar_lifecycle
 from utils.config_manager import get_config_manager
 from utils.file_utils import atomic_write_json
 from utils.logger_config import get_module_logger
@@ -629,25 +634,39 @@ def _summarize_effect_buckets(buckets: Iterable[dict[str, Any]]) -> dict[str, An
     }
 
 
-class AntiRepeatEffectStore:
+class AntiRepeatEffectStore(CharacterSidecarStoreBase):
     """Thread-safe daily aggregate store with ordered atomic snapshots."""
 
+    _sidecar_filename = _SIDECAR_FILENAME
+
     def __init__(self) -> None:
-        self._config_manager = get_config_manager()
-        self._cache: dict[str, dict[str, Any]] = {}
-        self._locks: dict[str, threading.Lock] = {}
-        self._write_locks: dict[str, threading.Lock] = {}
-        self._locks_guard = threading.Lock()
-        self._staged_seq: dict[str, int] = {}
-        self._written_seq: dict[str, int] = {}
-        # Names retired by ``evict_character``; see ``_write_file_path``.
-        self._retired: set[str] = set()
+        super().__init__(
+            filename=_SIDECAR_FILENAME,
+            config_manager=get_config_manager(),
+            log_prefix="[AntiRepeatEffects]",
+            logger_instance=logger,
+            pending_retirements_getter=lambda: _PENDING_RETIREMENTS,
+            writer=lambda p, d: atomic_write_json(
+                p, d, indent=2, ensure_ascii=False,
+            ),
+            name_resolver=_resolve_name,
+            asyncio_getter=lambda: asyncio,
+            detached_sync_fallback=True,
+            pop_cache_on_write_fence=True,
+            log_error_type_only=True,
+        )
         # Bumped whenever an identity is dropped from the cache. A sequence
         # fence cannot stand in for this: eviction fences to exactly the
         # sequence already staged, so "did the sequence advance" reads NO for
         # an eviction and a reset cannot tell it from a quiet window.
         self._evict_generation: dict[str, int] = {}
-        self._detached_flushes: set[asyncio.Task] = set()
+
+    def _format_refused_write_error(self, name: str) -> str:
+        return (
+            "anti-repeat sidecar refused the write: "
+            + name
+            + " is retired, write-fenced, or has no directory"
+        )
 
     def _existing_file_path(self, name: str) -> str | None:
         """The sidecar to READ, or ``None`` when it is not ours to read.
@@ -683,111 +702,6 @@ class AntiRepeatEffectStore:
         if os.path.islink(path):
             return None
         return path
-
-    def _write_file_path(self, name: str) -> str | None:
-        """Resolve the write target, or ``None`` for a retired identity.
-
-        The normal path stays identical to every sibling memory writer
-        (``facts.py``, ``event_log.py``, ``cursors.py``, ``anti_repeat.py`` …):
-        ``ensure_character_dir`` lazily creates ``memory/<name>/`` on first write,
-        because nothing creates it eagerly at character-creation time.
-
-        The exception is a name ``retire_character`` retired. Fencing alone only
-        covers snapshots staged *before* the eviction, so a decision
-        recorded while delete/rename was still in flight would call
-        ``ensure_character_dir`` and ``makedirs`` the directory back into
-        existence right after ``shutil.rmtree`` removed it — leaving an orphan
-        that makes ``character_memory_exists`` report the removed character
-        again.
-
-        A retired name may only write into a directory that already exists: it
-        never creates one. Inferring "the identity is live again" from directory
-        existence would be wrong, because ``delete_character_memory_storage``
-        retires *before* it removes the tree. A flush landing in that window
-        still sees the doomed directory, and lifting retirement there would
-        disarm the guard for every later flush -- exactly the resurrection this
-        exists to prevent. Only ``evict_character`` lifts it, and only callers
-        that KNOW an identity is live reach for it: a rename target and a
-        cloud-save import. Retiring those would be wrong in the other
-        direction -- an imported profile that ships no managed memory files has
-        no directory yet, and a retired name never creates one, so its
-        aggregates would keep failing to persist while the character is in
-        active use.
-
-        KNOWN, and held shut by the CALLERS rather than by this check: a
-        record made between the retirement and the ``rmtree`` reloads the old
-        identity into the cache, and if the directory is then recreated for a
-        different character of the same name, the next write carries that
-        data into it. Measured: it reproduces in all three stores, and once
-        it is on disk a later lift does not heal it -- eviction drops the
-        cache and the next write re-reads the poisoned file.
-
-        What stops it today is that every route which recreates the
-        directory lifts retirement first, and lifting goes through
-        ``_evict_unlocked``, which drops the cache: create
-        (``crud.py``), card import (``cards.py``), workshop sync
-        (``sync_cards.py``), rename (``character_memory.py``) and cloud
-        import (``cloudsave_runtime/operations.py``). Driving the real
-        create path through the scenario comes back clean; deleting that
-        one eviction line turns every clean scenario dirty.
-
-        So a NEW writer that creates ``memory/<name>/`` for a reused name
-        must lift retirement before it writes, not merely find the
-        directory present. That is not enforced here, and roughly fifteen
-        sibling writers call ``ensure_character_dir`` knowing nothing about
-        retirement.
-
-        Left as is deliberately. Both closures cost more than they buy:
-        refusing the write while retired stops the REUSED name's own
-        sidecars from persisting until a lift, and refusing only the reload
-        looks free at 0 of 289 tests but is not -- the flush writes the
-        whole payload, so a write after a blocked reload overwrites the
-        file with only what it staged. Measured on this store: three
-        accumulated records became one, where today they become four. That
-        is the rename window losing the source's history.
-        """
-        from memory import _is_within_memory_root, ensure_character_dir
-        from utils.character_memory import is_character_write_fenced
-
-        # Refused for the WHOLE of an operation that will create this
-        # directory partway through. Retirement below only declines to make
-        # one, so once a rename's merge has made it, a late write from the
-        # identity that used to own the name would land on the history just
-        # moved in -- and staging copies the whole payload, so it replaces
-        # it rather than adding to it.
-        if is_character_write_fenced(name):
-            return None
-
-        memory_dir = self._config_manager.memory_dir
-        character_dir = os.path.join(str(memory_dir), name)
-        if not _is_within_memory_root(str(memory_dir), name, character_dir):
-            # A historical unsafe name resolves outside its own directory:
-            # "." lands on the memory root itself and ".." escapes it
-            # entirely, so the sidecar would be written beside -- or above
-            # -- the whole memory tree. Refused for a LIVE name as well as a
-            # retired one, and refused BEFORE ensure_character_dir below can
-            # create anything.
-            return None
-        if name in self._retired:
-            if not os.path.isdir(character_dir):
-                return None
-            return os.path.join(character_dir, _SIDECAR_FILENAME)
-        return os.path.join(
-            ensure_character_dir(memory_dir, name),
-            _SIDECAR_FILENAME,
-        )
-
-    def _get_lock(self, name: str) -> threading.Lock:
-        if name not in self._locks:
-            with self._locks_guard:
-                self._locks.setdefault(name, threading.Lock())
-        return self._locks[name]
-
-    def _get_write_lock(self, name: str) -> threading.Lock:
-        if name not in self._write_locks:
-            with self._locks_guard:
-                self._write_locks.setdefault(name, threading.Lock())
-        return self._write_locks[name]
 
     @staticmethod
     def _normalize_payload(raw: Any, now: float) -> dict[str, Any]:
@@ -958,138 +872,13 @@ class AntiRepeatEffectStore:
         return changed
 
     def _stage_unlocked(self, name: str) -> tuple[str, dict[str, Any], int]:
-        seq = self._staged_seq.get(name, 0) + 1
-        self._staged_seq[name] = seq
+        seq = self._next_stage_seq_unlocked(name)
         # ``_copy_payload`` replaces a json.dumps/json.loads round trip that ran
         # on the event loop for every recorded decision and soft hint. See its
         # docstring for why the copy has to stay complete rather than sharing
         # the untouched sub-dicts.
         payload = _copy_payload(self._cache[name])
         return name, payload, seq
-
-    def _flush_snapshot(
-        self,
-        name: str,
-        payload: dict[str, Any],
-        seq: int,
-        *,
-        raise_on_error: bool = False,
-    ) -> None:
-        """Write one staged snapshot, best effort unless the caller says otherwise.
-
-        The write barrier has to be established INSIDE the critical section: a
-        cloud import replaces ``memory/<name>/`` wholesale, and a snapshot
-        staged before that replacement still carries ``seq > _written_seq``, so
-        evicting after the fact cannot stop it -- it would take the write lock,
-        pass the sequence check, and overwrite the imported file, which no
-        later fence can undo. ``cloudsave_writable_transaction`` is what stops
-        it: while the fence is closed it raises and this flush is skipped. Same
-        shape as ``memory/anti_repeat.py``.
-
-        Swallowing that rejection is deliberate, and so is NOT retrying it.
-        Staging copies the WHOLE payload rather than a delta
-        (``_stage_unlocked``), so the next staged write for this name carries
-        everything the rejected one carried -- measured: a rejected flush
-        leaves ``_written_seq`` behind, and the following flush brings the file
-        back to the cache exactly, pattern entries and response buckets
-        included. Retrying here would resurrect the pre-import snapshot the
-        barrier exists to reject; retrying from the import success path is
-        worse still, since that call site holds the process guard on the event
-        loop while the flush would run on a worker thread. A fence rejection
-        is therefore the same class of event as a full disk here: unflushed
-        until the next staged write, not lost.
-        """
-        try:
-            from utils.cloudsave_runtime import cloudsave_writable_transaction
-
-            with cloudsave_writable_transaction(
-                self._config_manager,
-                operation="save",
-                target=f"memory/{name}/{_SIDECAR_FILENAME}",
-            ):
-                with self._get_write_lock(name):
-                    if seq <= self._written_seq.get(name, 0):
-                        return
-                    target = self._write_file_path(name)
-                    if target is None:
-                        # Refused: the directory is gone (deleted or renamed
-                        # while this turn was in flight), or the name is
-                        # retired or write-fenced. Fence the sequence so later
-                        # snapshots do not retry into a removed identity, and
-                        # drop this one rather than recreating the directory.
-                        self._written_seq[name] = seq
-                        # And DROP the staged mutation, not just the write.
-                        #
-                        # Fencing the sequence alone left the refused record
-                        # sitting in ``_cache``. A writer that stages after the
-                        # target cache is reactivated but before the rename
-                        # fence comes off lands here; once the fence lifts, the
-                        # next legitimate decision snapshots that cache and
-                        # persists the previous owner's record under the
-                        # renamed-TO identity. The refusal has to invalidate,
-                        # or a rename silently mixes two characters' effects.
-                        #
-                        # Not ``_evict_unlocked``: that needs the data lock as
-                        # well, and every other caller takes the data lock
-                        # BEFORE the write lock. Reaching for it here -- inside
-                        # the write lock -- is the inversion. These are the
-                        # same dict operation ``_evict_unlocked`` uses for the
-                        # cache, and it is atomic on its own.
-                        #
-                        # ONLY when the LIFECYCLE FENCE is what refused, which
-                        # is the case where the record belongs to the identity
-                        # being renamed AWAY. The other refusals -- retirement,
-                        # a missing directory -- are still this character's own
-                        # records, and a retired character deliberately keeps
-                        # accumulating them in memory so the panel can still
-                        # answer for it. Popping on every refusal emptied that.
-                        #
-                        # And ONLY the cache. Raising ``_staged_seq`` the way a
-                        # full eviction does fences the writes that come AFTER
-                        # this one, so a name that becomes live again recorded
-                        # nothing.
-                        from utils.character_memory import (
-                            is_character_write_fenced,
-                        )
-
-                        if is_character_write_fenced(name):
-                            self._cache.pop(name, None)
-                        logger.debug(
-                            "[AntiRepeatEffects] skip save for removed character %s",
-                            name,
-                        )
-                        if raise_on_error:
-                            # A caller that asked to hear about failures has to
-                            # hear about THIS one. Returning quietly told the
-                            # reset route its cut was durable when nothing had
-                            # been written: the generation check passes, because
-                            # the retirement that caused the refusal bumped it
-                            # BEFORE the reset captured it, and the sequence
-                            # check passes because this fenced it above. The
-                            # user was told the statistics were cleared while
-                            # the file still held them, and a rolled-back delete
-                            # or rename would restore them.
-                            raise RuntimeError(
-                                "anti-repeat sidecar refused the write: "
-                                + name
-                                + " is retired, write-fenced, or has no directory"
-                            )
-                        return
-                    atomic_write_json(
-                        target,
-                        payload,
-                        indent=2,
-                        ensure_ascii=False,
-                    )
-                    self._written_seq[name] = seq
-        except Exception as exc:
-            logger.warning(
-                "[AntiRepeatEffects] save failed for %s: %s",
-                name,
-                type(exc).__name__,
-            )
-            if raise_on_error:
-                raise
 
     def _apply_decision(
         self,
@@ -1199,38 +988,6 @@ class AntiRepeatEffectStore:
     ) -> tuple[str, dict[str, Any], int]:
         """Count one session start that carried the habitual-phrase avoid list."""
         return self._stage_hint_counter(name, "phrase_hint_injected", now=now)
-
-    async def aflush_staged(
-        self,
-        staged: tuple[str, dict[str, Any], int] | None,
-    ) -> None:
-        if staged is None:
-            return
-        await asyncio.to_thread(self._flush_snapshot, *staged)
-
-    def flush_staged_detached(
-        self,
-        staged: tuple[str, dict[str, Any], int] | None,
-    ) -> None:
-        if staged is None:
-            return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            self._flush_snapshot(*staged)
-            return
-        task = loop.create_task(self.aflush_staged(staged))
-        self._detached_flushes.add(task)
-
-        def _done(finished: asyncio.Task) -> None:
-            self._detached_flushes.discard(finished)
-            if not finished.cancelled() and finished.exception() is not None:
-                logger.debug(
-                    "[AntiRepeatEffects] detached flush failed: %s",
-                    type(finished.exception()).__name__,
-                )
-
-        task.add_done_callback(_done)
 
     def record_decision(
         self,
@@ -1382,8 +1139,7 @@ class AntiRepeatEffectStore:
             timestamp = time.time()
             with self._get_lock(name):
                 cleared = _default_payload(timestamp)
-                seq = self._staged_seq.get(name, 0) + 1
-                self._staged_seq[name] = seq
+                seq = self._next_stage_seq_unlocked(name)
                 generation = self._evict_generation.get(name, 0)
                 staged = (name, _copy_payload(cleared), seq)
             self._flush_snapshot(*staged, raise_on_error=True)
@@ -1422,155 +1178,61 @@ class AntiRepeatEffectStore:
 
     def _evict_unlocked(self, name: str) -> None:
         self._evict_generation[name] = self._evict_generation.get(name, 0) + 1
-        fence = max(
-            self._staged_seq.get(name, 0),
-            self._written_seq.get(name, 0),
-        )
-        self._cache.pop(name, None)
-        self._staged_seq[name] = fence
-        self._written_seq[name] = fence
-
-    def evict_character(self, name: str) -> None:
-        """Forget a LIVE identity whose file changed underneath us.
-
-        Same contract as the sibling stores: a cloud-save import replaces
-        ``memory/<name>/`` wholesale, and the cache would otherwise shadow the
-        new contents and get flushed back over them. The sequence fence stops a
-        snapshot staged before the replacement from doing that.
-
-        This is also the explicit "the identity is live" event that lifts
-        retirement -- an imported or renamed-to name is a real character, and
-        leaving it retired would deny it the lazy directory creation every
-        sibling memory writer gets. Directory existence never lifts retirement;
-        only this call does.
-        """
-        name = _resolve_name(name)
-        with self._get_lock(name):
-            with self._get_write_lock(name):
-                self._evict_unlocked(name)
-                self._retired.discard(name)
-
-    def revive_character(self, name: str) -> None:
-        """Mark a name live again WITHOUT dropping its cache or fencing it.
-
-        The cloud APPLY never rewrites this sidecar -- it is not in
-        ``MANAGED_MEMORY_FILENAMES`` -- so the cache still matches the file and
-        evicting would only raise the sequence fence, silently discarding a
-        snapshot that was staged and not yet flushed. What such an import DOES
-        need is the retirement lifted: a name reused after an earlier delete
-        cannot create its directory until something says it is live again.
-        """
-        name = _resolve_name(name)
-        with self._get_lock(name):
-            with self._get_write_lock(name):
-                if name not in self._retired:
-                    # Live identity: the cloud apply never rewrites this
-                    # sidecar, so the cache matches the file and the sequence
-                    # fence must not move -- moving it discards a snapshot
-                    # staged and not yet flushed.
-                    return
-                # Retired: everything cached or staged under this name belongs
-                # to the identity that was deleted -- a decision recorded
-                # between the retire and the rmtree repopulates the cache from
-                # the still-present file. Dropping and fencing it loses nothing
-                # the reused name is entitled to, and keeping it would flush a
-                # deleted character's aggregates under the new one.
-                self._evict_unlocked(name)
-                self._retired.discard(name)
-
-    def retire_character(self, name: str) -> None:
-        """Forget one identity whose directory is being REMOVED, and fence it.
-
-        The sequence fence only covers snapshots staged BEFORE this call.
-        Retirement is what stops a decision recorded while the delete or
-        rename-away is still in flight from recreating the directory.
-        """
-        name = _resolve_name(name)
-        with self._get_lock(name):
-            with self._get_write_lock(name):
-                self._evict_unlocked(name)
-                self._retired.add(name)
+        super()._evict_unlocked(name)
 
 
 # A retirement recorded BEFORE the singleton exists must not be lost. Delete
 # and rename retire the identity and only then remove the tree, while the
-# singleton is built lazily on the first runtime event -- so a generation
-# already in flight could construct a fresh instance with an empty retirement
-# set, whose first flush calls ``ensure_character_dir`` and puts the deleted
-# directory straight back. Measured: retiring before construction recreated
-# ``memory/<name>/`` and its sidecar, retiring after did not.
+# singleton is built lazily on the first runtime event.
 _PENDING_RETIREMENTS: set[str] = set()
-
-
-def _record_pending_retirement(character_names, *, retired: bool):
-    """Update the pending set and return the singleton, under ONE lock.
-
-    The lock is _GLOBAL_LOCK, deliberately, and not a second lock of its own.
-    A builder that had copied the pending set but not yet published would
-    otherwise race a concurrent retire/revive: that caller reads ``None``,
-    returns early, and leaves its update only in the set the builder had
-    already copied -- so the published instance carries stale state, and a
-    delete can be resurrected or a live character blocked from creating
-    its directory. Sharing the lock makes both interleavings safe: either
-    the update lands before the copy, or it sees the published instance.
-    """
-    with _GLOBAL_LOCK:
-        for character_name in character_names:
-            if retired:
-                _PENDING_RETIREMENTS.add(character_name)
-            else:
-                # Eviction and revival both LIFT retirement, so they have
-                # to clear the pending record too -- otherwise a name
-                # retired and revived before construction would stay
-                # retired forever.
-                _PENDING_RETIREMENTS.discard(character_name)
-        return _GLOBAL_STORE
-
-
 _GLOBAL_STORE: Optional[AntiRepeatEffectStore] = None
 _GLOBAL_LOCK = threading.Lock()
 
 
-def get_anti_repeat_effect_store() -> AntiRepeatEffectStore:
+def _set_global_store(instance: AntiRepeatEffectStore) -> None:
     global _GLOBAL_STORE
-    if _GLOBAL_STORE is None:
-        with _GLOBAL_LOCK:
-            if _GLOBAL_STORE is None:
-                built = AntiRepeatEffectStore()
-                # Already under the lock, so read the set directly: a
-                # helper that re-acquired it would deadlock.
-                built._retired.update(_PENDING_RETIREMENTS)
-                _GLOBAL_STORE = built
-    return _GLOBAL_STORE
+    _GLOBAL_STORE = instance
+
+
+_SINGLETON = SidecarSingletonController(
+    factory=AntiRepeatEffectStore,
+    instance_getter=lambda: _GLOBAL_STORE,
+    instance_setter=_set_global_store,
+    pending_retirements_getter=lambda: _PENDING_RETIREMENTS,
+    lock_getter=lambda: _GLOBAL_LOCK,
+)
+
+
+def _record_pending_retirement(character_names, *, retired: bool):
+    """Update the pending set and return the singleton, under ONE lock."""
+    return _SINGLETON.record_pending_retirement(character_names, retired=retired)
+
+
+def get_anti_repeat_effect_store() -> AntiRepeatEffectStore:
+    return _SINGLETON.get_instance()
 
 
 def evict_cached_anti_repeat_effects(*character_names: str) -> None:
     """Evict loaded identities without creating the global store."""
-    names = list(dict.fromkeys(character_names))
-    store = _record_pending_retirement(names, retired=False)
-    if store is None:
-        return
-    for character_name in names:
-        store.evict_character(character_name)
+    _SINGLETON.evict(*character_names)
+
 
 def revive_cached_anti_repeat_effects(*character_names: str) -> None:
     """Lift retirement for live identities without touching their caches."""
-    names = list(dict.fromkeys(character_names))
-    store = _record_pending_retirement(names, retired=False)
-    if store is None:
-        return
-    for character_name in names:
-        store.revive_character(character_name)
+    _SINGLETON.revive(*character_names)
 
 
 def retire_cached_anti_repeat_effects(*character_names: str) -> None:
     """Retire identities whose directories are being removed."""
-    names = list(dict.fromkeys(character_names))
-    store = _record_pending_retirement(names, retired=True)
-    if store is None:
-        return
-    for character_name in names:
-        store.retire_character(character_name)
+    _SINGLETON.retire(*character_names)
+
+
+register_character_sidecar_lifecycle(
+    __name__,
+    evict=lambda *names: evict_cached_anti_repeat_effects(*names),
+    retire=lambda *names: retire_cached_anti_repeat_effects(*names),
+    revive=lambda *names: revive_cached_anti_repeat_effects(*names),
+)
 
 
 def record_anti_repeat_decision(

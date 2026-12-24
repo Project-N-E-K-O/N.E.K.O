@@ -1118,6 +1118,8 @@ class ChannelService:
                 summary=is_summary,
                 fallback=is_fallback,
                 fallback_model=str(getattr(getattr(model_cfg, "fallback_model", None), "model", "") or ""),
+                duration_ms=ev.get("duration_ms"),
+                first_output_ms=ev.get("first_output_ms"),
             )
             if is_first_counted_usage and turn_prefix_sig:
                 first_counted_usage_seen = True

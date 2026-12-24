@@ -17,14 +17,14 @@
 
 Covers four fixes in ``config/prompts/prompts_memory.py`` across all 8 locales:
 
-1. P-01: ``PINNED_FACT_RESOLVE_PROMPT`` preserves the Simplified-Chinese block
-   watermarks verbatim across every locale (including ``zh-TW``).
+1. P-01: ``PINNED_FACT_RESOLVE_PROMPT`` keeps its block delimiters in every
+   locale (including ``zh-TW``).
 2. P-02a: ``PERSONA_CORRECTION_PROMPT`` includes coarse ``high/medium/low``
    trust guidance in every locale, including ``zh-TW`` in Traditional Chinese.
 3. P-02b: ``FACT_EXTRACTION_AI_AWARE_PROMPT`` inlines the 1-10 importance
    rubric and relative-time ``event_when`` JSON schema in every locale (no
    dangling base-prompt reference), and pairs ``KNOWN_POOL`` delimiters in
-   below/above style while keeping the conversation watermark Simplified.
+   below/above style.
 4. P-02c: ``HISTORY_REVIEW_PROMPT`` in ``es`` and ``pt`` carries the full
    issue/point rules including the prior-memo retention and pronoun rule
    (matching ``MEMORY_MEMO_WITH_SUMMARY``) while preserving all ``%s`` and
@@ -52,7 +52,7 @@ _FORMAT_FIELD_RE = re.compile(r"(?<!\{)\{([A-Za-z_][A-Za-z0-9_]*)\}(?!\})")
 _PERCENT_S_RE = re.compile(r"%s")
 
 
-# ── P-01: PINNED_FACT_RESOLVE_PROMPT watermarks ─────────────────────
+# ── P-01: PINNED_FACT_RESOLVE_PROMPT delimiters ─────────────────────
 
 
 _ZONE_OPEN = "======以下为常驻区现有条目======"
@@ -184,12 +184,11 @@ def test_fact_extraction_ai_aware_uses_paired_known_pool_delimiters_and_watermar
     for legacy in _LEGACY_START_END_POOL_MARKERS:
         assert legacy not in text, (lang, legacy)
 
-    # Conversation watermark stays Simplified in every locale.
     assert text.count(_DIALOGUE_OPEN) == 1, lang
     assert text.count(_DIALOGUE_CLOSE) == 1, lang
     assert text.index(_DIALOGUE_OPEN) < text.index("{CONVERSATION}") < text.index(_DIALOGUE_CLOSE)
 
-    # Exactly two delimiter pairs: KNOWN_POOL (localized below/above) and CONVERSATION (watermark).
+    # Exactly two delimiter pairs: KNOWN_POOL and CONVERSATION.
     pairs = list(_pairs_in(text))
     assert len(pairs) == 2, (lang, pairs)
     assert all(same_family for _, _, same_family in pairs), (lang, pairs)
@@ -261,8 +260,8 @@ def test_history_review_prompt_preserves_placeholders_tags_and_watermarks(lang):
 @pytest.mark.parametrize(
     ("lang", "point3_tag", "forbid_delete_phrase", "pronoun_word"),
     [
-        ("es", "Punto3", "NO debes eliminarlo", "pronombres"),
-        ("pt", "Ponto3", "NÃO deve removê-lo", "pronomes"),
+        ("es", "Punto3", "NO debes eliminarlas", "pronombres"),
+        ("pt", "Ponto3", "NÃO deve removê-las", "pronomes"),
     ],
 )
 def test_history_review_es_pt_point3_protects_prior_memo_and_pronouns(

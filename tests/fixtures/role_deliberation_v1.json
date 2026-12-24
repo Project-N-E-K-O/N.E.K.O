@@ -1,0 +1,27 @@
+{
+  "question": "既想再玩一会，又不想让队友等，怎么选？",
+  "facts": [
+    {
+      "ref": "appointment",
+      "version": 2,
+      "value": "距约定还有 5 分钟"
+    },
+    {
+      "ref": "game_estimate",
+      "version": 5,
+      "value": "整局预计 12 分钟，练习可随时退出"
+    }
+  ],
+  "advice": {
+    "depends_on": [
+      "appointment",
+      "game_estimate"
+    ],
+    "judgment": "整局可能赶不上约定",
+    "suggestion": "可以短暂练习，留出赴约时间",
+    "tradeoff": "减少游戏时间，降低失约风险",
+    "conditions": "练习可随时退出且赴约时间充足",
+    "uncertainty": "整局只有估计时长",
+    "ask_user": "是否想改为练习？"
+  }
+}
