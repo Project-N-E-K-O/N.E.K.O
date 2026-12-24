@@ -1175,7 +1175,7 @@ class DshRuntime(AcpRuntime):
             slot=session.slot,
             briefed=session.briefed,
             previous=session.previous,
-            reported=session.reported,
+            reported=self._reported_note(session),
         )
         session.note_behind = False
 

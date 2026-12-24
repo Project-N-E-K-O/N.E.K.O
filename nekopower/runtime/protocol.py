@@ -287,6 +287,10 @@ class TaskAgentSpec(_Strict):
     # (``hand_to_partner``), by their runtimes; empty for a session that has
     # none, or that reaches them through the gateway.
     partners: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    # The commission the session is started for. A runtime that keeps something of a commission
+    # with the session tells by it whose that is: one that is taken up again may be opened once
+    # more (``opening``), where nothing of what was said is there. No model is told of it.
+    commission_id: str = Field(default="", exclude_if=lambda value: not value)
 
 
 # ---------------------------------------------------------------------------

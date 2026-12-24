@@ -341,7 +341,7 @@ async def test_what_was_done_before_outlasts_the_session_being_let_go_of(tmp_pat
         return {"ok": True}
 
     driver = dsh(HostCallbacks(report=report))
-    spec = make_spec(tmp_path)
+    spec = make_spec(tmp_path, commission_id="draw")
     await driver.started(spec)
     gate = tmp_path / "gate"
     await driver.runtime.prompt("s1", f'!until {gate}\n!host report {{"status": "ready", "summary": "drew it"}}')
@@ -352,7 +352,9 @@ async def test_what_was_done_before_outlasts_the_session_being_let_go_of(tmp_pat
     gate.touch()
     await driver.events.wait_ended("s1", 20)
     await driver.runtime.shutdown()
-    assert json.loads(Path(spec.session_dir, SESSION_FILE).read_text(encoding="utf-8"))["reported"] == {"summary": "drew it"}
+    assert json.loads(Path(spec.session_dir, SESSION_FILE).read_text(encoding="utf-8"))["reported"] == {
+        "summary": "drew it", "commission": "draw",
+    }
 
     assert (await driver.started(spec))["resumed"] is True
     await driver.run("s1", '!host report {"status": "ready", "summary": "in light blue"}')

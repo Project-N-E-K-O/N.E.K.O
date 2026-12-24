@@ -2199,6 +2199,7 @@ class SchedulingMixin:
             task_owner=task_owner,
             space_root=space_root,
             cache_supported=cache_supported,
+            commission_id=commission.id,
         )
 
     async def _outside_of(self, kept: Session) -> Any:

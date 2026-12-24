@@ -1093,6 +1093,14 @@ class AcpRuntime:
         session.note_behind = True
 
     @staticmethod
+    def _reported_note(session: AcpSession) -> dict[str, Any] | None:
+        """What the note says of what is kept so, and of which commission it is; None where nothing is."""
+        if session.reported is None:
+            return None
+        of = session.spec.commission_id
+        return {**session.reported, **({"commission": of} if of else {})}
+
+    @staticmethod
     def _last_words(session: AcpSession) -> dict[str, Any]:
         """Return what its end says of a run that is over (``EndedEvent``): its last reply, after what it reported done before that was not told since.
 
@@ -2169,9 +2177,10 @@ class AcpRuntime:
 
             # The commission under way goes on with what it took so far.
             session.meter = WorkMeter.from_json(known.get("work"))
-        if known is not None:
+        noted = known.get("reported") if known is not None else None
+        if isinstance(noted, dict) and noted.get("commission", "") == spec.commission_id:
             # Of the commission, which goes on here though the agent's session may be another now.
-            session.reported = _untold(known.get("reported"))
+            session.reported = _untold(noted)
         if resumed and known is not None:
             # (One begun anew was promised none of it.)
             session.owed = [
@@ -2236,7 +2245,7 @@ class AcpRuntime:
             **({"account": session.spec.account} if session.spec.account else {}),
             **({"work": took} if took is not None else {}),
             **({"late": late} if late else {}),
-            **({"reported": session.reported} if session.reported is not None else {}),
+            **({"reported": reported} if (reported := self._reported_note(session)) is not None else {}),
         }
 
     async def _note(self, session: AcpSession) -> None:
@@ -2525,8 +2534,11 @@ class AcpRuntime:
                     # would have this one's run on from the last one's.
                     session.last_message_id = ""
                     session.reply_open = False
-                    if any(isinstance(text, _Given) and text.opening for text in texts):
-                        # Of the commission before.
+                    if (session.turn or not session.spec.commission_id) and any(
+                        isinstance(text, _Given) and text.opening for text in texts
+                    ):
+                        # Of the commission before. (Not so as the first thing said since the session was
+                        # started for one: that may be opened again, and what is kept here is of it.)
                         self._keep_reported(session, None)
                     if session.reported is not None:
                         session.last_text = ""

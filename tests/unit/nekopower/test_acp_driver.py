@@ -948,9 +948,9 @@ async def _with_the_agent(driver: Any) -> None:
             await asyncio.sleep(0.01)
 
 
-async def _reported_with_more_waiting(tmp_path: Path, driver: Any, first: dict[str, Any], then: str) -> None:
+async def _reported_with_more_waiting(tmp_path: Path, driver: Any, first: dict[str, Any], then: str, **spec: Any) -> None:
     """A turn reports what ``first`` says once ``then`` was sent to the session, which is what its next turn is of."""
-    await driver.started(make_spec(tmp_path))
+    await driver.started(make_spec(tmp_path, **spec))
     gate = tmp_path / "gate"
     await driver.runtime.prompt("s1", f"!until {gate}\n!host report {json.dumps(first)}\n!say Have a look.")
     await _with_the_agent(driver)
@@ -1031,29 +1031,31 @@ async def test_what_was_done_before_outlasts_the_session_being_let_go_of(tmp_pat
     driver = agent(HostCallbacks(report=_reporting()[1]), FAKE_ACP_SESSIONS=sessions)
     await _reported_with_more_waiting(
         tmp_path, driver, {"status": "ready", "summary": "drew it", "artifacts": ["a.png"]}, '!host report {"status": "waiting", "summary": "which blue?"}',
+        commission_id="draw",
     )
     await driver.events.wait_ended("s1", 20)
 
-    async def let_go_and_taken_up() -> None:
+    async def let_go_and_taken_up(commission: str) -> None:
         position = len(driver.events.events)
         await driver.runtime.close("s1")
         await driver.events.wait_ended("s1", 20, start=position)
-        assert (await driver.started(make_spec(tmp_path)))["resumed"] is resumed
+        assert (await driver.started(make_spec(tmp_path, commission_id=commission)))["resumed"] is resumed
 
-    await let_go_and_taken_up()
-    await driver.run("s1", 'light blue\n!host report {"status": "ready", "summary": "in light blue"}')
+    await let_go_and_taken_up("draw")
+    # In a session that knows nothing of it the host opens it once more.
+    await driver.run("s1", 'light blue\n!host report {"status": "ready", "summary": "in light blue"}', opening=not resumed)
     assert _reports(driver)[2:] == [{"status": "ready", "summary": "drew it\n\nin light blue", "artifacts": ["a.png"]}]
-    # The next commission is told nothing of it, and it is gone from the note once that has opened.
-    await let_go_and_taken_up()
-    assert (await driver.run("s1", "!say Good night.", opening=True))["text"] == "Good night."
-    await let_go_and_taken_up()
-    assert (await driver.run("s1", "!say Good morning."))["text"] == "Good morning."
+    # Another commission is told nothing of it, whether or not it is opened, and it is gone from the note with that.
+    for commission, opening in (("greet", False), ("draw", True)):
+        await let_go_and_taken_up(commission)
+        assert (await driver.run("s1", "!say Good night.", opening=opening))["text"] == "Good night."
 
 
-async def test_what_a_commission_before_had_done_is_not_told_of_the_next(tmp_path: Path, agent) -> None:
+@pytest.mark.parametrize("commission", ["", "draw"])
+async def test_what_a_commission_before_had_done_is_not_told_of_the_next(tmp_path: Path, agent, commission: str) -> None:
     _seen, report = _reporting()
     driver = agent(HostCallbacks(report=report))
-    await _reported_with_more_waiting(tmp_path, driver, {"status": "ready", "summary": "drew it"}, "!fail out of sorts")
+    await _reported_with_more_waiting(tmp_path, driver, {"status": "ready", "summary": "drew it"}, "!fail out of sorts", commission_id=commission)
     await driver.events.wait_ended("s1", 20)
     position = len(driver.events.events)
     await driver.runtime.prompt("s1", '!host report {"status": "ready", "summary": "swept the floor"}', opening=True)
