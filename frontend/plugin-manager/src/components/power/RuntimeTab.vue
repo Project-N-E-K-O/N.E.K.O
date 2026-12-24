@@ -208,6 +208,7 @@ function choiceHint(item: RuntimeListing): string {
 }
 /** What a runtime does without asking first, which the one that comes with NekoPower asks about; empty where it asks about everything. */
 function unasked(item: RuntimeListing): string {
+  if (item.capabilities.tried === false) return t('power.runtime.choose.untried')
   const asks = item.capabilities.asks_before
   if (asks === 'every_tool') return ''
   return t(asks === 'none' ? 'power.runtime.choose.asksNothing' : 'power.runtime.choose.readsUnasked')

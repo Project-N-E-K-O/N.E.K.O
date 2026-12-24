@@ -2,7 +2,7 @@
   <aside class="rail nk-glass--sky" :class="{ 'rail--strip': strip }" :aria-label="t('shell.sessions')">
     <header class="rail__brand">
       <!-- The way back to the colony, from any conversation. -->
-      <button type="button" class="rail__home" :aria-label="t('shell.home')" :title="t('shell.home')" :aria-current="current ? undefined : 'page'" data-testid="to-colony" @click="emit('home')">
+      <button type="button" class="rail__home" :aria-label="t('shell.home')" :title="t('shell.home')" :aria-current="current || elsewhere ? undefined : 'page'" data-testid="to-colony" @click="emit('home')">
         <i class="nk-star nk-star--mark rail__star" aria-hidden="true" />
         <template v-if="!strip"><span class="rail__name">{{ tt('power.name') }}</span><span class="rail__page">{{ t('title') }}</span></template>
       </button>
@@ -35,6 +35,10 @@
       </TransitionGroup>
     </div>
 
+    <!-- What is not at work here: one quiet line, and a page of its own. -->
+    <button type="button" class="rail__else" :class="{ 'rail__else--strip': strip }" :aria-current="elsewhere ? 'page' : undefined" :aria-label="strip ? t('outside.title') : undefined" :title="strip ? t('outside.title') : undefined" data-testid="agency-elsewhere" @click="emit('elsewhere')">
+      <NekoIcon :icon="iconStack" :size="16" /><template v-if="!strip"><span>{{ t('outside.title') }}</span><NekoIcon :icon="iconChevRight" class="rail__go" /></template>
+    </button>
     <footer class="rail__foot">
       <button type="button" class="rail__link" :aria-label="strip ? t('shell.console') : undefined" :title="strip ? t('shell.console') : undefined" data-testid="agency-console" @click="emit('console')"><NekoIcon :icon="iconPanel" :size="16" /><span v-if="!strip">{{ t('shell.console') }}</span></button>
       <button type="button" class="rail__link" :aria-label="strip ? shelfWords : undefined" :title="strip ? shelfWords : undefined" :aria-pressed="shelf" data-testid="agency-archived" @click="toggleShelf"><NekoIcon :icon="shelf ? iconChevLeft : iconBox" :size="16" /><span v-if="!strip">{{ shelfWords }}</span></button>
@@ -45,7 +49,7 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { iconBox, iconChevDown, iconChevLeft, iconPanel, iconPlus, iconSearch } from 'virtual:neko-icons'
+import { iconBox, iconChevDown, iconChevLeft, iconChevRight, iconPanel, iconPlus, iconSearch, iconStack } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import FoldBox from './FoldBox.vue'
@@ -57,8 +61,8 @@ import { useAgencyStore } from '../store'
 import { useWords } from '../words'
 
 /** The familiars, down the left side: those that wait for the user on top, then project by project. */
-const props = defineProps<{ current: string | null; strip: boolean }>()
-const emit = defineEmits<{ open: [session: string]; home: []; summon: []; console: [] }>()
+const props = withDefaults(defineProps<{ current: string | null; strip: boolean; elsewhere?: boolean }>(), { elsewhere: false })
+const emit = defineEmits<{ open: [session: string]; home: []; summon: []; elsewhere: []; console: [] }>()
 const { t, n } = useWords()
 const { t: tt, te } = useI18n()
 const store = useAgencyStore()
@@ -157,6 +161,11 @@ button.rail__head:hover { color: var(--nk-hover-ink); }
 .rail__more { height: 30px; margin-left: 52px; padding: 0 12px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .rail__more:hover { color: var(--nk-hover-ink); }
 .rail__said { margin: 14px 12px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.rail__else { display: flex; flex: none; align-items: center; gap: 10px; height: 38px; margin: 0 12px; padding: 0 12px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); text-align: start; }
+.rail__else > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail__else:hover, .rail__else[aria-current="page"] { background: color-mix(in srgb, var(--nk-card) 60%, transparent); color: var(--nk-ink); }
+.rail__go { width: 12px; height: 12px; opacity: .7; }
+.rail__else--strip { justify-content: center; margin-inline: 6px; padding: 0; }
 .rail__foot { display: flex; flex: none; gap: 4px; padding: 8px 18px 14px; }
 .rail__link { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); }
 .rail__link:hover { background: color-mix(in srgb, var(--nk-card) 60%, transparent); color: var(--nk-hover-ink); }

@@ -41,7 +41,7 @@ export type StreamHandlers = { [K in keyof StreamEvents]: (event: StreamEvents[K
 }
 const RETRY_MS = 1500
 const RETRY_MOST_MS = 30_000
-const EVENTS = ['sessions', 'item', 'delta', 'ask', 'gap'] as const
+const EVENTS = ['sessions', 'item', 'delta', 'ask', 'outside', 'gap'] as const
 
 /** A connection, and the number of the last thing heard on it: the next one is asked to go on from there. */
 export interface Line { close: () => void; last: () => string }

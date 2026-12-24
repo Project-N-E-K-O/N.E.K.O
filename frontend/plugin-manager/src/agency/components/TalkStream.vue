@@ -22,7 +22,7 @@
             </span>
           </BriefBubble>
         </div>
-        <p v-if="ready && !turns.length && !waiting.length" class="stream__empty">{{ t('turn.nothingYet', { name: row.name }) }}</p>
+        <p v-if="ready && !turns.length && !waiting.length" class="stream__empty">{{ row.preset ? t('turn.nothingYet', { name: row.name }) : t('outside.talk.empty') }}</p>
       </div>
     </div>
     <p v-if="journal.failed.value && !ready" class="stream__empty stream__empty--bad" role="status">

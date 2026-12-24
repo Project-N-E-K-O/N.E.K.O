@@ -57,6 +57,8 @@ export interface RuntimeCapabilities {
   usage: 'full' | 'context' | 'none'
   asks_before: 'every_tool' | 'writes_and_commands' | 'none'
   model_route: 'host' | 'forwarded' | 'own'
+  /** It was seen at work on a real computer. Of one that was not, what it asks before is only what its papers say. */
+  tried?: boolean
 }
 
 export interface RuntimeListing {

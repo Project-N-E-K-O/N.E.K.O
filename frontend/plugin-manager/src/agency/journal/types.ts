@@ -10,6 +10,7 @@
  * later is larger, in one session and across all.
  */
 import type { BoardAsk } from '@/api/console'
+import type { OutsideEvent } from '../outside/types'
 
 // -- sessions ---------------------------------------------------------------------------------
 
@@ -297,6 +298,7 @@ export interface StreamEvents {
   item: EntryEvent
   delta: DeltaEvent
   ask: AskEvent
+  outside: OutsideEvent
   /** This connection missed something: what is shown is read anew. */
   gap: Record<string, never>
 }
@@ -317,6 +319,8 @@ export interface KindAbilities {
   usage: 'full' | 'context' | 'none'
   asks_before: 'every_tool' | 'writes_and_commands' | 'none'
   model_route: 'host' | 'forwarded' | 'own'
+  /** It was seen at work on a real computer. Of one that was not, what it asks before is only what its papers say. */
+  tried?: boolean
 }
 export interface KindListing {
   name: string

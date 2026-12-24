@@ -11,6 +11,7 @@ import type { Line } from './journal/client'
 import { openJournal } from './journal/journal'
 import type { Journal } from './journal/journal'
 import type { AskEvent, KindAbilities, SessionRow } from './journal/types'
+import { useOutsideStore } from './outside/store'
 import { HOLD_MS } from './sessions/groups'
 import { askEphemeralCommission, consoleErrorCode, redirectCommission, tellCommission } from '@/api/console'
 
@@ -42,6 +43,7 @@ export const useAgencyStore = defineStore('agency', () => {
   const rows = shallowReactive(new Map<string, SessionRow>())
   const loaded = ref(false)
   const failure = shallowRef<unknown>(null)
+  const outside = useOutsideStore()
   const live = ref(false)
   const abilities = shallowReactive(new Map<string, KindAbilities>())
   const journal = shallowRef<Journal | null>(null)
@@ -203,6 +205,10 @@ export const useAgencyStore = defineStore('agency', () => {
         if (journal.value?.session === session) journal.value.put(entry)
       },
       delta: (event) => { if (journal.value?.session === event.session) journal.value.add(event) },
+      outside: (event) => {
+        if ('listed' in event) outside.changed()
+        else if (journal.value?.session === event.session) void more(event.epoch)
+      },
       ask: (event) => {
         if (event.state === 'open') settled.delete(event.session)
         else settled.set(event.session, event)
@@ -232,6 +238,25 @@ export const useAgencyStore = defineStore('agency', () => {
     journal.value = null
     for (const id of [...held]) release(id)
   }
+  /** How often what is shown was written anew, where it is of another program. */
+  let epoch = 0
+  const again = ref(0)
+  /** What is shown has more to read. Written anew from its beginning, all that is here is of before. */
+  async function more(now: number) {
+    const at = journal.value
+    if (!at) return
+    if (now === epoch) {
+      if (!(await at.load())) poll()
+      return
+    }
+    epoch = now
+    at.close()
+    journal.value = openJournal(at.session, reconcile)
+    again.value += 1
+    if (!(await journal.value.load())) poll()
+  }
+  /** Whoever opens one of another program knows how often it was written anew by then. */
+  const asOf = (session: string, now: number) => { if (journal.value?.session === session) epoch = now }
   /** Show one session (null: none), and listen to what happens in it. */
   function show(session: string | null) {
     if ((journal.value?.session ?? null) === session) return
@@ -333,6 +358,6 @@ export const useAgencyStore = defineStore('agency', () => {
 
   return {
     rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, settled, abilitiesOf,
-    start, stop, show, loadSessions, say, takeBack, forget, seen,
+    again, asOf, start, stop, show, loadSessions, say, takeBack, forget, seen,
   }
 })

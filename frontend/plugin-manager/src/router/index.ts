@@ -18,6 +18,7 @@ const routes: RouteRecordRaw[] = [
     component: () => agency().then((pages) => pages.AgencyShell),
     children: [
       { path: '', name: 'Agency', component: () => agency().then((pages) => pages.AgencyHome) },
+      { path: 'elsewhere', name: 'AgencyElsewhere', component: () => agency().then((pages) => pages.ElsewherePage) },
       { path: 's/:session', name: 'AgencySession', component: () => agency().then((pages) => pages.AgencySession) },
       { path: ':pathMatch(.*)*', redirect: '/agency' },
     ],

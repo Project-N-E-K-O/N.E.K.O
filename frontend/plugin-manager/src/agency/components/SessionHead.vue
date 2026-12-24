@@ -4,11 +4,11 @@
       <template v-if="row.project"><span class="head__crumb">{{ row.project }}</span><NekoIcon :icon="iconChevRight" class="head__sep" /></template>
       <h1 class="head__title">{{ row.name }}</h1>
       <span class="head__kind" :style="{ color: kind.tag ? kindColor(row.runtime) : undefined }">{{ kind.short ?? t('kind.house') }}</span>
-      <span class="head__state"><span>{{ t(isStuck(row) ? 'status.stuck' : `status.${status}`) }}</span><span v-if="since" class="nk-num">{{ since }}</span></span>
+      <span v-if="row.preset" class="head__state"><span>{{ t(isStuck(row) ? 'status.stuck' : `status.${status}`) }}</span><span v-if="since" class="nk-num">{{ since }}</span></span>
     </template>
     <span class="head__tools">
-      <ActionMenu v-if="row" :items="menu" :label="t('shell.more')" testid="session-more" @select="emit('menu', $event)" />
-      <span v-if="row" class="head__gap" />
+      <ActionMenu v-if="row?.preset" :items="menu" :label="t('shell.more')" testid="session-more" @select="emit('menu', $event)" />
+      <span v-if="row?.preset" class="head__gap" />
       <WindowButtons />
     </span>
   </header>
