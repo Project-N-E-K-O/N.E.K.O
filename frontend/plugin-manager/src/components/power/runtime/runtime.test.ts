@@ -110,6 +110,14 @@ describe('the kinds in the console', () => {
     expect(text(document.querySelector('.kinds__who'))).toContain('还没请来')
     expect(text(document.querySelector('.kinds__her'))).toContain('新活先给家里的')
   })
+  it('promise nobody in its place where it is only not signed in to: that may come out with the work in hand', async () => {
+    vi.mocked(getRuntime).mockResolvedValue(view({ default: 'codebuddy' }))
+    show(RuntimeKinds)
+    await settle()
+    expect(text(document.querySelector('.kinds__who'))).toContain('要先登录')
+    expect(text(document.querySelector('.kinds__her'))).toContain('它来了，可还没登录')
+    expect(text(document.querySelector('.kinds__her'))).not.toContain('家里的')
+  })
   it('ask on while one is being fetched, and do not go back behind a change', async () => {
     vi.useFakeTimers()
     const coming = { rows: changed('dsh', { installed: false, installing: true }), dsh: { installed: false, downloading: true, downloaded_bytes: 9_850_000 } }

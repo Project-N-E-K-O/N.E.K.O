@@ -160,7 +160,13 @@ const groups = computed(() => {
     },
   ].filter((group) => group.lines.length)
 })
-const say = computed(() => t(!first.value || canCome(stateOf(first.value)) ? 'kinds.her.house' : 'kinds.runtime.meanwhile'))
+const say = computed(() => {
+  const state = first.value && stateOf(first.value)
+  if (!state || canCome(state)) return t('kinds.her.house')
+  // One that cannot be started is stood in for by the built-in one. One that is not signed in to may well
+  // take the work and only then say so: that work fails, and nobody takes it over.
+  return t(state === 'signin' ? 'kinds.her.signin' : 'kinds.runtime.meanwhile')
+})
 
 const choosing = ref(false)
 const swap = ref<HTMLElement | null>(null)
