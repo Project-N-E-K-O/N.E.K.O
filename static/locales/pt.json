@@ -5855,6 +5855,7 @@
                     "plugin_run": "executar o código do plugin {{detail}} que um familiar está escrevendo (verificar, iniciar ou recarregar)",
                     "plugin_dependencies": "instalar estes pacotes Python para um plugin que um familiar está escrevendo: {{detail}}",
                     "open_session_team": "deixar «{{by}}» formar uma equipe de {{count}} familiares para esta tarefa ({{detail}})",
+                    "open_partner": "deixar «{{by}}» pedir ajuda a {{partner}} nesta tarefa: {{detail}}",
                     "staffing_merge": "por proposta de «{{by}}», fundir «{{member}}» em «{{into}}», que fica com tudo o que ele fez: {{detail}}",
                     "staffing_retire": "por proposta de «{{by}}», aposentar «{{member}}» na biblioteca de familiares: {{detail}}",
                     "staffing_duty": "por proposta de «{{by}}», mudar o papel de «{{member}}» para {{role}}: {{detail}}",

@@ -50,6 +50,8 @@ logger = logging.getLogger(__name__)
 TRANSCRIPT_FILE = "transcript.jsonl"
 TRANSCRIPT_ARCHIVE_FILE = "transcript.jsonl.gz"
 TRANSCRIPT_FILES: tuple[str, str] = (TRANSCRIPT_FILE, TRANSCRIPT_ARCHIVE_FILE)
+# A copy of a transcript while it is being made (``runtime.fork``): left behind where the making was cut off.
+TRANSCRIPT_PARTIAL_FILE = f"{TRANSCRIPT_FILE}.partial"
 
 # Default upper bound when reading a compressed transcript into memory when no
 # tighter caller cap is given (64 MiB decompressed).

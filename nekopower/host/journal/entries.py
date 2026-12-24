@@ -78,6 +78,8 @@ _NOTICES: dict[str, tuple[str, str]] = {
     "lesson": ("lesson", "info"),
     "runtime_changed": ("runtime_changed", "info"),
 }
+# The notice that a task agent it started has handed back what it found or did.
+CHILD_RESULT = "child_result"
 # A child's state, by the status of the commission it was started for.
 _CHILD_STATE: dict[str, str] = {
     "queued": "working", "working": "working", "waiting_user": "waiting_user",
@@ -88,7 +90,7 @@ _ENDED = frozenset({"done", "failed", "cancelled", "blocked"})
 _OUTPUT_KEPT_MAX = 4 * 1024 * 1024
 # Calls an entry of their own tells of already: a report, and a lesson noted.
 _TOLD_OTHERWISE = frozenset({"report", "note_lesson"})
-# The tool one call of which starts several task agents.
+# The tool of the host's one call of which starts several task agents.
 _STARTS_SEVERAL = frozenset({"start_team"})
 _DENIED_MARKS = ("permission denied",)
 
@@ -344,8 +346,23 @@ class _Builder:
             if thought["turn"] == turn["id"] and thought["ended_at"] is None:
                 _bump(thought, row.rowid)
 
-    def _blocked_turn(self, row: Row, reason: str, code: str | None) -> None:
-        """A turn for a commission that could not get to work: with what it was given, ended at once."""
+    def _blocked_turn(self, row: Row, reason: str, code: str | None, more: Mapping[str, Any], at_work: bool) -> None:
+        """A turn for a commission that could not get to work: with what it was given, ended at once.
+
+        Of one that was ``at_work``, the turn that ended is what this is said
+        of. ``more`` goes with the code.
+        """
+        ended = self.last_turn
+        if at_work and self.turn is None and ended is not None:
+            ended.update({"end": "blocked", "reason": reason, **({"code": code} if code else {}), **more})
+            _bump(ended, row.rowid)
+            return
+        self._could_not_start(row, reason, code)
+        if self.last_turn is not None:
+            self.last_turn.update(more)
+
+    def _could_not_start(self, row: Row, reason: str, code: str | None) -> None:
+        """The turn of a commission that never got to work: the one that ended before it could, or one of its own."""
         unstarted = self.unstarted
         if self.turn is None and unstarted is not None and unstarted is self.last_turn:
             # It ended already, before it could start: this says why.
@@ -530,7 +547,10 @@ class _Builder:
 
     def _on_runtime_unavailable(self, row: Row, payload: Mapping[str, Any]) -> None:
         code = payload.get("code")
-        self._blocked_turn(row, str(payload.get("reason") or ""), code if isinstance(code, str) and code else None)
+        self._blocked_turn(
+            row, str(payload.get("reason") or ""), code if isinstance(code, str) and code else None,
+            {name: payload[name] for name in ("account", "resets_at") if name in payload}, payload.get("at_work") is True,
+        )
 
     def _on_ended(self, row: Row, payload: Mapping[str, Any]) -> None:
         reason = str(payload.get("reason") or "")
@@ -597,8 +617,9 @@ class _Builder:
         self.reply = None
         name = str(payload.get("tool_name") or "")
         call_id = str(payload.get("tool_call_id") or "")
-        kind = kinds.tool_kind(name, payload.get("tool_kind"))
         args = kinds.arguments(payload.get("args"))
+        reaches, given = kinds.reached(name, args)
+        kind = kinds.tool_kind(reaches, payload.get("tool_kind"))
         if name in _TOLD_OTHERWISE:
             # What ends it is of no entry either (a call's id may be given again).
             self.calls.pop(call_id, None)
@@ -632,14 +653,14 @@ class _Builder:
             tool_kind=kind,
             state="running",
             ended_at=None,
-            subject=str(payload.get("_subject") or "") or kinds.subject_of(kind, args, title=payload.get("title"), capability=capability),
+            subject=str(payload.get("_subject") or "") or kinds.subject_of(kind, given, title=None if reaches in kinds.PARTNER_TOOL_SCHEMAS else payload.get("title"), capability=capability),
             args=_preview(payload.get("args")),
             args_full=_full(self.facts.id, row.seq, "args", full.get("args")),
             result="",
             result_full=None,
             result_size=0,
         )
-        detail = str(payload.get("_detail") or "") or kinds.detail_of(kind, args, capability=capability)
+        detail = str(payload.get("_detail") or "") or kinds.detail_of(kind, given, capability=capability)
         if detail:
             entry["detail"] = detail
         if call_id:
@@ -701,9 +722,13 @@ class _Builder:
         _bump(call, row.rowid)
 
     @staticmethod
-    def _takes_child(entry: dict[str, Any]) -> bool:
+    def _starts_several(entry: dict[str, Any]) -> bool:
+        """Whether a call may start several task agents: a team, or a piece of code that calls the host's tools as often as it likes."""
+        return entry["tool"] in _STARTS_SEVERAL or entry["tool_kind"] != "agent"
+
+    def _takes_child(self, entry: dict[str, Any]) -> bool:
         """Whether one more task agent may be on a call: it has none yet, or starts several."""
-        return "child" not in entry or entry["tool"] in _STARTS_SEVERAL
+        return "child" not in entry or self._starts_several(entry)
 
     def _on_subagent_started(self, row: Row, payload: Mapping[str, Any]) -> None:
         call_id = str(payload.get("tool_call_id") or "")
@@ -740,7 +765,7 @@ class _Builder:
             }
             _bump(holder, child.rev)
         holder.setdefault("child", shown)
-        if holder["tool"] in _STARTS_SEVERAL:
+        if self._starts_several(holder):
             # A call that starts several: every one of them, the first first (``child`` is the first).
             holder.setdefault("children", []).append(shown)
         _bump(holder, row.rowid)
@@ -784,7 +809,13 @@ class _Builder:
             values["params"] = dict(payload["params"])
         if payload.get("detail"):
             values["detail"] = str(payload["detail"])
-        self._entry("notice", row, **values)
+        if values["code"] == CHILD_RESULT:
+            # (One that ended before it was started in any runtime is on record with none.)
+            values["params"]["runtime"] = values["params"].get("runtime") or "builtin"
+        entry = self._entry("notice", row, **values)
+        if values["code"] == CHILD_RESULT and self.turn is None:
+            # What it hands back begins the next turn.
+            self.waiting.append(entry)
 
     def _on_error(self, row: Row, payload: Mapping[str, Any]) -> None:
         if payload.get("command") == "redirect":

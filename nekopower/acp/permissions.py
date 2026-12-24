@@ -170,6 +170,12 @@ def _service_call(raw_input: Any) -> tuple[str, str, Any] | None:
     return server, tool, raw_input["arguments"]
 
 
+def given_to(facts: CallFacts) -> Any:
+    """Return what a call gives the tool it calls."""
+    called = _service_call(facts.raw_input)
+    return called[2] if called is not None else facts.raw_input
+
+
 def unsaid(facts: CallFacts) -> bool:
     """Whether a call was announced before what it is given is known: with nothing, or as a command without the command.
 
@@ -186,6 +192,12 @@ def unsaid(facts: CallFacts) -> bool:
 
 # What an agent's code calls its tools by (OpenCode): the service, then the tool.
 _CODE_CALL = re.compile(r"""\btools\s*(?:\.\s*(\w+)|\[\s*["']([^"']+)["']\s*\])\s*\.\s*(\w+)""")
+
+
+def calls_in_code(facts: CallFacts, service: str, tool: str) -> bool:
+    """Whether a call is of a piece of code that calls this tool of this service (OpenCode)."""
+    code = facts.raw_input.get("code") if isinstance(facts.raw_input, Mapping) else None
+    return isinstance(code, str) and any((call[1] or call[2], call[3]) == (service, tool) for call in _CODE_CALL.finditer(code))
 
 
 def _calls_only(code: str, service: str, tools: Collection[str]) -> bool:

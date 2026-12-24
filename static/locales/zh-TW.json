@@ -5855,6 +5855,7 @@
                     "plugin_run": "執行使魔寫的外掛 {{detail}} 的程式碼（檢查、啟動或重新載入）",
                     "plugin_dependencies": "為使魔寫的外掛安裝這些 Python 相依套件：{{detail}}",
                     "open_session_team": "「{{by}}」想組一支 {{count}} 隻使魔的隊伍來辦這件事（{{detail}}）",
+                    "open_partner": "「{{by}}」想請 {{partner}} 來幫忙辦這件事：{{detail}}",
                     "staffing_merge": "「{{by}}」提議把「{{member}}」併進「{{into}}」，由後者接手它的全部：{{detail}}",
                     "staffing_retire": "「{{by}}」提議讓「{{member}}」退下，進使魔庫：{{detail}}",
                     "staffing_duty": "「{{by}}」提議把「{{member}}」的職能改成{{role}}：{{detail}}",

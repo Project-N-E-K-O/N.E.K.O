@@ -1882,7 +1882,8 @@ class BillingUsageMixin:
         or ``{"standing": True}`` before a commission's opening is sent and
         before the first turn of a session it is gone on with: one the user
         allowed no more is stopped there, and not given a fresh allowance by
-        being opened again or taken up in a session begun anew.
+        being opened again or taken up in a session begun anew. (The answer to
+        that says what the user set the two limits to, ``limits``, where they did.)
         ``{"refused_turns": n, "inputs": the last text it was given}`` asks
         for nothing: it is told that the task agent ended so many turns in a
         row because something was not allowed (``_stuck_over_refusals``).
@@ -1910,7 +1911,8 @@ class BillingUsageMixin:
             return await self._wind_up_step(session, work=True)
         if work.get("standing") is True:
             # Opened, or gone on with in a session begun anew: nothing was refused of it.
-            return {"allow": True}
+            limits = await self._work_limits()
+            return {"allow": True, **({"limits": limits} if limits else {})}
         turns = work.get("refused_turns")
         if isinstance(turns, int) and not isinstance(turns, bool) and turns > 0:
             return await self._stuck_over_refusals(session, turns, work.get("inputs"))
@@ -1949,6 +1951,16 @@ class BillingUsageMixin:
         if not self._is_live_session(commission_id, session):
             return {"stop": True}
         return {"notice": TASK_AGENT_WORK_WIND_UP}
+
+    async def _work_limits(self) -> dict[str, int]:
+        """Return the limits of time and messages the user set, by name; what is not among them is the default."""
+        if self.work_limits_of is None:
+            return {}
+        try:
+            return await self.work_limits_of()
+        except Exception:  # noqa: BLE001 - the defaults hold, as with nothing set
+            logger.warning("reading the limits of time and messages the user set failed", exc_info=True)
+            return {}
 
     async def _stuck_over_refusals(self, session: _Session, turns: int, inputs: Any) -> dict[str, Any]:
         """Put a commission down as stuck whose task agent ended ``turns`` turns in a row over something not allowed.

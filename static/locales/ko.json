@@ -5855,6 +5855,7 @@
                     "plugin_run": "사역마가 작성 중인 플러그인 {{detail}}의 코드 실행(검사, 시작 또는 다시 로드)",
                     "plugin_dependencies": "사역마가 작성 중인 플러그인에 이 Python 패키지 설치: {{detail}}",
                     "open_session_team": "'{{by}}'가 사역마 {{count}}마리로 팀을 꾸려 이 일을 하기({{detail}})",
+                    "open_partner": "'{{by}}'가 {{partner}}에게 이 일을 도와 달라고 부르기: {{detail}}",
                     "staffing_merge": "'{{by}}'의 제안: '{{member}}'를 '{{into}}'에 합치고 모든 것을 넘겨받게 하기: {{detail}}",
                     "staffing_retire": "'{{by}}'의 제안: '{{member}}'를 물러나게 해 사역마 보관함에 넣기: {{detail}}",
                     "staffing_duty": "'{{by}}'의 제안: '{{member}}'의 역할을 {{role}}로 바꾸기: {{detail}}",

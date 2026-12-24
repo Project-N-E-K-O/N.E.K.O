@@ -46,6 +46,7 @@ EXPECTED_MIXIN_MODULES = frozenset({
     "idle_compact",
     "messaging",
     "opening",
+    "partner_work",
     "runtime_events",
     "scheduling",
     "steering",

@@ -5855,6 +5855,7 @@
                     "plugin_run": "使い魔が書いているプラグイン {{detail}} のコードの実行（チェック、起動または再読み込み）",
                     "plugin_dependencies": "使い魔が書いているプラグインにこれらの Python パッケージをインストールすること：{{detail}}",
                     "open_session_team": "「{{by}}」が使い魔 {{count}} 体のチームを組んでこの件に当たること（{{detail}}）",
+                    "open_partner": "「{{by}}」が {{partner}} に手伝いを頼むこと：{{detail}}",
                     "staffing_merge": "「{{by}}」の提案：「{{member}}」を「{{into}}」に統合し、すべてを引き継がせること：{{detail}}",
                     "staffing_retire": "「{{by}}」の提案：「{{member}}」を引退させて使い魔の書庫に入れること：{{detail}}",
                     "staffing_duty": "「{{by}}」の提案：「{{member}}」の役割を{{role}}に変えること：{{detail}}",

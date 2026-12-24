@@ -152,6 +152,7 @@ SHOWN_SESSION_COLUMNS: frozenset[str] = frozenset(
     {
         "name", "status", "kind", "project", "workdir", "runtime", "wanted_runtime", "title", "duty", "summary",
         "preset", "model_slot", "model_name", "model_ident", "model_set", "compacted_at", "seat",
+        "account", "partners",
     }
 )
 # The kinds her commissions of a project are worked on in, one after the other.
@@ -240,8 +241,11 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # 21: a session may be asked to run in one runtime by name; nobody asked that of
 # one of an earlier ledger. 22: a session has how far the user read its journal
 # (``read_cursor``), and a commission may be filed by the user in the agency
-# (source ``console``); nothing of an earlier ledger is rewritten for either.)
-_SCHEMA_VERSION = 22
+# (source ``console``); nothing of an earlier ledger is rewritten for either.
+# 23: a session has the account it works with in a runtime that is given some
+# (``account``), and the other runtimes its task agent may have work done in
+# (``partners``); one of an earlier ledger has neither.)
+_SCHEMA_VERSION = 23
 # The first version in which an inbound external message carries its own dispatch
 # state: the messages of a ledger of an earlier one are given theirs from
 # ``dispatch_pending`` and the approval records.
@@ -379,7 +383,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     model_set TEXT NOT NULL DEFAULT '',
     adhoc INTEGER NOT NULL DEFAULT 0,
     wanted_runtime TEXT NOT NULL DEFAULT '',
-    read_cursor INTEGER NOT NULL DEFAULT 0
+    read_cursor INTEGER NOT NULL DEFAULT 0,
+    account TEXT NOT NULL DEFAULT '',
+    partners TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sessions_by_name ON sessions (lanlan_name, name);
 CREATE INDEX IF NOT EXISTS sessions_by_project ON sessions (lanlan_name, project, kind);
@@ -929,6 +935,12 @@ class Session:
     # How far the user read the session's journal: the ``rowid`` of the latest row of
     # ``events`` an entry they saw is as new as. 0 for nothing read.
     read_cursor: int = 0
+    # The account it works with where its runtime is given some, by its id: the one it was
+    # opened with, or before that the one whoever made it named. "" where nobody named one
+    # and it was not opened yet, and for a runtime that is given none.
+    account: str = ""
+    # The other runtimes its task agent may have work done in, as JSON (``partners.py``).
+    partners: str = ""
 
     @property
     def tokens(self) -> int:
@@ -1052,6 +1064,8 @@ _ADDED_SESSION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("adhoc", "INTEGER NOT NULL DEFAULT 0"),
     ("wanted_runtime", "TEXT NOT NULL DEFAULT ''"),
     ("read_cursor", "INTEGER NOT NULL DEFAULT 0"),
+    ("account", "TEXT NOT NULL DEFAULT ''"),
+    ("partners", "TEXT NOT NULL DEFAULT ''"),
 )
 # The columns that say which model a session's task agent is sent to, other than whether it goes free.
 _MODEL_TEXT_COLUMNS: tuple[str, ...] = ("model_slot", "model_name", "model_ident", "model_fallback", "model_tier")
@@ -1718,6 +1732,8 @@ TREE_STATES_LEFT: frozenset[str] = frozenset({"held", "unlanded", "kept"})
 TREE_STATES_WAITING: frozenset[str] = frozenset({"held", "unlanded"})
 # Why a move is refused for that.
 WAITS_IN_TREE_REFUSAL = "its changes wait in a worktree for the user"
+# Why a move meant for one run of a commission is refused once that is not its run (``Ledger.transition``'s ``only_run``).
+ANOTHER_RUN_REFUSAL = "another run of it than the one that was meant"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1964,6 +1980,26 @@ class SchemaLifecycleMixin:
             except RuntimeError:
                 # The loop is closed: nobody is there to be told.
                 pass
+
+    def subscribe_moves(self, listener: Callable[[str, Session, Session], None]) -> None:
+        """Call ``listener(commission_id, was, now)`` on the event loop once a commission is on record as another session's.
+
+        ``was`` and ``now`` are the two sessions as they stood then. However it
+        came about (a copy that handed it back, a member merged into another),
+        once for each move, in their order; told as ``subscribe_rows`` tells:
+        after the transaction, before whoever wrote it goes on, and also where
+        they were cancelled meanwhile. What it raises is logged and dropped.
+        (Of ``run`` only: nothing written with ``run_sync`` moves one.)
+        """
+        self._moves_listeners.append(listener)
+
+    def _tell_moved(self, moved: list[tuple[str, Session, Session]]) -> None:
+        for listener in list(self._moves_listeners):
+            for commission_id, was, now in moved:
+                try:
+                    listener(commission_id, was, now)
+                except Exception:  # noqa: BLE001 - a listener must not undo or block a stored move
+                    logger.exception("a listener for moved commissions failed")
 
     def subscribe_notes(self, listener: Callable[[], None]) -> None:
         """Call ``listener()`` on the event loop whenever a note of one session for another is on record, or a time a commission set.
@@ -2467,14 +2503,23 @@ class SchemaLifecycleMixin:
                 raise RuntimeError("the ledger is closed")
             conn.execute("BEGIN IMMEDIATE")
             self._wrote_events = False
+            self._moved = []
             try:
                 result = work(conn)
                 conn.execute("COMMIT")
             except BaseException:
                 self._wrote_events = False
+                self._moved = []
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 raise
+            if self._moved:
+                moved, self._moved = self._moved, []
+                try:
+                    loop.call_soon_threadsafe(self._tell_moved, moved)
+                except RuntimeError:
+                    # The loop is closed: nobody is there to be told.
+                    pass
             if self._wrote_events:
                 self._wrote_events = False
                 self._tell_rows_written()
