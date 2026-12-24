@@ -623,6 +623,8 @@ class DshRuntime(AcpRuntime):
 
         assert isinstance(session, _Session)
         kind = update.get("sessionUpdate")
+        if kind == "tool_call":
+            self._heard(session, acts=True)
         if kind == "agent_message_chunk":
             content = update.get("content")
             text = str(content.get("text") or "") if isinstance(content, dict) and content.get("type") == "text" else ""
