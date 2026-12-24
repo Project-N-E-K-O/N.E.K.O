@@ -443,6 +443,13 @@ class RuntimeEventsMixin:
         if session is None:
             # Process-level messages, and events of sessions already released.
             return
+        if kind in ("context", "work"):
+            # For the board, and for what limits the work (``_work_so_far``). Put down before anything else
+            # looks at it: it is nothing the run says, and no sign that it is at work or took what it was sent.
+            # Each says how it stands in all: one that cannot be written is made up for by the next.
+            told = {key: value for key, value in self._compact(event).items() if key != "seq" and value is not None}
+            await self._journal_row(session, str(kind), told)
+            return
         if kind in ("text", "thinking", "tool_start", "usage", "ended", "error") and not (
             kind == "error" and event.get("command") == "start" and session.refused_runtime
         ):
@@ -569,13 +576,6 @@ class RuntimeEventsMixin:
             await self._on_taken(session, event)
             if taken_num is not None:
                 await self._note_space_delivered(session, number=taken_num)
-            return
-        if kind in ("context", "work"):
-            # For the board, and for what limits the work (``_work_so_far``): nothing the run says, so
-            # that what it says is not cut by it, and no sign of the run at work. Each says how it stands
-            # in all: one that cannot be written is made up for by the next.
-            told = {key: value for key, value in event.items() if key not in ("type", "session_id", "seq") and value is not None}
-            await self._journal_row(session, str(kind), told)
             return
         # A dsh device-view acknowledgement comes from a model step for this
         # commission. It can precede usage on a long opening prompt. Idle

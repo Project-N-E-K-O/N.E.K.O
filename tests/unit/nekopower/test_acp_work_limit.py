@@ -135,7 +135,7 @@ async def test_what_a_commission_took_is_handed_back_with_it_and_to_no_other(hos
     host, commission_id, session_id, release = await _at_work(hosts, tmp_path)
     manager = host.task_agents
     for told in ({"seconds": 60.0, "messages": 3, "seconds_allowed": None}, {"seconds": 90.5, "messages": 4, "messages_allowed": 64}):
-        manager._events.put_nowait({"type": "work", "session_id": session_id, "seq": 7, **told})
+        manager._on_runtime_event({"type": "work", "session_id": session_id, "seq": 7, **told})
     took = {"seconds": 90.5, "messages": 4, "messages_allowed": 64}
     # Its latest word, handled before the answer, and as it was told.
     assert await manager._cb_budget(session_id, {"work": {"standing": True}}) == {"allow": True, "took": took}
@@ -151,7 +151,7 @@ async def test_how_full_the_context_is_cuts_nothing_the_agent_says_and_begins_no
     session = manager._sessions[commission_id]
     session.text[:] = ["half a sen"]
     begun = session.turn_id
-    manager._events.put_nowait({"type": "context", "session_id": session_id, "seq": 7, "used": 12_797, "window": 258_400})
+    manager._on_runtime_event({"type": "context", "session_id": session_id, "seq": 7, "used": 12_797, "window": 258_400})
     await manager.settle()
     assert await host.ledger.last_event_of(commission_id, "context") == {"used": 12_797, "window": 258_400}
     assert session.text == ["half a sen"] and session.turn_id == begun

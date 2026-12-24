@@ -1088,6 +1088,54 @@ async def test_an_answer_sent_to_a_session_that_closes_before_taking_it_takes_it
     assert again.payload["resumed"] is True
 
 
+@pytest.mark.parametrize("said", [{"type": "context", "used": 9000, "window": 200_000}, {"type": "work", "seconds": 3.0, "messages": 1}], ids=["context", "work"])
+@pytest.mark.parametrize("closes", [False, True], ids=["as-its-status-is-written", "as-the-session-closes"])
+async def test_how_a_session_stands_is_no_sign_that_it_took_the_answer(hosts, tmp_path, said, closes):
+    """Told how full its context is, or how much work it took, just then: the answer is sent all the same, or told again."""
+    llm = ScriptedLLM(
+        [
+            _report("waiting", "Which folder holds the photos?"),
+            _report("ready", "sorted D:/Camera"),
+        ]
+    )
+    host = _host(hosts, tmp_path, llm)
+    receipt = await _dispatch(host, "sort the photos")
+    await wait_status(host, receipt.commission_id, "waiting_user")
+    await wait_until(lambda: _ended(host, receipt.commission_id), what="the asking run ending")
+    manager, runtime, transition = host.task_agents, host.task_agents._builtin_runtime, host.ledger.transition
+    prompt = runtime.prompt
+
+    async def tell() -> None:
+        manager._on_runtime_event({**said, "session_id": receipt.commission_id, "seq": 9})
+        await manager.settle()
+
+    async def transition_as_it_is_told(commission_id: str, status: str, **fields: Any) -> Any:
+        moved = await transition(commission_id, status, **fields)
+        if fields.get("reason") == "the user answered":
+            await tell()
+        return moved
+
+    async def lost(session_id: str, text: str, **_options: Any) -> None:
+        return None
+
+    if closes:
+        runtime.prompt = lost
+    else:
+        host.ledger.transition = transition_as_it_is_told
+    assert await host.answer(receipt.commission_id, "the photos are in D:/Camera") is True
+    if closes:
+        # The prompt never landed: told so as the session closes, and nothing else of it.
+        runtime.prompt = prompt
+        await tell()
+        await runtime.close(receipt.commission_id)
+
+    done = await wait_status(host, receipt.commission_id, "done")
+    assert done.result_summary == "sorted D:/Camera"
+    assert json.dumps(llm.requests[1], ensure_ascii=False).count("the photos are in D:/Camera") == 1
+    # Kept as it was told, without what the host notes on an event for itself.
+    assert await host.ledger.last_event_of(receipt.commission_id, said["type"]) == {key: value for key, value in said.items() if key != "type"}
+
+
 async def test_an_answer_whose_session_closes_while_its_status_is_written_takes_it_up_again(hosts, tmp_path):
     llm = ScriptedLLM(
         [

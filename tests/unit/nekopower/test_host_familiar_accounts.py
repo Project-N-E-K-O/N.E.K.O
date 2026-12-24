@@ -425,13 +425,13 @@ async def test_the_limits_of_work_are_set_each_by_itself_and_hold_for_what_begin
     seen: list[tuple[float, int]] = []
     from nekopower.acp.driver import AcpRuntime
 
-    begin = AcpRuntime._fresh_count
+    begin = AcpRuntime._count_from
 
-    def noted(self: Any, session: Any, **how: Any) -> None:
-        begin(self, session, **how)
+    def noted(self: Any, session: Any, standing: Any) -> None:
+        begin(self, session, standing)
         seen.append((session.meter.seconds_allowed, session.meter.messages_allowed))
 
-    monkeypatch.setattr(AcpRuntime, "_fresh_count", noted)
+    monkeypatch.setattr(AcpRuntime, "_count_from", noted)
     await _worked(host, session_id)
     assert seen == [(3600.0, 25)]
     # Back to the default, and only what was named.
