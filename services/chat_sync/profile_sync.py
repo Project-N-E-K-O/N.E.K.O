@@ -463,7 +463,7 @@ class DesktopProfileAdapter:
                 return export_profile(name, raw)
         if import_candidate is not None:
             # Check conflicts before requesting a grant. Recheck under the card lock at installation.
-            self._validate_import_target(characters, import_candidate)
+            await self._validate_import_target(characters, import_candidate)
             return None
         raise ValueError("chat_sync_character_not_found")
 
@@ -673,12 +673,16 @@ class DesktopProfileAdapter:
                 _host.clear_persona_runtime_unsynced(target["name"], unsynced_token)
         return True
 
-    @staticmethod
-    def _validate_import_target(characters, profile):
+    async def _validate_import_target(self, characters, profile):
+        from utils.character_memory import find_character_name_collision
+
         name = profile["name"]
         if _profile_name_invalid(name):
             raise ValueError("character_profile_name_invalid")
-        if name in characters.get("猫娘", {}):
+        catgirls = characters.get("猫娘", {})
+        if name in catgirls or await asyncio.to_thread(
+            find_character_name_collision, self.config, name, existing_names=catgirls,
+        ):
             raise ValueError("character_profile_name_conflict")
         if any(field["key"] in {"昵称", "档案名"} for field in profile["fields"]):
             raise ValueError("character_profile_unsupported_value")
@@ -702,7 +706,7 @@ class DesktopProfileAdapter:
                         set_reserved(raw, "default_prompt_version", default_version)
                         await commit(self.config.save_characters, characters)
                     return name, True
-            name = self._validate_import_target(characters, profile)
+            name = await self._validate_import_target(characters, profile)
             raw = copy.deepcopy(next(iter(DEFAULT_CHARACTER_TEMPLATE.values())))
             for key in list(raw):
                 if not key.startswith("_"):
