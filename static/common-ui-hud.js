@@ -657,8 +657,14 @@ function _renderAgentHudUiNoticePart(part, depth) {
                     : (v == null ? '' : v);
             });
         }
+        // 有的翻译函数会把参数填好，有的不填，留到下面补。参数的值里自己带着 {…}（比如任务标题）时，
+        // 先放一个记号，等下面那一遍换成原文，值里的 {…} 就不会被当成占位符。
+        const given = resolved ? Object.assign({}, resolved) : null;
+        Object.keys(given || {}).forEach(function (k) {
+            if (typeof given[k] === 'string' && given[k].includes('{')) given[k] = '\uE000' + k + '\uE000';
+        });
         const arg = resolved
-            ? Object.assign({}, resolved, { defaultValue: AGENT_HUD_MISSING_UI_NOTICE_SENTINEL })
+            ? Object.assign({}, given, { defaultValue: AGENT_HUD_MISSING_UI_NOTICE_SENTINEL })
             : AGENT_HUD_MISSING_UI_NOTICE_SENTINEL;
         let translated = '';
         try {
@@ -669,7 +675,7 @@ function _renderAgentHudUiNoticePart(part, depth) {
                 }
             }
             if (!translated && typeof window.t === 'function') {
-                const fromT = window.t(key, resolved ? Object.assign({}, resolved, { defaultValue: AGENT_HUD_MISSING_UI_NOTICE_SENTINEL }) : undefined);
+                const fromT = window.t(key, resolved ? arg : undefined);
                 if (typeof fromT === 'string' && fromT && fromT !== key && fromT !== AGENT_HUD_MISSING_UI_NOTICE_SENTINEL) {
                     translated = fromT;
                 }
@@ -679,8 +685,8 @@ function _renderAgentHudUiNoticePart(part, depth) {
         }
         if (translated) {
             if (resolved) {
-                translated = translated.replace(/\{\{([a-zA-Z0-9_]+)\}\}|\{([a-zA-Z0-9_]+)\}/g, function (match, dbl, sgl) {
-                    const name = dbl || sgl || '';
+                translated = translated.replace(/\{\{([a-zA-Z0-9_]+)\}\}|\{([a-zA-Z0-9_]+)\}|\uE000([a-zA-Z0-9_]+)\uE000/g, function (match, dbl, sgl, held) {
+                    const name = dbl || sgl || held || '';
                     return Object.prototype.hasOwnProperty.call(resolved, name)
                         ? (resolved[name] == null ? '' : String(resolved[name]))
                         : match;

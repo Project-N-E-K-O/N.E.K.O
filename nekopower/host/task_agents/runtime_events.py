@@ -52,6 +52,7 @@ from .types import (
     _SHUT_DOWN_REASON,
     _QUIET_FAILURES,
     _USAGE_REASON,
+    _WORK_REASON,
     _STILL_WORKING,
     _REPORT_TO_STATUS,
     _STATUS_TO_REPORT,
@@ -1522,10 +1523,12 @@ class RuntimeEventsMixin:
                     text, shown, ui_notice = event_text, None, None
                 else:
                     text, shown, ui_notice = await self._usage_stopped_notice(commission)
+                # As the notice is told: a runtime that counts no tokens is limited by time and messages.
+                counts_tokens = self._runtimes.capabilities(commission.runtime).usage == "full"
                 await self._end(
                     commission_id,
                     "blocked",
-                    reason=_USAGE_REASON,
+                    reason=_USAGE_REASON if counts_tokens else _WORK_REASON,
                     text=text,
                     shown=shown,
                     ui_notice=ui_notice,
