@@ -41,7 +41,8 @@ vi.mock('./summon/client', async (load) => ({ ...(await load<typeof import('./su
 vi.mock('./journal/client', async (load) => ({ ...(await load<typeof import('./journal/client')>()), getWhole: vi.fn(), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })),
   getSessions: vi.fn(async () => ({ sessions: [], next: null, cursor: 0 })), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [] })),
 }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+const went = vi.hoisted(() => vi.fn())
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: went }) }))
 
 const row = fixture.sessions[0] as unknown as SessionRow
 const ABLE = runtimes.runtimes[0]!.capabilities as KindAbilities
@@ -634,6 +635,27 @@ describe('a turn its sign-in stopped', () => {
     await pressed()
     expect(startCommission).toHaveBeenCalledOnce()
     unmount?.()
+  })
+  it('that may as well be the network says so, is simply tried again, and leads to where one signs in', async () => {
+    const either = stopped('account_or_network')
+    const said = told(either, { runtime: 'opencode' })
+    expect(said.words).toContain('它需要登录，或者连不上网')
+    expect(said.words).not.toContain('要重新登录')
+    expect(said.ways).toEqual(['trouble-act', 'trouble-signin'])
+    vi.mocked(checkAccount).mockClear()
+    expect(await carryOn(either, null)).toEqual({ waits: '', begun: 1 })
+    expect(checkAccount).not.toHaveBeenCalled()
+    const leads = (account: { id: string; name: string } | null) => {
+      const { host } = show(TurnTail, { view: stopped('account_or_network', { account }), row: { ...row, runtime: 'opencode' }, latest: true })
+      went.mockClear()
+      get(host, 'trouble-signin')!.click()
+      unmount?.()
+      return went.mock.calls[0]![0]
+    }
+    // Its page knows nothing against the one that was there before us, and would not say how to sign in; one of ours has that in its menu.
+    expect(leads({ id: 'own', name: '' })).toEqual({ name: 'AgencyKind', params: { kind: 'opencode' }, query: { signin: '1' } })
+    expect(leads(null)).toMatchObject({ query: { signin: '1' } })
+    expect(leads({ id: 'acc_1', name: 'x' })).toEqual({ name: 'AgencyKind', params: { kind: 'opencode' } })
   })
   it('is given to another once: not again while that is under way', async () => {
     const { host } = show(TurnTail, { view: stopped('account_quota', { resets_at: NOW + 3 * 3600 }), row: { ...row, runtime: 'codex' }, latest: true })

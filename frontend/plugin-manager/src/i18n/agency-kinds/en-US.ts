@@ -122,6 +122,7 @@ const messages: KindsMessages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: 'Its account has to be signed in to again', row: 'Account needs sign-in', how: 'Sign in, then come back and carry on' },
+    either: { what: 'It needs you to sign in, or it cannot reach the network', row: 'Sign-in or network', how: 'It cannot tell which. Carry on once you are online, and sign in if that does not help' },
     gone: { what: 'Its account was removed', row: 'Account was removed', how: 'You can summon another one and hand this over' },
     quota: { what: 'Its account has no quota left', row: 'No quota left', how: 'You can wait until the quota is back and carry on, or summon another one and hand this over' },
     which: 'It uses “{account}”', back: 'back {when}', signin: 'Sign in', carry: 'Carry on', another: 'Summon another',

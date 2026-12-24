@@ -14,7 +14,8 @@ import type { KindRow } from '../summon/kindRow'
 import { provideWords } from '../words'
 import KindPage from './KindPage.vue'
 
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => ({ query: {} }) }))
+const at_ = vi.hoisted(() => ({ query: {} as Record<string, string> }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => at_ }))
 // The menu is Element Plus's own, with a layer and timers; what it offers, and what is done with what it says, is ours.
 vi.mock('@/components/console/ActionMenu.vue', () => ({
   default: { props: ['items'], emits: ['select'], template: '<span><button v-for="item in items" type="button" :key="item.id" @click="$emit(\'select\', item.id)">{{ item.label }}</button></span>' },
@@ -64,6 +65,7 @@ const dialog = () => [...document.querySelectorAll<HTMLElement>('.el-overlay')].
 
 beforeEach(() => {
   vi.clearAllMocks()
+  at_.query = {}
   vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: ROWS })
   vi.mocked(readKind).mockImplementation(async (name) => ROWS.find((row) => row.name === name)!)
   vi.mocked(listAccounts).mockImplementation(async (name) => ({ accounts: structuredClone(ACCOUNTS[name] ?? []), default: 'own' }))
@@ -477,6 +479,24 @@ describe('the page of a kind', () => {
     vi.mocked(readKind).mockResolvedValue(codex)
     await press('bring-check')
     expect(checkAccount).toHaveBeenCalledWith('codex', 'own')
+  })
+  it('says how to sign in where one was sent here for that, though nothing is known against its sign-in, until it was looked at', async () => {
+    const here = { ...codex, installation: { path: null, install_help: null, sign_in: { command: 'opencode auth login', then: null } } }
+    vi.mocked(readKind).mockResolvedValue(here)
+    vi.mocked(askOwn).mockResolvedValue({ ...ACCOUNTS.codex![0]!, state: 'unknown' })
+    await show('codex')
+    expect(at('bring-signin')).toBeNull()
+    unmount!()
+    at_.query = { signin: '1' }
+    await show('codex')
+    expect(at('bring-signin')).not.toBeNull()
+    expect(document.querySelector('.bring__command')!.textContent).toBe('opencode auth login')
+    // One button stands out, and that is this one.
+    expect([...document.querySelectorAll<HTMLElement>('.kpage .nk-btn--primary')].map((each) => each.dataset.testid)).toEqual(['bring-signin'])
+    await press('bring-check')
+    expect(askOwn).toHaveBeenCalledWith('codex')
+    expect(at('bring-signin')).toBeNull()
+    expect(line('own')).not.toBeNull()
   })
   it('can be read again where it could not be read', async () => {
     vi.mocked(listKinds).mockRejectedValueOnce({ response: { status: 502 } })

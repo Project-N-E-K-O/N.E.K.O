@@ -122,6 +122,7 @@ const messages: KindsMessages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: '它的帳號要重新登入', row: '帳號要重新登入', how: '登好以後，回來接著辦' },
+    either: { what: '它需要登入，或者連不上網路', row: '要登入，或者沒網路', how: '它自己分不清是哪一種。網路通了可以接著辦，還不行再去登入' },
     gone: { what: '它的帳號已經刪了', row: '帳號已經刪了', how: '可以另請一隻，把這件事交給它' },
     quota: { what: '它的帳號額度用完了', row: '帳號額度用完了', how: '可以等額度回來接著辦，也可以另請一隻，把這件事交給它' },
     which: '用的是「{account}」', back: '{when}回來', signin: '去登入', carry: '接著辦', another: '另請一隻',

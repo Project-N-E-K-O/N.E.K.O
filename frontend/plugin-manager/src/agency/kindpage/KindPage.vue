@@ -11,7 +11,7 @@
             <section v-for="side in can" :key="side.title" :class="{ 'is-heed': side.heed }"><h2>{{ side.title }}</h2><ul><li v-for="one in side.lines" :key="one.words"><NekoIcon :icon="one.icon" :size="15" /><span>{{ one.words }}</span></li></ul></section>
           </div>
           <div v-if="canCome(state)" class="kpage__go">
-            <button type="button" class="nk-btn nk-btn--primary" data-testid="kind-summon" @click="emit('summon', row.name)"><span>{{ t('kinds.page.summon') }}</span></button>
+            <button type="button" class="nk-btn" :class="signsIn ? 'nk-btn--secondary' : 'nk-btn--primary'" data-testid="kind-summon" @click="emit('summon', row.name)"><span>{{ t('kinds.page.summon') }}</span></button>
             <span v-if="row.default" class="kpage__default"><i class="nk-star" />{{ t('kinds.page.isDefault') }}</span>
             <button v-else type="button" class="nk-btn nk-btn--ghost" :disabled="choosing" data-testid="kind-default" @click="makeDefault"><span>{{ t('kinds.page.makeDefault') }}</span></button>
           </div>
@@ -30,9 +30,9 @@
       </section>
       <div class="kpage__low">
         <div>
-          <template v-if="!canCome(state)">
-            <h2 class="kpage__title">{{ t(state === 'signin' ? 'kinds.bring.signinTitle' : 'kinds.bring.title') }}</h2>
-            <BringIn :key="row.name" :row="row" :looking="looking" @look="look" />
+          <template v-if="!canCome(state) || signsIn">
+            <h2 class="kpage__title">{{ t(state === 'signin' || signsIn ? 'kinds.bring.signinTitle' : 'kinds.bring.title') }}</h2>
+            <BringIn :key="row.name" :row="row" :looking="looking" :signin="signsIn" @look="look" />
           </template>
           <!-- Also where none of them holds: another may be signed in to again, or given a key. -->
           <AccountList v-if="row.accounts && (canCome(state) || state === 'signin') && accounts.length" class="kpage__accounts" :accounts="accounts" :ways="row.accounts" :asking="asking" :waiting="waiting" @add="desk!.start('add')" @act="act" />
@@ -89,16 +89,20 @@ const router = useRouter()
 const row = ref<KindRow | null>(null)
 const failure = ref<unknown>(null)
 const looking = ref(false)
+/** Sent here to sign in to it, by somebody it stopped who cannot tell whether that is what it needs. Until it was looked at once more. */
+const sent = ref(route.query.signin === '1')
+const signsIn = computed(() => sent.value && !!row.value?.installation?.sign_in && canCome(stateOf(row.value)))
 /** The list has all of it but where its program is, which is asked for by its name; the one of the house has no program. */
 async function look() {
   const name = props.kind
   looking.value = true
   try {
     // Signed in in a terminal: the host knows only once its program is asked.
-    if (row.value && stateOf(row.value) === 'signin') await askOwn(name).then((own) => { if (own && name === props.kind) take(own) })
+    if (row.value && (signsIn.value || stateOf(row.value) === 'signin')) await askOwn(name).then((own) => { if (own && name === props.kind) take(own) })
     const [list, one] = await Promise.all([listKinds(), name === 'builtin' ? null : readKind(name)])
     if (name !== props.kind) return
     const found = list.runtimes.find((each) => each.name === name)
+    if (row.value) sent.value = false
     row.value = found ? { ...found, ...one } : null
     failure.value = null
   } catch (error) {
@@ -206,7 +210,7 @@ const facts = computed(() => {
   ]
   return all.flatMap((fact) => (fact.value ? [{ ...fact, value: fact.value }] : []))
 })
-const say = computed(() => (!canCome(state.value) ? t(state.value === 'signin' ? 'kinds.her.signinHow' : isBroken(state.value) ? saidOfBroken(state.value) : 'kinds.her.bring') : accounts.value.some((each) => each.quota) ? t('kinds.her.page') : t('kinds.her.ready')))
+const say = computed(() => (!canCome(state.value) || signsIn.value ? t(state.value === 'signin' || signsIn.value ? 'kinds.her.signinHow' : isBroken(state.value) ? saidOfBroken(state.value) : 'kinds.her.bring') : accounts.value.some((each) => each.quota) ? t('kinds.her.page') : t('kinds.her.ready')))
 /** What it is like on one side, what the user should know before trusting it on the other: the same few that are a warning when it is summoned. */
 const can = computed(() => {
   const able = row.value!.capabilities as KindRow['capabilities'] & { images: boolean; resume: boolean }

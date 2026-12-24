@@ -31,7 +31,7 @@ import { useFetching } from './fetching'
  * command that signs in to it. That one is the user's own to run: their sign-in is not ours to touch.
  * One that is ours to fetch has a single step, and says how far it is.
  */
-const props = defineProps<{ row: KindRow; looking?: boolean }>()
+const props = defineProps<{ row: KindRow; looking?: boolean; /** It is to be signed in to, though nothing is known against its sign-in. */ signin?: boolean }>()
 const emit = defineEmits<{ look: [] }>()
 const { t } = useWords()
 const { t: tt } = useI18n()
@@ -59,7 +59,7 @@ const steps = computed(() => fetching ? [{
   },
   { id: 'check', title: t('kinds.bring.check'), about: t('kinds.bring.checkHow'), does: t('kinds.bring.look'), icon: iconCheck, command: '' },
 ].filter((step) => !('skip' in step && step.skip)))
-const now = computed(() => (state.value === 'signin' ? 1 : 0))
+const now = computed(() => (state.value === 'signin' || props.signin ? 1 : 0))
 
 function go(step: string) {
   if (step === 'fetch') return fetching!.start()

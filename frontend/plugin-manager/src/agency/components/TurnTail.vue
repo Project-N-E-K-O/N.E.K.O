@@ -105,7 +105,8 @@ function ofAccount(): Trouble | null {
   const house = stop === 'gone' && stuck.value?.builtin ? [{ id: 'house' as const, word: t('trouble.useHouse') }] : []
   return {
     kind: 'account', what: t(`kinds.stuck.${stop}.what`), why: [which, back].filter(Boolean).join(' · '), how: t(`kinds.stuck.${stop}.how`),
-    acts: stop === 'login' ? [{ id: 'signin', word: t('kinds.stuck.signin'), main: true }, ...carry] : [...carry, ...another, ...house],
+    acts: stop === 'login' ? [{ id: 'signin', word: t('kinds.stuck.signin'), main: true }, ...carry]
+      : stop === 'either' ? [...carry.map((one) => ({ ...one, main: true })), { id: 'signin', word: t('kinds.stuck.signin') }] : [...carry, ...another, ...house],
   }
 }
 const trouble = computed((): Trouble | null => {
@@ -132,6 +133,8 @@ let pressed = false
 /** Its program is asked first, which uses nothing up: the user may have signed in meanwhile, or there may be something left again before its time. */
 async function stillStopped(): Promise<string> {
   const { stop, kind, account, back } = stopped.value!
+  // Nobody can say: it is tried, and says so again.
+  if (stop === 'either') return ''
   const read = account ? await checkAccount(kind, account.id).then((answer) => answer.account, () => null) : null
   if (stop === 'login') return read && read.state !== 'ok' && read.state !== 'unknown' ? t('kinds.stuck.notSignedIn') : ''
   const spent = read && spentUntil(read)
@@ -145,7 +148,11 @@ async function stillStopped(): Promise<string> {
 async function act(what: Trouble['acts'][number]['id']) {
   if (busy.value) return
   const { row } = props
-  if (what === 'signin') return void router.push({ name: 'AgencyKind', params: { kind: stopped.value!.kind } })
+  if (what === 'signin') {
+    const { kind, stop, account } = stopped.value!
+    // Of the sign-in that was there before us nothing is known to be wrong then: that it is to be signed in to is said along.
+    return void router.push({ name: 'AgencyKind', params: { kind }, ...(stop === 'either' && (account?.id ?? 'own') === 'own' ? { query: { signin: '1' } } : {}) })
+  }
   if (what === 'another') {
     const { kind, stop, account, back } = stopped.value!
     store.handing = { session: row.id, kind, text: asked.value, workdir: row.workdir ?? '', spent: stop === 'quota' && account ? { id: account.id, at: back, since: stoppedAt.value } : null }

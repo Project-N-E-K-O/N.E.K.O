@@ -123,6 +123,7 @@ const messages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: '它的账号要重新登录', row: '账号要重新登录', how: '登好以后，回来接着办' },
+    either: { what: '它需要登录，或者连不上网', row: '要登录，或者没网', how: '它自己分不清是哪一种。网通了可以接着办，还不行再去登录' },
     gone: { what: '它的账号已经删了', row: '账号已经删了', how: '可以另请一只，把这件事交给它' },
     quota: { what: '它的账号额度用完了', row: '账号额度用完了', how: '可以等额度回来接着办，也可以另请一只，把这件事交给它' },
     which: '用的是「{account}」', back: '{when}回来', signin: '去登录', carry: '接着办', another: '另请一只',

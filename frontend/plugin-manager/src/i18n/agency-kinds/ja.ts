@@ -122,6 +122,7 @@ const messages: KindsMessages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: 'アカウントの再ログインが必要です', row: '再ログインが必要', how: 'ログインしたら、戻って続けられます' },
+    either: { what: 'ログインが必要か、ネットワークにつながっていません', row: 'ログインか接続の問題', how: 'どちらなのかは見分けられません。つながったら続けて、それでもだめならログインしてください' },
     gone: { what: '使っていたアカウントが削除されました', row: 'アカウントが削除済み', how: '別の子を呼んで、この用事を任せられます' },
     quota: { what: 'アカウントの利用枠を使い切りました', row: '利用枠を使い切り', how: '利用枠が戻るのを待って続けるか、別の子を呼んでこの用事を任せられます' },
     which: '使っているのは「{account}」', back: '{when}に戻ります', signin: 'ログインする', carry: '続ける', another: '別の子を呼ぶ',

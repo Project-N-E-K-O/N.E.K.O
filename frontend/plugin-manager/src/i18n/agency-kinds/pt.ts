@@ -122,6 +122,7 @@ const messages: KindsMessages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: 'É preciso fazer login de novo na conta dele', row: 'Falta login na conta', how: 'Faça login e volte para continuar' },
+    either: { what: 'É preciso entrar na conta, ou ele está sem conexão com a rede', row: 'Login ou rede', how: 'Ele não distingue qual dos dois. Continue quando houver conexão e, se não bastar, faça login' },
     gone: { what: 'A conta dele foi excluída', row: 'Conta excluída', how: 'Você pode invocar outro e passar isto para ele' },
     quota: { what: 'A cota da conta dele acabou', row: 'Cota da conta esgotada', how: 'Você pode esperar a cota voltar e continuar, ou invocar outro e passar isto para ele' },
     which: 'Usa “{account}”', back: 'volta {when}', signin: 'Fazer login', carry: 'Continuar', another: 'Invocar outro',
