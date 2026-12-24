@@ -904,6 +904,19 @@ def test_one_that_ends_in_half_a_line_is_as_old_as_what_was_brought_on_to_it(tmp
         assert (said, at) == ([b"1", b"2"], later if what == "brought on" else earlier)
 
 
+def test_what_two_files_of_these_names_had_before_is_not_taken_for_what_they_have(tmp_path):
+    """What was put aside is removed by the user, and the next is called the same."""
+    from nekopower.outside import sharing
+
+    mine, shared = tmp_path / "projects.parting", tmp_path / "projects"
+    for text, differing in (("1\n", []), ("2\n", ["s.jsonl"])):
+        write(mine / "s.jsonl", text)
+        write(shared / "s.jsonl", "1\n")
+        for folder in (mine, shared):
+            os.utime(folder / "s.jsonl", (1_800_000_000, 1_800_000_000))
+        assert sharing._copy_in(mine, shared) == differing
+
+
 def test_a_file_that_does_not_go_by_lines_is_brought_on_whole(tmp_path):
     own, home = tmp_path / "own", tmp_path / "acc"
     write(own / "plans" / "p.md", "# Plan\n")

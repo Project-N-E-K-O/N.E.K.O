@@ -249,6 +249,8 @@ def _copy_in(
     whoever is to know of it also where the rest cannot be gone through.
     """
     differing = differing if differing is not None else []
+    # It remembers what it found of two names, for as long as neither has another size or time. A folder may be gone since, and its name another's.
+    filecmp.clear_cache()
     for here, _folders, files in _walk(source):
         there = target / here.relative_to(source)
         there.mkdir(parents=True, exist_ok=True)
