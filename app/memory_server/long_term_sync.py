@@ -1325,6 +1325,12 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             # index commits. Repair from current views without replacing them.
             with runtime.fact_store._get_lock(name):
                 _replace_fact_index(name, read_views(Path(runtime._config_manager.memory_dir) / name))
+            try:
+                # Or before its backup was counted as used.
+                from memory.analytics.snapshots import count_sync_backups_as_used
+                count_sync_backups_as_used(name, memory_dir=Path(runtime._config_manager.memory_dir))
+            except OSError as error:
+                logger.debug('[LongTermSync] %s: sync backup mark kept: %s', name, error)
             return True
         if own is not None:
             # The published revision is a snapshot this device uploaded and never saw

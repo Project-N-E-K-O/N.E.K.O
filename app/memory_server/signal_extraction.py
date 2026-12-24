@@ -515,9 +515,9 @@ def _hold_window(name: str, start: datetime, turns: int) -> None:
         # Only this device reads the character's own lines, so B
         # must not start from A's last message after the wait either.
         state['last_b_check_ts'] = start - _path_b_cold_lookback()
-    if datetime.now() - start > _path_b_cold_lookback():
-        # Further back than B would reach after a restart, so it does not wait for its turn.
-        state['b_follows_backlog'] = True
+    # B reads this window together with A. Waiting for its ordinary turn, it would hold its
+    # part in memory only, until the user has talked some more.
+    state['b_follows_backlog'] = True
     state['unread'] = True
 
 

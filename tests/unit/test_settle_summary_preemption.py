@@ -1470,6 +1470,24 @@ async def test_an_unreadable_cursor_file_is_neither_trusted_nor_overwritten(back
 
 
 @pytest.mark.asyncio
+async def test_a_short_wait_leaves_nothing_of_hers_in_memory_only(backlog):
+    from datetime import datetime, timedelta
+
+    w = backlog
+    # The whole chat fits one page and is minutes old, so neither its age nor its length makes B follow.
+    begun = datetime.now() - timedelta(minutes=8)
+    w.rows[:] = [(begun + timedelta(minutes=index // 2), *row[1:]) for index, row in enumerate(w.rows[:3])]
+    w.signals._signal_check_state[w.name] = {
+        "turns_since": 2, "last_check_ts": (begun - timedelta(minutes=1)).isoformat()}
+    w.begin.side_effect = w.waiting
+    await w.tick()
+    w.begin.side_effect = None
+    await w.tick()
+    assert w.lines(w.user_pass) == [0, 2] and w.lines(w.own_pass) == [0, 1, 2]
+    assert await w.unread_since() is None and await w.own_lines_owed() is None
+
+
+@pytest.mark.asyncio
 async def test_her_own_lines_survive_a_first_read_that_fails(backlog, monkeypatch):
     from datetime import datetime, timedelta
 

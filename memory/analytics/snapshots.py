@@ -341,14 +341,18 @@ def _drop_unused_sync_backups(root: Path, sync_for: dict, newest: str, protect: 
             shutil.rmtree(child, ignore_errors=True)
 
 
+def count_sync_backups_as_used(character_name: str, *, memory_dir: Path) -> None:
+    """The base moved on: no backup taken before that may be taken for one of a deletion given up."""
+    for child, meta in _read_metas(_snapshots_root(Path(memory_dir) / character_name)):
+        if meta.pop("pending_sync", None) is not None:
+            atomic_write_json(str(child / "meta.json"), meta, indent=2, ensure_ascii=False)
+
+
 def finish_sync_delete_rollout(character_name: str, snapshot_id: str, *, memory_dir: Path) -> None:
     """Once the deletion is on disk, count its backup as used and bring the bucket back to its quota."""
     root = _snapshots_root(Path(memory_dir) / character_name)
     try:
-        meta_path = root / snapshot_id / "meta.json"
-        meta = _read_json_safe(meta_path, None)
-        if isinstance(meta, dict) and meta.pop("pending_sync", None) is not None:
-            atomic_write_json(str(meta_path), meta, indent=2, ensure_ascii=False)
+        count_sync_backups_as_used(character_name, memory_dir=memory_dir)
         _prune_old_snapshots_sync(
             root, MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
             bucket="sync", newest=snapshot_id,
