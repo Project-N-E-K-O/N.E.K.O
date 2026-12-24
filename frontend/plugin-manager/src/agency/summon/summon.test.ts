@@ -845,6 +845,40 @@ describe('whom a familiar may call in', () => {
     expect(document.querySelector<HTMLInputElement>('.mates li[data-kind="codex"] .mates__note input')!.value).toBe('审代码')
     expect(document.querySelector('.mates__trouble')).toBeNull()
   })
+  it('is said not to have been kept until the user does something more, though another one was kept since', async () => {
+    const host = hosted()
+    let fail: () => void = () => {}
+    vi.mocked(changePartners).mockImplementationOnce(() => new Promise((_done, failing) => { fail = () => failing({ response: { status: 502 } }) }))
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    await tick('codex')
+    await note('codex', '审代码')
+    await tick('builtin')
+    fail()
+    await settle()
+    await settle()
+    expect(host.list()).toEqual(['claude-code'])
+    expect(ticks()).toEqual(['claude-code'])
+    expect(document.querySelector('.mates__trouble')).not.toBeNull()
+    await tick('codex')
+    expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
+  it('has what was said of it meanwhile also where nobody could say whether it was added', async () => {
+    const host = hosted()
+    let lose: () => void = () => {}
+    const write = vi.mocked(changePartners).getMockImplementation()!
+    vi.mocked(changePartners).mockImplementationOnce(async (session, changes) => { await write(session, changes); await new Promise<void>((_done, failing) => { lose = () => failing(new Error('timeout')) }); throw new Error('never') })
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    await tick('codex')
+    await note('codex', '审代码')
+    vi.mocked(readPartners).mockRejectedValueOnce(new Error('timeout'))
+    lose()
+    await settle()
+    await settle()
+    expect(host.list()).toContain('codex')
+    expect(document.querySelector<HTMLInputElement>('.mates li[data-kind="codex"] .mates__note input')!.value).toBe('审代码')
+  })
   it('is said not to have been kept, also where something was said of it while it was on its way', async () => {
     hosted()
     let fail: () => void = () => {}

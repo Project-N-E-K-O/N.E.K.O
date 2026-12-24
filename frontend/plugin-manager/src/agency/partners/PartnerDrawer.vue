@@ -86,7 +86,9 @@ function change(kind: string, does: PartnerChange['does'], note = '') {
   // One that is still to be added is added with what is said of it by then. One that is on its way is not added once more
   // by that: it may be taken away in another window in between.
   const waits = changes.get(kind)
-  changes.set(kind, { runtime: kind, does: does === 'note' && waits?.does === 'add' && !sent.has(waits) ? 'add' : does, note: note.trim() })
+  changes.set(kind, { runtime: kind, does: does === 'note' && waits?.does === 'add' && !sent.has(waits) ? 'add' : does, note: note.trim().replace(/\s+/g, ' ') })
+  // What went wrong is said until the user does something more, whatever else is kept meanwhile.
+  trouble.value = ''
   made += 1
   keep()
 }
@@ -101,13 +103,14 @@ function keep() {
     try {
       last = await changePartners(props.session, [...mine.values()])
       forget()
-      trouble.value = ''
     } catch (error) {
       forget()
-      failed(error)
       const now = await readPartners(props.session).catch(() => null)
-      // It may have been added, and only the answer was lost. Where it was not, what was said of it meanwhile is of nobody.
-      for (const [kind, one] of mine) if (one.does === 'add' && changes.get(kind)?.does === 'note' && !now?.partners.some((each) => each.runtime === kind)) changes.delete(kind)
+      const noteOf = (kind: string) => now?.partners.find((each) => each.runtime === kind)?.note
+      // It may be done, and only the answer was lost: then nothing went wrong.
+      if (!now || [...mine.values()].some((one) => noteOf(one.runtime) !== (one.does === 'remove' ? undefined : one.note))) failed(error)
+      // What was said meanwhile of one that was not added is of nobody.
+      if (now) for (const [kind, one] of mine) if (one.does === 'add' && changes.get(kind)?.does === 'note' && noteOf(kind) === undefined) changes.delete(kind)
       // Where not even that can be read: as it was when the host last said.
       last = now ?? last
     }
