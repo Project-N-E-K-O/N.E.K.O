@@ -336,6 +336,29 @@ async def test_a_commission_is_not_over_while_more_was_said_of_it(tmp_path: Path
     ]
 
 
+async def test_what_was_done_before_outlasts_the_session_being_let_go_of(tmp_path: Path, dsh) -> None:
+    async def report(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True}
+
+    driver = dsh(HostCallbacks(report=report))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", f'!until {gate}\n!host report {{"status": "ready", "summary": "drew it"}}')
+    async with asyncio.timeout(20):
+        while not driver.runtime._sessions["s1"].in_turn:
+            await asyncio.sleep(0.01)
+    await driver.runtime.steer("s1", '!host report {"status": "waiting", "summary": "which blue?"}')
+    gate.touch()
+    await driver.events.wait_ended("s1", 20)
+    await driver.runtime.shutdown()
+    assert json.loads(Path(spec.session_dir, SESSION_FILE).read_text(encoding="utf-8"))["reported"] == {"summary": "drew it"}
+
+    assert (await driver.started(spec))["resumed"] is True
+    await driver.run("s1", '!host report {"status": "ready", "summary": "in light blue"}')
+    assert driver.events.of("report")[-1]["summary"] == "drew it\n\nin light blue"
+
+
 @pytest.mark.parametrize("goes", ["!fail the model gave up", "!crash"])
 @pytest.mark.parametrize(("begins", "worked_on"), [
     ("", []), ("!say on it\n", []), ('!tool todo_write {"todos": []}\n', [2]),

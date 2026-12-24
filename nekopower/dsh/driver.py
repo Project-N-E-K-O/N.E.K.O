@@ -222,6 +222,7 @@ def _write_session_file(
     slot: int = -1,
     briefed: bool = False,
     previous: tuple[str, ...] = (),
+    reported: dict[str, Any] | None = None,
 ) -> None:
     """Blocking: note which dsh session belongs to a session directory.
 
@@ -233,7 +234,9 @@ def _write_session_file(
     without it is told again. ``previous`` are dsh sessions the directory
     had before this one, which dsh could not resume; they are kept so that
     what dsh may still hold of them is removed with the rest
-    (``DshInstallation.forget_session``).
+    (``DshInstallation.forget_session``). ``reported`` is what its
+    commission reported done and is told once the rest is
+    (``AcpSession.reported``).
     """
     from config.nekopower_settings import DSH_VERSION
 
@@ -247,6 +250,7 @@ def _write_session_file(
         "slot": slot,
         "briefed": briefed,
         "previous": list(previous),
+        **({"reported": reported} if reported is not None else {}),
     }
     temporary.write_text(json.dumps(note, ensure_ascii=False), encoding="utf-8")
     os.replace(temporary, directory / SESSION_FILE)
@@ -1162,6 +1166,7 @@ class DshRuntime(AcpRuntime):
         spec = session.spec
         # Waited for also when this is cancelled (``shutdown`` giving up a
         # start): a note written late would replace what came after it.
+        session.note_behind = True
         await to_thread_through_cancellation(
             _write_session_file,
             spec.session_dir,
@@ -1170,7 +1175,9 @@ class DshRuntime(AcpRuntime):
             slot=session.slot,
             briefed=session.briefed,
             previous=session.previous,
+            reported=session.reported,
         )
+        session.note_behind = False
 
     async def _note_briefed(self, session: Any) -> None:
         try:

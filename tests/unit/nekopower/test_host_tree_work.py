@@ -1750,6 +1750,26 @@ async def test_a_landing_that_waits_for_a_run_goes_by_how_the_commission_said_it
     assert landed == [second]
 
 
+@pytest.mark.parametrize(("ended", "told"), [
+    # Its last words, and what a report handed over that was told as a step only.
+    ({"text": "both", "artifacts": ["b.png"], "delivery": "passive"}, ("both", ("b.png",), "passive")),
+    # Words alone: they are of work the first report's pictures do not show.
+    ({"text": "both"}, ("both", (), "silent")),
+    ({"text": ""}, ("first", ("a.png",), "silent")),
+], ids=["handed-over", "words-alone", "says-nothing"])
+async def test_a_later_run_of_what_is_being_landed_is_told_with_what_it_handed_over(hosts, tmp_path, ended: dict[str, Any], told: tuple[Any, ...]):
+    from types import SimpleNamespace
+
+    from nekopower.host.tree_work import _Done
+
+    host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
+    manager = host.task_agents
+    manager._dones["c1"] = _Done(text="first", reason="", delivery="silent", sent=1, artifacts=("a.png",))
+    assert manager._run_over_in_tree(SimpleNamespace(commission_id="c1", sent=2, idle=False), ended)
+    done = manager._dones.pop("c1")
+    assert (done.text, done.artifacts, done.delivery) == told and done.run_over.is_set()
+
+
 async def test_pr_report_keeps_its_target_but_cannot_publish_work_from_a_later_run(hosts, tmp_path, monkeypatch):
     from nekopower.host.tree_work import REASON_FAILED, _Done
 

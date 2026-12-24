@@ -1055,7 +1055,10 @@ class AcpRuntime:
             payload = {"status": "progress", "summary": payload.get("summary"), "details": payload.get("details")}
         elif status not in ("progress", "waiting"):
             payload = _together(session.reported, payload)
-            self._keep_reported(session, None)
+            if session.reported is not None:
+                # Kept, where it is done, till the next commission opens: the host does not take
+                # this one for over if more was said to it just then, and what is told next is all there is.
+                self._keep_reported(session, payload if status == "ready" else None)
         self._emit(
             session,
             protocol.ReportEvent(
@@ -2143,8 +2146,10 @@ class AcpRuntime:
 
             # The commission under way goes on with what it took so far.
             session.meter = WorkMeter.from_json(known.get("work"))
-        if resumed and known is not None:
+        if known is not None:
+            # Of the commission, which goes on here though the agent's session may be another now.
             session.reported = _untold(known.get("reported"))
+        if resumed and known is not None:
             # (One begun anew was promised none of it.)
             session.owed = [
                 _Own(item["text"], 0, what=item["tool"], failed=item["failed"] if type(item.get("failed")) is int else None)

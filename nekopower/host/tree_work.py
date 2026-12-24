@@ -1699,12 +1699,14 @@ class TreeWork:
             return False
         if session.sent != done.sent:
             last_words = str(event.get("text") or "")
+            # Of a report that was told as a step only, as more was waiting (``EndedEvent``).
+            handed_over = tuple(event.get("artifacts") or ())
             done = _Done(
                 text=last_words or done.text,
                 reason=done.reason,
-                delivery=done.delivery,
+                delivery=event.get("delivery") or done.delivery,
                 sent=session.sent,
-                artifacts=() if last_words else done.artifacts,
+                artifacts=handed_over or (() if last_words else done.artifacts),
                 # Keep the requested destination, but bind automatic publication to a fresh ready report.
                 pr_repository=done.pr_repository,
             )

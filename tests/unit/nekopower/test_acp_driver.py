@@ -973,9 +973,12 @@ async def test_a_commission_is_not_over_while_more_was_said_of_it(tmp_path: Path
         {"status": "progress", "summary": "drew it", "details": "on paper"},
         {"status": "ready", "summary": "drew it\n\nand in blue", "details": "on paper", "artifacts": ["a.png", "b.png"], "delivery": "passive"},
     ]
-    # What is reported from here on is of what comes after.
-    await driver.run("s1", '!host report {"status": "ready", "summary": "anew"}')
-    assert _reports(driver)[2:] == [{"status": "ready", "summary": "anew"}]
+    # Whether it is over is the host's to say, which it is not if more was said just then: what is told next is all of it.
+    await driver.run("s1", '!host report {"status": "ready", "summary": "and bigger"}')
+    assert [event["summary"] for event in driver.events.of("report")][2:] == ["drew it\n\nand in blue\n\nand bigger"]
+    # The next commission is another.
+    await driver.run("s1", '!host report {"status": "ready", "summary": "anew"}', opening=True)
+    assert _reports(driver)[3:] == [{"status": "ready", "summary": "anew"}]
 
 
 @pytest.mark.parametrize("again", [True, False])
@@ -1022,9 +1025,10 @@ async def test_what_was_done_before_the_agent_asked_goes_with_what_it_reports_af
     assert _reports(driver)[2:] == [{"status": "ready", "summary": "drew it\n\nin light blue"}]
 
 
-async def test_what_was_done_before_outlasts_the_session_being_let_go_of(tmp_path: Path, agent) -> None:
+@pytest.mark.parametrize(("sessions", "resumed"), [("resume", True), ("close", False)], ids=["taken-up", "begun-anew"])
+async def test_what_was_done_before_outlasts_the_session_being_let_go_of(tmp_path: Path, agent, sessions: str, resumed: bool) -> None:
     """As it waits for the user, say: nobody answers within the few minutes an idle process is kept."""
-    driver = agent(HostCallbacks(report=_reporting()[1]), FAKE_ACP_SESSIONS="resume")
+    driver = agent(HostCallbacks(report=_reporting()[1]), FAKE_ACP_SESSIONS=sessions)
     await _reported_with_more_waiting(
         tmp_path, driver, {"status": "ready", "summary": "drew it", "artifacts": ["a.png"]}, '!host report {"status": "waiting", "summary": "which blue?"}',
     )
@@ -1034,14 +1038,16 @@ async def test_what_was_done_before_outlasts_the_session_being_let_go_of(tmp_pat
         position = len(driver.events.events)
         await driver.runtime.close("s1")
         await driver.events.wait_ended("s1", 20, start=position)
-        assert (await driver.started(make_spec(tmp_path)))["resumed"] is True
+        assert (await driver.started(make_spec(tmp_path)))["resumed"] is resumed
 
     await let_go_and_taken_up()
     await driver.run("s1", 'light blue\n!host report {"status": "ready", "summary": "in light blue"}')
     assert _reports(driver)[2:] == [{"status": "ready", "summary": "drew it\n\nin light blue", "artifacts": ["a.png"]}]
-    # Told, it is not told again, however often the session is let go of.
+    # The next commission is told nothing of it, and it is gone from the note once that has opened.
     await let_go_and_taken_up()
-    assert (await driver.run("s1", "!say Good night."))["text"] == "Good night."
+    assert (await driver.run("s1", "!say Good night.", opening=True))["text"] == "Good night."
+    await let_go_and_taken_up()
+    assert (await driver.run("s1", "!say Good morning."))["text"] == "Good morning."
 
 
 async def test_what_a_commission_before_had_done_is_not_told_of_the_next(tmp_path: Path, agent) -> None:
