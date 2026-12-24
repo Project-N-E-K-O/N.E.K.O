@@ -2386,6 +2386,21 @@ def build_console_router(
         except ValueError as exc:
             raise _coded_refusal(exc) from None
 
+    @router.patch("/familiars/{session_id}/partners")
+    async def change_partners(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Change some of them and leave the others: ``changes``, each a ``runtime`` and what it ``does``.
+
+        ``add`` with a ``note``, ``note`` for another note of one that is
+        there still, or ``remove``.
+        """
+        host = await get_host()
+        try:
+            return {"success": True, **await host.change_partners(session_id, (payload or {}).get("changes"))}
+        except LookupError:
+            raise _refuse(404, "no_session") from None
+        except ValueError as exc:
+            raise _coded_refusal(exc) from None
+
     @router.post("/space/projects/leader")
     async def give_leader(payload: dict[str, Any]) -> dict[str, Any]:
         """Give a project a leader, which hands its work out to the others; ``made`` False when it had one."""

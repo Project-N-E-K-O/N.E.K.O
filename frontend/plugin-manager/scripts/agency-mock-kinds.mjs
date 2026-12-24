@@ -116,9 +116,14 @@ export function answerKinds(kinds, method, path, body) {
   if (!session) return undefined
   // One of the house: those of the house it may always call in.
   const mates = (kinds.partners[session] ??= { partners: [], always: ['builtin'], may_have: true, why_not: null, applies: 'next_commission' })
-  if (method === 'PUT') {
-    if (body.partners.some((each) => !kinds.rows.some((row) => row.name === each.runtime))) return refuse('partner_unknown', 400)
-    mates.partners = body.partners.map((each) => ({ ...each, available: true, code: null }))
+  if (method === 'PATCH') {
+    if (body.changes.some((each) => each.does !== 'remove' && !kinds.rows.some((row) => row.name === each.runtime))) return refuse('partner_unknown', 400)
+    for (const { runtime, does, note } of body.changes) {
+      const there = mates.partners.find((each) => each.runtime === runtime)
+      if (does === 'remove') mates.partners = mates.partners.filter((each) => each !== there)
+      else if (there) there.note = note
+      else if (does === 'add') mates.partners.push({ runtime, note, available: true, code: null })
+    }
   }
   return [{ success: true, ...mates }]
 }

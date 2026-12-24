@@ -11,7 +11,7 @@
         <h2 :class="{ 'is-latin': kind.full }">{{ kind.full ?? t('kind.house') }}</h2>
         <p v-if="step === 'what' && using">{{ t('kinds.what.using', { account: using }) }}</p>
         <p v-else>{{ t(`kinds.about.${aboutOf(row.name)}`) }}</p>
-        <button v-if="step === 'what'" type="button" class="nk-btn nk-btn--primary" :disabled="!form.name.trim() || !!busy || (!!hand && store.handingOver.has(hand.session)) || (unsettled && standing === 'reading')" :aria-busy="busy === 'make'" data-testid="summon-make" @click="make"><span>{{ t(hand ? 'kinds.what.summonFor' : 'kinds.what.summon') }}</span></button>
+        <button v-if="step === 'what'" type="button" class="nk-btn nk-btn--primary" :disabled="!form.name.trim() || !!busy || (!!hand && (store.handing !== hand || store.handingOver.has(hand.session))) || (unsettled && standing === 'reading')" :aria-busy="busy === 'make'" data-testid="summon-make" @click="make"><span>{{ t(hand ? 'kinds.what.summonFor' : 'kinds.what.summon') }}</span></button>
         <p v-if="trouble" class="summon__trouble" role="alert" data-testid="summon-trouble">{{ trouble }}</p>
       </section>
     </div>
@@ -197,11 +197,15 @@ async function make() {
     return one
   }).finally(() => { if (hand) store.handingOver.delete(hand.session) })
   if (!made) return
+  settled = true
   // Not what was put there since, by another that could not go on.
   if (store.handing === hand) store.handing = null
   // Whoever left meanwhile is not fetched back; it is in the list on the left.
   if (!gone) void router.push({ name: 'AgencySession', params: { session: made.session_id } })
 }
+/** Given over by a page that was left before that was over, while this one stood open for the same: there is nothing left to give. It is in the list on the left. */
+let settled = false
+watch(() => store.handing, (now) => { if (hand && now !== hand && !settled) void router.replace({ name: 'Agency' }) })
 function back() {
   trouble.value = ''
   if (step.value === 'who') void router.push({ name: 'Agency' })

@@ -31,7 +31,7 @@ test('one of another program is summoned with an account, given somebody to call
   await page.getByTestId('session-more').click()
   await page.getByRole('menuitem', { name: '可以请谁帮忙' }).click()
   await page.locator('.mates li[data-kind="claude-code"] .el-checkbox').click()
-  await expect.poll(() => asked('PUT', /partners$/)).toEqual([{ partners: [{ runtime: 'claude-code', note: '' }] }])
+  await expect.poll(() => asked('PATCH', /partners$/)).toEqual([{ changes: [{ runtime: 'claude-code', does: 'add', note: '' }] }])
   await page.keyboard.press('Escape')
 
   await page.getByTestId('composer-field').fill('先排客厅的')

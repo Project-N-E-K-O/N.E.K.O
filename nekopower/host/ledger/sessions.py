@@ -814,6 +814,22 @@ class SessionsMixin:
 
         return await self.run(work)
 
+    async def rewrite_session(self, session_id: str, column: str, rewritten: Callable[[str], str]) -> bool:
+        """Write a column of a session out of what is in it by then: nothing else is written in between. False where there is no such session."""
+        if column not in _SESSION_UPDATABLE:
+            raise ValueError(f"session field that cannot be updated: {column}")
+
+        def work(conn: sqlite3.Connection) -> bool:
+            row = conn.execute(f"SELECT {column} FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if row is None:
+                return False
+            conn.execute(f"UPDATE sessions SET {column} = ? WHERE id = ?", (rewritten(row[0]), session_id))
+            if column in _ledger_facade.SHOWN_SESSION_COLUMNS:
+                self._session_changed(conn, session_id, column)
+            return True
+
+        return await self.run(work)
+
     async def note_shown_changed(self, session_ids: Iterable[str], what: str) -> None:
         """Put on record that sessions are shown otherwise by something that is not in their rows (the name of an account)."""
         ids = list(session_ids)

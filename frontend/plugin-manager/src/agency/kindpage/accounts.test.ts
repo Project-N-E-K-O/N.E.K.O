@@ -250,6 +250,14 @@ describe('where none of the sign-ins holds', () => {
     expect(at('accounts-unread')).toBeNull()
     expect(line('own')).not.toBeNull()
   })
+  it('it can come once one of them may well hold: its program does not say', async () => {
+    await show('codex')
+    expect(at('bring-signin')).not.toBeNull()
+    vi.mocked(checkAccount).mockResolvedValueOnce({ account: { ...LAPSED[0]!, state: 'unknown' } })
+    vi.mocked(readKind).mockResolvedValue(codex('yes'))
+    await choose(LAPSED[0]!.id, '查一下')
+    expect(at('bring-signin')).toBeNull()
+  })
   it('what was read of the kind before the accounts changed once more is passed over', async () => {
     await show('codex')
     let slow: (read: KindRow) => void = () => {}

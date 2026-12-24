@@ -28,7 +28,7 @@ const isOver = (at: number | null) => at !== null && at <= Date.now() / 1000
 export const metersOf = (each: KindAccount): Meter[] => (each.quota?.pools ?? []).flatMap((pool) => pool.meters).filter((meter) => meter.used_percent !== null && !isOver(meter.resets_at))
 export const leftIn = (meter: Meter) => Math.max(0, Math.round(100 - meter.used_percent!))
 /** How long a window is, in hours: the longest one is what an account is compared by. */
-function hoursOf(window: string | null): number {
+export function hoursOf(window: string | null): number {
   const [, amount, unit] = /^P(?:T(?=\d+H))?(\d+)([HDWM])$/.exec(window ?? '') ?? []
   return amount ? Number(amount) * { H: 1, D: 24, W: 168, M: 720 }[unit as 'H'] : 0
 }

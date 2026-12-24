@@ -451,6 +451,19 @@ async def test_what_was_put_aside_as_its_sessions_came_to_be_shared_is_not_remov
         assert list(desk.root.rglob("projects.before-sharing/one.jsonl")) != []
         assert (desk.root / "before-sharing" / second / "projects.parting" / "two.jsonl").exists()
     assert [item.id for item in await desk.again().accounts(KIND)] == [OWN]
+    # Nor where it cannot be looked for: there may be some.
+    third, _own = await shares("nor that")
+
+    def closed(_home: Path) -> Any:
+        raise PermissionError("it cannot be read")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(sharing, "_walk", closed)
+        stayed = await desk.book.remove(KIND, third)
+        assert (stayed.folders, stayed.later) == ((str(desk.root / "before-sharing" / third),), True)
+        assert list(desk.root.rglob("projects.before-sharing/one.jsonl")) != []
+    await desk.again().accounts(KIND)
+    assert (desk.root / "before-sharing" / third / "projects.before-sharing" / "one.jsonl").exists()
     assert (desk.root / "before-sharing" / second / "projects.before-sharing" / "one.jsonl").read_text(encoding="utf-8") == "nor this\n"
     assert sorted(entry.name for entry in desk.root.iterdir() if entry.is_dir()) == ["before-sharing"]
 

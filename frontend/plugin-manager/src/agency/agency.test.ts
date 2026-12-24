@@ -666,6 +666,8 @@ describe('a turn its sign-in stopped', () => {
     store.handingOver.add(row.id)
     await nextTick()
     expect(another().disabled).toBe(true)
+    // Nor is it gone on with here meanwhile: it would be done twice.
+    expect((get(host, 'trouble-act') as HTMLButtonElement).disabled).toBe(true)
     store.handingOver.delete(row.id)
     unmount?.()
   })

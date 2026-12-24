@@ -1,6 +1,6 @@
 <template>
   <div class="nk-card accounts" role="radiogroup" :aria-label="t('kinds.account.pick')">
-    <div class="accounts__head"><span>{{ t('kinds.account.pick') }}</span><small v-if="accounts.some(mainMeter)">{{ t('kinds.account.left') }}</small></div>
+    <div class="accounts__head"><span>{{ t('kinds.account.pick') }}</span><small v-if="meters.length">{{ t(meters.every((meter) => hoursOf(meter.window) === 168) ? 'kinds.account.left' : 'kinds.page.left') }}</small></div>
     <button
       v-for="each in accounts" :key="each.id" type="button" role="radio" class="accounts__row" :aria-checked="each.id === modelValue" :disabled="!usable(each)" :data-account="each.id"
       @click="emit('update:modelValue', each.id)"
@@ -17,14 +17,17 @@
 <script setup lang="ts">
 import LeftBar from '../components/LeftBar.vue'
 import { useWords } from '../words'
-import { accountName, backWords, leftIn, mainMeter, spentUntil, usable, usingWords } from './accounts'
+import { computed } from 'vue'
+import { accountName, backWords, hoursOf, leftIn, mainMeter, spentUntil, usable, usingWords } from './accounts'
 import type { KindAccount } from './accounts'
 
 /** Which of the user's sign-ins it works with: chosen here, looked after on the kind's own page. */
-defineProps<{ accounts: readonly KindAccount[]; modelValue: string | null }>()
+const props = defineProps<{ accounts: readonly KindAccount[]; modelValue: string | null }>()
 const emit = defineEmits<{ 'update:modelValue': [id: string] }>()
 const words = useWords()
 const { t } = words
+/** What stands beside them: of the week only where that is what all of them count by. */
+const meters = computed(() => props.accounts.flatMap((each) => mainMeter(each) ?? []))
 function outWords(each: KindAccount) {
   const spent = spentUntil(each)
   if (!spent && each.login === 'key') return t('kinds.page.badKey')

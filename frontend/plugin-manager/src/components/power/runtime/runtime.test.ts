@@ -201,6 +201,15 @@ describe('when the programs of others stop and ask', () => {
     expect(setWorkLimit).toHaveBeenCalledWith({ seconds: 28_800 })
     expect(text(at('work-limits-open'))).toContain('8 小时')
   })
+  it('says so where there is none, and not that it is nothing', async () => {
+    vi.mocked(readWorkLimit).mockResolvedValue({ seconds: { ...LIMIT.seconds, value: null, default: null }, messages: { ...LIMIT.messages, value: null, default: null } })
+    show(RuntimeKinds)
+    await settle()
+    expect(text(at('work-limits-open'))).toBe('什么时候停下来问你不限时长 · 不限条数')
+    at('work-limits-open')!.click()
+    await vi.waitFor(() => expect(at('work-limit-hours')).not.toBeNull())
+    expect([field('work-limit-hours').value, field('work-limit-hours').placeholder]).toEqual(['', '不限'])
+  })
   it('says why it was not kept, and stays as it was', async () => {
     vi.mocked(setWorkLimit).mockRejectedValue({ response: { status: 409, data: { detail: { code: 'limit_not_saved' } } } })
     show(RuntimeKinds)

@@ -150,7 +150,7 @@ watch(accounts, async (now) => {
   if (!row.value || !now.length) return
   const lost = now.every((each) => each.state === 'needs_login' || each.state === 'refused')
   // (Nothing of them in what was read of the kind: they could not be read then.)
-  if (row.value.accounts && (state.value === 'signin' ? !now.some((each) => each.state === 'ok' || (each.login === 'key' && each.state !== 'needs_login')) : !lost)) return
+  if (row.value.accounts && (state.value === 'signin' ? !now.some((each) => each.state === 'ok' || each.state === 'unknown') : !lost)) return
   const one = await readKind(name).catch(() => null)
   if (one && mine === restated && name === props.kind && row.value) row.value = { ...row.value, ...one }
 })

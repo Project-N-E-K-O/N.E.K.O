@@ -3,7 +3,8 @@ import request from '@/utils/request'
 import type { ErrorDisplayRequestConfig } from '@/utils/request'
 
 const quiet: ErrorDisplayRequestConfig = { suppressErrorMessage: true }
-export interface Limit { value: number; set: number | null; default: number; min: number; max: number }
+/** `value`, `default`: null where there is no limit. */
+export interface Limit { value: number | null; set: number | null; default: number | null; min: number; max: number }
 export interface WorkLimit { seconds: Limit; messages: Limit }
 
 export const readWorkLimit = () => request.get<WorkLimit, WorkLimit>('/console/work-limit', quiet) as Promise<WorkLimit>

@@ -86,6 +86,7 @@ const messages: KindsMessages = {
     outside: '自分で入れて、自分でログインしたものを使います', reads: 'ファイルを読むときはたずねず、変える前にだけたずねます',
     comes: 'にゃんパワーに付属', version: 'バージョン {version}', using: '使い魔 {count} 匹が使用中', fetched: '必要になったらダウンロードします', how: '公式の説明どおりに入れると、ここに出てきます', away: 'まだ来ていない子 {count} 種類',
     limits: {
+      none: '制限なし', hoursNone: '時間の制限なし', messagesNone: '件数の制限なし',
       title: '止まってたずねるタイミング', hours: '{count} 時間', messages: '{count} 件', from: '外部プログラムだけ。次の用事から変わります',
       hoursName: '1 つの用事を続ける最長時間', hoursHint: '時間になったら止まって、続けるかたずねます', hoursUnit: '時間',
       messagesName: '1 つの用事でやり取りする上限', messagesHint: '使った量を知らせてくれないので、代わりに数えます', messagesUnit: '件',

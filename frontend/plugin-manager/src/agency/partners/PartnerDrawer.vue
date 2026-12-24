@@ -12,7 +12,7 @@
             <KindHead :kind="each.name" :state="stateOf(each)" />
             <span class="mates__text"><strong>{{ kindOf(each.name).full ?? t('kind.house') }}</strong><small>{{ canCome(stateOf(each)) ? t(`kinds.about.${aboutOf(each.name)}`) : stateWords(stateOf(each), words) }}</small></span>
           </label>
-          <label v-if="picked.has(each.name)" class="mates__note"><span>{{ t('kinds.partners.note') }}</span><el-input :model-value="picked.get(each.name)" :placeholder="t('kinds.partners.noteHint')" maxlength="120" @update:model-value="type(each.name, $event)" @change="change(each.name, $event)" /></label>
+          <label v-if="picked.has(each.name)" class="mates__note"><span>{{ t('kinds.partners.note') }}</span><el-input :model-value="picked.get(each.name)" :placeholder="t('kinds.partners.noteHint')" maxlength="120" @update:model-value="type(each.name, $event)" @change="change(each.name, 'note', $event)" /></label>
         </li>
       </ul>
     </section>
@@ -29,8 +29,8 @@ import ConsoleDrawer from '@/components/console/ConsoleDrawer.vue'
 import KindHead from '../components/KindHead.vue'
 import { kindOf } from '../kinds'
 import { aboutOf } from '../summon/catalog'
-import { listKinds, readPartners, writePartners } from '../summon/client'
-import type { Partners } from '../summon/client'
+import { changePartners, listKinds, readPartners } from '../summon/client'
+import type { PartnerChange, Partners } from '../summon/client'
 import { canCome, isHere, isOurs, stateOf, stateWords } from '../summon/kindRow'
 import type { KindRow } from '../summon/kindRow'
 import { refusedWords } from '../summon/refused'
@@ -61,7 +61,10 @@ function type(kind: string, note: string) {
   typed.add(kind)
   picked.set(kind, note)
 }
+/** As the host last had it. */
+let last: Partners | null = null
 function take(mates: Partners) {
+  last = mates
   always.value = mates.always
   mayHave.value = mates.may_have
   if (!mates.may_have) trouble.value = t(`kinds.refused.${mates.why_not ?? 'partners_archived'}`)
@@ -70,43 +73,37 @@ function take(mates: Partners) {
   for (const each of mates.partners) picked.set(each.runtime, each.note)
   for (const [kind, note] of being) if (note !== undefined && picked.has(kind)) picked.set(kind, note)
 }
-/** What the user changed here and is not kept yet: its note, or null where the tick was taken away. */
-const changes = new Map<string, string | null>()
+/** What the user changed here and is not kept yet. */
+const changes = new Map<string, PartnerChange>()
 /** How many there were, kept or not: a reading that was asked for before the last one says nothing of it. */
 let made = 0
-function change(kind: string, to: string | null) {
+function change(kind: string, does: PartnerChange['does'], note = '') {
   typed.delete(kind)
-  if (to === null) picked.delete(kind)
-  else picked.set(kind, to)
-  changes.set(kind, to)
+  if (does === 'remove') picked.delete(kind)
+  else picked.set(kind, note)
+  // One that is still to be added is added with what is said of it by then.
+  changes.set(kind, { runtime: kind, does: does === 'note' && changes.get(kind)?.does === 'add' ? 'add' : does, note: note.trim() })
   made += 1
   keep()
 }
-const toggle = (kind: string) => change(kind, picked.has(kind) ? null : '')
-/**
- * The host takes the whole list each time. So it is read first, and only what was changed here is changed in it: another
- * window may have taken a tick away since, and that is not to be undone by a list from before. What could not be kept
- * is taken back, so that no tick stands for nothing.
- */
+const toggle = (kind: string) => change(kind, picked.has(kind) ? 'remove' : 'add')
+/** Only what was changed here goes to the host, which changes that and nothing else. What could not be kept is taken back, so that no tick stands for nothing. */
 function keep() {
   void inTurn(props.session, async () => {
     if (!changes.size) return
     const mine = new Map(changes)
+    const forget = () => { for (const [kind, one] of mine) if (changes.get(kind) === one) changes.delete(kind) }
     try {
-      // One of a kind there is no more cannot be seen here, and with it the host would take none of them.
-      const list = new Map((await readPartners(props.session)).partners.filter((each) => each.code !== 'runtime_unknown').map((each) => [each.runtime, each.note]))
-      for (const [kind, to] of mine) if (to === null) list.delete(kind); else list.set(kind, to.trim())
-      await writePartners(props.session, [...list].map(([runtime, note]) => ({ runtime, note })))
-      for (const [kind, to] of mine) if (changes.get(kind) === to) changes.delete(kind)
-      // What became of the others elsewhere; a note that is being typed stays as it is.
-      for (const kind of [...picked.keys()]) if (!list.has(kind) && !changes.has(kind)) picked.delete(kind)
-      for (const [kind, note] of list) if (!picked.has(kind) && !changes.has(kind)) picked.set(kind, note)
+      last = await changePartners(props.session, [...mine.values()])
+      forget()
       trouble.value = ''
     } catch (error) {
-      for (const [kind, to] of mine) if (changes.get(kind) === to) changes.delete(kind)
+      forget()
       failed(error)
-      await readPartners(props.session).then((mates) => { if (!changes.size) take(mates) }, () => {})
+      // Where not even that can be read: as it was when the host last said.
+      last = await readPartners(props.session).catch(() => last)
     }
+    if (last && !changes.size) take(last)
   })
 }
 let readings = 0

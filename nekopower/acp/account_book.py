@@ -285,10 +285,17 @@ def _settle_leaving(root: Path, registered: Collection[str]) -> None:
 
 
 def _carry_off(directory: Path) -> Stayed:
-    """Move what was put aside of an account's sessions out of its directory, which must stay where not all of it went. Raises ``OSError``. Blocking."""
+    """Move what was put aside of an account's sessions out of its directory, which must stay where not all of it went. Blocking.
+
+    Where it cannot even be looked for, there may be some.
+    """
     account = _REGISTERED_ID.match(directory.name)
     place = directory.parent / _STAYED / (account.group() if account else directory.name)
-    moved, left = sharing.carry_off(directory, place)
+    try:
+        moved, left = sharing.carry_off(directory, place)
+    except OSError as exc:
+        logger.warning("what was put aside of a removed account's sessions could not be looked for yet (%s)", type(exc).__name__)
+        return Stayed((str(place),), later=True)
     if moved:
         logger.info("what was put aside of a removed account's sessions stays: %s", ", ".join(map(str, moved)))
     return Stayed((str(place),), later=True) if left else Stayed(tuple(map(str, moved)))

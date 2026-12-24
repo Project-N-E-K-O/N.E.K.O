@@ -3,16 +3,16 @@
   <section v-if="limit" class="limits" data-testid="work-limits">
     <button type="button" class="limits__head" :aria-expanded="open" data-testid="work-limits-open" @click="open = !open">
       <h2>{{ t('kinds.runtime.limits.title') }}</h2>
-      <span class="limits__sum">{{ n('kinds.runtime.limits.hours', hours) }} · {{ n('kinds.runtime.limits.messages', limit.messages.value) }}</span>
+      <span class="limits__sum">{{ hours === null ? t('kinds.runtime.limits.hoursNone') : n('kinds.runtime.limits.hours', hours) }} · {{ limit.messages.value === null ? t('kinds.runtime.limits.messagesNone') : n('kinds.runtime.limits.messages', limit.messages.value) }}</span>
       <NekoIcon :icon="open ? iconChevUp : iconChevDown" :size="16" />
     </button>
     <FoldBox :open="open" class="limits__fold">
       <div class="nk-card limits__card">
         <SettingRow :name="t('kinds.runtime.limits.hoursName')" :hint="t('kinds.runtime.limits.hoursHint')">
-          <span class="limits__n"><el-input-number :model-value="hours" :min="inHours(limit.seconds.min)" :max="inHours(limit.seconds.max)" :step="1" :disabled="saving" controls-position="right" data-testid="work-limit-hours" @change="(to?: number) => save({ seconds: to && Math.round(to * HOUR) })" /><small>{{ t('kinds.runtime.limits.hoursUnit') }}</small></span>
+          <span class="limits__n"><el-input-number :model-value="hours ?? undefined" :placeholder="t('kinds.runtime.limits.none')" :min="inHours(limit.seconds.min)" :max="inHours(limit.seconds.max)" :step="1" :disabled="saving" controls-position="right" data-testid="work-limit-hours" @change="(to?: number) => save({ seconds: to && Math.round(to * HOUR) })" /><small>{{ t('kinds.runtime.limits.hoursUnit') }}</small></span>
         </SettingRow>
         <SettingRow :name="t('kinds.runtime.limits.messagesName')" :hint="t('kinds.runtime.limits.messagesHint')">
-          <span class="limits__n"><el-input-number :model-value="limit.messages.value" :min="limit.messages.min" :max="limit.messages.max" :step="10" :disabled="saving" controls-position="right" data-testid="work-limit-messages" @change="(to?: number) => save({ messages: to })" /><small>{{ t('kinds.runtime.limits.messagesUnit') }}</small></span>
+          <span class="limits__n"><el-input-number :model-value="limit.messages.value ?? undefined" :placeholder="t('kinds.runtime.limits.none')" :min="limit.messages.min" :max="limit.messages.max" :step="10" :disabled="saving" controls-position="right" data-testid="work-limit-messages" @change="(to?: number) => save({ messages: to })" /><small>{{ t('kinds.runtime.limits.messagesUnit') }}</small></span>
         </SettingRow>
       </div>
       <p class="limits__from" :class="{ 'is-warn': trouble }" role="status">{{ trouble || t('kinds.runtime.limits.from') }}</p>
@@ -45,7 +45,8 @@ const limit = ref<WorkLimit | null>(null)
 const open = ref(false)
 const saving = ref(false)
 const trouble = ref('')
-const hours = computed(() => inHours(limit.value!.seconds.value))
+/** Null: none is set. */
+const hours = computed(() => { const { value } = limit.value!.seconds; return value === null ? null : inHours(value) })
 /** Why it could not be read, where the host may well have it. */
 const lost = ref('')
 async function read() {
