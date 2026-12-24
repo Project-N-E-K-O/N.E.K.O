@@ -1491,6 +1491,39 @@ async def test_where_it_is_not_known_when_an_account_changed_its_copy_that_is_le
     assert (await _old_one(host)).missing_since is not None
 
 
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("removed", [True, False])
+async def test_once_it_is_in_one_account_alone_it_is_as_old_as_it_is_there(there, known, removed):  # noqa: F811
+    host, _client, _driver, theirs = there
+    records, now, day = host.outside.records, time.time(), 86400
+    theirs.put("one", "a")
+    row = theirs.rows["one"]
+
+    async def told(account: str, *ages: float, days: float | None = None) -> None:
+        rows = [replace(row, updated_at=now - age * day) for age in ages]
+        since = now - days * day if days else None
+        await records.put("fake", account, rows, whole=True, since=since, archived=True, projects={})
+
+    await told("acct-a", 1)
+    await told("acct-b", 40)
+    if not known:
+        # As a ledger has it that was written before that was noted of each.
+        await records.note((await _old_one(host)).id, times="{}")
+    if removed:
+        await records.settle_accounts("fake", there=frozenset({"own", "acct-b"}), linked=frozenset(), own="own")
+    else:
+        await told("acct-a")
+    held = await _old_one(host)
+    assert held.accounts == ("acct-b",) and held.updated_at == (now - 40 * day if known else None)
+    # It has not to be among those of the last 30 days, and is there.
+    await told("acct-b", days=30)
+    assert (await _old_one(host)).missing_since is None
+    await told("acct-b", 40)
+    assert (await _old_one(host)).updated_at == now - 40 * day
+    await told("acct-b")
+    assert (await _old_one(host)).missing_since is not None
+
+
 async def test_the_whole_name_the_user_gives_is_taken_though_it_is_called_that_there_already(there, tmp_path):  # noqa: F811
     host, client, _driver, theirs, session = await gone_on(there, tmp_path)
     theirs.abilities = replace(theirs.abilities, renames=True)

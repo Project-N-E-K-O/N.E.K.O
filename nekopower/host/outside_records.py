@@ -168,6 +168,17 @@ def _named(held: Outside, *, by_user: bool = False) -> dict[str, str]:
     }
 
 
+def _times_of(accounts: Sequence[str], times: Mapping[str, float]) -> dict[str, Any]:
+    """What is written of when a session was changed, once it is in these accounts alone.
+
+    By what is known of them: when it was in another says nothing of it any
+    more. One of which it is not known is as old as can be, until it is told
+    of again: no list of the last so many days has to have it.
+    """
+    left = {name: times.get(name, 0.0) for name in accounts}
+    return {"times": json.dumps(left), "updated_at": max(left.values(), default=0.0) or None}
+
+
 def _loaded(text: Any, otherwise: Any) -> Any:
     try:
         value = json.loads(text)
@@ -314,8 +325,7 @@ class OutsideRecords:
                     others = [name for name in gone.accounts if name != account]
                     if others:
                         # Not this account's any more, and another's still: it is gone on with as that one.
-                        times = {name: at for name, at in gone.times.items() if name != account}
-                        self._write(conn, gone.id, {"accounts": json.dumps(others), "times": json.dumps(times)})
+                        self._write(conn, gone.id, {"accounts": json.dumps(others), **_times_of(others, gone.times)})
                         if gone.account == account:
                             self._write(conn, gone.id, {"account": others[0]})
                             conn.execute(
@@ -363,6 +373,8 @@ class OutsideRecords:
                         if name in has:
                             times[name] = max(at, times.get(name, at))
                     values["times"] = json.dumps(times)
+                    if any(name not in there for name in had):
+                        values.update(_times_of(has, times))
                 if has and row["account"] not in there:
                     values["account"] = has[0]
                     conn.execute(
