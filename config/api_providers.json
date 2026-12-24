@@ -446,6 +446,19 @@
       "vision_model": "nodecode-cyber-v1",
       "agent_model": "nodecode-cyber-v1"
     },
+    "aigrow": {
+      "key": "aigrow",
+      "name": "AIGROW",
+      "description": "独立的多模型 AI 转售商，OpenAI 兼容接口，一个 Key 调用 Claude、GPT、Gemini、Grok 等模型，预付费，国内版不支持",
+      "openrouter_url": "https://aigrow.gg/v1",
+      "conversation_model": "gpt-6.1-terra",
+      "memory_model": "claude-haiku-5.5",
+      "recognition_model": "claude-haiku-5.5",
+      "decision_model": "claude-haiku-5.5",
+      "decision_protocol": "chat_fallback",
+      "vision_model": "gpt-6.1-terra",
+      "agent_model": "gemini-3.8-flash"
+    },
     "vllm_omni": {
       "key": "vllm_omni",
       "name": "vLLM-Omni",
@@ -532,6 +545,7 @@
     "martllm": "ASSIST_API_KEY_MARTLLM",
     "worldrouter": "ASSIST_API_KEY_WORLDROUTER",
     "nodecode": "ASSIST_API_KEY_NODECODE",
+    "aigrow": "ASSIST_API_KEY_AIGROW",
     "qwen_token_plan": "ASSIST_API_KEY_QWEN_TOKEN_PLAN"
   },
   "api_key_registry": {
@@ -641,6 +655,10 @@
     },
     "nodecode": {
       "config_field": "assistApiKeyNodecode",
+      "restricted": true
+    },
+    "aigrow": {
+      "config_field": "assistApiKeyAigrow",
       "restricted": true
     },
     "vllm_omni": {

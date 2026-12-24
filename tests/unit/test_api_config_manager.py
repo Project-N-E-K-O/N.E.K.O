@@ -72,6 +72,7 @@ class TestKeybookSaveLoad:
         'assistApiKeyMartllm': 'ASSIST_API_KEY_MARTLLM',
         'assistApiKeyWorldrouter': 'ASSIST_API_KEY_WORLDROUTER',
         'assistApiKeyNodecode': 'ASSIST_API_KEY_NODECODE',
+        'assistApiKeyAigrow': 'ASSIST_API_KEY_AIGROW',
     }
 
     @pytest.mark.unit
@@ -124,6 +125,7 @@ class TestKeybookSaveLoad:
                        'ASSIST_API_KEY_MARTLLM',
                        'ASSIST_API_KEY_WORLDROUTER',
                        'ASSIST_API_KEY_NODECODE',
+                       'ASSIST_API_KEY_AIGROW',
                        'ASSIST_API_KEY_QWEN_INTL',
                        'ASSIST_API_KEY_MINIMAX', 'ASSIST_API_KEY_MINIMAX_INTL',
                        'ASSIST_API_KEY_MIMO']:
@@ -654,6 +656,37 @@ class TestNodecodeResolution:
             assert resolved['provider_type'] == 'openai_compatible', task
 
 
+class TestAigrowResolution:
+    @pytest.mark.unit
+    @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
+    @pytest.mark.parametrize('aigrow_key', ['', 'sk-aigrow-dedicated-test'])
+    def test_selected_provider_credentials_and_models(
+        self, config_manager, core_provider, aigrow_key,
+    ):
+        """Resolve each AIGROW task without borrowing another provider's key."""
+        core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+        _write_core_config(config_manager, {
+            'coreApi': core_provider,
+            'coreApiKey': core_key,
+            'assistApi': 'aigrow',
+            'assistApiKeyAigrow': aigrow_key,
+        })
+        cfg = config_manager.get_core_config()
+        assert cfg['ASSIST_API_KEY_AIGROW'] == aigrow_key
+        assert cfg['OPENROUTER_API_KEY'] == aigrow_key
+        assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
+        assert cfg['AGENT_MODEL_API_KEY'] == aigrow_key
+        for task, model in {
+            'conversation': 'gpt-6.1-terra', 'vision': 'gpt-6.1-terra', 'agent': 'gemini-3.8-flash',
+            'memory': 'claude-haiku-5.5', 'recognition': 'claude-haiku-5.5', 'decision': 'claude-haiku-5.5',
+        }.items():
+            resolved = config_manager.get_model_api_config(task)
+            assert resolved['api_key'] == aigrow_key, task
+            assert resolved['base_url'] == 'https://aigrow.gg/v1', task
+            assert resolved['model'] == model, task
+            assert resolved['provider_type'] == 'openai_compatible', task
+
+
 class TestAssistOnlyKeyIsolation:
     """coreApiKey always belongs to another vendor when the assist provider is assist-only."""
 
@@ -661,7 +694,7 @@ class TestAssistOnlyKeyIsolation:
     def test_catalog_has_assist_only_providers(self):
         assert {
             'deepseek', 'orcarouter', 'requesty', 'opper', 'atlascloud', 'standardcompute', 'cheaperinference',
-            'martllm', 'worldrouter', 'nodecode',
+            'martllm', 'worldrouter', 'nodecode', 'aigrow',
         } <= set(_ASSIST_ONLY_PROVIDERS)
         assert not {'qwen', 'openai', 'free'} & set(_ASSIST_ONLY_PROVIDERS)
 
@@ -1304,6 +1337,7 @@ class TestProviderExclusion:
             'martllm',
             'worldrouter',
             'nodecode',
+            'aigrow',
             'elevenlabs',
             'qwen_intl',
             'minimax_intl',

@@ -185,7 +185,10 @@ def _builtin_targets() -> list[tuple[str, str, str]]:
     return targets
 
 
-BUILTIN_TARGETS = _builtin_targets()
+# Router rows added after the address rules were retired: no address lookup to compare with.
+# tests/unit/test_router_reasoning.py pins what they send.
+_NEVER_HAD_AN_ADDRESS_RULE = {'aigrow'}
+BUILTIN_TARGETS = [t for t in _builtin_targets() if t[0] not in _NEVER_HAD_AN_ADDRESS_RULE]
 OPENAI_COMPAT_TARGETS = [t for t in BUILTIN_TARGETS if t[2] == 'openai_compatible']
 
 

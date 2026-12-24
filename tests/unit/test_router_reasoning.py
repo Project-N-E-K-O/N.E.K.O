@@ -19,6 +19,7 @@ ATLASCLOUD = 'https://api.atlascloud.ai/v1'
 MARTLLM = 'https://api.martllm.com/v1'
 WORLDROUTER = 'https://inference-api.worldrouter.ai/v1'
 NODECODE = 'https://api.nodecode.ai/v1'
+AIGROW = 'https://aigrow.gg/v1'
 STANDARDCOMPUTE = 'https://api.stdcmpt.com/v1'
 GEMINI = 'https://generativelanguage.googleapis.com/v1beta/openai'
 # Provider behaviour follows the provider the slot chose (its request dialect),
@@ -26,7 +27,7 @@ GEMINI = 'https://generativelanguage.googleapis.com/v1beta/openai'
 _DIALECTS = {
     OPPER: 'opper', ORCAROUTER: 'orcarouter', OPENROUTER: 'openrouter', REQUESTY: 'requesty',
     ATLASCLOUD: 'atlascloud', MARTLLM: 'martllm', WORLDROUTER: 'worldrouter', NODECODE: 'nodecode',
-    STANDARDCOMPUTE: 'standardcompute', GEMINI: 'gemini',
+    STANDARDCOMPUTE: 'standardcompute', GEMINI: 'gemini', AIGROW: 'aigrow',
 }
 
 
@@ -591,3 +592,34 @@ def test_nodecode_focus_turn_keeps_low_effort_when_tools_are_sent():
     assert bodies[1]['reasoning_effort'] == 'low'
     assert bodies[1]['tools'] == tools
     assert focus == {'reasoning_effort': 'low'}
+
+
+@pytest.mark.unit
+def test_aigrow_default_models_wire_forms():
+    """Small-cap slots run without thinking: GPT sends none (low on Focus, none again with tools), Claude its own switch.
+    AIGROW ignores Google's thinking_config, so the agent's Gemini sends reasoning_effort=low, with tools too."""
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+
+    profile = DEFAULT_ASSIST_API_PROFILES['aigrow']
+    assert profile['OPENROUTER_URL'] == AIGROW
+    chat, short, agent = (profile[f'{slot}_MODEL'] for slot in ('CONVERSATION', 'RECOGNITION', 'AGENT'))
+    assert profile['VISION_MODEL'] == chat
+    assert profile['MEMORY_MODEL'] == profile['DECISION_MODEL'] == short
+    tools = [{'type': 'function', 'function': {
+        'name': 'look', 'parameters': {'type': 'object', 'properties': {}},
+    }}]
+    for model, efforts in ((chat, ['none', 'low', 'none']), (short, [None, None, None]), (agent, ['low', 'low', 'low'])):
+        focus = focus_extra_body(model, _dialect(AIGROW))
+        extra = {'extra_body': focus} if focus else {}
+        bodies, _ = _wire_bodies(model, AIGROW, ({}, extra, {**extra, 'tools': tools}))
+        assert [body.get('reasoning_effort') for body in bodies] == efforts, model
+        for body in bodies:
+            assert body.get('thinking') == ({'type': 'disabled'} if model == short else None), model
+            assert not {'extra_body', 'reasoning', 'google'} & set(body), model
+
+
+@pytest.mark.unit
+def test_aigrow_effort_stays_on_the_aigrow_provider():
+    """The same model id on Google's own endpoint keeps the registered Google form."""
+    bodies, _ = _wire_bodies('gemini-3.8-flash', GEMINI, ({},))
+    assert 'reasoning_effort' not in bodies[0]

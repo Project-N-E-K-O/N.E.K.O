@@ -47,6 +47,7 @@ DEFAULT_CORE_CONFIG = {
     "assistApiKeyMartllm": "",
     "assistApiKeyWorldrouter": "",
     "assistApiKeyNodecode": "",
+    "assistApiKeyAigrow": "",
     "assistApiKeyGrok": "",
     "assistApiKeyDoubao": "",
     "assistApiKeyDoubaoTts": "",
@@ -351,6 +352,19 @@ DEFAULT_ASSIST_API_PROFILES = {
         'VISION_MODEL': "nodecode-cyber-v1",
         'AGENT_MODEL': "nodecode-cyber-v1",
     },
+    'aigrow': {
+        'OPENROUTER_URL': "https://aigrow.gg/v1",
+        # Thinking is off on both models, so the small output caps of these slots hold an answer
+        # (numbers in config.providers, above _AIGROW_REASONING). Claude there refuses
+        # response_format json_object, which conversation and vision requests can carry.
+        'CONVERSATION_MODEL': "gpt-6.1-terra",
+        'MEMORY_MODEL': "claude-haiku-5.5",
+        'RECOGNITION_MODEL': "claude-haiku-5.5",
+        'DECISION_MODEL': "claude-haiku-5.5",
+        'DECISION_PROTOCOL': "chat_fallback",
+        'VISION_MODEL': "gpt-6.1-terra",
+        'AGENT_MODEL': "gemini-3.8-flash",
+    },
     'vllm_omni': {
         'OPENROUTER_URL': "ws://localhost:8091/v1",
         'CONVERSATION_MODEL': "",
@@ -449,6 +463,7 @@ DEFAULT_ASSIST_API_KEY_FIELDS = {
     'martllm': 'ASSIST_API_KEY_MARTLLM',
     'worldrouter': 'ASSIST_API_KEY_WORLDROUTER',
     'nodecode': 'ASSIST_API_KEY_NODECODE',
+    'aigrow': 'ASSIST_API_KEY_AIGROW',
     'grok': 'ASSIST_API_KEY_GROK',
     'doubao': 'ASSIST_API_KEY_DOUBAO',
     'doubao_tts': 'ASSIST_API_KEY_DOUBAO_TTS',
