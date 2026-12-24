@@ -13518,6 +13518,43 @@ def test_end_receipt_revision_reports_the_version_a_retry_accepts():
         {"revision": 1, "archive_through_revision": 0}, stored
     ) == 0
     assert numeric_theater_router._end_receipt_revision({"revision": "?"}, stored) == 1
+    # A negative range names no version, so the page must show the readable ``revision`` instead.
+    assert numeric_theater_router._end_receipt_revision(
+        {"revision": 0, "archive_through_revision": -1}, stored
+    ) == 0
+    both_negative = SimpleNamespace(session=SimpleNamespace(revision=2))
+    assert numeric_theater_router._end_receipt_revision(
+        {"revision": -1, "archive_through_revision": -1}, both_negative
+    ) == 2
+
+def test_a_negative_range_still_accepts_the_receipt_revision_retry():
+    """The receipt's damaged range must not make an honest retry answer 409."""
+
+    receipt = {
+        "receipt_id": "theater_end_" + "b" * 40,
+        "story_id": "story_negative_range",
+        "session_id": "session_negative_range",
+        "revision": 0,
+        "archive_through_revision": -1,
+        "status": "written",
+    }
+
+    class _Store:
+        async def aload(self, receipt_id: str):
+            assert receipt_id == receipt["receipt_id"]
+            return dict(receipt)
+
+    payload = {
+        "end_receipt_id": receipt["receipt_id"],
+        "story_id": receipt["story_id"],
+        "session_id": receipt["session_id"],
+        "revision": 0,
+    }
+    assert asyncio.run(numeric_theater_router._validated_receipt(_Store(), payload)) == receipt
+    with pytest.raises(numeric_v2_archive.NumericV2ArchiveError) as mismatch:
+        asyncio.run(numeric_theater_router._validated_receipt(_Store(), {**payload, "revision": 1}))
+    assert str(mismatch.value) == "numeric_end_receipt_mismatch"
+
 
 def test_numeric_rebuild_credits_the_written_receipt_it_selected(tmp_path):
     """A lost pointer must credit the selected written receipt by its readable version field."""  # noqa: DOCSTRING_CJK

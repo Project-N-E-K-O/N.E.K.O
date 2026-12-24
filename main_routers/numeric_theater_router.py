@@ -995,9 +995,12 @@ def _end_receipt_revision(end_receipt: Mapping[str, Any], stored: Any) -> int:
     # Same order as the retry validation and publication: the readable range is authoritative and
     # ``revision`` is only its fallback, so the version handed to the page is the one the retry
     # accepts instead of a damaged sibling field answering 409 forever.
+    # A negative version names no version: the storage side treats such a field as damaged and
+    # falls back to ``revision``, and the retry validation below now skips it too, so echoing it
+    # to the page would hand back a number every retry answers 409 for.
     for key in ("archive_through_revision", "revision"):
         revision = end_receipt.get(key)
-        if isinstance(revision, int) and not isinstance(revision, bool):
+        if isinstance(revision, int) and not isinstance(revision, bool) and revision >= 0:
             return revision
     session_revision = getattr(getattr(stored, "session", None), "revision", None)
     if isinstance(session_revision, int) and not isinstance(session_revision, bool):
@@ -2792,7 +2795,10 @@ async def _validated_receipt(
     expected_revision = None
     for key in ("archive_through_revision", "revision"):
         value = receipt.get(key)
-        if isinstance(value, int) and not isinstance(value, bool):
+        # A negative version names no version: the baseline compared only ``revision``, so a
+        # receipt whose readable range was a ``-1`` sentinel still accepted its honest ``revision``
+        # retry, while treating it as expected would answer 409 for a publication that works.
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
             expected_revision = value
             break
     for field, value in (
