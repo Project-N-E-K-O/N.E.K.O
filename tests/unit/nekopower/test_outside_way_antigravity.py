@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import replace
+from pathlib import Path
 import json
 import os
 import shutil
@@ -370,3 +371,16 @@ async def test_those_of_the_app_are_had_without_the_command_line(home, place):
     assert (await way.list(bare, since=None, limit=10, folders=(), archived=True)).whole
     assert way.talks.did == []
     assert way.alone(home) and not way.alone(home / "antigravity")
+
+
+async def test_why_there_is_no_command_line_is_said_of_what_needs_it(home, place, monkeypatch):
+    way = AntigravityWay(Talks(Talk(ROWS)))
+    with pytest.raises(OutsideRefused) as refused:
+        await way.delete(replace(place, command=(), unfit=("too_old", "1.0")), Listed(CLI, title="", workdir=""))
+    assert (refused.value.code, refused.value.detail) == ("too_old", "1.0")
+
+    def denied(_path):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(Path, "exists", denied)
+    assert antigravity._had_a_command_line(home)

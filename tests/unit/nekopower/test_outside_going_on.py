@@ -22,6 +22,7 @@ that the host keeps to itself what it says and does with its own sessions.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import shutil
 import threading
 import time
@@ -38,7 +39,7 @@ from nekopower.host.outside import _Ours
 from nekopower.host.outside_records import OurTurns
 from nekopower.host.task_agents.types import _Session
 from nekopower.outside import sharing
-from nekopower.outside.types import Abilities, Item, OutsideRefused, Turn
+from nekopower.outside.types import Abilities, Item, Listing, OutsideRefused, Turn
 from nekopower.runtime_drivers import AccountRefused
 from tests.unit.nekopower import test_acp_driver as drivers
 from tests.unit.nekopower.host_fakes import let_go, wait_status, wait_until
@@ -825,3 +826,182 @@ async def test_what_is_had_without_its_program_is_listed_and_read_where_that_is_
     monkeypatch.setattr(theirs, "alone", lambda _home: True)
     (row,) = (await listed(host))["sessions"]
     assert await host.outside.follow(row["id"])
+
+
+def _each_its_own(theirs: Any, monkeypatch: Any, **rows: Any) -> None:
+    """Have each account listed with its own sessions: ``rows`` gives them, by whose they are."""
+
+    async def lists(place: Any, *, since: Any, **_more: Any) -> Listing:
+        had = await rows["asked"](place.account) if "asked" in rows else rows[place.account]
+        return Listing(tuple(row for row in had if since is None or (row.updated_at or 0) >= since))
+
+    monkeypatch.setattr(theirs, "list", lists)
+
+
+@pytest.mark.parametrize("when", ["before", "midway"])
+async def test_a_list_asked_for_before_they_shared_says_nothing_of_what_is_there(there, tmp_path, monkeypatch, when):  # noqa: F811
+    host, driver, _homes = await _two_accounts(there, tmp_path)
+    (first, *_rest) = [account.id for account in await driver.accounts.accounts("fake") if account.id != "own"]
+    there[3].put("new", "a")
+    row = there[3].rows["new"]
+    await host.outside.records.put("fake", first, [row], whole=True, since=None, archived=True, projects={})
+    asked, answer = asyncio.Event(), asyncio.Event()
+    linking, go_on = threading.Event(), threading.Event()
+    real, slowly = sharing.share, when == "midway"
+
+    async def told(account: str) -> list[Any]:
+        if account == ("own" if when == "before" else first):
+            asked.set()
+            await answer.wait()
+        # As it was when it was asked; the folder of the first is renamed as it is looked into.
+        return []
+
+    def slow(own: Path, home: Path, folders: Any) -> Any:
+        linking.set()
+        assert not slowly or go_on.wait(20)
+        return real(own, home, folders)
+
+    _each_its_own(there[3], monkeypatch, asked=told)
+    monkeypatch.setattr(sharing, "share", slow)
+    monkeypatch.setattr(driver.accounts, "held", _held_by_nobody)
+    host.outside.refresh(days=30)
+    await asyncio.wait_for(asked.wait(), 10)
+    sharing_now = asyncio.ensure_future(host.outside.share("fake", True))
+    await asyncio.to_thread(linking.wait, 20)
+    if not slowly:
+        await sharing_now
+    answer.set()
+    await wait_until(lambda: host.outside._refreshing.done(), what="the places being asked")
+    go_on.set()
+    await sharing_now
+    held = await _old_one(host)
+    assert (held.missing_since, held.accounts) == (None, ("own",))
+    # And the next look asks anew.
+    assert host.outside._asked_at is None
+
+
+@contextlib.asynccontextmanager
+async def _held_by_nobody(_runtime: str, _account: str) -> Any:
+    yield
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_what_an_account_goes_on_with_is_looked_for_in_its_own_once_they_are_parted(there, tmp_path, monkeypatch, fails):  # noqa: F811
+    host, _driver, first = await _only_one_has(there, tmp_path)
+    await host.outside.share("fake", True)
+    assert (await _old_one(host)).found_as == "own"
+    real, done = sharing.part, []
+
+    def part(home: Path, *more: Any) -> None:
+        if done and fails:
+            raise OSError(5, "in use")
+        done.append(home)
+        real(home, *more)
+
+    monkeypatch.setattr(sharing, "part", part)
+    if fails:
+        with pytest.raises(OutsideRefused):
+            await host.outside.share("fake", False)
+    else:
+        await host.outside.share("fake", False)
+    held = await _old_one(host)
+    assert (held.account, set(held.accounts), held.found_as, held.missing_since) == (first, {"own", first}, first, None)
+    await listed(host)
+    # Parted half way they share still, and are all linked with the next list.
+    assert (await _old_one(host)).found_as == ("own" if fails else first)
+
+
+@pytest.mark.parametrize("late", [False, True])
+async def test_an_account_is_let_go_of_only_once_it_is_on_record_whose_its_sessions_are(there, tmp_path, monkeypatch, late):  # noqa: F811
+    host, driver, first = await _only_one_has(there, tmp_path)
+    real, removing = host.outside._settled, []
+
+    async def slow(kind: str, way: Any, **more: Any) -> Any:
+        if not removing and any(sharing.is_link(home / "projects") for _name, _own, home in await host.outside._homes(kind, way)):
+            removing.append(asyncio.ensure_future(driver.accounts.remove("fake", first)))
+            await asyncio.sleep(0.2)
+            assert not removing[0].done()
+        return await real(kind, way, **more)
+
+    monkeypatch.setattr(host.outside, "_settled", slow)
+    if late:
+        (tmp_path / "own-home").mkdir(exist_ok=True)
+        monkeypatch.setattr(host.outside, "_shared", lambda: frozenset({"fake"}))
+        await host.outside._join_late("fake")
+    else:
+        await host.outside.share("fake", True)
+    await removing[0]
+    await listed(host)
+    held = await _old_one(host)
+    assert (held.missing_since, held.accounts, held.account) == (None, ("own",), "own")
+
+
+async def test_a_folder_that_may_not_be_looked_into_keeps_no_other_kind_from_being_asked(there, monkeypatch):  # noqa: F811
+    host, _client, driver, theirs = there
+    other = type(theirs)()
+    other.put("one", "a")
+    unfit = AcpUnavailable("runtime_too_old")
+    unfit.code = "runtime_too_old"
+
+    def denied(_home: Any) -> bool:
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(theirs, "alone", denied)
+    monkeypatch.setattr(other, "alone", lambda _home: True)
+    monkeypatch.setattr("nekopower.host.outside.WAYS", {"fake": ("", ""), "other": ("", "")})
+    monkeypatch.setattr(host.outside, "_ways_of", lambda kind, _talks: theirs if kind == "fake" else other)
+    monkeypatch.setitem(host.outside._drivers, "other", driver)
+    monkeypatch.setattr(driver.finder, "look", lambda **_more: (None, unfit))
+    await listed(host)
+    states = {key[0]: (asked.state, asked.code) for key, asked in host.outside._asked.items()}
+    assert states == {"fake": ("failed", "failed"), "other": ("done", "")}
+    # Why there is no program for the rest is said as it is.
+    assert (await host.outside._place("other", "own")).unfit[0] == "too_old"
+
+
+async def test_a_turn_that_was_cut_off_is_over_though_nothing_more_comes(there, monkeypatch):  # noqa: F811
+    host, _client, _driver, theirs = there
+    theirs.put("one", "a")
+    theirs.turns["one"] = [replace(theirs.turns["one"][0], end=None)]
+    (row,) = (await listed(host))["sessions"]
+    assert await host.outside.follow(row["id"])
+    assert not await host.outside.follow(row["id"])
+    theirs.turns["one"] = [replace(theirs.turns["one"][0], end="stopped")]
+    # Nothing is new there: it is not gone through every few seconds, and is in a while.
+    assert not await host.outside.follow(row["id"])
+    monkeypatch.setattr("nekopower.host.outside._OPEN_SECONDS", 0.0)
+    assert await host.outside.follow(row["id"])
+    assert not await host.outside.follow(row["id"])
+
+
+async def test_one_is_not_renamed_as_another_account_while_it_is_at_work(there, tmp_path, monkeypatch):  # noqa: F811
+    host, _driver, _first = await _only_one_has(there, tmp_path)
+    there[3].abilities = replace(there[3].abilities, renames=True, archives=True)
+    held, busy = await _old_one(host), True
+
+    async def under_way(_id: str) -> bool:
+        return busy
+
+    monkeypatch.setattr(host.outside.records, "under_way", under_way)
+    # As itself: its own program knows what it has open.
+    assert (await host.outside.rename(held.id, "One"))[1]
+    await host.outside.share("fake", True)
+    for change in (host.outside.rename(held.id, "Two"), host.outside.archive(held.id, True)):
+        with pytest.raises(OutsideRefused) as refused:
+            await change
+        assert refused.value.code == "in_use"
+    busy = False
+    assert (await host.outside.rename(held.id, "Three"))[1]
+    assert there[3].renamed == [("old", "One"), ("old", "Three")]
+
+
+async def test_one_that_is_not_found_while_folders_change_hands_is_not_taken_for_gone(there):  # noqa: F811
+    host, _client, _driver, theirs = there
+    theirs.put("one", "a")
+    (row,) = (await listed(host))["sessions"]
+    del theirs.rows["one"]
+    for changing in (True, False):
+        async with host.outside._sharing.setdefault("fake", asyncio.Lock()) if changing else contextlib.nullcontext():
+            with pytest.raises(OutsideRefused):
+                await host.outside.follow(row["id"])
+        assert ((await host.outside.records.get(row["id"])).missing_since is None) is changing

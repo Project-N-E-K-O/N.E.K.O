@@ -40,7 +40,7 @@ import json
 import logging
 import os
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -66,6 +66,8 @@ _PLACE_SECONDS = 150.0
 _AFTER_FAILURE_SECONDS = 60.0
 # How long one whose program does not only look at it as it reads it is left alone, in seconds.
 _LOUD_SECONDS = 30.0
+# How often one whose last turn is not over is gone through anew, though nothing changed in it.
+_OPEN_SECONDS = 60.0
 # A turn of ours may be put on record there a while after it is over here: how long is waited before it is looked for,
 # each time, and how long one that is not there yet keeps the rest from being written.
 _SETTLE_SECONDS = (1.0, 2.0, 4.0)
@@ -134,6 +136,10 @@ class OutsideSessions:
         # By kind: held while its accounts are given one set of sessions, or each its own.
         self._sharing: dict[str, asyncio.Lock] = {}
         self._writing = threading.Lock()
+        # By kind: how often its folders changed hands.
+        self._moves: dict[str, int] = {}
+        # When one was read whole last, by the loop's clock.
+        self._gone_through: dict[str, float] = {}
         self._watching: asyncio.Task[None] | None = None
         self._left_alone: dict[str, float] = {}
         self._settling: set[asyncio.Task[Any]] = set()
@@ -188,12 +194,19 @@ class OutsideSessions:
             raise OutsideRefused("not_installed")
         found, unfit = await asyncio.to_thread(driver.finder.look)
         if found is None:
-            own_home = self._home(way, self._own_environment())
-            if account == OWN and await asyncio.to_thread(way.alone, own_home):
-                # What can be told without its program is.
-                return Place(kind=kind, account=account, command=(), environment=self._own_environment(), home=own_home)
             code = getattr(unfit, "code", "") or ""
-            raise OutsideRefused("too_old" if "old" in code or "version" in code else "not_installed", str(unfit or ""))
+            why = ("too_old" if "old" in code or "version" in code else "not_installed", str(unfit or ""))
+            own_home = self._home(way, self._own_environment())
+            try:
+                alone = account == OWN and await asyncio.to_thread(way.alone, own_home)
+            except OSError as exc:
+                raise OutsideRefused("failed", str(exc)) from exc
+            if not alone:
+                raise OutsideRefused(*why)
+            # What can be told without its program is.
+            return Place(
+                kind=kind, account=account, command=(), environment=self._own_environment(), home=own_home, unfit=why,
+            )
         own = self._own_environment()
         environment = own
         if account != OWN:
@@ -211,11 +224,18 @@ class OutsideSessions:
         )
 
     async def _accounts(self, kind: str, way: Way) -> list[str]:
+        """Return the accounts whose sessions are asked for (``_settled``), once no folders change hands."""
+        async with self._sharing.setdefault(kind, asyncio.Lock()):
+            return await self._settled(kind, way)
+
+    async def _settled(self, kind: str, way: Way, *, parted: Collection[str] = ()) -> list[str]:
         """Return the accounts whose sessions are asked for, once it is put right on record where those are that are known.
 
         Where they were given one set of sessions, that is the user's own
         sign-in, and any that could not be linked yet: told by its folders,
-        and not by whether it can be used just now.
+        and not by whether it can be used just now. ``parted``: those that
+        were just given their own again. To be called with ``_sharing`` held:
+        what is seen of the folders is so until it is on record.
         """
         book = accounts_of(self._drivers[kind])
         if book is None or way.abilities.shares == "already":
@@ -229,10 +249,22 @@ class OutsideSessions:
         except (AccountRefused, OSError) as exc:
             logger.warning("where the accounts of %s have their sessions could not be told: %s", kind, type(exc).__name__)
             return [OWN]
-        await self.records.settle_accounts(kind, there=frozenset({OWN, *(account.id for account in accounts)}), linked=linked, own=OWN)
+        await self.records.settle_accounts(
+            kind, there=frozenset({OWN, *(account.id for account in accounts)}), linked=linked, parted=frozenset(parted), own=OWN,
+        )
         return [
             account.id for account in accounts if account.id not in linked and account.state not in ("refused", "signing_in")
         ] or [OWN]
+
+    async def _changed_hands(self, kind: str, way: Way, *, parted: Collection[str] = ()) -> None:
+        """Put on record whose sessions are whose, before anybody else gets at the folders that changed hands (``_holding``)."""
+        self._moves[kind] = self._moves.get(kind, 0) + 1
+        await self._settled(kind, way, parted=parted)
+
+    def _is_as_it_was(self, kind: str, moves: int) -> bool:
+        """Whether no folders of a kind changed hands since there were so many ``_moves``, nor do so now: what was seen in them meanwhile may be half of it."""
+        held = self._sharing.get(kind)
+        return self._moves.get(kind, 0) == moves and not (held is not None and held.locked())
 
     # -- the list -----------------------------------------------------------
 
@@ -294,19 +326,21 @@ class OutsideSessions:
         # Those that were tried first, then the others, each in the order they are shown.
         kinds = sorted((kind for kind in WAYS if self.way(kind) is not None), key=lambda kind: not self._ways[kind].tried)
         places: list[tuple[str, str]] = []
+        moves: dict[str, int] = {}
         for kind in kinds:
             way = self.way(kind)
-            if (await asyncio.to_thread(self._drivers[kind].finder.look))[0] is None and not await asyncio.to_thread(
-                way.alone, self._home(way, self._own_environment())
-            ):
-                # Not there: nothing went wrong, and nothing is said of it.
-                continue
             try:
+                if (await asyncio.to_thread(self._drivers[kind].finder.look))[0] is None and not await asyncio.to_thread(
+                    way.alone, self._home(way, self._own_environment())
+                ):
+                    # Not there: nothing went wrong, and nothing is said of it.
+                    continue
                 await self._join_late(kind)
                 asked_as = await self._accounts(kind, way)
             except Exception:  # noqa: BLE001 - what is the matter with one kind does not keep the others from being asked
                 logger.warning("which accounts of %s to ask could not be told", kind, exc_info=True)
                 asked_as = [OWN]
+            moves[kind] = self._moves.get(kind, 0)
             places.extend((kind, account) for account in asked_as)
         self._asked = {key: self._asked.get(key) or Asked(*key) for key in places}
         for asked in self._asked.values():
@@ -322,7 +356,9 @@ class OutsideSessions:
         try:
             await asyncio.gather(*(ask(key) for key in places))
         finally:
-            self._asked_at = self._ledger._clock()
+            # Where sessions came to be with another account meanwhile, the next look asks anew.
+            still = all(self._is_as_it_was(kind, count) for kind, count in moves.items())
+            self._asked_at = self._ledger._clock() if still else None
             if not self._closed:
                 await self.records.told_anew()
                 await self.forget_unread()
@@ -335,12 +371,17 @@ class OutsideSessions:
         way = self.way(asked.kind)
         assert way is not None
         asked.state, asked.code, asked.detail = "asking", "", ""
+        moves = self._moves.get(asked.kind, 0)
         try:
             place = await self._place(asked.kind, asked.account)
             begun = self._ledger._clock()
             told = await asyncio.wait_for(
                 way.list(place, since=since, limit=OUTSIDE_LIST_MAX, folders=sorted(projects), archived=True), _PLACE_SECONDS,
             )
+            if not self._is_as_it_was(asked.kind, moves):
+                # Told of folders that were another's by then: one that is not among these may be there all the same.
+                asked.state = "waiting"
+                return
             await self.records.put(
                 asked.kind, asked.account, told.rows, whole=told.whole, since=since, archived=told.archived_whole,
                 projects=_by_folder(projects, [row.workdir for row in told.rows]), ours=ours, asked_at=begun,
@@ -417,16 +458,22 @@ class OutsideSessions:
                 # It is being told of as it happens.
                 return False
             way = self._way_of(held)
-            place = await self._place(held.runtime, held.found_as)
+            place, moves = await self._place(held.runtime, held.found_as), self._moves.get(held.runtime, 0)
+            now = asyncio.get_running_loop().time()
+            # That a turn was cut off is told by nothing coming for long, and nothing that came says so.
+            unsure = held.mark.get("last") is not None and not held.mark.get("over") and (
+                now - self._gone_through.get(outside_id, float("-inf")) >= _OPEN_SECONDS
+            )
             try:
                 stamp = await way.stamp(place, held.listed)
-                if stamp is not None and stamp == held.stamp and not done.runs:
+                if stamp is not None and stamp == held.stamp and not done.runs and not unsure:
                     if held.mark.get("behind"):
                         await self.records.behind(outside_id, False)
                     return False
                 whole = await way.read(place, held.listed)
+                self._gone_through[outside_id] = now
             except OutsideRefused as refused:
-                if refused.code == "gone" and held.missing_since is None:
+                if refused.code == "gone" and held.missing_since is None and self._is_as_it_was(held.runtime, moves):
                     await self.records.update(outside_id, missing_since=self._ledger._clock())
                 raise
             if not way.abilities.reads_quietly:
@@ -601,6 +648,15 @@ class OutsideSessions:
             raise LookupError(outside_id)
         return held
 
+    async def _not_at_work_as_another(self, held: Outside) -> None:
+        """Raise ``OutsideRefused`` (``in_use``) where a task agent is at work in one that is to be changed as another account.
+
+        What says that a session is open may be that account's alone, where
+        they share the rest (Qwen Code's locks): both would write to it.
+        """
+        if held.found_as != held.account and await self.records.under_way(held.id):
+            raise OutsideRefused("in_use")
+
     async def rename(self, outside_id: str, title: str) -> tuple[Outside, bool]:
         """Give a session another name, there where that can be done, else here; returns it, and whether it was there."""
         async with self._hand(outside_id):
@@ -608,6 +664,7 @@ class OutsideSessions:
             way = self._way_of(held)
             there = way.abilities.renames and not held.only_read and held.missing_since is None
             if there:
+                await self._not_at_work_as_another(held)
                 await way.rename(await self._place(held.runtime, held.found_as), held.listed, title)
             changed = await self.records.update(outside_id, **({"title": title, "own_title": ""} if there else {"own_title": title}))
             return changed or held, there
@@ -618,6 +675,7 @@ class OutsideSessions:
             way = self._way_of(held)
             there = way.abilities.archives and not held.only_read and held.missing_since is None
             if there:
+                await self._not_at_work_as_another(held)
                 await way.archive(await self._place(held.runtime, held.found_as), held.listed, on)
             # Where its program knows nothing of it, what it lists would bring it back: out of sight here instead.
             changed = await self.records.update(outside_id, **({"archived": int(on)} if there else {"hidden": int(on)}))
@@ -692,17 +750,21 @@ class OutsideSessions:
         try:
             # (Parted are all that are linked, also one that cannot be used just now.)
             async with self._holding(kind, way, told["skipped"] if on else None) as homes:
+                parted: list[str] = []
                 try:
                     for account, own_home, home in homes:
+                        # (To its end, whoever asked for it is there still or not: what was done is known then.)
                         if on:
-                            # (To its end, whoever asked for it is there still or not: what was linked is known then.)
                             await to_thread_through_cancellation(
                                 lambda own=own_home, its=home: shared.append(sharing.share(own, its, way.shared_folders))
                             )
                             told["kept"].extend(shared[-1].kept)
                             told["differing"].extend(shared[-1].differing)
                         else:
-                            await asyncio.to_thread(sharing.part, home, way.shared_folders, await self._sessions_of(kind, account))
+                            its_own = await self._sessions_of(kind, account)
+                            await to_thread_through_cancellation(lambda its=home, name=account, keeps=its_own: (
+                                sharing.part(its, way.shared_folders, keeps), parted.append(name),
+                            ))
                     await asyncio.to_thread(write)
                 except BaseException:
                     # All of them, or none: a page says of the kind whether they are. (Parted half way it is on
@@ -710,13 +772,14 @@ class OutsideSessions:
                     for done in reversed(shared):
                         await asyncio.shield(asyncio.to_thread(sharing.undo, done))
                     raise
+                finally:
+                    # However it went: an account may be removed as soon as it is let go of.
+                    await self._changed_hands(kind, way, parted=parted)
         except OSError as exc:
             raise OutsideRefused("in_use", str(exc)) from exc
         except AccountRefused as exc:
             raise OutsideRefused("in_use" if exc.code == "account_in_use" else "failed", exc.code) from exc
         self._asked_at = None
-        # Whose they are now is put on record at once: an account may be removed before the next list.
-        await self._accounts(kind, way)
         return told
 
     @contextlib.asynccontextmanager
@@ -779,9 +842,12 @@ class OutsideSessions:
                 if kind not in await asyncio.to_thread(self._shared):
                     # Parted by the user since.
                     return
-                for account, own_home, home in homes:
-                    if account in apart:
-                        await asyncio.to_thread(sharing.share, own_home, home, way.shared_folders)
+                try:
+                    for account, own_home, home in homes:
+                        if account in apart:
+                            await to_thread_through_cancellation(sharing.share, own_home, home, way.shared_folders)
+                finally:
+                    await self._changed_hands(kind, way)
         except (OSError, AccountRefused, OutsideRefused) as exc:
             # In use, say: tried again with the next list.
             logger.warning("an account of %s could not be given the sessions of the others yet: %s", kind, type(exc).__name__)

@@ -223,13 +223,17 @@ def _home(place: Place) -> Path:
 
 
 def _had_a_command_line(home: Path) -> bool:
-    return any((home / name).exists() for name in (_CLI, _FORMER))
+    try:
+        return any((home / name).exists() for name in (_CLI, _FORMER))
+    except OSError:
+        # That it cannot be looked into says nothing of what is in it.
+        return True
 
 
 def _plainly(place: Place) -> Place:
     """Return the place without what says "you run inside of Antigravity": it would use the directory of the app then."""
     if not place.command:
-        raise OutsideRefused("not_installed")
+        raise OutsideRefused(*place.unfit)
     off = "AGY_CLI_DISABLE_AUTO_UPDATE"
     kept = {
         name: value for name, value in place.environment.items()

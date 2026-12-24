@@ -93,6 +93,8 @@ class Place:
     # The directory this account's data is in, where that is known.
     home: Path | None = None
     version: str = ""
+    # Where ``command`` is empty (``Way.alone``): why, as ``OutsideRefused`` has it.
+    unfit: tuple[str, str] = ("not_installed", "")
 
     @property
     def key(self) -> tuple[str, str]:
@@ -203,7 +205,7 @@ class Way:
     def alone(self, home: Path | None) -> bool:
         """Whether there are sessions that are told of without its program being there. Blocking.
 
-        ``Place.command`` is empty then, and whatever needs the program is refused (``not_installed``).
+        ``Place.command`` is empty then, and whatever needs the program is refused (``Place.unfit``).
         """
         del home
         return False

@@ -297,13 +297,17 @@ class OutsideRecords:
 
         return await ledger.run(work)
 
-    async def settle_accounts(self, runtime: str, *, there: frozenset[str], linked: frozenset[str], own: str) -> None:
+    async def settle_accounts(
+        self, runtime: str, *, there: frozenset[str], linked: frozenset[str], own: str, parted: frozenset[str] = frozenset(),
+    ) -> None:
         """Put right in which accounts the sessions of a kind are, by the accounts there are now (``there``).
 
         ``linked``: those that have the sessions of the user's ``own``: what
-        was in them is there. One that is in no account any more, as the one
-        it was in was removed, is gone. As whom one is gone on with stays as
-        it was for as long as there is such an account.
+        was in them is there. ``parted``: those that were just given their
+        own again, with a copy of each that is gone on with as them. One that
+        is in no account any more, as the one it was in was removed, is gone.
+        As whom one is gone on with stays as it was for as long as there is
+        such an account.
         """
 
         def work(conn: sqlite3.Connection) -> None:
@@ -313,6 +317,8 @@ class OutsideRecords:
             ).fetchall():
                 had = _loaded(row["accounts"], [])
                 has = list(dict.fromkeys(own if name in linked else name for name in had if name in there))
+                if row["account"] in parted and row["account"] not in has and row["missing_since"] is None:
+                    has.append(row["account"])
                 values: dict[str, Any] = {}
                 if has and has != had:
                     values["accounts"] = json.dumps(has)
