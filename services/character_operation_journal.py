@@ -909,7 +909,7 @@ def _is_plain_name(name: Any) -> bool:
     )
 
 
-def _backup_story_id(folder: str, backup: Path, directory: Path, records: list) -> str:
+def _backup_story_id(folder: str, backup: Path, directory: Path, journal: dict) -> str:
     """Find the installed story that owns a missing theater file."""
     from services.theater.numeric_v2_archive import (
         PUBLIC_ARCHIVE_QUARANTINE_DIRNAME,
@@ -945,10 +945,18 @@ def _backup_story_id(folder: str, backup: Path, directory: Path, records: list) 
         match = _QUARANTINED_SESSION_NAME_RE.fullmatch(backup.name)
     else:
         match = _QUARANTINED_ARCHIVE_KEY_RE.search(backup.name)
-    if story := NumericV2ArchiveStore._payload_text(identity, "story_id"):
+    # Deleting a character can also collect unowned quarantine entries.
+    # A story ID alone cannot tell us whose forget marker guards the file.
+    owner = str(journal.get("character_id") or "")
+    name = str(journal.get("old_name") or "")
+    attributed = NumericV2ArchiveStore._character_attribution(identity, owner, name)
+    if attributed is False or not (owner or name):
+        raise ValueError("quarantined theater backup does not match character")
+    story = NumericV2ArchiveStore._payload_text(identity, "story_id")
+    if story and attributed:
         return story
     session_id = NumericV2ArchiveStore._payload_text(identity, "session_id")
-    for record in records:
+    for record in journal["records"]:
         raw = record.get("target") if isinstance(record, dict) else None
         if not isinstance(raw, dict) or raw.get("base") != _TARGET_IN_DATA_ROOT:
             continue
@@ -959,9 +967,13 @@ def _backup_story_id(folder: str, backup: Path, directory: Path, records: list) 
         if not isinstance(source, str) or not _is_contained_relative(source):
             continue
         key = target.stem if folder == SESSION_QUARANTINE_DIRNAME else NumericV2ArchiveStore._session_key(target.stem)
-        if session_id == target.stem or (match and match.group(1) == key):
+        if session_id == target.stem or (not session_id and match and match.group(1) == key):
             summary = _read_numeric_v2_session_summary(directory / PurePosixPath(source), raise_on_io_error=True)
-            if summary and summary["story_id"]:
+            if (
+                summary and summary["session_id"] == target.stem and summary["story_id"]
+                and (not story or story == summary["story_id"])
+                and NumericV2ArchiveStore._character_attribution(summary, owner, name)
+            ):
                 return summary["story_id"]
     raise ValueError("cannot attribute quarantined theater backup")
 
@@ -1207,16 +1219,7 @@ class _Recovery:
         item["done"] = True
         _write_journal(self.directory, self.payload)
 
-    def _set_aside(self, target: Path, *, original: Path | None = None) -> Path | None:
-        """Move what stands at ``target`` out of the way and keep it.
-
-        An earlier launch left this journal in place and the application ran
-        since: whatever is at a target that still has to be restored may have
-        been written in between, so it is not deleted.
-        """
-        if not os.path.lexists(target):
-            return
-        original = original or target
+    def _set_aside_destination(self, original: Path) -> Path:
         relative = _relative_under(self.data_root, original)
         suffix = self.directory.name.split(JOURNALED_DIR_TAG, 1)[-1]
         kept_root = self.directory.parent / f"{SET_ASIDE_DIR_PREFIX}{suffix}"
@@ -1226,6 +1229,24 @@ class _Recovery:
             number += 1
             candidate = destination.with_name(f"{destination.name}.{number}")
         candidate.parent.mkdir(parents=True, exist_ok=True)
+        return candidate
+
+    def _preserve_corrupt_index(self, index: Path) -> None:
+        # Keep the live index in place until the filtered replacement is durable.
+        candidate = self._set_aside_destination(index)
+        shutil.copy2(index, candidate)
+        _flush_tree(candidate, up_to=self.directory.parent)
+
+    def _set_aside(self, target: Path, *, original: Path | None = None) -> Path | None:
+        """Move what stands at ``target`` out of the way and keep it.
+
+        An earlier launch left this journal in place and the application ran
+        since: whatever is at a target that still has to be restored may have
+        been written in between, so it is not deleted.
+        """
+        if not os.path.lexists(target):
+            return
+        candidate = self._set_aside_destination(original or target)
         try:
             replace_with_busy_retry(target, candidate)
         except OSError as exc:
@@ -1298,7 +1319,7 @@ class _Recovery:
             # archive. Each missing file needs its own deletion guard.
             from services.theater.numeric_v2_registry import NumericV2PackageRegistry
 
-            story_id = _backup_story_id(target.parent.name, backup, self.directory, self.payload["records"])
+            story_id = _backup_story_id(target.parent.name, backup, self.directory, self.payload)
             registry = NumericV2PackageRegistry(self.theater_index.parent / "packages")
             if story_id and (marker := self._story_forget_marker(story_id)):
                 snapshot["forget_marker"] = marker
@@ -1446,16 +1467,16 @@ class _Recovery:
                     # losing its final sync. Retry the sync, keeping new writes
                     # active. If publication did not survive, restore normally.
                     if not item.get("published") or not os.path.lexists(target):
-                        merged = False
-                        if deferred and target == index and target.is_file():
+                        if deferred and target == index:
                             from services.theater.numeric_v2_store import restore_missing_character_slots
 
-                            merged = restore_missing_character_slots(
+                            restore_missing_character_slots(
                                 target, backup,
                                 character_id=str(self.payload.get("character_id") or ""),
-                                session_ids={p.stem for _, p, _ in records if p.parent == index.parent / "sessions"},
+                                session_ids={p.stem for _, p, b in records if b and p.parent == index.parent / "sessions"},
+                                preserve_corrupt=self._preserve_corrupt_index,
                             )
-                        if not merged:
+                        else:
                             restore_character_path(
                                 target, backup, set_aside=self._set_aside if deferred else None, recovery=self,
                             )
@@ -1990,7 +2011,7 @@ def _rebase_story_packages(payload: dict, directory: Path, staging: Path, finger
             continue
         folder = PurePosixPath(str(item["target"].get("path") or "")).parent.name
         try:
-            story_id = _backup_story_id(folder, staging / PurePosixPath(backup), staging, payload["records"])
+            story_id = _backup_story_id(folder, staging / PurePosixPath(backup), staging, payload)
             if not story_id or not source.package_file_exists(story_id) or not copied.package_file_exists(story_id):
                 continue
             original, replica = source.package_path(story_id), copied.package_path(story_id)

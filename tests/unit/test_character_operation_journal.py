@@ -595,9 +595,9 @@ async def test_unpublished_new_writes_stay_with_active_name(stage, asset):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unreadable", [False, True])
-async def test_damaged_live_index_does_not_block_deferred_delete(stage, unreadable):
-    from services.theater.numeric_v2_store import _write_story_session_slots
+@pytest.mark.parametrize("state", ["corrupt", "missing", "busy", "copy_failed"])
+async def test_damaged_live_index_does_not_block_deferred_delete(stage, state):
+    from services.theater.numeric_v2_store import _read_story_session_slots, _write_story_session_slots
 
     cm, crud = stage.cm, stage.crud
     _add_character(cm, "Old")
@@ -606,7 +606,6 @@ async def test_damaged_live_index_does_not_block_deferred_delete(stage, unreadab
     index.parent.mkdir(parents=True, exist_ok=True)
     owner = _roster_on_disk(cm)["猫娘"]["Old"]["_reserved"]["character_id"]
     _write_story_session_slots(index, {"story": {owner: "original", "keep": "another"}})
-    before = index.read_bytes()
     save = cm.save_characters
 
     def fail_roster(data, **kwargs):
@@ -621,8 +620,24 @@ async def test_damaged_live_index_does_not_block_deferred_delete(stage, unreadab
     ):
         await crud.delete_catgirl("Old")
     assert "Old" not in _roster_on_disk(cm)["猫娘"]
-    index.write_bytes(b"broken" if not unreadable else b"newer active data")
-    if unreadable:
+    if state == "missing":
+        index.unlink(missing_ok=True)
+    elif state in ("corrupt", "copy_failed"):
+        index.write_bytes(b"broken")
+        if state == "copy_failed":
+            copy = shutil.copy2
+
+            def busy_copy(source, dest, **kwargs):
+                if source == index:
+                    raise PermissionError("cannot preserve corrupt index")
+                return copy(source, dest, **kwargs)
+
+            with patch.object(shutil, "copy2", busy_copy):
+                assert recover_pending_character_operations(cm)[0]["outcome"] == "failed"
+            assert index.read_bytes() == b"broken"
+    else:
+        _write_story_session_slots(index, {"story": {"keep": "newer"}})
+        before = index.read_bytes()
         read = Path.read_text
 
         def busy(path, **kwargs):
@@ -632,13 +647,16 @@ async def test_damaged_live_index_does_not_block_deferred_delete(stage, unreadab
 
         with patch.object(Path, "read_text", busy):
             assert recover_pending_character_operations(cm)[0]["outcome"] == "failed"
-        assert index.read_bytes() == b"newer active data"
-        return
+        assert index.read_bytes() == before
     assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
     assert "Old" in _roster_on_disk(cm)["猫娘"]
-    assert index.read_bytes() == before
-    kept, = (stage.root / BACKUP_ROOT_DIRNAME).glob("set-aside-*/theater/numeric_v2/story_sessions.json")
-    assert kept.read_bytes() == b"broken"
+    expected = {owner: "original"}
+    if state == "busy":
+        expected["keep"] = "newer"
+    assert _read_story_session_slots(index) == {"story": expected}
+    if state in ("corrupt", "copy_failed"):
+        kept, = (stage.root / BACKUP_ROOT_DIRNAME).glob("set-aside-*/theater/numeric_v2/story_sessions.json")
+        assert kept.read_bytes() == b"broken"
 
 
 @pytest.mark.unit
@@ -821,6 +839,48 @@ async def test_pending_cold_archive_after_session_and_index_restored(stage, late
         assert _journal_dirs(stage.cm)
         if later == "forget":
             assert store.forget_marker(story_id, owner) == "later"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["session", "archive"])
+@pytest.mark.parametrize("association", ["unknown", "linked", "legacy", "wrong_character", "wrong_story"])
+async def test_quarantine_story_alone_cannot_prove_ownership(stage, kind, association):
+    from services.theater.numeric_v2_archive import NumericV2ArchiveStore, quarantined_file_name
+
+    _, _, original, _, _ = await _start_character_story(stage)
+    store = NumericV2ArchiveStore(stage.root / "theater")
+    other = _roster_on_disk(stage.cm)["猫娘"]["Keep"]["_reserved"]["character_id"]
+    story = original.session.story_package_id
+    story_id = "unrelated" if association == "wrong_story" else story
+    session_id = "unknown" if association in ("unknown", "legacy") else original.session.session_id
+    binding = {"character_id": other} if association == "wrong_character" else {}
+    if association == "legacy":
+        binding = {"catgirl_name": "Old"}
+    if kind == "session":
+        root = store.session_quarantine_root
+        payload = {"session": {
+            "session_id": session_id, "story_package_id": story_id, "catgirl_binding": binding,
+        }}
+    else:
+        root = store.public_archive_quarantine_root
+        payload = {"session_id": session_id, "story_id": story_id, **binding}
+    root.mkdir(parents=True, exist_ok=True)
+    archive = root / quarantined_file_name("invalid", "unknown.json")
+    data = json.dumps(payload).encode()
+    archive.write_bytes(data)
+    await _fail_file_rollback(stage, "delete")
+    assert not archive.exists()
+    store.record_forget_marker(story, other, "later")
+    result = recover_pending_character_operations(stage.cm)[0]["outcome"]
+    if association in ("linked", "legacy"):
+        assert result == "rolled_back"
+        assert archive.read_bytes() == data
+    else:
+        assert result == "abandoned"
+        assert not archive.exists()
+        directory, = _journal_dirs(stage.cm)
+        assert next(directory.rglob(archive.name)).read_bytes() == data
 
 
 @pytest.mark.unit

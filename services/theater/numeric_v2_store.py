@@ -10,7 +10,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
-from typing import Any, Mapping, TYPE_CHECKING
+from typing import Any, Callable, Mapping, TYPE_CHECKING
 from weakref import WeakValueDictionary
 
 import portalocker
@@ -184,16 +184,21 @@ def _write_story_session_slots(
 
 def restore_missing_character_slots(
     index: Path, backup: Path, *, character_id: str, session_ids: set[str],
-) -> bool:
-    """Merge missing slots. Return False only for a corrupt live index with a readable backup."""
+    preserve_corrupt: Callable[[Path], None],
+) -> None:
+    """Merge only this character's missing slots, even when rebuilding the index."""
     saved = _read_story_session_slots(backup)
+    changed = False
     try:
         stories = _read_story_session_slots(index)
     except NumericV2StoreError as exc:
         if not _is_story_session_index_content_error(exc):
             raise
-        return False
-    changed = False
+        # Other characters may have deleted or replaced sessions since the
+        # snapshot. Never publish the whole backup as a replacement index.
+        preserve_corrupt(index)
+        stories = {}
+        changed = True
     for story, slots in saved.items():
         for key, session in slots.items():
             # Legacy slots may use a name instead of the immutable ID.
@@ -205,7 +210,6 @@ def restore_missing_character_slots(
                 changed = True
     if changed:
         _write_story_session_slots(index, stories)
-    return True
 
 
 def _atomic_write_json_payload(path: Path, payload: Mapping[str, Any]) -> None:
