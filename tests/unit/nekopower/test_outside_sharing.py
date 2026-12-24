@@ -54,7 +54,7 @@ def test_parted_again_the_account_begins_empty_and_what_was_shared_stays(tmp_pat
     home.mkdir()
     share(own, home, ("projects",))
     assert (home / "projects" / "one.jsonl").exists()
-    part(home, ("projects",))
+    part(own, home, ("projects",))
     assert not is_link(home / "projects") and list((home / "projects").iterdir()) == []
     assert (own / "projects" / "one.jsonl").read_text(encoding="utf-8") == "1"
 
@@ -209,13 +209,13 @@ def test_where_one_folder_cannot_be_parted_all_are_linked_as_they_were(tmp_path,
 
     monkeypatch.setattr(sharing.os, "rename", held)
     with pytest.raises(PermissionError):
-        part(home, ("projects", "todos"), ("s-1",))
+        part(own, home, ("projects", "todos"), ("s-1",))
     assert shares(own, home, ("projects", "todos")) and (home / "projects" / "s-1.jsonl").read_text(encoding="utf-8") == "1"
     # What was the account's own for a moment is not removed: something may be written to it still.
     beside = ["projects.parting"] if stuck == "todos" else []
     assert sorted(path.name for path in home.iterdir()) == sorted(["projects", "todos", *beside])
     monkeypatch.setattr(sharing.os, "rename", real)
-    part(home, ("projects", "todos"), ("s-1",))
+    part(own, home, ("projects", "todos"), ("s-1",))
     assert not is_link(home / "projects") and (home / "projects" / "s-1.jsonl").read_text(encoding="utf-8") == "1"
 
 
@@ -238,7 +238,7 @@ def test_what_was_copied_stays_where_neither_it_nor_the_link_can_be_put_there(tm
     monkeypatch.setattr(sharing.os, "rename", held)
     monkeypatch.setattr(sharing, "_link", refused)
     with pytest.raises(PermissionError):
-        part(home, ("projects",), ("s-1",))
+        part(own, home, ("projects",), ("s-1",))
     assert (home / "projects.parting" / "s-1.jsonl").read_text(encoding="utf-8") == "1"
     assert (own / "projects" / "s-1.jsonl").read_text(encoding="utf-8") == "1"
 
@@ -263,7 +263,7 @@ def test_what_was_written_as_it_was_parted_is_not_lost_where_it_is_linked_again(
 
     monkeypatch.setattr(sharing.os, "rename", held)
     with pytest.raises(PermissionError):
-        part(home, ("projects", "todos"), ("s-1",))
+        part(own, home, ("projects", "todos"), ("s-1",))
     assert shares(own, home, ("projects", "todos"))
     assert (home / "projects.parting" / name).read_text(encoding="utf-8") == text
     assert (own / "projects" / name).read_text(encoding="utf-8") == ("1\n" if what == "another" else text)
@@ -418,10 +418,10 @@ def test_a_session_with_a_folder_of_its_own_says_that_the_disk_is_full_as_it_is_
 
     monkeypatch.setattr(sharing.shutil, "copy2", full)
     with pytest.raises(OSError) as refused:
-        part(home, ("projects",), ("s-1",))
+        part(own, home, ("projects",), ("s-1",))
     assert refused.value.errno == 28 and is_link(home / "projects")
     monkeypatch.undo()
-    part(home, ("projects",), ("s-1",))
+    part(own, home, ("projects",), ("s-1",))
     assert (home / "projects" / "s-1" / "wire.jsonl").read_text(encoding="utf-8") == "1\n"
 
 
@@ -503,7 +503,8 @@ def test_what_is_brought_on_is_not_torn_by_what_another_program_writes_meanwhile
             return wrote
 
     monkeypatch.setattr(sharing, "_to_append", Told)
-    share(own, home, ("projects",))
+    # What each of them said after they were the same is in one now, and the user is told of it.
+    assert share(own, home, ("projects",)).differing == ["s.jsonl"]
     rows = [json.loads(line) for line in (own / "projects" / "s.jsonl").read_text(encoding="utf-8").splitlines() if line]
     assert [row["n"] for row in rows if "n" in row] == list(range(2600)) and [row["said"] for row in rows if "said" in row] == said
 
@@ -602,7 +603,7 @@ def test_whatever_is_written_meanwhile_is_found_somewhere(tmp_path):
     did = {"share": 0, "part": 0}
     until = time.monotonic() + 3
     while time.monotonic() < until:
-        for name, change in (("share", lambda: share(own, home, ("projects",))), ("part", lambda: part(home, ("projects",), ("s-1", "s-2")))):
+        for name, change in (("share", lambda: share(own, home, ("projects",))), ("part", lambda: part(own, home, ("projects",), ("s-1", "s-2")))):
             linked = is_link(home / "projects")
             try:
                 change()
@@ -616,3 +617,43 @@ def test_whatever_is_written_meanwhile_is_found_somewhere(tmp_path):
     there = "\n".join(path.read_text(encoding="utf-8") for path in tmp_path.rglob("*.jsonl") if path.is_file())
     lost = set(said) - set(there.splitlines())
     assert not lost and len(said) > 100 and min(did.values()) > 0, (sorted(lost)[:5], len(lost), len(said), did)
+
+
+def test_where_half_a_line_cannot_be_blanked_it_is_still_the_disk_that_is_full(tmp_path, monkeypatch):
+    import errno
+    import io
+
+    from nekopower.outside import sharing
+
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"1\nha")
+    real = Path.open
+
+    def refused(self, mode="r", *more, **named):
+        if mode == "r+b":
+            raise PermissionError(13, "in use")
+        return real(self, mode, *more, **named)
+
+    class Full(io.BytesIO):
+        def write(self, piece):
+            return super().write(piece[:2])
+
+    monkeypatch.setattr(Path, "open", refused)
+    with pytest.raises(OSError) as full:
+        sharing._add(Full(), path, b"half\n")
+    assert full.value.errno == errno.ENOSPC
+
+
+def test_a_folder_the_user_linked_elsewhere_stays_so_as_the_others_are_parted(tmp_path):
+    from nekopower.outside import sharing
+
+    own, home, other = tmp_path / "own", tmp_path / "acc", tmp_path / "other"
+    write(own / "projects" / "s-1.jsonl", "1")
+    write(other / "s-2.jsonl", "2")
+    home.mkdir()
+    share(own, home, ("projects", "todos"))
+    sharing._unlink(home / "projects")
+    sharing._link(other, home / "projects")
+    assert [link.name for link, _target in part(own, home, ("projects", "todos"), ("s-1",))] == ["todos"]
+    assert is_link(home / "projects") and (home / "projects" / "s-2.jsonl").read_text(encoding="utf-8") == "2"
+    assert not is_link(home / "todos")

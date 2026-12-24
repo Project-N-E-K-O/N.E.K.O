@@ -759,6 +759,26 @@ class OutsideRecords:
             self._ledger._session_changed(conn, held.id, "archived")
         self._dropped[held.runtime, held.foreign_id] = self._ledger._clock()
 
+    async def elsewhere(self, ids: Iterable[str]) -> frozenset[str]:
+        """Those of some ids, of sessions or of commissions, that are of a session of another program."""
+        wanted = sorted({str(item) for item in ids if item})
+
+        def work(conn: sqlite3.Connection) -> set[str]:
+            found: set[str] = set()
+            for start in range(0, len(wanted), 400):
+                some = wanted[start : start + 400]
+                holes = ", ".join("?" for _ in some)
+                rows = conn.execute(
+                    # (It has none of the host's tools, so nothing in a session of the host's came of it.)
+                    f"SELECT c.id FROM commissions c JOIN outside_sessions o ON o.id = c.session_id WHERE c.id IN ({holes}) "
+                    f"UNION SELECT id FROM outside_sessions WHERE id IN ({holes})",
+                    (*some, *some),
+                )
+                found.update(str(row[0]) for row in rows)
+            return found
+
+        return frozenset(await self._ledger.run(work)) if wanted else frozenset()
+
     async def drop(self, outside_id: str) -> None:
         """Remove a session from the list, with what was read of it."""
 

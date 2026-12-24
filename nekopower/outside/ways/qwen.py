@@ -142,6 +142,9 @@ class QwenWay(Way):
                             break
         if failure is not None and not answered:
             raise failure
+        if kept is not None and not kept.archived_whole:
+            # One that is not among them may have been put away since, where it could not be looked for.
+            whole = False
         told = sorted(rows.values(), key=lambda row: row.updated_at or 0.0, reverse=True)
         return Listing(rows=tuple(told[:limit] if limit else told), whole=whole and (not limit or len(told) <= limit),
                        archived_whole=kept is not None and kept.archived_whole, refused=failure)
@@ -304,6 +307,7 @@ def _sessions_in(chats: Path) -> tuple[list[tuple[float, str]], bool]:
                     except OSError:
                         whole = False
     except (FileNotFoundError, NotADirectoryError):
+        # None was ever put there: that is all of them.
         pass
     except OSError:
         whole = False

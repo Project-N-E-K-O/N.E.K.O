@@ -95,7 +95,11 @@ class CodexWay(Way):
                 # Left to itself it goes by when they were begun: an old one that is in use still would come late.
                 "sortKey": order, "sortDirection": "desc", **({"cursor": cursor} if cursor else {}),
             }, timeout=120.0)
-            page = [listed for thread in answer.get("data") or [] if (listed := _listed(thread, archived)) is not None]
+            threads = answer.get("data")
+            if not isinstance(threads, list):
+                # Not a list with nothing in it: whatever it has would be taken for gone.
+                raise OutsideRefused("failed", "thread/list: no list")
+            page = [listed for thread in threads if (listed := _listed(thread, archived)) is not None]
             fresh = [listed for listed in page if since is None or listed.updated_at is None or listed.updated_at >= since]
             for listed in fresh:
                 rows.append(listed)

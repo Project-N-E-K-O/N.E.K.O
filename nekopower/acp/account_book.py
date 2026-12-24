@@ -744,6 +744,9 @@ class AccountBook:
         async with self._change_of(runtime, account_id):
             if (runtime, account_id) in self._waiting or (runtime, account_id) in self._asking:
                 raise AccountRefused("account_busy")
+            if (await self.account(runtime, account_id)).state == STATE_SIGNING_IN:
+                # In a terminal of their own: there was no window for it here.
+                raise AccountRefused("account_busy")
             await self._end_processes(runtime, account_id)
             yield
 

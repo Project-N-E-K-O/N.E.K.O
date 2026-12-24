@@ -102,3 +102,16 @@ async def test_no_more_are_told_than_were_asked_for_the_archived_ones_among_them
     )
     told = await way(server).list(PLACE, since=None, limit=3, folders=(), archived=True)
     assert [row.foreign_id for row in told.rows] == ["a", "x", "y"] and not told.whole
+
+
+@pytest.mark.parametrize("answer", [{}, {"data": None}, {"data": {}}])
+async def test_an_answer_without_a_list_is_not_one_with_nothing_in_it(answer):
+    class Odd(Server):
+        async def ask(self, method: str, params: dict[str, Any], **_more: Any) -> Any:
+            return answer
+
+    with pytest.raises(OutsideRefused) as refused:
+        await way(Odd()).list(PLACE, since=None, limit=0, folders=(), archived=True)
+    assert refused.value.code == "failed"
+    told = await way(Server()).list(PLACE, since=None, limit=0, folders=(), archived=True)
+    assert told.rows == () and told.whole

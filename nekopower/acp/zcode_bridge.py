@@ -91,13 +91,10 @@ _BUSY_RETRY_SECONDS = 1.0
 # A turn ends twice: with how it ended, and with the session being free again. Where the second is not told, how
 # long it has to be quiet, in seconds.
 _SETTLE_SECONDS = 30.0
-# How long ZCode has to go once its input ends. It gives itself 1.5 seconds.
-_EXIT_SECONDS = 2.5
 _PAGE = 200
 _LISTED = 1000
 # A call of a tool of a service may wait for the user: the host answers well before.
 _SERVICE_TIMEOUT_MS = 600_000
-_CREATE_NO_WINDOW = 0x08000000
 
 _NO_MODEL = (
     "ZCode has no model it can use here. Driven by another program it uses models with an API key in its settings only; "

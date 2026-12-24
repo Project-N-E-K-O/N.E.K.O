@@ -39,7 +39,7 @@ import math
 import os
 import secrets
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -229,6 +229,20 @@ def _format_inline_content_disposition(filename: str | None) -> str:
     return f'inline; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded}'
 
 
+def _ids_in(told: Any) -> Iterator[str]:
+    """The ids of the sessions and commissions something told to a page is about, wherever in it they stand."""
+    if isinstance(told, dict):
+        for name, value in told.items():
+            if isinstance(value, str):
+                if name in ("id", "task_id") or name.endswith(("session_id", "commission_id")):
+                    yield value
+            else:
+                yield from _ids_in(value)
+    elif isinstance(told, (list, tuple)):
+        for each in told:
+            yield from _ids_in(each)
+
+
 def build_console_router(
     get_host: Callable[[], Awaitable[Any]],
     token: Callable[[], str],
@@ -274,7 +288,25 @@ def build_console_router(
             raise _refuse(400, "bad_number", field=field)
         return num
 
-    router = APIRouter(prefix="/console", dependencies=[Depends(authorized)])
+    async def told_there(request: Request) -> None:
+        """Refuse a page on another computer whatever it asks of a session the user has in another program, or of work done in one.
+
+        What the account this runs as has in other programs is not that
+        page's user's. Of a route that lists several, see ``of_here``.
+        """
+        asked = [value for name, value in request.path_params.items() if name in ("session_id", "commission_id")]
+        if asked and is_remote_backend_deployment() and await (await get_host()).outside.records.elsewhere(asked):
+            raise _refuse(501, "remote_backend")
+
+    async def of_here(host: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """``rows``; for a page on another computer without those about a session the user has in another program (``told_there``)."""
+        if not is_remote_backend_deployment():
+            return rows
+        about = [set(_ids_in(row)) for row in rows]
+        theirs = await host.outside.records.elsewhere({each for ids in about for each in ids})
+        return [row for row, ids in zip(rows, about, strict=True) if not ids & theirs]
+
+    router = APIRouter(prefix="/console", dependencies=[Depends(authorized), Depends(told_there)])
     # The download that was started from here, and why the last one failed
     # when the installation itself does not say (dsh was in use).
     installs: dict[str, dict[str, Any]] = {}
@@ -1260,7 +1292,11 @@ def build_console_router(
         """Return the task agents by project, one card each; ``unchanged`` when nothing moved since ``known_revision``."""
         host = await get_host()
         project, _ = scope(project)
-        return {"success": True, **(await host.board(project, None, known_revision or None))}
+        board = await host.board(project, None, known_revision or None)
+        if is_remote_backend_deployment() and "loose" in board:
+            projects = [{**each, "members": await of_here(host, each["members"])} for each in board["projects"]]
+            board = {**board, "projects": projects, "loose": await of_here(host, board["loose"])}
+        return {"success": True, **board}
 
     # -- the agency: the sessions, their journals, and what is pushed of them -----
     #
@@ -1274,9 +1310,6 @@ def build_console_router(
             session = await host.outside.records.get(session_id)
         if session is None:
             raise _refuse(404, "no_session")
-        if elsewhere(session) and is_remote_backend_deployment():
-            # What the account this runs as has in other programs is not told to a page on another computer.
-            raise _refuse(501, "remote_backend")
         return session
 
     def elsewhere(session: Any) -> bool:
@@ -1802,7 +1835,8 @@ def build_console_router(
         if offset < 0 or (limit is not None and limit < 1):
             raise _refuse(400, "bad_page")
         host = await get_host()
-        return {"success": True, **(await host.library(project, None, loose=loose, limit=limit, offset=offset))}
+        found = await host.library(project, None, loose=loose, limit=limit, offset=offset)
+        return {"success": True, **found, "familiars": await of_here(host, found["familiars"])}
 
     @router.post("/space/projects/description")
     async def describe_project(payload: dict[str, Any]) -> dict[str, Any]:
@@ -2117,6 +2151,7 @@ def build_console_router(
             for commission in waiting
             if commission.question()
         ]
+        questions = await of_here(host, questions)
         governance = getattr(host, "governance", None)
         governance_unavailable = False
         if governance is not None and callable(getattr(governance, "list_pending_question_rows", None)):
@@ -2554,20 +2589,22 @@ def build_console_router(
         except ValueError:
             # Not a cursor a page of the timeline gave.
             raise _refuse(400, "bad_cursor") from None
-        return {"success": True, **page}
+        return {"success": True, **page, "entries": await of_here(host, page["entries"])}
 
     @router.get("/timeline/start")
     async def get_timeline_start() -> dict[str, Any]:
         """Return where a page begins reading the timeline for what happened lately; see ``NekoPowerHost.timeline_start``."""
         host = await get_host()
-        return {"success": True, **(await host.timeline_start())}
+        begun = await host.timeline_start()
+        return {"success": True, **begun, "scene": await of_here(host, begun["scene"])}
 
     @router.get("/waits")
     async def get_waits(project: str | None = None) -> dict[str, Any]:
         """Return who waits for whom now; see ``NekoPowerHost.waits``."""
         project, _ = scope(project)
         host = await get_host()
-        return {"success": True, **(await host.waits(project, None))}
+        found = await host.waits(project, None)
+        return {"success": True, **found, "waits": await of_here(host, found["waits"])}
 
     # -- the model each kind of task agent is sent to ------------------------
 
@@ -2747,7 +2784,8 @@ def build_console_router(
         span = whole_number(days, "bad_days")
         rows = whole_number(limit, "bad_limit", least=1)
         host = await get_host()
-        return {"success": True, **(await host.commissions(wanted, project, span, rows))}
+        found = await host.commissions(wanted, project, span, rows)
+        return {"success": True, **found, "commissions": await of_here(host, found["commissions"])}
 
     @router.get("/commissions/{commission_id}/usage")
     async def get_commission_usage(commission_id: str) -> dict[str, Any]:

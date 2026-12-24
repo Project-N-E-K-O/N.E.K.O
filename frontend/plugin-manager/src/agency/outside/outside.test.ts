@@ -175,6 +175,10 @@ describe('what becomes of the list', () => {
     await new Promise((soon) => setTimeout(soon, 20))
     expect(document.body.textContent).not.toContain('C:/kept')
     expect(yes()).toBeTruthy()
+    // Where the old folders are is told all the same, once that one is out of the way.
+    ;(yes()!.previousElementSibling as HTMLElement).click()
+    await vi.waitFor(() => expect(document.body.textContent).toContain('C:/kept'))
+    expect(yes()).toBeNull()
     done()
     void host
   })
@@ -197,6 +201,8 @@ describe('one that is shown', () => {
     // Said all the same, and not taken: that is shown, with what to get it back by.
     store.sent.push({ id: 'x', session: 'o-1', text: 'my words', state: 'failed', failure: new Error('offline') } as never)
     await vi.waitFor(() => expect(host.textContent).toContain('my words'))
+    // Seen, too: it does not wait for the conversation, which fades in once it was read.
+    expect(host.querySelector('.stream__inner.is-drawn .stream__sent')?.textContent).toContain('my words')
     store.sent.splice(0)
     await vi.waitFor(() => expect(reading()).toBeTruthy())
     // What was read of it before is there at once, whether or not its program answers.

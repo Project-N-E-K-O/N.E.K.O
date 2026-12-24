@@ -814,7 +814,7 @@ class OutsideSessions:
         left: list[str] = []
         over: list[bool] = []
         try:
-            # (Parted are all that are linked, also one that cannot be used just now.)
+            # (Parted are all that are linked, also one that cannot be used; not while somebody signs in as it.)
             async with self._holding(kind, way, told["skipped"] if on else None) as homes:
                 before = kind in await asyncio.to_thread(self._shared)
                 try:
@@ -832,8 +832,8 @@ class OutsideSessions:
                             told["differing"].extend(shared[-1].differing)
                         else:
                             its_own = await self._sessions_of(kind, account)
-                            await to_thread_through_cancellation(lambda its=home, name=account, keeps=its_own: parted.update(
-                                {name: sharing.part(its, way.shared_folders, keeps)}
+                            await to_thread_through_cancellation(lambda own=own_home, its=home, name=account, keeps=its_own: parted.update(
+                                {name: sharing.part(own, its, way.shared_folders, keeps)}
                             ))
                     if not on:
                         await to_thread_through_cancellation(lambda: (write(False), over.append(True)))
@@ -877,6 +877,9 @@ class OutsideSessions:
         async with self._sharing.setdefault(kind, asyncio.Lock()), self._talks.held_back(kind):
             # Asked for first: where an account is, is not told while it is held.
             homes = await self._homes(kind, way, skipped=skipped)
+            if skipped is None:
+                # To be parted: one that was never linked has no part in it, whoever signs in as it just now.
+                homes = [each for each in homes if await asyncio.to_thread(sharing.is_linked, *each[1:], way.shared_folders)]
             book = accounts_of(self._drivers[kind])
             async with contextlib.AsyncExitStack() as held:
                 for account, _own_home, _home in homes:

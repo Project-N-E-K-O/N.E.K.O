@@ -895,11 +895,11 @@ async def test_what_an_account_goes_on_with_is_looked_for_in_its_own_once_they_a
     assert (await _old_one(host)).found_as == "own"
     real, done = sharing.part, []
 
-    def part(home: Path, *more: Any) -> Any:
+    def part(own: Path, home: Path, *more: Any) -> Any:
         if done and fails:
             raise OSError(5, "in use")
         done.append(home)
-        return real(home, *more)
+        return real(own, home, *more)
 
     monkeypatch.setattr(sharing, "part", part)
     if fails:
@@ -1722,3 +1722,73 @@ async def test_one_that_the_user_linked_elsewhere_is_left_so_by_the_next_list(th
     # Asked to, it is the user's word.
     await host.outside.share("fake", True)
     assert (homes[0] / "projects").resolve() == (tmp_path / "own-home" / "projects").resolve()
+
+
+async def test_nothing_of_one_gone_on_with_is_told_to_a_page_on_another_computer_by_any_route(there, tmp_path, monkeypatch):  # noqa: F811
+    """Whatever route there is, also one that is made later: no word of it, and not that it is there."""
+    host, client, _driver, _theirs, session = await gone_on(there, tmp_path)
+    theirs = await over(host, await say(client, session, "!say plum"))
+    await settled(host)
+    asks, _ = await host.ledger.create(
+        lanlan_name="Lan", route="task_agent", source="console", title="plum asks", user_text="plum", dispatch_text="plum", session_id=session,
+    )
+    await host.ledger.transition(asks.id, "working")
+    await host.ledger.transition(asks.id, "waiting_user", pending_question='{"kind": "report", "id": "q", "question": "which plum?"}')
+    other = await host.ledger.create_session(name="Mole", lanlan_name="Lan", kind="single")
+    plain, _ = await host.ledger.create(
+        lanlan_name="Lan", route="task_agent", source="console", title="pear", user_text="pear", dispatch_text="pear", session_id=other.id,
+    )
+    routes = [
+        route.path for route in build_console_router(lambda: _given(host), lambda: "").routes
+        # (The stream does not end. ``/outside`` is not passed on by the plugin server at all.)
+        if "GET" in route.methods and route.path != "/console/stream" and not route.path.startswith("/console/outside")
+    ]
+    given = {"name": "codex", "entry_id": "x", "artifact_id": "x"}
+
+    async def telling(words: tuple[str, ...], of: tuple[Any, str]) -> set[str]:
+        found = set()
+        for path in routes:
+            url = path.format(**given, session_id=of[1], commission_id=of[0].id)
+            answer = await client.get(url, headers=HEADERS, params={"commission": of[0].id, "seq": 1, "field": "text", "q": words[0]})
+            assert answer.status_code in (200, 400, 404, 409, 501), (path, answer.text)
+            if answer.status_code == 200 and any(word in answer.text for word in words):
+                found.add(path)
+        return found
+
+    # Where a page begins to read what happened, it is told how all of them stood there.
+    monkeypatch.setattr(nekopower_settings, "CONSOLE_TIMELINE_RECENT_EVENT_ROWS", 0)
+    words = ("plum", "Fix the shop", session, theirs.id, asks.id)
+    before = await telling(words, (theirs, session))
+    for path in ("commissions", "commissions/{commission_id}", "commissions/{commission_id}/events", "timeline", "waits", "board", "sessions", "questions", "timeline/start"):
+        assert f"/console/{path}" in before
+    about_other = await telling(("pear", other.id), (plain, other.id))
+    monkeypatch.setattr("app.agent_server.api_console.is_remote_backend_deployment", lambda: True)
+    assert await telling(words, (theirs, session)) == set()
+    # And all the rest is told as before.
+    assert await telling(("pear", other.id), (plain, other.id)) == about_other
+    # Nor where it was put away.
+    await host.ledger.transition(asks.id, "cancelled")
+    await host.ledger.run(lambda conn: conn.execute("UPDATE agents SET dismissed_at = 1 WHERE session_id = ?", (session,)))
+    assert await telling(words, (theirs, session)) == set()
+    monkeypatch.setattr("app.agent_server.api_console.is_remote_backend_deployment", lambda: False)
+    assert "/console/library" in await telling(words, (theirs, session))
+
+
+async def test_one_that_is_linked_is_not_parted_while_somebody_signs_in_as_it_in_their_own_terminal(there, tmp_path, monkeypatch):  # noqa: F811
+    host, driver, homes = await _two_accounts(there, tmp_path)
+    await host.outside.share("fake", True)
+    book, signing_in = driver.accounts, []
+    real = book.account
+
+    async def account(runtime: str, account_id: str) -> Any:
+        found = await real(runtime, account_id)
+        return replace(found, state="signing_in") if account_id in signing_in else found
+
+    monkeypatch.setattr(book, "account", account)
+    signing_in.extend(each.id for each in await book.accounts("fake") if each.id != "own")
+    with pytest.raises(OutsideRefused) as refused:
+        await host.outside.share("fake", False)
+    assert refused.value.code == "in_use" and all(sharing.is_link(home / "projects") for home in homes)
+    signing_in.clear()
+    await host.outside.share("fake", False)
+    assert not any(sharing.is_link(home / "projects") for home in homes)

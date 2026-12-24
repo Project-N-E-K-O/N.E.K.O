@@ -914,7 +914,7 @@ async def test_every_session_has_the_preset_of_its_kind_unless_one_is_named(tmp_
             kind: await ledger.create_session(
                 lanlan_name="Lan", name=kind, kind=kind, project="p" if kind in ("project", "line") else None
             )
-            for kind in ("project", "line", "single", "child", "fork", "dialogue")
+            for kind in ("project", "line", "single", "child", "fork", "dialogue", "outside")
         }
 
         # The leader of a project is its lead; a member that nobody named a preset for works, like a session of its own.
@@ -925,6 +925,7 @@ async def test_every_session_has_the_preset_of_its_kind_unless_one_is_named(tmp_
             "child": "worker",
             "fork": "shadow",
             "dialogue": "messenger",
+            "outside": "general",
         }
         # The one a project has is found again, with the preset it was made with.
         found, created = await ledger.project_session("Lan", "p")

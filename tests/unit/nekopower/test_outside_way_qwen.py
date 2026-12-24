@@ -145,6 +145,27 @@ async def test_the_projects_are_found_from_its_directory_and_each_is_asked_for(t
     )
 
 
+async def test_nothing_is_taken_for_gone_where_those_put_away_could_not_be_looked_for(tmp_path, monkeypatch):
+    from nekopower.outside.ways import qwen
+
+    kept(tmp_path, "/one", ONE, NOW)
+    kept(tmp_path, "/one", TWO, NOW, archive=True)
+    agent = Agent({"/one": [told(ONE, "/one", "2026-12-21T08:00:00Z")]})
+    scandir = os.scandir
+
+    def denied(path):
+        if str(path).endswith("archive"):
+            raise PermissionError(13, "denied")
+        return scandir(path)
+
+    assert (await way(agent).list(place(tmp_path), since=None, limit=0, folders=[], archived=True)).whole
+    monkeypatch.setattr(qwen.os, "scandir", denied)
+    # The other may be one that was in use when it was listed last.
+    listing = await way(agent).list(place(tmp_path), since=None, limit=0, folders=[], archived=True)
+    assert [row.foreign_id for row in listing.rows] == [ONE] and not listing.whole and not listing.archived_whole
+    assert (await way(agent).list(place(tmp_path), since=None, limit=0, folders=[], archived=False)).whole
+
+
 async def test_why_one_project_was_not_told_is_told_with_the_others(tmp_path):
     agent = Agent({"/one": [told(ONE, "/one", "2026-12-21T08:00:00Z")], "/two": OutsideRefused("failed", "its words"), "/gone": OutsideRefused("gone")})
     listing = await way(agent).list(place(None), since=None, limit=10, folders=["/one", "/two", "/gone"], archived=False)

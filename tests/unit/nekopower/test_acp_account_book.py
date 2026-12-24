@@ -733,6 +733,20 @@ async def test_an_account_is_not_held_while_somebody_signs_in_or_is_being_asked_
     await hold()
 
 
+async def test_an_account_somebody_signs_in_as_in_their_own_terminal_is_not_held_either(desk: Desk) -> None:
+    desk.has_windows = False
+    begun = await desk.book.add_subscription(KIND, understood=True)
+
+    async def hold() -> None:
+        async with desk.book.held(KIND, begun.account.id):
+            pass
+
+    assert not begun.window and (await refusal(hold())).code == "account_busy"
+    # Nobody waits for it for ever.
+    desk.now += account_book.SIGN_IN_SECONDS + 1
+    await hold()
+
+
 async def test_a_kind_that_is_signed_in_to_from_within_can_have_several_accounts(tmp_path: Path) -> None:
     from dataclasses import replace
 

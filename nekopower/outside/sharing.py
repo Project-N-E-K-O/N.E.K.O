@@ -156,12 +156,16 @@ def _add(file: BinaryIO, path: Path, lines: bytes) -> None:
     # Half a line would be lost with whatever is written after it. The file is not cut for that: another program may
     # have written to it since. What is there of that line is made empty lines instead, which say nothing to anybody.
     half = lines[lines.rfind(b"\n", 0, wrote) + 1 : wrote]
-    with path.open("r+b") as again:
-        at = file.tell() - len(half)
-        again.seek(at)
-        if again.read(len(half)) == half:
+    try:
+        with path.open("r+b") as again:
+            at = file.tell() - len(half)
             again.seek(at)
-            again.write(b"\n" * len(half))
+            if again.read(len(half)) == half:
+                again.seek(at)
+                again.write(b"\n" * len(half))
+    except OSError:
+        # That the disk is full is what to say all the same.
+        logger.warning("half a line may be left at the end of %s", path, exc_info=True)
     raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(path))
 
 
@@ -327,10 +331,11 @@ def _copy_those(source: Path, target: Path, sessions: Collection[str]) -> None:
                 _made_there(here / name, there / name)
 
 
-def part(home: Path, folders: Sequence[str], sessions: Collection[str] = ()) -> list[tuple[Path, Path]]:
-    """Take the links of an account away again; returns each with where it led (``join_again``).
+def part(own: Path, home: Path, folders: Sequence[str], sessions: Collection[str] = ()) -> list[tuple[Path, Path]]:
+    """Take the links of an account to the folders of ``own`` away again; returns each with where it led (``join_again``).
 
-    Raises ``OSError``: all of them are as they were then.
+    One that leads to some other place is the user's, and stays. Raises
+    ``OSError``: all of them are as they were then.
 
     It has a copy of ``sessions`` from then on (their ids: those that are
     gone on with as this account) and nothing else; what was shared stays
@@ -340,7 +345,7 @@ def part(home: Path, folders: Sequence[str], sessions: Collection[str] = ()) -> 
     try:
         for name in folders:
             link = home / name
-            if not is_link(link):
+            if not is_link(link) or not _leads_to(link, own / name):
                 continue
             target, fresh = Path(os.path.realpath(link)), _free(link, ".parting")
             fresh.mkdir()
@@ -401,6 +406,11 @@ def _leads_to(link: Path, target: Path) -> bool:
 def shares(own: Path, home: Path, folders: Sequence[str]) -> bool:
     """Whether every session folder of an account is a link to that of ``own``."""
     return bool(folders) and all(is_link(home / name) and _leads_to(home / name, own / name) for name in folders)
+
+
+def is_linked(own: Path, home: Path, folders: Sequence[str]) -> bool:
+    """Whether any session folder of an account is a link to that of ``own``: there is something to ``part``."""
+    return any(is_link(home / name) and _leads_to(home / name, own / name) for name in folders)
 
 
 def is_elsewhere(own: Path, home: Path, folders: Sequence[str]) -> bool:
