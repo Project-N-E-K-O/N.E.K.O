@@ -74,6 +74,7 @@ the import path ``nekopower.host.task_agents`` is unchanged):
 - ``forks_beside``: session forking, shadow-copy carry-on/hand-back, and beside members (``ForksBesideMixin``).
 - ``messaging``: cross-session messaging, resting commissions, and scheduled wakes (``MessagingMixin``).
 - ``delegation``: leader hand-over, child task agents, and session/file holds (``DelegationMixin``).
+- ``partner_work``: what a session is told of its partners, and the start of one (``PartnerWorkMixin``).
 - ``opening``: opening prompt assembly, space brief, repo docs, and project filing (``OpeningMixin``).
 - ``scheduling``: commission submission, session allocation, runtime launch specs, and queue release (``SchedulingMixin``).
 - ``runtime_events``: runtime event dispatch, doing-status updates, completion/error handling, and parent wakeups (``RuntimeEventsMixin``).

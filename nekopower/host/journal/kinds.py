@@ -30,6 +30,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from config.prompts.prompts_nekopower_partners import PARTNER_TOOL, PARTNER_TOOL_SCHEMAS
+
 TOOL_KINDS: tuple[str, ...] = (
     "read", "search", "edit", "write", "shell", "web", "plugin", "agent", "ask", "todo", "other",
 )
@@ -96,8 +98,19 @@ def _line(value: Any) -> str:
     return text.encode("utf-8", "replace").decode("utf-8")
 
 
+def reached(name: str, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Return the tool a call reaches and what it is given: of one that goes through the gateway to a tool of the host's, that one."""
+    if name.rsplit("__", 1)[-1] == "capability_call" and args.get("name") == PARTNER_TOOL:
+        inner = args.get("arguments")
+        return PARTNER_TOOL, inner if isinstance(inner, dict) else {}
+    return name, args
+
+
 def tool_kind(name: str, given: Any = None) -> str:
     """Return the kind of a call of the tool ``name``: ``given`` where a runtime said one of ``TOOL_KINDS``."""
+    if name in PARTNER_TOOL_SCHEMAS:
+        # A tool of the host's, whatever kind the runtime that calls it takes it for.
+        return "agent"
     if isinstance(given, str) and given in TOOL_KINDS:
         return given
     name = str(name or "")

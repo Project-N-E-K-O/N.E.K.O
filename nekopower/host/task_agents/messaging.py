@@ -36,7 +36,7 @@ from nekopower.host.ledger import (
     UNDER_WAY_STATUSES,
     WakeRequest,
 )
-from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
+from nekopower.host.paths import ACP_SESSION_NAME, DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision
 from .types import (
     _NOT_HANDED_OVER,
@@ -2264,7 +2264,9 @@ class MessagingMixin:
         )
         from config.nekopower_settings import SESSION_RECORD_ALIAS_SCAN_ENTRIES, SESSION_RECORD_JOURNAL_SCAN_ENTRIES
         from nekopower.runtime.permissions import is_inside
+        from nekopower.runtime.precompact import PRECOMPACT_FILE
         from nekopower.runtime.snapshot import SYSTEM_FILE
+        from nekopower.runtime.transcript_io import TRANSCRIPT_PARTIAL_FILE
 
         own = self._session_of.get(commission_id)
         caller_comm: Commission | None = None
@@ -2293,7 +2295,10 @@ class MessagingMixin:
             places.extend(await self._tree_places(but=own))
         if not places:
             return None
-        kept_files = (*TRANSCRIPT_NAMES, SYSTEM_FILE, DSH_SESSION_NAME)
+        # (The same as a search of a directory further up leaves out: ``runtime.session_space.RECORD_FILES``.)
+        kept_files = (
+            *TRANSCRIPT_NAMES, TRANSCRIPT_PARTIAL_FILE, PRECOMPACT_FILE, SYSTEM_FILE, DSH_SESSION_NAME, ACP_SESSION_NAME,
+        )
         from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
 
         # How many entries of the sessions' journals one look goes through, all of them together:

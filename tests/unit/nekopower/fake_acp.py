@@ -5,7 +5,7 @@ with the standard library only, and is switched by its environment to take
 the shapes the agents of the catalog take (design ``02``, section 12):
 
 * ``FAKE_ACP_HOME`` (required): where it keeps what it was asked
-  (``fake-record.jsonl``) and the sessions it has (``fake-sessions.json``),
+  (``fake-record.jsonl``) and the sessions it has (``fake-sessions``),
   so that another process can take them up.
 * ``FAKE_ACP_VERSION``: the protocol version it answers with (default 1).
 * ``FAKE_ACP_SESSIONS``: the session capabilities it declares, of
@@ -22,6 +22,10 @@ the shapes the agents of the catalog take (design ``02``, section 12):
 * ``FAKE_ACP_MODES``: the modes it has, the one it starts in first.
 * ``FAKE_ACP_REFUSED_ENDS=1``: it ends its turn as ``cancelled`` once a call is refused.
 * ``FAKE_ACP_AUTH=required``: every ``session/new`` fails as not signed in.
+* ``FAKE_ACP_ACCOUNT``: a directory it keeps a sign-in in: ``who.json`` is
+  what it answers when asked who is signed in (nobody, without that file),
+  ``quota.json`` what is left. Without the variable it knows neither question.
+  With ``late`` there, it answers that it does not know who is signed in, and tells it a moment later.
 * ``FAKE_ACP_STEPS``: the steps (a JSON list, as below) of a prompt that has none.
 * ``FAKE_ACP_ECHO_SECONDS``: how long a prompt without steps takes.
 * ``FAKE_ACP_FAIL_FIRST=1``: the first prompt without steps it is sent
@@ -61,6 +65,9 @@ with ``!`` is a step, carried out in order::
     !until <file>            wait until that file is there (a minute at most); a cancel ends it
     !stop                    it ends the turn as ``cancelled``, though nobody told it to
     !fail <message>          the prompt fails with that message
+    !write <name> <text>     it writes a file in the directory its session works in, asking first (a call of kind ``edit``)
+    !error <json>            it fails with that error: ``{"code", "message", "data"}``
+    !quota <json>            it tells what is left of its account's quota, unasked
     !crash                   the process exits at once
 
 A prompt without steps is answered with ``echo: <the prompt>``.
@@ -82,7 +89,8 @@ from typing import Any
 
 HOME = Path(os.environ["FAKE_ACP_HOME"])
 RECORD = HOME / "fake-record.jsonl"
-KNOWN = HOME / "fake-sessions.json"
+# A file for each: several of these may be up at once, and each writes only what it has itself.
+KNOWN = HOME / "fake-sessions"
 
 _write_lock = threading.Lock()
 _record_lock = threading.Lock()
@@ -122,20 +130,22 @@ def update(session_id: str, body: dict[str, Any]) -> None:
 
 
 def known_sessions() -> dict[str, Any]:
-    try:
-        return json.loads(KNOWN.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    known: dict[str, Any] = {}
+    for file in sorted(KNOWN.glob("*.json")):
+        try:
+            known[file.stem] = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+    return known
 
 
 def remember(session_id: str, cwd: str, said: list[str] | None = None) -> None:
-    sessions = known_sessions()
-    entry = sessions.get(session_id) or {"said": []}
+    entry = known_sessions().get(session_id) or {"said": []}
     entry["cwd"] = cwd
     if said:
         entry["said"] = [*entry.get("said", []), *said]
-    sessions[session_id] = entry
-    KNOWN.write_text(json.dumps(sessions), encoding="utf-8")
+    KNOWN.mkdir(exist_ok=True)
+    (KNOWN / f"{session_id}.json").write_text(json.dumps(entry), encoding="utf-8")
 
 
 def options() -> list[dict[str, Any]]:
@@ -156,10 +166,11 @@ def modes() -> list[str]:
 
 
 class RpcError(Exception):
-    def __init__(self, code: int, message: str) -> None:
+    def __init__(self, code: int, message: str, data: Any = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.data = data
 
 
 class Service:
@@ -344,7 +355,8 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
             tool, _, raw = rest.partition(" ")
             arguments = json.loads(raw or "{}")
             call_id = f"call-{session_id[:4]}-{number}"
-            update(session_id, {"sessionUpdate": "tool_call", "toolCallId": call_id, "title": f"host: {tool}", "kind": "other", "status": "in_progress"})
+            update(session_id, {"sessionUpdate": "tool_call", "toolCallId": call_id, "title": f"host: {tool}", "name": f"mcp__host__{tool}",
+                                "kind": "other", "rawInput": arguments, "status": "in_progress"})
             service = session["services"].get("host")
             try:
                 if service is None:
@@ -370,6 +382,22 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
                 record("host-call", session=session_id, tool=tool, failed=bool(result.get("isError")), text=body)
 
             threading.Thread(target=call_in_background, daemon=True).start()
+        elif verb == "write":
+            name, _, text_of_file = rest.partition(" ")
+            path = Path(session["cwd"]) / name
+            call = {"toolCallId": f"call-{session_id[:4]}-{number}", "title": f"Write {name}", "kind": "edit", "status": "pending",
+                    "locations": [{"path": str(path)}], "rawInput": {"file_path": str(path), "content": text_of_file}}
+            update(session_id, {"sessionUpdate": "tool_call", **call})
+            outcome = asked(session_id, call)
+            record("write", session=session_id, path=str(path), outcome=outcome)
+            if outcome == "allow_once":
+                path.write_text(text_of_file, encoding="utf-8")
+            update(session_id, {"sessionUpdate": "tool_call_update", "toolCallId": call["toolCallId"],
+                                "status": "completed" if outcome == "allow_once" else "failed", "content": []})
+        elif verb == "error":
+            raise RpcError(**json.loads(rest))
+        elif verb == "quota":
+            send({"jsonrpc": "2.0", "method": "quota/status_update", "params": json.loads(rest)})
         elif verb == "plan":
             update(session_id, {"sessionUpdate": "plan", "entries": json.loads(rest)})
         elif verb == "mode":
@@ -400,7 +428,8 @@ def handle(message: dict[str, Any]) -> None:
     try:
         result = dispatch(method, params)
     except RpcError as exc:
-        send({"jsonrpc": "2.0", "id": request_id, "error": {"code": exc.code, "message": exc.message}})
+        data = {} if exc.data is None else {"data": exc.data}
+        send({"jsonrpc": "2.0", "id": request_id, "error": {"code": exc.code, "message": exc.message, **data}})
         return
     except Exception as exc:  # noqa: BLE001 - a bug in the fake is shown to the test
         send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32603, "message": f"fake acp: {type(exc).__name__}: {exc}"}})
@@ -434,6 +463,18 @@ def dispatch(method: str, params: dict[str, Any]) -> dict[str, Any]:
             },
             "authMethods": [{"id": "fake-login", "name": "Sign in"}],
         }
+    if method in ("auth/status", "quota/status") and os.environ.get("FAKE_ACP_ACCOUNT"):
+        record(method)
+        name, nothing = ("who.json", {"state": "unauthenticated"}) if method == "auth/status" else ("quota.json", {"pools": []})
+        try:
+            answer = json.loads((Path(os.environ["FAKE_ACP_ACCOUNT"]) / name).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            answer = nothing
+        if method == "auth/status" and (Path(os.environ["FAKE_ACP_ACCOUNT"]) / "late").exists():
+            for said in ({"state": "unknown"}, answer):
+                threading.Timer(0.1, send, [{"jsonrpc": "2.0", "method": "auth/status_update", "params": said}]).start()
+            return {"state": "unknown"}
+        return answer
     if method in ("session/new", "session/resume", "session/load"):
         cwd = params["cwd"]
         if not os.path.isabs(cwd):

@@ -1598,6 +1598,24 @@ async def test_the_hosts_tools_reach_dsh_as_a_service_and_keep_their_names_in_ev
     assert "found it" in results[2]
 
 
+async def test_each_task_agent_goes_on_record_with_the_call_that_started_it(tmp_path: Path, dsh) -> None:
+    """The host is asked under the number of a request; dsh told of the call under an id of its own, which the journal goes by."""
+    host, calls = _host()
+    driver = dsh(host)
+    await driver.started(make_spec(tmp_path))
+    look = {"description": "look", "prompt": "Look."}
+    await driver.run("s1", "\n".join(f"!host subagent {json.dumps(given)}" for given in (look, look, {**look, "prompt": "Look twice."})))
+    told = [event["tool_call_id"] for event in driver.events.of("tool_start")]
+    assert len(set(told)) == 3 and [payload["tool_call_id"] for _name, payload in calls] == told
+    # Nothing of a turn that is over is taken for a call of the next.
+    assert driver.runtime.call_in_flight("s1", "subagent", look) is None
+    # (Nor is anything of it kept.)
+    assert driver.runtime._sessions["s1"].carried_out == set()
+    # Of two alike at once, each is one of them.
+    driver.runtime._sessions["s1"].tool_calls.update({name: ("mcp__host__subagent", look) for name in ("a", "b")})
+    assert [driver.runtime.call_in_flight("s1", "subagent", dict(look)) for _ in range(3)] == ["a", "b", None]
+
+
 async def test_a_session_started_by_another_is_not_offered_the_subagent_tool(tmp_path: Path, dsh) -> None:
     from config.prompts.prompts_nekopower_dsh import DSH_SUBAGENT_SECTION
 

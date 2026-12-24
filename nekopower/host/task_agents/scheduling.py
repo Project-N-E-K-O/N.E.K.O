@@ -50,6 +50,7 @@ from nekopower.host.permissions import (
     SessionActionScope,
 )
 from nekopower.host.runtimes import (
+    ACCOUNT_REFUSALS,
     RUNTIME_BUILTIN,
     RUNTIME_REFUSALS,
     Destination,
@@ -57,6 +58,7 @@ from nekopower.host.runtimes import (
     unfit_for,
 )
 from nekopower.host.tree_work import PullRequestUnderReview
+from nekopower.runtime_drivers import AccountRefused, accounts_of
 from .lifecycle import (
     ActiveSetFence,
     CleanupScope,
@@ -729,7 +731,7 @@ class SchedulingMixin:
                 raise
             except Exception:  # noqa: BLE001 - not told: held to the rule
                 changes = True
-        if changes and await self._works_in_tree(member):
+        if changes and ((kept is not member and kept.seat == "tree") or await self._works_in_tree(member)):
             # It changes files in a git worktree of its own, and so does a task agent it
             # started: neither waits for whoever works in the project's directory, nor is
             # waited for there. (Known of where it works, not guessed: taken off at work too.)
@@ -1018,7 +1020,7 @@ class SchedulingMixin:
                 # taken in before ``start`` returns. Marked ahead of that, or it counts
                 # as the first provider output, and as the end of the commission.
                 session.refused_runtime = driver.name
-                if where.by == "asked":
+                if where.by == "asked" or (where.by == "owner" and account):
                     refusal = session.start_refusal = asyncio.get_running_loop().create_future()
             await runtime.start(spec)
             if driver is not None and not driver.opened(runtime, session.session_id):
@@ -1119,6 +1121,12 @@ class SchedulingMixin:
             # What the session may do and is told of its role. One whose
             # preset cannot be used fails here, with the reason.
             template = await self._template_of(kept)
+            chosen = await self._chosen(commission.id) if commission.parent_id is not None else {}
+            session.asked_in, session.started_by = chosen.get("partner") is True, kept.parent_id or ""
+            if session.asked_in and chosen.get("seat") != "tree":
+                # Asked in to read, where whoever asked works itself: held to that whatever
+                # the user's own template of its preset allows (``partner_work.py``).
+                template = template.that_reads()
             # What this start opens it as is the preset read here, whatever it is changed to
             # while the start is under way: the runtime is told (``head_of``), and puts the head
             # of its requests together anew where the one it kept was made for another. Where
@@ -1231,7 +1239,8 @@ class SchedulingMixin:
             # many, and takes the model of one that has its own.
             where = await self._destination_of(commission, kept, template, begun_in)
             capabilities = self._runtimes.capabilities(where.name)
-            if where.by == "owner":
+            # A partner is asked in for what it is: the model its preset or its starter has is none of its (``partner_work.py``).
+            if where.by == "owner" or session.asked_in:
                 if not choice.agent and not capabilities.per_session_model:
                     # It goes on where it was begun, with the model that runtime has.
                     choice = await self.role_models.agent()
@@ -1240,7 +1249,7 @@ class SchedulingMixin:
                         raise RuntimeError("no model is configured for task agents")
                     # On record as what it is sent to, for whoever reads it.
                     await self._keep_model(kept, choice, True)
-            else:
+            if where.by != "owner":
                 unfit = unfit_for(capabilities, template, own_model=not choice.agent)
                 if unfit is not None and where.by != "asked":
                     # Nobody meant that runtime for it, and it belongs in the built-in one.
@@ -1269,6 +1278,7 @@ class SchedulingMixin:
             # Uninstall/replace must see this commission before pre-compaction or gateway setup yields.
             session.runtime, session.runtime_name = runtime, runtime_name
             driver = self._runtimes.driver_for(runtime_name)
+            account = await self._account_for(kept, runtime_name, begun_in)
             if self._on_own_account(runtime_name):
                 # It works on the user's own account there, and not with the model above:
                 # nothing it does goes against the free daily quota.
@@ -1439,13 +1449,17 @@ class SchedulingMixin:
             # Only whose it is on record must not be written over: ``note_project`` below.)
             # A blocked or failed commission must be working again before its
             # opening brief can reserve a call against the new run.
+            partners = await self._partners_for(commission, kept, template, opened=opened)
+
             async def spec_for(name: str) -> Any:
                 # A runtime its sessions cannot be handed the gateway in is not handed it,
                 # nor told of it: the built-in one that takes over from such a runtime is.
                 return await self._spec(
                     commission, kept, model, workdir=workdir, session_dir=session_path,
                     gateway=gateway_spec if self._runtimes.capabilities(name).gateway else None,
-                    template=template, head_of=now_as,
+                    template=template, head_of=now_as, account=account if name == runtime_name else "",
+                    partners=tuple(partner.runtime for partner in self._partners_in(partners, name)) if self._by_tool(name) else (),
+                    starts_task_agents=not self._by_tool(name),
                 )
 
             spec = await spec_for(runtime_name)
@@ -1474,6 +1488,7 @@ class SchedulingMixin:
             await self._ledger.update_session(
                 session.session_id,
                 runtime=runtime_name,
+                account=account,
                 # (Where the session works, not the worktree this commission has.)
                 workdir=home,
                 session_dir=session_path,
@@ -1518,9 +1533,15 @@ class SchedulingMixin:
                 # The runtime was made ready and still opened no session. It
                 # says why in an event, which came or is on its way.
                 if refusal is not None:
-                    # It was asked for by name: nothing else takes its place.
-                    raise RuntimeUnavailable(
-                        where.name, await self._said_of_refused_start(where.name, refusal), "runtime_not_started"
+                    refused = await self._said_of_refused_start(where.name, refusal)
+                    code = getattr(refused, "code", None)
+                    if where.by == "asked" or code in ACCOUNT_REFUSALS:
+                        # It was asked for by name, or holds what was said and lacks only the
+                        # account to go on with it: nothing else takes its place.
+                        raise RuntimeUnavailable(where.name, refused, code or "runtime_not_started")
+                    await self._ledger.append_event(
+                        commission.id, "runtime_fallback",
+                        {"wanted": where.name, "runtime": self._runtimes.fallback_name, "reason": str(refused)},
                     )
                 # The reason is recorded there (``_on_error``). The runtime
                 # does not hold the commission, so the built-in one takes it
@@ -1532,9 +1553,12 @@ class SchedulingMixin:
                 session.runtime, session.runtime_name = runtime, runtime_name
                 session.free, session.fallback_free = model_keys
                 await self._ledger.update(commission.id, runtime=runtime_name)
-                await self._ledger.update_session(session.session_id, runtime=runtime_name)
+                account = ""
+                await self._ledger.update_session(session.session_id, runtime=runtime_name, account="")
                 if gateway_spec is not None and spec.gateway is None:
                     spec = await spec_for(runtime_name)
+                elif spec.account:
+                    spec = spec.model_copy(update={"account": ""})
                 if not await open_if_authorized(runtime, spec):
                     return False
             if driver is not None and begun_in == runtime_name and not (
@@ -1658,6 +1682,8 @@ class SchedulingMixin:
                 # built-in runtime finds nothing "above", and is told what
                 # came of the other instead.
                 said = anew if not here else back_at_it if opened else onward
+                asks_in = self._partners_said(partners, runtime_name)
+                session.partners_told = tuple(item.runtime for item in self._partners_in(partners, runtime_name))
                 parts = [
                     *preset_notes(
                         told_as, now_as, template,
@@ -1667,6 +1693,7 @@ class SchedulingMixin:
                         above=here and not session.cleared_before, opens=opens,
                     ),
                     *(took_over if opens else []),
+                    *([asks_in] if opens and asks_in else []),
                     *([said] if opens else []), *carried,
                     *([prompt] if prompt is not None else []),
                 ]
@@ -1928,6 +1955,35 @@ class SchedulingMixin:
         self._runtimes.refused(runtime_name, reason)
         return reason
 
+    async def _account_for(self, kept: Session, runtime_name: str, begun_in: str | None) -> str:
+        """Return the account a session works with in a runtime, by its id; "" for a runtime that is given none.
+
+        The one it worked with, or was made for; for any other the one used
+        last there. It does not go over to another by itself: raises
+        ``RuntimeUnavailable`` (``account_gone``) where the one it is to
+        work with was removed.
+        """
+        driver = self._runtimes.driver_for(runtime_name)
+        accounts = accounts_of(driver) if driver is not None else None
+        if accounts is None:
+            return ""
+        # (An account is one of the runtime it was kept with: another has none of that id.)
+        wanted = kept.account if runtime_name == (kept.runtime or kept.wanted_runtime) else ""
+        if not wanted and begun_in == runtime_name:
+            # Begun there before accounts were kept.
+            return "own"
+        try:
+            if not wanted:
+                return await accounts.default(runtime_name)
+            await accounts.account(runtime_name, wanted)
+        except AccountRefused as exc:
+            if exc.code == "no_account":
+                raise RuntimeUnavailable(
+                    runtime_name, "the account it works with was removed", "account_gone", {"account": wanted},
+                ) from exc
+            raise RuntimeUnavailable(runtime_name, "the accounts registered for it cannot be read") from exc
+        return wanted
+
     async def _model_of(self, config: dict[str, Any], *, resolve_fallback: bool = True) -> Any:
         """Return the ``ModelConfig`` a session is opened with, from the model as it is configured.
 
@@ -1987,7 +2043,8 @@ class SchedulingMixin:
 
     async def _spec(
         self, commission: Commission, kept: Session, model: Any, *, workdir: str, session_dir: str, gateway: Any,
-        idle_compaction: bool = False, template: Any = None, head_of: str = "",
+        idle_compaction: bool = False, template: Any = None, head_of: str = "", account: str = "",
+        partners: tuple[str, ...] = (), starts_task_agents: bool = True,
     ) -> Any:
         """Return what a runtime is given to open a session with, for the commission that is worked on in it.
 
@@ -1999,6 +2056,10 @@ class SchedulingMixin:
         where the system prompt and the tool definitions the runtime kept
         were put together for another, it puts them together anew. Left
         out for a copy, which is opened with what it was copied with.
+
+        ``partners`` are those it asks in with tools of the host's
+        (``partner_work.py``); ``starts_task_agents`` whether its runtime
+        gives it the tool that starts task agents.
 
         ``kept`` is the session as the ledger has it. One that was made
         from another by copying what was said in it is opened without the
@@ -2074,7 +2135,8 @@ class SchedulingMixin:
         if template.max_requests is not None:
             most.append(template.max_requests)
         limits = RuntimeLimits(max_turns=min(most)) if most else RuntimeLimits()
-        roster = await self._roster(commission, kept, template)
+        # (A runtime whose sessions are not given the tool for it is not told what to start with it.)
+        roster = await self._roster(commission, kept, template) if starts_task_agents else ()
         instructions = self._base_instructions(
             commission, with_gateway=gateway is not None, template=template, roster=roster
         )
@@ -2089,6 +2151,8 @@ class SchedulingMixin:
             session_id=kept.id,
             workdir=workdir,
             session_dir=session_dir,
+            account=account,
+            partners=list(partners),
             model=model,
             instructions=instructions,
             instructions_encoded=bool(instructions),
