@@ -2105,16 +2105,23 @@ def _handover_receipt(directory: Path) -> Path:
 def _read_handover_witness(witness: Path) -> str:
     from utils.storage.migration import classify_entry_no_follow
 
-    if classify_entry_no_follow(witness) != "file":
-        raise ValueError("missing character handover identity")
-    payload = json.loads(witness.read_text(encoding="utf-8"))
+    try:
+        if classify_entry_no_follow(witness) != "file":
+            raise FileNotFoundError
+        payload = json.loads(witness.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        # The directory itself still exists. Never treat a vanished witness
+        # as permission to discard the only proof of publication.
+        raise ValueError("missing handover witness") from exc
+    except ValueError as exc:
+        raise ValueError("invalid handover witness") from exc
     token = payload.get("id") if isinstance(payload, dict) else None
     if not isinstance(token, str) or not _HANDOVER_TOKEN.fullmatch(token):
-        raise ValueError("invalid character handover identity")
+        raise ValueError("invalid handover witness")
     return token
 
 
-def _handover_identity(directory: Path, *, prepare: bool = False) -> dict:
+def _handover_identity(directory: Path, *, prepare: bool = False) -> dict | None:
     original = directory.lstat()
     identity = {"journal": directory.name, "device": original.st_dev, "inode": original.st_ino}
     if not original.st_ino:
@@ -2123,7 +2130,13 @@ def _handover_identity(directory: Path, *, prepare: bool = False) -> dict:
         witness = directory / _HANDOVER_WITNESS
         if prepare:
             atomic_write_json(witness, {"id": os.urandom(16).hex()}, strict_dir_sync=True)
-        identity["witness"] = _read_handover_witness(witness)
+        try:
+            identity["witness"] = _read_handover_witness(witness)
+        except ValueError as exc:
+            if prepare:
+                raise
+            logger.error("Keeping character backup %s: %s", directory.name, str(exc))
+            return None
     return identity
 
 
@@ -2165,7 +2178,7 @@ def _confirm_handover(directory: Path, destination: Path) -> None:
     except FileNotFoundError:
         saved.unlink()
         return  # An interrupted handover can finish after the source is gone.
-    if proof != identity or _handover_state(directory) != _CLOSED:
+    if identity is None or proof != identity or _handover_state(directory) != _CLOSED:
         return
     atomic_write_json(_handover_receipt(directory), proof, strict_dir_sync=True)
     saved.unlink()
@@ -2348,6 +2361,82 @@ def _publish_staged_journals(source: Path, target: Path) -> int:
     return published
 
 
+def _rescue_cleanup_entries(source: Path, destination: Path) -> list[tuple[Path, str]]:
+    """Verify every remaining source entry before removing any of them."""
+    from utils.storage.migration import classify_entry_no_follow
+
+    entries = []
+    pending = [source]
+    while pending:
+        path = pending.pop()
+        copied = destination / path.relative_to(source)
+        kind = classify_entry_no_follow(path)
+        if not kind or classify_entry_no_follow(copied) != kind:
+            raise ValueError("rescue copy has a missing or unsupported entry")
+        if kind == "dir":
+            # Card faces require the original spelling even on Windows.
+            children = list(path.iterdir())
+            if not {child.name for child in children}.issubset(os.listdir(copied)):
+                raise ValueError("rescue copy names differ")
+            pending.extend(children)
+        elif not _same_snapshot_contents(path, copied):
+            raise ValueError("rescue copy contents differ")
+        entries.append((path, kind))
+    entries.reverse()  # Children first. Never recursively delete a directory we checked earlier.
+    return entries
+
+
+def _carry_rescue_directory(source: Path, destination: Path) -> None:
+    """Move a non-replayable backup, resuming interrupted cross-volume cleanup."""
+    from utils.storage.migration import classify_entry_no_follow, move_entry_without_overwrite, snapshot_runtime_entry
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if classify_entry_no_follow(source.parent) != "dir" or classify_entry_no_follow(destination.parent) != "dir":
+        raise ValueError("invalid rescue copy directory")
+    try:
+        destination.lstat()
+    except FileNotFoundError:
+        if source.lstat().st_dev == destination.parent.lstat().st_dev:
+            try:
+                move_entry_without_overwrite(source, destination)
+            except OSError as exc:
+                if exc.errno != errno.EXDEV:
+                    raise
+            else:
+                _flush_directory(destination.parent)
+                _flush_directory(source.parent)
+                return
+        # Never let an incomplete cross-volume copy occupy the final name.
+        manifest = snapshot_runtime_entry(source)
+        with tempfile.TemporaryDirectory(dir=destination.parent, prefix="set-aside-partial-") as scratch:
+            staged = Path(scratch) / "copy"
+            shutil.copytree(source, staged, symlinks=True)
+            if snapshot_runtime_entry(staged) != manifest:
+                raise ValueError("incomplete rescue copy")
+            _flush_tree(staged, up_to=destination.parent.parent)
+            move_entry_without_overwrite(staged, destination)
+    else:
+        if (
+            classify_entry_no_follow(destination) != "dir"
+            or source.samefile(destination)
+            or destination.name not in os.listdir(destination.parent)
+        ):
+            return
+
+    # A prior attempt may have removed only some files. A matching name
+    # alone proves nothing: check the remaining bytes even after a restart.
+    _flush_directory(destination.parent)
+    for path, kind in _rescue_cleanup_entries(source, destination):
+        if kind == "dir":
+            path.rmdir()
+        else:
+            # An earlier unlink may have blocked while either copy changed.
+            if not _same_snapshot_contents(path, destination / path.relative_to(source)):
+                raise ValueError("rescue copy changed during cleanup")
+            path.unlink()
+    _flush_directory(source.parent)
+
+
 def carry_pending_character_operations(
     source_root, target_root, *, story_package_fingerprints: dict[str, str] | None = None,
 ) -> int:
@@ -2435,9 +2524,7 @@ def carry_pending_character_operations(
             and classify_entry_no_follow(entry) == "dir"
         ):
             try:
-                if not os.path.lexists(target / kept.name):
-                    target.mkdir(parents=True, exist_ok=True)
-                    shutil.move(os.fspath(kept), os.fspath(target / kept.name))
+                _carry_rescue_directory(kept, target / kept.name)
             except Exception:  # noqa: BLE001 - best effort, the directory stays where it is
                 logger.error("set-aside directory %s could not follow the storage migration", kept, exc_info=True)
     except Exception:  # noqa: BLE001 - never fails the launch

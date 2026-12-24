@@ -3586,6 +3586,38 @@ def handover_without_directory_inode(tmp_path, monkeypatch):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("problem", ["missing", "invalid", "malformed", "vanished"])
+def test_handover_reports_unusable_witness_without_replacing_it(handover_without_directory_inode, problem):
+    journal, old_root, new_root = handover_without_directory_inode
+    witness = journal.path / journal_module._HANDOVER_WITNESS
+    receipt = journal_module._handover_receipt(journal.path)
+    target = new_root / BACKUP_ROOT_DIRNAME / journal.path.name
+    with patch.object(journal_module, "_confirm_handover", side_effect=_ProcessKilled()), pytest.raises(_ProcessKilled):
+        carry_pending_character_operations(old_root, new_root)
+    if problem == "missing":
+        witness.unlink()
+    elif problem == "invalid":
+        witness.write_text('{"id":"wrong"}', encoding="utf-8")
+    elif problem == "malformed":
+        witness.write_text("{", encoding="utf-8")
+    read = Path.read_text
+
+    def vanish(path, *args, **kwargs):
+        if path == witness and problem == "vanished":
+            path.unlink()
+        return read(path, *args, **kwargs)
+
+    with patch.object(Path, "read_text", vanish), patch.object(journal_module.logger, "error") as error:
+        assert carry_pending_character_operations(old_root, new_root) == 0
+    assert not receipt.exists()
+    assert (journal.path / "00" / "Old" / "facts.json").read_bytes() == b"old"
+    assert target.with_name(target.name + ".received").is_file()
+    assert witness.exists() == (problem in ("invalid", "malformed"))
+    reason = "missing" if problem in ("missing", "vanished") else "invalid"
+    error.assert_called_once_with("Keeping character backup %s: %s", journal.path.name, f"{reason} handover witness")
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("replaced", [False, True])
 def test_carried_source_without_directory_inode_requires_a_matching_witness(tmp_path, handover_without_directory_inode, replaced):
     journal, old_root, new_root = handover_without_directory_inode
@@ -3993,6 +4025,116 @@ def test_journal_taken_out_of_the_scan_follows_the_migration_and_stays_out(tmp_p
     moved_cm = SimpleNamespace(app_docs_dir=new_root, memory_dir=new_root / "memory", project_memory_dir=None)
     assert recover_pending_character_operations(moved_cm) == []
     assert (moved / JOURNAL_FILENAME).is_file()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("prefix", ["neko-rename-character-", "neko-delete-character-", "set-aside-", "unwritable-"])
+@pytest.mark.parametrize("interruption", ["copy", "publish", "cleanup", "changed_source", "changed_target"])
+def test_cross_volume_rescue_copy_retries_without_losing_files(tmp_path, monkeypatch, prefix, interruption):
+    from utils.storage import migration
+
+    old_root, new_root = tmp_path / "old", tmp_path / "new"
+    source = old_root / BACKUP_ROOT_DIRNAME / (prefix + "example")
+    target = new_root / BACKUP_ROOT_DIRNAME / source.name
+    (source / "memory").mkdir(parents=True)
+    (source / "memory" / "facts.json").write_bytes(b"history")
+    (source / "face.png").write_bytes(b"face")
+    publish = migration.move_entry_without_overwrite
+    copytree = shutil.copytree
+    unlink = Path.unlink
+    interrupted = []
+
+    def cross_volume(src, dst):
+        if src == source and dst == target:
+            raise OSError(errno.EXDEV, "cross-device link")
+        publish(src, dst)
+        if dst == target and interruption == "publish" and not interrupted:
+            interrupted.append(True)
+            raise _ProcessKilled()
+
+    def copy(src, dst, *args, **kwargs):
+        if Path(src) == source and interruption == "copy" and not interrupted:
+            Path(dst).mkdir()
+            (Path(dst) / "face.png").write_bytes(b"part")
+            interrupted.append(True)
+            raise _ProcessKilled()
+        return copytree(src, dst, *args, **kwargs)
+
+    def remove(path, *args, **kwargs):
+        result = unlink(path, *args, **kwargs)
+        if source in path.parents and not interrupted:
+            interrupted.append(True)
+            raise _ProcessKilled()
+        return result
+
+    monkeypatch.setattr(migration, "move_entry_without_overwrite", cross_volume)
+    with patch.object(shutil, "copytree", copy), patch.object(Path, "unlink", remove), pytest.raises(_ProcessKilled):
+        carry_pending_character_operations(old_root, new_root)
+    assert target.exists() == (interruption != "copy")
+    if interruption == "changed_source":
+        (source / "later").write_bytes(b"new data")
+    if interruption == "changed_target":
+        remaining, = [p for p in source.rglob("*") if p.is_file()]
+        counterpart = target / remaining.relative_to(source)
+        counterpart.write_bytes(b"edited")
+    assert carry_pending_character_operations(old_root, new_root) == 0
+    if interruption == "changed_target":
+        assert remaining.read_bytes() in (b"history", b"face")
+        assert counterpart.read_bytes() == b"edited"
+    elif interruption == "changed_source":
+        assert (source / "later").read_bytes() == b"new data"
+    else:
+        assert not list(source.parent.iterdir())
+        assert list(target.parent.iterdir()) == [target]
+        assert (target / "memory" / "facts.json").read_bytes() == b"history"
+        assert (target / "face.png").read_bytes() == b"face"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("change", ["alias", "different", "case", "later_write", "later_edit"])
+def test_rescue_cleanup_never_discards_unverified_files(tmp_path, monkeypatch, change):
+    source = tmp_path / "old" / BACKUP_ROOT_DIRNAME / "set-aside-test"
+    target = tmp_path / "new" / BACKUP_ROOT_DIRNAME / source.name
+    source.mkdir(parents=True)
+    (source / "face.png").write_bytes(b"face")
+    (source / "facts.json").write_bytes(b"memory")
+    if change == "alias":
+        journal_module._carry_rescue_directory(source, source)
+        assert (source / "face.png").read_bytes() == b"face"
+        assert (source / "facts.json").read_bytes() == b"memory"
+        return
+    shutil.copytree(source, target)
+    if change == "different":
+        (target / "face.png").write_bytes(b"other")
+    elif change == "case":
+        (target / "face.png").rename(target / "Face.png")
+    else:
+        unlink = Path.unlink
+
+        def write_while_removing(path, *args, **kwargs):
+            result = unlink(path, *args, **kwargs)
+            if path.parent == source:
+                remaining, = source.iterdir()
+                if change == "later_write":
+                    remaining.write_bytes(b"later")
+                else:
+                    (target / remaining.name).write_bytes(b"later")
+            return result
+
+        monkeypatch.setattr(Path, "unlink", write_while_removing)
+    assert carry_pending_character_operations(tmp_path / "old", tmp_path / "new") == 0
+    if change in ("different", "case"):
+        assert (source / "face.png").read_bytes() == b"face"
+        assert (source / "facts.json").read_bytes() == b"memory"
+        if change == "case":
+            assert "Face.png" in os.listdir(target)
+        else:
+            assert (target / "face.png").read_bytes() == b"other"
+    else:
+        kept, = source.iterdir()
+        original = b"face" if kept.name == "face.png" else b"memory"
+        assert kept.read_bytes() == (b"later" if change == "later_write" else original)
+        assert (target / kept.name).read_bytes() == (original if change == "later_write" else b"later")
 
 
 @pytest.mark.unit
