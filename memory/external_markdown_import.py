@@ -46,6 +46,14 @@ _DAILY_BASENAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:-[^/]+)?\.md$", re.IGNO
 _HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 _LIST_RE = re.compile(r"^\s{0,3}(?:[-+*]|\d+[.)])\s+(.+?)\s*$")
 _FIELD_RE = re.compile(r"^\*{0,2}([^:*]{1,80})\*{0,2}\s*:\s*(.+)$")
+# "- **Name:** Alice": a label whose colon sits inside the emphasis, the style of
+# the OpenClaw USER.md template. _FIELD_RE only knows "**Name**: Alice".
+# A label like "**# of pets:**" is left alone: without the emphasis it would
+# be read as a heading or list item.
+_BOLD_LABEL_RE = re.compile(
+    r"(?m)^([ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?)(\*{1,2})"
+    r"(?!(?:#{1,6}|[-+]|\d+[.)])[ \t])([^:*\n]{1,80}):\2"
+)
 # Hermes section-sign delimiter. Shared by auto-detection and the splitter so
 # the two never disagree on what counts as a delimiter (indentation, boundaries).
 _HERMES_DELIM_RE = re.compile(r"(?m)^\s*§\s*$")
@@ -408,8 +416,14 @@ def build_import_candidates(
                 raise ExternalMemoryImportError(
                     f"Invalid daily-memory date in path: {source.path}"
                 ) from exc
+        content = source.content
+        if kind in {"user", "soul"}:
+            # Profile files only: facts are deduplicated by exact text and daily
+            # files by a text fingerprint, so changing their text would import
+            # already imported entries again. Persona fusion merges instead.
+            content = _BOLD_LABEL_RE.sub(r"\1\3:", content)
         fragments = split_markdown_entries(
-            source.content,
+            content,
             # daily also uses section-sign splitting: daily->facts persists entries individually rather than merging and redigesting them, so split
             # section-sign chunks or an entire diary becomes a single fact (Codex P2). SOUL merges, so it does not need this.
             hermes_delimiter=(detected == "hermes" and kind in {"user", "memory", "daily"}),

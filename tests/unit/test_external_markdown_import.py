@@ -63,6 +63,41 @@ def test_openclaw_workspace_maps_files_to_neko_layers():
     }
 
 
+@pytest.mark.parametrize("path", ["USER.md", "SOUL.md"])
+def test_profile_labels_with_colon_inside_bold_are_clean(path):
+    content = (
+        "- **Name:** Alice\n"
+        "- **Editor**: Vim\n"
+        "- *Site:* https://example.com\n"
+        "- **Timezone:**\n"
+        "- Likes **strong: tea** a lot\n"
+        "\n"
+        "**Notes:** likes tea\n"
+        "**Project:** NEKO\n"
+    )
+
+    analysis = build_import_candidates([MarkdownSourceFile(path, content)])
+
+    assert [item["text"] for item in analysis["candidates"]] == [
+        "Name: Alice",
+        "Editor: Vim",
+        "Site: https://example.com",
+        "Timezone:",
+        "Likes **strong: tea** a lot",
+        "Notes: likes tea\nProject: NEKO",
+    ]
+
+
+def test_profile_label_that_looks_like_a_heading_is_not_lost():
+    analysis = build_import_candidates([
+        MarkdownSourceFile("USER.md", "**Name:** Alice\n\n**# of pets:** 2\n"),
+    ])
+
+    texts = [item["text"] for item in analysis["candidates"]]
+    assert texts[0] == "Name: Alice"
+    assert "# of pets" in texts[1] and texts[1].endswith("2")
+
+
 def test_hermes_section_delimiter_and_security_warning():
     sources = collect_markdown_files([
         {
