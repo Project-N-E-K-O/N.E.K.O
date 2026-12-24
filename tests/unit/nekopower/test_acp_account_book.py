@@ -428,12 +428,50 @@ async def test_an_account_is_removed_whole_or_not_at_all(desk: Desk, monkeypatch
         await removing
     # Whoever wanted it went away with its record gone already: then it is removed.
     over = how == "goes away" and file == "accounts.json"
+    assert [item.name for item in desk.root.iterdir() if item.is_dir()] == ([] if over else [account.id])
     for book in (desk.book, desk.again()):
         assert [item.id for item in await book.accounts(KIND)] == ([OWN] if over else [OWN, account.id])
         assert (book._read_keys() == {}) is over
         assert (desk.directory(account.id) / "talk").exists() is not over
     if not over:
         assert (await desk.book.environment(KIND, account.id))["FAKE_KEY"] == "one"
+
+
+async def test_one_account_removed_beside_another_does_not_take_what_that_one_may_get_back(desk: Desk, monkeypatch) -> None:
+    kept, other = await desk.book.add_key(KIND, {"key": "one"}), await desk.book.add_key(KIND, {"key": "two"})
+    for account in (kept, other):
+        await desk.book.environment(KIND, account.id)
+    (desk.directory(kept.id) / "talk").write_text("what was said", encoding="utf-8")
+    put, reached, go = desk.book._put_key, asyncio.Event(), asyncio.Event()
+
+    async def fails(account_id: str, given: Any) -> None:
+        if account_id == kept.id and given is None:
+            reached.set()
+            await go.wait()
+            raise OSError("the disk is full")
+        await put(account_id, given)
+
+    monkeypatch.setattr(desk.book, "_put_key", fails)
+    removing = asyncio.create_task(desk.book.remove(KIND, kept.id))
+    await reached.wait()
+    # The other one goes, and is cleared away, while this one is half way.
+    await desk.book.remove(KIND, other.id)
+    go.set()
+    with pytest.raises(OSError):
+        await removing
+    assert (desk.directory(kept.id) / "talk").read_text(encoding="utf-8") == "what was said"
+    assert [item.name for item in desk.root.iterdir() if item.is_dir()] == [kept.id]
+
+
+async def test_a_removal_the_host_ended_in_is_undone_or_seen_through_as_the_record_has_it(desk: Desk) -> None:
+    kept = await desk.book.add_key(KIND, {"key": "one"})
+    await desk.book.environment(KIND, kept.id)
+    (desk.directory(kept.id) / "talk").write_text("what was said", encoding="utf-8")
+    desk.directory(kept.id).rename(desk.root / f"{kept.id}.leaving")
+    (desk.root / "acc_00000000.leaving").mkdir()
+    assert [item.id for item in await desk.again().accounts(KIND)] == [OWN, kept.id]
+    assert [item.name for item in desk.root.iterdir() if item.is_dir()] == [kept.id]
+    assert (desk.directory(kept.id) / "talk").exists()
 
 
 async def test_an_account_a_program_still_has_files_open_of_is_not_half_removed(desk: Desk) -> None:
