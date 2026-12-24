@@ -23,7 +23,7 @@ const messages = {
   },
   her: {
     house: '拿不准就选家里的，它什么都会一点',
-    account: '{busy}有{who}在用，这次用{free}那个吧', accountPlain: '有账号正忙着，这次用闲着的吧', first: '原来那个',
+    account: '{busy}有{who}在用，这次用{free}吧', accountPlain: '有账号正忙着，这次用闲着的吧', first: '原来那个',
     reads: '它读文件不会先问你哦',
     away: '它还没来过，要先请它来',
     signin: '它来了，可还没登录',

@@ -23,7 +23,7 @@ const messages: KindsMessages = {
   },
   her: {
     house: '拿不準就選家裡的，它什麼都會一點',
-    account: '{busy}有{who}在用，這次用{free}那個吧', accountPlain: '有帳號正忙著，這次用閒著的吧', first: '原來那個',
+    account: '{busy}有{who}在用，這次用{free}吧', accountPlain: '有帳號正忙著，這次用閒著的吧', first: '原來那個',
     reads: '它讀檔案不會先問你哦',
     away: '它還沒來過，要先請它來',
     signin: '它來了，可還沒登入',

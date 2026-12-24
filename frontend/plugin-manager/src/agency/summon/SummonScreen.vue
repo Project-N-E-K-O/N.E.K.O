@@ -156,7 +156,7 @@ const say = computed(() => {
     return said(busy).length + who.length > 7 || said(free).length > 5 ? t('kinds.her.accountPlain') : t('kinds.her.account', { busy: said(busy), who, free: said(free) })
   }
   if (isBroken(state.value)) return t(saidOfBroken(state.value))
-  if (state.value === 'ready') return t(row.value!.capabilities.asks_before === 'every_tool' ? 'kinds.her.ready' : 'kinds.her.reads')
+  if (state.value === 'ready' || state.value === 'tripped') return t(row.value!.capabilities.asks_before === 'every_tool' ? 'kinds.her.ready' : 'kinds.her.reads')
   return t(`kinds.her.${state.value === 'coming' ? 'away' : state.value}`)
 })
 </script>

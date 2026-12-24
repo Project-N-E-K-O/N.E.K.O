@@ -125,7 +125,7 @@ const facts = computed(() => {
   ]
   return all.flatMap((fact) => (fact.value ? [{ ...fact, value: fact.value }] : []))
 })
-const say = computed(() => (!canCome(state.value) ? t(state.value === 'signin' ? 'kinds.her.signinHow' : isBroken(state.value) ? saidOfBroken(state.value) : 'kinds.her.bring') : accounts.value.length > 1 ? t('kinds.her.page') : t('kinds.her.ready')))
+const say = computed(() => (!canCome(state.value) ? t(state.value === 'signin' ? 'kinds.her.signinHow' : isBroken(state.value) ? saidOfBroken(state.value) : 'kinds.her.bring') : accounts.value.some((each) => each.quota) ? t('kinds.her.page') : t('kinds.her.ready')))
 /** What it is like on one side, what the user should know before trusting it on the other: the same few that are a warning when it is summoned. */
 const can = computed(() => {
   const able = row.value!.capabilities as KindRow['capabilities'] & { images: boolean; resume: boolean }
@@ -160,7 +160,8 @@ const can = computed(() => {
 .kpage__state.is-ok .nk-status-dot { --d: var(--nk-dot-ok); }
 .kpage__state.is-warn .nk-status-dot { --d: var(--nk-dot-warn); }
 .kpage__state.is-warn, .kpage__state.is-warn span { color: var(--nk-warn); }
-.kpage__can { display: flex; gap: 32px; margin-top: 20px; }
+/* What is to be heeded is read whole: where the two do not fit side by side, it goes under the other. */
+.kpage__can { display: flex; flex-wrap: wrap; gap: 16px 32px; margin-top: 20px; }
 .kpage__can ul { display: grid; align-content: start; row-gap: 7px; margin: 0; padding: 0; list-style: none; }
 .kpage__can h2 { margin: 0 0 10px; color: var(--nk-ink-2); font: var(--nk-type-group); letter-spacing: var(--nk-type-group-track); }
 .kpage__can li { display: flex; align-items: center; gap: 9px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); white-space: nowrap; }

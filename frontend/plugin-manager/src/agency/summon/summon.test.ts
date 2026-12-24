@@ -193,6 +193,17 @@ describe('summoning one', () => {
     expect(at('summon-about')).toBeNull()
     expect(at('bring-install')).not.toBeNull()
   })
+  it('has her say something of every kind, however it stands', async () => {
+    const stands = [{ last_error: 'exit 1' }, { installing: true, installed: false }, ...['runtime_not_installed', 'runtime_too_old', 'runtime_version_unknown', 'runtime_node_too_old', 'runtime_not_started'].map((code) => ({ installed: false, problem: { code, program: 'x', have: null, need: null } }))]
+    for (const stand of stands) {
+      vi.mocked(listKinds).mockResolvedValue({ default: 'codex', runtimes: [rowOf('codex', { ...stand, accounts: null } as Partial<KindRow>)] })
+      show(SummonScreen)
+      await settle()
+      expect(document.querySelector('.summon__her, [class*="guide"]')!.textContent).toMatch(/[\u4e00-\u9fff]/)
+      expect(document.body.textContent).not.toMatch(/kinds\.|kind\./)
+      unmount!()
+    }
+  })
   it('says so when the kinds cannot be read', async () => {
     vi.mocked(listKinds).mockRejectedValue({ response: { status: 502 } })
     show(SummonScreen)
@@ -247,6 +258,11 @@ describe('the page of a kind', () => {
     expect(setDefaultRuntime).toHaveBeenCalledWith('codex')
     expect(at('kind-default')).toBeNull()
     expect(document.querySelector('.kpage__default')).not.toBeNull()
+  })
+  it('has her speak of what is left only where it is known', async () => {
+    const said = async (kind: string) => { show(KindPage, { kind }); await settle(); const words = document.querySelector('.kpage__her')!.textContent!; unmount!(); return words }
+    expect(await said('codex')).toContain('哪个快用完了')
+    expect(await said('claude-code')).not.toContain('哪个快用完了')
   })
   it('says once what cannot be had of it, and whose twin a refused sign-in is', () => {
     const ways = (name: string) => rowOf(name).accounts!

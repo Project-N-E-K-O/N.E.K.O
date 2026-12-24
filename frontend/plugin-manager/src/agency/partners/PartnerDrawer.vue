@@ -103,5 +103,6 @@ function keep(): Promise<void> {
 .mates__text small { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .mates__note { display: flex; align-items: center; gap: 12px; margin-inline-start: 106px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); white-space: nowrap; }
 .mates__heed { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; padding: 12px 16px; border-radius: var(--nk-r-ctl); background: var(--nk-warn-soft); color: var(--nk-warn); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.mates__note :deep(.el-input__inner) { text-overflow: ellipsis; }
 .mates__from { margin: 22px 4px 0; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 </style>

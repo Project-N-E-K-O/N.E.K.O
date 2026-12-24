@@ -23,7 +23,7 @@ const messages: KindsMessages = {
   },
   her: {
     house: '迷ったら、うちの子がいいよ。何でも少しずつできるから',
-    account: '{busy}は、{who}が使ってるよ。今回は、{free}にしよう', accountPlain: '使用中のがあるよ。今回は、空いてるのにしよう', first: '最初の',
+    account: '{busy}は{who}が使用中。{free}にしよう', accountPlain: '使用中のがあるよ。今回は、空いてるのにしよう', first: '最初の',
     reads: 'ファイルを読むときは、聞いてこないよ',
     away: 'まだ来たことがないよ。まず来てもらおう',
     signin: '来てるけど、まだログインしてないよ',
@@ -57,7 +57,7 @@ const messages: KindsMessages = {
   page: {
     parts: { accounts: 'アカウント', can: 'この子の性格', installed: '入っている場所' },
     add: 'アカウントを追加', ownOnly: 'ログインはパソコン全体でひとつです',
-    ownAccount: 'このパソコンの元のログイン', noName: '名前のないアカウント', byKey: 'キーを使用', same: '「{name}」と同じアカウントです', seen: 'わかりました',
+    ownAccount: 'このパソコンの元のログイン', noName: '名前なし', byKey: 'キーを使用', same: '「{name}」と同じアカウントです', seen: 'わかりました',
     ownSignin: '自分のターミナルでログインしてください',
     resets: '{when}に戻る', left: '残り',
     menu: { label: 'その他', check: '確認する', signin: '再ログイン', rename: '名前を変える', remove: '削除' },

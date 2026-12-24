@@ -9,7 +9,7 @@
     <label class="what__field"><span>{{ t('kinds.what.folder') }}</span><el-input v-model="form.workdir" class="what__folder" :placeholder="t('kinds.what.folderHint')" data-testid="summon-folder"><template #suffix><button type="button" class="what__pick" :disabled="!!busy" :aria-label="t('kinds.what.choose')" :title="t('kinds.what.choose')" data-testid="summon-pick" @click.prevent="emit('pick')"><NekoIcon :icon="iconFolder" :size="17" /></button></template></el-input></label>
     <label class="what__field"><span>{{ t('kinds.what.duty') }}</span><el-input v-model="form.duty" maxlength="200" data-testid="summon-duty" /></label>
     <button type="button" class="what__more" :aria-expanded="more" data-testid="summon-more" @click="more = !more"><span>{{ t('kinds.what.more') }}</span><NekoIcon :icon="more ? iconChevUp : iconChevDown" :size="14" /></button>
-    <FoldBox :open="more">
+    <FoldBox :open="more" class="what__fold">
       <div class="what__rest">
         <label class="what__field"><span>{{ tt('power.home.title') }}</span><el-input v-model="form.title" maxlength="60" :placeholder="tt('power.home.titlePlaceholder')" data-testid="summon-title" /></label>
         <div class="what__field">
@@ -61,6 +61,9 @@ const presetName = (each: Pick<FamiliarTemplate, 'name' | 'label'>) => (te(`powe
 .what__pick:disabled { opacity: .5; cursor: default; }
 .what__pick:focus-visible { outline: 2px solid var(--nk-primary-ink); }
 .what__more { display: inline-flex; align-items: center; gap: 6px; justify-self: start; height: 30px; padding: 0 22px; border: 0; background: none; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); cursor: pointer; }
+/* What a field says before it is filled in, where it is too long for it. */
+.what__field :deep(.el-input__inner) { text-overflow: ellipsis; }
 /* Room for the ring around a field: what folds cuts off what stands out of it. */
+.what__fold { margin-inline-end: -4px; }
 .what__rest { display: grid; row-gap: 18px; padding: 4px 4px 8px 0; }
 </style>

@@ -9,7 +9,7 @@
     <ul class="alist__rows">
       <li v-for="each in accounts" :key="each.id" class="alist__row" :data-account="each.id" :data-state="each.state">
         <div class="alist__who">
-          <span class="alist__name">{{ accountName(each, words) }}<small v-if="each.identity?.plan">{{ each.identity.plan }}</small></span>
+          <span class="alist__name"><span :title="accountName(each, words)">{{ accountName(each, words) }}</span><small v-if="each.identity?.plan">{{ each.identity.plan }}</small></span>
           <span class="alist__about">{{ aboutWords(each) }}</span>
         </div>
         <span v-if="stateWords(each)" class="alist__state" :class="{ 'is-warn': isAmiss(each) }"><i class="nk-status-dot" :class="{ 'nk-status-dot--warn': isAmiss(each) }" />{{ stateWords(each) }}</span>
@@ -82,7 +82,8 @@ const menuOf = (each: KindAccount) => [
 .alist__row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 18px; min-height: 80px; }
 .alist__row + .alist__row { box-shadow: 0 -1px 0 color-mix(in srgb, var(--nk-line) 60%, transparent); }
 .alist__who { display: grid; row-gap: 4px; min-width: 0; }
-.alist__name { display: flex; align-items: baseline; gap: 10px; color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); white-space: nowrap; }
+.alist__name { display: flex; align-items: baseline; min-width: 0; gap: 10px; color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); white-space: nowrap; }
+.alist__name > span { min-width: 3em; overflow: hidden; text-overflow: ellipsis; }
 .alist__name small { color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .alist__about { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .alist__meters { display: grid; row-gap: 5px; --left-w: 84px; }

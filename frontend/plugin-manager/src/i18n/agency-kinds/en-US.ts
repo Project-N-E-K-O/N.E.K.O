@@ -75,7 +75,7 @@ const messages: KindsMessages = {
   partners: {
     title: 'Who can help', about: 'While it works, {name} may call in the kinds ticked here',
     outside: 'They are outside our sandbox and use what your account with their maker allows',
-    from: 'A tick counts from the next task on', resummon: 'Too late for this one. It counts for a familiar summoned with it', note: 'Looks after', noteHint: 'For example: reviewing code', entry: 'Who can help',
+    from: 'A tick counts from the next task on', resummon: 'Too late for this one. It counts for a familiar summoned with it', note: 'Looks after', noteHint: 'Say, code review', entry: 'Who can help',
     ours: 'Ours', outsideTitle: 'Other programs',
   },
   came: { done: '{name} is done', failed: '{name} did not manage it', blocked: '{name} is stuck', cancelled: '{name} was stopped' },

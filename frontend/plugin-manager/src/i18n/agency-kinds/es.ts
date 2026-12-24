@@ -75,7 +75,7 @@ const messages: KindsMessages = {
   partners: {
     title: 'Quién puede ayudar', about: 'Mientras trabaja, {name} puede llamar a los tipos marcados',
     outside: 'Están fuera de nuestro sandbox y gastan el cupo de tu cuenta con ese fabricante',
-    from: 'Cuenta desde la próxima tarea', resummon: 'A este ya no le sirve. Cuenta si lo eliges al invocar otro', note: 'Se encarga de', noteHint: 'Por ejemplo: revisar código', entry: 'Quién puede ayudar',
+    from: 'Cuenta desde la próxima tarea', resummon: 'A este ya no le sirve. Cuenta si lo eliges al invocar otro', note: 'Se encarga de', noteHint: 'Ej.: revisar código', entry: 'Quién puede ayudar',
     ours: 'Los nuestros', outsideTitle: 'Programas externos',
   },
   came: { done: '{name} ha terminado', failed: '{name} no lo consiguió', blocked: '{name} se atascó', cancelled: '{name} se detuvo' },
