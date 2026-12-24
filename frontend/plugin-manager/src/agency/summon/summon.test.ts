@@ -331,6 +331,16 @@ describe('with which sign-in, before that is settled', () => {
     expect(document.querySelectorAll('.accounts__row').length).toBeGreaterThan(1)
     expect((at('summon-take') as HTMLButtonElement).disabled).toBe(false)
   })
+  it('nor where it was to go on to what it comes for at once', async () => {
+    vi.mocked(listKinds).mockResolvedValue({ default: 'codex', runtimes: [rowOf('codex', { accounts: null })] })
+    vi.mocked(listAccounts).mockRejectedValue(refusal('accounts_unreadable'))
+    router.query = { kind: 'codex', step: 'what' }
+    show(SummonScreen)
+    await settle()
+    await type('summon-name', '搬家')
+    await press('summon-make')
+    expect(makeFamiliar).not.toHaveBeenCalled()
+  })
   it('one that the host says is given none is held up by nothing', async () => {
     vi.mocked(listKinds).mockResolvedValue({ default: 'codex', runtimes: [rowOf('codex', { accounts: null })] })
     vi.mocked(listAccounts).mockRejectedValue(refusal('accounts_none'))

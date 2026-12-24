@@ -177,7 +177,7 @@ describe('where none of the sign-ins holds', () => {
     const codex = ROWS.find((row) => row.name === 'codex')!
     vi.mocked(listKinds).mockResolvedValueOnce({ default: 'builtin', runtimes: [{ ...codex, accounts: null }] })
     vi.mocked(readKind).mockResolvedValueOnce({ ...codex, accounts: null })
-    vi.mocked(listAccounts).mockRejectedValueOnce(refusal('accounts_unreadable'))
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: structuredClone(ACCOUNTS.codex!), default: 'own' }).mockRejectedValueOnce(refusal('accounts_unreadable'))
     await show('codex')
     expect(at('accounts-unread')!.textContent).toContain('账号没读出来')
     expect(line('own')).toBeNull()
