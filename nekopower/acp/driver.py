@@ -693,7 +693,11 @@ class AcpRuntime:
         """
         if any((session.spec.account or _OWN_ACCOUNT) == account for session in self._starting):
             return False
-        there = [process for process in self._processes.values() if self._account_in(process.key) == account]
+        # Also one that another took the place of, for as long as sessions are in it (``_ensure_process``).
+        up = (*self._processes.values(), *(session.process for session in self._sessions.values() if session.process is not None))
+        there = list({
+            id(process): process for process in up if self._account_in(process.key) == account and not process.retiring
+        }.values())
         if any(session.busy for process in there for session in process.sessions.values()):
             return False
         # With nothing awaited since the look: what comes for the account from here on gets a process of its own.

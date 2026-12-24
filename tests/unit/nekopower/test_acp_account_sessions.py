@@ -233,6 +233,29 @@ async def test_an_account_is_not_changed_while_a_process_is_on_its_way_up_with_w
     assert [row["env"]["FAKE_ACP_SEEN_KEY"] for row in at.record("initialize")] == ["key-one", "key-new"]
 
 
+async def test_a_process_that_was_replaced_and_still_has_a_session_is_one_of_its_account(desk, tmp_path: Path) -> None:
+    """It holds a session it was not let go of, so the next one gets a new process; those in it stay there."""
+    at = desk(FAKE_ACP_CLOSE_FAILS="1")
+    one = await at.with_key("key-one")
+    for name in ("s1", "s2"):
+        await at.started(make_spec(tmp_path, name, account=one))
+    before = at.runtime._sessions["s1"].process
+    await at.runtime.close("s2")
+    async with asyncio.timeout(20):
+        while not before.unreleased:
+            await asyncio.sleep(0.01)
+    await at.started(make_spec(tmp_path, "s3", account=one))
+    after = at.runtime._sessions["s3"].process
+    assert after is not before and before.connection.alive and before not in at.runtime._processes.values()
+    turn = asyncio.create_task(at.run("s1", "!sleep 0.5"))
+    await asyncio.sleep(0.1)
+    assert await at.runtime.let_go_of(one) is False and before.connection.alive and after.connection.alive
+    assert (await turn)["reason"] == "completed"
+    # Idle, it goes with the other: its session would go on with the key as it was.
+    assert await at.runtime.let_go_of(one) is True
+    assert not before.connection.alive and not after.connection.alive
+
+
 async def test_all_the_processes_of_an_account_end_though_whoever_wanted_it_goes_away(desk, tmp_path: Path, monkeypatch) -> None:
     at = desk()
     await at.started(make_spec(tmp_path, "s1", account="own"))
