@@ -1310,6 +1310,36 @@ async def test_what_is_said_there_as_it_was_read_is_not_passed_over(there, monke
     assert not await host.outside.follow(row["id"])
     many = len(reads)
     assert not await host.outside.follow(row["id"]) and len(reads) == many
+    # But that may be because something was said there as it was read last: the user is shown it as they open it.
+    theirs.say("one", "at the very end")
+    held = await host.outside.records.get(row["id"])
+    await host.outside.records.note(row["id"], stamp=await stamp(None, None))
+    assert held.mark["unsure"] and not await host.outside.follow(row["id"])
+    await host.outside.open(row["id"])
+    assert said(await host.journal.entries(row["id"]))[-2:] == ["at the very end", "re: at the very end"]
+
+
+async def test_one_that_looks_changed_only_the_first_time_it_is_read_is_read_no_more_for_that(there, monkeypatch):  # noqa: F811
+    host, _client, _driver, theirs = there
+    theirs.abilities = replace(theirs.abilities, reads_quietly=False)
+    theirs.put("one", "a")
+    (row,) = (await listed(host))["sessions"]
+    assert await host.outside.follow(row["id"])
+    reads, read = [], theirs.read
+
+    async def loud(place: Any, about: Any) -> Any:
+        reads.append(about)
+        return await read(place, about)
+
+    async def stamp(_place: Any, _about: Any) -> str:
+        return f"{len(theirs.turns['one'])}:{min(len(reads), 1)}"
+
+    monkeypatch.setattr(theirs, "read", loud)
+    monkeypatch.setattr(theirs, "stamp", stamp)
+    assert not await host.outside.follow(row["id"]) and len(reads) == 2
+    # Nothing was said meanwhile, and that is known: not even opened it is read again.
+    await host.outside.open(row["id"])
+    assert len(reads) == 2 and "unsure" not in (await host.outside.records.get(row["id"])).mark
 
 
 async def test_what_was_read_is_kept_though_it_cannot_be_read_once_more(there, monkeypatch):  # noqa: F811
@@ -1758,8 +1788,9 @@ async def test_nothing_of_one_gone_on_with_is_told_to_a_page_on_another_computer
         return found
 
     # (Its own rows, too: what is asked in a session for no commission.)
-    for of in (theirs.id, f"session:{session}", plain.id):
-        await host.ledger.append_event(of, "usage", {"input": 900, "cache_read": 0, "cache_write": 0, "output": 100})
+    # Most was used for the one that has nothing to do with it: what most was used for is told of by its name.
+    for of, much in ((theirs.id, 900), (f"session:{session}", 900), (plain.id, 9000)):
+        await host.ledger.append_event(of, "usage", {"input": much, "cache_read": 0, "cache_write": 0, "output": 100})
     # Where a page begins to read what happened, it is told how all of them stood there.
     monkeypatch.setattr(nekopower_settings, "CONSOLE_TIMELINE_RECENT_EVENT_ROWS", 0)
     words = ("plum", "Fix the shop", session, theirs.id, asks.id)
@@ -1878,3 +1909,51 @@ async def test_one_that_is_kept_beside_does_not_make_the_shared_one_look_later_t
     # All there are: now it is known.
     await records.put("fake", "own", [], whole=True, since=None, archived=True, projects={})
     assert (await records.get(held.id)).missing_since is not None
+
+
+async def test_one_that_is_another_accounts_now_is_soon_called_what_it_is_called_there(there, tmp_path, monkeypatch):  # noqa: F811
+    host, driver, _homes = await _two_accounts(there, tmp_path)
+    theirs = there[3]
+    first, second = [account.id for account in await driver.accounts.accounts("fake") if account.id != "own"]
+    theirs.put("one", "a")
+    has = {first: "Called this", second: "Called that"}
+
+    async def listing(place: Any, **_more: Any) -> Listing:
+        title = has.get(place.account)
+        if place.account == first:
+            # The other one tells of its own before.
+            await asyncio.sleep(0.05)
+        return Listing((replace(theirs.rows["one"], title=title, archived=place.account == second),) if title else ())
+
+    monkeypatch.setattr(theirs, "list", listing)
+    await host.outside.records.put("fake", first, [replace(theirs.rows["one"], title="Called this")], whole=False, since=None, archived=True, projects={})
+    await listed(host)
+    held = await _old_one(host)
+    assert (held.found_as, held.title, held.archived) == (first, "Called this", False)
+    # It is deleted there, and is in the other account still.
+    del has[first]
+    await listed(host)
+    assert (await _old_one(host)).found_as == second
+    # Whoever looks at the list next has it as it is there, and need not wait until it is time to ask again.
+    await host.outside.listing(days=30, archived=True)
+    await wait_until(lambda: host.outside._refreshing.done(), what="the places being asked once more")
+    (held,) = (await host.outside.records.listing(archived=True))["sessions"]
+    assert (held.found_as, held.title, held.archived) == (second, "Called that", True)
+    # And that is that.
+    assert host.outside._asked_at is not None
+
+
+async def test_an_account_says_who_works_with_it_however_many_of_the_users_own_do(there, tmp_path, monkeypatch):  # noqa: F811
+    """To a page on another computer: those are not told of, and take nobody's place."""
+    host, _client, _driver, _theirs, session = await gone_on(there, tmp_path)
+    mine = await host.ledger.create_session(name="Mole", lanlan_name="Lan", kind="single", wanted_runtime="fake")
+    await host.ledger.run(lambda conn: (
+        conn.execute("UPDATE sessions SET runtime = 'fake', account = 'own', last_active_at = last_active_at - 60 WHERE id = ?", (mine.id,)),
+    ))
+    monkeypatch.setattr("nekopower.host.familiar_accounts._LOOKED_AT", 1)
+
+    async def users(outside: bool) -> list[str]:
+        (own,) = [each for each in (await host.accounts.listing("fake", outside=outside))["accounts"] if each["id"] == "own"]
+        return [each["session_id"] for each in own["used_by"]]
+
+    assert (await users(True), await users(False)) == ([session], [mine.id])

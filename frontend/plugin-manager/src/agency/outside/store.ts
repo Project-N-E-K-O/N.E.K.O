@@ -55,6 +55,8 @@ export const useOutsideStore = defineStore('agency-outside', () => {
   const opened = shallowReactive(new Map<string, OutsideRow>())
   const reading = shallowReactive(new Set<string>())
   const unread = shallowReactive(new Map<string, Refusal>())
+  /** What became of the folders of those that were given one set of sessions, or each their own, with nobody there to see it: told once there is (`OutsideDialogs`). */
+  const untold = ref<Awaited<ReturnType<typeof import('./client').shareOutside>>[]>([])
 
   const abilities = computed(() => new Map((list.value?.abilities ?? []).map((each) => [each.runtime, each])))
   const can = (runtime: string): OutsideKind | null => abilities.value.get(runtime) ?? null
@@ -89,11 +91,12 @@ export const useOutsideStore = defineStore('agency-outside', () => {
     }, 250)
   }
   async function refresh() {
+    const before = asked
     try {
       await refreshOutside(choice.days)
     } catch (reason) {
-      // What is there stays, and that it was not asked for anew is said.
-      failure.value = reason
+      // What is there stays, and that it was not asked for anew is said: of what was there then, not of what was had since.
+      if (before === asked) failure.value = reason
       return
     }
     await load()
@@ -122,22 +125,29 @@ export const useOutsideStore = defineStore('agency-outside', () => {
       // It stays as it was: the list, or the next word of it, tells what became of it.
     }
   }
+  /** How often each was opened: what an earlier time comes to says nothing of the latest. */
+  const times = new Map<string, number>()
   /** Have what is new of one read; the host goes on with that while it is shown. */
   async function open(id: string): Promise<boolean> {
     watched = id
     renewed += 1
+    const mine = (times.get(id) ?? 0) + 1
+    times.set(id, mine)
+    const latest = () => times.get(id) === mine
     reading.add(id)
     unread.delete(id)
     try {
-      opened.set(id, (await openOutside(id)).session)
+      const { session } = await openOutside(id)
+      if (latest()) opened.set(id, session)
       return true
     } catch (reason) {
+      if (!latest()) return false
       unread.set(id, refusalOf(reason))
       // Why may be that it is there no more: then that is on record by now.
       await renew(id)
       return false
     } finally {
-      reading.delete(id)
+      if (latest()) reading.delete(id)
     }
   }
   function put(row: OutsideRow) {
@@ -158,7 +168,7 @@ export const useOutsideStore = defineStore('agency-outside', () => {
     if (list.value) list.value = { ...list.value, sessions: list.value.sessions.filter((each) => each.id !== id) }
     void load()
   }
-  return { choice, find, at, accountName, list, failure, opened, reading, unread, can, load, changed, refresh, rowOf, seek, open, change, remove }
+  return { choice, find, at, accountName, list, failure, opened, reading, unread, untold, can, load, changed, refresh, rowOf, seek, open, change, remove }
 })
 
 /** One of them as a line and a conversation of the agency's have it: nobody works in it, and nothing is in hand. */

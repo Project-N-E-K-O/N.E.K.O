@@ -291,6 +291,10 @@ def build_console_router(
             raise _refuse(400, "bad_number", field=field)
         return num
 
+    def nearby() -> bool:
+        """Whether a page is told of the sessions the user has in other programs: not one on another computer (``told_there``)."""
+        return not is_remote_backend_deployment()
+
     async def told_there(request: Request) -> None:
         """Refuse a page on another computer whatever it asks of a session the user has in another program, or of work done in one.
 
@@ -299,12 +303,12 @@ def build_console_router(
         cuts off (``outside``), or of what it read (``of_here``).
         """
         asked = [value for name, value in request.path_params.items() if name in ("session_id", "commission_id")]
-        if asked and is_remote_backend_deployment() and await (await get_host()).outside.records.elsewhere(asked):
+        if asked and not nearby() and await (await get_host()).outside.records.elsewhere(asked):
             raise _refuse(501, "remote_backend")
 
     async def of_here(host: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """``rows``; for a page on another computer without those about a session the user has in another program (``told_there``)."""
-        if not is_remote_backend_deployment():
+        if nearby():
             return rows
         about = [set(_ids_in(row)) for row in rows]
         theirs = await host.outside.records.elsewhere({each for ids in about for each in ids})
@@ -454,8 +458,7 @@ def build_console_router(
     async def list_accounts(name: str) -> dict[str, Any]:
         """Return a runtime's accounts as they were last known, and which one is used where none is named."""
         async def read(accounts: Any, _book: Any) -> dict[str, Any]:
-            found, host = await accounts.listing(name), await get_host()
-            return {**found, "accounts": [{**each, "used_by": await of_here(host, each["used_by"])} for each in found["accounts"]]}
+            return await accounts.listing(name, outside=nearby())
 
         return await with_accounts(name, read)
 
@@ -470,11 +473,11 @@ def build_console_router(
 
         async def add(accounts: Any, book: Any) -> dict[str, Any]:
             if payload.get("login") == "key":
-                return {"account": await accounts.view(name, await book.add_key(name, payload, name=called))}
+                return {"account": await accounts.view(name, await book.add_key(name, payload, name=called), outside=nearby())}
             if payload.get("login") != "subscription":
                 raise _refuse(400, "bad_text", field="login")
             sign_in = await book.add_subscription(name, name=called, understood=payload.get("understood") is True)
-            return {"account": await accounts.view(name, sign_in.account), **begun(sign_in)}
+            return {"account": await accounts.view(name, sign_in.account, outside=nearby()), **begun(sign_in)}
 
         return await with_accounts(name, add)
 
@@ -482,7 +485,7 @@ def build_console_router(
     async def check_account(name: str, account_id: str) -> dict[str, Any]:
         """Ask the runtime's program who is signed in to an account and what is left of it. No model is asked."""
         async def check(accounts: Any, book: Any) -> dict[str, Any]:
-            return {"account": await accounts.view(name, await book.check(name, account_id))}
+            return {"account": await accounts.view(name, await book.check(name, account_id), outside=nearby())}
 
         return await with_accounts(name, check)
 
@@ -491,9 +494,9 @@ def build_console_router(
         """Open the window for signing in to an account again; of one with a key, change what of it is given."""
         async def sign_in(accounts: Any, book: Any) -> dict[str, Any]:
             if (await book.account(name, account_id)).login == "key":
-                return {"account": await accounts.view(name, await book.change_key(name, account_id, payload or {}))}
+                return {"account": await accounts.view(name, await book.change_key(name, account_id, payload or {}), outside=nearby())}
             started = await book.sign_in(name, account_id)
-            return {"account": await accounts.view(name, started.account), **begun(started)}
+            return {"account": await accounts.view(name, started.account, outside=nearby()), **begun(started)}
 
         return await with_accounts(name, sign_in)
 
@@ -503,7 +506,7 @@ def build_console_router(
         called = text_of(payload or {}, "name", required=True)
 
         async def rename(accounts: Any, _book: Any) -> dict[str, Any]:
-            return {"account": await accounts.view(name, await accounts.rename(name, account_id, called or ""))}
+            return {"account": await accounts.view(name, await accounts.rename(name, account_id, called or ""), outside=nearby())}
 
         return await with_accounts(name, rename)
 
@@ -512,7 +515,7 @@ def build_console_router(
         """Remove an account with its directory and its key. Nobody is signed out with its maker."""
         async def remove(accounts: Any, _book: Any) -> dict[str, Any]:
             await accounts.remove(name, account_id)
-            return await accounts.listing(name)
+            return await accounts.listing(name, outside=nearby())
 
         return await with_accounts(name, remove)
 
@@ -1297,7 +1300,7 @@ def build_console_router(
         """Return the task agents by project, one card each; ``unchanged`` when nothing moved since ``known_revision``."""
         host = await get_host()
         project, _ = scope(project)
-        board = await host.board(project, None, known_revision or None, outside=not is_remote_backend_deployment())
+        board = await host.board(project, None, known_revision or None, outside=nearby())
         return {"success": True, **board}
 
     # -- the agency: the sessions, their journals, and what is pushed of them -----
@@ -1354,7 +1357,7 @@ def build_console_router(
             raise _refuse(400, "bad_number", field="before")
         host = await get_host()
         found = await host.sessions_listing(archived=archived, before=before)
-        if is_remote_backend_deployment():
+        if not nearby():
             found = {**found, "sessions": [row for row in found["sessions"] if not row.get("outside")]}
         return {"success": True, **found}
 
@@ -1537,7 +1540,7 @@ def build_console_router(
     async def usage_board() -> Any:
         from nekopower.host.usage_board import UsageBoard
 
-        return UsageBoard(await get_host(), free_quota, outside=not is_remote_backend_deployment())
+        return UsageBoard(await get_host(), free_quota, outside=nearby())
 
     @router.get("/sessions/{session_id}/meter")
     async def session_meter(session_id: str) -> dict[str, Any]:
@@ -1608,7 +1611,7 @@ def build_console_router(
                 raise _refuse(503, "agent_unreachable") from None
             raise
         # (Before there is a connection: were it to fail after, that would stand for a page for good.)
-        if is_remote_backend_deployment():
+        if not nearby():
             # Nor is anything read there for such a page.
             theirs = await host.outside.records.those(session)
             session = [each for each in session if each not in theirs]
@@ -1622,7 +1625,7 @@ def build_console_router(
                     note = await listener.next(_STREAM_BEAT_SECONDS)
                     if await request.is_disconnected():
                         return
-                    if note is not None and is_remote_backend_deployment():
+                    if note is not None and not nearby():
                         note = await without_elsewhere(host, note)
                         if note is None:
                             continue
@@ -1886,8 +1889,7 @@ def build_console_router(
         if offset < 0 or (limit is not None and limit < 1):
             raise _refuse(400, "bad_page")
         host = await get_host()
-        nearby = not is_remote_backend_deployment()
-        return {"success": True, **(await host.library(project, None, loose=loose, limit=limit, offset=offset, outside=nearby))}
+        return {"success": True, **(await host.library(project, None, loose=loose, limit=limit, offset=offset, outside=nearby()))}
 
     @router.post("/space/projects/description")
     async def describe_project(payload: dict[str, Any]) -> dict[str, Any]:
@@ -2835,8 +2837,7 @@ def build_console_router(
         span = whole_number(days, "bad_days")
         rows = whole_number(limit, "bad_limit", least=1)
         host = await get_host()
-        nearby = not is_remote_backend_deployment()
-        return {"success": True, **(await host.commissions(wanted, project, span, rows, outside=nearby))}
+        return {"success": True, **(await host.commissions(wanted, project, span, rows, outside=nearby()))}
 
     @router.get("/commissions/{commission_id}/usage")
     async def get_commission_usage(commission_id: str) -> dict[str, Any]:

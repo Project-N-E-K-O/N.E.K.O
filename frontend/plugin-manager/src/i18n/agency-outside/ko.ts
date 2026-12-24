@@ -68,7 +68,7 @@ const messages: OutsideMessages = {
     cleaning: '오래된 대화를 자동으로 정리하도록 설정한 계정이 있으면 모두의 대화가 정리돼요.',
     yesOn: '함께 쓰기', yesOff: '나누기',
     kept: '다 됐어요. 원래 내용은 여기에 남아 있어요: {where}',
-    differing: '이름은 같지만 내용이 다른 파일 {count}개는 합치지 않고 백업에 남겨 두었어요',
+    differing: '이름은 같지만 내용이 다른 파일 {count}개는 다 합쳐지지 않았어요. 원래 파일은 백업에 있어요',
     skipped: '{names}은(는) 지금 쓸 수 없어요. 쓸 수 있게 되면 저절로 합쳐져요.',
     done: '완료', close: '확인',
   },

@@ -67,7 +67,7 @@ const messages: OutsideMessages = {
     cleaning: '哪个账号设了自动清理旧会话，清掉的就是大家的。',
     yesOn: '共用', yesOff: '分开',
     kept: '好了。原来的留在：{where}',
-    differing: '{count} 个同名但内容不同，没有合进来，在备份里 | {count} 个同名但内容不同，没有合进来，在备份里',
+    differing: '{count} 个同名但内容不同，没有全合到一起，原来那份在备份里 | {count} 个同名但内容不同，没有全合到一起，原来那份在备份里',
     skipped: '{names} 现在用不了，等它能用了会自动合进来。',
     done: '好了', close: '知道了',
   },

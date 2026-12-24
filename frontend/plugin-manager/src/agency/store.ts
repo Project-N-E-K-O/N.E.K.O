@@ -162,6 +162,8 @@ export const useAgencyStore = defineStore('agency', () => {
    * It may run beside what is pushed, and beside itself: each row and each entry says how new it is.
    */
   async function catchUp() {
+    // Those of other programs as well, where a page has them.
+    outside.changed()
     const [list, entries, kinds] = await Promise.all([loadSessions(), journal.value?.load() ?? true, abilities.size ? true : loadKinds()])
     if (lost || !list || !entries || !kinds) poll()
   }

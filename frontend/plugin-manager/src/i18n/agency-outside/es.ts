@@ -68,7 +68,7 @@ const messages: OutsideMessages = {
     cleaning: 'Si una de las cuentas limpia sola las conversaciones antiguas, borrará las de todas.',
     yesOn: 'Juntar', yesOff: 'Separar',
     kept: 'Listo. Lo que había sigue en: {where}',
-    differing: '{count} archivo tiene el mismo nombre pero otro contenido. No se juntó: quedó en la copia de seguridad | {count} archivos tienen el mismo nombre pero otro contenido. No se juntaron: quedaron en la copia de seguridad',
+    differing: '{count} archivo tiene el mismo nombre pero otro contenido y no se juntó del todo. El original está en la copia de seguridad | {count} archivos tienen el mismo nombre pero otro contenido y no se juntaron del todo. Los originales están en la copia de seguridad',
     skipped: '{names} no se puede usar ahora. Se unirá cuando se pueda.',
     done: 'Listo', close: 'OK',
   },

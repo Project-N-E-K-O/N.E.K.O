@@ -170,7 +170,11 @@ def _each(value: Any) -> list[Mapping[str, Any]]:
 
 
 def _sessions(answer: Any) -> list[Mapping[str, Any]]:
-    return _each(_of(answer).get("sessions"))
+    told = _of(answer).get("sessions")
+    if not isinstance(told, list):
+        # Not a list with nothing in it: whatever it has would be taken for gone.
+        raise OutsideRefused("failed", "session/list: no list")
+    return _each(told)
 
 
 @contextlib.asynccontextmanager

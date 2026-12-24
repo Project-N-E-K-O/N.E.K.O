@@ -80,7 +80,9 @@ class OpenCodeWay(Way):
                 asked = {"cursor": cursor} if cursor else {} if archived else {"archived": "false"}
                 answer = await service.ask("GET", "/api/session", params={"limit": _PAGE, **asked})
                 page = answer.get("data") if isinstance(answer, Mapping) else None
-                page = page if isinstance(page, list) else []
+                if not isinstance(page, list):
+                    # Not a list with nothing in it: whatever it has would be taken for gone.
+                    raise OutsideRefused("failed", "/api/session: no list")
                 for item in page:
                     listed = _listed(item)
                     if listed is None:

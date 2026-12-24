@@ -131,6 +131,12 @@ async def test_one_of_the_two_that_fails_does_not_keep_the_other_from_telling():
     assert refused.value.code == "too_old"
 
 
+async def test_a_command_that_tells_no_list_did_not_tell_that_there_is_nothing():
+    listing = await KimiWay(Talks(command='{"error": "busy"}', acp=[{"sessionId": "s3", "cwd": "/three", "updatedAt": AT}])).list(
+        PLACE, since=None, limit=5, folders=[], archived=False)
+    assert [row.foreign_id for row in listing.rows] == ["s3"] and not listing.whole and listing.refused.code == "failed"
+
+
 def test_the_service_says_in_one_line_where_it_is():
     line = '{"origin":"http://127.0.0.1:54123","ws_url":"ws://127.0.0.1:54123/api/v1/ws","token":"abc","kimi_agent_protocol_version":"1.0.0"}'
     assert address_in(line) == ("http://127.0.0.1:54123", {"Authorization": "Bearer abc"})

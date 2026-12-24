@@ -108,9 +108,13 @@ def _made_there(one: Path, other: Path) -> bool:
     """Copy a file to where there is none: whole, or not there. False where there is one, also one that came to be meanwhile."""
     if other.exists():
         return False
-    part = other.with_name(f"{other.name}.copying")
+    part = _free(other, ".copying")
+    # (Not over one of that name, whoever's: what is taken away below is only what was made here.)
+    copied = part.open("xb")
     try:
-        shutil.copy2(one, part)
+        with copied, one.open("rb") as source:
+            shutil.copyfileobj(source, copied, 1 << 20)
+        shutil.copystat(one, part)
         # Neither of the two puts it over one that is there, as ``os.replace`` would.
         if os.name == "nt":
             os.rename(part, other)
@@ -177,13 +181,17 @@ def _brought_on(one: Path, other: Path) -> bool:
     if shutil.disk_usage(other.parent).free <= one.stat().st_size - much:
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(other))
     with one.open("rb") as longer, _to_append(other) as at_the_end:
+        upto = longer.seek(-1, os.SEEK_END) + 1
+        if longer.read(1) != b"\n":
+            # Its program is in the middle of a line. Whatever is said there next would be on that same line.
+            return False
         if other.stat().st_size != much:
             # Something else was said there since it was compared.
             return False
         longer.seek(much)
         # Whole lines at a time: what another program writes meanwhile comes between two of them, and not into one.
-        while lines := longer.readlines(1 << 20):
-            _add(at_the_end, other, b"".join(lines))
+        while (left := upto - longer.tell()) > 0:
+            _add(at_the_end, other, b"".join(longer.readlines(min(left, 1 << 20))))
         # Further on than that, there is something of another program's between: both are in it, and that is to be told.
         alone = at_the_end.tell() == longer.tell()
     told = one.stat()
@@ -204,13 +212,17 @@ def _copy_in(source: Path, target: Path, result: Shared, *, again: bool = False)
         there.mkdir(parents=True, exist_ok=True)
         for name in files:
             one, other = here / name, there / name
-            if _made_there(one, other) or filecmp.cmp(one, other, shallow=again):
-                continue
+            about = str(one.relative_to(source))
             # (Where the other one goes on from this, it has all of it.)
-            if not _brought_on(one, other) and _goes_on(other, one) is None:
-                about = str(one.relative_to(source))
-                if about not in result.differing:
-                    result.differing.append(about)
+            if (
+                _made_there(one, other) or filecmp.cmp(one, other, shallow=again)
+                or _brought_on(one, other) or _goes_on(other, one) is not None
+            ):
+                if about in result.differing:
+                    # It was in the middle of a line the first time.
+                    result.differing.remove(about)
+            elif about not in result.differing:
+                result.differing.append(about)
 
 
 def _free(path: Path, ending: str = KEPT) -> Path:

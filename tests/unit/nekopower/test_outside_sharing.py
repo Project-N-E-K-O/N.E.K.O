@@ -412,10 +412,10 @@ def test_a_session_with_a_folder_of_its_own_says_that_the_disk_is_full_as_it_is_
     home.mkdir()
     share(own, home, ("projects",))
 
-    def full(_one, _other, **_more):
+    def full(*_what):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(sharing.shutil, "copy2", full)
+    monkeypatch.setattr(sharing.shutil, "copyfileobj", full)
     with pytest.raises(OSError) as refused:
         part(own, home, ("projects",), ("s-1",))
     assert refused.value.errno == 28 and is_link(home / "projects")
@@ -430,11 +430,11 @@ def test_a_copy_that_could_not_be_made_leaves_nothing_behind(tmp_path, monkeypat
     own, home = tmp_path / "own", tmp_path / "acc"
     write(home / "projects" / "s.jsonl", "1\n")
 
-    def full(_one, other, **_more):
-        Path(other).write_bytes(b"1")
+    def full(_one, other, *_more):
+        other.write(b"1")
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(sharing.shutil, "copy2", full)
+    monkeypatch.setattr(sharing.shutil, "copyfileobj", full)
     with pytest.raises(OSError, match="No space"):
         share(own, home, ("projects",))
     assert [path for path in own.rglob("*") if path.is_file()] == [] and not is_link(home / "projects")
@@ -528,13 +528,13 @@ def test_one_that_came_to_be_as_it_was_copied_is_not_written_over(tmp_path, monk
 
     own, home = tmp_path / "own", tmp_path / "acc"
     write(home / "projects" / "s.jsonl", "1\n")
-    real = sharing.shutil.copy2
+    real = sharing.shutil.copyfileobj
 
-    def slow(one, other, **more):
-        real(one, other, **more)
+    def slow(one, other, *more):
+        real(one, other, *more)
         write(own / "projects" / "s.jsonl", "theirs\n")
 
-    monkeypatch.setattr(sharing.shutil, "copy2", slow)
+    monkeypatch.setattr(sharing.shutil, "copyfileobj", slow)
     done = share(own, home, ("projects",))
     assert (own / "projects" / "s.jsonl").read_text(encoding="utf-8") == "theirs\n" and done.differing == ["s.jsonl"]
     assert not list(own.rglob("*.copying"))
@@ -703,3 +703,38 @@ def test_what_another_program_says_as_one_is_brought_on_is_told_of(tmp_path, mon
     monkeypatch.undo()
     write(other, "1\n")
     assert sharing._brought_on(one, other) and other.read_bytes() == one.read_bytes()
+
+
+def test_a_file_of_the_users_is_not_taken_for_a_copy_that_was_begun(tmp_path):
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(own / "projects" / "s.jsonl.copying", "the user's\n")
+    write(home / "projects" / "s.jsonl", "1\n")
+    assert share(own, home, ("projects",)).differing == []
+    assert (own / "projects" / "s.jsonl.copying").read_text(encoding="utf-8") == "the user's\n"
+    assert sorted(path.name for path in own.rglob("*") if path.is_file()) == ["s.jsonl", "s.jsonl.copying"]
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_half_of_a_line_is_not_brought_on(tmp_path, monkeypatch, finished):
+    """What is written there next would be on that same line, and neither could be read."""
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(own / "projects" / "s.jsonl", '{"n": 1}\n')
+    write(home / "projects" / "s.jsonl", '{"n": 1}\n{"n": 2}\n{"n":')
+    real = sharing._link
+
+    def linked(target, link):
+        if finished and link.name == "projects":
+            # Its program gets to the end of the line before it is looked at once more.
+            with (home / "projects.before-sharing" / "s.jsonl").open("a", encoding="utf-8", newline="") as file:
+                file.write(" 3}\n")
+        real(target, link)
+
+    monkeypatch.setattr(sharing, "_link", linked)
+    done = share(own, home, ("projects",))
+    told = (own / "projects" / "s.jsonl").read_text(encoding="utf-8")
+    if finished:
+        assert (told, done.differing) == ('{"n": 1}\n{"n": 2}\n{"n": 3}\n', [])
+    else:
+        assert (told, done.differing) == ('{"n": 1}\n', ["s.jsonl"])

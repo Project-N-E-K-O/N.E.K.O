@@ -68,7 +68,7 @@ const messages: OutsideMessages = {
     cleaning: 'Se uma das contas limpa sozinha as conversas antigas, ela apaga as de todas.',
     yesOn: 'Juntar', yesOff: 'Separar',
     kept: 'Pronto. O que havia continua em: {where}',
-    differing: '{count} arquivo tem o mesmo nome, mas outro conteúdo. Não foi juntado: ficou no backup | {count} arquivos têm o mesmo nome, mas outro conteúdo. Não foram juntados: ficaram no backup',
+    differing: '{count} arquivo tem o mesmo nome, mas outro conteúdo, e não foi juntado por completo. O original está no backup | {count} arquivos têm o mesmo nome, mas outro conteúdo, e não foram juntados por completo. Os originais estão no backup',
     skipped: '{names} não pode ser usada agora. Ela entra sozinha quando puder.',
     done: 'Pronto', close: 'OK',
   },

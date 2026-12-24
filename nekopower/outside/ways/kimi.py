@@ -163,7 +163,10 @@ class KimiWay(Way):
             value, _end = json.JSONDecoder().raw_decode(said, begins.start() if begins is not None else 0)
         except ValueError as exc:
             raise OutsideRefused("failed", said[:300] or "it told no list") from exc
-        return [row for item in value if (row := _listed(item)) is not None] if isinstance(value, list) else []
+        if not isinstance(value, list):
+            # Not a list with nothing in it: whatever it has would be taken for gone.
+            raise OutsideRefused("failed", said[:300])
+        return [row for item in value if (row := _listed(item)) is not None]
 
     async def _over_acp(self, place: Place, since: float | None, limit: int, archived: bool) -> list[Listed]:
         # It leaves the archived ones out, and cannot be asked for them.

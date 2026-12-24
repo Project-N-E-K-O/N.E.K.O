@@ -19,8 +19,10 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
+import pytest
+
 from nekopower.outside import types as outside_types
-from nekopower.outside.types import Listed, Place
+from nekopower.outside.types import Listed, OutsideRefused, Place
 from nekopower.outside.ways.opencode import OpenCodeWay, turns_in
 from tests.fake_clock import patch_module_clock
 
@@ -74,3 +76,19 @@ async def test_a_list_that_leads_to_the_same_place_again_ends_and_is_not_whole()
 
     told = await OpenCodeWay(Talks()).list(Place("opencode", "own", ("opencode",), {}), since=None, limit=0, folders=(), archived=True)
     assert (len(told.rows), told.whole, service.asked) == (2, False, 2)
+
+
+@pytest.mark.parametrize("answer", [{}, {"data": None}, {"data": {}}, None])
+async def test_an_answer_without_a_list_is_not_one_with_nothing_in_it(answer):
+    class Service:
+        async def ask(self, _method, _path, **_more):
+            return answer
+
+    class Talks:
+        @contextlib.asynccontextmanager
+        async def talk(self, *_args, **_more):
+            yield Service()
+
+    with pytest.raises(OutsideRefused) as refused:
+        await OpenCodeWay(Talks()).list(Place("opencode", "own", ("opencode",), {}), since=None, limit=0, folders=(), archived=True)
+    assert refused.value.code == "failed"

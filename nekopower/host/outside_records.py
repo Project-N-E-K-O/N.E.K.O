@@ -233,6 +233,8 @@ class OutsideRecords:
         # before that tells of it as it was.
         self._dropped: dict[tuple[str, str], float] = {}
         self._touched: dict[tuple[str, str], float] = {}
+        # How many sessions were taken for another account's from then on, as they were gone from the one they were looked at in.
+        self.handed_on = 0
 
     # -- the list -----------------------------------------------------------
 
@@ -327,6 +329,7 @@ class OutsideRecords:
                         # Not this account's any more, and another's still: it is gone on with as that one.
                         self._write(conn, gone.id, {"accounts": json.dumps(others), **_times_of(others, gone.times)})
                         if gone.account == account:
+                            self.handed_on += 1
                             self._write(conn, gone.id, {"account": others[0]})
                             conn.execute(
                                 "UPDATE sessions SET account = ? WHERE id = ? AND account = ?", (others[0], gone.id, account)

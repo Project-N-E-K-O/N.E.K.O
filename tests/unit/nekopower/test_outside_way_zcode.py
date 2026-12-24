@@ -247,3 +247,15 @@ async def test_that_nothing_came_for_long_moves_the_stamp(monkeypatch):
         patch_module_clock(monkeypatch, outside_types, time=lambda later=later: AT / 1000 + later)
         stamps.append(await zcode.stamp(PLACE, SESSION))
     assert [stamps.index(stamp) for stamp in stamps] == [0, 0, 2, 3, 3]
+
+
+@pytest.mark.parametrize("answer", [{}, {"sessions": None}, {"sessions": {}}, None])
+async def test_an_answer_without_a_list_is_not_one_with_nothing_in_it(answer):
+    zcode, _server = way(session__list=answer)
+    for asks in (lambda: listed_by(zcode), lambda: zcode.stamp(PLACE, SESSION)):
+        with pytest.raises(OutsideRefused) as refused:
+            await asks()
+        # Not that it is gone, either.
+        assert refused.value.code == "failed"
+    zcode, _server = way(session__list={"sessions": []})
+    assert (await listed_by(zcode)).whole

@@ -350,6 +350,7 @@ class OutsideSessions:
             asked.state = "waiting"
         projects = dict(await self._projects())
         ours = await self._ours()
+        handed_on = self.records.handed_on
         gate = asyncio.Semaphore(_AT_A_TIME)
 
         void: set[tuple[str, str]] = set()
@@ -363,7 +364,10 @@ class OutsideSessions:
             await asyncio.gather(*(ask(key) for key in places))
         finally:
             # Where sessions came to be with another account meanwhile, the next look asks anew.
-            still = not void and all(self._is_as_it_was(kind, count) for kind, count in moves.items())
+            # So it does where one is another account's now: what it is called there was told before that was known.
+            still = not void and handed_on == self.records.handed_on and all(
+                self._is_as_it_was(kind, count) for kind, count in moves.items()
+            )
             self._asked_at = self._ledger._clock() if still else None
             if not self._closed:
                 await self.records.told_anew()
@@ -464,17 +468,19 @@ class OutsideSessions:
             raise LookupError(outside_id)
         await self.records.note(outside_id, opened_at=self._ledger._clock())
         self._left_alone.pop(outside_id, None)
-        await self.follow(outside_id)
+        await self.follow(outside_id, opened=True)
         self._watch()
         after = await self.records.get(outside_id)
         return after if after is not None else held
 
-    async def follow(self, outside_id: str, *, starting: bool = False) -> bool:
+    async def follow(self, outside_id: str, *, starting: bool = False, opened: bool = False) -> bool:
         """Write what is new of a session since it was read; returns whether anything was. Raises ``OutsideRefused``.
 
         What a task agent of the host's own did there is on record already,
         and is passed over (``_Ours``). While one is at work in it nothing is
-        read, but for ``starting``: before it is given anything.
+        read, but for ``starting``: before it is given anything. ``opened``:
+        the user opens it. Then, and as it is started, it is read also where
+        only what was said as it was read last may be new (``_stamp_after``).
         """
         from config.nekopower_settings import OUTSIDE_ROWS_MAX
 
@@ -490,7 +496,8 @@ class OutsideSessions:
             place, moves = await self._place(held.runtime, held.found_as), self._moves.get(held.runtime, 0)
             try:
                 stamp = await way.stamp(place, held.listed)
-                if stamp is not None and stamp == held.stamp and not done.runs:
+                unsure = (starting or opened) and bool(held.mark.get("unsure"))
+                if stamp is not None and stamp == held.stamp and not done.runs and not unsure:
                     if held.mark.get("behind"):
                         await self.records.behind(outside_id, False)
                     return False
@@ -521,8 +528,11 @@ class OutsideSessions:
             found.mark.pop("behind", None)
             # Something was new: more may have come as it was read, or after it within the same second, and be told apart
             # by nothing. Read once more the next time, until there is nothing new; only then is that how far it was read.
+            found.mark.pop("unsure", None)
             if not found.rows and not way.abilities.reads_quietly:
-                stamp = await self._stamp_after(way, place, held.listed, stamp, found.mark)
+                stamp, sure = await self._stamp_after(way, place, held.listed, stamp, found.mark)
+                if not sure:
+                    found.mark["unsure"] = True
             await self.records.follow(outside_id, found.rows, found.mark, stamp="" if found.rows else stamp or "", anew=anew)
             if starting and not found.rows and stamp == "":
                 # Something was said there that is not read yet: what ours does now is not the first of what is new.
@@ -530,27 +540,38 @@ class OutsideSessions:
             return bool(found.rows)
 
     @staticmethod
-    async def _stamp_after(way: Way, place: Place, listed: Listed, before: str | None, mark: dict[str, Any]) -> str | None:
+    async def _stamp_after(
+        way: Way, place: Place, listed: Listed, before: str | None, mark: dict[str, Any],
+    ) -> tuple[str | None, bool]:
         """Return the stamp of a session as it was read, for a kind that reading may make look changed; empty where there is more to read.
+
+        And whether that is sure: nothing was said since it was read last.
 
         That it looks changed is no reason to read it again by itself. But
         the user may have said something there just then: so it is read
-        once more, after the stamp that is kept. (Of one that looks changed
-        each time it is read, that is told no better than up to there.)
+        once more, and that is sure where it looks as it did before that. One
+        that looks changed each time it is read cannot be told from one in
+        which something was said just then. Read for that every few seconds
+        it would be the latest in its own program for good: it is read again
+        when the user opens it, or says something to it.
         """
         from config.nekopower_settings import OUTSIDE_ROWS_MAX
 
         try:
-            if await way.stamp(place, listed) == before:
-                return before
+            now = await way.stamp(place, listed)
+            if now == before:
+                return before, True
             again = follow(mark, latest(await way.read(place, listed), OUTSIDE_ROWS_MAX))
-            return "" if again.rows or again.broken else await way.stamp(place, listed)
+            if again.rows or again.broken:
+                return "", True
+            after = await way.stamp(place, listed)
+            return after, after == now
         except OutsideRefused as refused:
             if refused.code in _NOT_GONE_ON_WITH:
                 raise
             # What was read is read all the same; the rest is for the next time.
             logger.info("whether something was said in a session as it was read could not be told: %s", refused.code)
-            return ""
+            return "", True
 
     async def looked_at(self, session_ids: Sequence[str]) -> None:
         """Read on what is new of the sessions of other programs among these, now that a page follows them (one connects, or does again)."""
@@ -797,7 +818,7 @@ class OutsideSessions:
         if way is None or way.abilities.shares != "links":
             raise OutsideRefused("unsupported")
         def write(shared_now: bool) -> None:
-            from utils.file_utils import atomic_write_json
+            from utils.file_utils import atomic_write_json, unlink_tolerating_replace
 
             # (One file for all kinds: two of them may be changed at once.)
             with self._writing:
@@ -806,7 +827,7 @@ class OutsideSessions:
                 path = self._state_dir() / _SHARED_FILE
                 if not kinds:
                     # Also where the disk is full, which may be why this is taken back.
-                    path.unlink(missing_ok=True)
+                    unlink_tolerating_replace(path, missing_ok=True)
                     return
                 path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_json(path, sorted(kinds))

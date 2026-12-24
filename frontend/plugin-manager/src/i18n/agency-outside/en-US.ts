@@ -67,7 +67,7 @@ const messages = {
     cleaning: 'If one of the accounts is set to clean up old sessions, it cleans up those of all.',
     yesOn: 'Share them', yesOff: 'Keep them apart',
     kept: 'Done. What there was is kept in: {where}',
-    differing: '{count} file with the same name has something else in it. It was left in the backup | {count} files with the same name have something else in them. They were left in the backup',
+    differing: '{count} file with the same name has something else in it and was not fully merged. The original is in the backup | {count} files with the same name have something else in them and were not fully merged. The originals are in the backup',
     skipped: '{names} cannot be used just now. It joins by itself once it can.',
     done: 'Done', close: 'OK',
   },

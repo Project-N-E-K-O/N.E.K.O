@@ -40,12 +40,17 @@ _WITH_ACCOUNT = (
     # One begun before accounts were kept works with the user's own sign-in.
     "AND (s.account = ? OR (? = 'own' AND s.account = '' AND COALESCE(s.runtime, '') != '')) "
 )
+_NOT_OUTSIDE = " AND s.kind != 'outside'"
 
 
-def _using(conn: sqlite3.Connection, runtime: str, account_id: str, most: int = -1) -> list[str]:
-    """The sessions that work with an account, the one last in use first (``most`` of them); those put away among them."""
+def _using(conn: sqlite3.Connection, runtime: str, account_id: str, most: int = -1, *, outside: bool = True) -> list[str]:
+    """The sessions that work with an account, the one last in use first (``most`` of them); those put away among them.
+
+    Without ``outside``, none that the user goes on with from another program.
+    """
     return [str(row["id"]) for row in conn.execute(
-        f"SELECT s.id {_WITH_ACCOUNT} AND s.status != 'cleared' ORDER BY s.last_active_at DESC, s.rowid DESC LIMIT ?",
+        f"SELECT s.id {_WITH_ACCOUNT} AND s.status != 'cleared'{'' if outside else _NOT_OUTSIDE} "
+        "ORDER BY s.last_active_at DESC, s.rowid DESC LIMIT ?",
         (runtime, account_id, account_id, most),
     )]
 
@@ -143,9 +148,9 @@ class FamiliarAccounts:
             return {"id": account_id, "name": "", **({"gone": True} if exc.code == "no_account" else {})}
         return {"id": account_id, "name": account.shown_name}
 
-    async def view(self, runtime: str, account: Any) -> dict[str, Any]:
-        """An account as a page gets it, with the sessions that work with it (not those put away)."""
-        using = await self._ledger.run(lambda conn: _using(conn, runtime, account.id, _LOOKED_AT))
+    async def view(self, runtime: str, account: Any, *, outside: bool = True) -> dict[str, Any]:
+        """An account as a page gets it, with the sessions that work with it (not those put away; without ``outside``, none of another program)."""
+        using = await self._ledger.run(lambda conn: _using(conn, runtime, account.id, _LOOKED_AT, outside=outside))
         rows = await self._rows(using) if using else {}
         used_by = [
             {"session_id": session_id, "name": row.get("name") or "", "state": row.get("state") or "asleep"}
@@ -154,12 +159,12 @@ class FamiliarAccounts:
         ]
         return self.of(runtime).to_json(account, used_by[:USED_BY_MAX])
 
-    async def listing(self, runtime: str) -> dict[str, Any]:
+    async def listing(self, runtime: str, *, outside: bool = True) -> dict[str, Any]:
         """``{"accounts", "default"}`` of a runtime, as they were last known; nothing is asked of its program."""
         book = self.of(runtime)
         accounts = await book.accounts(runtime)
         return {
-            "accounts": [await self.view(runtime, account) for account in accounts],
+            "accounts": [await self.view(runtime, account, outside=outside) for account in accounts],
             "default": await book.default(runtime),
         }
 

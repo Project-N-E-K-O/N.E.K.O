@@ -45,7 +45,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { kindOf } from '../kinds'
@@ -129,8 +129,6 @@ async function act(what: string, of: OutsideRow) {
 }
 // -- one set of sessions for several accounts --------------------------------------------------------------
 const sharing = ref(false)
-/** What became of those whose dialog was closed or gave way to another: told once no other is open. */
-const untold = ref<NonNullable<typeof shared.value>[]>([])
 const sharer = ref<OutsideKind | null>(null)
 const shared = ref<Awaited<ReturnType<typeof shareOutside>> | null>(null)
 const listed = (names: string[]) => new Intl.ListFormat(locale.value, { type: 'conjunction' }).format(names)
@@ -143,21 +141,23 @@ function share(runtime: string) {
 async function doShare() {
   const of = sharer.value
   if (!of || busy.value) return
-  const told: NonNullable<typeof shared.value>[] = []
+  const told: typeof store.untold = []
   const { why, still } = await done(async () => { told.push(await shareOutside(of.runtime, !of.shared)) })
   if (still && sharing.value) shared.value = told[0] ?? null
   else if (why) ElMessage.warning(why)
   // (That it went well needs no word of its own: the list shows it.)
-  else untold.value.push(...told.filter((each) => each.kept.length || each.differing.length || each.skipped.length))
+  else store.untold.push(...told.filter((each) => each.kept.length || each.differing.length || each.skipped.length))
   void store.load()
 }
-watch(() => untold.value.length > 0 && !renaming.value && !removing.value && !sharing.value, (now) => {
+watch(() => store.untold.length > 0 && !renaming.value && !removing.value && !sharing.value, (now) => {
   if (!now) return
   begin()
-  shared.value = untold.value.shift()!
+  shared.value = store.untold.shift()!
   sharing.value = true
   // Once the last one was drawn as closed: it hides itself, and one that is opened again before that would stay hidden.
-}, { flush: 'post' })
+}, { flush: 'post', immediate: true })
+// Gone to another page meanwhile, the user is told when they are back.
+onBeforeUnmount(begin)
 defineExpose({ act, share })
 </script>
 

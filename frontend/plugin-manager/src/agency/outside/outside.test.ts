@@ -105,6 +105,35 @@ describe('the store', () => {
     expect([store.unread.size, store.rowOf('o-1')?.epoch]).toEqual([0, 2])
     expect(refusalOf(new Error('offline'))).toEqual({ code: 'failed', detail: '' })
   })
+  it('says nothing of a list that was had since of what could not be asked for before', async () => {
+    const store = useOutsideStore()
+    await store.load()
+    let fail: (reason: unknown) => void = () => {}
+    vi.mocked(refreshOutside).mockReturnValueOnce(new Promise((_done, no) => { fail = no }))
+    const asking = store.refresh()
+    store.choice.days = 90
+    await store.load()
+    fail(refused('agent_unreachable'))
+    await asking
+    expect(store.failure).toBeNull()
+    vi.mocked(refreshOutside).mockRejectedValueOnce(refused('agent_unreachable'))
+    await store.refresh()
+    expect(store.failure).toBeTruthy()
+  })
+  it('goes by the last time one was opened, whatever comes of an earlier one', async () => {
+    const store = useOutsideStore()
+    const answers: { done: (of: { session: OutsideRow }) => void; fail: (reason: unknown) => void }[] = []
+    vi.mocked(openOutside).mockImplementation(() => new Promise((done, fail) => { answers.push({ done, fail }) }))
+    const [first, second] = [store.open('o-1'), store.open('o-1')]
+    answers[0]!.fail(refused('outside_timeout'))
+    expect(await first).toBe(false)
+    // It is being read still, and nothing went wrong with that.
+    expect([store.reading.has('o-1'), store.unread.size]).toEqual([true, 0])
+    answers[1]!.done({ session: row({ epoch: 3 }) })
+    expect(await second).toBe(true)
+    expect([store.reading.has('o-1'), store.unread.size, store.rowOf('o-1')?.epoch]).toEqual([false, 0, 3])
+    vi.mocked(openOutside).mockReset()
+  })
   it('leaves one where it is when its program would not delete it', async () => {
     const store = useOutsideStore()
     await store.load()
@@ -183,6 +212,30 @@ describe('what becomes of the list', () => {
     expect(yes()).toBeNull()
     done()
     void host
+  })
+})
+
+describe('the page was left before it was done', () => {
+  it('tells what became of it once the user is back', async () => {
+    const before = await dialog()
+    await useOutsideStore().load()
+    let late: (value: Awaited<ReturnType<typeof shareOutside>>) => void = () => {}
+    vi.mocked(shareOutside).mockReturnValueOnce(new Promise((over) => { late = over }))
+    before.dialogs().share(LIST.abilities[0]!.runtime)
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="outside-share-yes"]')).toBeTruthy())
+    document.querySelector<HTMLElement>('[data-testid="outside-share-yes"]')!.click()
+    await vi.waitFor(() => expect(shareOutside).toHaveBeenCalledTimes(1))
+    before.done()
+    late({ kept: ['C:/kept'], differing: ['a'], skipped: [] })
+    await new Promise((soon) => setTimeout(soon, 20))
+    const { done } = await dialog()
+    await vi.waitFor(() => expect(document.body.textContent).toContain('C:/kept'))
+    done()
+    // Once is enough.
+    const again = await dialog()
+    await new Promise((soon) => setTimeout(soon, 20))
+    expect(document.body.textContent).not.toContain('C:/kept')
+    again.done()
   })
 })
 
