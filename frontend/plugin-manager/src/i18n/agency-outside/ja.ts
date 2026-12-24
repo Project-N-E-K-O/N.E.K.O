@@ -22,6 +22,7 @@ const messages: OutsideMessages = {
   },
   her: {
     found: '全部で **{count} 件**。いちばん新しいのは **{kind}** で話した「{title}」だよ。',
+    some: '全部で **{count} 件**あるよ。',
     asking: 'ほかのソフトを見て回ってるよ。見つけたらここに置くね。',
     none: 'この期間には、ほかの場所の会話はないよ。',
     nobody: 'このパソコンには、ほかのコーディングソフトが見つからなかったよ。',
@@ -29,6 +30,7 @@ const messages: OutsideMessages = {
     open: '開いてみる',
     wider: 'もっと前を見る',
   },
+  stale: '今回は更新できませんでした。下に出ているのは前に見つけたものです：{why}',
   place: { failed: '今回は {kind} から返事がありませんでした：{why}', failedAs: '今回は {kind}（{account}）から返事がありませんでした：{why}' },
   why: {
     not_signed_in: 'サインインしていません', not_installed: 'インストールされていません', too_old: 'バージョンが古すぎます', gone: 'その会話はもうありません',

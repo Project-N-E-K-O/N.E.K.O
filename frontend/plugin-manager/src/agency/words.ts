@@ -53,7 +53,12 @@ export function russianForm(count: number, forms: number): number {
 }
 
 /** Stands for an asterisk of a value while the sentence is taken apart. */
-const STAR = '\uE000'
+/** Stands for an asterisk of a name's own: a character that none of the names has. */
+function starFor(values: readonly string[]): string {
+  let code = 0xe000
+  while (values.some((value) => value.includes(String.fromCharCode(code)))) code += 1
+  return String.fromCharCode(code)
+}
 
 function make(): Words {
   const composer = useI18n({
@@ -72,9 +77,10 @@ function make(): Words {
     has: (key) => composer.te(key),
     said(key, values = {}, count) {
       // A name may have asterisks of its own: those are not ours.
-      const kept = Object.fromEntries(Object.entries(values).map(([name, value]) => [name, String(value).replaceAll('*', STAR)]))
+      const star = starFor(Object.values(values).map(String))
+      const kept = Object.fromEntries(Object.entries(values).map(([name, value]) => [name, String(value).replaceAll('*', star)]))
       return (count === undefined ? t(key, kept) : n(key, count, kept)).split('**')
-        .map((text, at) => ({ text: text.replaceAll(STAR, '*'), strong: at % 2 === 1 })).filter((piece) => piece.text)
+        .map((text, at) => ({ text: text.replaceAll(star, '*'), strong: at % 2 === 1 })).filter((piece) => piece.text)
     },
   }
 }

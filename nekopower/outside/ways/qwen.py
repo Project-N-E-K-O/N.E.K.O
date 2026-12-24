@@ -92,6 +92,9 @@ class _Kept:
     projects: tuple[_Project, ...]
     archived: tuple[Listed, ...]
     names: frozenset[str]
+    # Whether all of it could be looked into; and all that is archived.
+    whole: bool = True
+    archived_whole: bool = True
 
 
 class QwenWay(Way):
@@ -113,7 +116,7 @@ class QwenWay(Way):
         kept = await to_thread_through_cancellation(_kept_in, _base_of(place), since, archived)
         projects = sorted(kept.projects, key=lambda project: project.changed, reverse=True) if kept is not None else []
         rows = {row.foreign_id: row for row in kept.archived} if kept is not None else {}
-        whole = kept is not None and all(project.folder for project in projects)
+        whole = kept is not None and kept.whole and all(project.folder for project in projects)
         # Its settings can put the sessions of a project elsewhere: a folder the host knows of is asked for all the same.
         asked = [(project.folder, project.changed) for project in projects if project.folder]
         asked += [(folder, None) for folder in folders if kept is None or _name_of(folder) not in kept.names]
@@ -140,7 +143,8 @@ class QwenWay(Way):
         if failure is not None and not answered:
             raise failure
         told = sorted(rows.values(), key=lambda row: row.updated_at or 0.0, reverse=True)
-        return Listing(rows=tuple(told[:limit] if limit else told), whole=whole and (not limit or len(told) <= limit), refused=failure)
+        return Listing(rows=tuple(told[:limit] if limit else told), whole=whole and (not limit or len(told) <= limit),
+                       archived_whole=kept is not None and kept.archived_whole, refused=failure)
 
     async def stamp(self, place: Place, listed: Listed) -> str | None:
         file = await _file_of(place, listed)
@@ -284,15 +288,26 @@ def _name_of(folder: str) -> str:
     return re.sub(r"[^a-zA-Z0-9]", "-", folder.lower() if os.name == "nt" else folder)
 
 
-def _sessions_in(chats: Path) -> list[tuple[float, str]]:
-    """Blocking: the files of the sessions in a directory with when each was written to, the latest first."""
+def _sessions_in(chats: Path) -> tuple[list[tuple[float, str]], bool]:
+    """Blocking: the files of the sessions in a directory with when each was written to, the latest first; and whether these are all."""
     found: list[tuple[float, str]] = []
-    with contextlib.suppress(OSError), os.scandir(chats) as entries:
-        for entry in entries:
-            if _FILE.fullmatch(entry.name):
-                with contextlib.suppress(OSError):
-                    found.append((entry.stat().st_mtime, entry.path))
-    return sorted(found, reverse=True)
+    whole = True
+    try:
+        with os.scandir(chats) as entries:
+            for entry in entries:
+                if _FILE.fullmatch(entry.name):
+                    try:
+                        found.append((entry.stat().st_mtime, entry.path))
+                    except FileNotFoundError:
+                        # Gone since.
+                        continue
+                    except OSError:
+                        whole = False
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError:
+        whole = False
+    return sorted(found, reverse=True), whole
 
 
 def _kept_in(base: Path | None, since: float | None, archived: bool) -> _Kept | None:
@@ -302,29 +317,48 @@ def _kept_in(base: Path | None, since: float | None, archived: bool) -> _Kept | 
     projects: list[_Project] = []
     shelved: list[Listed] = []
     names: set[str] = set()
+    whole = archived_whole = True
     try:
         with os.scandir(base / "projects") as entries:
             directories = [entry for entry in entries if entry.is_dir()]
     except OSError:
         return None
     for directory in directories:
-        names.add(directory.name)
         chats = Path(directory.path) / "chats"
-        files = _sessions_in(chats)
+        files, all_of_it = _sessions_in(chats)
+        if all_of_it:
+            # (One that could not be looked into is asked for as any the host knows the folder of.)
+            names.add(directory.name)
+        whole = whole and all_of_it
         if files and (since is None or files[0][0] >= since):
             projects.append(_Project(_folder_of(files, directory.name), files[0][0]))
-        for changed, path in _sessions_in(chats / "archive") if archived else ():
-            row = _shelved(path, changed) if since is None or changed >= since else None
+        if not archived:
+            continue
+        put_away, all_of_it = _sessions_in(chats / "archive")
+        archived_whole = archived_whole and all_of_it
+        for changed, path in put_away:
+            if since is not None and changed < since:
+                continue
+            try:
+                row = _shelved(path, changed)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                archived_whole = False
+                continue
             if row is not None:
                 shelved.append(row)
-    return _Kept(tuple(projects), tuple(shelved), frozenset(names))
+    return _Kept(tuple(projects), tuple(shelved), frozenset(names), whole, archived_whole)
 
 
 def _folder_of(files: Sequence[tuple[float, str]], name: str) -> str:
     """The folder of the project whose directory is ``name``, as its latest sessions say it; empty where none does."""
     told = ""
     for _changed, path in files[:_TRIED]:
-        said = next((record["cwd"] for record in _beginning(path) if isinstance(record.get("cwd"), str) and record["cwd"]), "")
+        records: list[dict[str, Any]] = []
+        with contextlib.suppress(OSError):
+            records = _beginning(path)
+        said = next((record["cwd"] for record in records if isinstance(record.get("cwd"), str) and record["cwd"]), "")
         folder = _project_of(said)
         if folder and _name_of(folder) == name:
             return folder
@@ -333,9 +367,9 @@ def _folder_of(files: Sequence[tuple[float, str]], name: str) -> str:
 
 
 def _beginning(path: str) -> list[dict[str, Any]]:
-    """The first records of a session, those that can be read."""
+    """The first records of a session, those that can be read. Raises ``OSError`` where the file cannot be."""
     records: list[dict[str, Any]] = []
-    with contextlib.suppress(OSError), open(path, "rb") as file:
+    with open(path, "rb") as file:
         for _ in range(_LINES):
             line = file.readline(_LINE_BYTES)
             if not line:
@@ -348,7 +382,7 @@ def _beginning(path: str) -> list[dict[str, Any]]:
 
 
 def _shelved(path: str, changed: float) -> Listed | None:
-    """Return an archived session, by what its file begins and ends with."""
+    """Return an archived session, by what its file begins and ends with. Raises ``OSError`` where that cannot be read."""
     records = _beginning(path)
     first = records[0] if records else {}
     if not isinstance(first.get("sessionId"), str) or not first["sessionId"]:

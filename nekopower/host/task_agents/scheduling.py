@@ -951,9 +951,12 @@ class SchedulingMixin:
             # A preset without memory is told nothing that was noted before:
             # it works with what it is handed. The user's rules it is told
             # like any other; they are no memory, and it may run commands.
-            brief, loaded_space_fp = await self._space_brief_with_fingerprint(
-                commission, receiving, rules_only=not template.remembers
-            )
+            brief: str | None = ""
+            loaded_space_fp = None
+            if not spec.resume_only:
+                brief, loaded_space_fp = await self._space_brief_with_fingerprint(
+                    commission, receiving, rules_only=not template.remembers
+                )
             if self._closed or self._sessions.get(commission_id) is not session:
                 if outcome is not None and (self._closed or unwanted()):
                     outcome[:] = ["unwanted"]
@@ -987,7 +990,12 @@ class SchedulingMixin:
                 else:
                     self._discard(commission_id)
                 return False
-            if brief is None:
+            if spec.resume_only:
+                # One the user began in another program is told what the user says, and no word of the host's: not the
+                # user's rules for the task agents here either.
+                brief_loaded = False
+                spec = spec.model_copy(update={"space_brief_tokens": 0})
+            elif brief is None:
                 brief_loaded = False
                 loaded_space_fp = None
                 spec = spec.model_copy(update={"workspace_brief_unavailable": True, "space_brief_tokens": 0})

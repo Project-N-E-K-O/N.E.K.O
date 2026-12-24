@@ -104,10 +104,17 @@ def _goes_on(one: Path, other: Path) -> bool:
     return True
 
 
-def _copy_in(source: Path, target: Path, result: Shared, copied: set[str], *, again: bool = False) -> None:
-    """Copy what is below ``source`` and not below ``target`` there, and note it in ``copied``.
+def _seen(path: Path) -> tuple[int, int]:
+    told = path.stat()
+    return told.st_size, told.st_mtime_ns
 
-    ``again``: what was copied already is, once more, where it was written to since.
+
+def _copy_in(source: Path, target: Path, result: Shared, copied: dict[str, tuple[int, int]], *, again: bool = False) -> None:
+    """Copy what is below ``source`` and not below ``target`` there, and note it in ``copied``, with how the copy looks.
+
+    ``again``: what was copied already is, once more, where it was written to
+    since. Nothing is lost of what was written to the copy meanwhile: a
+    program the host knows nothing of may be at work in either of the two.
     """
     for here, _folders, files in _walk(source):
         there = target / here.relative_to(source)
@@ -119,13 +126,14 @@ def _copy_in(source: Path, target: Path, result: Shared, copied: set[str], *, ag
                 # (A copy has the time of what it is a copy of.)
                 if filecmp.cmp(one, other, shallow=again):
                     continue
-                # One that only goes on from what is there is the later of the two: it was copied before, and gone on with since.
-                if about not in copied and not _goes_on(one, other):
-                    if about not in result.differing:
+                # One that only goes on from what is there is the later of the two: it was copied before, and gone on
+                # with since. So is any where what is there is the copy itself, as it was made.
+                if copied.get(about) != _seen(other) and not _goes_on(one, other):
+                    if about not in result.differing and not _goes_on(other, one):
                         result.differing.append(about)
                     continue
             _copy(one, other)
-            copied.add(about)
+            copied[about] = _seen(other)
 
 
 def _free(path: Path, ending: str = KEPT) -> Path:
@@ -204,12 +212,17 @@ def _share(own: Path, home: Path, folders: Sequence[str], result: Shared) -> Non
         if elsewhere is not None:
             _unlink(link)
         aside: Path | None = None
-        copied: set[str] = set()
+        copied: dict[str, tuple[int, int]] = {}
         if link.exists():
             _copy_in(link, target, result, copied)
             aside = _free(link)
             # At once, or not at all: while a program has something in it open, Windows refuses.
             os.rename(link, aside)
+        else:
+            # The host may have gone away after a folder was put aside, and before there was a link in its place.
+            for left in sorted(link.parent.glob(f"{name}{KEPT}*")):
+                if left.is_dir() and not is_link(left):
+                    _copy_in(left, target, result, copied, again=True)
         try:
             if aside is not None:
                 # What was written to it while it was copied.
@@ -247,8 +260,10 @@ def _copy_those(source: Path, target: Path, sessions: Collection[str]) -> None:
                 _copy(here / name, there / name)
 
 
-def part(home: Path, folders: Sequence[str], sessions: Collection[str] = ()) -> None:
-    """Take the links of an account away again. Raises ``OSError``: all of them are as they were then.
+def part(home: Path, folders: Sequence[str], sessions: Collection[str] = ()) -> list[tuple[Path, Path]]:
+    """Take the links of an account away again; returns each with where it led (``join_again``).
+
+    Raises ``OSError``: all of them are as they were then.
 
     It has a copy of ``sessions`` from then on (their ids: those that are
     gone on with as this account) and nothing else; what was shared stays
@@ -278,9 +293,15 @@ def part(home: Path, folders: Sequence[str], sessions: Collection[str] = ()) -> 
                 raise
             parted.append((link, target))
     except OSError:
-        for link, target in reversed(parted):
-            _join_again(link, target)
+        join_again(parted)
         raise
+    return parted
+
+
+def join_again(parted: Sequence[tuple[Path, Path]]) -> None:
+    """Link the folders again that ``part`` took the links of."""
+    for link, target in reversed(parted):
+        _join_again(link, target)
 
 
 def _join_again(link: Path, target: Path) -> None:
@@ -299,7 +320,8 @@ def _join_again(link: Path, target: Path) -> None:
             _clear(link)
             os.rename(aside, link)
             raise
-        written, copied = Shared(), set[str]()
+        written: Shared = Shared()
+        copied: dict[str, tuple[int, int]] = {}
         _copy_in(aside, target, written, copied, again=True)
         if copied or written.differing:
             logger.warning("a folder of sessions was written to as it was parted; what was in it is in %s", aside)

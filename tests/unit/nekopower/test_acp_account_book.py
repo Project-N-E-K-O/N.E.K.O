@@ -712,3 +712,35 @@ async def test_two_accounts_of_one_kind_are_asked_at_once_and_each_says_its_own(
         account_id: ("ok", address) for account_id, address in names.items()
     }
     await desk.book.close()
+
+
+async def test_an_account_is_not_held_while_somebody_signs_in_or_is_being_asked_about(desk: Desk) -> None:
+    begun = await desk.book.add_subscription(KIND, understood=True)
+
+    async def hold() -> None:
+        async with desk.book.held(KIND, begun.account.id):
+            pass
+
+    assert (await refusal(hold())).code == "account_busy"
+    desk.signs_in(begun.account.id, Standing(state="ok", identity=Identity(email="a@example.com")))
+    await desk.closes_window()
+    await hold()
+    asking = asyncio.ensure_future(desk.book.check(KIND, begun.account.id))
+    while not desk.book._asking:
+        await asyncio.sleep(0)
+    assert (await refusal(hold())).code == "account_busy"
+    await asking
+    await hold()
+
+
+async def test_a_kind_that_is_signed_in_to_from_within_can_have_several_accounts(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    desk = Desk(tmp_path / "accounts", ways={KIND: replace(WAYS, sign_in=(), sign_in_then="/auth")}.get)
+    try:
+        begun = await desk.book.add_subscription(KIND, understood=True)
+        # It is opened as it is, and the user is told what to say to it there.
+        assert begun.window and desk.windows[0].argv == ("agent",) and begun.then == "/auth"
+        assert (await desk.book.own_sign_in(KIND))["then"] == "/auth"
+    finally:
+        await desk.book.close()

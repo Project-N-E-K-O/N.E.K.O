@@ -190,7 +190,9 @@ def follow(
         if grown is None:
             result.broken = True
             return result
-        if grown or bool(mark.get("over")) != (turns[at].end is not None):
+        # (One that was taken for over and goes on, with nothing to write yet, is over still for whoever reads what was
+        # written: what comes of it begins a turn of its own.)
+        if grown or (turns[at].end is not None and not mark.get("over")):
             result.rows.extend(grown)
             result.mark = _mark(turns[at], passed=mark.get("items") is None)
         fresh = turns[at + 1:]

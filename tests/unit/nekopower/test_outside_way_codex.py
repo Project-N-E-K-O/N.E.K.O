@@ -93,3 +93,12 @@ async def test_a_list_that_leads_to_the_same_place_again_ends():
     server = Server()
     # And what it did not come to is not taken for gone.
     assert await CodexWay(None)._sorted_by("recency_at", server, [], None, 0, False) is False and server.asked == 2
+
+
+async def test_no_more_are_told_than_were_asked_for_the_archived_ones_among_them():
+    server = Server(
+        thread("a", created=9, used=1), thread("b", created=9, used=4), thread("c", created=9, used=6),
+        thread("x", created=9, used=2, archived=True), thread("y", created=9, used=3, archived=True), thread("z", created=9, used=5, archived=True),
+    )
+    told = await way(server).list(PLACE, since=None, limit=3, folders=(), archived=True)
+    assert [row.foreign_id for row in told.rows] == ["a", "x", "y"] and not told.whole

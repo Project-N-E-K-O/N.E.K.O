@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
-import { createApp, defineComponent, h, nextTick } from 'vue'
+import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import request from '@/utils/request'
@@ -12,7 +12,8 @@ import { useAgencyStore } from '../store'
 import { AGENCY_WORDS, provideWords } from '../words'
 import type { Words } from '../words'
 import ElsewherePage from './ElsewherePage.vue'
-import { changeOutside, deleteOutside, getOutside, getOutsideSession, openOutside } from './client'
+import OutsideDialogs from './OutsideDialogs.vue'
+import { changeOutside, deleteOutside, getOutside, getOutsideSession, openOutside, refreshOutside, shareOutside } from './client'
 import { groupOutside, SHOWN } from './groups'
 import { refusalOf, sessionOf, useOutsideStore } from './store'
 import type { OutsideList, OutsideRow } from './types'
@@ -34,6 +35,23 @@ beforeEach(() => {
   vi.mocked(getOutside).mockResolvedValue(LIST)
 })
 
+function mounted(of: () => ReturnType<typeof h>) {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const app = createApp(defineComponent({ setup: () => { provideWords(); return of } }))
+  app.config.warnHandler = () => {}
+  // As much of them as it takes to press a button in one.
+  app.component('ElDialog', (props: { modelValue?: boolean }, { slots }) => (props.modelValue ? h('div', [slots.default?.(), slots.footer?.()]) : null))
+  app.component('ElButton', (_props: object, { slots, attrs }) => h('button', { 'data-testid': attrs['data-testid'] }, slots.default?.()))
+  app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: {}, missingWarn: false, fallbackWarn: false })).use(getActivePinia()!).mount(host)
+  return { host, done: () => { app.unmount(); host.remove() } }
+}
+const page = async () => mounted(() => h(ElsewherePage))
+async function dialog() {
+  const at = ref<{ share: (runtime: string) => void } | null>(null)
+  return { ...mounted(() => h(OutsideDialogs, { ref: at })), dialogs: () => at.value! }
+}
+
 describe('the groups', () => {
   it('goes by project, else by folder however it is written, the one last moved in first', () => {
     const rows = [
@@ -41,6 +59,10 @@ describe('the groups', () => {
       row({ id: 'c', project: 'Move', workdir: 'D:\\x', updated_at: 20 }), row({ id: 'd', project: '', workdir: '', updated_at: 5 }),
     ]
     expect(groupOutside(rows, new Set()).map((group) => [group.name, group.rows.map((each) => each.id)])).toEqual([['shop', ['b', 'a']], ['Move', ['c']], ['', ['d']]])
+  })
+  it('keeps two folders apart that differ in a capital letter where that makes them two', () => {
+    const rows = ['/work/Shop', '/work/shop/', '/work/shop', 'D:\\Shop', 'd:/shop/', '\\\\nas\\Shop', '//NAS/shop'].map((workdir, at) => row({ id: `${at}`, project: '', workdir, updated_at: 10 - at }))
+    expect(groupOutside(rows, new Set()).map((group) => group.rows.map((each) => each.id))).toEqual([['0'], ['1', '2'], ['3', '4'], ['5'], ['6']])
   })
   it('shows a few of many, and does not hide a single one', () => {
     const many = (count: number) => Array.from({ length: count }, (_, at) => row({ id: `r${at}`, updated_at: at }))
@@ -93,8 +115,95 @@ describe('the store', () => {
   })
 })
 
+describe('what becomes of the list', () => {
+  it('has one no more that was deleted, also where it cannot be asked for anew', async () => {
+    const store = useOutsideStore()
+    await store.load()
+    const id = store.list!.sessions[0]!.id
+    vi.mocked(deleteOutside).mockResolvedValueOnce({ success: true })
+    vi.mocked(getOutside).mockRejectedValueOnce(refused('agent_unreachable'))
+    await store.remove(id)
+    await vi.waitFor(() => expect(store.failure).toBeTruthy())
+    expect([store.rowOf(id), store.list!.sessions.length]).toEqual([null, LIST.sessions.length - 1])
+  })
+  it('stays, and says so, where it could not be asked for anew', async () => {
+    const store = useOutsideStore()
+    const { host, done } = await page()
+    await vi.waitFor(() => expect(store.list).toBeTruthy())
+    expect(host.querySelector('[data-testid="outside-stale"]')).toBeNull()
+    vi.mocked(refreshOutside).mockRejectedValueOnce(refused('agent_unreachable'))
+    await store.refresh()
+    await nextTick()
+    expect(host.querySelector('[data-testid="outside-stale"]')?.textContent).toContain('下面还是之前找到的')
+    await store.refresh()
+    await nextTick()
+    expect(host.querySelector('[data-testid="outside-stale"]')).toBeNull()
+    vi.mocked(getOutside).mockRejectedValueOnce(refused('agent_unreachable'))
+    store.choice.days = 90
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="outside-stale"]')).toBeTruthy())
+    expect(store.list?.sessions).toHaveLength(LIST.sessions.length)
+    done()
+  })
+  it('is where it was for whoever comes back', async () => {
+    const store = useOutsideStore()
+    await store.load()
+    store.at = 420
+    const { host, done } = await page()
+    await vi.waitFor(() => expect(host.querySelector('.else__list')?.scrollTop).toBe(420))
+    done()
+  })
+  it('is not empty where nobody says when one was used', async () => {
+    vi.mocked(getOutside).mockResolvedValue({ ...LIST, sessions: [row({ id: 'q', updated_at: null })] })
+    const { host, done } = await page()
+    await vi.waitFor(() => expect(host.textContent).toContain('一共 1 个'))
+    expect(host.textContent).not.toContain('这段时间里没有别处的会话')
+    done()
+  })
+  it('hears nothing in one dialog of what was asked for in the one before', async () => {
+    const { host, done, dialogs } = await dialog()
+    await useOutsideStore().load()
+    let late: (value: Awaited<ReturnType<typeof shareOutside>>) => void = () => {}
+    vi.mocked(shareOutside).mockReturnValueOnce(new Promise((over) => { late = over }))
+    const yes = () => document.querySelector<HTMLElement>('[data-testid="outside-share-yes"]')
+    const [one, other] = LIST.abilities.map((each) => each.runtime)
+    dialogs().share(one!)
+    await vi.waitFor(() => expect(yes()).toBeTruthy())
+    yes()!.click()
+    await vi.waitFor(() => expect(shareOutside).toHaveBeenCalledTimes(1))
+    dialogs().share(other!)
+    late({ kept: ['C:/kept'], differing: [], skipped: [] })
+    await new Promise((soon) => setTimeout(soon, 20))
+    expect(document.body.textContent).not.toContain('C:/kept')
+    expect(yes()).toBeTruthy()
+    done()
+    void host
+  })
+})
+
 describe('one that is shown', () => {
   const SESSION = { id: 'o-1', rev: 1, name: 'Fix it', runtime: 'codex', state: 'idle', outside: true, last_active_at: 1, commission: null } as unknown as SessionRow
+  it('shows what was read before while its program is asked, and gives back what could not be sent', async () => {
+    let answer: () => void = () => {}
+    vi.mocked(getSessions).mockResolvedValue({ sessions: [], next: null, cursor: 1 } as never)
+    vi.mocked(getOutsideSession).mockResolvedValue({ session: row({ id: 'o-1', runtime: 'codex' }) })
+    vi.mocked(openOutside).mockReturnValue(new Promise((_done, fail) => { answer = () => fail(refused('outside_timeout')) }))
+    const { host, done } = await talk()
+    const reading = () => host.querySelector('[data-testid="outside-reading"]')
+    await vi.waitFor(() => expect(reading()).toBeTruthy())
+    const store = useAgencyStore()
+    expect(reading()?.textContent).toContain('正在读')
+    answer()
+    await vi.waitFor(() => expect(reading()?.textContent).toContain('没读出来'))
+    // Said all the same, and not taken: that is shown, with what to get it back by.
+    store.sent.push({ id: 'x', session: 'o-1', text: 'my words', state: 'failed', failure: new Error('offline') } as never)
+    await vi.waitFor(() => expect(host.textContent).toContain('my words'))
+    store.sent.splice(0)
+    await vi.waitFor(() => expect(reading()).toBeTruthy())
+    // What was read of it before is there at once, whether or not its program answers.
+    store.journal!.put({ type: 'brief', from: 'user', id: 'b-1', turn: 't-1', cursor: 1, rev: 1, at: 1, text: 'kept from before' } as never)
+    await vi.waitFor(() => expect(reading()).toBeNull())
+    done()
+  })
   async function talk() {
     const store = useAgencyStore()
     await store.loadSessions()
@@ -206,12 +315,16 @@ describe('the words', () => {
     const said = words!.said('outside.her.found', { kind: 'Codex', title: 'fix **all** of it' }, 20)
     expect(said.filter((piece) => piece.strong).map((piece) => piece.text)).toEqual(['20 个', 'Codex'])
     expect(said.map((piece) => piece.text).join('')).toBe('一共 20 个，最近的是在 Codex 里聊的「fix **all** of it」。')
+    // Whatever a name has in it is the name's.
+    const odd = words!.said('outside.her.found', { kind: 'Codex', title: 'a\uE000b*\uE001' }, 20)
+    expect(odd.map((piece) => piece.text).join('')).toContain('「a\uE000b*\uE001」')
     app.unmount()
   })
   it('marks as much in every language, each mark closed', () => {
     const marks = (text: string) => text.split(' | ').map((form) => form.split('**').length - 1)
     for (const words of Object.values(AGENCY_WORDS)) {
       for (const form of marks(words.outside.her.found)) expect(form).toBe(4)
+      for (const form of marks(words.outside.her.some)) expect(form).toBe(2)
       const { oneWaits, manyWait, failed, someBusy } = words.home.her
       for (const text of [oneWaits, manyWait, failed, someBusy]) for (const form of marks(text)) expect(form).toBe(2)
     }

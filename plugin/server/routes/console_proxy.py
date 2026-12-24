@@ -104,7 +104,8 @@ _SLOW_SUFFIXES: tuple[tuple[str, httpx.Timeout], ...] = (
     ("/rename", httpx.Timeout(180.0, connect=3.0)),
 )
 # Reading a session of another program, or doing something with one, may have that program started first.
-_OUTSIDE = httpx.Timeout(180.0, connect=3.0)
+# (A session is read for up to five minutes: ``AcpTalk.loaded``.)
+_OUTSIDE = httpx.Timeout(330.0, connect=3.0)
 
 
 def _console_url(path: str) -> str:

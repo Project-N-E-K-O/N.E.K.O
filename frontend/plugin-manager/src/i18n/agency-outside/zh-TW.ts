@@ -22,6 +22,7 @@ const messages: OutsideMessages = {
   },
   her: {
     found: '一共 **{count} 個**，最近的是在 **{kind}** 裡聊的「{title}」。',
+    some: '一共 **{count} 個**。',
     asking: '我去各家翻一翻，找到就放到這裡。',
     none: '這段時間裡沒有別處的對話。',
     nobody: '這台電腦上沒找到別的程式開發軟體。',
@@ -29,6 +30,7 @@ const messages: OutsideMessages = {
     open: '打開看看',
     wider: '看更早的',
   },
+  stale: '這次沒更新成，下面還是之前找到的：{why}',
   place: { failed: '{kind} 這次沒問到：{why}', failedAs: '{kind}（{account}）這次沒問到：{why}' },
   why: {
     not_signed_in: '還沒登入', not_installed: '沒裝', too_old: '版本太舊', gone: '那邊已經沒有這個對話了', folder_gone: '原來的資料夾不在了',

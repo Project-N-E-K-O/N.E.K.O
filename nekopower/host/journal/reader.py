@@ -115,6 +115,13 @@ def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
     ]
 
 
+def _later(turn: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether a turn ended after another; by the order of their rows where it is not known of both when they did."""
+    if turn["ended_at"] and other["ended_at"]:
+        return (turn["ended_at"], turn["rev"]) > (other["ended_at"], other["rev"])
+    return turn["rev"] > other["rev"]
+
+
 def _last_row(conn: sqlite3.Connection) -> int:
     return int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])
 
@@ -411,7 +418,7 @@ class Journal:
             for turn in (entry for entry in made.entries if entry["type"] == "turn" and entry["end"] is not None):
                 if turn["end"] in ("done", "failed", "blocked") and turn["rev"] > read_cursor:
                     unread = True
-                if latest is None or (turn["ended_at"] or 0, turn["rev"]) > (latest["ended_at"] or 0, latest["rev"]):
+                if latest is None or _later(turn, latest):
                     latest = turn
             reply = next((entry for entry in reversed(made.entries) if entry["type"] == "reply" and entry["text"].strip()), None)
             if reply is not None and reply["rev"] > said_at:

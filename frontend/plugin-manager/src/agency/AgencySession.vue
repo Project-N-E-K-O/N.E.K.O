@@ -87,9 +87,11 @@ const others = useOutsideStore()
 const mine = computed(() => store.rowOf(session))
 const theirs = computed(() => (!mine.value || mine.value.outside ? others.rowOf(session) : null))
 const kindName = computed(() => kindOf(theirs.value?.runtime ?? '').full ?? '')
-/** Something of it can be shown: what was read before, at least; of one that is among the familiars there is something. */
+/** Something of it can be shown: what was read before, at least, while its program is asked; of one that is among the familiars there is something. */
 const wasRead = ref(false)
-const shown = computed(() => wasRead.value || Boolean(mine.value))
+const shown = computed(() => wasRead.value || Boolean(mine.value) || Boolean(journal.value?.turns.value.length)
+  // What the user said here and could not be sent is wanted back, whether or not anything of it could be read.
+  || store.sent.some((item) => item.session === session))
 const unread = computed(() => others.unread.get(session) ?? null)
 const whyOf = ({ code, detail }: Refusal) => [t(has(`outside.why.${code}`) ? `outside.why.${code}` : 'outside.why.failed'), detail].filter(Boolean).join('：')
 async function read() {

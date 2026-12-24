@@ -368,6 +368,10 @@ class Hub:
         for rowid, found in sessions_of.items():
             for session_id in found:
                 last_of[session_id] = max(last_of.get(session_id, 0), rowid)
+        for outside_id, rowid in outside.items():
+            # One that is gone on with here is among the host's own sessions: its row there is another as well.
+            if outside_id:
+                last_of[outside_id] = max(last_of.get(outside_id, 0), rowid)
         shown = await self._session_rows([sid for sid in last_of if sid not in gone]) if last_of else {}
         sessions_by_row: dict[int, list[dict[str, Any]]] = {}
         for session_id, rowid in last_of.items():

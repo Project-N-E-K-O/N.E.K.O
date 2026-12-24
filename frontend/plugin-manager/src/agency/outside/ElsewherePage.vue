@@ -28,6 +28,7 @@
 
     <div class="else__stage">
       <div ref="scroller" class="else__list" @scroll.passive="scrolled">
+        <p v-if="store.failure" class="else__place" role="status" data-testid="outside-stale">{{ t('outside.stale', { why: describeConsoleError(store.failure, tt, te) }) }}</p>
         <p v-for="place in unanswered" :key="`${place.runtime}:${place.account}`" class="else__place" role="status" :title="place.detail">{{ place.said }}</p>
         <div :style="{ height: `${virtual.getTotalSize()}px` }" class="else__all">
           <div v-for="item in virtual.getVirtualItems()" :key="String(item.key)" class="else__item" :style="{ transform: `translateY(${item.start}px)`, height: `${item.size}px` }">
@@ -47,7 +48,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import { iconRefresh, iconSearch } from 'virtual:neko-icons'
@@ -144,7 +145,13 @@ const virtual = useVirtualizer(computed(() => ({
 watch(items, () => virtual.value.measure())
 /** Where the list was, for whoever comes back from one of them. */
 const scrolled = () => { store.at = scroller.value?.scrollTop ?? 0 }
-watch([scroller, () => items.value.length], ([element, count], [, before]) => { if (element && count && !before && store.at) element.scrollTop = store.at }, { flush: 'post' })
+watch([scroller, () => items.value.length], async ([element, count], [had, before]) => {
+  // The page is made anew for whoever comes back, and the list may be there before it.
+  if (!element || !count || !store.at || (before && element === had)) return
+  const at = store.at
+  await nextTick()
+  element.scrollTop = at
+}, { flush: 'post' })
 
 // -- what she says, and what can be done ------------------------------------------------------------------
 const word = computed<{ say: string | Said[]; action: string; act: () => void }>(() => {
@@ -155,6 +162,8 @@ const word = computed<{ say: string | Said[]; action: string; act: () => void }>
     const title = latest.title || t('outside.untitled')
     return { say: said('outside.her.found', { kind: nameOf(latest.runtime), title: title.length > 24 ? `${title.slice(0, 23)}…` : title }, shown.value.length), action: t('outside.her.open'), act: () => emit('open', latest.id) }
   }
+  // Some do not say when one was last used, and some are there no more: there are these all the same.
+  if (shown.value.length) return { say: said('outside.her.some', {}, shown.value.length), action: '', act: nothing }
   if (asking.value) return { say: t('outside.her.asking'), action: '', act: nothing }
   if (!store.list?.places.length) return { say: t('outside.her.nobody'), action: '', act: nothing }
   return store.choice.days && !store.find.trim()

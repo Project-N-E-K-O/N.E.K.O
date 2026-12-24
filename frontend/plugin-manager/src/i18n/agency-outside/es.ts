@@ -22,6 +22,7 @@ const messages: OutsideMessages = {
   },
   her: {
     found: 'Hay **{count} conversación**. La más reciente es «{title}», en **{kind}**. | Hay **{count} conversaciones**. La más reciente es «{title}», en **{kind}**.',
+    some: 'Hay **{count} conversación**. | Hay **{count} conversaciones**.',
     asking: 'Estoy mirando en tus otros programas. Lo que encuentre lo dejo aquí.',
     none: 'En este tiempo no hay conversaciones de otros programas.',
     nobody: 'No encontré ningún otro programa para escribir código en este equipo.',
@@ -29,6 +30,7 @@ const messages: OutsideMessages = {
     open: 'Abrirla',
     wider: 'Ver más antiguas',
   },
+  stale: 'Esta vez no se actualizó; lo de abajo se encontró antes: {why}',
   place: { failed: '{kind} no respondió esta vez: {why}', failedAs: '{kind} ({account}) no respondió esta vez: {why}' },
   why: {
     not_signed_in: 'nadie ha iniciado sesión', not_installed: 'no está instalado', too_old: 'la versión es demasiado antigua', gone: 'la conversación ya no está allí',

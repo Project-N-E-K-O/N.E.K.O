@@ -264,3 +264,30 @@ async def test_its_refusals_have_the_code_a_page_has_words_for(tmp_path):
     with pytest.raises(OutsideRefused) as refused:
         await way(Agent(deleteSession=answered(-32020))).delete(place(tmp_path), Listed(foreign_id=ONE, workdir="/one"))
     assert (refused.value.code, refused.value.detail) == ("in_use", "its words")
+
+
+@pytest.mark.parametrize("what", ["chats", "archive", "file"])
+def test_what_cannot_be_looked_into_is_not_what_is_not_there(tmp_path, monkeypatch, what):
+    from nekopower.outside.ways import qwen
+
+    kept(tmp_path, "/one", ONE, NOW)
+    shelved = kept(tmp_path, "/two", TWO, NOW, archive=True)
+    assert (qwen._kept_in(tmp_path, None, True).whole, qwen._kept_in(tmp_path, None, True).archived_whole) == (True, True)
+    scandir, beginning = os.scandir, qwen._beginning
+
+    def denied(path):
+        if str(path).endswith(what):
+            raise PermissionError(13, "denied")
+        return scandir(path)
+
+    def unreadable(path):
+        if what == "file" and str(path) == shelved:
+            raise PermissionError(13, "denied")
+        return beginning(path)
+
+    monkeypatch.setattr(qwen.os, "scandir", denied)
+    monkeypatch.setattr(qwen, "_beginning", unreadable)
+    told = qwen._kept_in(tmp_path, None, True)
+    assert (told.whole, told.archived_whole) == (what != "chats", what == "chats")
+    # One of which nothing could be told is asked for as any other the host knows the folder of.
+    assert bool(told.names) is (what != "chats")

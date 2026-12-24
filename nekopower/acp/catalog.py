@@ -471,7 +471,7 @@ CATALOG: tuple[Kind, ...] = (
             names=("qodercli", "qoder"),
             # Where its installer puts it is not documented: this is what two public projects look in
             # (codeg-acp/src/acp/qoder.rs, RabiRoute).
-            places=("~/.qoder/bin/qodercli", "%APPDATA%\\npm", "~/.local/bin", "~/.npm-global/bin", "/usr/local/bin"),
+            places=("~/.qoder/bin", "%APPDATA%\\npm", "~/.local/bin", "~/.npm-global/bin", "/usr/local/bin"),
         ),
         args=("--acp",),
         install_help="https://docs.qoder.com/cli/installation",
@@ -507,7 +507,7 @@ CATALOG: tuple[Kind, ...] = (
         display="Qoder CN",
         detect=Detect(
             names=("qoderclicn", "qodercn"),
-            places=("~/.qoder-cn/bin/qoderclicn", "%APPDATA%\\npm", "~/.local/bin", "~/.npm-global/bin", "/usr/local/bin"),
+            places=("~/.qoder-cn/bin", "%APPDATA%\\npm", "~/.local/bin", "~/.npm-global/bin", "/usr/local/bin"),
         ),
         args=("--acp",),
         install_help="https://docs.qoder.cn/cli/installation",

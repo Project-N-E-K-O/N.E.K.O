@@ -224,7 +224,8 @@ async def test_what_goes_wrong_there_is_told_for_what_it_is():
     await way.delete(PLACE, listed)
     assert await code_of(way.stamp(PLACE, listed)) == "gone"
     service.answers["DELETE /api/v1/sessions/s-1"] = OutsideRefused("failed", '400 {"error":{"code":"SESSION_DELETE_CURRENT"}}')
-    assert await code_of(way.delete(PLACE, listed)) == "in_use"
+    refused = await code_of(way.delete(PLACE, listed))
+    assert refused == "in_use"
     service.answers["GET /api/v1/sessions/s-1/replay"] = OutsideRefused("gone", '404 {"error":{"code":"SESSION_NOT_FOUND"}}')
     assert await code_of(way.read(PLACE, listed)) == "gone"
     # The password that is refused is the one made up here.
@@ -294,3 +295,11 @@ async def test_that_nothing_came_for_long_moves_the_stamp_as_the_turn_is_over_by
         seen.append((await way.stamp(PLACE, listed), (await way.read(PLACE, listed)).turns[-1].end))
     assert seen[0] == seen[1] and seen[1][1] is None
     assert seen[2][0] != seen[1][0] and seen[2][1] == "done"
+
+
+async def test_the_stamp_moves_by_whatever_name_the_time_has():
+    row = {"id": "s-1", "name": "x", "modifiedAt": LONG_AGO, "messageCount": 4, "status": "idle", "cwd": ROW["cwd"]}
+    way, service = way_with({"GET /api/v1/sessions": [row]})
+    first = await way.stamp(PLACE, Listed("s-1", workdir=ROW["cwd"]))
+    service.answers["GET /api/v1/sessions"] = [{**row, "modifiedAt": LONG_AGO + 1000}]
+    assert await way.stamp(PLACE, Listed("s-1", workdir=ROW["cwd"])) != first

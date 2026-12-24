@@ -54,11 +54,10 @@ import json
 import os
 import re
 import subprocess
-import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -922,10 +921,16 @@ def translated(process: "subprocess.Popen[bytes]") -> None:
             for message in _messages(theirs_out):
                 bridge.heard_zcode(message)
         zcode.end(Refused(INTERNAL_ERROR, "ZCode ended by itself"))
+        # Nor does anybody need what the user is asked for it any more.
+        host.end(Refused(INTERNAL_ERROR, "ZCode ended by itself"))
         # What waited for it is told first; the end of the output is what the driver takes for the agent's.
         time.sleep(0.5)
         with contextlib.suppress(OSError, ValueError):
             output.close()
+        # And what is said to it ends, which ``serve`` waits for: whoever has the process may keep it for long.
+        with contextlib.suppress(OSError, ValueError):
+            if process.stdin is not None:
+                process.stdin.close()
 
     def serve() -> None:
         with contextlib.suppress(OSError, ValueError):

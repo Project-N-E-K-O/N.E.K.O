@@ -618,3 +618,17 @@ def test_the_command_line_inside_of_a_desktop_app_is_found_where_there_is_no_oth
     # An installation of one's own is only what is in it.
     with pytest.raises(AcpUnavailable):
         find(kind, search=[str(tmp_path)])
+
+
+@pytest.mark.parametrize("kind", ["qoder", "qoder-cn"])
+def test_one_that_is_only_where_its_installer_puts_it_is_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    detect = next(each for each in CATALOG if each.id == kind).detect
+    folder = tmp_path / (".qoder" if kind == "qoder" else ".qoder-cn") / "bin"
+    folder.mkdir(parents=True)
+    program = folder / (detect.names[0] + (".exe" if os.name == "nt" else ""))
+    program.write_bytes(b"")
+    program.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    found = catalog._which(detect, None, {"PATH": str(tmp_path)})
+    assert found is not None and Path(found).parent == folder

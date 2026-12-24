@@ -40,6 +40,7 @@ import os
 import secrets
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -1282,14 +1283,34 @@ def build_console_router(
         """Whether the user has a session in another program, also one that is gone on with here."""
         return getattr(session, "kind", "outside") == "outside"
 
-    async def epoch_of(host: Any, session: Any) -> int:
-        """How often the journal of a session was written anew from its beginning: a page that has it as it was before reads it anew.
+    async def as_written(host: Any, session: Any, read: Callable[[], Awaitable[dict[str, Any]]]) -> dict[str, Any]:
+        """Read of the journal of a session, with how often that was written anew from its beginning (``epoch``).
 
-        Only that of another program is. Asked before the journal is read: one
-        that is written anew meanwhile is told of with the next answer.
+        Only that of another program is. A page that has it as it was before
+        reads it anew: so what is told is of the ``epoch`` it is told with.
         """
-        held = await host.outside.records.get(session.id) if elsewhere(session) else None
-        return held.epoch if held is not None else 0
+
+        async def epoch() -> int:
+            held = await host.outside.records.get(session.id) if elsewhere(session) else None
+            return held.epoch if held is not None else 0
+
+        now = await epoch()
+        for _ in range(3):
+            before, found = now, await read()
+            now = await epoch() if elsewhere(session) else before
+            if now == before:
+                break
+        # (Written anew each time: told as it was before, it is read anew with the next answer.)
+        return {"epoch": before, **found}
+
+    async def without_elsewhere(host: Any, note: Any) -> Any:
+        """What a page on another computer is told of a note: nothing of what the user has in other programs, also of one gone on with here."""
+        if note.event == "outside" or (note.event == "ask" and await host.outside.records.those([note.data.get("session")])):
+            return None
+        if note.event != "sessions":
+            return note
+        rows = [row for row in note.data["sessions"] if not row.get("outside")]
+        return replace(note, data={**note.data, "sessions": rows}) if rows or note.data.get("gone") else None
 
     @router.get("/sessions")
     async def list_sessions(archived: bool = False, before: int | None = None) -> dict[str, Any]:
@@ -1297,14 +1318,17 @@ def build_console_router(
         if before is not None and not 0 < before <= _ROW_MAX:
             raise _refuse(400, "bad_number", field="before")
         host = await get_host()
-        return {"success": True, **(await host.sessions_listing(archived=archived, before=before))}
+        found = await host.sessions_listing(archived=archived, before=before)
+        if is_remote_backend_deployment():
+            found = {**found, "sessions": [row for row in found["sessions"] if not row.get("outside")]}
+        return {"success": True, **found}
 
     @router.get("/sessions/{session_id}/journal/outline")
     async def journal_outline(session_id: str) -> dict[str, Any]:
         """Return an outline of every turn of a session's journal, and whatever belongs to no turn, whole."""
         host = await get_host()
-        epoch = await epoch_of(host, await session_or_404(host, session_id))
-        return {"success": True, "epoch": epoch, **(await host.journal.outline(session_id))}
+        session = await session_or_404(host, session_id)
+        return {"success": True, **(await as_written(host, session, lambda: host.journal.outline(session_id)))}
 
     @router.get("/sessions/{session_id}/journal")
     async def journal_page(
@@ -1317,10 +1341,14 @@ def build_console_router(
         if not 1 <= limit <= _JOURNAL_PAGE_MAX:
             raise _refuse(400, "bad_number", field="limit")
         host = await get_host()
-        epoch = await epoch_of(host, await session_or_404(host, session_id))
-        if since is not None:
-            return {"success": True, "epoch": epoch, **(await host.journal.changes(session_id, since=since, limit=limit))}
-        return {"success": True, "epoch": epoch, **(await host.journal.page(session_id, before=before, limit=limit))}
+        session = await session_or_404(host, session_id)
+
+        def read() -> Awaitable[dict[str, Any]]:
+            if since is not None:
+                return host.journal.changes(session_id, since=since, limit=limit)
+            return host.journal.page(session_id, before=before, limit=limit)
+
+        return {"success": True, **(await as_written(host, session, read))}
 
     @router.get("/sessions/{session_id}/journal/content")
     async def journal_content(session_id: str, commission: str, seq: int, field: str, offset: int = 0) -> dict[str, Any]:
@@ -1496,6 +1524,10 @@ def build_console_router(
                 raise _refuse(503, "agent_unreachable") from None
             raise
         # (Before there is a connection: were it to fail after, that would stand for a page for good.)
+        if is_remote_backend_deployment():
+            # Nor is anything read there for such a page.
+            theirs = await host.outside.records.those(session)
+            session = [each for each in session if each not in theirs]
         await host.outside.looked_at(session)
         listener = await hub.connect(session, resume)
 
@@ -1506,8 +1538,10 @@ def build_console_router(
                     note = await listener.next(_STREAM_BEAT_SECONDS)
                     if await request.is_disconnected():
                         return
-                    if note is not None and note.event == "outside" and is_remote_backend_deployment():
-                        continue
+                    if note is not None and is_remote_backend_deployment():
+                        note = await without_elsewhere(host, note)
+                        if note is None:
+                            continue
                     yield ": still here\n\n" if note is None else note.text()
             finally:
                 hub.disconnect(listener)

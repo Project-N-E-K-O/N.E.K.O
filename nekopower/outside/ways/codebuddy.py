@@ -137,7 +137,7 @@ class CodeBuddyWay(Way):
             item = await _found(service, listed)
         if item is None:
             raise OutsideRefused("gone")
-        told = [str(item[name]) for name in ("updatedAt", "lastModified", "mtime", "messageCount", "status") if item.get(name) is not None]
+        told = [str(item[name]) for name in (*_CHANGED, "messageCount", "status") if item.get(name) is not None]
         if not told:
             return None
         return ":".join([*told, str(silent_for(_when(item, *_CHANGED), _AT_WORK_SECONDS))])

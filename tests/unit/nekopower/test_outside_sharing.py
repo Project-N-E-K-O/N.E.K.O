@@ -260,3 +260,38 @@ def test_what_was_written_as_it_was_parted_is_not_lost_where_it_is_linked_again(
     assert shares(home, ("projects", "todos"))
     assert (home / "projects.parting" / name).read_text(encoding="utf-8") == text
     assert (own / "projects" / name).read_text(encoding="utf-8") == ("1\n" if what == "another" else text)
+
+
+@pytest.mark.parametrize("mine", ["", "2\n"])
+def test_what_is_written_to_the_shared_one_as_it_is_copied_is_not_written_over(tmp_path, monkeypatch, mine):
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(home / "projects" / "s.jsonl", "1\n")
+    real = sharing._copy_in
+
+    def copy(source, target, result, copied, *, again=False):
+        if again:
+            # Once it was copied, and before it is looked at again: a terminal goes on in the one that is shared now.
+            with (own / "projects" / "s.jsonl").open("a", encoding="utf-8", newline="\n") as file:
+                file.write("theirs\n")
+            with (source / "s.jsonl").open("a", encoding="utf-8", newline="\n") as file:
+                file.write(mine)
+        real(source, target, result, copied, again=again)
+
+    monkeypatch.setattr(sharing, "_copy_in", copy)
+    done = share(own, home, ("projects",))
+    assert (own / "projects" / "s.jsonl").read_text(encoding="utf-8") == "1\ntheirs\n"
+    # Where both went on, the user is told, and has the other in what was put aside.
+    assert done.differing == (["s.jsonl"] if mine else [])
+    assert (home / "projects.before-sharing" / "s.jsonl").read_text(encoding="utf-8") == "1\n" + mine
+
+
+def test_where_the_host_went_away_before_there_was_a_link_what_was_put_aside_is_brought_over(tmp_path):
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(own / "projects" / "s-1.jsonl", "1\n")
+    write(home / "projects.before-sharing" / "s-1.jsonl", "1\n2\n")
+    write(home / "projects.before-sharing" / "s-2.jsonl", "mine\n")
+    share(own, home, ("projects",))
+    assert is_link(home / "projects")
+    assert [(own / "projects" / name).read_text(encoding="utf-8") for name in ("s-1.jsonl", "s-2.jsonl")] == ["1\n2\n", "mine\n"]

@@ -502,7 +502,7 @@ def test_a_turn_ends_where_zcode_ends_in_the_middle_of_it(tmp_path):
     ask(2, "session/prompt", {"sessionId": "s", "prompt": [{"type": "text", "text": "hi"}]})
     process.stdout.read()
     process.wait(10)
-    process.stdin.close()
+    # (Its input is not closed here: whoever has the process may keep it for long.)
     # Nobody waits for the end of a turn that no word comes of any more.
     until = time.monotonic() + 10
     while [thread for thread in threading.enumerate() if thread not in before] and time.monotonic() < until:

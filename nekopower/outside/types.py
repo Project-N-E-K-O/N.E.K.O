@@ -22,6 +22,7 @@ nothing for the user, and sends no model request. The host goes by
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -269,7 +270,7 @@ def seconds(value: Any) -> float | None:
         return None
     if isinstance(value, (int, float)):
         number = float(value)
-        if number != number or number <= 0:
+        if math.isnan(number) or number <= 0:
             return None
         # From the year 5138 on a number of seconds has as many digits as one of milliseconds has now.
         return number / 1000.0 if number >= 1e11 else number

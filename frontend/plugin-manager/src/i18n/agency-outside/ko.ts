@@ -22,6 +22,7 @@ const messages: OutsideMessages = {
   },
   her: {
     found: '모두 **{count}개**예요. 가장 최근에는 **{kind}**에서 “{title}” 대화를 나눴어요.',
+    some: '모두 **{count}개**예요.',
     asking: '다른 프로그램들을 살펴보고 있어요. 찾으면 여기에 둘게요.',
     none: '이 기간에는 다른 곳의 대화가 없어요.',
     nobody: '이 컴퓨터에서 다른 코딩 프로그램을 찾지 못했어요.',
@@ -29,6 +30,7 @@ const messages: OutsideMessages = {
     open: '열어 보기',
     wider: '더 예전 것 보기',
   },
+  stale: '이번에는 새로 고치지 못했어요. 아래는 전에 찾은 거예요: {why}',
   place: { failed: '이번에는 {kind}에서 답을 받지 못했어요: {why}', failedAs: '이번에는 {kind}({account})에서 답을 받지 못했어요: {why}' },
   why: {
     not_signed_in: '로그인되어 있지 않아요', not_installed: '설치되어 있지 않아요', too_old: '버전이 너무 오래됐어요', gone: '그 대화가 이제 없어요',

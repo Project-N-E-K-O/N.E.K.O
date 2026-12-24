@@ -90,7 +90,8 @@ async def test_one_asking_is_enough_where_it_tells_of_every_folder():
     assert [(item.foreign_id, item.title, item.workdir) for item in told.rows] == [
         ("b", "", "/srv/x"), ("a", "Fix the build", "D:\\work\\app"),
     ]
-    assert told.whole and told.rows[0].updated_at - told.rows[1].updated_at == 86400.0
+    # That these are all is written nowhere: whichever is not among them is not taken for gone.
+    assert not told.whole and told.rows[0].updated_at - told.rows[1].updated_at == 86400.0
     assert agent.asked == [None]
     assert not (await listed_by(agent, limit=1)).whole
 

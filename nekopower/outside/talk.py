@@ -183,7 +183,10 @@ class AcpTalk(RpcTalk):
                 params["_meta"] = dict(meta)
             answer = await self.ask("session/list", params)
             page = answer.get("sessions") if isinstance(answer, Mapping) else None
-            page = [item for item in page if isinstance(item, dict)] if isinstance(page, list) else []
+            if not isinstance(page, list):
+                # That it told no list is not that there is nothing.
+                raise OutsideRefused("failed", "it answered with something that is no list of sessions")
+            page = [item for item in page if isinstance(item, dict)]
             fresh = 0
             for item in page:
                 changed = seconds(item.get("updatedAt"))
@@ -306,6 +309,11 @@ class Talks:
         self._in_use: dict[Hashable, int] = {}
         self._locks: dict[Hashable, asyncio.Lock] = {}
         self._sweeper: asyncio.Task[None] | None = None
+        # What is being ended, whoever waits for it or not; and the commands that run, by whose they are.
+        self._ending: set[asyncio.Task[None]] = set()
+        self._running: dict[Hashable, set[asyncio.Future[None]]] = {}
+        # The kinds of which nothing is begun just now (``held_back``).
+        self._held_back: dict[str, asyncio.Event] = {}
         self._closed = False
 
     @contextlib.asynccontextmanager
@@ -314,20 +322,26 @@ class Talks:
         if self._closed:
             raise OutsideRefused("failed", "the host is shutting down")
         key = (*place.key, name)
-        async with self._locks.setdefault(key, asyncio.Lock()):
-            held = self._up.get(key)
-            if held is not None and not held.alive:
-                del self._up[key]
-                await held.end()
-                held = None
-            if held is None:
-                held = await begin()
-                if self._closed:
-                    # The host went on its way while this was started: ``close`` did not see it.
-                    await _ended(held)
-                    raise OutsideRefused("failed", "the host is shutting down")
-                self._up[key] = held
-            self._in_use[key] = self._in_use.get(key, 0) + 1
+        while True:
+            await self._may_begin(place.kind)
+            async with self._locks.setdefault(key, asyncio.Lock()):
+                if place.kind in self._held_back:
+                    # Since this waited for its turn. (Not waited for in here: ``let_go`` waits for whoever is.)
+                    continue
+                held = self._up.get(key)
+                if held is not None and not held.alive:
+                    del self._up[key]
+                    await self._put_away(held)
+                    held = None
+                if held is None:
+                    held = await begin()
+                    if self._closed:
+                        # The host went on its way while this was started: ``close`` did not see it.
+                        await self._put_away(held)
+                        raise OutsideRefused("failed", "the host is shutting down")
+                    self._up[key] = held
+                self._in_use[key] = self._in_use.get(key, 0) + 1
+                break
         if self._sweeper is None or self._sweeper.done():
             self._sweeper = asyncio.ensure_future(self._sweep())
         try:
@@ -349,6 +363,10 @@ class Talks:
         self, place: Place, args: Sequence[str], *, cwd: str = "", timeout: float = REQUEST_SECONDS, ok: Iterable[int] = (0,),
     ) -> str:
         """Run a command of the place's program to its end and return what it said; raises ``OutsideRefused`` where it fails."""
+        await self._may_begin(place.kind)
+        over: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        running = self._running.setdefault(place.key, set())
+        running.add(over)
         try:
             code, said, wrong = await to_thread_through_cancellation(
                 _run, [*place.command, *args], cwd or str(Path.home()), place.environment, timeout,
@@ -357,6 +375,9 @@ class Talks:
             raise OutsideRefused("timeout") from exc
         except OSError as exc:
             raise OutsideRefused("failed", str(exc)) from exc
+        finally:
+            running.discard(over)
+            over.set_result(None)
         if code not in ok:
             raise OutsideRefused("failed", (wrong or said).decode("utf-8", "replace")[-600:])
         if len(said) > OUTPUT_MAX_BYTES:
@@ -375,23 +396,47 @@ class Talks:
                     self._used.pop(key, None)
                     held = self._up.pop(key, None)
                 if held is not None:
-                    await _ended(held)
+                    await self._put_away(held)
+
+    async def _put_away(self, held: Any) -> None:
+        """End a talk nobody can have any more: to its end, whoever waits for it is there still or not (``close`` waits)."""
+        ending = asyncio.ensure_future(_ended(held))
+        self._ending.add(ending)
+        ending.add_done_callback(self._ending.discard)
+        await asyncio.shield(ending)
+
+    @contextlib.asynccontextmanager
+    async def held_back(self, kind: str) -> AsyncIterator[None]:
+        """Begin nothing of a kind meanwhile: whoever asks for something waits. For one at a time."""
+        again = self._held_back[kind] = asyncio.Event()
+        try:
+            yield
+        finally:
+            del self._held_back[kind]
+            again.set()
+
+    async def _may_begin(self, kind: str) -> None:
+        while (again := self._held_back.get(kind)) is not None:
+            await again.wait()
 
     async def let_go(self, kind: str, account: str) -> None:
-        """End what is up for an account; its directory is about to change."""
-        for key in [key for key in self._up if key[:2] == (kind, account)]:
+        """End what is up for an account, what is only being started too, and wait for its commands; its directory is about to change."""
+        for key in [key for key in self._locks if key[:2] == (kind, account)]:
             async with self._locks[key]:
                 self._used.pop(key, None)
                 held = self._up.pop(key, None)
             if held is not None:
-                await _ended(held)
+                await self._put_away(held)
+        while running := self._running.get((kind, account)):
+            await asyncio.wait(running)
 
     async def close(self) -> None:
         self._closed = True
         if self._sweeper is not None:
             self._sweeper.cancel()
         held, self._up = list(self._up.values()), {}
-        await asyncio.gather(*(_ended(item) for item in held))
+        # Those the sweeper was about to end as well: it has them no more, and nobody else does.
+        await asyncio.gather(*(_ended(item) for item in held), *self._ending, return_exceptions=True)
 
 
 async def _begun(

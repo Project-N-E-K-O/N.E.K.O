@@ -73,32 +73,46 @@ function said(reason: unknown): string {
   const { code, detail } = refusalOf(reason)
   return [has(`outside.why.${code}`) ? t(`outside.why.${code}`) : t('outside.why.failed'), detail].filter(Boolean).join('：')
 }
-async function done(work: () => Promise<unknown>): Promise<boolean> {
+/** Which dialog is in front: one that was closed as something was under way says nothing in the next. */
+let front = 0
+function begin() {
+  front += 1
+  busy.value = false
+  wrong.value = ''
+}
+async function done(work: () => Promise<unknown>): Promise<{ why: string; still: boolean }> {
+  const mine = front
   busy.value = true
   wrong.value = ''
+  let why = ''
   try {
     await work()
-    return true
   } catch (reason) {
-    wrong.value = said(reason)
-    return false
-  } finally {
-    busy.value = false
+    why = said(reason)
   }
+  const still = mine === front
+  if (still) {
+    busy.value = false
+    wrong.value = why
+  }
+  return { why, still }
 }
 async function save() {
   const name = title.value.trim()
   const of = row.value
   if (!of || !name || busy.value) return
-  if (await done(() => store.change(of.id, { title: name }))) renaming.value = false
+  const { why, still } = await done(() => store.change(of.id, { title: name }))
+  if (!why && still) renaming.value = false
 }
 async function remove() {
   const of = row.value
-  if (of && !busy.value && await done(() => store.remove(of.id))) removing.value = false
+  if (!of || busy.value) return
+  const { why, still } = await done(() => store.remove(of.id))
+  if (!why && still) removing.value = false
 }
 async function act(what: string, of: OutsideRow) {
+  begin()
   row.value = of
-  wrong.value = ''
   if (what === 'rename') {
     title.value = of.title
     renaming.value = true
@@ -108,7 +122,8 @@ async function act(what: string, of: OutsideRow) {
   } else if (what === 'delete') removing.value = true
   else {
     const change = what === 'hide' || what === 'show' ? { hidden: what === 'hide' } : { archived: what === 'archive' }
-    if (!(await done(() => store.change(of.id, change)))) ElMessage.warning(wrong.value)
+    const { why } = await done(() => store.change(of.id, change))
+    if (why) ElMessage.warning(why)
   }
 }
 // -- one set of sessions for several accounts --------------------------------------------------------------
@@ -117,15 +132,17 @@ const sharer = ref<OutsideKind | null>(null)
 const shared = ref<Awaited<ReturnType<typeof shareOutside>> | null>(null)
 const listed = (names: string[]) => new Intl.ListFormat(locale.value, { type: 'conjunction' }).format(names)
 function share(runtime: string) {
+  begin()
   sharer.value = store.can(runtime)
   shared.value = null
-  wrong.value = ''
   sharing.value = Boolean(sharer.value)
 }
 async function doShare() {
   const of = sharer.value
   if (!of || busy.value) return
-  await done(async () => { shared.value = await shareOutside(of.runtime, !of.shared) })
+  let told: typeof shared.value = null
+  const { still } = await done(async () => { told = await shareOutside(of.runtime, !of.shared) })
+  if (still) shared.value = told
   void store.load()
 }
 defineExpose({ act, share })

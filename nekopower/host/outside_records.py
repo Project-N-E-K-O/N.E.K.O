@@ -81,7 +81,8 @@ CREATE TABLE IF NOT EXISTS outside_sessions (
     opened_at REAL,
     continued_at REAL,
     deleting_at REAL,
-    card_title TEXT NOT NULL DEFAULT ''
+    card_title TEXT NOT NULL DEFAULT '',
+    times TEXT NOT NULL DEFAULT '{}'
 );
 CREATE UNIQUE INDEX IF NOT EXISTS outside_sessions_by_foreign ON outside_sessions (runtime, foreign_id);
 CREATE INDEX IF NOT EXISTS outside_sessions_by_time ON outside_sessions (updated_at);
@@ -124,6 +125,8 @@ class Outside:
     deleting_at: float | None
     # The title that the card of the session of the host's got with a name: another there is one the user wrote.
     card_title: str = ""
+    # When it was changed last in each account it is in: each may have a copy of its own.
+    times: dict[str, float] = field(default_factory=dict)
 
     @property
     def found_as(self) -> str:
@@ -179,6 +182,7 @@ def _outside(row: sqlite3.Row | None) -> Outside | None:
     values = dict(row)
     values["accounts"] = tuple(str(item) for item in _loaded(values["accounts"], []))
     values["mark"] = _loaded(values["mark"], {})
+    values["times"] = _loaded(values["times"], {})
     for name in ("archived", "hidden", "only_read", "ours"):
         values[name] = bool(values[name])
     return Outside(**values)
@@ -256,17 +260,19 @@ class OutsideRecords:
                         continue
                     conn.execute(
                         "INSERT INTO outside_sessions (id, runtime, foreign_id, account, accounts, title, first_words, "
-                        "workdir, project, created_at, updated_at, archived, only_read, ours, seen_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "workdir, project, created_at, updated_at, archived, only_read, ours, seen_at, times) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (new_session_id(), runtime, listed.foreign_id, account, json.dumps([account]), listed.title,
                          listed.first_words, listed.workdir, projects.get(listed.workdir, ""), listed.created_at,
-                         listed.updated_at, int(listed.archived), int(listed.only_read), int(is_ours), now),
+                         listed.updated_at, int(listed.archived), int(listed.only_read), int(is_ours), now,
+                         json.dumps({account: listed.updated_at} if listed.updated_at is not None else {})),
                     )
                     changed = changed or not is_ours
                     continue
                 accounts = known.accounts if account in known.accounts else (*known.accounts, account)
                 values: dict[str, Any] = {
                     "accounts": json.dumps(list(accounts)), "title": listed.title or known.title,
+                    "times": json.dumps({**known.times, account: listed.updated_at} if listed.updated_at is not None else known.times),
                     "first_words": listed.first_words or known.first_words, "workdir": listed.workdir or known.workdir,
                     "project": projects.get(listed.workdir or known.workdir, ""),
                     "created_at": listed.created_at or known.created_at,
@@ -299,11 +305,16 @@ class OutsideRecords:
                     assert gone is not None
                     if gone.foreign_id in told or account not in gone.accounts:
                         continue
+                    # By when it was changed in this one: that another has a later copy is no reason for this to tell of it.
+                    at = gone.times.get(account, gone.updated_at)
+                    if since is not None and at is not None and at < since:
+                        continue
                     changed = True
                     others = [name for name in gone.accounts if name != account]
                     if others:
                         # Not this account's any more, and another's still: it is gone on with as that one.
-                        self._write(conn, gone.id, {"accounts": json.dumps(others)})
+                        times = {name: at for name, at in gone.times.items() if name != account}
+                        self._write(conn, gone.id, {"accounts": json.dumps(others), "times": json.dumps(times)})
                         if gone.account == account:
                             self._write(conn, gone.id, {"account": others[0]})
                             conn.execute(
@@ -336,7 +347,7 @@ class OutsideRecords:
         def work(conn: sqlite3.Connection) -> None:
             now, changed = self._ledger._clock(), False
             for row in conn.execute(
-                "SELECT id, account, accounts, missing_since FROM outside_sessions WHERE runtime = ? AND ours = 0", (runtime,)
+                "SELECT id, account, accounts, times, missing_since FROM outside_sessions WHERE runtime = ? AND ours = 0", (runtime,)
             ).fetchall():
                 had = _loaded(row["accounts"], [])
                 has = list(dict.fromkeys(own if name in linked else name for name in had if name in there))
@@ -345,6 +356,12 @@ class OutsideRecords:
                 values: dict[str, Any] = {}
                 if has and has != had:
                     values["accounts"] = json.dumps(has)
+                    times: dict[str, float] = {}
+                    for name, at in _loaded(row["times"], {}).items():
+                        name = own if name in linked else name
+                        if name in has:
+                            times[name] = max(at, times.get(name, at))
+                    values["times"] = json.dumps(times)
                 if has and row["account"] not in there:
                     values["account"] = has[0]
                     conn.execute(
@@ -367,10 +384,10 @@ class OutsideRecords:
         there: only the user changes that, and does so there.
         """
         held = _outside(conn.execute("SELECT * FROM outside_sessions WHERE id = ?", (was.id,)).fetchone())
-        if held is None or held.continued_at is None or held.shown_title == was.shown_title:
+        if held is None or held.continued_at is None or (held.shown_title == was.shown_title and not by_user):
             return
         named = _named(held, by_user=by_user)
-        row = conn.execute("SELECT lanlan_name, agent_id, title, title_by FROM sessions WHERE id = ?", (held.id,)).fetchone()
+        row = conn.execute("SELECT lanlan_name, agent_id, name, title, title_by FROM sessions WHERE id = ?", (held.id,)).fetchone()
         if not named or row is None:
             return
         # (Its own name keeps nothing from it.)
@@ -383,7 +400,8 @@ class OutsideRecords:
                 "UPDATE sessions SET title = ?, title_by = ? WHERE id = ?", (named["title"], named["title_by"], held.id)
             )
             self._write(conn, held.id, {"card_title": named["title"]})
-        self._ledger._session_changed(conn, held.id, "name")
+        if name != row["name"] or held.shown_title != was.shown_title:
+            self._ledger._session_changed(conn, held.id, "name")
 
     async def name_taken(self, session_id: str, name: str) -> bool:
         """Whether another session of the same character has a name."""
@@ -411,7 +429,7 @@ class OutsideRecords:
         def work(conn: sqlite3.Connection) -> Outside | None:
             was = _outside(conn.execute("SELECT * FROM outside_sessions WHERE id = ?", (outside_id,)).fetchone())
             self._write(conn, outside_id, values)
-            if was is not None:
+            if was is not None and values.keys() & {"title", "own_title"}:
                 # (Only the user gives one another name from here.)
                 self._name_as_shown(conn, was, by_user=True)
             self._list_changed(conn)

@@ -35,6 +35,8 @@ import pytest
 from app.agent_server.api_console import build_console_router
 from config import nekopower_settings
 from nekopower.acp.errors import AcpUnavailable
+from nekopower.host.journal.reader import _later
+from nekopower.host.journal.stream import Note
 from nekopower.host.outside import _Ours
 from nekopower.host.outside_records import OurTurns
 from nekopower.host.task_agents.types import _Session
@@ -887,16 +889,17 @@ async def _held_by_nobody(_runtime: str, _account: str) -> Any:
 
 @pytest.mark.parametrize("fails", [False, True])
 async def test_what_an_account_goes_on_with_is_looked_for_in_its_own_once_they_are_parted(there, tmp_path, monkeypatch, fails):  # noqa: F811
-    host, _driver, first = await _only_one_has(there, tmp_path)
+    host, driver, first = await _only_one_has(there, tmp_path)
+    homes = [Path(driver.accounts.points_at("fake", account.id)["FAKE_ACP_ACCOUNT"]) for account in await driver.accounts.accounts("fake") if account.id != "own"]
     await host.outside.share("fake", True)
     assert (await _old_one(host)).found_as == "own"
     real, done = sharing.part, []
 
-    def part(home: Path, *more: Any) -> None:
+    def part(home: Path, *more: Any) -> Any:
         if done and fails:
             raise OSError(5, "in use")
         done.append(home)
-        real(home, *more)
+        return real(home, *more)
 
     monkeypatch.setattr(sharing, "part", part)
     if fails:
@@ -905,9 +908,10 @@ async def test_what_an_account_goes_on_with_is_looked_for_in_its_own_once_they_a
     else:
         await host.outside.share("fake", False)
     held = await _old_one(host)
-    assert (held.account, set(held.accounts), held.found_as, held.missing_since) == (first, {"own", first}, first, None)
+    # Where one of them cannot be parted, they share still, all of them, as this is back.
+    assert (held.account, held.found_as, held.missing_since) == (first, "own" if fails else first, None)
+    assert all(sharing.is_link(home / "projects") is fails for home in homes)
     await listed(host)
-    # Parted half way they share still, and are all linked with the next list.
     assert (await _old_one(host)).found_as == ("own" if fails else first)
 
 
@@ -1270,7 +1274,8 @@ async def test_that_they_share_is_on_record_as_it_is_though_nobody_waits_for_it(
     go_on.set()
     with pytest.raises(asyncio.CancelledError):
         await changing
-    assert ("fake" in host.outside._shared(), [sharing.is_link(home / "projects") for home in homes]) == (on, [on, on])
+    # Either way it is one thing: nothing was linked yet as the first was given up, and the other was done.
+    assert "fake" not in host.outside._shared() and not any(sharing.is_link(home / "projects") for home in homes)
 
 
 async def test_what_is_said_there_as_it_was_read_is_not_passed_over(there, monkeypatch):  # noqa: F811
@@ -1342,7 +1347,7 @@ async def test_a_ledger_of_an_earlier_build_of_this_gets_the_column_added_since(
     assert "card_title" in names
 
 
-@pytest.mark.parametrize("why", ["said", "timeout", "gone"])
+@pytest.mark.parametrize("why", ["said", "said after more", "timeout", "gone"])
 async def test_what_is_said_there_just_as_ours_begins_is_not_taken_for_ours(there, tmp_path, monkeypatch, why):  # noqa: F811
     host, client, _driver, theirs, session = await begun(there, tmp_path)
     # It does not say when each turn began, and looks changed once it was read.
@@ -1361,7 +1366,7 @@ async def test_what_is_said_there_just_as_ours_begins_is_not_taken_for_ours(ther
 
     async def read(place: Any, about: Any) -> Any:
         reads.append(about)
-        if len(reads) == 2 and why != "said":
+        if len(reads) == 2 and not why.startswith("said"):
             raise OutsideRefused(why)
         told = await real(place, about)
         if len(reads) == 1:
@@ -1373,6 +1378,8 @@ async def test_what_is_said_there_just_as_ours_begins_is_not_taken_for_ours(ther
 
     monkeypatch.setattr(theirs, "read", read)
     monkeypatch.setattr(theirs, "stamp", stamp)
+    if why == "said after more":
+        says("said in the terminal before")
     # (What was read last was read by another stamp.)
     await host.outside.records.note(session, stamp="")
     host.outside._read_at.clear()
@@ -1387,3 +1394,236 @@ async def test_what_is_said_there_just_as_ours_begins_is_not_taken_for_ours(ther
         pass
     told = said(await host.journal.entries(session))
     assert told.count("said in the terminal just then") == 1 and told.count("!say fine") == 1
+
+
+async def test_the_users_rules_for_the_task_agents_are_not_told_to_a_session_of_the_users_own(there, tmp_path):  # noqa: F811
+    host, client, driver, theirs, session = await begun(there, tmp_path)
+    await host.space.write_rules("ALWAYS ANSWER IN FRENCH")
+    # Neither as it is taken up, nor in what is said to it after that.
+    for number, text in enumerate(("!say fine", "!say fine as well")):
+        answer = await say(client, session, text)
+        theirs.say("theirs-1", text)
+        assert (await over(host, answer)).status == "done"
+        await settled(host)
+        assert prompts(driver)[number:] == [text]
+
+
+@pytest.mark.parametrize("on_record", [True, False])
+async def test_where_the_host_went_away_as_they_were_being_linked_the_next_list_sees_it_through(there, tmp_path, monkeypatch, on_record):  # noqa: F811
+    host, driver, homes = await _two_accounts(there, tmp_path)
+    there[3].put("mine", "a")
+    # The first is linked, and the second is not: with the switch on record, and as an earlier build left it.
+    sharing.share(tmp_path / "own-home", homes[0], ("projects",))
+    if on_record:
+        host.outside._state_dir().mkdir(parents=True, exist_ok=True)
+        (host.outside._state_dir() / "outside-shared.json").write_text('["fake"]', encoding="utf-8")
+    (first, _second) = [account.id for account in await driver.accounts.accounts("fake") if account.id != "own"]
+    asked = []
+
+    async def told(account: str) -> list[Any]:
+        asked.append(account)
+        return [there[3].rows["mine"]] if account in ("own", first) else []
+
+    _each_its_own(there[3], monkeypatch, asked=told)
+    await listed(host)
+    # What it has is the user's own: it is not asked for it, and has none of it to its name.
+    assert first not in asked and (await _old_one(host)).accounts == ("own",)
+    assert [sharing.is_link(home / "projects") for home in homes] == [True, on_record]
+
+
+async def test_that_they_share_is_on_record_before_anything_is_linked(there, tmp_path, monkeypatch):  # noqa: F811
+    host, _driver, _homes = await _two_accounts(there, tmp_path)
+    real, seen = sharing.share, []
+
+    def share(*args: Any) -> Any:
+        seen.append("fake" in host.outside._shared())
+        return real(*args)
+
+    monkeypatch.setattr(sharing, "share", share)
+    await host.outside.share("fake", True)
+    assert seen == [True, True]
+
+
+async def test_a_later_copy_in_another_account_is_no_reason_for_this_one_to_tell_of_its_own(there):  # noqa: F811
+    host, _client, _driver, theirs = there
+    records, now = host.outside.records, time.time()
+    theirs.put("one", "a")
+    row = theirs.rows["one"]
+
+    async def told(account: str, *ages: float, days: float | None = None) -> None:
+        rows = [replace(row, updated_at=now - age * 86400) for age in ages]
+        since = now - days * 86400 if days else None
+        await records.put("fake", account, rows, whole=True, since=since, archived=True, projects={})
+
+    await told("acct-a", 40)
+    await told("acct-b", 1)
+    # Asked for the last 30 days, the first has nothing to tell, and has its copy all the same.
+    await told("acct-a", days=30)
+    held = await _old_one(host)
+    assert (held.account, held.accounts) == ("acct-a", ("acct-a", "acct-b")) and held.updated_at == now - 86400
+    # The other one, of which it would have to be told, is gone where it is not.
+    await told("acct-b", days=30)
+    assert (await _old_one(host)).accounts == ("acct-a",)
+    await told("acct-a")
+    assert (await _old_one(host)).missing_since is not None
+
+
+async def test_the_whole_name_the_user_gives_is_taken_though_it_is_called_that_there_already(there, tmp_path):  # noqa: F811
+    host, client, _driver, theirs, session = await gone_on(there, tmp_path)
+    theirs.abilities = replace(theirs.abilities, renames=True)
+    long = "n" * 60
+    theirs.rows["theirs-1"] = replace(theirs.rows["theirs-1"], title=long)
+    await listed(host)
+    assert (await host.ledger.get_session(session)).name == "n" * 40
+    answer = await client.post(f"/console/familiars/{session}/rename", headers=HEADERS, json={"name": long})
+    assert (answer.json()["name"], answer.json()["changed"]) == (long, True)
+    # What else is changed of it leaves its name alone.
+    await host.outside.hide(session, True)
+    assert (await host.ledger.get_session(session)).name == long
+
+
+async def test_two_are_not_given_one_name_at_once(there, tmp_path, monkeypatch):  # noqa: F811
+    host, client, _driver, theirs, session = await gone_on(there, tmp_path)
+    theirs.abilities = replace(theirs.abilities, renames=True)
+    mine = await host.ledger.get_session(session)
+    ordinary = await host.ledger.create_session(lanlan_name=mine.lanlan_name, kind="single", name="Scout")
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    async def slow(_place: Any, _listed: Any, _title: str) -> None:
+        asked.set()
+        await answer.wait()
+
+    monkeypatch.setattr(theirs, "rename", slow)
+    first = asyncio.ensure_future(client.post(f"/console/familiars/{session}/rename", headers=HEADERS, json={"name": "Shop"}))
+    await asked.wait()
+    second = await client.post(f"/console/familiars/{ordinary.id}/rename", headers=HEADERS, json={"name": "Shop"})
+    assert (second.status_code, second.json()["detail"]["code"]) == (409, "name_taken")
+    answer.set()
+    assert (await first).json()["name"] == "Shop"
+    again = await client.post(f"/console/familiars/{ordinary.id}/rename", headers=HEADERS, json={"name": "Shop 2"})
+    assert again.status_code == 200
+
+
+async def _notes(host: Any, sessions: list[str], enough: Any) -> list[Any]:
+    """What a page that follows these is told once something was done (``enough`` does it, and says when that is all)."""
+    hub = await host.journal_hub()
+    listener, notes = await hub.connect(sessions, None), []
+    try:
+        # What is told of whatever was done before comes first, and says how things are by then.
+        while await listener.next(0.5) is not None:
+            pass
+        done = await enough()
+        until = time.monotonic() + 10
+        while not done(notes):
+            assert time.monotonic() < until, [note.event for note in notes]
+            note = await listener.next(0.5)
+            if note is not None:
+                notes.append(note)
+    finally:
+        hub.disconnect(listener)
+    return notes
+
+
+async def test_what_is_said_there_moves_its_row_among_the_hosts_own_as_well(there, tmp_path):  # noqa: F811
+    host, _client, _driver, theirs, session = await gone_on(there, tmp_path)
+    (commission,) = await host.ledger.select(session_id=session)
+    # The last that comes of what was done in it here: that moves its row as well.
+    async with asyncio.timeout(10):
+        while not [event for event in await host.ledger.events(commission.id) if event.type == "review"]:
+            await asyncio.sleep(0.05)
+
+    async def more() -> Any:
+        theirs.say("theirs-1", "from the terminal", at=time.time() + 60)
+        await host.outside.follow(session)
+        (last,) = await host.ledger.run(lambda conn: conn.execute(
+            "SELECT MAX(rowid) FROM events WHERE commission_id = ?", (f"outside:{session}",)
+        ).fetchone())
+        # (It may be told of for another reason as well, as it was before that.)
+        return lambda notes: any(
+            row["id"] == session and row["rev"] >= last for note in notes if note.event == "sessions" for row in note.data["sessions"]
+        )
+
+    notes = await _notes(host, [session], more)
+    assert any(note.event == "outside" and note.data.get("session") == session for note in notes)
+
+
+async def test_a_page_is_told_what_is_written_with_how_often_it_was(there, monkeypatch):  # noqa: F811
+    host, client, _driver, theirs = there
+    theirs.put("one", "a")
+    session = (await listed(host))["sessions"][0]["id"]
+    await host.outside.open(session)
+    for name, path in (("outline", "journal/outline"), ("page", "journal"), ("changes", "journal?since=0")):
+        real, times = getattr(host.journal, name), []
+
+        async def meanwhile(*args: Any, _real: Any = real, _times: list[Any] = times, **more: Any) -> Any:
+            _times.append(args)
+            if len(_times) == 1:
+                # Its program had it begin anew, once how often it did was looked at.
+                theirs.turns["one"] = [replace(each, key=f"{name}-{each.key}") for each in theirs.turns["one"]]
+                await host.outside.records.note(session, stamp="")
+                await host.outside.follow(session)
+            return await _real(*args, **more)
+
+        monkeypatch.setattr(host.journal, name, meanwhile)
+        answer = (await client.get(f"/console/sessions/{session}/{path}", headers=HEADERS)).json()
+        assert answer["epoch"] == (await host.outside.records.get(session)).epoch and len(times) == 2
+
+
+async def test_a_page_on_another_computer_is_told_nothing_of_one_gone_on_with(there, tmp_path, monkeypatch):  # noqa: F811
+    host, client, _driver, _theirs, session = await gone_on(there, tmp_path)
+    mine = await host.ledger.create_session(name="Scout", lanlan_name="Lan", kind="single")
+    monkeypatch.setattr("app.agent_server.api_console.is_remote_backend_deployment", lambda: True)
+    rows = (await client.get("/console/sessions", headers=HEADERS)).json()["sessions"]
+    assert [row["id"] for row in rows] == [mine.id]
+    looked, notes = [], asyncio.Queue()
+
+    async def looked_at(sessions: Any) -> None:
+        looked.append(list(sessions))
+
+    class Listener:
+        async def next(self, _seconds: float) -> Any:
+            return await notes.get()
+
+    hub = await host.journal_hub()
+    followed = []
+
+    async def connect(sessions: Any, _after: Any) -> Any:
+        followed.append(list(sessions))
+        return Listener()
+
+    monkeypatch.setattr(host.outside, "looked_at", looked_at)
+    monkeypatch.setattr(hub, "connect", connect)
+    monkeypatch.setattr(hub, "disconnect", lambda _listener: None)
+    for note in (
+        Note("outside", {"session": session}), Note("ask", {"session": session, "ask": "secret"}),
+        Note("sessions", {"sessions": [{"id": session, "outside": True, "said": "secret"}]}),
+        Note("sessions", {"sessions": [{"id": session, "outside": True, "said": "secret"}, {"id": mine.id, "outside": False}]}),
+        Note("ask", {"session": mine.id, "ask": "plain"}),
+    ):
+        notes.put_nowait(note)
+    route = next(each for each in build_console_router(lambda: _given(host), lambda: "").routes if each.path.endswith("/stream"))
+
+    class Request:
+        headers: dict[str, str] = {}
+
+        async def is_disconnected(self) -> bool:
+            return notes.empty() and len(said_there) > 2
+
+    said_there: list[str] = []
+    answer = await route.endpoint(Request(), session=[session, mine.id], after=None)
+    async for piece in answer.body_iterator:
+        said_there.append(piece)
+        if "plain" in piece:
+            break
+    assert (looked, followed) == ([[mine.id]], [[mine.id]])
+    assert "secret" not in "".join(said_there) and session not in "".join(said_there) and mine.id in "".join(said_there)
+
+
+async def _given(host: Any) -> Any:
+    return host
+
+
+def test_the_later_of_two_turns_is_told_by_their_rows_where_one_does_not_say_when_it_ended():
+    failed, after = {"ended_at": 100.0, "rev": 5}, {"ended_at": 0.0, "rev": 9}
+    assert _later(after, failed) and not _later(failed, after)
+    assert _later({"ended_at": 200.0, "rev": 5}, {"ended_at": 100.0, "rev": 9})

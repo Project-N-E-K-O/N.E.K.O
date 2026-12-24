@@ -150,3 +150,12 @@ def test_a_tool_that_was_read_at_work_gets_its_result_later():
     assert [payload["text"] for kind, payload in second.rows if kind == "tool_end"] == ["OUTPUT"]
     # Told once: read again, there is nothing new.
     assert follow(second.mark, turns_of([*begun, done])).rows == []
+
+
+def test_one_that_goes_on_after_it_was_taken_for_over_begins_anew_once_there_is_something_to_write():
+    over = follow({}, reading(Turn("1", (user("hi"), tool("stopped")), end="stopped")))
+    # At work again, and nothing new in it yet.
+    again = follow(over.mark, reading(Turn("1", (user("hi"), tool("running")), end=None)))
+    assert again.rows == [] and not again.broken
+    ended = follow(again.mark, reading(Turn("1", (user("hi"), tool("ok", result="a"), reply("done")))))
+    assert kinds(ended.rows) == ["turn_start", "tool_end", "reply_start", "text", "ended"]

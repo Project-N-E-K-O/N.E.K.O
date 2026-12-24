@@ -12,11 +12,16 @@ export interface OutsideGroup {
 }
 export const SHOWN = 6
 
+/** Windows writes the same folder in more than one way; elsewhere two that differ in a capital letter are two. */
+function sameFolder(path: string): string {
+  const windows = /^(?:[a-z]:|\\\\)/i.test(path)
+  return (windows ? path.replace(/\\/g, '/').toLowerCase() : path).replace(/\/+$/, '')
+}
+
 export function groupOutside(rows: readonly OutsideRow[], open: ReadonlySet<string>, all = false): OutsideGroup[] {
   const by = new Map<string, OutsideGroup>()
   for (const row of [...rows].sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))) {
-    // Windows writes the same folder in more than one way.
-    const key = row.project ? `project:${row.project}` : `folder:${row.workdir.replace(/\\/g, '/').replace(/\/+$/, '').toLocaleLowerCase()}`
+    const key = row.project ? `project:${row.project}` : `folder:${sameFolder(row.workdir)}`
     const group = by.get(key) ?? { key, name: row.project || (row.workdir ? folderName(row.workdir) : ''), folder: row.project ? '' : row.workdir, rows: [], shown: [] }
     group.rows.push(row)
     by.set(key, group)

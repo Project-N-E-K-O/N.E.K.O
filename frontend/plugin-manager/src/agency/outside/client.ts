@@ -7,8 +7,8 @@ const quiet: ErrorDisplayRequestConfig = { suppressErrorMessage: true }
 const ask = <T>(method: string, url: string, data?: unknown, timeout?: number) =>
   request.request<T, T>({ ...quiet, method, url, data, ...(timeout ? { timeout } : {}) }) as Promise<T>
 const of = (id: string) => `/console/outside/${encodeURIComponent(id)}`
-/** Another program is asked, which may have to be started first. */
-const PATIENCE = 180_000
+/** Another program is asked, which may have to be started first, and reads a long session for up to five minutes. */
+const PATIENCE = 335_000
 
 export interface OutsideChoice { days: number; without: string[]; account: string; archived: boolean; hidden: boolean; find: string; limit: number }
 export const getOutside = (choice: OutsideChoice) =>

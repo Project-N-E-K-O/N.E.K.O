@@ -565,7 +565,7 @@ class AccountBook:
         None where it is not installed, or has no sign-in.
         """
         ways = self._ways_of(runtime) if self.has_accounts(runtime) else None
-        if ways is None or not ways.sign_in:
+        if ways is None or not (ways.sign_in or ways.sign_in_then):
             return None
         try:
             program = await asyncio.to_thread(self._find, runtime)
@@ -622,7 +622,7 @@ class AccountBook:
         sign-in already and the user was not told what that means (``understood``).
         """
         ways = self._ways(runtime)
-        if ways.subscription != "many" or not ways.sign_in:
+        if ways.subscription != "many" or not (ways.sign_in or ways.sign_in_then):
             raise AccountRefused("account_subscription_unsupported")
         name = self._name(name)
         program = await self._program(runtime)
@@ -737,9 +737,13 @@ class AccountBook:
     async def held(self, runtime: str, account_id: str) -> AsyncIterator[None]:
         """Hold an account while something is done with what its directory has: nothing is up with it, and whatever is to be started waits (``environment``).
 
-        Raises ``AccountRefused`` (``account_in_use``) where something is at work with it.
+        Raises ``AccountRefused``: ``account_in_use`` where something is at
+        work with it, ``account_busy`` while somebody signs in as it, or who
+        is signed in is being asked.
         """
         async with self._change_of(runtime, account_id):
+            if (runtime, account_id) in self._waiting or (runtime, account_id) in self._asking:
+                raise AccountRefused("account_busy")
             await self._end_processes(runtime, account_id)
             yield
 

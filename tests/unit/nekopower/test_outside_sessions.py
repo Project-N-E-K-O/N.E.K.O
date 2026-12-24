@@ -220,7 +220,8 @@ async def test_deleting_is_done_there_first_and_a_refusal_leaves_it(there):
     assert answer.json()["detail"] == {"code": "outside_in_use", "message": "open elsewhere"}
     assert (await host.outside.records.get(session)).deleting_at is None and "one" in theirs.rows
     theirs.refuses = None
-    assert (await client.delete(f"/console/outside/{session}", headers=HEADERS)).status_code == 200
+    answer = await client.delete(f"/console/outside/{session}", headers=HEADERS)
+    assert answer.status_code == 200
     assert "one" not in theirs.rows and await host.outside.records.get(session) is None
 
 

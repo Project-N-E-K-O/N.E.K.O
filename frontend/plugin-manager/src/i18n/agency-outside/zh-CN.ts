@@ -22,6 +22,7 @@ const messages: OutsideMessages = {
   },
   her: {
     found: '一共 **{count} 个**，最近的是在 **{kind}** 里聊的「{title}」。',
+    some: '一共 **{count} 个**。',
     asking: '我去各家翻一翻，找到就放到这里。',
     none: '这段时间里没有别处的会话。',
     nobody: '这台电脑上没找到别的编程软件。',
@@ -29,6 +30,7 @@ const messages: OutsideMessages = {
     open: '打开看看',
     wider: '看更早的',
   },
+  stale: '这次没更新成，下面还是之前找到的：{why}',
   place: { failed: '{kind} 这次没问到：{why}', failedAs: '{kind}（{account}）这次没问到：{why}' },
   why: {
     not_signed_in: '还没登录', not_installed: '没装', too_old: '版本太旧', gone: '对面已经没有这个会话了', folder_gone: '原来的文件夹不在了',

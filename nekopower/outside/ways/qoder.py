@@ -74,7 +74,7 @@ class QoderWay(Way):
         async with self.talks.acp(place, _ARGS) as talk:
             for folder in (None, *(way for folder in folders for way in spellings(folder))):
                 try:
-                    more = await _told(talk, folder, rows, since, limit)
+                    await _told(talk, folder, rows, since, limit)
                 except OutsideRefused as exc:
                     if exc.code in _FOR_ALL:
                         raise
@@ -84,8 +84,9 @@ class QoderWay(Way):
                     continue
                 answered = True
                 if folder is None and any(row.workdir and not _at_home(row.workdir) for row in rows.values()):
-                    # It told of more than the folder it was started in: of all there are.
-                    return Listing(rows=_latest(rows, limit), whole=not more)
+                    # It told of more than the folder it was started in. (That it is of all there are is written nowhere:
+                    # one that is not among them is not taken for gone.)
+                    return Listing(rows=_latest(rows, limit), whole=False)
         if refused is not None and not answered:
             raise refused
         # One that is not among these may be in a folder nobody named.
@@ -118,15 +119,12 @@ class QoderWay(Way):
                     raise refused if there else OutsideRefused("folder_gone", listed.workdir) from refused
 
 
-async def _told(talk: Any, folder: str | None, rows: dict[str, Listed], since: float | None, limit: int) -> bool:
-    """Add the sessions of a folder (None: whatever it tells) to ``rows``; returns whether there may be more of them."""
-    told = 0
+async def _told(talk: Any, folder: str | None, rows: dict[str, Listed], since: float | None, limit: int) -> None:
+    """Add the sessions of a folder (None: whatever it tells) to ``rows``."""
     async for item in talk.sessions(cwd=folder, limit=limit + 1 if limit else 0, since=since):
         listed = _listed(item)
         if listed is not None:
-            told += 1
             rows.setdefault(listed.foreign_id, listed)
-    return bool(limit) and told > limit
 
 
 async def _found(talk: Any, listed: Listed) -> Mapping[str, Any] | None:

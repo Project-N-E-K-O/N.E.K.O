@@ -78,6 +78,8 @@ _CLOCK_SLACK_SECONDS = 3.0
 _FIRST_SECONDS = 60.0
 # A start this soon after it was read on needs no reading of its own.
 _JUST_READ_SECONDS = 15.0
+# How often one is read before ours begins, at most, where something new was in it each time.
+_STEADY_READS = 4
 
 
 @dataclass(slots=True)
@@ -232,7 +234,7 @@ class OutsideSessions:
 
         Where they were given one set of sessions, that is the user's own
         sign-in, and any that could not be linked yet: told by its folders,
-        and not by whether it can be used just now. ``parted``: those that
+        and not by the switch, nor by whether it can be used just now. ``parted``: those that
         were just given their own again. To be called with ``_sharing`` held:
         what is seen of the folders is so until it is on record.
         """
@@ -241,7 +243,7 @@ class OutsideSessions:
             return [OWN]
         try:
             accounts = await book.accounts(kind)
-            homes = await self._homes(kind, way) if kind in await asyncio.to_thread(self._shared) else []
+            homes = await self._homes(kind, way) if way.abilities.shares == "links" else []
             linked = frozenset([
                 account for account, _own, home in homes if await asyncio.to_thread(sharing.shares, home, way.shared_folders)
             ])
@@ -649,7 +651,14 @@ class OutsideSessions:
                     raise OutsideRefused(*place.unfit)
                 if await self._way_of(held).in_use(place, held.listed):
                     raise OutsideRefused("in_use")
-                await self.follow(held.id, starting=True)
+                timed = self._way_of(held).abilities.timed
+                for _ in range(_STEADY_READS):
+                    # Where it does not say when each turn began, what is new after this is told by its order alone:
+                    # so it is read until nothing is.
+                    if not await self.follow(held.id, starting=True) or timed:
+                        break
+                else:
+                    await self.records.behind(held.id, True)
         except (OutsideRefused, TimeoutError) as failed:
             if isinstance(failed, OutsideRefused) and (
                 # Without its program nothing is gone on with, whatever is the matter with that.
@@ -786,27 +795,30 @@ class OutsideSessions:
         way = self.way(kind)
         if way is None or way.abilities.shares != "links":
             raise OutsideRefused("unsupported")
-        saved: list[bool] = []
-
-        def write() -> None:
+        def write(shared_now: bool) -> None:
             from utils.file_utils import atomic_write_json
 
             # (One file for all kinds: two of them may be changed at once.)
             with self._writing:
                 kinds = set(self._shared())
-                (kinds.add if on else kinds.discard)(kind)
+                (kinds.add if shared_now else kinds.discard)(kind)
                 path = self._state_dir() / _SHARED_FILE
                 path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_json(path, sorted(kinds))
-            saved.append(on)
 
         told: dict[str, Any] = {"kept": [], "differing": [], "skipped": []}
         shared: list[sharing.Shared] = []
+        parted: dict[str, list[tuple[Path, Path]]] = {}
+        over: list[bool] = []
         try:
             # (Parted are all that are linked, also one that cannot be used just now.)
             async with self._holding(kind, way, told["skipped"] if on else None) as homes:
-                parted: list[str] = []
+                before = kind in await asyncio.to_thread(self._shared)
                 try:
+                    # That they share is on record for as long as any folder is linked: where the host goes away half
+                    # way, the next list links the rest (``_join_late``), and takes none for an account of its own.
+                    if on:
+                        await to_thread_through_cancellation(write, True)
                     for account, own_home, home in homes:
                         # (To its end, whoever asked for it is there still or not: what was done is known then.)
                         if on:
@@ -817,18 +829,25 @@ class OutsideSessions:
                             told["differing"].extend(shared[-1].differing)
                         else:
                             its_own = await self._sessions_of(kind, account)
-                            await to_thread_through_cancellation(lambda its=home, name=account, keeps=its_own: (
-                                sharing.part(its, way.shared_folders, keeps), parted.append(name),
+                            await to_thread_through_cancellation(lambda its=home, name=account, keeps=its_own: parted.update(
+                                {name: sharing.part(its, way.shared_folders, keeps)}
                             ))
-                    await to_thread_through_cancellation(write)
+                    if not on:
+                        await to_thread_through_cancellation(lambda: (write(False), over.append(True)))
                 except BaseException:
-                    if saved:
+                    if over:
                         # Done, and it is on record: only that nobody waits for the answer any more.
                         raise
-                    # All of them, or none: a page says of the kind whether they are. (Parted half way it is on
-                    # still, and those that were parted are linked again with the next list: ``_join_late``.)
+                    # All of them, or none: a page says of the kind whether they are.
                     for done in reversed(shared):
                         await to_thread_through_cancellation(sharing.undo, done)
+                    while parted:
+                        await to_thread_through_cancellation(sharing.join_again, parted.popitem()[1])
+                    if on and not before:
+                        try:
+                            await to_thread_through_cancellation(write, False)
+                        except OSError:
+                            logger.warning("that the accounts of %s do not share could not be written down", kind, exc_info=True)
                     raise
                 finally:
                     # However it went: an account may be removed as soon as it is let go of.
@@ -836,7 +855,7 @@ class OutsideSessions:
         except OSError as exc:
             raise OutsideRefused("in_use", str(exc)) from exc
         except AccountRefused as exc:
-            raise OutsideRefused("in_use" if exc.code == "account_in_use" else "failed", exc.code) from exc
+            raise OutsideRefused("in_use" if exc.code in ("account_in_use", "account_busy") else "failed", exc.code) from exc
         return told
 
     @contextlib.asynccontextmanager
@@ -848,7 +867,7 @@ class OutsideSessions:
         finds the folders as they are by then. Raises ``OutsideRefused``
         (``in_use``) and ``AccountRefused``.
         """
-        async with self._sharing.setdefault(kind, asyncio.Lock()):
+        async with self._sharing.setdefault(kind, asyncio.Lock()), self._talks.held_back(kind):
             # Asked for first: where an account is, is not told while it is held.
             homes = await self._homes(kind, way, skipped=skipped)
             book = accounts_of(self._drivers[kind])

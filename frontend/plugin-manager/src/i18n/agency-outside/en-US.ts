@@ -21,6 +21,7 @@ const messages = {
   },
   her: {
     found: '**{count} session**. The latest is “{title}” in **{kind}**. | **{count} sessions**. The latest is “{title}” in **{kind}**.',
+    some: '**{count} session**. | **{count} sessions**.',
     asking: 'I am looking through your other programs. What I find goes here.',
     none: 'Nothing from other programs in this time.',
     nobody: 'I found no other coding program on this computer.',
@@ -28,6 +29,7 @@ const messages = {
     open: 'Open it',
     wider: 'Look further back',
   },
+  stale: 'Not updated this time; what is below was found before: {why}',
   place: { failed: '{kind} did not answer this time: {why}', failedAs: '{kind} ({account}) did not answer this time: {why}' },
   why: {
     not_signed_in: 'nobody is signed in', not_installed: 'it is not installed', too_old: 'its version is too old', gone: 'the session is no longer there',

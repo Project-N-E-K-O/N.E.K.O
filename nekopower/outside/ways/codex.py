@@ -69,6 +69,9 @@ class CodexWay(Way):
             whole = await self._page_through(server, rows, since, limit, False)
             if archived:
                 whole = await self._page_through(server, rows, since, limit, True) and whole
+                rows.sort(key=lambda listed: listed.updated_at or 0.0, reverse=True)
+        if limit and len(rows) > limit:
+            rows, whole = rows[:limit], False
         return Listing(rows=tuple(rows), whole=whole)
 
     async def _page_through(self, server: Any, rows: list[Listed], since: float | None, limit: int, archived: bool) -> bool:

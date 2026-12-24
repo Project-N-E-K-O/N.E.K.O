@@ -89,7 +89,13 @@ export const useOutsideStore = defineStore('agency-outside', () => {
     }, 250)
   }
   async function refresh() {
-    await refreshOutside(choice.days)
+    try {
+      await refreshOutside(choice.days)
+    } catch (reason) {
+      // What is there stays, and that it was not asked for anew is said.
+      failure.value = reason
+      return
+    }
     await load()
   }
 
@@ -148,6 +154,8 @@ export const useOutsideStore = defineStore('agency-outside', () => {
     await deleteOutside(id)
     if (watched === id) watched = ''
     opened.delete(id)
+    // At once: the list may not be had just now, and it is there no more.
+    if (list.value) list.value = { ...list.value, sessions: list.value.sessions.filter((each) => each.id !== id) }
     void load()
   }
   return { choice, find, at, accountName, list, failure, opened, reading, unread, can, load, changed, refresh, rowOf, seek, open, change, remove }

@@ -327,8 +327,8 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         const other = state.outside.sessions.find((each) => each.id === id)
         if (other && !rowOf(id)) {
           // Said something to, it is one of the house's own from here on.
+          state.sessions.push({ ...clone(state.sessions[0] ?? moved(read('sessions').sessions[5], nowSeconds() - FIXTURES_NOW)), id, name: other.title, runtime: other.runtime, preset: 'general', avatar: 'general', title: other.title, leader: false, project: other.project || null, parent_id: null, workdir: other.workdir, ask: null, asks_behind: 0, unread: false, subagents_running: 0, cursor: revOf(id), read_cursor: revOf(id) })
           other.continued = true
-          state.sessions.push({ ...clone(state.sessions[0]), id, name: other.title, runtime: other.runtime, preset: 'general', avatar: 'general', title: other.title, leader: false, project: other.project || null, parent_id: null, workdir: other.workdir, ask: null, asks_behind: 0, unread: false, subagents_running: 0, cursor: revOf(id), read_cursor: revOf(id) })
         }
         return json({ commission_id: actOut(id, body.text) })
       }
