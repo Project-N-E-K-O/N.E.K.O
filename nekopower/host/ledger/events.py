@@ -1390,6 +1390,19 @@ class EventsMixin:
 
         return await self.run(work)
 
+    def _run_of(self, conn: sqlite3.Connection, commission_id: str) -> int | None:
+        """``run_of``, within a transaction."""
+        marks = ", ".join("?" for _ in ENDED_STATUSES)
+        row = conn.execute(
+            "SELECT MAX(rowid) FROM events WHERE commission_id = ? AND type = 'status' AND json_valid(payload) "
+            f"AND json_extract(payload, '$.from') IN ({marks})",
+            (commission_id, *sorted(ENDED_STATUSES)),
+        ).fetchone()
+        if row is not None and row[0] is not None:
+            return int(row[0])
+        first = conn.execute("SELECT MIN(rowid) FROM events WHERE commission_id = ?", (commission_id,)).fetchone()
+        return int(first[0]) if first is not None and first[0] is not None else None
+
     async def run_of(self, commission_id: str) -> int | None:
         """Return the number of the run of a commission under way, or of its last: None for a commission not on record.
 
@@ -1400,20 +1413,7 @@ class EventsMixin:
         Resting and waking again is the same run. Of the same series as
         every other number the journal hands out.
         """
-
-        def work(conn: sqlite3.Connection) -> int | None:
-            marks = ", ".join("?" for _ in ENDED_STATUSES)
-            row = conn.execute(
-                "SELECT MAX(rowid) FROM events WHERE commission_id = ? AND type = 'status' AND json_valid(payload) "
-                f"AND json_extract(payload, '$.from') IN ({marks})",
-                (commission_id, *sorted(ENDED_STATUSES)),
-            ).fetchone()
-            if row is not None and row[0] is not None:
-                return int(row[0])
-            first = conn.execute("SELECT MIN(rowid) FROM events WHERE commission_id = ?", (commission_id,)).fetchone()
-            return int(first[0]) if first is not None and first[0] is not None else None
-
-        return await self.run(work)
+        return await self.run(lambda conn: self._run_of(conn, commission_id))
 
     async def stuck_on_runtime(self, commission_id: str) -> dict[str, Any] | None:
         """Return what a commission is stuck on where the runtime it was asked to run in could not take it, or None.

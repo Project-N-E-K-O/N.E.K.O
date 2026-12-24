@@ -1887,8 +1887,8 @@ class RuntimeEventsMixin:
                 refused, session.refused_runtime = session.refused_runtime, None
                 awaited, session.start_refusal = session.start_refusal, None
                 said = Said(message, event.get("code"), event.get("params"))
-                if awaited is None or said.code not in ACCOUNT_REFUSALS:
-                    # (What is the matter with one account says nothing of another.)
+                if said.code not in ACCOUNT_REFUSALS:
+                    # (What is the matter with one account says nothing of another, nor of it once the user saw to it.)
                     self._runtimes.refused(refused, message)
                 if awaited is not None:
                     # Asked for by name: the start decides, and waits for this.

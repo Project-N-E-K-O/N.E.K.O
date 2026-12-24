@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from nekopower.host.ledger import ALLOWED_TRANSITIONS, STATUSES, Ledger
+from nekopower.host.ledger import ALLOWED_TRANSITIONS, ANOTHER_RUN_REFUSAL, STATUSES, Ledger
 from nekopower.host.outbox import OutboxSender, retry_delay
 
 
@@ -372,6 +372,28 @@ async def test_a_stopped_commission_cannot_be_overwritten(ledger, late):
     assert after.result_summary is None
     refused = [event for event in await ledger.events(commission.id) if event.type == "transition_refused"]
     assert refused[-1].payload == {"from": "cancelled", "to": late, "reason": "late result"}
+
+
+async def test_a_move_meant_for_one_run_is_refused_once_that_is_not_the_run_of_the_commission(ledger):
+    commission = await _file(ledger)
+    await _walk(ledger, commission.id, "working")
+    first = await ledger.run_of(commission.id)
+    await _walk(ledger, commission.id, "failed")
+    await _walk(ledger, commission.id, "working")
+    second = await ledger.run_of(commission.id)
+    assert first is not None and second is not None and second != first
+    before = [(event.seq, event.type) for event in await ledger.events(commission.id)]
+
+    late = await ledger.transition(commission.id, "cancelled", reason="stopped", outbox=[("result", {"x": 1})], only_run=first)
+    # Nothing of it is written: neither the move nor its report, nor that it was refused.
+    assert (late.applied, late.refusal, late.commission.status, late.outbox_ids) == (False, ANOTHER_RUN_REFUSAL, "working", ())
+    assert [(event.seq, event.type) for event in await ledger.events(commission.id)] == before
+    assert await ledger.outbox_pending() == []
+
+    assert (await ledger.transition(commission.id, "cancelled", reason="stopped", only_run=second)).applied
+    # Over by now, the run that is meant is told from another all the same.
+    again = [await ledger.transition(commission.id, "cancelled", only_run=run) for run in (first, second)]
+    assert [each.refusal for each in again] == [ANOTHER_RUN_REFUSAL, "already cancelled"]
 
 
 async def test_transition_records_times_reason_and_fields(ledger):

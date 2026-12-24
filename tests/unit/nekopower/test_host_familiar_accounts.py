@@ -224,6 +224,10 @@ async def test_work_no_one_named_a_runtime_for_goes_to_the_built_in_one_where_no
     assert (fallback.payload["wanted"], fallback.payload["runtime"]) == ("fake", "builtin")
     # It keeps no account of the runtime it did not go to.
     assert (await host.ledger.get_session(done.session_id)).account == ""
+    # Nothing is the matter with the runtime: signed in to, it has the next one at once.
+    del driver.environment["FAKE_ACP_AUTH"]
+    again = (await host.dispatch("sort the books", lanlan_name="Lan", lang="en")).commission_id
+    assert (await wait_status(host, again, "done", timeout=30)).runtime == "fake"
 
 
 async def test_what_was_begun_with_an_account_waits_for_the_user_to_sign_in_and_goes_on_then(at) -> None:

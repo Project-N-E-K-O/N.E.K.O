@@ -13,6 +13,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -195,6 +196,32 @@ async def test_what_an_agent_tells_of_its_quota_is_kept_with_the_account_its_pro
     (pool,) = (await at.book.account(KIND.id, one)).quota["pools"]
     assert (pool["id"], pool["state"]) == ("weekly", "exhausted")
     assert (await at.book.account(KIND.id, other)).quota is None
+
+
+async def test_all_the_processes_of_an_account_end_though_whoever_wanted_it_goes_away(desk, tmp_path: Path, monkeypatch) -> None:
+    at = desk()
+    await at.started(make_spec(tmp_path, "s1", account="own"))
+    (key, process), = at.runtime._processes.items()
+    # Another of the same account beside it, as where a session has a process of its own.
+    beside = SimpleNamespace(key=key, sessions={}, retiring=False)
+    monkeypatch.setitem(at.runtime._processes, "beside", beside)
+    ended, retire = [], at.runtime._retire
+
+    async def slow(item: Any) -> None:
+        await asyncio.sleep(0.05)
+        if item is not beside:
+            await retire(item)
+        ended.append(item)
+
+    monkeypatch.setattr(at.runtime, "_retire", slow)
+    letting = asyncio.create_task(at.runtime.let_go_of("own"))
+    await asyncio.sleep(0.01)
+    letting.cancel()
+    del at.runtime._processes["beside"]
+    async with asyncio.timeout(20):
+        while len(ended) < 2:
+            await asyncio.sleep(0.01)
+    assert not process.connection.alive and beside.retiring
 
 
 async def test_the_processes_of_an_account_are_let_go_of_and_those_of_the_others_stay(desk, tmp_path: Path) -> None:

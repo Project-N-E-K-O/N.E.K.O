@@ -432,6 +432,9 @@ class NekoPowerHost:
         self._journal: Any = None
         self._journal_hub: Any = None
         self._journal_hub_lock = asyncio.Lock()
+        # The whole of its long texts goes with a commission that becomes another session's: they are
+        # read, and cleaned, with the session it is in.
+        self.ledger.subscribe_moves(self._move_journal_texts)
         # A plugin's request for confirmation is put to the user by the
         # gateway, through the same waiting the task agents' own questions use.
         self.gateway.set_ask_user(self.task_agents.ask_user)
@@ -810,9 +813,11 @@ class NekoPowerHost:
 
     # -- what the commission board uses -----------------------------------
 
-    async def abort(self, commission_id: str, *, reason: str = "stopped", all_told: bool = False) -> Commission | None:
+    async def abort(
+        self, commission_id: str, *, reason: str = "stopped", all_told: bool = False, run: int | None = None
+    ) -> Commission | None:
         self._first_use()
-        return await self.brain.abort(commission_id, reason=reason, all_told=all_told)
+        return await self.brain.abort(commission_id, reason=reason, all_told=all_told, run=run)
 
     async def tell(self, commission_id: str, text: str, **seen: Any) -> bool:
         """Pass a sentence of the user's on; ``seen_question`` as ``SteeringMixin.tell`` takes it."""
@@ -1087,6 +1092,10 @@ class NekoPowerHost:
         if self._enabled_switch is not None and not self._enabled_switch():
             return False
         return self._task_agents_enabled is None or bool(self._task_agents_enabled())
+
+    def _move_journal_texts(self, commission_id: str, was: Any, now: Any) -> None:
+        tasks = self.task_agents
+        tasks.journal_texts.move(commission_id, lambda: (tasks.session_dir_of(was), tasks.session_dir_of(now)))
 
     async def _close_journal_texts(self) -> None:
         # After the task agents: what their last events keep whole is handed over before this.

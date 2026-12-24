@@ -78,6 +78,11 @@ SYSTEM_SNAPSHOT_NAME = "system.json"
 # whether it is there, and a test keeps the two names the same.
 DSH_SESSION_NAME = "dsh-session.json"
 
+# The same of a session that ran in an agent of another maker
+# (``nekopower.acp.provider.NOTE_FILE``). It also keeps the results of tools
+# that came too late to be handed over, until they are.
+ACP_SESSION_NAME = "acp-session.json"
+
 # Separators, drive and stream colons, characters Windows forbids in a name,
 # and control characters.
 _UNSAFE_CHARACTERS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')

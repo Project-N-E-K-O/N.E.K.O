@@ -693,13 +693,9 @@ class AcpRuntime:
             return False
         # With nothing awaited since the look: what comes for the account from here on gets a process of its own.
         for process in there:
-            process.retiring = True
-            if self._processes.get(process.key) is process:
-                del self._processes[process.key]
-        for process in there:
-            await self._retire(process)
+            self._retire_apart(process)
         if self._retiring:
-            # Some may have been on their way out already.
+            # (Some may have been on their way out already.) They go on ending where whoever waits here goes away.
             await asyncio.wait(set(self._retiring))
         return True
 
@@ -1213,13 +1209,17 @@ class AcpRuntime:
                 continue
             # From here on it takes no new session; one asked for meanwhile
             # goes to a new process.
-            process.retiring = True
-            if self._processes.get(process.key) is process:
-                del self._processes[process.key]
-            task = asyncio.ensure_future(self._retire(process))
-            self._retiring.add(task)
-            task.add_done_callback(self._retiring.discard)
+            self._retire_apart(process)
             return
+
+    def _retire_apart(self, process: AcpProcess) -> None:
+        """Take a process out of those that are handed sessions, and end it whoever waits for that (``_retiring``)."""
+        process.retiring = True
+        if self._processes.get(process.key) is process:
+            del self._processes[process.key]
+        task = asyncio.ensure_future(self._retire(process))
+        self._retiring.add(task)
+        task.add_done_callback(self._retiring.discard)
 
     async def _retire(self, process: AcpProcess) -> None:
         """Close a process's sessions and end it."""
@@ -2681,12 +2681,7 @@ class AcpRuntime:
             isinstance(process.key, OwnProcess) or process.unreleased or self._processes.get(process.key) is not process
         ):
             return
-        process.retiring = True
-        if self._processes.get(process.key) is process:
-            del self._processes[process.key]
-        task = asyncio.ensure_future(self._retire(process))
-        self._retiring.add(task)
-        task.add_done_callback(self._retiring.discard)
+        self._retire_apart(process)
 
     async def shutdown(self) -> None:
         """Close every session and end every process. Afterwards the runtime can be used again."""
