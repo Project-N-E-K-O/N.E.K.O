@@ -22,7 +22,7 @@
       <p v-if="trouble.why"><SaidText :text="trouble.why" /></p>
       <p v-if="trouble.how">{{ trouble.how }}</p>
       <div v-if="latest && !row.archived && trouble.acts.length" class="trouble__acts">
-        <button v-for="one in trouble.acts" :key="one.id" type="button" class="nk-btn nk-btn--sm" :class="one.main ? 'nk-btn--primary' : 'nk-btn--secondary'" :disabled="busy" :data-testid="`trouble-${one.id}`" @click="act(one.id)">
+        <button v-for="one in trouble.acts" :key="one.id" type="button" class="nk-btn nk-btn--sm" :class="one.main ? 'nk-btn--primary' : 'nk-btn--secondary'" :disabled="busy || (one.id === 'another' && store.handingOver.has(row.id))" :data-testid="`trouble-${one.id}`" @click="act(one.id)">
           <span>{{ one.word }}</span>
         </button>
         <span v-if="said" class="trouble__said" role="status">{{ said }}</span>

@@ -52,6 +52,8 @@ export const useAgencyStore = defineStore('agency', () => {
   const several = shallowReactive(new Set<string>())
   /** Something to do that another familiar is to take over, on its way to the page where that one is summoned. It stays in this window. */
   const handing = shallowRef<Handing | null>(null)
+  /** The sessions whose work is being given to another just now: once is enough, whichever page began it. */
+  const handingOver = shallowReactive(new Set<string>())
   const journal = shallowRef<Journal | null>(null)
   /** Those answered a moment ago, kept among the waiting for that moment. */
   const held = shallowReactive(new Set<string>())
@@ -379,7 +381,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
 
   return {
-    rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, settled, abilitiesOf, several, handing,
+    rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, settled, abilitiesOf, several, handing, handingOver,
     again, readOn, start, stop, show, loadSessions, loadKinds, say, takeBack, forget, seen,
   }
 })

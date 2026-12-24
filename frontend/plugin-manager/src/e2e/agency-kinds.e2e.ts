@@ -149,3 +149,14 @@ test('whom one may call in is asked of the familiar it was opened for, and of no
   await expect(page.locator('.stream__inner')).toHaveCSS('opacity', '1')
   await expect(page.locator('.mates')).toHaveCount(0)
 })
+
+test('a key that no longer holds is changed, and the kind can come again', async ({ page }) => {
+  await page.goto(`${origin}/ui/agency/kinds/codebuddy`)
+  await expect(page.getByTestId('bring-signin')).toBeVisible()
+  await page.locator('.alist__row[data-account="acc_key"] .action-menu__trigger').click()
+  await page.locator('[data-action="key"]').click()
+  await page.locator('.desk__field[data-field="key"] input').fill('sk-example')
+  await page.getByTestId('account-go').click()
+  await expect(page.locator('.alist__row[data-account="acc_key"]')).toHaveAttribute('data-state', 'unknown')
+  await expect(page.getByTestId('bring-signin')).toHaveCount(0)
+})

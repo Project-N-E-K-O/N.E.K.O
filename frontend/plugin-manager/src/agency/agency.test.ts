@@ -635,6 +635,18 @@ describe('a turn its sign-in stopped', () => {
     expect(startCommission).toHaveBeenCalledOnce()
     unmount?.()
   })
+  it('is given to another once: not again while that is under way', async () => {
+    const { host } = show(TurnTail, { view: stopped('account_quota', { resets_at: NOW + 3 * 3600 }), row: { ...row, runtime: 'codex' }, latest: true })
+    const { useAgencyStore } = await import('./store')
+    const store = useAgencyStore()
+    const another = () => get(host, 'trouble-another') as HTMLButtonElement
+    expect(another().disabled).toBe(false)
+    store.handingOver.add(row.id)
+    await nextTick()
+    expect(another().disabled).toBe(true)
+    store.handingOver.delete(row.id)
+    unmount?.()
+  })
   it('is not begun again before the user signed in', async () => {
     expect(await carryOn(stopped('account_needs_login'), { state: 'needs_login' })).toEqual({ waits: '还没登好，先去登录', begun: 0 })
     expect(await carryOn(stopped('account_needs_login'), { state: 'ok' })).toEqual({ waits: '', begun: 1 })

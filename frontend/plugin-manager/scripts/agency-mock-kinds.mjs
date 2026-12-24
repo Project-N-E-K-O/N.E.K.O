@@ -62,13 +62,22 @@ function changeAccounts(kinds, name, id, does, method, body, refuse) {
   }
   if (method === 'PATCH') account.name = body.name || account.identity?.email || ''
   else if (does === 'login' && account.login !== 'key') return begun(account)
+  else if (does === 'login') Object.assign(account, { state: 'unknown', code: null })
   else if (does === 'check' && account.state === 'unknown') Object.assign(account, kinds.answers === false ? {} : { state: 'ok', identity: { email: 'me@example.com', plan: 'Max', organization: null, label: 'Max' }, name: account.name || 'me@example.com' })
   return [{ success: true, account }]
 }
 
+/** As the host reckons it from the accounts there are; where there are none to go by, as the kind has it. */
+function signedIn(kinds, row) {
+  const there = (kinds.accounts[row.name] ?? []).filter((each) => each.state !== 'refused')
+  if (!there.length) return row.accounts.signed_in
+  if (there.some((each) => each.state === 'ok' || (each.login === 'key' && each.state !== 'needs_login'))) return 'yes'
+  return there.every((each) => each.state === 'needs_login') ? 'no' : 'unknown'
+}
+
 /** The answer to a request of theirs, `[body, status]`; undefined where it is none. */
 export function answerKinds(kinds, method, path, body) {
-  const list = () => ({ success: true, default: kinds.default, runtimes: kinds.rows.map((row) => ({ ...row, default: row.name === kinds.default })) })
+  const list = () => ({ success: true, default: kinds.default, runtimes: kinds.rows.map((row) => ({ ...row, default: row.name === kinds.default, ...(row.accounts ? { accounts: { ...row.accounts, signed_in: signedIn(kinds, row) } } : {}) })) })
   const refuse = (code, status) => [{ detail: { code } }, status]
   if (path === '/console/runtimes') return [list()]
   if (path === '/console/runtimes/default') {

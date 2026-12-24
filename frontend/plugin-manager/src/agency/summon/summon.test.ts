@@ -27,8 +27,8 @@ import SummonScreen from './SummonScreen.vue'
 
 const router = vi.hoisted(() => ({ push: vi.fn(), query: {} as Record<string, string> }))
 const loadSessions = vi.hoisted(() => vi.fn(async () => true))
-const rowOf_ = vi.hoisted(() => vi.fn((_id: string): { commission: { status: string } | null } | null => null))
-const held = vi.hoisted(() => ({ handing: null as null | Handing, drafts: {} as Record<string, string> }))
+const rowOf_ = vi.hoisted(() => vi.fn<(id: string) => { commission: { status: string } | null } | null>(() => null))
+const held = vi.hoisted(() => ({ handing: null as null | Handing, handingOver: new Set<string>(), drafts: {} as Record<string, string> }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: router.push }), useRoute: () => ({ query: router.query }) }))
 vi.mock('../store', () => ({ useAgencyStore: () => Object.assign(held, { loadSessions, rowOf: rowOf_ }) }))
 vi.mock('../journal/client', () => ({ startCommission: vi.fn(async () => ({ commission_id: 'c' })) }))
@@ -72,7 +72,7 @@ async function choose(kind: string) { document.querySelector<HTMLElement>(`.tile
 beforeEach(() => {
   vi.clearAllMocks()
   router.query = {}
-  Object.assign(held, { handing: null, drafts: {} })
+  Object.assign(held, { handing: null, handingOver: reactive(new Set()), drafts: {} })
   vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: ROWS })
   vi.mocked(readKind).mockImplementation(async (name) => rowOf(name))
   vi.mocked(listAccounts).mockImplementation(async (name) => ({ accounts: ACCOUNTS[name] ?? [], default: 'own' }))
@@ -384,6 +384,31 @@ describe('with which sign-in, before that is settled', () => {
     expect(document.querySelectorAll('.accounts__row').length).toBeGreaterThan(1)
     expect((at('summon-take') as HTMLButtonElement).disabled).toBe(false)
   })
+  it('that the user went on with is never changed to another by itself: the user says which', async () => {
+    vi.useFakeTimers()
+    const [own, work, spare] = structuredClone(ACCOUNTS.codex!) as [KindAccount, KindAccount, KindAccount]
+    // One is being signed in to, so they are read again and again.
+    const listed = (more: Partial<KindAccount>) => ({ accounts: [own, { ...work, ...more }, { ...spare, state: 'signing_in' as const }], default: 'own' })
+    vi.mocked(listAccounts).mockResolvedValue(listed({}))
+    router.query = { kind: 'codex' }
+    show(SummonScreen)
+    await settle()
+    await press('summon-take')
+    await type('summon-name', '搬家')
+    vi.mocked(listAccounts).mockResolvedValue(listed({ quota: { read_at: Date.now() / 1000, pools: [{ id: 'p', label: '', state: 'exhausted', meters: [{ id: 'm', label: '', used_percent: 100, window: 'P7D', resets_at: Date.now() / 1000 + 3600, status: 'exceeded' }] }] } }))
+    await vi.advanceTimersByTimeAsync(2100)
+    await settle()
+    await press('summon-make')
+    expect(makeFamiliar).not.toHaveBeenCalled()
+    // Back to which: none is marked, and it goes on only with one that is.
+    expect(document.querySelector('.accounts__row[aria-checked="true"]')).toBeNull()
+    expect((at('summon-take') as HTMLButtonElement).disabled).toBe(true)
+    document.querySelector<HTMLElement>('.accounts__row[data-account="own"]')!.click()
+    await settle()
+    await press('summon-take')
+    await press('summon-make')
+    expect(makeFamiliar).toHaveBeenCalledWith(expect.objectContaining({ name: '搬家', account: 'own' }))
+  })
   it('nor where it was to go on to what it comes for at once', async () => {
     vi.mocked(listKinds).mockResolvedValue({ default: 'codex', runtimes: [rowOf('codex', { accounts: null })] })
     vi.mocked(listAccounts).mockRejectedValue(refusal('accounts_unreadable'))
@@ -461,6 +486,24 @@ describe('summoning another to take something over', () => {
       expect(held.drafts).toEqual({ 's-new': '把总表按重量排一下' })
       unmount!()
     }
+  })
+  it('is begun once, also where the page it was begun from was left and is come back to', async () => {
+    handing()
+    let go: () => void = () => {}
+    vi.mocked(makeFamiliar).mockImplementationOnce(() => new Promise((done) => { go = () => done({ session_id: 's-new' } as never) }))
+    show(SummonScreen)
+    await settle()
+    await filled()
+    await press('summon-make')
+    unmount!()
+    show(SummonScreen)
+    await settle()
+    await filled()
+    await press('summon-make')
+    expect(makeFamiliar).toHaveBeenCalledTimes(1)
+    go()
+    await settle()
+    expect([...held.handingOver]).toEqual([])
   })
   it('leaves alone what another could not go on with since', async () => {
     handing()
@@ -593,6 +636,17 @@ describe('bringing one here', () => {
     expect(installDsh).not.toHaveBeenCalled()
     expect(at('bring-fetch')!.textContent).not.toBe('再读一次')
   })
+  it('that is ours can be looked at once more where it is here and that was not seen', async () => {
+    vi.mocked(getRuntime).mockResolvedValue({ dsh: { supported: true, installed: true, downloading: false, download_bytes: null, downloaded_bytes: null, last_error_code: null } } as never)
+    const onLook = vi.fn()
+    show(BringIn, { row: rowOf('dsh', { installed: false }), onLook })
+    await settle()
+    expect(onLook).toHaveBeenCalledTimes(1)
+    expect(at('bring-fetch')!.textContent).toBe('再读一次')
+    await press('bring-fetch')
+    expect(onLook).toHaveBeenCalledTimes(2)
+    expect(installDsh).not.toHaveBeenCalled()
+  })
   it('fetches the one that is ours, says how far it is, and goes on once it is there', async () => {
     vi.useFakeTimers()
     const dsh = (more: Record<string, unknown>) => ({ dsh: { supported: true, installed: false, downloading: false, download_bytes: 98_500_000, downloaded_bytes: null, last_error_code: null, ...more } }) as never
@@ -651,6 +705,24 @@ describe('whom a familiar may call in', () => {
     vi.mocked(writePartners).mockImplementation(async (_session, partners) => (kept = { ...kept, partners: partners.map((each) => ({ ...each, display: null, available: true, code: null })) as typeof kept.partners }))
     return { elsewhere: (without: string) => { kept = { ...kept, partners: kept.partners.filter((each) => each.runtime !== without) } }, list: () => kept.partners.map((each) => each.runtime) }
   }
+  it('leaves a note alone that is being written while they are read again', async () => {
+    hosted()
+    const { live } = show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    live.modelValue = false
+    await settle()
+    let kindsCome: () => void = () => {}
+    vi.mocked(listKinds).mockReturnValueOnce(new Promise((done) => { kindsCome = () => done({ default: 'builtin', runtimes: ROWS }) }))
+    live.modelValue = true
+    await settle()
+    const field = document.querySelector<HTMLInputElement>('.mates__note input')!
+    field.value = '审代码'
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    kindsCome()
+    await settle()
+    expect(document.querySelector<HTMLInputElement>('.mates__note input')!.value).toBe('审代码')
+  })
   it('gives back none of a kind there is no more: with it the host would take none of them', async () => {
     hosted()
     const kept = await readPartners('s-codex')

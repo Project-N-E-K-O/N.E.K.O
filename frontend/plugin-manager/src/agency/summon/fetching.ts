@@ -47,11 +47,13 @@ export function useFetching(there: () => void) {
 
   /** Nothing is known of it: that is to be asked for anew before anything can be fetched. */
   const lost = computed(() => !!failure.value && !now.value)
+  /** It is here, and whoever asked for it did not see that yet. */
+  const here = computed(() => !!now.value?.installed)
   const failed = computed(() => !!now.value?.last_error_code && !now.value.downloading)
   const about = computed(() => {
     const dsh = now.value
     if (failure.value && !dsh?.downloading) return describeConsoleError(failure.value, t, te)
-    return dsh ? wordsOfDsh(dsh, t, te) : ''
+    return dsh && !dsh.installed ? wordsOfDsh(dsh, t, te) : ''
   })
-  return { about, lost, failed, can: computed(() => !!now.value?.supported && !now.value.downloading && !now.value.installed), start: () => ask(lost.value ? getRuntime : installDsh) }
+  return { about, lost, here, failed, can: computed(() => !!now.value?.supported && !now.value.downloading && !now.value.installed), start: () => (here.value ? there() : ask(lost.value ? getRuntime : installDsh)) }
 }

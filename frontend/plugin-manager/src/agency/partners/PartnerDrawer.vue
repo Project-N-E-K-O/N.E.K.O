@@ -12,7 +12,7 @@
             <KindHead :kind="each.name" :state="stateOf(each)" />
             <span class="mates__text"><strong>{{ kindOf(each.name).full ?? t('kind.house') }}</strong><small>{{ canCome(stateOf(each)) ? t(`kinds.about.${aboutOf(each.name)}`) : stateWords(stateOf(each), words) }}</small></span>
           </label>
-          <label v-if="picked.has(each.name)" class="mates__note"><span>{{ t('kinds.partners.note') }}</span><el-input :model-value="picked.get(each.name)" :placeholder="t('kinds.partners.noteHint')" maxlength="120" @update:model-value="picked.set(each.name, $event)" @change="change(each.name, $event)" /></label>
+          <label v-if="picked.has(each.name)" class="mates__note"><span>{{ t('kinds.partners.note') }}</span><el-input :model-value="picked.get(each.name)" :placeholder="t('kinds.partners.noteHint')" maxlength="120" @update:model-value="type(each.name, $event)" @change="change(each.name, $event)" /></label>
         </li>
       </ul>
     </section>
@@ -55,18 +55,27 @@ const groups = computed(() => [
 const mayHave = ref(false)
 const trouble = ref('')
 const failed = (error: unknown) => { trouble.value = refusedWords(error, words, tt, te).said }
+/** The notes that are being written: no change yet, and not to be written over. */
+const typed = new Set<string>()
+function type(kind: string, note: string) {
+  typed.add(kind)
+  picked.set(kind, note)
+}
 function take(mates: Partners) {
   always.value = mates.always
   mayHave.value = mates.may_have
   if (!mates.may_have) trouble.value = t(`kinds.refused.${mates.why_not ?? 'partners_archived'}`)
+  const being = [...typed].map((kind) => [kind, picked.get(kind)] as const)
   picked.clear()
   for (const each of mates.partners) picked.set(each.runtime, each.note)
+  for (const [kind, note] of being) if (note !== undefined && picked.has(kind)) picked.set(kind, note)
 }
 /** What the user changed here and is not kept yet: its note, or null where the tick was taken away. */
 const changes = new Map<string, string | null>()
 /** How many there were, kept or not: a reading that was asked for before the last one says nothing of it. */
 let made = 0
 function change(kind: string, to: string | null) {
+  typed.delete(kind)
   if (to === null) picked.delete(kind)
   else picked.set(kind, to)
   changes.set(kind, to)
@@ -119,7 +128,7 @@ async function read() {
     if (!stale()) failed(error)
   }
 }
-watch(() => props.modelValue, (open) => { if (open) void read() }, { immediate: true })
+watch(() => props.modelValue, (open) => { typed.clear(); if (open) void read() }, { immediate: true })
 </script>
 
 <style scoped>

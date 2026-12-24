@@ -43,9 +43,11 @@ const stale = computed(() => ['old', 'unread', 'node', 'broken'].includes(state.
 const help = computed(() => props.row.installation?.install_help)
 const signIn = computed(() => props.row.installation?.sign_in)
 const { copied, copy } = useCopied()
+/** What is to be done is to look once more: nothing is known of it, or it is here and that was not seen. */
+const again = computed(() => !!fetching && (fetching.lost.value || (fetching.here.value && !props.looking)))
 const steps = computed(() => fetching ? [{
-    id: 'fetch', title: t('kinds.bring.install'), about: fetching.about.value, icon: fetching.lost.value ? iconRefresh : iconDownload, command: '',
-    does: fetching.lost.value ? t('turn.readAgain') : fetching.can.value ? tt(`power.runtime.dsh.${fetching.failed.value ? 'retry' : 'download'}`) : '',
+    id: 'fetch', title: t('kinds.bring.install'), about: fetching.about.value, icon: again.value ? iconRefresh : iconDownload, command: '',
+    does: again.value ? t('turn.readAgain') : fetching.can.value ? tt(`power.runtime.dsh.${fetching.failed.value ? 'retry' : 'download'}`) : '',
   }] : [
   {
     id: 'install', title: t(stale.value ? 'kinds.bring.update' : 'kinds.bring.install'), icon: iconExternal, does: help.value ? t('kinds.bring.open') : '', command: '',
