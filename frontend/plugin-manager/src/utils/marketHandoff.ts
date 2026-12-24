@@ -54,14 +54,15 @@ export function resolveHandoffRelease(
   plugin: MarketPlugin,
   versions: MarketPluginVersion[] | null,
   requestedVersion: string,
+  pinnedChannel: 'stable' | 'beta' = 'stable',
 ): ResolvedInstallPayload | null {
   if (requestedVersion && !isValidMarketVersion(requestedVersion)) return null
-  // A versioned desktop link was checked against the stable channel by the client.
+  // Desktop links pin stable. A renewed confirmation pins the previously selected channel.
   const selected = requestedVersion
     ? versions?.find(item => item.version === requestedVersion)
     : versions?.[0]
   if (selected) {
-    if (requestedVersion && selected.channel !== 'stable') return null
+    if (requestedVersion && selected.channel !== pinnedChannel) return null
     if (selected.yanked_at || !selected.package_url || !selected.package_sha256 ||
       !isValidMarketVersion(selected.version)) return null
     return {
@@ -73,7 +74,7 @@ export function resolveHandoffRelease(
       published_at: selected.created_at || plugin.latest_published_at || null,
     }
   }
-  if (requestedVersion && plugin.latest_channel !== 'stable') return null
+  if (requestedVersion && plugin.latest_channel !== pinnedChannel) return null
   if (!isValidMarketVersion(plugin.version) || (requestedVersion && plugin.version !== requestedVersion)) return null
   if (plugin.has_release && plugin.download_url && plugin.latest_package_sha256) {
     return {

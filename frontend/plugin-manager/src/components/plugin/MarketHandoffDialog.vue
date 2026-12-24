@@ -237,7 +237,9 @@ function getMarketAction(plugin: MarketPlugin): MarketPluginAction {
 }
 
 let autoCloseTimer: ReturnType<typeof setTimeout> | null = null
-let changedPlan: { pluginId: string; version: string } | null = null
+// Only a renewed confirmation carries the previously displayed release channel.
+type HandoffLookup = { pluginId: string; version: string; confirmedChannel?: 'stable' | 'beta' }
+let changedPlan: HandoffLookup | null = null
 
 function clearAutoCloseTimer(): void {
   if (autoCloseTimer !== null) {
@@ -264,7 +266,11 @@ const {
     ElMessage.warning(w('market.handoff.resultUnknown', { name }))
   },
   onPlanChanged: (context) => {
-    changedPlan = { pluginId: context.pluginId.replace(/^market-/, ''), version: context.toVersion || '' }
+    changedPlan = {
+      pluginId: context.pluginId.replace(/^market-/, ''),
+      version: context.toVersion || '',
+      confirmedChannel: context.channel ?? 'stable',
+    }
   },
   onInstalled: (hadWarnings) => {
     if (props.autoCloseOnSuccess && !hadWarnings && !installTask.detailsExpanded) {
@@ -299,7 +305,7 @@ function handleHandoffClosed(): void {
 }
 const handoffLoading = ref(false)
 const handoffError = ref('')
-const retryRequest = ref<{ pluginId: string; version: string } | null>(null)
+const retryRequest = ref<HandoffLookup | null>(null)
 const handoffTargetPlugin = ref<MarketPlugin | null>(null)
 const handoffIconFailed = ref(false)
 const handoffRelease = ref<ResolvedInstallPayload | null>(null)
@@ -402,7 +408,7 @@ const handoffDismissLabel = computed(() => (
     : w('market.handoff.cancel')
 ))
 
-async function openHandoffConfirm(request: { pluginId: string; version: string }): Promise<void> {
+async function openHandoffConfirm(request: HandoffLookup): Promise<void> {
   const seq = ++handoffRequestSeq
   handoffDialogVisible.value = true
   handoffLoading.value = true
@@ -420,7 +426,8 @@ async function openHandoffConfirm(request: { pluginId: string; version: string }
       return
     }
 
-    const preferredChannel = !request.version && userPref.channel === 'beta' ? 'beta' : 'stable'
+    const preferredChannel = request.confirmedChannel ??
+      (!request.version && userPref.channel === 'beta' ? 'beta' : 'stable')
     const revision = pluginStore.registryRevision
     const [pluginResult, preferredVersions, initialSnapshot] = await Promise.all([
       fetchMarketPluginDetailed(request.pluginId),
@@ -454,8 +461,8 @@ async function openHandoffConfirm(request: { pluginId: string; version: string }
     }
 
     let versionsForLookup: Awaited<ReturnType<typeof fetchMarketPluginVersions>> = preferredVersions
-    let matched = resolveHandoffRelease(plugin, versionsForLookup, request.version)
-    if (!matched && preferredChannel !== 'stable') {
+    let matched = resolveHandoffRelease(plugin, versionsForLookup, request.version, preferredChannel)
+    if (!matched && !request.version && preferredChannel !== 'stable') {
       versionsForLookup = await fetchMarketPluginVersions(request.pluginId, { channel: 'stable', version: request.version })
       if (seq !== handoffRequestSeq || !handoffDialogVisible.value) return
       if (!Array.isArray(versionsForLookup)) {
@@ -503,7 +510,10 @@ async function confirmHandoffInstall(): Promise<void> {
   const shown = handoffAction.value
   if (marketInstalled.stale || !shown || current.kind !== shown.kind ||
       current.currentVersion !== shown.currentVersion || current.effectiveSource !== shown.effectiveSource) {
-    await openHandoffConfirm({ pluginId: String(plugin.rawId), version: release.version })
+    await openHandoffConfirm({
+      pluginId: String(plugin.rawId), version: release.version,
+      confirmedChannel: release.channel === 'beta' ? 'beta' : 'stable',
+    })
     return
   }
   clearAutoCloseTimer()
@@ -525,7 +535,7 @@ function receiveHandoff(request: MarketHandoffRequest | null) {
     return
   }
   activeNonce = request.nonce
-  void openHandoffConfirm(request)
+  void openHandoffConfirm({ pluginId: request.pluginId, version: request.version })
 }
 
 watch(() => props.handoff, receiveHandoff, { immediate: true })

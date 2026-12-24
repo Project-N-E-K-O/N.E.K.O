@@ -77,10 +77,10 @@ vi.mock('@/api/market', () => ({
   fetchMarketPluginVersions: vi.fn(),
   isMarketAvailable: vi.fn(),
 }))
-vi.mock('@/api/marketBridge', () => ({
+vi.mock('@/api/marketBridge', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/marketBridge')>(),
   fetchBridge: vi.fn(),
   ensureBridgeToken: vi.fn(async () => 'token'),
-  readErrorCode: vi.fn(() => null),
 }))
 
 let cleanup = () => {}
@@ -282,6 +282,32 @@ describe('MarketHandoffDialog', () => {
     expect(JSON.parse(String(submissions()[0]?.[1]?.body))).toMatchObject({
       channel: 'beta', version: '0.1.0-beta', package_sha256: 'b'.repeat(64),
     })
+  })
+
+  it.each(['local', 'server'])('keeps an unversioned Beta selection during %s plan changes', async source => {
+    preference.channel = 'beta'
+    vi.mocked(fetchMarketPluginVersions).mockResolvedValue([{
+      id: 2, plugin_id: 58, version: '0.1.0-beta', channel: 'beta',
+      package_url: 'https://github.com/owner/repo/releases/download/beta/pkg.neko-plugin',
+      package_sha256: 'b'.repeat(64), payload_hash: null, is_latest: true,
+      yanked_at: null, yanked_reason: null, created_at: '2026-01-02T00:00:00Z',
+    }])
+    const { root } = mountDialog({ ...request, version: '' })
+    await flush()
+    preference.channel = 'stable'
+    vi.mocked(fetchBridge).mockImplementation(async url => url === '/market/install'
+      ? Response.json({ detail: { code: 'plugin_upgrade_plan_changed' } }, { status: 409 })
+      : Response.json({ installed: [{
+        plugin_id: 'neko_pawpilot', effective_version: '2.0.0', effective_source: 'market',
+        latest_install_source: { plugin_market_id: '58', version: '2.0.0', channel: 'stable' },
+      }] }))
+    if (source === 'local') await useMarketInstalledStore().ensureFresh({ force: true })
+    primary(root).click()
+    await flush()
+    expect(fetchMarketPluginVersions).toHaveBeenLastCalledWith('58', { channel: 'beta', version: '0.1.0-beta' })
+    expect(root.textContent).toContain('0.1.0-beta')
+    expect(vi.mocked(fetchBridge).mock.calls.filter(([url]) => url === '/market/install'))
+      .toHaveLength(source === 'local' ? 0 : 1)
   })
 
   it('requests the exact handoff release even when the current page contains newer versions', async () => {
