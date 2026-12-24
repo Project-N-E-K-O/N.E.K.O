@@ -1680,3 +1680,21 @@ async def test_a_quiet_chat_is_found_however_many_dismissed_ones_were_in_use_sin
         assert await host.ledger.get_channel_binding_by_session(gone.id) is not None
 
     assert (await host.ask_task_agent("读书会", "q", lang="zh")).session_id == quiet.id
+
+
+@pytest.mark.parametrize("over", ["the-id", "the-name"])
+async def test_a_name_that_is_how_the_id_of_another_begins_is_not_guessed(host, monkeypatch, over):
+    copy = _stand_in(host, monkeypatch)
+    by_id = await _task(host, name="old-job", title="翻译说明书")
+    said = by_id.id[:8]
+    by_name = await _task(host, name=said, title="整理周报")
+    gone, left = (by_id, by_name) if over == "the-id" else (by_name, by_id)
+    await _set(host, gone.id, last_active_at=host.ledger._clock() - 10 * DAY)
+
+    answer = await host.ask_task_agent(said, "q", lang="zh")
+
+    assert (answer.status, answer.reason) == (main_ask.CANDIDATES, "ambiguous_name")
+    assert left.id in answer.text and gone.id not in answer.text
+    assert copy.calls == [] and await _counted(host) == []
+    # By the whole id it is asked.
+    assert (await host.ask_task_agent(left.id, "q", lang="zh")).session_id == left.id

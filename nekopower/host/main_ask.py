@@ -625,9 +625,13 @@ class MainAsk:
                 (session, await self._candidate(session, bindings, shown_as, asker=asker)) for session in named
             ]
             askable = [item for _session, item in looked if isinstance(item, Candidate)]
-            if len(askable) == 1:
+            # Not so of one found by how its id begins.
+            by_name = all(item.name == target for item in named)
+            if len(askable) == 1 and (by_name or len(named) == 1):
                 return askable[0]
             if askable:
+                # Also the only one that may be asked, where what she said is a name of one and how
+                # the id of another begins: that other may be the one she means.
                 return self._candidates(askable, words, lang, "ambiguous_name")
             session, reason = looked[0]
             if reason == "other_main":
@@ -637,7 +641,7 @@ class MainAsk:
                 refused = MainAskAnswer(REFUSED, words["other_main"].format(name=shown), "other_main")
             else:
                 refused = self._refusal(session, str(reason), words)
-            if any(item.name != target for item in named):
+            if not by_name:
                 # By its id, or how that begins: this one is meant and no other.
                 return refused
             # By its name only: a title or a chat's name may be the very same, and is looked for below.
