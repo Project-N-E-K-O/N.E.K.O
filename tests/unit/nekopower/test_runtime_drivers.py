@@ -427,7 +427,7 @@ def test_every_capability_is_filled_in_for_both_shipped_runtimes_and_none_for_an
         "transcript_reason": "dsh", "preset_in_message": True, "native_tools": True, "redirect": False,
         "ephemeral_ask": False, "steer_mid_turn": False, "host_compacts": False, "images": False, "gateway": True,
         "resume": True,
-        "usage": "full", "asks_before": "every_tool", "model_route": "forwarded",
+        "usage": "full", "asks_before": "every_tool", "model_route": "forwarded", "tried": True,
     }
     # (``codex`` is a kind of the catalog: known by its name, registered or not.)
     unknown = recorded_capabilities("no-such-runtime")

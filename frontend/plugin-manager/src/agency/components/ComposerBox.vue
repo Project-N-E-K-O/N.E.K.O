@@ -31,7 +31,7 @@ import { useWords } from '../words'
  * the work, where its kind can do that. What it cannot do is not offered. `stoppable`: at work, or put down as stopped with
  * something of it left open.
  */
-const props = defineProps<{ name: string; busy: boolean; abilities: KindAbilities | null; stoppable: boolean; stopping: boolean }>()
+const props = defineProps<{ name: string; busy: boolean; abilities: KindAbilities | null; stoppable: boolean; stopping: boolean; hint?: string }>()
 const text = defineModel<string>({ required: true })
 const emit = defineEmits<{ send: [text: string, how: Say | 'start']; stop: []; typed: [] }>()
 const { t } = useWords()
@@ -39,7 +39,7 @@ const field = ref<HTMLTextAreaElement | null>(null)
 const go = ref<HTMLButtonElement | null>(null)
 const inside = ref(false)
 const way = ref<Say>('tell')
-const placeholder = computed(() => t(`composer.placeholder.${props.busy ? way.value : 'start'}`, { name: props.name }))
+const placeholder = computed(() => props.hint || t(`composer.placeholder.${props.busy ? way.value : 'start'}`, { name: props.name }))
 const ways = computed(() => [
   // One that hears nothing while it is at work gets it once it is done: said so. Nothing more is offered where it is not known what it can do.
   { id: 'tell', name: t(props.abilities?.steer_mid_turn ? 'composer.tell' : 'composer.queue'), about: t(props.abilities?.steer_mid_turn ? 'composer.tellAbout' : 'composer.queueAbout') },

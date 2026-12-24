@@ -10,6 +10,7 @@
  * later is larger, in one session and across all.
  */
 import type { BoardAsk } from '@/api/console'
+import type { OutsideEvent } from '../outside/types'
 
 // -- sessions ---------------------------------------------------------------------------------
 
@@ -39,6 +40,8 @@ export interface SessionRow {
   label: string
   title: string
   leader: boolean
+  /** It goes on in a session the user has in another program, which has what is said here as well. */
+  outside?: boolean
   project: string | null
   parent_id: string | null
   forked_from: string | null
@@ -52,6 +55,8 @@ export interface SessionRow {
   last_failed: boolean
   /** What it changed waits to be merged. */
   unlanded: boolean
+  /** The copy of the project it worked in, where that is still there for the user to see to: held back or not merged, waiting for its pull request, or kept. */
+  tree: 'held' | 'unlanded' | 'pr_open' | 'kept' | null
   archived: boolean
   last_active_at: number
   /** What it is at in a few words, or the beginning of the last thing it said. */
@@ -239,8 +244,10 @@ export interface TurnOutline {
 }
 
 /** `between`: what belongs to no turn (`turn` null), whole. */
-export interface JournalOutline { turns: TurnOutline[]; between: JournalEntry[] }
-export interface JournalPage {
+/** How often it was written anew from its beginning: only that of another program is. What was read by another count is of before. */
+export interface Counted { epoch?: number }
+export interface JournalOutline extends Counted { turns: TurnOutline[]; between: JournalEntry[] }
+export interface JournalPage extends Counted {
   /** Oldest first. */
   entries: JournalEntry[]
   /** Passed as `before` for what is older; null at the beginning. */
@@ -250,7 +257,7 @@ export interface JournalPage {
  * What has a newer row than the one asked about, whether it is new or was changed: the oldest change first. Entries of
  * one `rev` are never on two pages: asked for what is newer than `next`, the host would leave out the rest of them.
  */
-export interface JournalChanges {
+export interface JournalChanges extends Counted {
   entries: JournalEntry[]
   /** Passed as `since` for the rest; null where that is all. */
   next: number | null
@@ -297,6 +304,7 @@ export interface StreamEvents {
   item: EntryEvent
   delta: DeltaEvent
   ask: AskEvent
+  outside: OutsideEvent
   /** This connection missed something: what is shown is read anew. */
   gap: Record<string, never>
 }
@@ -317,6 +325,8 @@ export interface KindAbilities {
   usage: 'full' | 'context' | 'none'
   asks_before: 'every_tool' | 'writes_and_commands' | 'none'
   model_route: 'host' | 'forwarded' | 'own'
+  /** It was seen at work on a real computer. Of one that was not, what it asks before is only what its papers say. */
+  tried?: boolean
 }
 export interface KindListing {
   name: string

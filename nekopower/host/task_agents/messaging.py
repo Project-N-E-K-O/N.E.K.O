@@ -60,6 +60,8 @@ from .types import (
     _ends_kept,
     _ended_as,
     _not_refused,
+    _Redirect,
+    _said_instead,
     _Handed,
     _has_second_name,
     _in_builtin,
@@ -306,8 +308,11 @@ class MessagingMixin:
         number = _number(event.get("inputs"))
         if number is None:
             return
-        # Taken, so it is not refused any more.
+        # Taken, so it is not refused any more, nor told again.
         _not_refused(session, number)
+        said = session.to_tell.pop(number, None)
+        if said is not None and isinstance(said[1], _Redirect):
+            _said_instead(session, said[0])
         # And its session starts again: what waits for it is filed for without a pause.
         self._starts_failed.pop(session.session_id, None)
         if session.started_as is not None and number >= session.started_as_with:
@@ -1139,7 +1144,8 @@ class MessagingMixin:
         """Return the one session a task agent means by a name or an id; raises with what to do otherwise."""
         from config.prompts.prompts_nekopower_sessions import MESSAGE_REFUSALS
 
-        found = await self._ledger.sessions_named(name)
+        # (One the user has in another program is the user's own: a task agent does not know of it.)
+        found = [item for item in await self._ledger.sessions_named(name) if item.kind != "outside"]
         if not found:
             raise RuntimeError(MESSAGE_REFUSALS["unknown"].format(name=name))
         if len(found) > 1:

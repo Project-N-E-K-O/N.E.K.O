@@ -1,5 +1,5 @@
 <template>
-  <li class="step" :class="[`step--${tone}`, { 'is-open': open }]" :data-step="entry.type" :data-kind="entry.type === 'tool' ? entry.tool_kind : undefined" :data-state="state">
+  <li class="step" :class="[`step--${tone}`, { 'is-open': open }]" :data-step="entry.type" :data-entry="entry.id" :data-kind="entry.type === 'tool' ? entry.tool_kind : undefined" :data-state="state">
     <component
       :is="opens ? 'button' : 'div'" class="step__line" :type="opens ? 'button' : undefined" :aria-expanded="opens && !child ? open : undefined"
       @click="opens && press()"
@@ -81,7 +81,7 @@ const verb = computed(() => {
   if (entry.type === 'plan') return t('step.planned')
   if (entry.type === 'report') return t('step.reported')
   if (entry.type === 'ask') return t(entry.state === 'open' ? 'step.waitsForYou' : 'step.asked')
-  if (entry.type === 'notice') return has(`notice.${entry.code}`) ? t(`notice.${entry.code}`, entry.params) : t('notice.other')
+  if (entry.type === 'notice') return entry.code.startsWith('outside_') ? t(`outside.notice.${entry.code.slice('outside_'.length)}`) : has(`notice.${entry.code}`) ? t(`notice.${entry.code}`, entry.params) : t('notice.other')
   if (entry.state === 'denied') return t('step.denied')
   return t(`step.${entry.state === 'running' ? 'doing' : 'did'}.${entry.tool_kind}`)
 })

@@ -65,9 +65,13 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-24-neko-wording-partner-merge",
+        "2026-12-24-sticker-save-partner-merge",
+        "2026-12-24-neko-wording-main-merge",
+        "2026-12-24-partner-asked-in",
+        "2026-12-23-neko-wording",
+        "2026-12-23-acp-refused-stopped",
         "2026-12-23-acp-work-limit-main-merge",
-        "2026-12-23-long-term-sync-wipe-guard",
-        "2026-12-22-model-write-confirmation-labels-merge",
         "2026-12-22-single-line-labels-leftover-text",
         "2026-12-21-male-persona-character-terms-merge",
         "2026-12-20-role-actions-card-panel-merge",
@@ -974,12 +978,21 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-22-model-write-confirmation",
         "2026-12-22-model-write-confirmation-labels-merge",
         "2026-12-23-acp-work-limit-notice",
+        "2026-12-23-acp-work-limit-main-merge",
+        "2026-12-23-sticker-upload-notices",
+        "2026-12-23-sticker-upload-acp-merge",
+        "2026-12-23-sticker-edit-conflict",
+        "2026-12-23-sticker-vision-notice",
+        "2026-12-23-sticker-save-confirmation",
+        "2026-12-23-acp-refused-stopped",
+        "2026-12-24-sticker-save-acp-merge",
+        "2026-12-24-partner-asked-in",
+        "2026-12-23-long-term-sync-wipe-guard",
         "2026-12-23-long-term-sync-wipe-guard-merge",
         "2026-12-23-long-term-wipe-decision",
-        "2026-12-23-acp-work-limit-main-merge",
-        "2026-12-23-acp-refused-stopped",
         "2026-12-24-long-term-wipe-main-merge",
-        "2026-12-24-partner-asked-in",
+        "2026-12-24-long-term-wipe-partner-asked-in-merge",
+        "2026-12-24-neko-wording-after-partner",
     }
 )
 
@@ -992,7 +1005,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "8aa3c482a0a25623cc6f4a8baa2dab30e1aa29820a50d8dc41288db4c9b9acb1"
+LOCALE_KEY_SIGNATURE = "a2de1ee5b2620553ac1d30efaeb43b5fa9965b3721cad9c374ac8b9efec91d28"
 
 
 _BUMP_INSTRUCTIONS = (
