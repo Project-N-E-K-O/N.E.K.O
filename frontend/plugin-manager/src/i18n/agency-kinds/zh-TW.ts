@@ -71,9 +71,8 @@ const messages: KindsMessages = {
     makeDefault: '新活先交給它', isDefault: '新活先交給它',
     summon: '召喚一隻',
     addSecond: {
-      title: '再加一個帳號',
       points: ['用哪個帳號由你來選', '額度用完了，不會自動換到下一個', '有的廠商不允許用多個帳號繞開用量限制'],
-      go: '打開終端機登入', cancel: '先不加',
+      go: '打開終端機登入',
     },
   },
   partners: {
@@ -97,8 +96,8 @@ const messages: KindsMessages = {
     add: '加一個帳號',
     ways: { subscription: '登入一個帳號', subscriptionAbout: '在它自己的視窗裡登入，密碼不經過這裡', key: '用金鑰', keyAbout: '填你在那一家申請的金鑰，存好以後不再顯示' },
     name: '備註名', nameEmpty: '空著就用它的信箱', nameHint: '例如：公司的金鑰',
-    fields: { key: '金鑰', base_url: '位址', model: '模型', region: '站點' }, regions: { cn: '中國站', global: '國際站' },
-    optional: '可以不填', asItWas: '空著就不改',
+    fields: { key: '金鑰', base_url: '服務位址', model: '模型', region: '站點' }, regions: { cn: '中國站', global: '國際站' },
+    urlHint: '用別家轉發時才填', optional: '可以不填', asItWas: '空著就不改',
     keep: '加上', save: '儲存', cancel: '取消', later: '先放著', signedIn: '登好了',
     notYet: '還沒看到登入，登完再按一次',
     remove: '刪除「{name}」', removeAbout: '只刪這裡的登記，不會替你在那一家登出',
@@ -127,8 +126,9 @@ const messages: KindsMessages = {
     gone: { what: '它的帳號已經刪了', row: '帳號已經刪了', how: '可以另請一隻，把這件事交給它' },
     quota: { what: '它的帳號額度用完了', row: '帳號額度用完了', how: '可以等額度回來接著辦，也可以另請一隻，把這件事交給它' },
     which: '用的是「{account}」', back: '{when}回來', signin: '去登入', carry: '接著辦', another: '另請一隻',
+    notBackUntil: '額度還沒回來，{when}再來', notBack: '額度還沒回來，過一會兒再來', notSignedIn: '還沒登好，先去登入',
   },
-  asks: { title: '{name}想請 {partner} 來幫忙', line: '想請 {partner} 來幫忙', worker: '它會改檔案，先改在自己的那一份裡，辦完再合回來', scout: '它只看，不改檔案' },
+  asks: { title: '{name}想請 {partner} 來幫忙', line: '想請 {partner} 來幫忙', worker: '它會改檔案，先改在自己的那一份裡，辦完再合回來', scout: '它只看，不改檔案', outside: '它不在我們的沙箱裡，花的是你 {partner} 帳號上的額度' },
   came: { done: '{name}辦完了', failed: '{name}沒辦成', blocked: '{name}卡住了', cancelled: '{name}停下了' },
 }
 export default messages

@@ -71,9 +71,8 @@ const messages = {
     makeDefault: '新活先交给它', isDefault: '新活先交给它',
     summon: '召唤一只',
     addSecond: {
-      title: '再加一个账号',
       points: ['用哪个账号由你来选', '额度用完了，不会自动换到下一个', '有的厂商不允许用多个账号绕开用量限制'],
-      go: '打开终端登录', cancel: '先不加',
+      go: '打开终端登录',
     },
   },
   partners: {
@@ -98,8 +97,8 @@ const messages = {
     add: '加一个账号',
     ways: { subscription: '登录一个账号', subscriptionAbout: '在它自己的窗口里登录，密码不经过这里', key: '用密钥', keyAbout: '填你在那一家申请的密钥，存好以后不再显示' },
     name: '备注名', nameEmpty: '空着就用它的邮箱', nameHint: '比如：公司的密钥',
-    fields: { key: '密钥', base_url: '地址', model: '模型', region: '站点' }, regions: { cn: '国内站', global: '国际站' },
-    optional: '可以不填', asItWas: '空着就不改',
+    fields: { key: '密钥', base_url: '服务地址', model: '模型', region: '站点' }, regions: { cn: '国内站', global: '国际站' },
+    urlHint: '用别家转发时才填', optional: '可以不填', asItWas: '空着就不改',
     keep: '加上', save: '保存', cancel: '取消', later: '先放着', signedIn: '登好了',
     notYet: '还没看到登录，登完再按一次',
     remove: '删除「{name}」', removeAbout: '只删这里的登记，不会替你在那一家退出登录',
@@ -128,8 +127,9 @@ const messages = {
     gone: { what: '它的账号已经删了', row: '账号已经删了', how: '可以另请一只，把这件事交给它' },
     quota: { what: '它的账号额度用完了', row: '账号额度用完了', how: '可以等额度回来接着办，也可以另请一只，把这件事交给它' },
     which: '用的是「{account}」', back: '{when}回来', signin: '去登录', carry: '接着办', another: '另请一只',
+    notBackUntil: '额度还没回来，{when}再来', notBack: '额度还没回来，过一会儿再来', notSignedIn: '还没登好，先去登录',
   },
-  asks: { title: '{name}想请 {partner} 来帮忙', line: '想请 {partner} 来帮忙', worker: '它会改文件，先改在自己的那一份里，办完再合回来', scout: '它只看，不改文件' },
+  asks: { title: '{name}想请 {partner} 来帮忙', line: '想请 {partner} 来帮忙', worker: '它会改文件，先改在自己的那一份里，办完再合回来', scout: '它只看，不改文件', outside: '它不在我们的沙箱里，花的是你 {partner} 账号上的额度' },
   /** What one that was sent out came back with, by how it ended. */
   came: { done: '{name}办完了', failed: '{name}没办成', blocked: '{name}卡住了', cancelled: '{name}停下了' },
 }

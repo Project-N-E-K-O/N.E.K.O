@@ -36,6 +36,12 @@ export function spentUntil(each: KindAccount): { at: number | null } | null {
   const full = pools.flatMap((pool) => pool.meters).filter((meter) => meter.status === 'exceeded' || (meter.used_percent ?? 0) >= 100).map((meter) => meter.resets_at)
   return { at: full.length && full.every((at) => at !== null) ? Math.max(...(full as number[])) : null }
 }
+/** What stopped somebody a moment ago is used up, whatever was read of it before that; not every kind says so itself. */
+export function usedUp(each: KindAccount, { at, since }: { at: number | null; since: number }): KindAccount {
+  if ((each.quota && each.quota.read_at > since) || (at !== null && at <= Date.now() / 1000)) return each
+  const meters: Meter[] = [{ id: 'stopped', label: '', used_percent: 100, window: null, resets_at: at, status: 'exceeded' }]
+  return { ...each, quota: { read_at: since, pools: [{ id: 'stopped', label: '', state: 'exhausted', meters }] } }
+}
 export const usable = (each: KindAccount) => (each.state === 'ok' || each.state === 'unknown') && !spentUntil(each)
 /** The one to begin with: nobody works with it, and it has the most left. Where nothing is said of what is left: the one used last (`last`), or the first that is free. */
 export function bestOf(accounts: readonly KindAccount[], last?: string | null): KindAccount | null {

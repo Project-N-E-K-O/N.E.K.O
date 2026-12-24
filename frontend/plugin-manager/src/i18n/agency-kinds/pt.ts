@@ -71,9 +71,8 @@ const messages: KindsMessages = {
     makeDefault: 'Dar a ele o que é novo', isDefault: 'O que é novo vai primeiro para ele',
     summon: 'Invocar um',
     addSecond: {
-      title: 'Adicionar outra conta',
       points: ['Você escolhe qual conta usar', 'Quando uma acaba, não há troca automática', 'Alguns fabricantes não permitem usar várias contas para contornar os limites'],
-      go: 'Fazer login no terminal', cancel: 'Agora não',
+      go: 'Fazer login no terminal',
     },
   },
   partners: {
@@ -97,8 +96,8 @@ const messages: KindsMessages = {
     add: 'Adicionar uma conta',
     ways: { subscription: 'Fazer login em uma conta', subscriptionAbout: 'Na janela dele. Sua senha não passa por aqui', key: 'Usar uma chave', keyAbout: 'A que você recebeu do fornecedor. Depois de salva, não aparece mais' },
     name: 'Nome', nameEmpty: 'Vazio, usa o e-mail dela', nameHint: 'Ex.: chave do trabalho',
-    fields: { key: 'Chave', base_url: 'Endereço', model: 'Modelo', region: 'Região' }, regions: { cn: 'China', global: 'Internacional' },
-    optional: 'Opcional', asItWas: 'Vazio, fica como está',
+    fields: { key: 'Chave', base_url: 'Endereço do serviço', model: 'Modelo', region: 'Região' }, regions: { cn: 'China', global: 'Internacional' },
+    urlHint: 'Só se usar um intermediário', optional: 'Opcional', asItWas: 'Vazio, fica como está',
     keep: 'Adicionar', save: 'Salvar', cancel: 'Cancelar', later: 'Depois', signedIn: 'Já fiz login',
     notYet: 'O login ainda não apareceu. Clique de novo quando terminar',
     remove: 'Excluir “{name}”', removeAbout: 'Só sai desta lista. Não encerra sua sessão no fornecedor',
@@ -116,7 +115,7 @@ const messages: KindsMessages = {
     accounts_unreadable: 'O registro das contas está danificado e não pode ser lido',
     account_needs_login: 'É preciso fazer login de novo nesta conta',
     account_gone: 'Esta conta foi excluída',
-    account_quota: 'Esta conta está esgotada',
+    account_quota: 'A cota desta conta acabou',
     partner_unknown: 'Este tipo não está mais aqui',
     partners_child: 'Foi outro familiar que o chamou, ele não pode chamar mais ninguém',
     partners_archived: 'Ele está guardado, não pode chamar ninguém',
@@ -125,10 +124,11 @@ const messages: KindsMessages = {
   stuck: {
     login: { what: 'É preciso fazer login de novo na conta dele', row: 'Falta login na conta', how: 'Faça login e volte para continuar' },
     gone: { what: 'A conta dele foi excluída', row: 'Conta excluída', how: 'Você pode invocar outro e passar isto para ele' },
-    quota: { what: 'A conta dele está esgotada', row: 'Conta esgotada', how: 'Você pode esperar ela voltar e continuar, ou invocar outro e passar isto para ele' },
+    quota: { what: 'A cota da conta dele acabou', row: 'Cota da conta esgotada', how: 'Você pode esperar a cota voltar e continuar, ou invocar outro e passar isto para ele' },
     which: 'Usa “{account}”', back: 'volta {when}', signin: 'Fazer login', carry: 'Continuar', another: 'Invocar outro',
+    notBackUntil: 'A cota ainda não voltou. Tente {when}', notBack: 'A cota ainda não voltou. Tente daqui a pouco', notSignedIn: 'O login ainda não foi feito. Faça login primeiro',
   },
-  asks: { title: '{name} quer pedir ajuda a {partner}', line: 'Quer pedir ajuda a {partner}', worker: 'Ele altera arquivos: primeiro na própria cópia, e no fim tudo volta', scout: 'Ele só olha, não altera arquivos' },
+  asks: { title: '{name} quer pedir ajuda a {partner}', line: 'Quer pedir ajuda a {partner}', worker: 'Ele altera arquivos: primeiro na própria cópia, e no fim tudo volta', scout: 'Ele só olha, não altera arquivos', outside: 'Ele fica fora da nossa área isolada e gasta a cota da sua conta {partner}' },
   came: { done: '{name} terminou', failed: '{name} não conseguiu', blocked: '{name} travou', cancelled: '{name} parou' },
 }
 export default messages

@@ -14,6 +14,7 @@ import sessions from '../fixtures/sessions.json'
 import AccountList from '../kindpage/AccountList.vue'
 import KindPage from '../kindpage/KindPage.vue'
 import PartnerDrawer from '../partners/PartnerDrawer.vue'
+import type { Handing } from '../store'
 import { provideWords } from '../words'
 import { bestOf, spentUntil } from './accounts'
 import type { KindAccount } from './accounts'
@@ -26,7 +27,7 @@ import SummonScreen from './SummonScreen.vue'
 
 const router = vi.hoisted(() => ({ push: vi.fn(), query: {} as Record<string, string> }))
 const loadSessions = vi.hoisted(() => vi.fn(async () => true))
-const held = vi.hoisted(() => ({ handing: null as null | { session: string; text: string; workdir: string }, drafts: {} as Record<string, string> }))
+const held = vi.hoisted(() => ({ handing: null as null | Handing, drafts: {} as Record<string, string> }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: router.push }), useRoute: () => ({ query: router.query }) }))
 vi.mock('../store', () => ({ useAgencyStore: () => Object.assign(held, { loadSessions }) }))
 vi.mock('../journal/client', () => ({ startCommission: vi.fn(async () => ({ commission_id: 'c' })) }))
@@ -216,8 +217,18 @@ describe('summoning one', () => {
   })
 })
 
+describe('what she says of the accounts', () => {
+  it('has the names stand out', async () => {
+    router.query = { kind: 'codex' }
+    show(SummonScreen)
+    await settle()
+    expect([...document.querySelectorAll('.nk-guide__say strong')].map((each) => each.textContent)).toEqual(['原来那个', '审稿猫', '公司那个号'])
+    expect(at('her-word')!.textContent!.trim()).toBe('原来那个有审稿猫在用，这次用公司那个号吧')
+  })
+})
+
 describe('summoning another to take something over', () => {
-  const handing = () => { router.query = { kind: 'codex', hand: 's-old' }; held.handing = { session: 's-old', text: '把总表按重量排一下', workdir: 'D:/搬家' } }
+  const handing = () => { router.query = { kind: 'codex', hand: 's-old' }; held.handing = { session: 's-old', kind: 'codex', text: '把总表按重量排一下', workdir: 'D:/搬家', spent: null } }
   const filled = async () => { await press('summon-take'); await type('summon-name', '接手的') }
   it('gives it what the other could not go on with, in the same folder', async () => {
     handing()
@@ -231,6 +242,36 @@ describe('summoning another to take something over', () => {
     expect(startCommission).toHaveBeenCalledWith('s-new', '把总表按重量排一下')
     expect(held.handing).toBeNull()
     expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
+  })
+  it('leaves the sign-in to the user, and never takes the one that was just used up', async () => {
+    handing()
+    // What was read of it before it stopped still has something left in it.
+    held.handing!.spent = { id: 'acc_work', at: Date.now() / 1000 + 3 * 3600, since: Date.now() / 1000 }
+    show(SummonScreen)
+    await settle()
+    const used = document.querySelector<HTMLButtonElement>('[data-account="acc_work"]')!
+    expect(used.disabled).toBe(true)
+    expect(used.textContent).toContain('用完了，3 小时后回来')
+    expect(document.querySelector('[data-account="own"]')!.getAttribute('aria-checked')).toBe('true')
+    unmount!()
+    // Of another kind it says nothing, though the sign-in there goes by the same id.
+    held.handing!.spent!.id = 'own'
+    router.query = { kind: 'claude-code', hand: 's-old' }
+    show(SummonScreen)
+    await settle()
+    expect(document.querySelector<HTMLButtonElement>('[data-account="own"]')!.disabled).toBe(false)
+  })
+  it('goes no further with a kind of which nothing can be used now', async () => {
+    handing()
+    held.handing!.spent = { id: 'own', at: null, since: Date.now() / 1000 }
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [ACCOUNTS.codex![0]!], default: 'own' })
+    show(SummonScreen)
+    await settle()
+    // The only one, and it is shown all the same: it is why.
+    expect(document.querySelector('[data-account="own"]')!.textContent).toContain('用完了')
+    expect((at('summon-take') as HTMLButtonElement).disabled).toBe(true)
+    await choose('builtin')
+    expect((at('summon-take') as HTMLButtonElement).disabled).toBe(false)
   })
   it('keeps it in the input of the new one where it could not be given', async () => {
     handing()

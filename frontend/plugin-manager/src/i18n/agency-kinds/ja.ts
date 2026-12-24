@@ -71,9 +71,8 @@ const messages: KindsMessages = {
     makeDefault: '新しい仕事を先に任せる', isDefault: '新しい仕事はまずこの子へ',
     summon: '一匹召喚',
     addSecond: {
-      title: 'アカウントをもうひとつ追加',
       points: ['どのアカウントを使うかはあなたが選びます', '使い切っても、自動では切り替わりません', '複数のアカウントで上限を避けることを認めていない会社もあります'],
-      go: 'ターミナルでログイン', cancel: 'やめておく',
+      go: 'ターミナルでログイン',
     },
   },
   partners: {
@@ -97,8 +96,8 @@ const messages: KindsMessages = {
     add: 'アカウントを追加',
     ways: { subscription: 'アカウントにログイン', subscriptionAbout: '専用のウィンドウでログイン。パスワードはここを通りません', key: 'キーを使う', keyAbout: '提供元で取得したキーを入れます。保存後は表示されません' },
     name: '名前', nameEmpty: '空欄ならメールアドレスになります', nameHint: '例：会社のキー',
-    fields: { key: 'キー', base_url: 'アドレス', model: 'モデル', region: '地域' }, regions: { cn: '中国版', global: '国際版' },
-    optional: '省略できます', asItWas: '空欄なら変わりません',
+    fields: { key: 'キー', base_url: '接続先', model: 'モデル', region: '地域' }, regions: { cn: '中国版', global: '国際版' },
+    urlHint: '中継サービスを使うときだけ', optional: '省略できます', asItWas: '空欄なら変わりません',
     keep: '追加', save: '保存', cancel: 'キャンセル', later: 'あとで', signedIn: 'ログインしました',
     notYet: 'まだログインが確認できません。終わったらもう一度押してください',
     remove: '「{name}」を削除', removeAbout: 'ここの登録だけを消します。提供元からはログアウトしません',
@@ -116,7 +115,7 @@ const messages: KindsMessages = {
     accounts_unreadable: 'アカウントの記録が壊れていて読めません',
     account_needs_login: 'このアカウントは再ログインが必要です',
     account_gone: 'このアカウントは削除されました',
-    account_quota: 'このアカウントは使い切りました',
+    account_quota: 'このアカウントの利用枠は使い切りました',
     partner_unknown: 'この種類はもうありません',
     partners_child: 'ほかの使い魔が呼んだ子なので、さらに呼ぶことはできません',
     partners_archived: 'しまってあるので、ほかの子を呼べません',
@@ -125,10 +124,11 @@ const messages: KindsMessages = {
   stuck: {
     login: { what: 'アカウントの再ログインが必要です', row: '再ログインが必要', how: 'ログインしたら、戻って続けられます' },
     gone: { what: '使っていたアカウントが削除されました', row: 'アカウントが削除済み', how: '別の子を呼んで、この用事を任せられます' },
-    quota: { what: 'アカウントを使い切りました', row: 'アカウントを使い切り', how: '戻るのを待って続けるか、別の子を呼んでこの用事を任せられます' },
+    quota: { what: 'アカウントの利用枠を使い切りました', row: '利用枠を使い切り', how: '利用枠が戻るのを待って続けるか、別の子を呼んでこの用事を任せられます' },
     which: '使っているのは「{account}」', back: '{when}に戻ります', signin: 'ログインする', carry: '続ける', another: '別の子を呼ぶ',
+    notBackUntil: '利用枠はまだ戻っていません。{when}にどうぞ', notBack: '利用枠はまだ戻っていません。少し待ってからどうぞ', notSignedIn: 'まだログインしていません。先にログインしてください',
   },
-  asks: { title: '{name}が {partner} に手伝ってもらいたいそうです', line: '{partner} に手伝ってもらいたいそうです', worker: 'ファイルを変更します。まず自分用のコピーで作業し、終わったら元に戻します', scout: '見るだけで、ファイルは変更しません' },
+  asks: { title: '{name}が {partner} に手伝ってもらいたいそうです', line: '{partner} に手伝ってもらいたいそうです', worker: 'ファイルを変更します。まず自分用のコピーで作業し、終わったら元に戻します', scout: '見るだけで、ファイルは変更しません', outside: 'サンドボックスの外で動き、あなたの {partner} アカウントの利用枠を使います' },
   came: { done: '{name}が終わりました', failed: '{name}はうまくいきませんでした', blocked: '{name}が止まっています', cancelled: '{name}は中止しました' },
 }
 export default messages

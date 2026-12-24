@@ -71,9 +71,8 @@ const messages: KindsMessages = {
     makeDefault: '새 일을 먼저 맡기기', isDefault: '새 일은 먼저 이 아이에게',
     summon: '한 마리 소환',
     addSecond: {
-      title: '계정 하나 더 추가',
       points: ['어떤 계정을 쓸지는 직접 골라요', '다 써도 다음 계정으로 자동으로 바뀌지 않아요', '여러 계정으로 한도를 피하는 걸 허용하지 않는 회사도 있어요'],
-      go: '터미널에서 로그인', cancel: '나중에',
+      go: '터미널에서 로그인',
     },
   },
   partners: {
@@ -97,8 +96,8 @@ const messages: KindsMessages = {
     add: '계정 추가',
     ways: { subscription: '계정에 로그인', subscriptionAbout: '전용 창에서 로그인해요. 비밀번호는 여기를 거치지 않아요', key: '키 사용', keyAbout: '제공사에서 받은 키를 넣어요. 저장한 뒤에는 보이지 않아요' },
     name: '이름', nameEmpty: '비워 두면 이메일을 써요', nameHint: '예: 회사 키',
-    fields: { key: '키', base_url: '주소', model: '모델', region: '지역' }, regions: { cn: '중국', global: '국제' },
-    optional: '비워 둬도 돼요', asItWas: '비워 두면 그대로예요',
+    fields: { key: '키', base_url: '서비스 주소', model: '모델', region: '지역' }, regions: { cn: '중국', global: '국제' },
+    urlHint: '다른 곳을 거칠 때만', optional: '비워 둬도 돼요', asItWas: '비워 두면 그대로예요',
     keep: '추가', save: '저장', cancel: '취소', later: '나중에', signedIn: '로그인했어요',
     notYet: '아직 로그인이 안 보여요. 끝나면 다시 눌러 주세요',
     remove: '“{name}” 삭제', removeAbout: '여기 등록만 지워요. 제공사에서 로그아웃하지는 않아요',
@@ -116,7 +115,7 @@ const messages: KindsMessages = {
     accounts_unreadable: '계정 기록이 망가져서 읽을 수 없어요',
     account_needs_login: '이 계정은 다시 로그인해야 해요',
     account_gone: '이 계정은 삭제됐어요',
-    account_quota: '이 계정은 다 썼어요',
+    account_quota: '이 계정의 사용 한도를 다 썼어요',
     partner_unknown: '이 종류는 이제 없어요',
     partners_child: '다른 사역마가 부른 아이라 또 부를 수 없어요',
     partners_archived: '넣어 둔 아이라 다른 아이를 부를 수 없어요',
@@ -125,10 +124,11 @@ const messages: KindsMessages = {
   stuck: {
     login: { what: '계정에 다시 로그인해야 해요', row: '계정 로그인 필요', how: '로그인한 뒤 돌아와서 이어 가면 돼요' },
     gone: { what: '쓰던 계정이 삭제됐어요', row: '계정이 삭제됨', how: '다른 아이를 불러 이 일을 맡길 수 있어요' },
-    quota: { what: '계정을 다 썼어요', row: '계정을 다 씀', how: '돌아올 때까지 기다렸다 이어 가거나, 다른 아이를 불러 이 일을 맡길 수 있어요' },
+    quota: { what: '계정 사용 한도를 다 썼어요', row: '사용 한도를 다 씀', how: '한도가 돌아올 때까지 기다렸다 이어 가거나, 다른 아이를 불러 이 일을 맡길 수 있어요' },
     which: '“{account}” 사용 중', back: '{when} 돌아와요', signin: '로그인하기', carry: '이어서 하기', another: '다른 아이 부르기',
+    notBackUntil: '한도가 아직 안 돌아왔어요. {when} 다시 와 주세요', notBack: '한도가 아직 안 돌아왔어요. 잠시 뒤에 다시 와 주세요', notSignedIn: '아직 로그인하지 않았어요. 먼저 로그인해 주세요',
   },
-  asks: { title: '{name}: {partner}에게 도움을 청하고 싶대요', line: '{partner}에게 도움을 청하고 싶대요', worker: '파일을 바꿔요. 먼저 자기 사본에서 바꾸고, 끝나면 합쳐요', scout: '보기만 하고 파일은 바꾸지 않아요' },
+  asks: { title: '{name}: {partner}에게 도움을 청하고 싶대요', line: '{partner}에게 도움을 청하고 싶대요', worker: '파일을 바꿔요. 먼저 자기 사본에서 바꾸고, 끝나면 합쳐요', scout: '보기만 하고 파일은 바꾸지 않아요', outside: '우리 샌드박스 밖에서 움직이고, {partner} 계정의 한도를 써요' },
   came: { done: '{name}: 끝냈어요', failed: '{name}: 해내지 못했어요', blocked: '{name}: 막혔어요', cancelled: '{name}: 멈췄어요' },
 }
 export default messages

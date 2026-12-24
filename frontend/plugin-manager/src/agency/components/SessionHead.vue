@@ -4,7 +4,7 @@
       <template v-if="row.project"><span class="head__crumb">{{ row.project }}</span><NekoIcon :icon="iconChevRight" class="head__sep" /></template>
       <h1 class="head__title">{{ row.name }}</h1>
       <span class="head__kind" :style="{ color: kind.tag ? kindColor(row.runtime) : undefined }">{{ kind.short ?? t('kind.house') }}<template v-if="account"> · {{ account }}</template></span>
-      <span class="head__state"><span>{{ t(isStuck(row) ? 'status.stuck' : `status.${status}`) }}</span><span v-if="since" class="nk-num">{{ since }}</span></span>
+      <span class="head__state"><span :class="{ 'is-stuck': isStuck(row) }">{{ t(isStuck(row) ? 'status.stuck' : `status.${status}`) }}</span><span v-if="since" class="nk-num">{{ since }}</span></span>
     </template>
     <span class="head__tools">
       <ActionMenu v-if="row" :items="menu" :label="t('shell.more')" testid="session-more" @select="emit('menu', $event)" />
@@ -54,6 +54,7 @@ const menu = computed(() => [{ id: 'partners', label: t('kinds.partners.entry'),
 .head__title { flex: 0 1 auto; min-width: 4em; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink); font: var(--nk-fw-title-strong) var(--nk-fs-xl)/1.4 var(--nk-font-display); letter-spacing: calc(var(--nk-ls) * .12em); }
 .head__kind { flex: none; margin-inline-start: 2px; color: var(--nk-ink-2); font: 400 12px/1 var(--nk-font-mono); letter-spacing: 0; }
 .head__state { display: inline-flex; flex: 0 1000 auto; align-items: baseline; gap: 8px; min-width: 0; margin-inline-start: 8px; overflow: hidden; white-space: nowrap; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: calc(var(--nk-ls) * .06em); }
+.head__state .is-stuck { color: var(--nk-warn); font-weight: 600; }
 .head__state .nk-num { font-size: 13px; }
 .head__tools { display: flex; flex: none; align-items: center; gap: 6px; margin-inline-start: auto; -webkit-app-region: no-drag; }
 .head__gap { width: 1px; height: 16px; margin: 0 6px; background: var(--nk-line); }

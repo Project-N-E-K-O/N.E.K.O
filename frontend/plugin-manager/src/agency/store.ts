@@ -32,6 +32,8 @@ const HOUSE: KindAbilities = {
   steer_mid_turn: true, host_compacts: true, images: true, resume: true, usage: 'full', asks_before: 'every_tool', model_route: 'host',
 }
 
+/** Something to do that another is to take over; `kind`: what the one before was. `spent`: the sign-in it used up, until `at` where that is known, as was found out at `since`. */
+export interface Handing { session: string; kind: string; text: string; workdir: string; spent: { id: string; at: number | null; since: number } | null }
 export type Say = 'tell' | 'redirect' | 'aside'
 /** Something the user said that is not among the entries yet. */
 export interface Sent { id: number; session: string; text: string; how: Say | 'start'; state: 'going' | 'there' | 'failed'; after: number; failure?: unknown }
@@ -47,7 +49,7 @@ export const useAgencyStore = defineStore('agency', () => {
   /** Kinds in which the user has more than one sign-in: only there is it said with which one a familiar works. */
   const several = shallowReactive(new Set<string>())
   /** Something to do that another familiar is to take over, on its way to the page where that one is summoned. It stays in this window. */
-  const handing = shallowRef<{ session: string; text: string; workdir: string } | null>(null)
+  const handing = shallowRef<Handing | null>(null)
   const journal = shallowRef<Journal | null>(null)
   /** Those answered a moment ago, kept among the waiting for that moment. */
   const held = shallowReactive(new Set<string>())

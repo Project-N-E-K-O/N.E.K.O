@@ -18,14 +18,15 @@
     </ul>
     <!-- What went wrong, why, and what can be done about it. -->
     <div v-if="trouble" class="trouble" :data-trouble="trouble.kind" data-testid="turn-trouble">
-      <strong>{{ trouble.what }}</strong>
-      <p v-if="trouble.why">{{ trouble.why }}</p>
+      <strong><span v-if="trouble.kind !== 'stopped'" class="nk-fam__mark nk-fam__mark--bad trouble__mark" aria-hidden="true"><NekoIcon :icon="iconExclaim" class="nk-icon--bold" /></span>{{ trouble.what }}</strong>
+      <p v-if="trouble.why"><SaidText :text="trouble.why" /></p>
       <p v-if="trouble.how">{{ trouble.how }}</p>
       <div v-if="latest && !row.archived && trouble.acts.length" class="trouble__acts">
         <button v-for="one in trouble.acts" :key="one.id" type="button" class="nk-btn nk-btn--sm" :class="one.main ? 'nk-btn--primary' : 'nk-btn--secondary'" :disabled="busy" :data-testid="`trouble-${one.id}`" @click="act(one.id)">
           <span>{{ one.word }}</span>
         </button>
         <span v-if="said" class="trouble__said" role="status">{{ said }}</span>
+        <span v-else-if="wait" class="trouble__wait" role="status" data-testid="trouble-wait">{{ wait }}</span>
       </div>
     </div>
   </div>
@@ -35,18 +36,21 @@
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { iconFile, iconGift } from 'virtual:neko-icons'
+import { iconExclaim, iconFile, iconGift } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { getCommissionArtifactContentUrl } from '@/api/console'
 import { describeConsoleError, formatBytes } from '@/components/power/powerFormat'
 import { handleExternalLinkClick } from '@/utils/openExternal'
+import SaidText from './SaidText.vue'
 import { useBuiltin } from '../journal/client'
 import type { TurnView } from '../journal/turns'
 import type { SessionRow } from '../journal/types'
 import { kindOf } from '../kinds'
 import { accountStop } from '../sessions/status'
 import { useAgencyStore } from '../store'
-import { backWords, signInName } from '../summon/accounts'
+import { strong } from '../strong'
+import { backWords, signInName, spentUntil } from '../summon/accounts'
+import { checkAccount } from '../summon/client'
 import { useWords } from '../words'
 
 /** What came of a turn: the files it changed, what it handed over; and a word on one that did not get done. */
@@ -78,15 +82,21 @@ interface Trouble { kind: string; what: string; why: string; how: string; acts: 
  * Its sign-in stands in the way: what of it, and the ways on. All of them are the user's to take, and
  * none stands out where another sign-in would do: we never change to one, nor say that it is what to do.
  */
-function ofAccount(): Trouble | null {
+const stopped = computed(() => {
   const from = stuck.value ?? (props.view.end === 'blocked' ? props.view : null)
   const stop = accountStop(from?.code)
-  if (!from || !stop) return null
+  return from && stop ? { stop, kind: stuck.value?.wanted ?? props.row.runtime, account: from.account ?? null, back: from.resets_at ?? null } : null
+})
+const isAhead = (at: number | null): at is number => at !== null && at > Date.now() / 1000
+function ofAccount(): Trouble | null {
+  const from = stopped.value
+  if (!from) return null
+  const { stop } = from
   const which = from.account && stop !== 'gone' ? t('kinds.stuck.which', { account: signInName(from.account, words) }) : ''
-  const back = stop === 'quota' && from.resets_at && from.resets_at > Date.now() / 1000 ? t('kinds.stuck.back', { when: backWords(from.resets_at, words) }) : ''
+  const back = stop === 'quota' && isAhead(from.back) ? strong(t('kinds.stuck.back', { when: backWords(from.back, words) })) : ''
   const carry = asked.value && stop !== 'gone' ? [{ id: 'act' as const, word: t('kinds.stuck.carry') }] : []
   // One that another sent out is that one's to give to somebody else.
-  const another = asked.value && !props.row.parent_id ? [{ id: 'another' as const, word: t('kinds.stuck.another') }] : []
+  const another = asked.value && !props.row.parent_id ? [{ id: 'another' as const, word: t('kinds.stuck.another'), main: stop === 'gone' }] : []
   return {
     kind: 'account', what: t(`kinds.stuck.${stop}.what`), why: [which, back].filter(Boolean).join(' · '), how: t(`kinds.stuck.${stop}.how`),
     acts: stop === 'login' ? [{ id: 'signin', word: t('kinds.stuck.signin'), main: true }, ...carry] : [...carry, ...another],
@@ -110,17 +120,34 @@ const trouble = computed((): Trouble | null => {
 })
 const busy = ref(false)
 const said = ref('')
+/** What is being waited for, where carrying on now would only end as it did. */
+const wait = ref('')
+/** Its program is asked first, which uses nothing up: the user may have signed in meanwhile, or there may be something left again before its time. */
+async function stillStopped(): Promise<string> {
+  const { stop, kind, account, back } = stopped.value!
+  const read = account ? await checkAccount(kind, account.id).then((answer) => answer.account, () => null) : null
+  if (stop === 'login') return read && read.state !== 'ok' && read.state !== 'unknown' ? t('kinds.stuck.notSignedIn') : ''
+  const spent = read && spentUntil(read)
+  // What was read before it stopped says nothing of now.
+  if (read?.quota && !spent && read.quota.read_at > props.view.at) return ''
+  const at = spent?.at ?? back
+  if (isAhead(at)) return t('kinds.stuck.notBackUntil', { when: backWords(at, words) })
+  return spent && at === null ? t('kinds.stuck.notBack') : ''
+}
 async function act(what: Trouble['acts'][number]['id']) {
   if (busy.value) return
   const { row } = props
-  if (what === 'signin') return void router.push({ name: 'AgencyKind', params: { kind: stuck.value?.wanted ?? row.runtime } })
+  if (what === 'signin') return void router.push({ name: 'AgencyKind', params: { kind: stopped.value!.kind } })
   if (what === 'another') {
-    store.handing = { session: row.id, text: asked.value, workdir: row.workdir ?? '' }
-    return void router.push({ name: 'AgencySummon', query: { kind: row.runtime, hand: row.id } })
+    const { kind, stop, account, back } = stopped.value!
+    store.handing = { session: row.id, kind, text: asked.value, workdir: row.workdir ?? '', spent: stop === 'quota' && account ? { id: account.id, at: back, since: props.view.at } : null }
+    return void router.push({ name: 'AgencySummon', query: { kind, hand: row.id } })
   }
   busy.value = true
   said.value = ''
+  wait.value = ''
   try {
+    if (stopped.value && (wait.value = await stillStopped())) return
     if (trouble.value?.kind === 'stuck') {
       await useBuiltin(props.view.commission ?? '')
       if (!store.live) await store.loadSessions()
@@ -148,10 +175,12 @@ async function act(what: Trouble['acts'][number]['id']) {
 .textlink { padding: 0; border: 0; background: none; cursor: pointer; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .textlink:hover { color: var(--nk-hover-ink); text-decoration: underline; text-underline-offset: 3px; }
 .trouble { display: grid; justify-items: start; row-gap: 4px; padding: 14px 18px 16px; border-radius: var(--nk-r-card); background: var(--nk-card); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); }
-.trouble strong { color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
+.trouble > strong { display: flex; align-items: center; gap: 9px; color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
 .trouble p { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
 .trouble__acts { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+.trouble__mark { position: static; flex: none; }
+.trouble__wait { color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .trouble__said { color: var(--nk-danger); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .trouble[data-trouble="stopped"] { padding: 0; background: none; box-shadow: none; }
-.trouble[data-trouble="stopped"] strong { color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.trouble[data-trouble="stopped"] > strong { color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 </style>

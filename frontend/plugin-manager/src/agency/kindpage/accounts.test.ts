@@ -42,7 +42,9 @@ const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${
 const line = (id: string) => document.querySelector<HTMLElement>(`.alist__row[data-account="${id}"]`)
 const settle = async () => { for (let round = 0; round < 14; round += 1) await Promise.resolve(); await nextTick(); await nextTick() }
 async function press(id: string) { at(id)!.click(); await settle() }
-const go = async () => { document.querySelector<HTMLFormElement>('form.desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await settle() }
+const go = () => press('account-go')
+/** What an Enter in a field comes to. */
+const enter = async () => { document.querySelector<HTMLFormElement>('form.desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await settle() }
 async function type(field: string, text: string) {
   const input = document.querySelector<HTMLInputElement>(`.desk__field[data-field="${field}"] input`)!
   input.value = text
@@ -72,6 +74,9 @@ describe('adding a sign-in', () => {
     await press('account-add')
     expect(at('account-second')!.textContent).toContain('没有任何办法保证账号不被封')
     await type('name', ' 家里的 ')
+    // What was said there is agreed to with the button, not with an Enter that was meant for the field.
+    await enter()
+    expect(addSignIn).not.toHaveBeenCalled()
     await go()
     expect(addSignIn).toHaveBeenCalledWith('codex', '家里的', true)
     await closed()
@@ -110,8 +115,12 @@ describe('adding a sign-in', () => {
     vi.mocked(addKey).mockResolvedValue({ account: made({ login: 'key', state: 'unknown', can: { rename: true, sign_in: true, delete: true, check: false } }) })
     await show('claude-code')
     await press('account-add')
+    const title = document.querySelector('.el-dialog__title')!.textContent
     document.querySelector<HTMLElement>('[data-way="key"]')!.click()
     await settle()
+    expect(document.querySelector('.el-dialog__title')!.textContent).toBe(title)
+    // It is covered as it is typed.
+    expect(document.querySelector<HTMLInputElement>('.desk__field[data-field="key"] input')!.type).toBe('password')
     expect([...document.querySelectorAll<HTMLElement>('.desk__field')].map((one) => one.dataset.field)).toEqual(['key', 'base_url', 'model', 'name'])
     expect(at('account-second')).toBeNull()
     expect((at('account-go') as HTMLButtonElement).disabled).toBe(true)
@@ -181,7 +190,7 @@ describe('looking after one', () => {
     vi.mocked(renameAccount).mockResolvedValue({ account: made({ name: '改过的' }) })
     await choose('acc_new', '改备注名')
     await type('name', '改过的')
-    await go()
+    await enter()
     expect(renameAccount).toHaveBeenCalledWith('codex', 'acc_new', '改过的')
     late({ accounts: [ACCOUNTS.codex![0]!, made({ name: '旧的' })], default: 'own' })
     await settle()
@@ -204,6 +213,9 @@ describe('looking after one', () => {
     expect(removeAccount).not.toHaveBeenCalled()
     expect(dialog()!.textContent).toContain('删除「公司那个号」')
     expect(dialog()!.textContent).toContain('审稿猫、军师猫在用它')
+    expect([...document.querySelectorAll('.desk strong')].map((each) => each.textContent)).toEqual(['审稿猫', '军师猫'])
+    await enter()
+    expect(removeAccount).not.toHaveBeenCalled()
     await go()
     expect(removeAccount).toHaveBeenCalledWith('codex', 'acc_work')
     expect(line('acc_work')).toBeNull()

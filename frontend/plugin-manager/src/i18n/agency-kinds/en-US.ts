@@ -71,9 +71,8 @@ const messages: KindsMessages = {
     makeDefault: 'Give it new work first', isDefault: 'New work goes to it first',
     summon: 'Summon one',
     addSecond: {
-      title: 'Add another account',
       points: ['You choose which account is used', 'When one is used up, it is not switched for you', 'Some makers do not allow several accounts as a way around their limits'],
-      go: 'Sign in in a terminal', cancel: 'Not now',
+      go: 'Sign in in a terminal',
     },
   },
   partners: {
@@ -97,8 +96,8 @@ const messages: KindsMessages = {
     add: 'Add an account',
     ways: { subscription: 'Sign in to an account', subscriptionAbout: 'In its own window. Your password never comes here', key: 'Use a key', keyAbout: 'One you got from its maker. It is not shown again once saved' },
     name: 'Name', nameEmpty: 'Left empty, its email is used', nameHint: 'Say, the work key',
-    fields: { key: 'Key', base_url: 'Address', model: 'Model', region: 'Region' }, regions: { cn: 'China', global: 'International' },
-    optional: 'Optional', asItWas: 'Left empty, it stays as it is',
+    fields: { key: 'Key', base_url: 'Service address', model: 'Model', region: 'Region' }, regions: { cn: 'China', global: 'International' },
+    urlHint: 'Only if you go through another service', optional: 'Optional', asItWas: 'Left empty, it stays as it is',
     keep: 'Add', save: 'Save', cancel: 'Cancel', later: 'Later', signedIn: 'Signed in',
     notYet: 'No sign-in seen yet. Press again when you are done',
     remove: 'Remove “{name}”', removeAbout: 'Only takes it off this list. You stay signed in with its maker',
@@ -116,7 +115,7 @@ const messages: KindsMessages = {
     accounts_unreadable: 'The record of the accounts is damaged and cannot be read',
     account_needs_login: 'This account has to be signed in to again',
     account_gone: 'This account was removed',
-    account_quota: 'This account is used up',
+    account_quota: 'This account has no quota left',
     partner_unknown: 'This kind is not here any more',
     partners_child: 'Another familiar called it in, so it cannot call in others',
     partners_archived: 'It is put away, so it cannot call in others',
@@ -125,10 +124,11 @@ const messages: KindsMessages = {
   stuck: {
     login: { what: 'Its account has to be signed in to again', row: 'Account needs sign-in', how: 'Sign in, then come back and carry on' },
     gone: { what: 'Its account was removed', row: 'Account was removed', how: 'You can summon another one and hand this over' },
-    quota: { what: 'Its account is used up', row: 'Account is used up', how: 'You can wait until it is back and carry on, or summon another one and hand this over' },
+    quota: { what: 'Its account has no quota left', row: 'No quota left', how: 'You can wait until the quota is back and carry on, or summon another one and hand this over' },
     which: 'It uses “{account}”', back: 'back {when}', signin: 'Sign in', carry: 'Carry on', another: 'Summon another',
+    notBackUntil: 'The quota is not back yet. Try again {when}', notBack: 'The quota is not back yet. Try again in a while', notSignedIn: 'Not signed in yet. Sign in first',
   },
-  asks: { title: '{name} wants to call in {partner}', line: 'Wants to call in {partner}', worker: 'It changes files: in a copy of its own first, merged back when it is done', scout: 'It only looks. It changes no files' },
+  asks: { title: '{name} wants to call in {partner}', line: 'Wants to call in {partner}', worker: 'It changes files: in a copy of its own first, merged back when it is done', scout: 'It only looks. It changes no files', outside: 'It is not in our sandbox, and it uses the quota of your {partner} account' },
   came: { done: '{name} is done', failed: '{name} did not manage it', blocked: '{name} is stuck', cancelled: '{name} was stopped' },
 }
 export default messages

@@ -33,8 +33,9 @@ import KindFigure from '../components/KindFigure.vue'
 import { startCommission } from '../journal/client'
 import { kindOf } from '../kinds'
 import { useAgencyStore } from '../store'
+import { strong } from '../strong'
 import { useWords } from '../words'
-import { accountName, bestOf, usable, useAccounts } from './accounts'
+import { accountName, bestOf, usable, usedUp, useAccounts } from './accounts'
 import type { KindAccount } from './accounts'
 import BringIn from './BringIn.vue'
 import { aboutOf } from './catalog'
@@ -64,7 +65,8 @@ const form = reactive({ about: hand?.text ?? '', name: '', title: '', preset: 'g
 const row = computed(() => rows.value.find((each) => each.name === chosen.value) ?? rows.value[0])
 const kind = computed(() => kindOf(row.value?.name ?? 'builtin'))
 const state = computed(() => (row.value ? stateOf(row.value) : 'house'))
-const { accounts, last } = useAccounts(computed(() => (row.value?.accounts ? row.value.name : null)))
+const { accounts: listed, last } = useAccounts(computed(() => (row.value?.accounts ? row.value.name : null)))
+const accounts = computed(() => (hand?.spent && row.value?.name === hand.kind ? listed.value.map((each) => (each.id === hand.spent!.id ? usedUp(each, hand.spent!) : each)) : listed.value))
 // Read again while one is signed in to: what was picked stays picked as long as it can be.
 watch(accounts, (now) => { if (!now.some((each) => each.id === account.value && usable(each))) account.value = bestOf(now, last.value)?.id ?? null })
 const using = computed(() => { const one = accounts.value.find((each) => each.id === account.value); return one && accounts.value.length > 1 ? accountName(one, words) : '' })
@@ -79,7 +81,10 @@ void listKinds().then((view) => {
 const choose = (name: string) => { chosen.value = name }
 /** It had to be asked to come first: that was the second step then. */
 const brought = ref(false)
+/** It has sign-ins, and not one it could work with now. */
+const none = computed(() => canCome(state.value) && accounts.value.length > 0 && !accounts.value.some(usable))
 function take() {
+  if (none.value) return void (step.value = 'who')
   step.value = canCome(state.value) ? 'what' : 'bring'
   brought.value = step.value === 'bring'
   trouble.value = ''
@@ -139,6 +144,7 @@ async function fill() {
 }
 const DUTY_MOST = 200
 async function make() {
+  if (none.value) return void (step.value = 'who')
   const { about, ...rest } = form
   // What it was said to be for is not lost where nobody had the rest filled in.
   const asked = { ...rest, name: form.name.trim(), workdir: form.workdir.trim(), duty: form.duty.trim() || (hand ? '' : about.trim().slice(0, DUTY_MOST)), runtime: row.value!.name, account: account.value ?? undefined }
@@ -165,7 +171,7 @@ const say = computed(() => {
     // A long name (an address, mostly) does not go into what she says.
     const said = (each: KindAccount) => (each.login === 'own' ? t('kinds.her.first') : accountName(each, words))
     const who = busy.used_by[0]!.name
-    return said(busy).length + who.length > 7 || said(free).length > 5 ? t('kinds.her.accountPlain') : t('kinds.her.account', { busy: said(busy), who, free: said(free) })
+    return said(busy).length + who.length > 7 || said(free).length > 5 ? t('kinds.her.accountPlain') : t('kinds.her.account', { busy: strong(said(busy)), who: strong(who), free: strong(said(free)) })
   }
   if (isBroken(state.value)) return t(saidOfBroken(state.value))
   if (state.value === 'ready' || state.value === 'tripped') return t(row.value!.capabilities.asks_before === 'every_tool' ? 'kinds.her.ready' : 'kinds.her.reads')

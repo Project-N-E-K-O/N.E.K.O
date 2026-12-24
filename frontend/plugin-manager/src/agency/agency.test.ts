@@ -29,13 +29,18 @@ import { getWhole, openStream } from './journal/client'
 import { openJournal } from './journal/journal'
 import { turnView } from './journal/turns'
 import type { AskEntry, JournalEntry, KindAbilities, SessionRow, ToolEntry } from './journal/types'
+import type { KindAccount } from './summon/accounts'
+import { checkAccount } from './summon/client'
 import { AGENCY_WORDS, provideWords, russianForm } from './words'
 
 vi.mock('@/api/console', async (load) => ({
   ...(await load<typeof import('@/api/console')>()),
   answerCommission: vi.fn(async () => ({ success: true })),
 }))
-vi.mock('./journal/client', async (load) => ({ ...(await load<typeof import('./journal/client')>()), getWhole: vi.fn() }))
+vi.mock('./summon/client', async (load) => ({ ...(await load<typeof import('./summon/client')>()), checkAccount: vi.fn() }))
+vi.mock('./journal/client', async (load) => ({ ...(await load<typeof import('./journal/client')>()), getWhole: vi.fn(), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })),
+  getSessions: vi.fn(async () => ({ sessions: [], next: null, cursor: 0 })), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [] })),
+}))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 
 const row = fixture.sessions[0] as unknown as SessionRow
@@ -174,6 +179,7 @@ describe('a question in the place of the input', () => {
   it('never offers for good what cannot be taken back', async () => {
     const { host } = card({ ...permission, detail: { ...permission.detail, irreversible: true } })
     expect(get(host, 'ask-main')!.className).toContain('nk-btn--danger')
+    expect(host.querySelector('.ask__keys')!.textContent).not.toContain('Enter')
     get(host, 'ask-more')!.click()
     await nextTick()
     expect([...host.querySelectorAll<HTMLElement>('[data-answer]')].map((each) => each.dataset.answer)).toEqual(['stop'])
@@ -573,6 +579,35 @@ describe('a turn its sign-in stopped', () => {
     expect(told(stopped('account_gone')).ways).toEqual(['trouble-another'])
     expect(told(stopped('account_quota'), { parent_id: 's-boss' }).ways).toEqual(['trouble-act'])
   })
+  const carryOn = async (view: ReturnType<typeof stopped>, read: Partial<KindAccount> | null) => {
+    if (read) vi.mocked(checkAccount).mockResolvedValue({ account: { id: 'acc_1', state: 'ok', quota: null, used_by: [], ...read } as KindAccount })
+    else vi.mocked(checkAccount).mockRejectedValue(new Error('no answer'))
+    const { host } = show(TurnTail, { view, row: { ...row, runtime: 'codex' }, latest: true })
+    const { startCommission } = await import('./journal/client')
+    vi.mocked(startCommission).mockClear()
+    get(host, 'trouble-act')!.click()
+    for (let round = 0; round < 12; round += 1) await Promise.resolve()
+    await nextTick()
+    const came = { waits: get(host, 'trouble-wait')?.textContent ?? '', begun: vi.mocked(startCommission).mock.calls.length }
+    unmount?.()
+    return came
+  }
+  const pools = (state: string, resets_at: number | null) => [{ id: 'p', label: '', state, meters: [{ id: 'm', label: '', used_percent: state === 'exhausted' ? 100 : 4, window: 'PT5H', resets_at, status: state === 'exhausted' ? 'exceeded' : 'ok' }] }] as NonNullable<KindAccount['quota']>['pools']
+  it('is not begun again before there is anything left: how long that takes is said where it stands', async () => {
+    const quota = stopped('account_quota', { resets_at: NOW + 3 * 3600 })
+    expect(await carryOn(quota, null)).toEqual({ waits: '额度还没回来，3 小时后再来', begun: 0 })
+    expect(await carryOn(quota, { quota: { read_at: NOW, pools: pools('exhausted', NOW + 2 * 3600) } })).toEqual({ waits: '额度还没回来，2 小时后再来', begun: 0 })
+    // Something left again before its time; and what was read before it stopped says nothing of now.
+    expect(await carryOn(quota, { quota: { read_at: NOW, pools: pools('available', NOW + 5 * 3600) } })).toEqual({ waits: '', begun: 1 })
+    expect(await carryOn(quota, { quota: { read_at: 0, pools: pools('available', NOW + 5 * 3600) } })).toEqual({ waits: '额度还没回来，3 小时后再来', begun: 0 })
+    expect(await carryOn(stopped('account_quota', { resets_at: NOW - 60 }), null)).toEqual({ waits: '', begun: 1 })
+    expect(await carryOn(stopped('account_quota'), { quota: { read_at: NOW, pools: pools('exhausted', null) } })).toEqual({ waits: '额度还没回来，过一会儿再来', begun: 0 })
+  })
+  it('is not begun again before the user signed in', async () => {
+    expect(await carryOn(stopped('account_needs_login'), { state: 'needs_login' })).toEqual({ waits: '还没登好，先去登录', begun: 0 })
+    expect(await carryOn(stopped('account_needs_login'), { state: 'ok' })).toEqual({ waits: '', begun: 1 })
+    expect(await carryOn(stopped('account_needs_login'), null)).toEqual({ waits: '', begun: 1 })
+  })
   it('says the same where it could not begin at all', () => {
     const commission = { id: 'c', title: '', status: 'blocked', started_at: null, stuck_on_runtime: { wanted: 'codex', code: 'account_needs_login', reason: 'not signed in', account: { id: 'own', name: '' } } }
     const said = told(stopped('', { reason: '' }), { commission })
@@ -604,6 +639,36 @@ describe('an agent of another maker that is to be called in', () => {
     expect(said('worker')).not.toContain('职能')
     expect(said('scout')).toContain('它只看')
     expect(said('brand_new')).not.toContain('kinds.asks')
+  })
+  it('is not let in by an Enter, and what it works with is said: the agents of the house are', async () => {
+    vi.useFakeTimers()
+    const answer = vi.fn(async () => {})
+    const open = (detail: Record<string, unknown>) => show(AskCard, { row, ask: { ...ask, detail: { ...ask.detail, ...detail } }, commission: 'c', quiet: 0, stopping: false, answer })
+    const enter = async (host: HTMLElement) => { get(host, 'ask-card')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await vi.advanceTimersByTimeAsync(10) }
+    const { host, set } = open({})
+    await vi.advanceTimersByTimeAsync(2_000)
+    // Where another question stood a moment ago the buttons are held back: gone to once they can be.
+    get(host, 'ask-card')!.focus()
+    await set({ ask: { ...ask, id: 'q-after' } })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(host.querySelector('.ask__caution')!.textContent).toBe('它不在我们的沙箱里，花的是你 Claude Code 账号上的额度')
+    expect(host.querySelector('.ask__keys')!.textContent).not.toContain('Enter')
+    expect(document.activeElement).toBe(get(host, 'ask-refuse'))
+    await enter(host)
+    expect(answer).not.toHaveBeenCalled()
+    // For this project it may be allowed all the same: it can be taken back.
+    get(host, 'ask-more')!.click()
+    await nextTick()
+    expect([...host.querySelectorAll<HTMLElement>('[data-answer]')].map((each) => each.dataset.answer)).toEqual(['session', 'always', 'stop'])
+    get(host, 'ask-main')!.click()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(answer).toHaveBeenCalledTimes(1)
+    unmount?.()
+    const ours = open({ runtime: 'builtin', partner: 'NekoPower' }).host
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(ours.querySelector('.ask__caution')).toBeNull()
+    await enter(ours)
+    expect(answer).toHaveBeenCalledTimes(2)
   })
 })
 

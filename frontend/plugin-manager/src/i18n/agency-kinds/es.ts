@@ -71,9 +71,8 @@ const messages: KindsMessages = {
     makeDefault: 'Darle antes lo nuevo', isDefault: 'Lo nuevo va primero a él',
     summon: 'Invocar uno',
     addSecond: {
-      title: 'Añadir otra cuenta',
       points: ['Tú eliges qué cuenta se usa', 'Cuando una se agota, no se cambia sola a otra', 'Algunos fabricantes no permiten usar varias cuentas para esquivar sus límites'],
-      go: 'Iniciar en una terminal', cancel: 'Ahora no',
+      go: 'Iniciar en una terminal',
     },
   },
   partners: {
@@ -97,8 +96,8 @@ const messages: KindsMessages = {
     add: 'Añadir una cuenta',
     ways: { subscription: 'Iniciar sesión en una cuenta', subscriptionAbout: 'En su propia ventana. Tu contraseña no pasa por aquí', key: 'Usar una clave', keyAbout: 'La que te dio el proveedor. Una vez guardada no se vuelve a mostrar' },
     name: 'Nombre', nameEmpty: 'Si lo dejas vacío, se usa su correo', nameHint: 'Ej.: clave del trabajo',
-    fields: { key: 'Clave', base_url: 'Dirección', model: 'Modelo', region: 'Región' }, regions: { cn: 'China', global: 'Internacional' },
-    optional: 'Opcional', asItWas: 'Si lo dejas vacío, no cambia',
+    fields: { key: 'Clave', base_url: 'Dirección del servicio', model: 'Modelo', region: 'Región' }, regions: { cn: 'China', global: 'Internacional' },
+    urlHint: 'Solo si usas un intermediario', optional: 'Opcional', asItWas: 'Si lo dejas vacío, no cambia',
     keep: 'Añadir', save: 'Guardar', cancel: 'Cancelar', later: 'Más tarde', signedIn: 'Ya inicié sesión',
     notYet: 'Aún no se ve la sesión. Pulsa otra vez cuando termines',
     remove: 'Eliminar «{name}»', removeAbout: 'Solo se quita de esta lista. No cierra tu sesión con el proveedor',
@@ -116,7 +115,7 @@ const messages: KindsMessages = {
     accounts_unreadable: 'El registro de cuentas está dañado y no se puede leer',
     account_needs_login: 'Hay que iniciar sesión otra vez en esta cuenta',
     account_gone: 'Esta cuenta se eliminó',
-    account_quota: 'Esta cuenta está agotada',
+    account_quota: 'Se agotó el límite de esta cuenta',
     partner_unknown: 'Este tipo ya no está',
     partners_child: 'A este lo llamó otro familiar, no puede llamar a más',
     partners_archived: 'Está guardado, no puede llamar a otros',
@@ -125,10 +124,11 @@ const messages: KindsMessages = {
   stuck: {
     login: { what: 'Hay que iniciar sesión otra vez en su cuenta', row: 'Falta iniciar sesión', how: 'Inicia sesión y vuelve para continuar' },
     gone: { what: 'Su cuenta se eliminó', row: 'Cuenta eliminada', how: 'Puedes invocar a otro y encargarle esto' },
-    quota: { what: 'Su cuenta está agotada', row: 'Cuenta agotada', how: 'Puedes esperar a que vuelva y continuar, o invocar a otro y encargarle esto' },
+    quota: { what: 'Se agotó el límite de su cuenta', row: 'Límite de la cuenta agotado', how: 'Puedes esperar a que vuelva el límite y continuar, o invocar a otro y encargarle esto' },
     which: 'Usa «{account}»', back: 'vuelve {when}', signin: 'Iniciar sesión', carry: 'Continuar', another: 'Invocar a otro',
+    notBackUntil: 'El límite aún no ha vuelto. Prueba {when}', notBack: 'El límite aún no ha vuelto. Prueba dentro de un rato', notSignedIn: 'Aún no has iniciado sesión. Hazlo primero',
   },
-  asks: { title: '{name} quiere pedir ayuda a {partner}', line: 'Quiere pedir ayuda a {partner}', worker: 'Cambia archivos: primero en su propia copia, y al terminar se integra', scout: 'Solo mira, no cambia archivos' },
+  asks: { title: '{name} quiere pedir ayuda a {partner}', line: 'Quiere pedir ayuda a {partner}', worker: 'Cambia archivos: primero en su propia copia, y al terminar se integra', scout: 'Solo mira, no cambia archivos', outside: 'No está en nuestro entorno aislado y gasta el límite de tu cuenta de {partner}' },
   came: { done: '{name} ha terminado', failed: '{name} no lo consiguió', blocked: '{name} se atascó', cancelled: '{name} se detuvo' },
 }
 export default messages

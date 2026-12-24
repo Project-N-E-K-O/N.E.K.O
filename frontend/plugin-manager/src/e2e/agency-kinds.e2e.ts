@@ -80,7 +80,12 @@ test('what one could not go on with for its account is given to another, with an
   await expect(page.locator('.line[data-session="s-xiaodi"]')).toContainText('账号额度用完了')
   const trouble = page.getByTestId('turn-trouble').last()
   await expect(trouble).toContainText('用的是「备用」 · 2 小时后回来')
+  // Not before there is anything left: said where it stands, and nothing is begun.
+  await trouble.getByTestId('trouble-act').click()
+  await expect(trouble.getByTestId('trouble-wait')).toContainText('2 小时后再来')
+  expect(asked('POST', /commissions$/)).toEqual([])
   await trouble.getByTestId('trouble-another').click()
+  await expect(page.getByTestId('summon')).toContainText('让谁来')
   await expect(page.locator('[data-account="acc_spare"]')).toBeDisabled()
   await page.getByTestId('summon-take').click()
   const words = await page.getByTestId('summon-about').inputValue()
@@ -90,4 +95,17 @@ test('what one could not go on with for its account is given to another, with an
   await expect(page).toHaveURL(/\/agency\/s\/s-new-/)
   expect(asked('POST', /familiars$/)).toEqual([expect.objectContaining({ name: '接手的', account: 'acc_work', duty: '' })])
   expect(asked('POST', /commissions$/)).toEqual([{ text: words }])
+})
+
+test('an agent of another maker is not called in by an Enter: the keys stand on the button that refuses', async ({ page }) => {
+  mock.set('asking')
+  const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  row.ask = { ...row.ask, category: 'open_session', options: ['always', 'session', 'once', 'deny'], detail: { runtime: 'claude-code', partner: 'Claude Code', by: row.name, title: '补登录页的用例', tool: 'hand_to_partner', preset: 'worker' } }
+  await page.goto(`${origin}/ui/agency/s/s-xiaodi`)
+  const card = page.getByTestId('ask-card')
+  await expect(card).toContainText('花的是你 Claude Code 账号上的额度')
+  await expect(page.getByTestId('ask-refuse')).toBeFocused()
+  await expect(card.locator('.ask__keys')).not.toContainText('Enter')
+  await page.getByTestId('ask-main').click()
+  await expect.poll(() => asked('POST', /answer$/).map((body) => body.choice)).toEqual(['once'])
 })
