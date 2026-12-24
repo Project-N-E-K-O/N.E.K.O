@@ -39,6 +39,7 @@ from nekopower.host import call_audit
 from nekopower.host.capabilities import CapabilityRegistry
 from nekopower.host.execution_audit import ExecutionAudit
 from nekopower.host.ledger import (
+    SESSION_KIND_OUTSIDE,
     UNDER_WAY_STATUSES,
     Commission,
     Ledger,
@@ -251,6 +252,8 @@ class TaskAgentManager(
             registry=registry,
             host_root=paths.root,
         )
+        # Reads on a session the user has in another program before a task agent goes on in it (``OutsideSessions.ready``).
+        self.outside_ready: Callable[[str], Awaitable[None]] | None = None
         self._enabled = enabled
         self._max_concurrent = max_concurrent
         self._lessons: LessonSink = lessons or space or LedgerLessonSink(ledger)
@@ -1372,6 +1375,9 @@ class TaskAgentManager(
         by name is the runtime the session was made for, and, where whoever
         made it named none, the one its preset names.
         """
+        if kept.kind == SESSION_KIND_OUTSIDE:
+            # The user goes on with it where it is, however much was done in it from here: nothing takes that one's place.
+            return Destination(str(kept.wanted_runtime or kept.runtime or begun_in), "asked")
         parent_runtime = None
         if commission.parent_id is not None:
             # Where the task agent that started it runs: told by the ledger,

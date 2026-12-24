@@ -53,7 +53,18 @@ async def to_thread_through_cancellation(func, /, *args, **kwargs):
     """
     loop = asyncio.get_running_loop()
     context = contextvars.copy_context()
-    worker = loop.run_in_executor(None, functools.partial(context.run, func, *args, **kwargs))
+    return await finish_through_cancellation(
+        loop.run_in_executor(None, functools.partial(context.run, func, *args, **kwargs))
+    )
+
+
+async def finish_through_cancellation(awaitable):
+    """Await something to its end even when cancelled; the cancellation is re-raised after that.
+
+    For what has to be done before a lock around it is let go of. The known
+    limit of ``to_thread_through_cancellation`` is one of this as well.
+    """
+    worker = asyncio.ensure_future(awaitable)
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError as cancellation:

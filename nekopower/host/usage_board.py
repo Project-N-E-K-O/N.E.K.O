@@ -195,11 +195,15 @@ class UsageBoard:
     quota stands, None where there is nobody to tell it.
     """
 
-    def __init__(self, host: Any, free_quota: FreeQuota | None = None, *, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self, host: Any, free_quota: FreeQuota | None = None, *, clock: Callable[[], float] = time.time, outside: bool = True,
+    ) -> None:
         self._host = host
         self._ledger = host.ledger
         self._free_quota = free_quota
         self._clock = clock
+        # Whether what was used in the sessions of other programs is told of too (not to a page on another computer).
+        self._outside = outside
 
     # -- one session -------------------------------------------------------
 
@@ -325,7 +329,7 @@ class UsageBoard:
     async def overview(self, days: int = DAYS) -> dict[str, Any]:
         """Return what was used in the last ``days`` days, today the last of them, by the hour and by kind."""
         now = self._clock()
-        found = await self._ledger.read(lambda conn: _overview(conn, now, max(1, min(int(days), DAYS_MAX))))
+        found = await self._ledger.read(lambda conn: _overview(conn, now, max(1, min(int(days), DAYS_MAX)), self._outside))
         return {**found, "daily": await self._daily(None)}
 
     async def requests(
@@ -336,7 +340,7 @@ class UsageBoard:
         today = datetime.datetime.fromtimestamp(self._clock()).date()
         since = _midnight(today - datetime.timedelta(days=max(1, min(int(days), DAYS_MAX)) - 1))
         limit = max(1, min(int(limit), REQUESTS_PAGE_MAX))
-        return await self._ledger.read(lambda conn: _requests(conn, since, before, limit, kind, session_id))
+        return await self._ledger.read(lambda conn: _requests(conn, since, before, limit, kind, session_id, self._outside))
 
 
 # -- read off the event loop, on a connection that only reads ----------------
@@ -549,7 +553,17 @@ def _kinds_of(conn: sqlite3.Connection, commission_ids: Iterable[str]) -> dict[s
     return kinds
 
 
-def _overview(conn: sqlite3.Connection, now: float, days: int) -> dict[str, Any]:
+def _elsewhere(conn: sqlite3.Connection) -> set[str]:
+    """What the rows are of that belong to sessions the user goes on with from another program: their commissions, and they themselves."""
+    from nekopower.host.ledger import SESSION_ROWS_PREFIX
+
+    return {str(row[0]) for row in conn.execute(
+        "SELECT c.id FROM commissions c JOIN sessions s ON s.id = c.session_id WHERE s.kind = 'outside' "
+        "UNION ALL SELECT ? || id FROM sessions WHERE kind = 'outside'", (SESSION_ROWS_PREFIX,)
+    )}
+
+
+def _overview(conn: sqlite3.Connection, now: float, days: int, outside: bool) -> dict[str, Any]:
     from nekopower.host.ledger import ENDED_STATUSES
     from nekopower.runtime_drivers import RUNTIME_BUILTIN, recorded_capabilities
 
@@ -564,6 +578,8 @@ def _overview(conn: sqlite3.Connection, now: float, days: int) -> dict[str, Any]
         "GROUP BY slot, commission_id",
         (_first_row_since(conn, earlier), earlier, now),
     ).fetchall()
+    left_off = set() if outside else _elsewhere(conn)
+    groups = [row for row in groups if row["commission_id"] not in left_off]
     kind_of = _kinds_of(conn, (row["commission_id"] for row in groups))
     shown = {
         (first + datetime.timedelta(days=at)).isoformat(): {"hours": [{"requests": 0, "tokens": 0} for _ in range(24)], "kinds": {}}
@@ -606,6 +622,8 @@ def _overview(conn: sqlite3.Connection, now: float, days: int) -> dict[str, Any]
         f"WHERE c.route = 'task_agent' AND c.status IN ({marks}) AND COALESCE(c.ended_at, c.updated_at) >= ? ORDER BY at, c.rowid",
         (*sorted(ENDED_STATUSES), since),
     ):
+        if row["id"] in left_off:
+            continue
         # Stopped by the user, or over before anybody was at it: neither done nor failed.
         quiet = row["status"] == "cancelled" or row["started_at"] is None
         outcome = "done" if row["status"] == "done" else "quiet" if quiet else "failed"
@@ -653,7 +671,8 @@ def _peak(conn: sqlite3.Connection, shown: dict[str, Any], in_hour: dict[tuple[s
 
 
 def _requests(
-    conn: sqlite3.Connection, since: float, before: int | None, limit: int, kind: str | None, session_id: str | None
+    conn: sqlite3.Connection, since: float, before: int | None, limit: int, kind: str | None, session_id: str | None,
+    outside: bool,
 ) -> dict[str, Any]:
     from nekopower.host.ledger import SESSION_ROWS_PREFIX
 
@@ -669,6 +688,8 @@ def _requests(
     if session_id:
         where += f" AND {of_session} = ?"
         values.append(session_id)
+    if not outside:
+        where += " AND COALESCE(s.kind, '') != 'outside'"
     rows = conn.execute(
         f"SELECT e.rowid AS id, e.commission_id, e.seq, e.ts, e.payload, c.id AS cid, c.title, s.id AS sid, s.name, {_KIND} AS kind "
         "FROM events e LEFT JOIN commissions c ON c.id = e.commission_id "

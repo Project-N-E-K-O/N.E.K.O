@@ -219,6 +219,7 @@ const messages: PowerMessages = {
       optionalHint: 'Si ahora no se puede usar, o no puede usar el modelo de la tarea, se usa el entorno integrado.',
       missingHint: 'Aún no está instalado. Si lo eliges, las tareas nuevas usarán el entorno integrado hasta que lo instales.',
       readsUnasked: 'Lee archivos sin preguntarte antes.',
+      untried: 'Aún no lo hemos probado: puede actuar sin preguntarte antes.',
       asksNothing: 'Lo hace todo sin preguntarte antes.',
       note: 'No afecta a los familiares con un entorno propio ni a las tareas en marcha.',
     },

@@ -53,7 +53,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -565,7 +565,7 @@ class AccountBook:
         None where it is not installed, or has no sign-in.
         """
         ways = self._ways_of(runtime) if self.has_accounts(runtime) else None
-        if ways is None or not ways.sign_in:
+        if ways is None or not (ways.sign_in or ways.sign_in_then):
             return None
         try:
             program = await asyncio.to_thread(self._find, runtime)
@@ -622,7 +622,7 @@ class AccountBook:
         sign-in already and the user was not told what that means (``understood``).
         """
         ways = self._ways(runtime)
-        if ways.subscription != "many" or not ways.sign_in:
+        if ways.subscription != "many" or not (ways.sign_in or ways.sign_in_then):
             raise AccountRefused("account_subscription_unsupported")
         name = self._name(name)
         program = await self._program(runtime)
@@ -732,6 +732,23 @@ class AccountBook:
 
     def _change_of(self, runtime: str, account_id: str) -> asyncio.Lock:
         return self._changing.setdefault((runtime, account_id), asyncio.Lock())
+
+    @contextlib.asynccontextmanager
+    async def held(self, runtime: str, account_id: str) -> AsyncIterator[None]:
+        """Hold an account while something is done with what its directory has: nothing is up with it, and whatever is to be started waits (``environment``).
+
+        Raises ``AccountRefused``: ``account_in_use`` where something is at
+        work with it, ``account_busy`` while somebody signs in as it, or who
+        is signed in is being asked.
+        """
+        async with self._change_of(runtime, account_id):
+            if (runtime, account_id) in self._waiting or (runtime, account_id) in self._asking:
+                raise AccountRefused("account_busy")
+            if (await self.account(runtime, account_id)).state == STATE_SIGNING_IN:
+                # In a terminal of their own: there was no window for it here.
+                raise AccountRefused("account_busy")
+            await self._end_processes(runtime, account_id)
+            yield
 
     async def _end_processes(self, runtime: str, account_id: str) -> None:
         """End the processes that are up for an account; raises ``AccountRefused`` where something came to be at work in one."""
@@ -956,6 +973,10 @@ class AccountBook:
                 raise AccountRefused("account_needs_login")
         directory = await asyncio.to_thread(_make_directory, self._root(), account, ways)
         return environment_of(ways, environment, directory, key)
+
+    def points_at(self, runtime: str, account_id: str) -> dict[str, str]:
+        """Return the variables that say where a registered account's directory is, whatever state the account is in. Makes nothing, and looks at nothing."""
+        return variables_of(self._ways(runtime), self._root() / account_id)
 
     async def environment(self, runtime: str, account_id: str) -> dict[str, str]:
         """Return the environment a kind's process is started with to work as an account.

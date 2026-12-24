@@ -33,6 +33,75 @@ CONFIG_FILES = [
     'workshop_config.json',
 ]
 
+# What config/characters/<locale>.json shipped before its current text, by position. Save recovery
+# rebuilds the earlier seed from this to recognize a profile nobody edited. When a seed changes,
+# record the replaced value here.
+_EARLIER_SEED_VALUES = {
+    "zh-CN": {
+        ("主人", "档案名"): "碳基生物",
+        ("猫娘", "YUI", "行为特点", 0): "喜欢待在碳基生物身边",
+        ("猫娘", "YUI", "一句话台词"): "哼，盯着碳基生物别乱来的，当然只有本喵啦~",
+    },
+    "zh-TW": {
+        ("主人", "档案名"): "碳基生物",
+        ("猫娘", "YUI", "行為特點", 0): "喜歡待在碳基生物身邊",
+        ("猫娘", "YUI", "一句話台詞"): "哼，盯著碳基生物別亂來的，當然只有本喵啦~",
+    },
+    "en": {
+        ("主人", "档案名"): "Carbon-Based Lifeform",
+        ("猫娘", "YUI", "Behavioral Traits", 0): "Loves staying close to Carbon-Based Lifeform",
+        ("猫娘", "YUI", "Signature Line"): "Hmph, obviously this kitty has to keep an eye on Carbon-Based Lifeform, meow~",
+    },
+    "ja": {
+        ("主人", "档案名"): "炭素生物",
+        ("猫娘", "YUI", "種族"): "猫娘",
+        ("猫娘", "YUI", "行動特徴", 0): "炭素生物のそばにいるのが好き",
+        ("猫娘", "YUI", "行動特徴", 2): "猫娘の好奇心で、周りを観察するのが好き",
+        ("猫娘", "YUI", "一言セリフ"): "ふん、炭素生物が変なことしないよう見てるのは本にゃんだけにゃん〜",
+    },
+    "ko": {
+        ("主人", "档案名"): "탄소 생물",
+        ("猫娘", "YUI", "행동 특징", 0): "탄소 생물 곁에 있는 걸 좋아함",
+        ("猫娘", "YUI", "대사 한마디"): "흥, 탄소 생물이 딴짓하지 않게 지켜보는 건 당연히 이 냥이다냥~",
+    },
+    "ru": {
+        ("主人", "档案名"): "Углеродная форма жизни",
+        ("猫娘", "YUI", "Особенности поведения", 0): "Не отходит от Углеродной формы жизни, хоть и делает вид, что это случайность",
+        ("猫娘", "YUI", "Коронная фраза"): "Хмф, следить, чтобы эта Углеродная форма жизни не натворила глупостей, конечно, должна я, мяу~",
+    },
+    "es": {
+        ("主人", "档案名"): "Forma de Vida Basada en Carbono",
+        ("猫娘", "YUI", "Rasgos de Comportamiento", 0): "Le encanta estar cerca de la Forma de Vida Basada en Carbono",
+        ("猫娘", "YUI", "Frase Característica"): "Hmf, está claro que esta gatita tiene que vigilar a la Forma de Vida Basada en Carbono, miau~",
+    },
+    "pt": {
+        ("主人", "档案名"): "Forma de Vida Baseada em Carbono",
+        ("猫娘", "YUI", "Traços de Comportamento", 0): "Adora ficar perto da Forma de Vida Baseada em Carbono",
+        ("猫娘", "YUI", "Frase Característica"): "Hmf, é claro que esta gatinha precisa ficar de olho na Forma de Vida Baseada em Carbono, miau~",
+    },
+}
+
+
+def get_earlier_seed_characters(locale: str, seed: dict) -> dict | None:
+    """Rebuild the seed an earlier release shipped for ``locale``, or None when there is none."""
+    values = _EARLIER_SEED_VALUES.get(locale)
+    if not values:
+        return None
+    earlier = deepcopy(seed)
+    try:
+        for path, value in values.items():
+            target = earlier
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+    except (KeyError, IndexError, TypeError):
+        # Not the bundled seed this table describes.
+        return None
+    return earlier
+
+
+# Fallback for an existing profile with a missing or damaged user entry. New installs are seeded
+# from config/characters/<locale>.json, so changing the names here would rename existing users.
 DEFAULT_MASTER_TEMPLATE = {
     "档案名": "哥哥",
     "性别": "男",
@@ -281,12 +350,12 @@ def get_character_field_value(payload: object, keys: tuple[str, ...]) -> str:
 
 
 def get_character_nickname(payload: object) -> str:
-    """Read localized nickname from a master or catgirl profile dict."""
+    """Read localized nickname from a master or neko profile dict."""
     return get_character_field_value(payload, CHARACTER_NICKNAME_FIELD_KEYS)
 
 
 def get_character_gender(payload: object) -> str:
-    """Read localized gender from a master or catgirl profile dict."""
+    """Read localized gender from a master or neko profile dict."""
     return get_character_field_value(payload, CHARACTER_GENDER_FIELD_KEYS)
 
 

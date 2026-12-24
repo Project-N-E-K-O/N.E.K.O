@@ -1004,6 +1004,35 @@ async def test_asking_for_the_tasks_builds_nothing_without_a_record_or_with_neko
     assert wiring.host_mount.peek_host() is None
 
 
+@pytest.mark.parametrize("remote", [False, True])
+async def test_the_tasks_of_a_page_on_another_computer_have_nothing_of_what_the_user_has_in_other_programs(wiring, tmp_path, monkeypatch, remote):
+    from nekopower.host.ledger import Ledger
+
+    mine = await _left_by_an_earlier_process(tmp_path)
+    earlier = Ledger(tmp_path / "nekopower" / "ledger.db")
+    session = await earlier.create_session(name="Fix the shop", lanlan_name="Lan", kind="outside")
+    theirs, _ = await earlier.create(
+        lanlan_name="Lan", route="task_agent", source="console", title="plum", dispatch_text="plum", session_id=session.id,
+    )
+    await earlier.transition(theirs.id, "working")
+    # One that is stuck is kept as it is; what was at work is over with the process.
+    await earlier.transition(theirs.id, "blocked", reason="which plum?")
+    await earlier.close()
+    monkeypatch.setattr(wiring.mount_module, "is_remote_backend_deployment", lambda: remote)
+
+    host = await wiring.mount_module.ready_host()
+    hud = wiring.mount_module.hud
+    assert {task["id"] for task in hud.all()} == ({mine.id} if remote else {mine.id, theirs.id})
+    # Nor is it told of as it changes.
+    await host.ledger.transition(theirs.id, "cancelled")
+    if wiring.mount_module._updates is not None:
+        # (Empty, it may still be at the last one.)
+        await asyncio.wait_for(wiring.mount_module._updates.join(), 10)
+    assert (hud.get(theirs.id) is None) is remote
+    assert any(task["id"] == theirs.id for task in wiring.updates()) is not remote
+    assert "plum" not in str(wiring.events) or not remote
+
+
 async def test_a_restore_that_failed_is_tried_again(wiring, tmp_path, monkeypatch):
     commission = await _left_by_an_earlier_process(tmp_path)
     host = wiring.host_mount.get_host()

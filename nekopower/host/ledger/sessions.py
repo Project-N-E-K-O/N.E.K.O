@@ -41,6 +41,7 @@ from .schema import (
     SEATS,
     SESSION_KINDS,
     SESSION_KIND_DIALOGUE,
+    SESSION_KIND_OUTSIDE,
     SESSION_STATUSES,
     SHELVED_KINDS,
     TREE_STATES,
@@ -1421,6 +1422,7 @@ class SessionsMixin:
         loose_max: int,
         children_max: int,
         events_each: int,
+        outside: bool = True,
     ) -> BoardRows:
         """Return the sessions that are on the board, each with the commission in hand and its latest tool calls.
 
@@ -1437,7 +1439,8 @@ class SessionsMixin:
         whose starting commission is under way or changed since
         ``child_since`` (``children_max`` at most, the ones last in use),
         and its copies that are open or have a commission under way.
-        ``lanlan_name`` leaves one character's.
+        ``lanlan_name`` leaves one character's; without ``outside``, none
+        that the user goes on with from another program is among them.
 
         The commission in hand is the one under way in the session: the
         one at work or waiting for the user before one that rests, and
@@ -1460,6 +1463,7 @@ class SessionsMixin:
         # agent was last recalled if that was later.
         used = "MAX({1}.last_active_at, COALESCE({0}.recalled_at, 0))"
         whose = [lanlan_name] if lanlan_name is not None else []
+        loose_kinds = "'single', 'outside'" if outside else "'single'"
 
         def chunks(items: list[str], size: int = 400) -> Iterable[list[str]]:
             for start in range(0, len(items), size):
@@ -1504,7 +1508,7 @@ class SessionsMixin:
                     "SELECT * FROM (SELECT s.*, s.rowid AS number, EXISTS (SELECT 1 FROM commissions "
                     f"WHERE commissions.session_id = s.id AND commissions.status IN ({marks})) AS under_way, "
                     f"{in_post.format('a', 's')} AS in_post, {used.format('a', 's')} AS used_at "
-                    f"FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id WHERE s.kind = 'single'{who_s}) "
+                    f"FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id WHERE s.kind IN ({loose_kinds}){who_s}) "
                     "WHERE under_way OR (in_post AND used_at >= ?) "
                     "ORDER BY under_way DESC, used_at DESC, number DESC LIMIT ?",
                     [*under_way, *whose, recent_since, int(loose_max)],
@@ -2473,8 +2477,9 @@ class SessionsMixin:
                 or (session.kind == "project" and given.get("project") != session.project)
                 or (given.get("kind") == SESSION_KIND_DIALOGUE) != (session.kind == SESSION_KIND_DIALOGUE)
                 or (session.kind == SESSION_KIND_DIALOGUE and given.get("project") is not None)
+                or SESSION_KIND_OUTSIDE in (given.get("kind"), session.kind)
             ):
-                # A leader goes back to its project's lead and a dialogue session goes back to its
+                # One of another program is that one session, and no new one takes its place. A leader goes back to its project's lead and a dialogue session goes back to its
                 # channel; neither can be moved across kinds or projects when recalled.
                 raise ValueError("not_recallable")
             if self._under_way_in(conn, session.id) or not agent.shelved(session, at, lifetime):
@@ -2593,6 +2598,7 @@ class SessionsMixin:
         limit: int = 50,
         offset: int = 0,
         now: float | None = None,
+        outside: bool = True,
     ) -> tuple[list[ShelvedRow], int]:
         """Return the task agents that take no work, the one shelved last first, and how many there are in all.
 
@@ -2602,8 +2608,9 @@ class SessionsMixin:
         ``lanlan_name`` names one. The members of ``project`` when one
         is named, and a leader of it the user dismissed; those of one
         commission that belong to no project
-        with ``loose``; all of both otherwise. ``limit`` of them from
-        ``offset`` on. One transaction.
+        with ``loose``; all of both otherwise. Without ``outside``, none
+        that the user went on with from another program. ``limit`` of them
+        from ``offset`` on. One transaction.
         """
         from config.nekopower_settings import SESSION_ADHOC_MEMBER_LIFETIME_HOURS, SESSION_SINGLE_LIFETIME_DAYS
 
@@ -2618,9 +2625,11 @@ class SessionsMixin:
             clauses.append("s.kind IN ('line', 'project') AND s.project = ?")
             params.append(project)
         elif loose:
-            clauses.append("s.kind IN ('single', 'dialogue')")
+            clauses.append("s.kind IN ('single', 'dialogue', 'outside')")
         else:
-            clauses.append("s.kind IN ('line', 'single', 'project', 'dialogue')")
+            clauses.append("s.kind IN ('line', 'single', 'project', 'dialogue', 'outside')")
+        if not outside:
+            clauses.append("s.kind != 'outside'")
         marks = ", ".join("?" for _ in UNDER_WAY_STATUSES)
 
         def work(conn: sqlite3.Connection) -> tuple[list[ShelvedRow], int]:
@@ -2631,7 +2640,7 @@ class SessionsMixin:
                 f"AND NOT EXISTS (SELECT 1 FROM commissions c WHERE c.session_id = s.id AND c.status IN ({marks})) "
                 # (Leaders and dialogue channel sessions are listed only once explicitly dismissed, never for idleness.)
                 "AND (a.dismissed_at IS NOT NULL OR "
-                f"(s.kind NOT IN ('project', 'dialogue') AND ? - MAX(s.last_active_at, COALESCE(a.recalled_at, 0)) >= {lifetime_expr}))"
+                f"(s.kind NOT IN ('project', 'dialogue', 'outside') AND ? - MAX(s.last_active_at, COALESCE(a.recalled_at, 0)) >= {lifetime_expr}))"
             )
             given = [*params, *sorted(UNDER_WAY_STATUSES), at, adhoc_lifetime, lifetime]
             total = int(conn.execute(f"SELECT COUNT(*) AS found {source}", given).fetchone()["found"])

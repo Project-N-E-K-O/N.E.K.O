@@ -262,11 +262,17 @@ async def test_the_routes_that_wait_for_the_user_or_a_model_are_given_the_time(a
     async with _client(app, _page_changes()) as client:
         await client.post("/console/space/pick-directory", json={})
         await client.post("/console/familiars/draft", json={"text": "x"})
+        await client.post("/console/familiars/one/rename", json={"name": "x"})
+        await client.delete("/console/runtimes/codex/accounts/acc_1")
         await client.post("/console/permissions", json={})
-    picked, drafted, other = agent.requests
+    picked, drafted, renamed, removed, other = agent.requests
     # The dialog stays open for two minutes, a draft is given 45 seconds.
     assert picked.extensions["timeout"]["read"] > 120
     assert drafted.extensions["timeout"]["read"] > 45
+    # Another program may have to be started for it.
+    assert renamed.extensions["timeout"]["read"] > 120
+    # And whatever is read of an account is waited for before it is changed.
+    assert removed.extensions["timeout"]["read"] > 180
     assert other.extensions["timeout"]["read"] < 45
 
 
@@ -723,3 +729,16 @@ async def test_console_proxy_forwards_404_json_for_missing_artifact(monkeypatch:
         assert res.json()["detail"]["code"] == "no_artifact"
     finally:
         await upstream.aclose()
+
+
+async def test_what_the_servers_own_account_has_in_other_programs_is_not_told_to_a_page_elsewhere(app, agent, monkeypatch):
+    agent.answer = httpx.Response(200, json={"success": True, "sessions": []})
+    async with _client(app, _page_reads()) as client:
+        assert (await client.get("/console/outside")).status_code == 200
+        monkeypatch.setattr(console_proxy, "_remote", lambda: True)
+        for path in ("/console/outside", "/console/outside/one", "/console/outside?days=0"):
+            answer = await client.get(path)
+            assert answer.status_code == 501 and "remote_backend" in answer.text
+        # What the host itself keeps is read as before.
+        assert (await client.get("/console/sessions")).status_code == 200
+    assert [request.url.path for request in agent.requests] == ["/console/outside", "/console/sessions"]

@@ -33,6 +33,8 @@ export function doneWords({ named, more }: { named: readonly Counted[]; more: bo
 }
 /** The time of day; with the day before it when that is not today. */
 export function momentWords(at: number, now: number, locale: string): string {
+  // Another program may not say when it was.
+  if (at <= 0) return ''
   const then = new Date(at * 1000)
   const today = new Date(now * 1000)
   const time = then.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false })
