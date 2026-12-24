@@ -92,7 +92,7 @@ async def test_a_list_that_leads_to_the_same_place_again_ends():
 
     server = Server()
     # And what it did not come to is not taken for gone.
-    assert await CodexWay(None)._sorted_by("recency_at", server, [], None, 0, False) is False and server.asked == 2
+    assert await CodexWay(None)._sorted_by("recency_at", server, None, 0, False) == ([], False) and server.asked == 2
 
 
 async def test_no_more_are_told_than_were_asked_for_the_archived_ones_among_them():
@@ -115,3 +115,19 @@ async def test_an_answer_without_a_list_is_not_one_with_nothing_in_it(answer):
     assert refused.value.code == "failed"
     told = await way(Server()).list(PLACE, since=None, limit=0, folders=(), archived=True)
     assert told.rows == () and told.whole
+
+
+async def test_what_was_told_before_it_failed_is_not_told_twice():
+    class Breaks(Server):
+        """Has no list on the second page of the order that was asked for first."""
+
+        async def ask(self, method: str, params: dict[str, Any], **more: Any) -> Any:
+            if params.get("sortKey") == "recency_at" and params.get("cursor"):
+                return {"data": None}
+            return await super().ask(method, params, **more)
+
+    server = Breaks(*(thread(f"t{number}", created=number, used=number) for number in range(1, 6)))
+    told = await way(server).list(PLACE, since=None, limit=4, folders=(), archived=False)
+    assert [row.foreign_id for row in told.rows] == ["t1", "t2", "t3", "t4"] and not told.whole
+    told = await way(server).list(PLACE, since=None, limit=0, folders=(), archived=False)
+    assert [row.foreign_id for row in told.rows] == ["t1", "t2", "t3", "t4", "t5"] and told.whole

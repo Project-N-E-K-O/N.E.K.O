@@ -933,7 +933,12 @@ class OutsideSessions:
                 try:
                     for account, own_home, home in homes:
                         if account in apart:
-                            await to_thread_through_cancellation(sharing.share, own_home, home, way.shared_folders)
+                            joined = await to_thread_through_cancellation(sharing.share, own_home, home, way.shared_folders)
+                            if joined.kept:
+                                logger.info(
+                                    "an account of %s was given the sessions of the others; what it had is kept in %s, %d of them are not the same",
+                                    kind, joined.kept, len(joined.differing),
+                                )
                 finally:
                     await self._changed_hands(kind, way)
         except (OSError, AccountRefused, OutsideRefused) as exc:

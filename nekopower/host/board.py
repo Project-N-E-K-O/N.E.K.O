@@ -803,12 +803,13 @@ class Board:
         return (self._ledger.instance, await self._ledger.changes(), await asyncio.to_thread(self._files_mark))
 
     async def view(
-        self, project: str | None = None, lanlan_name: str | None = None, known_revision: str | None = None
+        self, project: str | None = None, lanlan_name: str | None = None, known_revision: str | None = None,
+        *, outside: bool = True,
     ) -> dict[str, Any]:
         """Return the board, or ``{"revision", "unchanged": True}`` when it is as ``known_revision`` had it."""
         from config.nekopower_settings import BOARD_REVISION_KEPT_SECONDS
 
-        key = (project, lanlan_name)
+        key = (project, lanlan_name, outside)
         now = self._clock()
         mark = await self._mark()
         kept = self._kept.get(key)
@@ -819,7 +820,7 @@ class Board:
             and kept[2] == known_revision
         ):
             return {"revision": known_revision, "unchanged": True}
-        board, whole = await self._build(project, lanlan_name, now)
+        board, whole = await self._build(project, lanlan_name, now, outside)
         revision = hashlib.sha256(
             json.dumps(board, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
         ).hexdigest()[:16]
@@ -863,7 +864,9 @@ class Board:
         left_off = {item.name for item in archived[BOARD_ARCHIVED_PROJECTS_MAX:]}
         return [*active, *archived[:BOARD_ARCHIVED_PROJECTS_MAX]], left_off
 
-    async def _build(self, project: str | None, lanlan_name: str | None, now: float) -> tuple[dict[str, Any], bool]:
+    async def _build(
+        self, project: str | None, lanlan_name: str | None, now: float, outside: bool
+    ) -> tuple[dict[str, Any], bool]:
         """Return the board, and whether all of it could be read."""
         from config import nekopower_settings as settings
 
@@ -876,6 +879,7 @@ class Board:
             loose_max=settings.BOARD_LOOSE_MAX,
             children_max=settings.BOARD_CHILDREN_MAX,
             events_each=settings.BOARD_DOING_EVENTS,
+            outside=outside,
         )
         whole = True
         read = await self._projects()

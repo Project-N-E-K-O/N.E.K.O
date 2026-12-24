@@ -292,7 +292,8 @@ def build_console_router(
         """Refuse a page on another computer whatever it asks of a session the user has in another program, or of work done in one.
 
         What the account this runs as has in other programs is not that
-        page's user's. Of a route that lists several, see ``of_here``.
+        page's user's. A route that lists several leaves them out: before it
+        cuts off (``outside``), or of what it read (``of_here``).
         """
         asked = [value for name, value in request.path_params.items() if name in ("session_id", "commission_id")]
         if asked and is_remote_backend_deployment() and await (await get_host()).outside.records.elsewhere(asked):
@@ -1292,10 +1293,7 @@ def build_console_router(
         """Return the task agents by project, one card each; ``unchanged`` when nothing moved since ``known_revision``."""
         host = await get_host()
         project, _ = scope(project)
-        board = await host.board(project, None, known_revision or None)
-        if is_remote_backend_deployment() and "loose" in board:
-            projects = [{**each, "members": await of_here(host, each["members"])} for each in board["projects"]]
-            board = {**board, "projects": projects, "loose": await of_here(host, board["loose"])}
+        board = await host.board(project, None, known_revision or None, outside=not is_remote_backend_deployment())
         return {"success": True, **board}
 
     # -- the agency: the sessions, their journals, and what is pushed of them -----
@@ -1835,8 +1833,8 @@ def build_console_router(
         if offset < 0 or (limit is not None and limit < 1):
             raise _refuse(400, "bad_page")
         host = await get_host()
-        found = await host.library(project, None, loose=loose, limit=limit, offset=offset)
-        return {"success": True, **found, "familiars": await of_here(host, found["familiars"])}
+        nearby = not is_remote_backend_deployment()
+        return {"success": True, **(await host.library(project, None, loose=loose, limit=limit, offset=offset, outside=nearby))}
 
     @router.post("/space/projects/description")
     async def describe_project(payload: dict[str, Any]) -> dict[str, Any]:
@@ -2784,8 +2782,8 @@ def build_console_router(
         span = whole_number(days, "bad_days")
         rows = whole_number(limit, "bad_limit", least=1)
         host = await get_host()
-        found = await host.commissions(wanted, project, span, rows)
-        return {"success": True, **found, "commissions": await of_here(host, found["commissions"])}
+        nearby = not is_remote_backend_deployment()
+        return {"success": True, **(await host.commissions(wanted, project, span, rows, outside=nearby))}
 
     @router.get("/commissions/{commission_id}/usage")
     async def get_commission_usage(commission_id: str) -> dict[str, Any]:

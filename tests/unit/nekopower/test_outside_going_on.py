@@ -1792,3 +1792,38 @@ async def test_one_that_is_linked_is_not_parted_while_somebody_signs_in_as_it_in
     signing_in.clear()
     await host.outside.share("fake", False)
     assert not any(sharing.is_link(home / "projects") for home in homes)
+
+
+async def test_those_of_other_programs_take_nobodys_place_on_a_page_on_another_computer(there, tmp_path, monkeypatch):  # noqa: F811
+    """A list that is cut off somewhere has as many of the host's own as there would be without them."""
+    host, client, _driver, _theirs, session = await gone_on(there, tmp_path)
+    mine = await host.ledger.create_session(name="Mole", lanlan_name="Lan", kind="single")
+    for whose in (mine.id, session, session, session):
+        done, _ = await host.ledger.create(
+            lanlan_name="Lan", route="task_agent", source="console", title="pear", dispatch_text="pear", session_id=whose,
+        )
+        await host.ledger.transition(done.id, "cancelled")
+    # The other is the one used last.
+    await host.ledger.run(lambda conn: (
+        conn.execute("UPDATE commissions SET updated_at = updated_at + 5, created_at = created_at + 5 WHERE session_id = ?", (session,)),
+        conn.execute("UPDATE sessions SET last_active_at = last_active_at + 5 WHERE id = ?", (session,)),
+    ))
+    monkeypatch.setattr(nekopower_settings, "BOARD_LOOSE_MAX", 1)
+
+    async def listed_here() -> tuple[Any, ...]:
+        board = (await client.get("/console/board", headers=HEADERS)).json()
+        commissions = (await client.get("/console/commissions?limit=1", headers=HEADERS)).json()
+        return [card["id"] for card in board["loose"]], [row["session_id"] for row in commissions["commissions"]], commissions["more"]
+
+    assert await listed_here() == ([session], [session], True)
+    monkeypatch.setattr("app.agent_server.api_console.is_remote_backend_deployment", lambda: True)
+    assert await listed_here() == ([mine.id], [mine.id], False)
+    await host.ledger.run(lambda conn: (
+        conn.execute("UPDATE agents SET dismissed_at = 1 WHERE session_id = ?", (mine.id,)),
+        conn.execute("UPDATE agents SET dismissed_at = 2 WHERE session_id = ?", (session,)),
+    ))
+    library = (await client.get("/console/library?limit=1", headers=HEADERS)).json()
+    assert ([row["session_id"] for row in library["familiars"]], library["total"]) == ([mine.id], 1)
+    monkeypatch.setattr("app.agent_server.api_console.is_remote_backend_deployment", lambda: False)
+    library = (await client.get("/console/library?limit=1", headers=HEADERS)).json()
+    assert ([row["session_id"] for row in library["familiars"]], library["total"]) == ([session], 2)

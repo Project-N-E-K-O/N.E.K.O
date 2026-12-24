@@ -1039,17 +1039,20 @@ class NekoPowerHost:
         return str(name) if name else None
 
     async def board(
-        self, project: str | None = None, lanlan_name: str | None = None, known_revision: str | None = None
+        self, project: str | None = None, lanlan_name: str | None = None, known_revision: str | None = None,
+        *, outside: bool = True,
     ) -> dict[str, Any]:
         """Return the sessions by project, one card each; see ``nekopower/host/board.py``.
 
-        ``project`` leaves one project's, ``lanlan_name`` one character's.
+        ``project`` leaves one project's, ``lanlan_name`` one character's;
+        without ``outside``, none is on it that the user goes on with from
+        another program.
         With ``known_revision``, the revision a board had that the caller
         still holds, ``{"revision", "unchanged": True}`` comes back while
         nothing on it changed. Reads only: no model and no runtime is
         asked, and nothing is started.
         """
-        return await self._board.view(project, lanlan_name, known_revision)
+        return await self._board.view(project, lanlan_name, known_revision, outside=outside)
 
     # -- the journals of the sessions (``nekopower.host.journal``) ----------
 
@@ -1665,6 +1668,8 @@ class NekoPowerHost:
         project: str | None = None,
         days: float | None = None,
         limit: int | None = None,
+        *,
+        outside: bool = True,
     ) -> dict[str, Any]:
         """Return the commissions for a page that lists them, the newest first: ``{"commissions", "more"}``.
 
@@ -1677,7 +1682,9 @@ class NekoPowerHost:
         given, never more than ``CONSOLE_COMMISSIONS_MAX_ROWS``), besides
         those under way, which are all listed; ``more`` says some were left
         out, or that so many were looked through for a project that the
-        look stopped (``CONSOLE_COMMISSIONS_SCAN_ROWS``). A status
+        look stopped (``CONSOLE_COMMISSIONS_SCAN_ROWS``). Without
+        ``outside``, none is among them that was done in a session of
+        another program. A status
         is the one a commission is shown with: one that rests is among
         those that rest and not among those at work. Each is ``{"id",
         "title", "status", "reason", "result", "source", "route",
@@ -1724,13 +1731,14 @@ class NekoPowerHost:
         # are wanted only when nothing is left to look at; kept to a project, they are looked
         # through first and cut afterwards: one of a project with hundreds of another's filed
         # after it is found all the same.
-        looked_at_here = project is not None
+        looked_at_here = project is not None or not outside
         reach = settings.CONSOLE_COMMISSIONS_SCAN_ROWS if looked_at_here else rows + 1 + len(under_way)
         read = await self.ledger.select(limit=reach, **criteria)
         # Read a moment apart: of one that is in both, what the later read says holds, so one
         # that was answered or ended between the two is not listed as it stood before.
         latest = {item.id: item for item in [*under_way, *read]}
-        ordered = sorted((item for item in latest.values() if kept(item)), key=lambda item: item.created_at, reverse=True)
+        left_off = frozenset() if outside else await self.outside.records.elsewhere(latest)
+        ordered = sorted((item for item in latest.values() if item.id not in left_off and kept(item)), key=lambda item: item.created_at, reverse=True)
         # Those under way are all listed, however many and however old: one that waits for the
         # user is answered from this list. The limit is for those that are over. One more of
         # them than asked for was read: what is left over says there is more. So does a look
@@ -3122,6 +3130,7 @@ class NekoPowerHost:
         loose: bool = False,
         limit: int | None = None,
         offset: int = 0,
+        outside: bool = True,
     ) -> dict[str, Any]:
         """Return the shelved task agents: those that take no work until the user recalls them (``recall``).
 
@@ -3138,8 +3147,9 @@ class NekoPowerHost:
         ``done`` (how many commissions it has done) and
         ``last_active_at``. ``limit`` of them from ``offset`` on
         (``LIBRARY_PAGE_ROWS`` when not said, ``LIBRARY_PAGE_MAX_ROWS``
-        at most); ``total`` counts all of them. Read from the ledger
-        and the template files: no model is asked.
+        at most); ``total`` counts all of them. Without ``outside``,
+        neither has those the user went on with from another program.
+        Read from the ledger and the template files: no model is asked.
         """
         from config.nekopower_settings import LIBRARY_PAGE_MAX_ROWS, LIBRARY_PAGE_ROWS
         from nekopower.host.templates import SHADOW
@@ -3147,7 +3157,7 @@ class NekoPowerHost:
         self._first_use()
         page = LIBRARY_PAGE_ROWS if limit is None else max(1, min(int(limit), LIBRARY_PAGE_MAX_ROWS))
         rows, total = await self.ledger.library(
-            lanlan_name=lanlan_name, project=project, loose=loose, limit=page, offset=max(int(offset), 0)
+            lanlan_name=lanlan_name, project=project, loose=loose, limit=page, offset=max(int(offset), 0), outside=outside,
         )
         wanted = {row.session.project if row.session.project != DEFAULT_PROJECT else None for row in rows}
 

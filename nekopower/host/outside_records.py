@@ -779,6 +779,12 @@ class OutsideRecords:
 
         return frozenset(await self._ledger.run(work)) if wanted else frozenset()
 
+    async def gone_on_with(self) -> frozenset[str]:
+        """The ids of all sessions of other programs in which the user ever said something here."""
+        return frozenset(await self._ledger.run(lambda conn: [
+            str(row[0]) for row in conn.execute("SELECT id FROM sessions WHERE kind = 'outside'")
+        ]))
+
     async def drop(self, outside_id: str) -> None:
         """Remove a session from the list, with what was read of it."""
 

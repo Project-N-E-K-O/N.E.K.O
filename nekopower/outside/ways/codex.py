@@ -77,18 +77,20 @@ class CodexWay(Way):
     async def _page_through(self, server: Any, rows: list[Listed], since: float | None, limit: int, archived: bool) -> bool:
         """Add its sessions, the one last in use first, to ``rows``; returns whether all that were asked for are among them."""
         try:
-            return await self._sorted_by("recency_at", server, rows, since, limit, archived)
+            told, whole = await self._sorted_by("recency_at", server, since, limit, archived)
         except OutsideRefused as refused:
             if refused.code not in ("gone", "failed"):
                 raise
-        # One that does not know of that yet: by when each was changed last.
-        return await self._sorted_by("updated_at", server, rows, since, limit, archived)
+            # One that does not know of that yet: by when each was changed last.
+            told, whole = await self._sorted_by("updated_at", server, since, limit, archived)
+        rows.extend(told)
+        return whole
 
     async def _sorted_by(
-        self, order: str, server: Any, rows: list[Listed], since: float | None, limit: int, archived: bool,
-    ) -> bool:
+        self, order: str, server: Any, since: float | None, limit: int, archived: bool,
+    ) -> tuple[list[Listed], bool]:
         cursor: str | None = None
-        told = 0
+        told: list[Listed] = []
         while True:
             answer = await server.ask("thread/list", {
                 "limit": _PAGE, "sourceKinds": list(_SOURCES), "modelProviders": [], "archived": archived,
@@ -101,18 +103,16 @@ class CodexWay(Way):
                 raise OutsideRefused("failed", "thread/list: no list")
             page = [listed for thread in threads if (listed := _listed(thread, archived)) is not None]
             fresh = [listed for listed in page if since is None or listed.updated_at is None or listed.updated_at >= since]
-            for listed in fresh:
-                rows.append(listed)
-                told += 1
-                if limit and told >= limit:
-                    return False
+            told.extend(fresh)
+            if limit and len(told) >= limit:
+                return told[:limit], False
             before, cursor = cursor, answer.get("nextCursor")
             if cursor and cursor == before:
                 # The same place again would go on for ever, and what comes after it is not told.
-                return False
+                return told, False
             if not cursor or (page and not fresh):
                 # The rest are older than all of this page.
-                return True
+                return told, True
 
     async def _about(self, server: Any, method: str, listed: Listed, **what: Any) -> Any:
         """Ask something about a session, and find out whether that is why where it is refused: it is not said in a code."""
