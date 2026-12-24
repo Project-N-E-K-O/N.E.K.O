@@ -470,7 +470,8 @@ def _join_again(link: Path, target: Path, left: Shared) -> None:
             _clear(link)
             os.rename(aside, link)
             raise
-        _copy_in(aside, target, again=True, differing=left.differing)
+        # (Not ``again``: nobody looks at them after this, and what is said here of what differs is all the user hears of it.)
+        _copy_in(aside, target, differing=left.differing)
         whole = True
     except OSError:
         logger.warning("a folder of sessions could not be linked again: %s", link, exc_info=True)

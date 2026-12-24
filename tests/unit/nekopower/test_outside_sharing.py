@@ -323,7 +323,7 @@ def test_what_was_copied_stays_where_neither_it_nor_the_link_can_be_put_there(tm
     assert (own / "projects" / "s-1.jsonl").read_text(encoding="utf-8") == "1"
 
 
-@pytest.mark.parametrize("what", ["new", "longer", "another"])
+@pytest.mark.parametrize("what", ["new", "longer", "another", "another of one size and one time"])
 def test_what_was_written_as_it_was_parted_is_not_lost_where_it_is_linked_again(tmp_path, monkeypatch, what):
     from nekopower.outside import sharing
 
@@ -332,12 +332,15 @@ def test_what_was_written_as_it_was_parted_is_not_lost_where_it_is_linked_again(
     home.mkdir()
     share(own, home, ("projects", "todos"))
     real = sharing.os.rename
-    name, text = {"new": ("s-2.jsonl", "mine\n"), "longer": ("s-1.jsonl", "1\n2\n"), "another": ("s-1.jsonl", "not that\n")}[what]
+    name, text = {"new": ("s-2.jsonl", "mine\n"), "longer": ("s-1.jsonl", "1\n2\n"), "another": ("s-1.jsonl", "not that\n")}.get(what, ("s-1.jsonl", "2\n"))
 
     def held(one, other):
         if str(one).endswith(".parting") and Path(other).name == "todos":
             # The first is the account's own by now: a terminal the host knows nothing of writes to it.
             write(home / "projects" / name, text)
+            if what.endswith("time"):
+                at = (own / "projects" / name).stat()
+                os.utime(home / "projects" / name, ns=(at.st_atime_ns, at.st_mtime_ns))
             raise PermissionError(13, "in use")
         real(one, other)
 
@@ -348,9 +351,9 @@ def test_what_was_written_as_it_was_parted_is_not_lost_where_it_is_linked_again(
     assert shares(own, home, ("projects", "todos"))
     # Where it is, is told, and how much of it is not with the others'.
     assert (left.kept, left.partly) == ([str(home / "projects.parting")], [])
-    assert left.differing == (["s-1.jsonl"] if what == "another" else [])
+    assert left.differing == (["s-1.jsonl"] if what.startswith("another") else [])
     assert (home / "projects.parting" / name).read_text(encoding="utf-8") == text
-    assert (own / "projects" / name).read_text(encoding="utf-8") == ("1\n" if what == "another" else text)
+    assert (own / "projects" / name).read_text(encoding="utf-8") == ("1\n" if what.startswith("another") else text)
 
 
 def test_where_it_cannot_be_gone_through_as_it_is_linked_again_what_was_found_is_told_and_that_it_is_not_all(tmp_path, monkeypatch):
