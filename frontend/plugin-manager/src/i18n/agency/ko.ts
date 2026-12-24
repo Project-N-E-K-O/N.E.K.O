@@ -141,6 +141,11 @@ const messages: AgencyMessages = {
       runtime_busy: '설치 중이거나 설정을 바꾸는 중이에요',
       runtime_one_model: '공용 사역마 모델만 쓸 수 있는데, 이 사역마에는 따로 정한 모델이 있어요',
       runtime_uncounted: '요청 횟수를 세지 못하는데, 이 역할은 횟수에 제한이 있어요',
+      runtime_version_unknown: '어떤 버전인지 알 수 없어요',
+      runtime_node_too_old: '이 컴퓨터의 Node.js가 너무 오래돼서 실행되지 않아요',
+      account_needs_login: '계정에 다시 로그인해야 해요',
+      account_gone: '쓰던 계정이 삭제됐어요',
+      account_quota: '계정을 다 썼어요',
     },
   },
   notice: {

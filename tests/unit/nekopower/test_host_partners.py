@@ -318,6 +318,27 @@ async def test_the_settings_have_the_last_word_on_who_is_asked_in(at: Desk) -> N
     assert len(at.asked) == 2 and await at.children(refused) == []
 
 
+@pytest.mark.parametrize(("broken", "changes"), [("worker", True), ("scout", False)])
+async def test_a_preset_that_cannot_be_read_is_told_as_a_part_is_handed_over_by_it_and_is_in_nobodys_way(
+    at: Desk, tmp_path: Path, broken: str, changes: bool
+) -> None:
+    directory = at.host.paths.space().templates_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{broken}.md").write_text("no front matter", encoding="utf-8")
+    shop = str(_repository(tmp_path / "shop"))
+    session_id = await at.familiar("Shop site", "fake", [{"runtime": "other"}], preset="general", workdir=shop)
+    # Its own work, and a part of the other kind.
+    done = await at.given(session_id, _hands(changes_files=not changes))
+    await at.over(done)
+    assert [child.runtime for child in await at.children(done)] == ["other"]
+    refused = await at.given(session_id, _hands(changes_files=changes))
+    await at.over(refused)
+    answer = at.starter.record("host-call")[-1]
+    assert answer["failed"] and f"the preset '{broken}' cannot be used" in answer["text"] and await at.children(refused) == []
+    (shown,) = (await at.json("GET", f"/familiars/{session_id}/partners"))["partners"]
+    assert shown["available"] is True
+
+
 async def test_a_role_that_starts_nobody_asks_no_partner_in_either(at: Desk, monkeypatch) -> None:
     """A template may take the tool that starts task agents and leave the one that calls capabilities."""
     manager = at.host.task_agents

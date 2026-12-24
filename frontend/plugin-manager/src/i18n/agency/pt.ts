@@ -143,6 +143,11 @@ const messages: AgencyMessages = {
       runtime_busy: 'Está sendo instalado ou as configurações estão sendo alteradas',
       runtime_one_model: 'Só pode usar o modelo comum dos familiares, e este tem um próprio',
       runtime_uncounted: 'Não conta os pedidos, e esta função tem um limite',
+      runtime_version_unknown: 'Não diz que versão é',
+      runtime_node_too_old: 'O Node.js deste computador é antigo demais',
+      account_needs_login: 'É preciso entrar de novo na conta dele',
+      account_gone: 'A conta dele foi removida',
+      account_quota: 'A conta dele esgotou a cota',
     },
   },
   notice: {

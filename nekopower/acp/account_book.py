@@ -76,6 +76,10 @@ _STATES = frozenset({STATE_OK, STATE_UNKNOWN, STATE_NEEDS_LOGIN, STATE_SIGNING_I
 
 CODE_DUPLICATE = "account_duplicate"
 CODE_OTHER_PERSON = "account_other_person"
+# The user was to sign in to it again, and who did has not been seen since.
+CODE_UNCONFIRMED = "account_unconfirmed"
+# Nothing works with an account that has one of these, till the right one is seen to be signed in.
+_HELD = frozenset({CODE_OTHER_PERSON, CODE_UNCONFIRMED})
 
 NAME_MAX_CHARACTERS = 60
 # How long a sign-in in a window is waited for, in seconds.
@@ -667,10 +671,10 @@ class AccountBook:
                 raise AccountRefused("account_subscription_unsupported")
             program = await self._program(runtime)
             await self._end_processes(runtime, account_id)
-            begun = await self._update(
-                # (That someone else is signed in to it holds until the right one is seen to be.)
-                runtime, account_id, lambda now: replace(now, state=STATE_SIGNING_IN, sign_in_at=self._clock()),
-            )
+            begun = await self._update(runtime, account_id, lambda now: replace(
+                now, state=STATE_SIGNING_IN, sign_in_at=self._clock(),
+                code=now.code or (CODE_UNCONFIRMED if now.identity is not None else None),
+            ))
             return await self._begin_sign_in(begun, ways, program)
 
     async def change_key(self, runtime: str, account_id: str, given: Mapping[str, Any]) -> Account:
@@ -797,12 +801,11 @@ class AccountBook:
 
     def _settled(self, account: Account, said: Standing, others: Sequence[Account]) -> Account:
         """Return an account with what its agent said of it."""
-        who = said.identity
-        if account.code == CODE_OTHER_PERSON and (
-            who is None or account.identity is None or not who.is_again(account.identity)
-        ):
+        who, known = said.identity, account.identity
+        if account.code in _HELD and (who is None or known is None or not who.is_again(known)):
             # Till the right one is seen to be back, also where nobody is signed in: who does next is not known.
-            return replace(account, state=STATE_NEEDS_LOGIN)
+            other = who is not None and who.is_other_than(known)
+            return replace(account, state=STATE_NEEDS_LOGIN, code=CODE_OTHER_PERSON if other else account.code)
         if said.state == STATE_NEEDS_LOGIN:
             return replace(account, state=STATE_NEEDS_LOGIN, code=None)
         if said.state == STATE_UNKNOWN:
@@ -855,10 +858,33 @@ class AccountBook:
         async with self._change_of(runtime, account_id):
             await self._free(runtime, account_id)
             await self._end_processes(runtime, account_id)
-            if not await self._removed_directory(account_id):
-                raise AccountRefused("account_in_use", used_by=[])
+            await self._take_away(runtime, account_id)
+        await asyncio.to_thread(_remove_set_aside, self._root())
+
+    async def _take_away(self, runtime: str, account_id: str) -> None:
+        """Take an account's directory, key and record away, or none of them: what was taken is put back where the rest fails."""
+        directory, aside = self._root() / account_id, []
+        async with self._lock:
+            key = (await asyncio.to_thread(self._read_keys)).get(account_id)
+
+        def set_aside() -> None:
+            aside.append(_set_aside(directory))
+
+        try:
+            try:
+                await to_thread_through_cancellation(set_aside)
+            except OSError as exc:
+                # Windows does not let go of a directory a program has files open in.
+                raise AccountRefused("account_in_use", used_by=[]) from exc
             await self._put_key(account_id, None)
             await self._change(lambda table: table.without(runtime, (account_id,)))
+        except BaseException:
+            if any(kept.id == account_id for kept in (await self._read()).of(runtime)):
+                if key is not None:
+                    await self._put_key(account_id, key)
+                if aside and aside[0] is not None:
+                    await asyncio.to_thread(os.rename, aside[0], directory)
+            raise
 
     # -- working with one ----------------------------------------------------
 
@@ -891,7 +917,7 @@ class AccountBook:
                 raise AccountRefused("account_gone") if exc.code == "no_account" else exc from None
             if account.state == STATE_REFUSED:
                 raise AccountRefused("account_gone")
-            if account.state == STATE_SIGNING_IN or account.code == CODE_OTHER_PERSON:
+            if account.state == STATE_SIGNING_IN or account.code in _HELD:
                 raise AccountRefused("account_needs_login")
             return await self._environment_for(account)
 

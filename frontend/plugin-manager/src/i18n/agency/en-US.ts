@@ -149,6 +149,11 @@ const messages = {
       runtime_busy: 'It is being installed, or its settings are being changed',
       runtime_one_model: 'It can only use the shared familiar model, and this one has a model of its own',
       runtime_uncounted: 'It does not count its requests, and this role may make only so many',
+      runtime_version_unknown: 'It does not say which version it is',
+      runtime_node_too_old: 'Node.js on this computer is too old for it',
+      account_needs_login: 'Its account has to be signed in to again',
+      account_gone: 'Its account was removed',
+      account_quota: 'Its account is used up',
     },
   },
   notice: {

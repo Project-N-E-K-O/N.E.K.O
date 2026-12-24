@@ -70,13 +70,15 @@ const stuck = computed(() => {
 /** Why, in the page's own words where it has some; what the host wrote is for people who know its names. */
 const whyOf = (code: string | null | undefined, reason: string) => (code && has(`trouble.why.${code}`) ? t(`trouble.why.${code}`) : notTakenUp(code) || reason)
 const words = computed(() => props.view.briefs[props.view.briefs.length - 1]?.text.trim() ?? '')
+/** Its sign-in stands in the way: it goes on once the user has seen to that, and the house does not take over what was said there. */
+const ofAccount = computed(() => Boolean(stuck.value?.code?.startsWith('account_')))
 const trouble = computed(() => {
-  if (stuck.value) {
+  if (stuck.value && !ofAccount.value) {
     const kind = kindOf(stuck.value.wanted).full ?? t('kind.house')
     return { kind: 'stuck', what: t('trouble.stuck', { kind }), why: whyOf(stuck.value.code, stuck.value.reason), how: t('trouble.stuckHow', { kind }), act: t('trouble.useHouse') }
   }
-  const { end } = props.view
-  const why = whyOf(props.view.code, props.view.reason)
+  const end = stuck.value ? 'blocked' : props.view.end
+  const why = stuck.value ? whyOf(stuck.value.code, stuck.value.reason) : whyOf(props.view.code, props.view.reason)
   // Without words it was told there is nothing to try again with.
   const again = words.value ? t('trouble.again') : ''
   if (end === 'failed') return { kind: 'failed', what: t('trouble.failed'), why, how: '', act: again }

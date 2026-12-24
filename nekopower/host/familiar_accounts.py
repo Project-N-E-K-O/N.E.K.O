@@ -30,6 +30,8 @@ from nekopower.runtime_drivers import AccountRefused, RuntimeAccounts, accounts_
 
 # How many of the sessions that work with an account a page is told of.
 USED_BY_MAX = 20
+# How many are looked at for those: the ones put away are passed over.
+_LOOKED_AT = 200
 # The account every runtime that is given some has: the sign-in the user had there already.
 OWN = "own"
 
@@ -40,11 +42,11 @@ _WITH_ACCOUNT = (
 )
 
 
-def _using(conn: sqlite3.Connection, runtime: str, account_id: str) -> list[str]:
-    """The sessions that work with an account, the one last in use first; those put away among them."""
+def _using(conn: sqlite3.Connection, runtime: str, account_id: str, most: int = -1) -> list[str]:
+    """The sessions that work with an account, the one last in use first (``most`` of them); those put away among them."""
     return [str(row["id"]) for row in conn.execute(
-        f"SELECT s.id {_WITH_ACCOUNT} AND s.status != 'cleared' ORDER BY s.last_active_at DESC, s.rowid DESC LIMIT 200",
-        (runtime, account_id, account_id),
+        f"SELECT s.id {_WITH_ACCOUNT} AND s.status != 'cleared' ORDER BY s.last_active_at DESC, s.rowid DESC LIMIT ?",
+        (runtime, account_id, account_id, most),
     )]
 
 
@@ -143,7 +145,7 @@ class FamiliarAccounts:
 
     async def view(self, runtime: str, account: Any) -> dict[str, Any]:
         """An account as a page gets it, with the sessions that work with it (not those put away)."""
-        using = await self._ledger.run(lambda conn: _using(conn, runtime, account.id))
+        using = await self._ledger.run(lambda conn: _using(conn, runtime, account.id, _LOOKED_AT))
         rows = await self._rows(using) if using else {}
         used_by = [
             {"session_id": session_id, "name": row.get("name") or "", "state": row.get("state") or "asleep"}

@@ -2706,9 +2706,7 @@ class NekoPowerHost:
             if partner.runtime in always:
                 continue
             driver = self._runtime_drivers.get(partner.runtime)
-            code = await self.task_agents.runtime_refusal(
-                partner.runtime, preset=WORKING_PRESET, project=kept.project, partner=True
-            )
+            code = await self.task_agents.partner_refusal(partner.runtime, kept.project)
             assert code is None or code in RUNTIME_REFUSALS
             shown.append({
                 "runtime": partner.runtime, "display": getattr(driver, "display", None) or partner.runtime,
