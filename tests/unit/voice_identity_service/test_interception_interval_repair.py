@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+import time
 
 import pytest
 
+from main_logic.voice_identity_service import interception_runtime
 from main_logic.voice_identity_service.interception_runtime import PrewireInterceptionFactory
 from main_logic.voice_identity_service.prewire_gate.contracts import PrewireDecisionState
 from main_logic.voice_identity_service.prewire_gate.decision import CalibratedIdentityEvidence, CalibratedIdentityOutcome
@@ -12,6 +14,7 @@ from main_logic.voice_identity_service.prewire_gate.ledger import PrewireInterva
 from main_logic.voice_identity_service.prewire_gate.scheduler import ScorerCapabilities
 from main_logic.voice_input.interception import InterceptionDecision
 from main_logic.voice_input.interception_events import InterceptionOutputKind
+from tests.fake_clock import patch_module_asyncio, patch_module_clock
 from tests.unit.voice_identity_service.test_interception_runtime import _config, _Scorer, _Tse, _Classifier
 from tests.unit.voice_identity_service.prewire_gate.test_ledger import _spec, _stream
 
@@ -133,28 +136,118 @@ class _BlockedFlush(_Tse):
         return []
 
 
+_FINISH_TIMEOUT_S = 30.0
+
+
+def _finish_deadline_rig(monkeypatch, worker, *, stall):
+    """Build a runtime whose clocks only the test moves past the finish deadline.
+
+    ``stall`` reproduces the event loop thread being frozen inside finish(),
+    after it computed its remaining time and before it armed its timer. That
+    timer is then late by ``stall``, while the finish task still sees the
+    original deadline. Every other bound is far beyond the finish deadline.
+    """
+    loop, real_loop_time, offset = asyncio.get_running_loop(), asyncio.get_running_loop().time, [0.0]
+
+    def jump(seconds):
+        offset[0] += seconds
+
+    monkeypatch.setattr(loop, "time", lambda: real_loop_time() + offset[0])
+    patch_module_clock(monkeypatch, interception_runtime, monotonic=lambda: time.monotonic() + offset[0])
+    config = replace(_config(), finish_timeout_seconds=_FINISH_TIMEOUT_S, prefix_deadline_seconds=3000.0, scoring_deadline_seconds=3000.0)
+    runtime = PrewireInterceptionFactory(config, score_backend=_Scorer(), classifier=_Classifier(), tse_factory=lambda _: worker).create(None, ingress_token=None)
+    armed, stalls = asyncio.Event(), [stall]
+
+    def stalled_wait(fs, **kwargs):
+        # Only the first wait of the module is finish()'s own timer; later ones
+        # belong to component retirement.
+        if stalls:
+            jump(stalls.pop())
+            armed.set()
+        return asyncio.wait(fs, **kwargs)
+
+    patch_module_asyncio(monkeypatch, interception_runtime, wait=stalled_wait)
+    return runtime, jump, armed
+
+
 @pytest.mark.asyncio
-async def test_finish_deadline_includes_flush_and_fences_late_output():
+@pytest.mark.parametrize("stall", [0.0, 1.0])
+async def test_finish_deadline_includes_flush_and_fences_late_output(monkeypatch, stall):
     worker = _BlockedFlush()
-    # The shared test config keeps the default 1 s prefix deadline (plus the
-    # capture support, about 1.1 s from the fed audio). A runner stalled that
-    # long could fire it while finish() was waiting on the blocked flush,
-    # retire the runtime and end finish() as ``runtime_output_revoked``
-    # instead of its own 30 ms deadline. Push it out of the way: this case is
-    # about the finish deadline alone.
-    runtime = PrewireInterceptionFactory(replace(_config(), finish_timeout_seconds=0.03, prefix_deadline_seconds=30.0), score_backend=_Scorer(), classifier=_Classifier(), tse_factory=lambda _: worker).create(None, ingress_token=None)
+    runtime, jump, _ = _finish_deadline_rig(monkeypatch, worker, stall=stall)
+    task = None
     try:
         await _feed(runtime, 2000)
-        # Hang guard: the flush never returns until released below, so finish()
-        # can only come back through its own deadline.
-        result = await asyncio.wait_for(runtime.finish(), timeout=10)
-        assert worker.entered.is_set()
+        task = asyncio.create_task(runtime.finish())
+        # The waits below are hang guards; only jump() moves the deadline.
+        await asyncio.wait_for(worker.entered.wait(), timeout=10)
+        # With a stall this is past the deadline but before finish()'s late
+        # timer: anything else that expires here would decide the reason first.
+        jump(_FINISH_TIMEOUT_S - 0.5)
+        for _ in range(50):
+            await asyncio.sleep(0)
+        jump(stall + 1.0)
+        result = await asyncio.wait_for(task, timeout=10)
         assert result.decision is InterceptionDecision.UNAVAILABLE
         assert result.reason == "finish_deadline_expired"
         worker.released.set()
         assert (await _feed(runtime, 400)).decision is InterceptionDecision.STALE
     finally:
         worker.released.set()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_finish_reports_a_deadline_that_expired_before_the_flush(monkeypatch):
+    # The finish task gets its turn after the deadline but before finish()'s
+    # late timer, so its own budget check is what notices the expiry.
+    worker = _BlockedFlush()
+    runtime, jump, armed = _finish_deadline_rig(monkeypatch, worker, stall=1.0)
+    await _feed(runtime, 2000)
+    await runtime._lock.acquire()
+    task = asyncio.create_task(runtime.finish())
+    try:
+        await asyncio.wait_for(armed.wait(), timeout=10)
+        jump(_FINISH_TIMEOUT_S - 0.5)
+        runtime._lock.release()
+        result = await asyncio.wait_for(task, timeout=10)
+        assert result.decision is InterceptionDecision.UNAVAILABLE
+        assert result.reason == "finish_deadline_expired"
+        assert not worker.entered.is_set()
+    finally:
+        worker.released.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await runtime.close()
+
+
+class _FailingFlush(_BlockedFlush):
+    async def flush(self):
+        await super().flush()
+        raise RuntimeError("flush_failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked, reason", [(False, "flush_failed"), (True, "runtime_output_revoked")])
+async def test_finish_names_its_own_failure_but_not_the_echo_of_a_revocation(revoked, reason):
+    worker = _FailingFlush()
+    runtime = PrewireInterceptionFactory(replace(_config(), finish_timeout_seconds=30.0, prefix_deadline_seconds=30.0, scoring_deadline_seconds=30.0), score_backend=_Scorer(), classifier=_Classifier(), tse_factory=lambda _: worker).create(None, ingress_token=None)
+    task = None
+    try:
+        await _feed(runtime, 2000)
+        task = asyncio.create_task(runtime.finish())
+        await asyncio.wait_for(worker.entered.wait(), timeout=10)
+        if revoked:
+            await runtime.close("profile_revoked")
+        worker.released.set()
+        result = await asyncio.wait_for(task, timeout=10)
+        assert result.decision is InterceptionDecision.UNAVAILABLE
+        assert result.reason == reason
+    finally:
+        worker.released.set()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
         await runtime.close()
 
 

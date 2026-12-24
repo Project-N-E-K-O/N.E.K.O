@@ -405,6 +405,10 @@ class PrewireInterceptionRuntime(ActiveSessionInterceptionRuntime):
             if task in done:
                 result = task.result()
                 if self._output_revoked:
+                    # An UNAVAILABLE result carries no audio and already names
+                    # why finishing failed; anything else was revoked later.
+                    if result.decision is InterceptionDecision.UNAVAILABLE:
+                        return result
                     return InterceptionResult(InterceptionDecision.UNAVAILABLE, reason="runtime_output_revoked")
                 if self._finish_result_delivered:
                     return InterceptionResult(InterceptionDecision.DROP, reason="runtime_finished")
@@ -440,7 +444,10 @@ class PrewireInterceptionRuntime(ActiveSessionInterceptionRuntime):
                 self._cancel_unconfirmed_audio()
                 previous_settled_end = -1
                 for _ in range(self._config.extraction_max_pending_events + 1):
-                    end = await asyncio.wait_for(self._gate.finish_stream(self._stream), timeout=self._finish_remaining())
+                    self._finish_remaining()
+                    # Untimed like in _operation_timeout(). The wrapper still
+                    # yields, so a due prefix deadline can close the runtime.
+                    end = await asyncio.wait_for(self._gate.finish_stream(self._stream), timeout=math.inf)
                     if self._closed:
                         raise InterceptionRuntimeError("runtime_closed_while_finishing")
                     if isinstance(end, PrewireEndEvent):
@@ -487,8 +494,11 @@ class PrewireInterceptionRuntime(ActiveSessionInterceptionRuntime):
                 self._begin_component_retirement()
                 raise
             except Exception as exc:
-                await self._retire_components(f"finish_failed:{type(exc).__name__}")
-                return InterceptionResult(InterceptionDecision.UNAVAILABLE, reason=str(exc))
+                failure = f"finish_failed:{type(exc).__name__}"
+                # After a revocation by another owner this error is only its echo.
+                reason = "runtime_output_revoked" if self._output_revoked else str(exc) or failure
+                await self._retire_components(failure)
+                return InterceptionResult(InterceptionDecision.UNAVAILABLE, reason=reason)
 
 
     def _finish_remaining(self) -> float:
@@ -497,6 +507,22 @@ class PrewireInterceptionRuntime(ActiveSessionInterceptionRuntime):
         if remaining <= 0:
             raise InterceptionRuntimeError("finish_deadline_expired")
         return remaining
+
+    def _operation_timeout(self) -> float:
+        """Return the tightest bound that one awaited operation must time itself.
+
+        finish() already runs a timer for the finish deadline. A second timer
+        here for the same instant could fire first and turn that expiry into an
+        unrelated failure, so when the finish deadline is the tightest bound the
+        operation gets no timer of its own (``math.inf``) and is cancelled by
+        finish(). An already expired finish deadline still raises immediately.
+        """
+        timeout = self._config.scoring_deadline_seconds
+        if self._capture_deadline is not None:
+            timeout = min(timeout, self._capture_deadline - time.monotonic())
+        if self._finish_deadline is not None and self._finish_remaining() <= timeout:
+            return math.inf
+        return timeout
 
 
     @staticmethod
@@ -541,11 +567,7 @@ class PrewireInterceptionRuntime(ActiveSessionInterceptionRuntime):
         tracked operation must itself return before factory handover.
         """
         self._check_output_authority()
-        timeout = self._config.scoring_deadline_seconds
-        if self._capture_deadline is not None:
-            timeout = min(timeout, self._capture_deadline - time.monotonic())
-        if self._finish_deadline is not None:
-            timeout = min(timeout, self._finish_remaining())
+        timeout = self._operation_timeout()
         if timeout <= 0:
             raise InterceptionRuntimeError("prefix_deadline_expired")
         # Admission happens before constructing or scheduling model work.
@@ -586,11 +608,7 @@ class PrewireInterceptionRuntime(ActiveSessionInterceptionRuntime):
                     raise InterceptionRuntimeError("candidate_scoring_window_unsupported")
             else:
                 batch = self._candidate_source.batch_for(spec, self._candidate_selector.binding)
-                timeout = self._config.scoring_deadline_seconds
-                if self._capture_deadline is not None:
-                    timeout = min(timeout, self._capture_deadline - time.monotonic())
-                if self._finish_deadline is not None:
-                    timeout = min(timeout, self._finish_remaining())
+                timeout = self._operation_timeout()
                 if timeout <= 0:
                     raise InterceptionRuntimeError("candidate_deadline_expired")
                 candidate_deadline = time.monotonic() + timeout
@@ -630,11 +648,7 @@ class PrewireInterceptionRuntime(ActiveSessionInterceptionRuntime):
                 [await self._analyze_quality(item) for item in scoring_ranges]
             )
         submission = self._gate.submit_interval(spec, scoring_ranges=scoring_ranges, quality_summaries=qualities)
-        timeout = self._config.scoring_deadline_seconds
-        if self._capture_deadline is not None:
-            timeout = min(timeout, self._capture_deadline - time.monotonic())
-        if self._finish_deadline is not None:
-            timeout = min(timeout, self._finish_remaining())
+        timeout = self._operation_timeout()
         if timeout <= 0:
             raise InterceptionRuntimeError("prefix_deadline_expired")
         plan = await asyncio.wait_for(self._gate.resolve(submission), timeout=timeout)
