@@ -224,6 +224,8 @@ const get = <T>(url: string, params?: Record<string, string | number>) =>
 const PICK_TIMEOUT_MS = 140_000
 const DRAFT_TIMEOUT_MS = 65_000
 const CLEAN_TIMEOUT_MS = 125_000
+/** One that goes on with a session of another program is renamed there too, and that may have to be started first. */
+const RENAME_TIMEOUT_MS = 180_000
 const send = <T>(
   method: 'post' | 'put' | 'patch' | 'delete', url: string, data?: unknown, params?: Record<string, string>, timeout?: number,
 ) => request.request<T, T>({ ...quiet, method, url, data, params, ...(timeout ? { timeout } : {}) }) as Promise<T>
@@ -590,7 +592,7 @@ export const writeCard = (sessionId: string, lines: { title?: string; duty?: str
   send<{ written: string[] }>('patch', `/console/familiars/${encodeURIComponent(sessionId)}/card`, lines)
 export const renameFamiliar = (sessionId: string, name: string) =>
   send<{ session_id: string; agent_id: string | null; name: string; changed: boolean }>(
-    'post', `/console/familiars/${encodeURIComponent(sessionId)}/rename`, { name },
+    'post', `/console/familiars/${encodeURIComponent(sessionId)}/rename`, { name }, undefined, RENAME_TIMEOUT_MS,
   )
 /** Make a familiar another kind (its preset); it holds from the next time the familiar starts work. */
 export const changeDuty = (sessionId: string, preset: string) =>

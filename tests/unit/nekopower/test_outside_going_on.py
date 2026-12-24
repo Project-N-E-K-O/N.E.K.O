@@ -1124,9 +1124,9 @@ async def test_one_gone_on_with_has_the_same_name_in_the_list_and_as_it_is_open(
     ])
     assert told == ["session_changed"]
     # What a long one is cut to is its own already, and no other's.
-    for title in ("n" * 45, "n" * 50):
+    for title in ("n" * 65, "n" * 70):
         await host.outside.rename(session, title)
-        assert await names() == (title, "n" * 40, "n" * 40)
+        assert await names() == (title, "n" * 64, "n" * 64)
     theirs.rows["theirs-1"] = replace(theirs.rows["theirs-1"], title="Another")
     await listed(host)
     # Listed again, nothing of it changes.
@@ -1163,3 +1163,63 @@ async def test_where_there_are_too_many_to_have_them_all_the_latest_are_listed(t
     assert [(place["state"], place["code"]) for place in told["places"]] == [("failed", "timeout")]
     # Which ones are not among them says nothing of those.
     assert [row["missing"] for row in told["sessions"]] == [False, False, False]
+
+
+async def test_the_title_the_user_wrote_on_the_card_is_the_users_whatever_it_is_called_there(there, tmp_path):  # noqa: F811
+    host, client, _driver, theirs, session = await gone_on(there, tmp_path)
+    theirs.abilities = replace(theirs.abilities, renames=True)
+
+    async def card() -> tuple[str, str, str]:
+        kept = await host.ledger.get_session(session)
+        return kept.name, kept.title, kept.title_by
+
+    async def called_there(title: str) -> None:
+        theirs.rows["theirs-1"] = replace(theirs.rows["theirs-1"], title=title)
+        await listed(host)
+
+    await called_there("Named by it")
+    assert await card() == ("Named by it", "Named by it", "creator")
+    # A name the user gives is the user's on the card as well, and goes along when the user gives another.
+    for name in ("Mine", "Mine too"):
+        await client.post(f"/console/familiars/{session}/rename", headers=HEADERS, json={"name": name})
+        assert await card() == (name, name, "user")
+    await called_there("Named again")
+    assert await card() == ("Named again", "Mine too", "user")
+    await host.ledger.write_card(session, by="user", title="What I wrote")
+    await called_there("And again")
+    assert await card() == ("And again", "What I wrote", "user")
+    await host.outside.rename(session, "In the list")
+    assert await card() == ("In the list", "What I wrote", "user")
+
+
+async def test_a_name_another_has_is_refused_before_anything_is_renamed_there(there, tmp_path):  # noqa: F811
+    host, client, _driver, theirs, session = await gone_on(there, tmp_path)
+    theirs.abilities = replace(theirs.abilities, renames=True)
+    mine = await host.ledger.get_session(session)
+    await host.ledger.create_session(lanlan_name=mine.lanlan_name, kind="single", name="Shop")
+
+    async def rename(name: str) -> Any:
+        return await client.post(f"/console/familiars/{session}/rename", headers=HEADERS, json={"name": name})
+
+    answer = await rename("Shop")
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (409, "name_taken")
+    assert theirs.renamed == [] and (await host.ledger.get_session(session)).name == mine.name
+    # One that is not cut, as it is not that of an ordinary one.
+    assert (await rename("n" * 60)).json()["name"] == "n" * 60
+
+
+async def test_one_that_is_called_otherwise_in_another_account_keeps_its_name(there, tmp_path):  # noqa: F811
+    host, _client, _driver, theirs, session = await gone_on(there, tmp_path)
+    row, records = theirs.rows["theirs-1"], host.outside.records
+
+    async def told(account: str, title: str, archived: bool) -> str:
+        await records.put(
+            "fake", account, [replace(row, title=title, archived=archived)], whole=False, since=None, archived=True, projects={},
+        )
+        held = await records.get(session)
+        assert held.title == (await host.ledger.get_session(session)).name and not held.archived
+        return held.title
+
+    for _again in range(2):
+        assert await told("own", "As it is here", False) == "As it is here"
+        assert await told("acct-x", "As it is there", True) == "As it is here"

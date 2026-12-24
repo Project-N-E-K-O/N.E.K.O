@@ -50,6 +50,8 @@ from nekopower.outside.types import Listed
 
 # In place of a commission, for the rows of a session of another program (``events.commission_id``).
 OUTSIDE_PREFIX = "outside:"
+# The longest name of a session (``rename_agent``).
+_NAME_MAX_CHARS = 64
 # How many are handed to a page at a time, at most.
 PAGE_MAX = 10_000
 
@@ -147,14 +149,17 @@ class Outside:
         }
 
 
-def _named(held: Outside) -> dict[str, str]:
-    """What the session of the host that goes on with one is called; empty where it has no name."""
+def _named(held: Outside, *, by_user: bool = False) -> dict[str, str]:
+    """What the session of the host that goes on with one is called; empty where it has no name. One the user gave it is cut later."""
     from nekopower.host.ledger.schema import _card_line
 
-    title = " ".join(held.shown_title.split())
+    title, by_user = " ".join(held.shown_title.split()), by_user or bool(held.own_title)
     if not title:
         return {}
-    return {"name": title[:40].rstrip(), "title": _card_line("title", title), "title_by": "user" if held.own_title else "creator"}
+    return {
+        "name": title[: _NAME_MAX_CHARS if by_user else 40].rstrip(), "title": _card_line("title", title),
+        "title_by": "user" if by_user else "creator",
+    }
 
 
 def _loaded(text: Any, otherwise: Any) -> Any:
@@ -269,6 +274,10 @@ class OutsideRecords:
                 if self._touched.get(about, -1.0) >= before:
                     # Given another name, or put away, from here since it was asked.
                     del values["title"], values["archived"]
+                elif account != (known.account if known.account in accounts else accounts[0]) and known.title:
+                    # In several accounts, each with a copy that may be called otherwise: it is what it is in the one it
+                    # is looked at in (``found_as``), whichever is asked last.
+                    del values["title"], values["first_words"], values["archived"]
                 if known.deleting_at is not None and known.deleting_at < self._begun_at:
                     # The host went away as it was being deleted, and it is there still: it was not.
                     values["deleting_at"] = None
@@ -348,26 +357,36 @@ class OutsideRecords:
 
         await self._ledger.run(work)
 
-    def _name_as_shown(self, conn: sqlite3.Connection, was: Outside) -> None:
-        """Give the session of the host that goes on with one the name the list has, where that is another than it ``was``."""
+    def _name_as_shown(self, conn: sqlite3.Connection, was: Outside, *, by_user: bool = False) -> None:
+        """Give the session of the host that goes on with one the name the list has, where that is another than it ``was``.
+
+        The title on its card goes along, unless the user wrote another
+        there: only the user changes that, and does so there.
+        """
         held = _outside(conn.execute("SELECT * FROM outside_sessions WHERE id = ?", (was.id,)).fetchone())
         if held is None or held.continued_at is None or held.shown_title == was.shown_title:
             return
-        named = _named(held)
-        if not named:
+        named = _named(held, by_user=by_user)
+        row = conn.execute("SELECT lanlan_name, agent_id, title, title_by FROM sessions WHERE id = ?", (held.id,)).fetchone()
+        if not named or row is None:
             return
         # (Its own name keeps nothing from it.)
         conn.execute("UPDATE sessions SET name = id WHERE id = ?", (held.id,))
-        row = conn.execute("SELECT lanlan_name, agent_id FROM sessions WHERE id = ?", (held.id,)).fetchone()
-        if row is None:
-            return
-        named["name"] = self._ledger._free_name(conn, row["lanlan_name"], named["name"])
-        conn.execute(
-            "UPDATE sessions SET name = ?, title = ?, title_by = ? WHERE id = ?",
-            (named["name"], named["title"], named["title_by"], held.id),
-        )
-        conn.execute("UPDATE agents SET name = ? WHERE id = ?", (named["name"], row["agent_id"]))
+        name = self._ledger._free_name(conn, row["lanlan_name"], named["name"])
+        conn.execute("UPDATE sessions SET name = ? WHERE id = ?", (name, held.id))
+        conn.execute("UPDATE agents SET name = ? WHERE id = ?", (name, row["agent_id"]))
+        if row["title_by"] != "user" or (by_user and row["title"] == _named(was, by_user=True).get("title")):
+            conn.execute(
+                "UPDATE sessions SET title = ?, title_by = ? WHERE id = ?", (named["title"], named["title_by"], held.id)
+            )
         self._ledger._session_changed(conn, held.id, "name")
+
+    async def name_taken(self, session_id: str, name: str) -> bool:
+        """Whether another session of the same character has a name."""
+        return await self._ledger.run(lambda conn: conn.execute(
+            "SELECT 1 FROM sessions s JOIN sessions mine ON mine.id = ? AND s.lanlan_name = mine.lanlan_name "
+            "WHERE s.name = ? AND s.id != mine.id LIMIT 1", (session_id, name),
+        ).fetchone() is not None)
 
     @staticmethod
     def _write(conn: sqlite3.Connection, outside_id: str, values: Mapping[str, Any]) -> None:
@@ -389,7 +408,8 @@ class OutsideRecords:
             was = _outside(conn.execute("SELECT * FROM outside_sessions WHERE id = ?", (outside_id,)).fetchone())
             self._write(conn, outside_id, values)
             if was is not None:
-                self._name_as_shown(conn, was)
+                # (Only the user gives one another name from here.)
+                self._name_as_shown(conn, was, by_user=True)
             self._list_changed(conn)
             held = _outside(conn.execute("SELECT * FROM outside_sessions WHERE id = ?", (outside_id,)).fetchone())
             if held is not None and values.keys() & {"title", "archived"}:

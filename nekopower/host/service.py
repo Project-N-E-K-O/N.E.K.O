@@ -2898,10 +2898,13 @@ class NekoPowerHost:
             if not clean or len(clean) > 64:
                 raise ValueError("bad_name")
             before = await self.ledger.get_session(session_id)
-            await self.outside.rename(session_id, clean)
-            now = await self.ledger.get_session(session_id)
-            if before is None or now is None:
+            if before is None:
                 raise LookupError(session_id)
+            # Looked at first: nothing is changed there for a name it cannot have here.
+            if await self.outside.records.name_taken(session_id, clean):
+                raise ValueError("name_taken")
+            await self.outside.rename(session_id, clean)
+            now = await self.ledger.get_session(session_id) or before
             return {"session_id": now.id, "agent_id": now.agent_id, "name": now.name, "changed": now.name != before.name}
         async with self._project_lock:
             session, agent, changed = await self.ledger.rename_agent(session_id, name, by="user")

@@ -100,6 +100,8 @@ _SLOW_SUFFIXES: tuple[tuple[str, httpx.Timeout], ...] = (
     ("/land", httpx.Timeout(90.0, connect=3.0)),
     # What is new of a session of another program is read before the user's word goes to it.
     ("/commissions", httpx.Timeout(150.0, connect=3.0)),
+    # One that goes on with a session of another program is renamed there too, and that may have to be started first.
+    ("/rename", httpx.Timeout(180.0, connect=3.0)),
 )
 # Reading a session of another program, or doing something with one, may have that program started first.
 _OUTSIDE = httpx.Timeout(180.0, connect=3.0)
