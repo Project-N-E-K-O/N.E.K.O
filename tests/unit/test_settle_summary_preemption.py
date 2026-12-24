@@ -1072,22 +1072,20 @@ async def test_a_backlog_is_extracted_page_by_page_without_skipping(runtime, mon
 
     name, page = "Neko", 4
     start = datetime.now() - timedelta(days=2)
-    # A page of one single timestamp cannot be split; only its overflow is given up.
+    # Messages stored together share a timestamp, possibly more of them than a page holds.
     minutes = range(10) if backlog == "spread" else [0] * 6 + [1, 2]
-    expected = set(range(10)) if backlog == "spread" else {0, 1, 2, 3, 6, 7}
     rows = [(start + timedelta(minutes=minute), "s", json.dumps(
         {"type": "human", "data": {"content": f"message {index}"}})) for index, minute in enumerate(minutes)]
 
     async def read(_name, begin, end, limit_rows=None):
         return [row for row in rows if begin <= row[0] <= end][:limit_rows]
 
-    extract = AsyncMock(return_value=([], [], []))
+    extract, own_lines = AsyncMock(return_value=([], [], [])), AsyncMock(return_value=[])
     state = {"turns_since": 2, "last_check_ts": (start - timedelta(minutes=1)).isoformat()}
     monkeypatch.setattr(signals, "MAX_AI_AWARE_WINDOW_MSGS", page)
     monkeypatch.setattr(signals, "_signal_check_state", {name: state})
     monkeypatch.setattr(signals, "_run_signal_check_with_character_locale", lambda n, fn: fn(n))
     monkeypatch.setattr(signals, "_judge_pending", AsyncMock())
-    monkeypatch.setattr(signals, "_run_path_b", AsyncMock())
     monkeypatch.setattr(signals, "_organizes", lambda _: True)
     monkeypatch.setattr(review, "is_character_periodic_write_admitted", lambda _: True)
     monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=True))
@@ -1097,7 +1095,8 @@ async def test_a_backlog_is_extracted_page_by_page_without_skipping(runtime, mon
                         SimpleNamespace(aload_characters=AsyncMock(return_value={"猫娘": {name: {}}})))
     monkeypatch.setattr(runtime, "time_manager", SimpleNamespace(aretrieve_original_by_timeframe=read))
     monkeypatch.setattr(runtime, "fact_store", SimpleNamespace(
-        aextract_facts_and_detect_signals=extract, aextraction_progress=AsyncMock(return_value={"a": [], "b": []})))
+        aextract_facts_and_detect_signals=extract, aextraction_progress=AsyncMock(return_value={"a": [], "b": []}),
+        aextract_facts_with_known_pool=own_lines, aload_facts=AsyncMock(return_value=[])))
     monkeypatch.setattr(runtime, "reflection_engine", SimpleNamespace(aauto_promote_stale=AsyncMock()))
 
     for _ in range(8):
@@ -1106,10 +1105,20 @@ async def test_a_backlog_is_extracted_page_by_page_without_skipping(runtime, mon
             break
         assert datetime.fromisoformat(state["last_check_ts"]) <= rows[-1][0]
     assert state["turns_since"] == 0
-    pages = [[int(message.content.split()[-1]) for message in call.args[1]] for call in extract.await_args_list]
-    assert len(pages) > 1 and all(len(numbers) <= page for numbers in pages)
-    assert {number for numbers in pages for number in numbers} == expected
+
+    def pages(calls):
+        return [[int(message.content.split()[-1]) for message in call.args[1]] for call in calls.await_args_list]
+
+    read_pages = pages(extract)
+    assert len(read_pages) > 1
+    # Every message once, in order.
+    assert [number for numbers in read_pages for number in numbers] == list(range(len(rows)))
     assert state["last_a_msg_ts"] == rows[-1][0]
+    if backlog == "spread":
+        assert all(len(numbers) <= page for numbers in read_pages)
+        # The pass over the character's own lines gets to the end as well, without another user turn.
+        assert {number for numbers in pages(own_lines) for number in numbers} == set(range(len(rows)))
+        assert state["last_b_check_ts"] == rows[-1][0]
 
 
 @pytest.mark.asyncio

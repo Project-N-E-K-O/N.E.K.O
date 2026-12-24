@@ -72,6 +72,7 @@ Schema:
     'last_a_msg_ts': datetime,    # latest message timestamp actually processed by path A (path B's upstream boundary)
     'last_b_check_ts': datetime,  # ISO cursor for path B window start
     'b_tick_counter': int,        # ticks since last path B trigger
+    'b_follows_backlog': bool,    # path A's last pass was a full page, so path B runs with the next one too
     # Liveness counters (in-memory only): cursor key -> consecutive failure count.
     # Successful mark_done clears the corresponding path's counter. Resetting on restart is an intentional soft fallback:
     # retry MEMORY_LIVENESS_MAX_ATTEMPTS times after restart before dead-lettering, preventing memory
@@ -486,22 +487,29 @@ def _path_b_cold_lookback() -> timedelta:
     return timedelta(minutes=ticks * EVIDENCE_SIGNAL_CHECK_IDLE_MINUTES)
 
 
-def _path_a_read_end(name: str, rows: list, now: datetime) -> tuple[datetime, bool]:
-    """Where path A's cursor goes after reading ``rows``, and whether more rows follow.
+async def _read_path_a_page(name: str, start: datetime, now: datetime) -> tuple[list, datetime, bool]:
+    """One page of path A's window: ``(rows, next cursor, whether more rows follow)``.
 
-    Same rules as path B: a full page ends at its last row, so the next round
-    continues there; a page of one single timestamp steps past it, or the
-    inclusive window would return the same rows forever.
+    Rows stored together share one timestamp, and the window includes its start.
+    A full page therefore leaves its last timestamp to the next page, which then
+    reads that group whole and nothing twice. A group too large for a page is
+    read in one go, or its overflow could never be reached.
     """
+    read = runtime.time_manager.aretrieve_original_by_timeframe
+    rows = await read(name, start, now, limit_rows=MAX_AI_AWARE_WINDOW_MSGS)
     if len(rows) < MAX_AI_AWARE_WINDOW_MSGS:
-        return now, False
+        return rows, now, False
     first, last = _coerce_db_ts(rows[0][0]), _coerce_db_ts(rows[-1][0])
     if last is None:
-        return now, False
-    if first == last:
-        logger.warning(f"[SignalLoop] {name}: 同一时间戳的消息达到单轮上限，越过该时间戳继续")
-        last += timedelta(microseconds=1)
-    return min(last, now), True
+        return rows, now, False
+    if first != last:
+        return [row for row in rows if _coerce_db_ts(row[0]) != last], last, True
+    # The stored value itself, since the bounds are compared as stored.
+    group = await read(name, rows[0][0], rows[0][0])
+    if len(group) < len(rows):
+        # Failed reads come back empty; keep the cursor for the next round.
+        raise RuntimeError("signal_window_read_incomplete")
+    return group, last + timedelta(microseconds=1), True
 
 
 async def _run_path_b(name: str, state: dict) -> None:
@@ -873,18 +881,15 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                 store = runtime.fact_store
                 try:
                     handoff = await begin_extraction(store, name)
+                    # A backlog of days in one prompt would trim every message to a few
+                    # characters and still mark them all as read. Read it page by page.
+                    rows, read_end, more = await _read_path_a_page(name, start_time, now)
+                    if handoff is not None:
+                        await handoff.check_current()
                 except ExtractionDeferred:
                     # A synced deletion can wait days for the user's answer.
                     hold_window()
                     raise
-                rows = await runtime.time_manager.aretrieve_original_by_timeframe(
-                    name, start_time, now, limit_rows=MAX_AI_AWARE_WINDOW_MSGS,
-                )
-                if handoff is not None:
-                    await handoff.check_current()
-                # A backlog of days in one prompt would trim every message to a few
-                # characters and still mark them all as read. Read it page by page.
-                read_end, more = _path_a_read_end(name, rows, now)
                 if more:
                     # The turns still pending are what starts the next round.
                     processed_turns = 0
@@ -1020,8 +1025,12 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
 
                 # Path B trigger: increment counter after successful A; at N invoke
                 # _run_path_b, AI-aware Stage-1 only, documented in its docstring.
+                # A backlog read in pages takes B along, its last page included: once A is
+                # done nothing would wake B again until the user talks some more.
+                b_follows = more or state.get('b_follows_backlog', False)
+                state['b_follows_backlog'] = more
                 state['b_tick_counter'] = state.get('b_tick_counter', 0) + 1
-                if state['b_tick_counter'] >= EVIDENCE_AI_AWARE_EVERY_N_A_TICKS:
+                if b_follows or state['b_tick_counter'] >= EVIDENCE_AI_AWARE_EVERY_N_A_TICKS:
                     state['b_tick_counter'] = 0
                     try:
                         await _run_path_b(name, state)
