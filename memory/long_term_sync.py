@@ -2986,6 +2986,21 @@ class DesktopLongTermAdapter:
         revision = (pending.get('head') or {}).get('revision')
         return revision if type(revision) is int else None
 
+    def upload_superseded(self, binding, epoch):
+        """Whether the snapshot waiting for upload rests on a revision older than the inbox.
+
+        The server would only refuse it. Applying the inbox drops it, and what it
+        held is captured again on top of the newer revision.
+        """
+        local = self.read_local(binding, epoch)
+        if not local or not local['pending']:
+            return False
+        try:
+            staged = self.staged_revision(binding, epoch)
+        except OSError:
+            return False  # Unknown: the upload is tried as usual.
+        return staged is not None and staged > local['pending']['baseRevision']
+
     def forget(self, uid):
         """Drop the confirmed base and inbox of a role whose cloud copy was retired."""
         for path in [self.incoming_path(uid), self.directory / f'{uid}.organizer.json', self._checked_path(uid),

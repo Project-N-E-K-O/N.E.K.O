@@ -2561,7 +2561,10 @@ class DesktopChatSyncRuntime:
             grant = {**binding, 'service_url': long_term_storage_origin(settings['service_url'])}
             domain = ChatDomain(binding['owner_id'], uid)
             local = await asyncio.to_thread(self.long_term_memory.adapter.read_local, grant, epoch)
-            dirty = bool(local and local['pending'])
+            # An upload the staged inbox has overtaken cannot land before it is applied,
+            # so it does not ask for an early check either.
+            dirty = bool(local and local['pending']) and not await asyncio.to_thread(
+                self.long_term_memory.adapter.upload_superseded, grant, epoch)
             can_apply = lambda: self.profiles.adapter is None or not self.profiles.adapter.busy(name)
             if can_apply():
                 applied = await self.long_term_memory.adapter.flush(uid)
@@ -2599,11 +2602,12 @@ class DesktopChatSyncRuntime:
                         pending = (result['hasMore'] or upload_pending or bool(local_after and local_after['republish'])
                                    or self.long_term_memory.adapter.incoming_path(uid).is_file()
                                    or self.long_term_memory.adapter.capture_owed(grant, epoch))
+                        sendable = upload_pending and not self.long_term_memory.adapter.upload_superseded(grant, epoch)
                     except OSError as read_error:
                         # A failed read must not quarantine the writer gate.
                         return read_error
                     self.scheduler.success(domain.key(), 'long_term', pending=pending)
-                    if result['hasMore'] or upload_pending:
+                    if result['hasMore'] or sendable:
                         self.scheduler.request_check(domain.key(), 'long_term')
 
                 read_error = await commit(record_long_term_status)

@@ -5145,6 +5145,57 @@ async def test_waiting_for_the_answer_neither_merges_again_nor_warns_again(owner
 
 
 @pytest.mark.asyncio
+async def test_a_queued_upload_is_not_sent_again_until_the_answer_and_then_loses_nothing(owner, monkeypatch):
+    from services.chat_sync.scheduler import PULL_INTERVAL_MS
+
+    facts = [native_fact(f'f{i}', f'Fact {i}') for i in range(6)]
+    server = await _establish_synced_baseline(owner, facts=facts)
+    # Queued before the other device's mass deletion is known here.
+    atomic_write_json(owner.directory / FILES['facts'], [*facts, native_fact('queued', 'Learned here, not sent yet')])
+    assert owner.native._capture('Neko', False)
+    server.publish({**server.document, 'completedAt': server.document['completedAt'] + 10, 'entries': []})
+    server.calls.clear()
+
+    async def request(value):
+        if value.url.path == '/v1/chat-sync/identity':
+            return httpx.Response(200, json={'ownerId': OWNER})
+        assert value.url.path.endswith('/long-term-memory')
+        path = value.url.path + ('?metadataOnly=true' if value.url.query else '')
+        return httpx.Response(200, json=await server.request(value.method, path, value.content))
+
+    await owner.runtime.http.aclose()
+    owner.runtime.http = httpx.AsyncClient(transport=httpx.MockTransport(request))
+    monkeypatch.setattr(owner.adapter, 'flush', owner.native.consume)
+    presence = await owner.runtime.session_presence_provider()
+
+    async def run_pass():
+        return await owner.runtime._channel_pass(UID, 'long_term', presence=presence)
+
+    # One refused upload reveals the newer version. It then waits for the user.
+    await run_pass()
+    assert server.calls == ['PUT', 'HEAD', 'GET']
+    for _ in range(3):
+        assert await run_pass() is None
+    assert server.calls == ['PUT', 'HEAD', 'GET']
+    # The periodic check still looks for a newer version, without the document.
+    owner.runtime.test_clock[0] += PULL_INTERVAL_MS
+    await run_pass()
+    assert server.calls == ['PUT', 'HEAD', 'GET', 'HEAD']
+    assert local_state(owner)['pending'] is not None
+
+    prompt = (await owner.runtime.status())['bindings'][0]['longTermWipe']
+    assert (await owner.runtime.decide_long_term_wipe(
+        UID, 'keep', prompt['revision'], prompt['completedAt'],
+        binding_id=prompt['bindingId'], generation=prompt['generation']))['applied']
+    assert owner.native._capture('Neko', False, UID, True)
+    # No clock change: the new upload goes out at once.
+    await run_pass()
+    assert server.calls[4:] == ['PUT', 'HEAD']
+    assert published_facts(server) == {f'f{i}' for i in range(6)} | {'queued'}
+    assert local_state(owner)['pending'] is None
+
+
+@pytest.mark.asyncio
 async def test_a_capture_waits_for_the_answer_without_a_retry_timer_and_then_runs(owner, monkeypatch):
     server, incoming = await _blocked_drop(owner)
     native = owner.native
