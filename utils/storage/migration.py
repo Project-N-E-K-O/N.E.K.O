@@ -406,9 +406,9 @@ def has_retained_character_backups(root: Path) -> bool:
     backup = root / CHARACTER_BACKUP_DIRNAME
     if _path_is_absent(backup):
         return False
-    if classify_entry_no_follow(backup) != "dir":
-        return True
     try:
+        if classify_entry_no_follow(backup) != "dir":
+            return True
         with os.scandir(backup) as entries:
             return next(entries, None) is not None
     except OSError:

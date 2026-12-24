@@ -2244,10 +2244,16 @@ async def _post_storage_location_retained_source_cleanup_locked(
         # directory could not be listed, so one may still hide under a private
         # cleanup name. It is reported as a flag of its own.
         response.status_code = 409
+        if CHARACTER_BACKUP_DIRNAME in remaining_entries:
+            code = "retained_source_character_backup_pending"
+            message = "旧目录中可能还有恢复角色所需的文件，清理已暂停。请重启应用后重试，不要手动删除旧目录或其中的备份。"
+        else:
+            code = "retained_source_cleanup_incomplete"
+            message = "旧数据目录仍含缺少复制证据的运行时条目，已保留供人工确认。"
         return {
             "ok": False,
-            "error_code": "retained_source_cleanup_incomplete",
-            "error": "旧数据目录仍含缺少复制证据的运行时条目，已保留供人工确认。",
+            "error_code": code,
+            "error": message,
             "retained_root": expected_retained_root,
             "remaining_entries": [
                 entry_name for entry_name in remaining_entries if entry_name != _UNLISTABLE_RETAINED_ROOT

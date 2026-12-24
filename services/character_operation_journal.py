@@ -97,6 +97,9 @@ _RETIRED_DIR_PREFIX = "unwritable-"
 # An empty file beside a journal directory: a launch saw the journal but could
 # neither write its marker nor rename the directory (see ``_leave_deferred_note``).
 _DEFERRED_NOTE_SUFFIX = ".deferred"
+# Written outside the old directory, so a partial deletion cannot erase
+# the evidence that the new root has already taken over.
+_HANDOVER_RECEIPT_SUFFIX = ".handed-over"
 
 OPERATION_RENAME = "rename"
 OPERATION_DELETE = "delete"
@@ -876,6 +879,10 @@ class _Unrecoverable(Exception):
     """Retrying cannot help (a backup or a path is unusable); keep everything for manual recovery."""
 
 
+class _TheaterConflict(_Unrecoverable):
+    """Theater files and their shared index must stay out of this rollback."""
+
+
 def _run_coroutine(coroutine):
     # On a helper thread: asyncio.run() on the calling thread would leave it
     # without a default event loop, and the caller is the launcher's main
@@ -1371,11 +1378,11 @@ class _Recovery:
                 if item.get("done") and not (pending_index and target.parent == self.theater_index.parent / "sessions"):
                     continue
                 if item.get("published") or roster_only:
-                    raise _Unrecoverable("theater data was removed after the failed character operation")
+                    raise _TheaterConflict("theater data was removed after the failed character operation")
                 if "pending_snapshot" in item:
                     previous = item["pending_snapshot"]
                     if previous is None or previous != self._pending_snapshot(target, backup):
-                        raise _Unrecoverable("cannot confirm the missing theater file still belongs to this rollback")
+                        raise _TheaterConflict("cannot confirm the missing theater file still belongs to this rollback")
                 continue
             exact = str(target) in targets
             if item.get("published"):
@@ -1414,8 +1421,26 @@ class _Recovery:
                     item["published"] = True
                     continue
             if not unchanged:
+                if theater_file and name == self.old_name:
+                    raise _TheaterConflict("theater progress changed after the failed character operation")
                 raise _Unrecoverable("new data appeared under the active character")
         return initialized
+
+    @staticmethod
+    def _check_backups(records, conflict=_Unrecoverable) -> None:
+        # Validate each group before touching it: a path under the other
+        # spelling may be the only remaining copy.
+        for item, target, backup in records:
+            if item.get("done") or backup is None:
+                continue
+            try:
+                backup.lstat()
+            except FileNotFoundError:
+                if item.get("planned"):
+                    continue
+                raise conflict(f"backup missing for {target}") from None
+            if isinstance(item.get("evidence"), dict) and _measure_tree(backup) != item["evidence"]:
+                raise conflict(f"backup incomplete for {target}")
 
     def _roll_back(self, characters_to_restore: dict[str, Any] | None) -> None:
         """Put every recorded target back; ``characters_to_restore`` is characters.json when it needs its entry back."""
@@ -1439,27 +1464,26 @@ class _Recovery:
             # rollback. It is neither evidence of new chats nor ours to move.
             records = [row for row in records if row[1] != index or row[2] is not None]
             active_name = self.old_name if characters_to_restore is None else self.new_name
-            initialized = self._check_active_targets(records, active_name)
-
-        # A backup taken before the first destructive step has to be there.
-        # When one is missing nothing at all is removed: what the operation
-        # left under the other name may be the last copy.
-        missing = [
-            str(target)
-            for item, target, backup in records
-            if not item.get("done") and backup is not None and not item.get("planned")
-            and not os.path.lexists(backup)
-        ]
-        if missing:
-            raise _Unrecoverable(f"backup missing for {missing}")
-        damaged = [
-            str(target)
-            for item, target, backup in records
-            if not item.get("done") and backup is not None and isinstance(item.get("evidence"), dict)
-            and os.path.lexists(backup) and _measure_tree(backup) != item["evidence"]
-        ]
-        if damaged:
-            raise _Unrecoverable(f"backup incomplete for {damaged}")
+            # A deleted story or an unowned quarantine file must not strand
+            # memory and card backups. Check those paths independently, and
+            # never restore a slot without checking its sessions as a group.
+            personal = [row for row in records if index.parent not in row[1].parents]
+            theater = [row for row in records if index.parent in row[1].parents]
+            self._check_backups(personal)
+            initialized = self._check_active_targets(personal, active_name)
+            if theater and not self.payload.get("theater_conflict"):
+                try:
+                    self._check_backups(theater, _TheaterConflict)
+                    self._check_active_targets(theater, active_name)
+                except _TheaterConflict as exc:
+                    # A retry after a busy memory file must not later undo a
+                    # deletion, even if the user reinstalls the same story.
+                    self.payload["theater_conflict"] = str(exc)
+                    _write_journal(self.directory, self.payload)
+            if self.payload.get("theater_conflict"):
+                records = personal
+        else:
+            self._check_backups(records)
 
         deferred = self.deferred
         failures: list[BaseException] = []
@@ -1531,6 +1555,9 @@ class _Recovery:
                 failures.append(exc)
         if failures:
             raise failures[0]
+        if self.payload.get("theater_conflict"):
+            self._clean_scratch()
+            raise _Unrecoverable(f"character restored, theater backups retained: {self.payload['theater_conflict']}")
 
     def _restore_roster(self, characters: dict[str, Any]) -> None:
         # Only this character's entry, at its old position: the rest of the
@@ -2060,14 +2087,88 @@ def _stage_marker(directory: Path, staging: Path, fingerprints: dict[str, str] |
     _flush_tree(staging / JOURNAL_FILENAME)
 
 
+def _handover_receipt(directory: Path) -> Path:
+    return directory.with_name(directory.name + _HANDOVER_RECEIPT_SUFFIX)
+
+
+def _confirm_handover(directory: Path) -> None:
+    """Record publication before attempting any cleanup in the old root."""
+    try:
+        original = directory.lstat()
+    except FileNotFoundError:
+        return  # An interrupted handover can finish after the source is gone.
+    atomic_write_json(
+        _handover_receipt(directory),
+        {"journal": directory.name, "device": original.st_dev, "inode": original.st_ino},
+        strict_dir_sync=True,
+    )
+    try:
+        _discard_carried_source(directory)
+    except (OSError, ValueError, RuntimeError):
+        logger.warning("Carried character journal %s still needs source cleanup", directory.name, exc_info=True)
+
+
+def _remove_empty_note(note: Path) -> None:
+    from utils.storage.migration import classify_entry_no_follow
+
+    if classify_entry_no_follow(note) == "file" and note.lstat().st_size == 0:
+        note.unlink()
+
+
 def _discard_carried_source(directory: Path) -> None:
-    """After durable publication, remove the old journal and its external notes."""
-    shutil.rmtree(directory, ignore_errors=True)
+    """Retry only the exact source whose publication was confirmed."""
+    from utils.storage.migration import classify_entry_no_follow, remove_runtime_entry
+
+    receipt = _handover_receipt(directory)
+    if classify_entry_no_follow(receipt) != "file":
+        return
+    proof = json.loads(receipt.read_text(encoding="utf-8"))
+    if not isinstance(proof, dict) or proof.get("journal") != directory.name:
+        return
+    try:
+        original = directory.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        # A settled, torn or absent journal alone is not proof of publication.
+        # Never apply a stale receipt to a replacement or a pending journal.
+        if (
+            classify_entry_no_follow(directory) != "dir"
+            or not original.st_ino
+            or proof != {"journal": directory.name, "device": original.st_dev, "inode": original.st_ino}
+            or _handover_state(directory) != _CLOSED
+        ):
+            return
+        remove_runtime_entry(directory)
     for note in (_deferred_note(directory), _external_stop_note(directory)):
+        _remove_empty_note(note)
+    _flush_directory(directory.parent)
+    receipt.unlink()
+
+
+def _retry_carried_cleanup(source: Path) -> None:
+    """Finish interrupted retirement even if the new journal was already recovered."""
+    from utils.storage.migration import StorageMigrationError, classify_entry_no_follow
+
+    if classify_entry_no_follow(source) != "dir":
+        return
+    for entry in sorted(source.iterdir()):
+        if JOURNALED_DIR_TAG not in entry.name:
+            continue
         try:
-            note.unlink(missing_ok=True)
-        except OSError:
-            logger.debug("Could not remove a carried character journal note")
+            if entry.name.endswith(_HANDOVER_RECEIPT_SUFFIX):
+                _discard_carried_source(source / entry.name.removesuffix(_HANDOVER_RECEIPT_SUFFIX))
+                continue
+            # Older builds could leave empty external notes without a journal.
+            for suffix in (_DEFERRED_NOTE_SUFFIX, "." + _INCOMPLETE_NOTE):
+                if entry.name.endswith(suffix):
+                    try:
+                        (source / entry.name.removesuffix(suffix)).lstat()
+                    except FileNotFoundError:
+                        _remove_empty_note(entry)
+                    break
+        except (OSError, ValueError, StorageMigrationError):
+            logger.warning("Character handover cleanup still pending for %s", entry.name, exc_info=True)
 
 
 def _publish_staged_journals(source: Path, target: Path) -> int:
@@ -2123,7 +2224,7 @@ def _publish_staged_journals(source: Path, target: Path) -> int:
             os.replace(staging, destination)
             _flush_directory(target)
             published += 1
-            _discard_carried_source(source / name)
+            _confirm_handover(source / name)
             logger.warning("character operation journal %s: interrupted hand-over to the new storage root finished", destination)
         except Exception:  # noqa: BLE001 - one journal must not stop the others
             logger.error("staged character operation journal %s could not be published", staging, exc_info=True)
@@ -2156,6 +2257,7 @@ def carry_pending_character_operations(
         target = Path(target_root) / BACKUP_ROOT_DIRNAME
         if os.path.normcase(os.path.abspath(source)) == os.path.normcase(os.path.abspath(target)):
             return carried
+        _retry_carried_cleanup(source)
         carried += _publish_staged_journals(source, target)
         try:
             directories = sorted(
@@ -2197,16 +2299,20 @@ def carry_pending_character_operations(
                 _flush_directory(target)
                 carried += 1
                 # Only now: until the copy had its name these were the backups.
-                _discard_carried_source(directory)
+                _confirm_handover(directory)
                 logger.warning("character operation journal %s moved with the storage migration to %s", directory, destination)
             except Exception:  # noqa: BLE001 - one journal must not stop the others
                 logger.error("character operation journal %s could not follow the storage migration", directory, exc_info=True)
-        # What a retry set aside is kept for a person to look at; cleaning the
-        # old root would delete it with the rest of the scratch directory.
+        # Manual rescue copies, including pre-journal rename/delete backups,
+        # follow the migration without ever becoming replayable journals.
+        from utils.storage.migration import classify_entry_no_follow
+
         for kept in sorted(
             entry for entry in source.iterdir()
-            # Also journals taken out of the scan: they are kept for a person too.
-            if entry.name.startswith(SET_ASIDE_DIR_PREFIX) or _RETIRED_DIR_PREFIX in entry.name
+            if JOURNALED_DIR_TAG not in entry.name and _CARRYING_DIR_PREFIX not in entry.name
+            and (entry.name.startswith((SET_ASIDE_DIR_PREFIX, "neko-rename-character-", "neko-delete-character-"))
+                 or _RETIRED_DIR_PREFIX in entry.name)
+            and classify_entry_no_follow(entry) == "dir"
         ):
             try:
                 if not os.path.lexists(target / kept.name):

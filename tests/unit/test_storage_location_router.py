@@ -4327,7 +4327,8 @@ def test_storage_location_cleanup_removes_read_only_entries(tmp_path):
 
 
 @pytest.mark.unit
-def test_retained_cleanup_waits_for_character_journal_handover(tmp_path):
+@pytest.mark.parametrize("leftover", ["none", "directory", "note", "legacy", "interrupted"])
+def test_retained_cleanup_waits_for_character_journal_handover(tmp_path, leftover):
     from types import SimpleNamespace
 
     from services import character_operation_journal as journals
@@ -4361,16 +4362,65 @@ def test_retained_cleanup_waits_for_character_journal_handover(tmp_path):
     with _build_client(reloaded) as client:
         response = client.post(endpoint, json={"retained_root": str(source)})
         assert response.status_code == 409, response.json()
+        assert response.json()["error_code"] == "retained_source_character_backup_pending"
         assert journals.BACKUP_ROOT_DIRNAME in response.json()["remaining_entries"]
         assert backup.read_bytes() == b"only copy"
         assert roster.exists()
         assert load_storage_migration(reloaded)["retained_source_root"] == str(source)
-        assert journals.carry_pending_character_operations(source, target) == 1
+        note = journals._deferred_note(journal.path)
+        legacy = journal.path.parent / "neko-rename-character-abc" / "face.png"
+        with pytest.MonkeyPatch.context() as mp:
+            if leftover == "directory":
+                remove = shutil.rmtree
+
+                def locked(path, *args, **kwargs):
+                    if Path(path) == journal.path:
+                        raise PermissionError("still open")
+                    return remove(path, *args, **kwargs)
+
+                mp.setattr(shutil, "rmtree", locked)
+            elif leftover == "note":
+                unlink = Path.unlink
+
+                def busy(path, *args, **kwargs):
+                    if path == note:
+                        raise PermissionError("note locked")
+                    return unlink(path, *args, **kwargs)
+
+                mp.setattr(Path, "unlink", busy)
+            elif leftover == "interrupted":
+                mp.setattr(journals, "_discard_carried_source", lambda directory: None)
+            assert journals.carry_pending_character_operations(source, target) == 1
+        assert moved.read_bytes() == b"only copy"
+        destination = target / journal.path.relative_to(source)
+        assert (destination / journals.JOURNAL_FILENAME).is_file()
+        if leftover != "none":
+            if leftover == "legacy":
+                legacy.parent.mkdir()
+                legacy.write_bytes(b"manual")
+            elif leftover == "note":
+                assert note.exists() and not journal.path.exists()
+            else:
+                assert backup.exists()
+            # The next launch may consume the published journal before it
+            # retries cleanup in the previous root.
+            journals._settle_directory(destination)
+            assert not destination.exists()
+            assert journals.carry_pending_character_operations(source, target) == 0
+            if leftover == "legacy":
+                assert (target / legacy.relative_to(source)).read_bytes() == b"manual"
         response = client.post(endpoint, json={"retained_root": str(source)})
         assert response.status_code == 200, response.json()
         assert not source.exists()
-        assert moved.read_bytes() == b"only copy"
-        assert (target / journal.path.relative_to(source) / journals.JOURNAL_FILENAME).is_file()
+
+
+@pytest.mark.unit
+def test_character_backup_classification_race_keeps_source(tmp_path):
+    from utils.storage import CHARACTER_BACKUP_DIRNAME, migration
+
+    (tmp_path / CHARACTER_BACKUP_DIRNAME).mkdir()
+    with patch.object(migration, "classify_entry_no_follow", side_effect=PermissionError("busy")):
+        assert migration.has_retained_character_backups(tmp_path)
 
 
 @pytest.mark.unit
@@ -4390,6 +4440,7 @@ def test_retained_cleanup_preserves_character_backup_arriving_during_removal(tmp
     monkeypatch.setattr(storage_location_router_module, "record_retained_root_removal_started", late_backup)
     response = _cleanup_request(tmp_path, source)
     assert response.status_code == 409, response.json()
+    assert response.json()["error_code"] == "retained_source_character_backup_pending"
     assert response.json()["remaining_entries"] == [CHARACTER_BACKUP_DIRNAME]
     assert rescue.read_bytes() == b"only copy"
     reloaded = _make_real_config_manager(tmp_path)

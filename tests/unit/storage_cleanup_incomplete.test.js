@@ -114,6 +114,21 @@ async function openCardAndClickCleanup(env) {
   return cleanupButton;
 }
 
+for (const code of ['retained_source_character_backup_pending', 'retained_source_cleanup_incomplete']) {
+  test(`character recovery backups never get manual deletion instructions (${code})`, async () => {
+    const env = loadStorageLocation({
+      status: 409,
+      body: { ok: false, error_code: code, remaining_entries: ['.rollback_tmp', 'memory'] },
+    });
+    const cleanupButton = await openCardAndClickCleanup(env);
+    const note = env.created.find((el) => el.className === 'storage-location-completion-skipped');
+    assert.strictEqual(note.hidden, false);
+    assert.ok(note.textContent.includes(messages.storage.retainedSourceCharacterBackupPending), note.textContent);
+    assert.ok(!note.textContent.includes(messages.storage.retainedSourceCleanupIncomplete));
+    assert.strictEqual(cleanupButton.disabled, false);
+  });
+}
+
 test('partial cleanup names the kept entries and keeps the card usable', async () => {
   const env = loadStorageLocation({
     status: 409,

@@ -761,6 +761,9 @@ async def test_story_deleted_after_failed_character_rollback_stays_deleted(stage
     assert await runtime.restore_session(session_id) is None
     assert story_id not in _read_story_session_slots(index)
     assert result[0]["outcome"] == "abandoned"
+    assert _facts(stage.cm, "Old") == {"note": "history"}
+    assert (stage.cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old"
+    assert "Old" in _roster_on_disk(stage.cm)["猫娘"]
     assert _journal_dirs(stage.cm)
 
 
@@ -896,16 +899,57 @@ async def test_quarantine_story_alone_cannot_prove_ownership(stage, kind, associ
 async def test_unattributable_quarantine_keeps_backup_for_manual_recovery(stage):
     from services.theater.numeric_v2_archive import NumericV2ArchiveStore, quarantined_file_name
 
-    await _start_character_story(stage)
+    _, runtime, original, _, _ = await _start_character_story(stage)
     store = NumericV2ArchiveStore(stage.root / "theater")
     unknown = store.session_quarantine_root / quarantined_file_name("invalid", "unknown.json")
     unknown.parent.mkdir(parents=True, exist_ok=True)
     unknown.write_bytes(b"{broken")
     await _fail_file_rollback(stage, "delete")
     assert recover_pending_character_operations(stage.cm)[0]["outcome"] == "abandoned"
+    assert _facts(stage.cm, "Old") == {"note": "history"}
+    assert (stage.cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old"
+    assert await runtime.restore_session(original.session.session_id) is None
+    index = stage.root / "theater" / "numeric_v2" / "story_sessions.json"
+    assert original.session.story_package_id not in json.loads(index.read_text(encoding="utf-8"))["stories"]
     assert not unknown.exists()
     directory, = _journal_dirs(stage.cm)
     assert next(directory.rglob(unknown.name)).read_bytes() == b"{broken"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["missing_backup", "busy_memory", "new_memory"])
+async def test_theater_conflict_preserves_independent_memory_guards(stage, change):
+    from services.theater.numeric_v2_maintenance import delete_numeric_v2_story_transactionally
+
+    registry, runtime, original, _, _ = await _start_character_story(stage)
+    cm = stage.cm
+    session = runtime.store._path(original.session.session_id)
+    memory = Path(cm.memory_dir) / "Old"
+    await _fail_file_rollback(stage, "delete")
+    if change == "missing_backup":
+        directory, = _journal_dirs(cm)
+        next(directory.rglob(session.name)).unlink()
+    else:
+        await delete_numeric_v2_story_transactionally(stage.root / "theater", registry, original.session.story_package_id)
+    if change == "busy_memory":
+        restore = journal_module.restore_character_path
+
+        def locked(target, backup, **kwargs):
+            if target == memory:
+                raise PermissionError("memory busy")
+            return restore(target, backup, **kwargs)
+
+        with patch.object(journal_module, "restore_character_path", locked):
+            assert recover_pending_character_operations(cm)[0]["outcome"] == "failed"
+        assert _journal(cm)["theater_conflict"]
+    if change == "new_memory":
+        memory.mkdir(parents=True, exist_ok=True)
+        (memory / "facts.json").write_text('{"note":"later"}', encoding="utf-8")
+    assert recover_pending_character_operations(cm)[0]["outcome"] == "abandoned"
+    assert _facts(cm, "Old") == {"note": "later" if change == "new_memory" else "history"}
+    assert not session.exists()
+    assert _journal_dirs(cm)
 
 
 @pytest.mark.unit
@@ -3425,6 +3469,29 @@ def test_old_marker_is_closed_on_disk_before_the_copy_is_visible_and_cleaned_up_
     assert events == ["old marker flushed as settled", ("copy gets its name", True)]
     assert not journal.path.exists()
     assert (destination / "00" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("state", ["stale", "malformed", "missing", "pending"])
+def test_carried_cleanup_requires_positive_proof_for_this_directory(tmp_path, state):
+    _, journal, old_root = _interrupted_rename(tmp_path)
+    new_root, _ = _moved_root(tmp_path, old_root)
+    with patch.object(journal_module, "_discard_carried_source"):
+        assert carry_pending_character_operations(old_root, new_root) == 1
+    receipt = journal_module._handover_receipt(journal.path)
+    if state == "stale":
+        journal.path.rename(tmp_path / "previous")
+        journal.path.mkdir()
+    elif state == "malformed":
+        receipt.write_text("{", encoding="utf-8")
+    elif state == "missing":
+        receipt.unlink()
+    else:
+        (journal.path / JOURNAL_FILENAME).write_text('{"state":"active"}', encoding="utf-8")
+    kept = journal.path / "unique"
+    kept.write_bytes(b"only copy")
+    assert carry_pending_character_operations(old_root, new_root) == 0
+    assert kept.read_bytes() == b"only copy"
 
 
 @pytest.mark.unit

@@ -661,6 +661,8 @@ export function init(): void {
                 return translate('storage.restartUnavailable', '当前应用暂时无法执行受控重启，请稍后重试。');
             case 'retained_source_cleanup_failed':
                 return translate('storage.retainedSourceCleanupFailed', '清理旧数据保留目录失败，请稍后重试。');
+            case 'retained_source_character_backup_pending':
+                return translate('storage.retainedSourceCharacterBackupPending', '旧目录中可能还有恢复角色所需的文件，清理已暂停。请重启应用后重试，不要手动删除旧目录或其中的备份。');
             case 'retained_source_cleanup_incomplete':
                 return translate('storage.retainedSourceCleanupIncomplete', '已清理能确认复制完整的部分。以下条目与新目录不一致或缺少复制记录，已原样保留，请手动确认并删除后再点一次「清理旧数据」：');
             case 'retained_source_mismatch':
@@ -1880,7 +1882,8 @@ export function init(): void {
             try {
                 payload = await response.json();
             } catch (_) {}
-            if (payload && payload.error_code === 'retained_source_cleanup_incomplete') {
+            if (payload && (payload.error_code === 'retained_source_cleanup_incomplete'
+                || payload.error_code === 'retained_source_character_backup_pending')) {
                 if (state.completionView) {
                     state.completionView.cleanupButton.disabled = false;
                 }
@@ -1927,6 +1930,11 @@ export function init(): void {
     // Part of the old directory is already gone; say so and name what was
     // kept instead of reporting a plain failure.
     function buildCleanupIncompleteMessage(payload: CleanupResult) {
+        // Older servers may list character backups under the generic partial cleanup code.
+        if (payload.error_code === 'retained_source_character_backup_pending'
+            || (Array.isArray(payload.remaining_entries) && payload.remaining_entries.includes('.rollback_tmp'))) {
+            return translateResponseErrorCode('retained_source_character_backup_pending', '');
+        }
         var remainingEntries = Array.isArray(payload.remaining_entries)
             ? payload.remaining_entries.map(function (entry) { return String(entry); }).join(', ')
             : '';
