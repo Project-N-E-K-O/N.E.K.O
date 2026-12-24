@@ -34,6 +34,7 @@ from typing import Any
 from nekopower.host import partners as registered
 from nekopower.host.ledger import Commission, Session
 from nekopower.host.partners import Partner
+from nekopower.host.templates import TemplateError
 from .types import logger, _MAY_HAVE_PARTNERS, _PARTNER_READS, _PARTNER_WORKS, _STILL_WORKING
 
 
@@ -147,7 +148,10 @@ class PartnerWorkMixin:
         changes = payload.get("changes_files") is True
         preset = _PARTNER_WORKS if changes else _PARTNER_READS
         if changes:
-            template = await asyncio.to_thread(self.templates.resolve, preset, place.project)
+            try:
+                template = await asyncio.to_thread(self.templates.resolve, preset, place.project)
+            except TemplateError as exc:
+                raise RuntimeError(f"the preset {preset!r} cannot be used: {exc}") from exc
             if not template.under(await self._template_of(place)).changes_files:
                 raise RuntimeError(texts.PARTNER_ONLY_READS)
         elif not self._keeps_to_reading(partner.runtime):
