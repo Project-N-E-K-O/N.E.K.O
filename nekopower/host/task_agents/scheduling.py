@@ -2459,6 +2459,8 @@ class SchedulingMixin:
         serial = session.serial
         session.numbered[serial] = number
         if kept is not None:
+            # One that was refused and is sent anew (an answer) is told again for this time alone.
+            session.refused_to_tell = [said for said in session.refused_to_tell if said[1] is not kept]
             session.to_tell[number] = (serial, kept)
         if riding:
             session.handed[number] = riding

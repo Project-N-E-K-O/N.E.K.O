@@ -4267,6 +4267,43 @@ async def test_what_comes_to_a_session_some_other_way_is_told_again_where_it_was
     assert said.endswith(f"{sent}\n\ngo on")
 
 
+async def test_what_waited_for_the_user_to_answer_first_is_told_with_the_next(hosts, tmp_path):
+    host, runtimes = _recording_host(hosts, tmp_path)
+    commission, runtime = await _started(host, runtimes)
+    runtime.say(commission.id, "taken", inputs=1)
+    await host.task_agents.settle()
+    session = host.task_agents._sessions[commission.id]
+    # It waits for its user: what nobody said is no answer to that, and waits as well.
+    session.awaiting_prompt = True
+    assert await host.task_agents.tell(commission.id, "drafts listed", human=False)
+    assert host.task_agents._notes[commission.id] == ["drafts listed"] and len(runtime.sent) == 1
+
+    said = await _fails_and_goes_on(host, runtime, commission.id, inputs=1)
+
+    assert said.endswith("drafts listed\n\ngo on")
+
+
+@pytest.mark.parametrize("taken", [False, True])
+async def test_an_answer_that_was_refused_and_sent_anew_is_not_told_twice(hosts, tmp_path, taken):
+    from nekopower.host.task_agents import _Unsaid
+
+    host, runtimes = _recording_host(hosts, tmp_path)
+    commission, runtime = await _started(host, runtimes)
+    runtime.say(commission.id, "taken", inputs=1)
+    answer = _Unsaid('[answer from "build"] It is under dist/.', commission.id)
+    assert await host.task_agents._wake_working(commission.id, answer, reason="an answer")
+    assert "It is under dist/." in runtime.sent[-1][2]
+    runtime.say(commission.id, "error", command="steer", message="busy", serial=runtime.serials[-1])
+    await wait_until(lambda: len(runtime.sent) == 3, what="the answer being sent anew")
+    assert "It is under dist/." in runtime.sent[-1][2]
+    if taken:
+        runtime.say(commission.id, "taken", inputs=2)
+
+    said = await _fails_and_goes_on(host, runtime, commission.id, inputs=2)
+
+    assert said.count("It is under dist/.") == (0 if taken else 1), said
+
+
 async def test_what_a_run_was_at_work_on_as_it_failed_is_not_told_again(hosts, tmp_path):
     host, runtimes = _recording_host(hosts, tmp_path)
     commission, runtime = await _started(host, runtimes)

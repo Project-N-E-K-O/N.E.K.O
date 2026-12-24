@@ -317,6 +317,22 @@ async def test_a_turn_that_fails_ends_the_run_with_the_reason(tmp_path: Path, ds
     assert driver.events.of("taken") == []
 
 
+@pytest.mark.parametrize("goes", ["!fail the model gave up", "!crash"])
+@pytest.mark.parametrize(("begins", "worked_on"), [
+    ("", []), ("!say on it\n", [2]), ("!thought let me see\n", [2]), ('!tool todo_write {"todos": []}\n', [2]),
+], ids=["no-sign", "a-reply", "a-thought", "a-call"])
+async def test_a_failed_run_says_which_texts_dsh_was_at_work_on(
+    tmp_path: Path, dsh, begins: str, worked_on: list[int], goes: str,
+) -> None:
+    driver = dsh()
+    await driver.started(make_spec(tmp_path))
+    assert (await driver.run("s1", "one"))["worked_on"] == []
+    ended = await driver.run("s1", f"{begins}{goes}")
+    # Of the turn it failed in alone: the first one's text was said to be taken.
+    assert (ended["reason"], ended["worked_on"]) == ("error", worked_on)
+    assert [event["inputs"] for event in driver.events.of("taken")] == [1]
+
+
 async def test_close_stops_a_running_turn_and_announces_closed(tmp_path: Path, dsh) -> None:
     driver = dsh()
     await driver.started(make_spec(tmp_path))

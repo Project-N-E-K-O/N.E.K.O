@@ -1679,8 +1679,8 @@ class RuntimeEventsMixin:
         await self._close_session(session)
 
     def _keep_untold(self, session: _Session) -> None:
-        """``_keep_unsent`` for a session that was at work: where something said to it did not get through."""
-        if session.carried or session.to_tell or session.refused_to_tell:
+        """``_keep_unsent`` for a session that was at work: where something said to it did not get through, or waits yet."""
+        if session.carried or session.to_tell or session.refused_to_tell or self._notes.get(session.commission_id):
             self._keep_unsent(session)
 
     async def _end_what_it_started(self, commission_id: str) -> None:
