@@ -8,6 +8,7 @@ what the pages are told and may ask.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -323,10 +324,27 @@ async def test_a_page_that_is_open_hears_of_an_account_renamed_or_removed(at, mo
     one = await _with_key(client, "key-one", name="work")
     mine, another = await _familiar(client, "Shop site", account=one), await _familiar(client, "Garden", account="own")
     before, untouched = await _row(client, mine), await _row(client, another)
+    hub = await host.journal_hub()
+    page = await hub.connect([], None)
+
+    async def told() -> dict[str, Any]:
+        """The next row the page is sent that is newer than what it read."""
+        async with asyncio.timeout(20):
+            while True:
+                note = await page.next(20)
+                for row in note.data["sessions"] if note is not None and note.event == "sessions" else ():
+                    if row["rev"] > before["rev"]:
+                        return row
+
     await _json(client.patch(f"/console/runtimes/fake/accounts/{one}", json={"name": "paid"}))
+    sent = await told()
+    assert (sent["id"], sent["account"]) == (mine, {"id": one, "name": "paid"})
     renamed = await _row(client, mine)
     assert renamed["account"] == {"id": one, "name": "paid"} and renamed["rev"] > before["rev"]
     await _json(client.delete(f"/console/runtimes/fake/accounts/{one}"))
+    sent = await told()
+    assert (sent["id"], sent["account"]["gone"]) == (mine, True)
+    hub.disconnect(page)
     removed = await _row(client, mine)
     assert removed["account"]["gone"] is True and removed["rev"] > renamed["rev"]
     assert (await _row(client, another))["rev"] == untouched["rev"]
