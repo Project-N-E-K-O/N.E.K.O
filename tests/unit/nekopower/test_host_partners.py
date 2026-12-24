@@ -119,6 +119,14 @@ def _calls(**more: Any) -> list[Any]:
     return [call("capability_call", {"name": "hand_to_partner", "arguments": {**HAND, **more}}, "call-hand"), finish("tool_calls")]
 
 
+def _withhold_from(manager: Any, monkeypatch: Any, template_of: Any) -> Any:
+    """A step of a scripted model by which its session is of another template from then on."""
+    async def step() -> None:
+        monkeypatch.setattr(manager, "_template_of", template_of)
+
+    return step
+
+
 def _done(summary: str = "all of it") -> list[Any]:
     return [call("report", {"status": "ready", "summary": summary}, "call-report"), finish("tool_calls")]
 
@@ -203,6 +211,23 @@ async def test_a_session_without_partners_reads_nothing_of_them(at: Desk, runtim
     assert "hand_to_partner" not in prompt["text"] and "ask in" not in prompt["text"] and set(opened["services"]["host"]) == {"note_lesson", "report", "web_search"}
 
 
+async def test_one_taken_away_meanwhile_is_there_till_the_commission_is_over(at: Desk) -> None:
+    """What a commission was told holds for it, also where it is taken up again in a session opened anew."""
+    session_id = await at.familiar("Shop site", "fake", [{"runtime": "other"}])
+    first = await at.given(session_id, "!host report " + json.dumps({"status": "waiting", "summary": "which shop?"}))
+    await at.over(first, "waiting_user")
+    await at.json("PUT", f"/familiars/{session_id}/partners", json={"partners": [{"runtime": "builtin"}]})
+    await at.host.task_agents.runtime_instance("fake").let_go_of("own")
+    await wait_until(lambda: not at.host.task_agents.running, what="the session being released")
+    assert await at.host.answer(first, "the one in web/\n" + _hands(prompt="Look there.")) is not None
+    await at.over(first)
+    assert [child.runtime for child in await at.children(first)] == ["other"]
+    refused = await at.given(session_id, _hands())
+    await at.over(refused)
+    answer = at.starter.record("host-call")[-1]
+    assert answer["failed"] and "(builtin)" in answer["text"] and await at.children(refused) == []
+
+
 async def test_partners_registered_meanwhile_hold_from_the_next_commission_on(at: Desk) -> None:
     session_id = await at.familiar("Shop site", "fake")
     first = await at.given(session_id, "!host report " + json.dumps({"status": "waiting", "summary": "which shop?"}))
@@ -226,16 +251,64 @@ async def test_partners_registered_meanwhile_hold_from_the_next_commission_on(at
 # ---------------------------------------------------------------------------
 
 
-async def test_the_user_is_asked_the_first_time_a_kind_is_asked_in_in_a_project_and_not_again_there(at: Desk) -> None:
+async def test_allowed_always_a_kind_is_asked_about_once_in_a_project_and_only_that_kind_there(at: Desk) -> None:
+    at.answer = "always"
     session_id = await at.familiar("Shop site", "fake", [{"runtime": "other"}])
     for _ in range(2):
         await at.over(await at.given(session_id, _hands()))
     (asked,) = at.asked
     assert (asked.category, asked.detail["runtime"], asked.detail["partner"]) == ("open_session", "other", "Other")
     assert asked.detail["title"] == "look at the header" and asked.detail["by"]
-    # In another project, it is asked again.
+    # In another project, it is asked again: the setting itself, which is about more than this, is as it was.
+    assert await at.host.permission_store.mode("open_session") == "first_ask"
     await at.over(await at.given(await at.familiar("Garden", "fake", [{"runtime": "other"}]), _hands()))
     assert len(at.asked) == 2
+
+
+@pytest.mark.parametrize(("answer", "asked"), [("once", 3), ("session", 2)])
+async def test_an_answer_covers_no_more_than_it_says(at: Desk, answer: str, asked: int) -> None:
+    """Once is this once; this session is the commission it was asked for, however many parts it hands out."""
+    at.answer = answer
+    session_id = await at.familiar("Shop site", "fake", [{"runtime": "other"}])
+    await at.over(await at.given(session_id, _hands() + "\n" + _hands(prompt="Look again.")))
+    await at.over(await at.given(session_id, _hands()))
+    assert len(at.asked) == asked
+
+
+async def test_the_settings_have_the_last_word_on_who_is_asked_in(at: Desk) -> None:
+    at.answer = "always"
+    session_id = await at.familiar("Shop site", "fake", [{"runtime": "other"}])
+    await at.over(await at.given(session_id, _hands()))
+    store = at.host.permission_store
+    # Asked every time: also of one that was allowed for good, and then no such answer is on offer.
+    await store.set_mode("open_session", "always_ask", None)
+    await at.over(await at.given(session_id, _hands()))
+    assert len(at.asked) == 2 and at.asked[-1].options == ("once", "deny")
+    await store.set_mode("open_session", "allow", None)
+    await at.over(await at.given(session_id, _hands()))
+    assert len(at.asked) == 2 and len(at.partner.record("session/new")) == 3
+    await store.set_mode("open_session", "deny", None)
+    refused = await at.given(session_id, _hands())
+    await at.over(refused)
+    assert len(at.asked) == 2 and await at.children(refused) == []
+
+
+async def test_a_role_that_starts_nobody_asks_no_partner_in_either(at: Desk, monkeypatch) -> None:
+    """A template may take the tool that starts task agents and leave the one that calls capabilities."""
+    manager = at.host.task_agents
+    session_id = await at.familiar("Shop site", "builtin", [{"runtime": "other"}])
+    template_of = manager._template_of
+
+    async def alone(kept: Any) -> Any:
+        template = await template_of(kept)
+        return replace(template, withhold=(*template.withhold, "subagent"))
+
+    llm = ScriptedLLM([[_withhold_from(manager, monkeypatch, alone), *_calls()], _done()])
+    at.script.append(llm)
+    commission_id = await at.given(session_id, "fix the shop")
+    await at.over(commission_id)
+    assert await at.children(commission_id) == [] and at.asked == []
+    assert "the user registered no partner for you" in json.dumps(llm.requests[-1])
 
 
 async def test_a_kind_the_user_does_not_allow_is_not_started_and_the_one_that_asked_is_told(at: Desk) -> None:
@@ -251,6 +324,7 @@ async def test_a_kind_the_user_does_not_allow_is_not_started_and_the_one_that_as
 
 
 async def test_parts_handed_out_at_once_wait_for_one_answer_of_the_user(at: Desk) -> None:
+    at.answer = "session"
     session_id = await at.familiar("Shop site", "builtin", [{"runtime": "other"}])
     both = [
         call("capability_call", {"name": "hand_to_partner", "arguments": {**HAND, "description": f"part {n}"}}, f"call-{n}", index=n)
@@ -268,7 +342,7 @@ async def test_parts_handed_out_at_once_wait_for_one_answer_of_the_user(at: Desk
     async def ask(_commission: Any, question: Any) -> str:
         at.asked.append(question)
         await held.wait()
-        return "once"
+        return "session"
 
     at.host.permissions.set_asker(ask)
     at.script.append(ScriptedLLM([[asyncio.Event().wait, *_done()]]))
@@ -289,10 +363,11 @@ async def test_parts_handed_out_at_once_wait_for_one_answer_of_the_user(at: Desk
     ({"changes_files": True}, "copies of its directory that task agents work in already"),
 ])
 async def test_a_part_that_cannot_be_handed_over_is_refused_with_the_reason(
-    at: Desk, monkeypatch, more: dict[str, Any], why: str
+    at: Desk, monkeypatch, tmp_path: Path, more: dict[str, Any], why: str
 ) -> None:
     monkeypatch.setattr(nekopower_settings, "WORKTREES_PER_PROJECT", 0)
-    commission_id = await at.given(await at.familiar("Shop site", "fake", [{"runtime": "other"}]), _hands(**more))
+    shop = str(_repository(tmp_path / "shop"))
+    commission_id = await at.given(await at.familiar("Shop site", "fake", [{"runtime": "other"}], workdir=shop), _hands(**more))
     await at.over(commission_id)
     answer = at.starter.record("host-call")[0]
     assert answer["failed"] and why in answer["text"]

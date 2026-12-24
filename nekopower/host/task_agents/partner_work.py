@@ -34,6 +34,7 @@ from typing import Any
 from nekopower.host import partners as registered
 from nekopower.host.ledger import Commission, Session
 from nekopower.host.partners import Partner
+from nekopower.host.permissions import CHOICES, CHOICES_ALWAYS_ASK, DENIED_BY_SETTINGS, OPEN_SESSION, PermissionDecision
 from nekopower.host.templates import TemplateError
 from .types import logger, _MAY_HAVE_PARTNERS, _PARTNER_READS, _PARTNER_WORKS, _STILL_WORKING
 
@@ -58,9 +59,11 @@ class PartnerWorkMixin:
         if not template.delegates or template.calls_nothing:
             return ()
         wanted = registered.read(kept.partners)
-        if wanted and opened:
+        if opened:
+            # Whatever was registered or taken away since holds from the next commission on.
             told = await self._ledger.partners_told(commission.id, kept.id)
-            wanted = tuple(partner for partner in wanted if partner.runtime in told)
+            now = {partner.runtime: partner for partner in wanted}
+            wanted = tuple(now.get(runtime) or Partner(runtime) for runtime in told)
         return tuple([
             partner for partner in wanted
             if await self.runtime_refusal(partner.runtime, preset=_PARTNER_WORKS, project=kept.project, partner=True) is None
@@ -121,8 +124,8 @@ class PartnerWorkMixin:
 
         ``payload`` is ``{"partner", "description", "prompt",
         "changes_files", "tool_call_id"}`` as the model wrote it. The user
-        is asked before a kind of agent is asked in for the first time in a
-        project (``OPEN_SESSION``), and not again there. ``ahead`` of the
+        is asked before a kind of agent is asked in, unless what they
+        answered before covers it (``_partner_let_in``). ``ahead`` of the
         call (dsh gives a call little time) that is asked and nobody is
         started. Raises ``RuntimeError`` with what the model is told where
         the part is not handed over.
@@ -139,7 +142,8 @@ class PartnerWorkMixin:
         place = await self._ledger.get_session(parent.session_id) if parent.session_id else None
         self._may_hand_over_now(commission_id, parent)
         assert place is not None
-        partner = self._partner_named(place, payload.get("partner"))
+        over = await self._template_of(place)
+        partner = self._partner_named(commission_id, over, payload.get("partner"))
         description = " ".join(str(payload.get("description") or "").split())
         prompt = str(payload.get("prompt") or "")
         if not description or not prompt.strip():
@@ -152,7 +156,7 @@ class PartnerWorkMixin:
                 template = await asyncio.to_thread(self.templates.resolve, preset, place.project)
             except TemplateError as exc:
                 raise RuntimeError(f"the preset {preset!r} cannot be used: {exc}") from exc
-            if not template.under(await self._template_of(place)).changes_files:
+            if not template.under(over).changes_files:
                 raise RuntimeError(texts.PARTNER_ONLY_READS)
         elif not self._keeps_to_reading(partner.runtime):
             raise RuntimeError(texts.PARTNER_NOT_HELD.format(display=display))
@@ -184,33 +188,60 @@ class PartnerWorkMixin:
     async def _partner_let_in(
         self, parent: Commission, place: Session, partner: Partner, *, ahead: bool, title: str, preset: str
     ) -> None:
-        """Ask the user before a kind of agent is asked in for the first time in a project; raises where they do not allow it.
+        """Ask the user before a kind of agent is asked in, as the settings have it for ``OPEN_SESSION``; raises where it may not be.
 
-        Of parts handed out at once, one asks and the others go by the
-        answer. Declined, it is not asked again for this commission.
+        What they answer covers what it says: this once, this session, or
+        always, which is for that kind in this project alone and changes
+        no setting. Of parts handed out at once, one asks and the others go
+        by the answer where that covers them. Declined, it is not asked
+        again for this commission.
         """
         from config.prompts import prompts_nekopower_partners as texts
 
-        display = self._partner_called(partner.runtime)
+        display, runtime = self._partner_called(partner.runtime), partner.runtime
         live = self._sessions[parent.id]
+        detail = {
+            "tool": texts.PARTNER_TOOL, "title": title, "by": place.name, "runtime": runtime, "partner": display, "preset": preset,
+        }
         async with live.partner_ask:
-            reason = live.partners_declined.get(partner.runtime)
-            if reason is None and not await self._ledger.partner_allowed(parent.project, partner.runtime):
-                decision = await self._may_open(
-                    parent.id, ahead=ahead,
-                    detail={
-                        "tool": texts.PARTNER_TOOL, "title": title, "by": place.name, "runtime": partner.runtime,
-                        "partner": display, "preset": preset,
-                    },
-                )
-                if decision.allow:
-                    await self._ledger.append_event(parent.id, "partner_allowed", {"runtime": partner.runtime})
-                else:
-                    reason = live.partners_declined[partner.runtime] = decision.reason or "declined"
+            mode = await self._permissions.mode(OPEN_SESSION)
+            reason = DENIED_BY_SETTINGS if mode == "deny" else live.partners_declined.get(runtime)
+            covered = mode == "allow" or mode == "first_ask" and (
+                runtime in live.partners_let_in or await self._ledger.partner_allowed(parent.project, runtime)
+            )
+            if reason is None and not covered:
+                decision = await self._asked_about_partner(parent.id, detail, mode, ahead=ahead)
+                if not decision.allow:
+                    reason = decision.reason or "declined"
+                    live.partners_declined[runtime] = reason
+                elif decision.choice == "always":
+                    await self._ledger.append_event(parent.id, "partner_allowed", {"runtime": runtime})
+                elif decision.choice == "session":
+                    live.partners_let_in.add(runtime)
         if reason is not None:
             raise RuntimeError(texts.PARTNER_NOT_ALLOWED.format(display=display, reason=reason))
         # The user may have taken a while: looked at once more.
         self._may_hand_over_now(parent.id, await self._ledger.get(parent.id))
+
+    async def _asked_about_partner(
+        self, commission_id: str, detail: dict[str, Any], mode: str, *, ahead: bool
+    ) -> PermissionDecision:
+        """Put it to the user; asked ``ahead`` of the call, the answer is kept for that call, as ``_may_open`` keeps one."""
+        from config.nekopower_settings import GATEWAY_CLEARED_CALL_SECONDS
+
+        clock = asyncio.get_running_loop().time
+        ruled = self._open_rulings.pop(commission_id, None)
+        if not ahead and ruled is not None and ruled[0] == detail and clock() < ruled[2]:
+            return ruled[1]
+        decision = await self._permissions.ask_each_time(
+            commission_id, OPEN_SESSION, detail=detail, options=CHOICES_ALWAYS_ASK if mode == "always_ask" else CHOICES,
+        )
+        if decision.allow and await self._permissions.forbidden(OPEN_SESSION):
+            # Forbidden while the question was open.
+            decision = PermissionDecision(False, DENIED_BY_SETTINGS)
+        if ahead and commission_id in self._sessions:
+            self._open_rulings[commission_id] = (detail, decision, clock() + GATEWAY_CLEARED_CALL_SECONDS)
+        return decision
 
     def _call_behind(self, commission_id: str, payload: dict[str, Any]) -> str | None:
         """Return the call of a session that came through the gateway without saying which it is, where its runtime can tell."""
@@ -237,21 +268,19 @@ class PartnerWorkMixin:
         if live.handing_over is not None:
             raise RuntimeError(HANDED_OVER_ALREADY)
 
-    def _partner_named(self, place: Session, named: Any) -> Partner:
-        """Return the partner of a session a model names; raises for one the user did not register for it."""
+    def _partner_named(self, commission_id: str, template: Any, named: Any) -> Partner:
+        """Return the partner of a commission a model names; raises for one it was not told of, and for a role that starts nobody."""
         from config.prompts import prompts_nekopower_partners as texts
 
-        listed = registered.read(place.partners) if place.runtime and self.may_have_partners(place) else ()
-        there = self._partners_in(listed, str(place.runtime))
+        live = self._sessions.get(commission_id)
+        there = live.partners_told if live is not None and template.delegates and not template.calls_nothing else ()
         if not there:
             raise RuntimeError(texts.PARTNER_NONE)
         wanted = str(named or "").strip()
-        found = next(
-            (item for item in there if wanted and wanted in (item.runtime, self._partner_called(item.runtime))), None
-        )
+        found = next((runtime for runtime in there if wanted and wanted in (runtime, self._partner_called(runtime))), None)
         if found is None:
-            raise RuntimeError(texts.PARTNER_UNKNOWN.format(partner=wanted, names=", ".join(item.runtime for item in there)))
-        return found
+            raise RuntimeError(texts.PARTNER_UNKNOWN.format(partner=wanted, names=", ".join(there)))
+        return Partner(found)
 
     def _keeps_to_reading(self, runtime: str) -> bool:
         """Whether a session there can be held to changing no file: the host has its tools, or is asked before it writes."""

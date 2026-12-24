@@ -293,15 +293,21 @@ def open_window(argv: Sequence[str], cwd: str, env: Mapping[str, str]) -> "subpr
         return None
 
 
-def command_line(argv: Sequence[str], variables: Mapping[str, str], *, windows: bool = sys.platform == "win32") -> str:
-    """Return what the user pastes into a terminal to run a program with some variables set (PowerShell on Windows)."""
+def command_line(
+    argv: Sequence[str], variables: Mapping[str, str], *, without: Sequence[str] = (), windows: bool = sys.platform == "win32",
+) -> str:
+    """Return what the user pastes into a terminal to run a program with some variables set and others not (PowerShell on Windows)."""
+    without = [name for name in without if name not in variables]
     if not windows:
-        return " ".join((*(f"{name}={shlex.quote(value)}" for name, value in variables.items()), shlex.join(argv)))
+        cleared = " ".join(("env", *(f"-u {name}" for name in without))) if without else ""
+        given = (f"{name}={shlex.quote(value)}" for name, value in variables.items())
+        return " ".join((*([cleared] if cleared else []), *given, shlex.join(argv)))
 
     def quoted(text: str) -> str:
         return "'" + text.replace("'", "''") + "'"
 
     return "; ".join((
+        *([f"Remove-Item {', '.join(f'Env:{name}' for name in without)} -ErrorAction SilentlyContinue"] if without else []),
         *(f"$env:{name} = {quoted(value)}" for name, value in variables.items()),
         "& " + " ".join(quoted(part) for part in argv),
     ))
@@ -312,8 +318,9 @@ async def _nobody(runtime: str, account_id: str) -> list[dict[str, Any]]:
     return []
 
 
-async def _nothing_to_end(runtime: str, account_id: str) -> None:
+async def _nothing_to_end(runtime: str, account_id: str) -> bool:
     del runtime, account_id
+    return True
 
 
 class AccountBook:
@@ -332,7 +339,7 @@ class AccountBook:
         *,
         find: Callable[[str], Found],
         working: Callable[[str, str], Awaitable[list[dict[str, Any]]]] = _nobody,
-        let_go: Callable[[str, str], Awaitable[None]] = _nothing_to_end,
+        let_go: Callable[[str, str], Awaitable[bool]] = _nothing_to_end,
         kinds: Mapping[str, Kind] | None = None,
         ways: Callable[[str], AccountWays | None] = ways_of,
         environment: Callable[[], Mapping[str, str]] = _user_environment,
@@ -357,10 +364,13 @@ class AccountBook:
         self._waiting: dict[tuple[str, str], asyncio.Task[None]] = {}
         # Accounts being asked about: whoever asks meanwhile gets the same answer.
         self._asking: dict[tuple[str, str], asyncio.Task[Account]] = {}
+        # By account: held while it is changed, from the look at whether anything is at work with it on.
+        # Whatever is to be started with it waits, and goes by what it is then.
+        self._changing: dict[tuple[str, str], asyncio.Lock] = {}
 
     def bind(
         self, *, working: Callable[[str, str], Awaitable[list[dict[str, Any]]]],
-        let_go: Callable[[str, str], Awaitable[None]],
+        let_go: Callable[[str, str], Awaitable[bool]],
     ) -> None:
         """Say who knows the sessions at work with an account, and who ends its processes: whoever runs them."""
         self._working = working
@@ -619,7 +629,9 @@ class AccountBook:
             self._waiting[place] = waiting
         return SignIn(
             account=account, window=opened is not None,
-            command=command_line(argv, {**variables_of(ways, directory), **program.env}), then=ways.sign_in_then,
+            # As the window has it: nothing the user has set in their terminal takes the place of the account.
+            command=command_line(argv, {**variables_of(ways, directory), **program.env}, without=ways.overrides),
+            then=ways.sign_in_then,
         )
 
     async def _wait_for_sign_in(self, account: Account, window: Any) -> None:
@@ -641,31 +653,41 @@ class AccountBook:
     async def sign_in(self, runtime: str, account_id: str) -> SignIn:
         """Open the window for signing in to an account again; the same person is to sign in as before."""
         ways = self._ways(runtime)
-        account = await self._free(runtime, account_id)
-        if account.state == STATE_REFUSED:
-            raise AccountRefused("no_account")
-        if account.login != LOGIN_SUBSCRIPTION:
-            raise AccountRefused("account_subscription_unsupported")
-        program = await self._program(runtime)
-        await self._let_go(runtime, account_id)
-        begun = await self._update(
-            runtime, account_id,
-            lambda now: replace(now, state=STATE_SIGNING_IN, code=None, sign_in_at=self._clock()),
-        )
-        return await self._begin_sign_in(begun, ways, program)
+        async with self._change_of(runtime, account_id):
+            account = await self._free(runtime, account_id)
+            if account.state == STATE_REFUSED:
+                raise AccountRefused("no_account")
+            if account.login != LOGIN_SUBSCRIPTION:
+                raise AccountRefused("account_subscription_unsupported")
+            program = await self._program(runtime)
+            await self._end_processes(runtime, account_id)
+            begun = await self._update(
+                runtime, account_id,
+                lambda now: replace(now, state=STATE_SIGNING_IN, code=None, sign_in_at=self._clock()),
+            )
+            return await self._begin_sign_in(begun, ways, program)
 
     async def change_key(self, runtime: str, account_id: str, given: Mapping[str, Any]) -> Account:
         """Change what was filled in for an account with a key; a field that is not given stays."""
         ways = self._ways(runtime)
-        account = await self._free(runtime, account_id)
-        if account.login != LOGIN_KEY:
-            raise AccountRefused("account_key_unsupported")
-        async with self._lock:
-            had = (await asyncio.to_thread(self._read_keys)).get(account_id)
-        key = key_of(ways, given, had=had)
-        await self._let_go(runtime, account_id)
-        await self._put_key(account_id, key)
-        return await self._update(runtime, account_id, lambda now: replace(now, state=STATE_UNKNOWN, code=None))
+        async with self._change_of(runtime, account_id):
+            account = await self._free(runtime, account_id)
+            if account.login != LOGIN_KEY:
+                raise AccountRefused("account_key_unsupported")
+            async with self._lock:
+                had = (await asyncio.to_thread(self._read_keys)).get(account_id)
+            key = key_of(ways, given, had=had)
+            await self._end_processes(runtime, account_id)
+            await self._put_key(account_id, key)
+            return await self._update(runtime, account_id, lambda now: replace(now, state=STATE_UNKNOWN, code=None))
+
+    def _change_of(self, runtime: str, account_id: str) -> asyncio.Lock:
+        return self._changing.setdefault((runtime, account_id), asyncio.Lock())
+
+    async def _end_processes(self, runtime: str, account_id: str) -> None:
+        """End the processes that are up for an account; raises ``AccountRefused`` where something came to be at work in one."""
+        if not await self._let_go(runtime, account_id):
+            raise AccountRefused("account_in_use", used_by=await self._working(runtime, account_id))
 
     async def _free(self, runtime: str, account_id: str) -> Account:
         """Return a registered account nothing is done with just now; raises ``AccountRefused`` for any other."""
@@ -821,12 +843,13 @@ class AccountBook:
     async def remove(self, runtime: str, account_id: str) -> None:
         """Remove an account, its directory and its key. Nobody is signed out with its maker."""
         self._ways(runtime)
-        await self._free(runtime, account_id)
-        await self._let_go(runtime, account_id)
-        if not await self._removed_directory(account_id):
-            raise AccountRefused("account_in_use", used_by=[])
-        await self._put_key(account_id, None)
-        await self._change(lambda table: table.without(runtime, (account_id,)))
+        async with self._change_of(runtime, account_id):
+            await self._free(runtime, account_id)
+            await self._end_processes(runtime, account_id)
+            if not await self._removed_directory(account_id):
+                raise AccountRefused("account_in_use", used_by=[])
+            await self._put_key(account_id, None)
+            await self._change(lambda table: table.without(runtime, (account_id,)))
 
     # -- working with one ----------------------------------------------------
 
@@ -850,16 +873,18 @@ class AccountBook:
         ``account_needs_login`` for one that is being signed in to, or that
         someone else is signed in to. One that was seen not to be signed in
         is tried: the user may have done it since, and its agent says so if not.
+        One that is being changed just now is waited for.
         """
-        try:
-            account = await self.account(runtime, account_id)
-        except AccountRefused as exc:
-            raise AccountRefused("account_gone") if exc.code == "no_account" else exc from None
-        if account.state == STATE_REFUSED:
-            raise AccountRefused("account_gone")
-        if account.state == STATE_SIGNING_IN or account.code == CODE_OTHER_PERSON:
-            raise AccountRefused("account_needs_login")
-        return await self._environment_for(account)
+        async with self._change_of(runtime, account_id):
+            try:
+                account = await self.account(runtime, account_id)
+            except AccountRefused as exc:
+                raise AccountRefused("account_gone") if exc.code == "no_account" else exc from None
+            if account.state == STATE_REFUSED:
+                raise AccountRefused("account_gone")
+            if account.state == STATE_SIGNING_IN or account.code == CODE_OTHER_PERSON:
+                raise AccountRefused("account_needs_login")
+            return await self._environment_for(account)
 
     async def note_used(self, runtime: str, account_id: str) -> None:
         """Write down that a session is begun with an account: it is the one used where none is named."""

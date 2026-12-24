@@ -202,7 +202,12 @@ async def test_the_processes_of_an_account_are_let_go_of_and_those_of_the_others
     one, other = await at.with_key("key-one"), await at.with_key("key-other")
     await asyncio.gather(at.started(make_spec(tmp_path, "s1", account=one)), at.started(make_spec(tmp_path, "s2", account=other)))
     processes = {at.runtime._account_in(key): process for key, process in at.runtime._processes.items()}
-    await at.runtime.let_go_of(one)
+    # Not while a session is at work in one.
+    turn = asyncio.create_task(at.run("s1", "!sleep 0.5"))
+    await asyncio.sleep(0.1)
+    assert await at.runtime.let_go_of(one) is False and processes[one].connection.alive
+    assert (await turn)["reason"] == "completed"
+    assert await at.runtime.let_go_of(one) is True
     # Gone when it returns: the directory of the account can be removed then.
     assert not processes[one].connection.alive and processes[other].connection.alive
     assert (await at.run("s2", "!say still here"))["reason"] == "completed"

@@ -683,16 +683,25 @@ class AcpRuntime:
             code="account_needs_login", account=session.spec.account or _OWN_ACCOUNT,
         )
 
-    async def let_go_of(self, account: str) -> None:
-        """End the processes that are up for an account, and the idle sessions in them; return once they are gone."""
-        for process in [item for item in self._processes.values() if self._account_in(item.key) == account]:
+    async def let_go_of(self, account: str) -> bool:
+        """End the processes that are up for an account, and the idle sessions in them; return once they are gone.
+
+        Returns False, and ends nothing, where a session in one of them is at work.
+        """
+        there = [process for process in self._processes.values() if self._account_in(process.key) == account]
+        if any(session.busy for process in there for session in process.sessions.values()):
+            return False
+        # With nothing awaited since the look: what comes for the account from here on gets a process of its own.
+        for process in there:
             process.retiring = True
             if self._processes.get(process.key) is process:
                 del self._processes[process.key]
+        for process in there:
             await self._retire(process)
         if self._retiring:
             # Some may have been on their way out already.
             await asyncio.wait(set(self._retiring))
+        return True
 
     def _make_process(self, key: Hashable, connection: AcpConnection, plan: LaunchPlan) -> AcpProcess:
         del plan

@@ -1279,10 +1279,10 @@ class EventsMixin:
 
         return await self.run(work)
 
-    async def partners_told(self, commission_id: str, session_id: str) -> frozenset[str]:
+    async def partners_told(self, commission_id: str, session_id: str) -> tuple[str, ...]:
         """Return whom the opening message of a commission told a session it may ask in, by their runtimes."""
 
-        def work(conn: sqlite3.Connection) -> frozenset[str]:
+        def work(conn: sqlite3.Connection) -> tuple[str, ...]:
             row = conn.execute(
                 "SELECT events.payload FROM events JOIN commissions ON commissions.id = events.commission_id "
                 f"WHERE events.commission_id = ? AND events.type = 'opened' AND {_OPENED_IN} = ? "
@@ -1290,7 +1290,7 @@ class EventsMixin:
                 (commission_id, session_id),
             ).fetchone()
             told = _load(row["payload"]).get("partners") if row is not None else None
-            return frozenset(item for item in told if isinstance(item, str)) if isinstance(told, list) else frozenset()
+            return tuple(item for item in told if isinstance(item, str)) if isinstance(told, list) else ()
 
         return await self.run(work)
 

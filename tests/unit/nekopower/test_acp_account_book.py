@@ -56,6 +56,9 @@ class Desk:
         self.windows: list[Window] = []
         self.at_work: list[dict[str, Any]] = []
         self.let_go: list[str] = []
+        # What happens while its processes are being ended, and whether one was found at work after all.
+        self.on_let_go: Any = None
+        self.came_to_work = False
         self.has_windows = True
         self.installed = True
         self.book = self.again(**options)
@@ -82,8 +85,11 @@ class Desk:
         async def working(runtime: str, account_id: str) -> list[dict[str, Any]]:
             return self.at_work
 
-        async def let_go(runtime: str, account_id: str) -> None:
+        async def let_go(runtime: str, account_id: str) -> bool:
             self.let_go.append(account_id)
+            if self.on_let_go is not None:
+                await self.on_let_go()
+            return not self.came_to_work
 
         return AccountBook(self.root, **{
             "find": find, "working": working, "let_go": let_go, "ask": ask, "window": window,
@@ -389,6 +395,39 @@ def test_the_command_to_paste_keeps_what_a_shell_would_take_for_its_own() -> Non
     argv, variables = ("C:\\it's here\\agent.exe", "login"), {"A_HOME": "C:\\a $b"}
     assert command_line(argv, variables, windows=True) == "$env:A_HOME = 'C:\\a $b'; & 'C:\\it''s here\\agent.exe' 'login'"
     assert command_line(("/a b/agent", "login"), {"A_HOME": "/x y"}, windows=False) == "A_HOME='/x y' '/a b/agent' login"
+    # What would take the place of the account is taken away, but for what is set here itself.
+    more = {"without": ("A_KEY", "A_HOME", "A_DB")}
+    assert command_line(("agent",), {"A_HOME": "x"}, **more, windows=True) == (
+        "Remove-Item Env:A_KEY, Env:A_DB -ErrorAction SilentlyContinue; $env:A_HOME = 'x'; & 'agent'"
+    )
+    assert command_line(("agent",), {"A_HOME": "x"}, **more, windows=False) == "env -u A_KEY -u A_DB A_HOME=x agent"
+
+
+@pytest.mark.parametrize("change", ["sign_in", "change_key", "remove"])
+async def test_an_account_something_came_to_work_with_meanwhile_is_left_as_it_is(desk: Desk, change: str) -> None:
+    """Nothing is at work with it as it is looked at, and something is as its processes are to be ended."""
+    account = await desk.book.add_key(KIND, {"key": "one"}) if change == "change_key" else await desk.added(person("a"))
+    before, windows = await desk.book.accounts(KIND), len(desk.windows)
+    desk.came_to_work = True
+    more = ({"key": "two"},) if change == "change_key" else ()
+    assert (await refusal(getattr(desk.book, change)(KIND, account.id, *more))).code == "account_in_use"
+    assert await desk.book.accounts(KIND) == before and len(desk.windows) == windows
+    assert (await desk.book.environment(KIND, account.id)).get("FAKE_KEY") == ("one" if change == "change_key" else None)
+
+
+async def test_what_is_started_while_an_account_is_changed_goes_by_what_it_is_then(desk: Desk) -> None:
+    account = await desk.book.add_key(KIND, {"key": "one"})
+    started: list[asyncio.Task[Any]] = []
+
+    async def starts() -> None:
+        started.append(asyncio.create_task(desk.book.environment(KIND, account.id)))
+        await asyncio.sleep(0.02)
+
+    desk.on_let_go = starts
+    await desk.book.change_key(KIND, account.id, {"key": "two"})
+    assert (await started[0])["FAKE_KEY"] == "two"
+    await desk.book.remove(KIND, account.id)
+    assert (await refusal(started[1])).code == "account_gone"
 
 
 @pytest.mark.integration_serial

@@ -1678,7 +1678,7 @@ class SchedulingMixin:
                 # came of the other instead.
                 said = anew if not here else back_at_it if opened else onward
                 asks_in = self._partners_said(partners, runtime_name)
-                session.partners_told = tuple(item.runtime for item in self._partners_in(partners, runtime_name)) if opens else ()
+                session.partners_told = tuple(item.runtime for item in self._partners_in(partners, runtime_name))
                 parts = [
                     *preset_notes(
                         told_as, now_as, template,

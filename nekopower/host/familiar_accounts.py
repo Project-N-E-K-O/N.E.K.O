@@ -104,10 +104,9 @@ class FamiliarAccounts:
     async def _working(self, runtime: str, account_id: str) -> list[dict[str, Any]]:
         return await self._ledger.run(lambda conn: _at_work(conn, runtime, account_id))
 
-    async def _let_go(self, runtime: str, account_id: str) -> None:
+    async def _let_go(self, runtime: str, account_id: str) -> bool:
         running = self._instance(runtime)
-        if running is not None:
-            await running.let_go_of(account_id)
+        return running is None or await running.let_go_of(account_id)
 
     # -- what a page is told ----------------------------------------------
 
