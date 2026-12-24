@@ -136,6 +136,8 @@ READ_ONLY_WITHHELD: tuple[str, ...] = (
 # What writes files: making a plugin writes its scaffold (``plugin_create`` of ``plugins``).
 _WRITES_NONE_WITHHELD: tuple[str, ...] = ("write", "edit", "plugin_create")
 _MEMORY_NONE_WITHHELD: tuple[str, ...] = ("note_lesson",)
+# What a file can be changed with at all, the shell among it (``Template.changes_files``).
+_CHANGES_FILES: frozenset[str] = frozenset({"write", "edit", "bash", "pwsh", "monitor"})
 # A session reports through it: one without it could not end a commission.
 _NEVER_WITHHELD: frozenset[str] = frozenset({"report"})
 # The tools of the gateway, which the runtime's own list of tools does not hold.
@@ -270,7 +272,11 @@ class Template:
         one. (The built-in inspector keeps the shell to run checks, and
         so counts.)
         """
-        return not {"write", "edit", "bash", "pwsh", "monitor"} <= self.withheld()
+        return not _CHANGES_FILES <= self.withheld()
+
+    def that_reads(self) -> Template:
+        """Return this preset as a session has it that is to change no file, whatever the preset has: without the tools that can."""
+        return replace(self, withhold=tuple(sorted({*self.withhold, *_CHANGES_FILES}))) if self.changes_files else self
 
     def under(self, starter: Template) -> Template:
         """Return this preset as a task agent has it that a session of ``starter`` started.

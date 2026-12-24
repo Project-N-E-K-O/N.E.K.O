@@ -247,7 +247,7 @@ async def test_an_account_that_was_worked_with_is_never_removed_as_a_second_one(
 
 
 async def test_signing_in_as_someone_else_is_not_taken_for_the_same_account(desk: Desk) -> None:
-    account = await desk.added(person("a"))
+    account = await desk.added(person("a", plan="Plus"))
     await desk.book.note_quota(KIND, account.id, {"pools": [{"poolId": "p", "state": "available"}]})
     before = (await desk.book.account(KIND, account.id)).quota
     await desk.book.sign_in(KIND, account.id)
@@ -259,8 +259,8 @@ async def test_signing_in_as_someone_else_is_not_taken_for_the_same_account(desk
     # What is left is the first one's, and nothing works as the second.
     assert other.quota == before
     assert (await refusal(desk.book.environment(KIND, account.id))).code == "account_needs_login"
-    # Not known who it is by now, and not said by an agent that somebody is signed in to: it may be the other still.
-    for untold in (Standing(), Standing(state="ok")):
+    # Not known who it is by now, not said, or nobody, which says nothing of who does next: it may be the other still.
+    for untold in (Standing(), Standing(state="ok"), NOBODY, Standing()):
         desk.signs_in(account.id, untold)
         assert (await desk.book.check(KIND, account.id)).code == "account_other_person"
         # Nor by the user having opened the window once more.
@@ -268,8 +268,18 @@ async def test_signing_in_as_someone_else_is_not_taken_for_the_same_account(desk
         await desk.closes_window()
         assert (await desk.book.account(KIND, account.id)).code == "account_other_person"
         assert (await refusal(desk.book.environment(KIND, account.id))).code == "account_needs_login"
+    # The right one is back, on another plan by now.
     desk.signs_in(account.id, person("a", plan="Pro"))
     assert (await desk.book.check(KIND, account.id)).state == "ok"
+    assert "FAKE_ACP_ACCOUNT" in await desk.book.environment(KIND, account.id)
+
+
+def test_who_is_back_is_told_by_what_was_known_of_them() -> None:
+    a, there = Identity(email="a@example.com", organization="X"), Identity(organization="X")
+    assert Identity(email="A@example.com").is_again(a) and a.is_again(there) and there.is_again(there)
+    # Another organization of the same address, only the organization where the address was known, and nothing said.
+    for other in (Identity(email="a@example.com", organization="Y"), there, Identity(plan="Pro")):
+        assert not other.is_again(a)
 
 
 async def test_a_second_sign_in_is_registered_once_the_user_was_told_what_that_means(desk: Desk) -> None:

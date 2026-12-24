@@ -104,6 +104,14 @@ class Identity:
             for mine, theirs in ((self.organization, other.organization), (self.plan, other.plan))
         )
 
+    def is_again(self, other: "Identity") -> bool:
+        """Whether this is seen to be whom another was: by the address where that one's is known, else by the organization.
+
+        Not ``is_same_as``: the plan of a person may be another by now.
+        """
+        known = "email" if other.email else "organization"
+        return bool(getattr(self, known) and getattr(other, known)) and not self.is_other_than(other)
+
     def is_other_than(self, other: "Identity | None") -> bool:
         """Whether two are certainly not the same account: another address, or another organization with it.
 
