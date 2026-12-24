@@ -811,8 +811,10 @@ class OutsideSessions:
         """Have every account of a kind use the sessions of the user's own sign-in, or each its own again.
 
         Raises ``OutsideRefused``: ``unsupported`` for a kind that cannot,
-        ``in_use`` while a task agent works in it or a program has one of
-        its folders open.
+        ``no_links`` where the disk cannot, ``in_use`` while a task agent
+        works in it or a program has one of its folders open. Where some
+        were parted already as that was found, what they had for that while
+        is told with it, as the answer tells it: ``kept`` and ``differing``.
         """
         way = self.way(kind)
         if way is None or way.abilities.shares != "links":
@@ -832,15 +834,18 @@ class OutsideSessions:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_json(path, sorted(kinds))
 
-        told: dict[str, Any] = {"kept": [], "differing": [], "skipped": []}
+        told: dict[str, Any] = {"kept": [], "differing": [], "skipped": [], "elsewhere": []}
         shared: list[sharing.Shared] = []
         parted: dict[str, list[tuple[Path, Path]]] = {}
-        # The folders that are beside those of an account since: they are not removed.
-        left: list[str] = []
+        # The folders that are beside those of an account since (they are not removed), and what differs in them.
+        left = sharing.Shared()
         over: list[bool] = []
         try:
             # (Parted are all that are linked, also one that cannot be used; not while somebody signs in as it.)
             async with self._holding(kind, way, told["skipped"] if on else None) as homes:
+                if not on:
+                    # These are not parted below. Shared once more, they lead to where the user's own are now, and can be.
+                    told["elsewhere"] = await self._linked_elsewhere(kind, way)
                 before = kind in await asyncio.to_thread(self._shared)
                 try:
                     # That they share is on record for as long as any folder is linked: where the host goes away half
@@ -858,7 +863,7 @@ class OutsideSessions:
                         else:
                             its_own = await self._sessions_of(kind, account)
                             await to_thread_through_cancellation(lambda own=own_home, its=home, name=account, keeps=its_own: parted.update(
-                                {name: sharing.part(own, its, way.shared_folders, keeps)}
+                                {name: sharing.part(own, its, way.shared_folders, keeps, left)}
                             ))
                     if not on:
                         await to_thread_through_cancellation(lambda: (write(False), over.append(True)))
@@ -871,7 +876,7 @@ class OutsideSessions:
                         await to_thread_through_cancellation(sharing.undo, done)
                     while parted:
                         names = parted.popitem()[1]
-                        await to_thread_through_cancellation(lambda those=names: left.extend(sharing.join_again(those)))
+                        await to_thread_through_cancellation(sharing.join_again, names, left)
                     if on and not before:
                         try:
                             await to_thread_through_cancellation(write, False)
@@ -882,10 +887,9 @@ class OutsideSessions:
                     # However it went: an account may be removed as soon as it is let go of.
                     await self._changed_hands(kind, way, parted=parted)
         except OSError as exc:
-            told_too = [note for note in getattr(exc, "__notes__", ()) if note]
-            # (Mostly a program has something open. Where the disk is full, that is what to say.)
-            code = "failed" if exc.errno == errno.ENOSPC else "in_use"
-            raise OutsideRefused(code, "\n".join([str(exc), *told_too, *left])) from exc
+            # (Mostly a program has something open. Where the disk is full, or has no links, that is what to say.)
+            code = "failed" if exc.errno == errno.ENOSPC else "no_links" if isinstance(exc, sharing.NoLinks) else "in_use"
+            raise OutsideRefused(code, str(exc), kept=left.kept, differing=left.differing) from exc
         except AccountRefused as exc:
             raise OutsideRefused("in_use" if exc.code in ("account_in_use", "account_busy") else "failed", exc.code) from exc
         return told
@@ -936,6 +940,16 @@ class OutsideSessions:
             if home is not None and home != own_home:
                 found.append((account.id, own_home, home))
         return found
+
+    async def _linked_elsewhere(self, kind: str, way: Way) -> list[str]:
+        """What the user calls the accounts of a kind that have a session folder linked to another place than the user's own is at now."""
+        homes = {account: (own, home) for account, own, home in await self._homes(kind, way)}
+        if not homes:
+            return []
+        return [
+            account.shown_name or account.id for account in await accounts_of(self._drivers[kind]).accounts(kind)
+            if account.id in homes and await asyncio.to_thread(sharing.is_elsewhere, *homes[account.id], way.shared_folders)
+        ]
 
     async def _join_late(self, kind: str) -> None:
         """Link an account that was added, or could be used again, since those of its kind were given one set of sessions."""

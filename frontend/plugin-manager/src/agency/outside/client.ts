@@ -20,4 +20,4 @@ export const changeOutside = (id: string, what: { title: string } | { archived: 
   ask<{ session: OutsideRow; there: boolean }>('patch', of(id), what, PATIENCE)
 export const deleteOutside = (id: string) => ask<{ success: boolean }>('delete', of(id), undefined, PATIENCE)
 export const shareOutside = (runtime: string, on: boolean) =>
-  ask<{ kept: string[]; differing: string[]; skipped: string[] }>('post', '/console/outside/share', { runtime, on }, PATIENCE)
+  ask<{ kept: string[]; differing: string[]; skipped: string[]; elsewhere: string[] }>('post', '/console/outside/share', { runtime, on }, PATIENCE)

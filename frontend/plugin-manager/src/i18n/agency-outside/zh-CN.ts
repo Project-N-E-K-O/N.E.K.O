@@ -34,7 +34,7 @@ const messages: OutsideMessages = {
   place: { failed: '{kind} 这次没问到：{why}', failedAs: '{kind}（{account}）这次没问到：{why}' },
   why: {
     not_signed_in: '还没登录', not_installed: '没装', too_old: '版本太旧', gone: '对面已经没有这个会话了', folder_gone: '原来的文件夹不在了',
-    in_use: '正在别处开着', unsupported: '它不支持', timeout: '等太久没有回音', failed: '出了错', only_read: '它只能看', no_character: '还没选好和谁在一起', not_taken_up: '它没接这个会话',
+    in_use: '正在别处开着', unsupported: '它不支持', no_links: '放会话的盘上建不了链接', timeout: '等太久没有回音', failed: '出了错', only_read: '它只能看', no_character: '还没选好和谁在一起', not_taken_up: '它没接这个会话',
   },
   rename: { title: '改名', field: '新名字', there: '{kind} 那边也会改', here: '{kind} 不让从外面改名，只在这里改', save: '改名' },
   remove: {
@@ -69,6 +69,8 @@ const messages: OutsideMessages = {
     kept: '好了。原来的留在：{where}',
     differing: '{count} 个同名但内容不同，没有全合到一起，原来那份在备份里 | {count} 个同名但内容不同，没有全合到一起，原来那份在备份里',
     skipped: '{names} 现在用不了，等它能用了会自动合进来。',
+    elsewhere: '还没分开：{names}。会话文件夹连在别的地方，我们没有动。再点一次「共用」，就会改连到本机登录现在用的那一份，之后就能分开；原来那边的会话留在原处。',
+    left: '中途分开过的那一份留作备份，在：{where}',
     done: '好了', close: '知道了',
   },
 }

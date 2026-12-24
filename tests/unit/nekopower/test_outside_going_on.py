@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import shutil
 import threading
 import time
@@ -906,7 +907,7 @@ async def test_what_an_account_goes_on_with_is_looked_for_in_its_own_once_they_a
         with pytest.raises(OutsideRefused) as refused:
             await host.outside.share("fake", False)
         # What was the account's own for a moment stays beside it, and the user is told where.
-        assert "projects.parting" in refused.value.detail
+        assert [Path(kept).name for kept in refused.value.more["kept"]] == ["projects.parting"]
     else:
         await host.outside.share("fake", False)
     held = await _old_one(host)
@@ -915,6 +916,86 @@ async def test_what_an_account_goes_on_with_is_looked_for_in_its_own_once_they_a
     assert all(sharing.is_link(home / "projects") is fails for home in homes)
     await listed(host)
     assert (await _old_one(host)).found_as == ("own" if fails else first)
+
+
+@pytest.mark.parametrize("stuck", ["another account", "another folder"])
+async def test_where_they_cannot_be_parted_it_is_told_what_was_written_for_that_while_and_is_not_with_the_others(  # noqa: F811
+    there, tmp_path, monkeypatch, stuck,
+):
+    host, driver, first = await _only_one_has(there, tmp_path)
+    there[3].shared_folders = ("projects", "todos")
+    shared = tmp_path / "own-home" / "projects" / "old.jsonl"
+    shared.parent.mkdir(parents=True)
+    shared.write_text("as it was\n", encoding="utf-8")
+    await host.outside.share("fake", True)
+    mine = Path(driver.accounts.points_at("fake", first)["FAKE_ACP_ACCOUNT"]) / "projects"
+    real, rename, done = sharing.part, os.rename, []
+
+    def in_use() -> None:
+        # A terminal the host knows nothing of: the first has its own by now.
+        (mine / "old.jsonl").write_text("not what the others have\n", encoding="utf-8")
+        raise PermissionError(13, "in use")
+
+    def part(own: Path, home: Path, *more: Any) -> Any:
+        if done and stuck == "another account":
+            in_use()
+        done.append(home)
+        return real(own, home, *more)
+
+    def renamed(one: Any, other: Any) -> None:
+        if stuck == "another folder" and str(one).endswith(".parting") and Path(other).name == "todos":
+            in_use()
+        rename(one, other)
+
+    monkeypatch.setattr(sharing, "part", part)
+    monkeypatch.setattr(sharing.os, "rename", renamed)
+    answer = await there[1].post("/console/outside/share", headers=HEADERS, json={"runtime": "fake", "on": False})
+    told = answer.json()["detail"]
+    assert (answer.status_code, told["code"], told["differing"]) == (409, "outside_in_use", ["old.jsonl"])
+    left = ["projects.parting"] if stuck == "another folder" else ["projects.parting", "todos.parting"]
+    assert sorted(told["kept"]) == [str(mine.with_name(name)) for name in left] and "parting" not in told["message"]
+    assert shared.read_text(encoding="utf-8") == "as it was\n"
+    assert (mine.with_name("projects.parting") / "old.jsonl").read_text(encoding="utf-8") == "not what the others have\n"
+
+
+async def test_a_disk_without_links_is_not_a_program_that_has_something_open(there, tmp_path, monkeypatch):  # noqa: F811
+    _host, _driver, homes = await _two_accounts(there, tmp_path)
+
+    def refused(*_paths: Any) -> None:
+        raise OSError(1, "Incorrect function")
+
+    monkeypatch.setattr(sharing, "_link", refused)
+    answer = await there[1].post("/console/outside/share", headers=HEADERS, json={"runtime": "fake", "on": True})
+    told = answer.json()["detail"]
+    assert (answer.status_code, told["code"]) == (409, "outside_no_links") and "Incorrect function" in told["message"]
+    assert not any(sharing.is_link(home / "projects") for home in homes)
+
+
+async def test_those_that_lead_to_where_the_users_own_were_before_are_not_said_to_be_parted(there, tmp_path):  # noqa: F811
+    host, driver, homes = await _two_accounts(there, tmp_path)
+    before, now = tmp_path / "own-home" / "projects", tmp_path / "own-home-now" / "projects"
+    await host.outside.share("fake", True)
+    (before / "said.jsonl").write_text("1\n", encoding="utf-8")
+    # The host is started with another directory of the user's own: the links lead to the one before.
+    there[3].home_folder = str(now.parent)
+
+    async def switched(on: bool) -> Any:
+        answer = await there[1].post("/console/outside/share", headers=HEADERS, json={"runtime": "fake", "on": on})
+        assert answer.status_code == 200
+        return answer.json()
+
+    assert (await switched(False))["elsewhere"] == ["one", "two"]
+    assert all(os.path.realpath(home / "projects") == os.path.realpath(before) for home in homes)
+    # It is off all the same, or the user could not do what they are told helps: share them once more.
+    assert "fake" not in host.outside._shared()
+    assert (await switched(True))["elsewhere"] == []
+    assert all(os.path.realpath(home / "projects") == os.path.realpath(now) for home in homes)
+    # Only of one that is linked elsewhere it is said, and the others are parted.
+    sharing._unlink(homes[0] / "projects")
+    sharing._link(before, homes[0] / "projects")
+    assert (await switched(False))["elsewhere"] == ["one"]
+    assert [sharing.is_link(home / "projects") for home in homes] == [True, False]
+    assert (before / "said.jsonl").read_text(encoding="utf-8") == "1\n"
 
 
 @pytest.mark.parametrize("late", [False, True])

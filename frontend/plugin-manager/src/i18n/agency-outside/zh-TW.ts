@@ -34,7 +34,7 @@ const messages: OutsideMessages = {
   place: { failed: '{kind} 這次沒問到：{why}', failedAs: '{kind}（{account}）這次沒問到：{why}' },
   why: {
     not_signed_in: '還沒登入', not_installed: '沒裝', too_old: '版本太舊', gone: '那邊已經沒有這個對話了', folder_gone: '原來的資料夾不在了',
-    in_use: '正在別處開著', unsupported: '它不支援', timeout: '等太久沒有回音', failed: '出了錯', only_read: '它只能看', no_character: '還沒選好和誰在一起', not_taken_up: '它沒接這個對話',
+    in_use: '正在別處開著', unsupported: '它不支援', no_links: '放對話的磁碟上建不了連結', timeout: '等太久沒有回音', failed: '出了錯', only_read: '它只能看', no_character: '還沒選好和誰在一起', not_taken_up: '它沒接這個對話',
   },
   rename: { title: '改名', field: '新名字', there: '{kind} 那邊也會改', here: '{kind} 不讓從外面改名，只在這裡改', save: '改名' },
   remove: {
@@ -69,6 +69,8 @@ const messages: OutsideMessages = {
     kept: '好了。原來的留在：{where}',
     differing: '{count} 個同名但內容不同，沒有全合到一起，原來那份在備份裡',
     skipped: '{names} 現在用不了，等它能用了會自動合進來。',
+    elsewhere: '還沒分開：{names}。對話資料夾連在別的地方，我們沒有動。再點一次「共用」，就會改連到本機登入現在用的那一份，之後就能分開；原來那邊的對話留在原處。',
+    left: '中途分開過的那一份留作備份，在：{where}',
     done: '好了', close: '知道了',
   },
 }

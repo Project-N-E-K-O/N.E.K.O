@@ -34,7 +34,7 @@ const messages: OutsideMessages = {
   place: { failed: '今回は {kind} から返事がありませんでした：{why}', failedAs: '今回は {kind}（{account}）から返事がありませんでした：{why}' },
   why: {
     not_signed_in: 'サインインしていません', not_installed: 'インストールされていません', too_old: 'バージョンが古すぎます', gone: 'その会話はもうありません',
-    folder_gone: 'もとのフォルダーがもうありません', in_use: 'ほかの場所で開いています', unsupported: '対応していません', timeout: '時間がかかりすぎました',
+    folder_gone: 'もとのフォルダーがもうありません', in_use: 'ほかの場所で開いています', unsupported: '対応していません', no_links: '会話を置いているディスクにリンクを作れません', timeout: '時間がかかりすぎました',
     failed: '問題が起こりました', only_read: '読むことしかできません', no_character: 'キャラクターがまだ選ばれていません', not_taken_up: 'この会話を引き継いでくれませんでした',
   },
   rename: { title: '名前を変更', field: '新しい名前', there: '{kind} のほうの名前も変わります', here: '{kind} は外から名前を変えられないので、ここでだけ変わります', save: '変更' },
@@ -70,6 +70,8 @@ const messages: OutsideMessages = {
     kept: '完了しました。もとの内容はここに残っています：{where}',
     differing: '名前が同じで中身の違うファイルが {count} 件ありました。全部はまとまっていません。元のファイルはバックアップにあります',
     skipped: '{names} はいま使えません。使えるようになると自動で加わります。',
+    elsewhere: 'まだ分かれていません：{names}。会話のフォルダーが別の場所につながっているため、そのままにしてあります。もう一度「まとめる」を選ぶと、このパソコンのサインインがいま使っている会話につなぎ直され、そのあとで分けられます。もとの場所の会話はそのまま残ります。',
+    left: '途中でいったん分かれた分は、バックアップとしてここに残っています：{where}',
     done: '完了', close: 'OK',
   },
 }
