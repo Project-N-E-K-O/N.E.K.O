@@ -37,12 +37,12 @@ export function useMeter(session: string, journal: () => Journal | null, row: ()
     waiting ??= setTimeout(() => void read(), Math.max(0, last + APART_MS - Date.now()))
   }
   const moved = () => {
-    const turns = journal()?.turns.value.slice(-3).map((turn) => {
-      const head = turn.entries.value.find((entry): entry is TurnEntry => entry.type === 'turn')
-      return `${turn.id}:${head?.rev ?? ''}`
-    }) ?? []
+    const heads = journal()?.turns.value.slice(-3).map((turn) => turn.entries.value.find((entry): entry is TurnEntry => entry.type === 'turn')) ?? []
     const now = row()
-    return [...turns, now?.commission?.id, now?.commission?.status, now?.subagents_running, now?.runtime].join('|')
+    const last = heads.at(-1)
+    // Between two turns what is said of it is of none: its row in the list is newer by that. (In one that would be by every word.)
+    const between = last && !last.ended_at ? '' : now?.rev
+    return [...heads.map((head) => `${head?.id ?? ''}:${head?.rev ?? ''}`), between, now?.commission?.id, now?.commission?.status, now?.subagents_running, now?.runtime].join('|')
   }
   watch(moved, soon, { immediate: true })
   const again = () => { if (!document.hidden) soon() }

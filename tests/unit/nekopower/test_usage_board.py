@@ -405,6 +405,8 @@ async def test_a_kind_that_says_only_how_full_its_context_is_has_that_number_and
         commissions=[
             {"id": "c1", "session_id": "s-c", "runtime": "codex", "status": "done", "updated_at": NOW},
             {"id": "c2", "session_id": "s-c", "runtime": "codex", "status": "working", "updated_at": NOW - 60},
+            # Any number of others may wait for their turn since: nothing was said for them yet.
+            *({"id": f"q{at}", "session_id": "s-c", "status": "queued", "started_at": None, "updated_at": NOW + at} for at in range(25)),
         ],
         rows=[
             ("c1", NOW - 90, "context", {"used": 200_000, "window": 258_400}),

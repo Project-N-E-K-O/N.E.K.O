@@ -393,8 +393,10 @@ def _context_told(conn: sqlite3.Connection, session_id: str) -> dict[str, Any] |
     It says no more than that: not when it sums up, nor what a request found in its cache.
     """
     latest = None
+    # Those never begun come last: nothing was said for them, and any number may have been queued since.
     for row in conn.execute(
-        "SELECT id FROM commissions WHERE session_id = ? ORDER BY updated_at DESC LIMIT ?", (session_id, _COMMISSIONS_LOOKED_AT)
+        "SELECT id FROM commissions WHERE session_id = ? ORDER BY started_at IS NULL, updated_at DESC LIMIT ?",
+        (session_id, _COMMISSIONS_LOOKED_AT),
     ).fetchall():
         said = conn.execute(
             "SELECT rowid, payload FROM events WHERE commission_id = ? AND type = 'context' ORDER BY seq DESC LIMIT 1", (row["id"],)

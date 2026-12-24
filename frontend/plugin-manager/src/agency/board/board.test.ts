@@ -578,12 +578,24 @@ describe('how it stands', () => {
       vi.mocked(getMeter).mockReset().mockResolvedValue({} as SessionMeter)
       const turn = ref({ type: 'turn', id: 't1', rev: 5, ended_at: null, usage: { requests: 0, tokens: 0 } })
       const journal = { turns: shallowRef([{ id: 't1', entries: computed(() => [turn.value]) }]) } as unknown as Journal
-      show(defineComponent({ setup: () => { useMeter('s1', () => journal, () => null); return () => null } }), {})
+      const row = ref({ id: 's1', rev: 5 } as SessionRow)
+      show(defineComponent({ setup: () => { useMeter('s1', () => journal, () => row.value); return () => null } }), {})
       await vi.advanceTimersByTimeAsync(10)
       expect(getMeter).toHaveBeenCalledTimes(1)
       turn.value = { ...turn.value, rev: 9 }
       await vi.advanceTimersByTimeAsync(1100)
       expect(getMeter).toHaveBeenCalledTimes(2)
+      // Every word it says makes its session newer: that is not read for.
+      row.value = { ...row.value, rev: 12 }
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(getMeter).toHaveBeenCalledTimes(2)
+      turn.value = { ...turn.value, rev: 13, ended_at: 1 as never }
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(getMeter).toHaveBeenCalledTimes(3)
+      // Once its turn is over, what is said of it is of its session alone.
+      row.value = { ...row.value, rev: 14 }
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(getMeter).toHaveBeenCalledTimes(4)
     } finally {
       vi.useRealTimers()
     }

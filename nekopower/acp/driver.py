@@ -887,6 +887,8 @@ class AcpRuntime:
             session.clock = None
         session.meter = WorkMeter.from_settings(standing.get("limits"), standing.get("took"))
         session.winding_up = False
+        # How full the context is is told once for each commission at least, also where that is as it was for the one before.
+        session.context_told = None
 
     def _run_starting(self, session: AcpSession) -> None:
         del session
