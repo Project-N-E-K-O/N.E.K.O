@@ -1962,11 +1962,16 @@ describe('when the chat bar starts folding into the yarn ball', () => {
     useFakeTimers();
     const { input, typeChar } = setupStyle('combo');
     'abcd'.split('').forEach((ch) => typeChar(ch));
+    // 最后一个字和发送、收起都在同一帧里：还没画出来，也要先算进去再结算。
+    input.value += 'e';
+    input.selectionStart = input.selectionEnd = input.value.length;
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'e' }));
     input.value = '';
     notifyTypingEffectSend(input.closest('section'));
     await fold(input);
     expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}--sent`)).toHaveLength(1);
     expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}--broken`)).toHaveLength(0);
+    expect(document.querySelector('.neko-typing-combo__count')?.textContent).toBe('5');
     // 原来那一帧到了也不再结算第二次。
     flushFrames();
     expect(count('sweep')).toBe(1);
