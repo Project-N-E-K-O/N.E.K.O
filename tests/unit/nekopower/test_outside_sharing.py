@@ -234,3 +234,29 @@ def test_what_was_copied_stays_where_neither_it_nor_the_link_can_be_put_there(tm
         part(home, ("projects",), ("s-1",))
     assert (home / "projects.parting" / "s-1.jsonl").read_text(encoding="utf-8") == "1"
     assert (own / "projects" / "s-1.jsonl").read_text(encoding="utf-8") == "1"
+
+
+@pytest.mark.parametrize("what", ["new", "longer", "another"])
+def test_what_was_written_as_it_was_parted_is_not_lost_where_it_is_linked_again(tmp_path, monkeypatch, what):
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(own / "projects" / "s-1.jsonl", "1\n")
+    home.mkdir()
+    share(own, home, ("projects", "todos"))
+    real = sharing.os.rename
+    name, text = {"new": ("s-2.jsonl", "mine\n"), "longer": ("s-1.jsonl", "1\n2\n"), "another": ("s-1.jsonl", "not that\n")}[what]
+
+    def held(one, other):
+        if str(one).endswith(".parting") and Path(other).name == "todos":
+            # The first is the account's own by now: a terminal the host knows nothing of writes to it.
+            write(home / "projects" / name, text)
+            raise PermissionError(13, "in use")
+        real(one, other)
+
+    monkeypatch.setattr(sharing.os, "rename", held)
+    with pytest.raises(PermissionError):
+        part(home, ("projects", "todos"), ("s-1",))
+    assert shares(home, ("projects", "todos"))
+    assert (home / "projects.parting" / name).read_text(encoding="utf-8") == text
+    assert (own / "projects" / name).read_text(encoding="utf-8") == ("1\n" if what == "another" else text)

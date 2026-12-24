@@ -91,4 +91,5 @@ async def test_a_list_that_leads_to_the_same_place_again_ends():
             return {"data": [], "nextCursor": "same"}
 
     server = Server()
-    assert await CodexWay(None)._sorted_by("recency_at", server, [], None, 0, False) and server.asked == 2
+    # And what it did not come to is not taken for gone.
+    assert await CodexWay(None)._sorted_by("recency_at", server, [], None, 0, False) is False and server.asked == 2

@@ -246,3 +246,14 @@ async def test_a_place_that_does_not_answer_leaves_what_was_known_and_one_gone_i
     theirs.refuses = None
     del theirs.rows["two"]
     assert sorted(row["missing"] for row in (await listed(host))["sessions"]) == [False, True]
+
+
+async def test_a_page_may_ask_for_as_many_as_it_does(there):
+    from nekopower.host.outside_records import PAGE_MAX
+
+    _host, client, _driver, _theirs = there
+    store = Path(__file__).parents[3] / "frontend/plugin-manager/src/agency/outside/store.ts"
+    (most,) = [int(line.split("=")[1]) for line in store.read_text(encoding="utf-8").splitlines() if line.startswith("const MOST = ")]
+    assert most == PAGE_MAX
+    answers = [await client.get(f"/console/outside?limit={limit}", headers=HEADERS) for limit in (most, most + 1)]
+    assert [answer.status_code for answer in answers] == [200, 400]

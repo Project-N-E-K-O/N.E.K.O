@@ -1140,3 +1140,26 @@ async def test_one_gone_on_with_has_the_same_name_in_the_list_and_as_it_is_open(
     answer = await client.post(f"/console/familiars/{session}/rename", headers=HEADERS, json={"name": "Not so"})
     assert (answer.status_code, answer.json()["detail"]["code"]) == (409, "outside_in_use")
     assert await names() == ("Another",) * 3
+
+
+@pytest.mark.parametrize("by", ["host", "program"])
+async def test_where_there_are_too_many_to_have_them_all_the_latest_are_listed(there, monkeypatch, by):  # noqa: F811
+    host, _client, _driver, theirs = there
+    theirs.put("one", "a")
+    theirs.put("old", "b")
+    await listed(host, days=None)
+    theirs.put("new", "c")
+
+    async def lists(_place: Any, *, limit: int, **_more: Any) -> Listing:
+        if not limit:
+            if by == "program":
+                raise OutsideRefused("timeout")
+            await asyncio.sleep(30)
+        return Listing((theirs.rows["new"], theirs.rows["one"]))
+
+    monkeypatch.setattr(theirs, "list", lists)
+    monkeypatch.setattr("nekopower.host.outside._WHOLE_PLACE_SECONDS", 0.05)
+    told = await listed(host, days=None)
+    assert [(place["state"], place["code"]) for place in told["places"]] == [("failed", "timeout")]
+    # Which ones are not among them says nothing of those.
+    assert [row["missing"] for row in told["sessions"]] == [False, False, False]

@@ -54,3 +54,23 @@ async def test_that_nothing_came_for_long_moves_the_stamp(monkeypatch):
         patch_module_clock(monkeypatch, outside_types, time=lambda later=later: AT + later)
         stamps.append(await way.stamp(place, Listed("s", title="", workdir="")))
     assert [stamps.index(stamp) for stamp in stamps] == [0, 0, 2, 3, 3]
+
+
+async def test_a_list_that_leads_to_the_same_place_again_ends_and_is_not_whole():
+    class Service:
+        asked = 0
+
+        async def ask(self, _method, _path, **_more):
+            self.asked += 1
+            assert self.asked < 5
+            return {"data": [{"id": f"s{self.asked}", "title": "x", "time": {"updated": int(AT * 1000)}}], "cursor": {"next": "same"}}
+
+    service = Service()
+
+    class Talks:
+        @contextlib.asynccontextmanager
+        async def talk(self, *_args, **_more):
+            yield service
+
+    told = await OpenCodeWay(Talks()).list(Place("opencode", "own", ("opencode",), {}), since=None, limit=0, folders=(), archived=True)
+    assert (len(told.rows), told.whole, service.asked) == (2, False, 2)

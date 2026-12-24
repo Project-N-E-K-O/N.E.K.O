@@ -51,7 +51,7 @@ from nekopower.outside.types import Listed
 # In place of a commission, for the rows of a session of another program (``events.commission_id``).
 OUTSIDE_PREFIX = "outside:"
 # How many are handed to a page at a time, at most.
-PAGE_MAX = 2000
+PAGE_MAX = 10_000
 
 OUTSIDE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS outside_sessions (

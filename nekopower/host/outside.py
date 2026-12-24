@@ -50,7 +50,7 @@ from nekopower.host.runtimes import RuntimeUnavailable
 from nekopower.outside import sharing
 from nekopower.outside.follow import UNTIMED, follow, latest
 from nekopower.outside.talk import Talks
-from nekopower.outside.types import OutsideRefused, Place, Turn, Way
+from nekopower.outside.types import Listing, OutsideRefused, Place, Turn, Way
 from nekopower.outside.ways import WAYS, way_of
 from nekopower.runtime_drivers import AccountRefused, accounts_of
 from utils.asyncio_executor import finish_through_cancellation, to_thread_through_cancellation
@@ -364,6 +364,25 @@ class OutsideSessions:
                 await self.records.told_anew()
                 await self.forget_unread()
 
+    @staticmethod
+    async def _told_by(way: Way, place: Place, since: float | None, folders: Sequence[str]) -> Listing:
+        """What a place tells: the latest ones since then, or all there are where the user asked for all (``since`` None)."""
+        from config.nekopower_settings import OUTSIDE_LIST_MAX
+
+        async def told(most: int, seconds: float) -> Listing:
+            return await asyncio.wait_for(way.list(place, since=since, limit=most, folders=folders, archived=True), seconds)
+
+        if since is not None:
+            return await told(OUTSIDE_LIST_MAX, _PLACE_SECONDS)
+        try:
+            return await told(0, _WHOLE_PLACE_SECONDS)
+        except (TimeoutError, OutsideRefused) as failed:
+            if isinstance(failed, OutsideRefused) and failed.code != "timeout":
+                raise
+        # There are too many to have them all: the latest at least, and that there are more is said.
+        latest = await told(OUTSIDE_LIST_MAX, _PLACE_SECONDS)
+        return replace(latest, whole=False, refused=latest.refused or OutsideRefused("timeout"))
+
     async def _ask(
         self, asked: Asked, since: float | None, projects: Mapping[str, str], ours: frozenset[str], moves: int,
     ) -> bool:
@@ -373,8 +392,6 @@ class OutsideSessions:
         to ask. An account that waited its turn may have been given the
         sessions of the user's own since: they are not to be taken for its.
         """
-        from config.nekopower_settings import OUTSIDE_LIST_MAX
-
         way = self.way(asked.kind)
         assert way is not None
         if not self._is_as_it_was(asked.kind, moves):
@@ -383,11 +400,7 @@ class OutsideSessions:
         try:
             place = await self._place(asked.kind, asked.account)
             begun = self._ledger._clock()
-            # Where the user asked for all there is, it is all there is.
-            most, seconds = (OUTSIDE_LIST_MAX, _PLACE_SECONDS) if since is not None else (0, _WHOLE_PLACE_SECONDS)
-            told = await asyncio.wait_for(
-                way.list(place, since=since, limit=most, folders=sorted(projects), archived=True), seconds,
-            )
+            told = await self._told_by(way, place, since, sorted(projects))
             if not self._is_as_it_was(asked.kind, moves):
                 # Told of folders that were another's by then: one that is not among these may be there all the same.
                 asked.state = "waiting"

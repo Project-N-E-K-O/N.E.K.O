@@ -93,8 +93,11 @@ class OpenCodeWay(Way):
                     rows.append(listed)
                 after = answer.get("cursor") if isinstance(answer, Mapping) else None
                 after = after.get("next") if isinstance(after, Mapping) else after
-                if not page or not isinstance(after, str) or not after or after == cursor:
+                if not page or not isinstance(after, str) or not after:
                     return Listing(rows=tuple(rows))
+                if after == cursor:
+                    # The same place again would go on for ever, and what comes after it is not told.
+                    return Listing(rows=tuple(rows), whole=False)
                 cursor = after
 
     async def stamp(self, place: Place, listed: Listed) -> str | None:

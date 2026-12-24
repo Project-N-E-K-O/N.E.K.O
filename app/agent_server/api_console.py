@@ -1397,9 +1397,11 @@ def build_console_router(
         ``days``: changed since then; 0 for all there are. ``runtime``: of
         these kinds only; ``without``: of any but these.
         """
+        from nekopower.host.outside_records import PAGE_MAX
+
         if not 0 <= days <= 36500:
             raise _refuse(400, "bad_number", field="days")
-        if not 1 <= limit <= 2000:
+        if not 1 <= limit <= PAGE_MAX:
             raise _refuse(400, "bad_number", field="limit")
         host = await get_host()
         return {"success": True, **(await host.outside.listing(

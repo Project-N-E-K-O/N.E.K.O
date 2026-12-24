@@ -12,7 +12,7 @@ import { changeOutside, deleteOutside, getOutside, getOutsideSession, openOutsid
 import type { OutsideKind, OutsideList, OutsideRow } from './types'
 
 const KEY = 'neko-agency-outside'
-const MOST = 2000
+const MOST = 10000
 export const DAYS = [7, 30, 90, 0] as const
 export type View = 'usual' | 'archived' | 'hidden'
 interface Choice { days: number; view: View; account: string; off: string[] }

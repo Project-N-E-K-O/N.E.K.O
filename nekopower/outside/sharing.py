@@ -284,7 +284,12 @@ def part(home: Path, folders: Sequence[str], sessions: Collection[str] = ()) -> 
 
 
 def _join_again(link: Path, target: Path) -> None:
-    """Make a folder the link it just was; what is in it was copied from there."""
+    """Make a folder the link it just was.
+
+    What is in it was copied from there. But it was the account's own since,
+    and a program the host knows nothing of may have written to it: that
+    goes to the others', and the folder stays where it is then.
+    """
     try:
         aside = _free(link, ".parting")
         os.rename(link, aside)
@@ -294,7 +299,12 @@ def _join_again(link: Path, target: Path) -> None:
             _clear(link)
             os.rename(aside, link)
             raise
-        shutil.rmtree(aside, ignore_errors=True)
+        written, copied = Shared(), set[str]()
+        _copy_in(aside, target, written, copied, again=True)
+        if copied or written.differing:
+            logger.warning("a folder of sessions was written to as it was parted; what was in it is in %s", aside)
+        else:
+            shutil.rmtree(aside, ignore_errors=True)
     except OSError:
         logger.warning("a folder of sessions could not be linked again: %s", link, exc_info=True)
 
