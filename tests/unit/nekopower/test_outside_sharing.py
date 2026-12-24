@@ -304,6 +304,16 @@ def test_where_the_host_went_away_before_there_was_a_link_what_was_put_aside_is_
     assert [(own / "projects" / name).read_text(encoding="utf-8") for name in ("s-1.jsonl", "s-2.jsonl")] == ["1\n2\n", "mine\n"]
 
 
+def test_of_several_that_were_put_aside_the_longest_is_what_is_shared(tmp_path):
+    own, home = tmp_path / "own", tmp_path / "acc"
+    (own / "projects").mkdir(parents=True)
+    # As they are gone through: a shorter one comes before the longest, and another after it.
+    for ending, text in (("", "1\n2\n"), ("-2", "1\n2\n3\n"), ("-3", "1\n")):
+        write(home / f"projects.before-sharing{ending}" / "s.jsonl", text)
+    done = share(own, home, ("projects",))
+    assert (own / "projects" / "s.jsonl").read_text(encoding="utf-8") == "1\n2\n3\n" and done.differing == []
+
+
 @pytest.mark.parametrize("when", ["before it is decided", "after it is decided"])
 def test_what_is_written_to_the_shared_one_as_it_is_brought_on_stays(tmp_path, monkeypatch, when):
     from nekopower.outside import sharing

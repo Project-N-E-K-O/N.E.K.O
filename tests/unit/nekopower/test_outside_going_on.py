@@ -1521,6 +1521,10 @@ async def test_two_are_not_given_one_name_at_once(there, tmp_path, monkeypatch):
     await asked.wait()
     second = await client.post(f"/console/familiars/{ordinary.id}/rename", headers=HEADERS, json={"name": "Shop"})
     assert (second.status_code, second.json()["detail"]["code"]) == (409, "name_taken")
+    # Of another character it is another name.
+    others = await host.ledger.create_session(lanlan_name="Another", kind="single", name="Scout")
+    third = await client.post(f"/console/familiars/{others.id}/rename", headers=HEADERS, json={"name": "Shop"})
+    assert (third.status_code, third.json()["name"]) == (200, "Shop")
     answer.set()
     assert (await first).json()["name"] == "Shop"
     again = await client.post(f"/console/familiars/{ordinary.id}/rename", headers=HEADERS, json={"name": "Shop 2"})

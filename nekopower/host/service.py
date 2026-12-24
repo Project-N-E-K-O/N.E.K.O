@@ -332,8 +332,8 @@ class NekoPowerHost:
         self.work_limit_store = WorkLimitStore(self.paths.work_limit_json)
         self.task_agents.work_limits_of = self.work_limit_store.get
         # The sessions the user has in other programs (``outside.py``).
-        # The names that sessions of other programs are being given just now (``rename``).
-        self._names_wanted: set[str] = set()
+        # The names that sessions of other programs are being given just now, each with whose it is (``rename``).
+        self._names_wanted: set[tuple[str, str]] = set()
         self.outside = OutsideSessions(
             self.ledger, self._runtime_drivers, state_dir=self.paths.familiar_accounts, projects=self._project_folders,
             followed=lambda: self._journal_hub.followed if self._journal_hub is not None else frozenset(),
@@ -2904,19 +2904,22 @@ class NekoPowerHost:
                 raise LookupError(session_id)
             # Looked at first: nothing is changed there for a name it cannot have here. (And kept for it until it has
             # it: its program may have to be started for that, and another may be given the same name meanwhile.)
-            if clean in self._names_wanted:
+            wanted = (before.lanlan_name, clean)
+            if wanted in self._names_wanted:
                 raise ValueError("name_taken")
-            self._names_wanted.add(clean)
+            self._names_wanted.add(wanted)
             try:
                 if await self.outside.records.name_taken(session_id, clean):
                     raise ValueError("name_taken")
                 await self.outside.rename(session_id, clean)
             finally:
-                self._names_wanted.discard(clean)
+                self._names_wanted.discard(wanted)
             now = await self.ledger.get_session(session_id) or before
             return {"session_id": now.id, "agent_id": now.agent_id, "name": now.name, "changed": now.name != before.name}
-        if " ".join(str(name or "").split()) in self._names_wanted:
-            raise ValueError("name_taken")
+        if self._names_wanted:
+            mine = await self.ledger.get_session(session_id)
+            if mine is not None and (mine.lanlan_name, " ".join(str(name or "").split())) in self._names_wanted:
+                raise ValueError("name_taken")
         async with self._project_lock:
             session, agent, changed = await self.ledger.rename_agent(session_id, name, by="user")
         if session is None or agent is None:
