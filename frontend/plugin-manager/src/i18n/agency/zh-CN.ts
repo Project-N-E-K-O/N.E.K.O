@@ -143,6 +143,7 @@ const messages: AgencyMessages = {
       runtime_version_unknown: '它没说自己是哪个版本',
       runtime_node_too_old: '电脑上的 Node.js 太旧了，它跑不起来',
       account_needs_login: '它的账号要重新登录',
+      account_or_network: '它需要登录，或者连不上网',
       account_gone: '它的账号已经删了',
       account_quota: '它的账号额度用完了',
     },

@@ -317,6 +317,25 @@ async def test_a_turn_that_fails_ends_the_run_with_the_reason(tmp_path: Path, ds
     assert driver.events.of("taken") == []
 
 
+async def test_a_commission_is_not_over_while_more_was_said_of_it(tmp_path: Path, dsh) -> None:
+    async def report(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True}
+
+    driver = dsh(HostCallbacks(report=report))
+    await driver.started(make_spec(tmp_path))
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", f'!until {gate}\n!host report {{"status": "ready", "summary": "drew it"}}')
+    async with asyncio.timeout(20):
+        while not driver.runtime._sessions["s1"].in_turn:
+            await asyncio.sleep(0.01)
+    await driver.runtime.steer("s1", 'make it blue\n!host report {"status": "ready", "summary": "and in blue"}')
+    gate.touch()
+    assert (await driver.events.wait_ended("s1", 20))["reason"] == "completed"
+    assert [(event["status"], event["summary"]) for event in driver.events.of("report")] == [
+        ("progress", "drew it"), ("ready", "drew it\n\nand in blue"),
+    ]
+
+
 @pytest.mark.parametrize("goes", ["!fail the model gave up", "!crash"])
 @pytest.mark.parametrize(("begins", "worked_on"), [
     ("", []), ("!say on it\n", []), ('!tool todo_write {"todos": []}\n', [2]),

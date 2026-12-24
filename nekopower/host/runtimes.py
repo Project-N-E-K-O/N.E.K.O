@@ -98,7 +98,8 @@ class RuntimeUnavailable(RuntimeError):
 
 # Why a session cannot be worked on for the account it works with in its runtime. Another
 # runtime does not take such a session over by itself: it is for the user to see to the account.
-ACCOUNT_REFUSALS: frozenset[str] = frozenset({"account_needs_login", "account_gone", "account_quota"})
+# (``account_or_network``: it asks for a sign-in, and does so when it is offline as well.)
+ACCOUNT_REFUSALS: frozenset[str] = frozenset({"account_needs_login", "account_or_network", "account_gone", "account_quota"})
 # Why a runtime that was asked for by name could not take a session, as a page says it
 # (``journal-contract.md`` 3.6): those of ``RUNTIME_REFUSALS``; that its program could not be
 # started, is too old, does not say how old it is, runs on a Node too old for it, or is busy

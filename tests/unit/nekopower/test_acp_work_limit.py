@@ -624,6 +624,30 @@ async def test_a_session_over_with_what_came_from_outside_is_known_to_hold_it(
     await let_go(host)
 
 
+async def test_a_commission_is_done_once_what_the_user_added_is(hosts, tmp_path, monkeypatch) -> None:
+    """Reported ready before the agent saw what the user added: the user is told of both, once both are done."""
+    let_it, go_on = tmp_path / "let-it", tmp_path / "go-on"
+    home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_BEGINS_WITH=str(let_it))
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.open_session("Lan", "Shop site", runtime="fake")
+    agents = host.task_agents
+    commission_id = (await host.dispatch("fix the footer of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    await wait_until(lambda: len(_prompts(home)) == 1, what="the agent being sent its commission")
+    assert await host.tell(commission_id, f"make it blue\n!until {go_on}")
+    session = agents._sessions[commission_id]
+    driver = agents._runtime_of(session)
+    driver._on_report(driver._sessions[session.session_id], {"status": "ready", "summary": "the footer is fixed"})
+    let_it.touch()
+    await wait_until(lambda: len(_prompts(home)) == 2, what="the agent being sent what was added")
+    await agents.settle()
+    assert (await host.ledger.get(commission_id)).status == "working"
+    driver._on_report(driver._sessions[session.session_id], {"status": "ready", "summary": "and it is blue"})
+    go_on.touch()
+    done = await wait_status(host, commission_id, "done", timeout=30)
+    assert "the footer is fixed" in done.result_summary and "and it is blue" in done.result_summary
+    await let_go(host)
+
+
 async def test_what_the_user_adds_to_a_commission_they_then_stop_is_not_kept(hosts, tmp_path, monkeypatch) -> None:
     home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_BEGINS_WITH=str(tmp_path / "never"), FAKE_ACP_CANCEL_ERROR="1")
     host = _host(hosts, tmp_path, ScriptedLLM([]))

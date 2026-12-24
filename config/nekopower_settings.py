@@ -2831,6 +2831,10 @@ once it is done. For a kind whose catalog record gives no number of its own
 (``Kind.tool_call_seconds``): agents give such a call up after a minute or
 so, and the answer has to be in before."""
 
+ACP_SAID_BEFORE_ERROR_MAX_TOKENS = 200
+"""Token budget for what an agent said of a turn that failed, where the error
+it answered with says nothing itself: it goes with the reason on record."""
+
 ACP_WORK_LIMIT_SECONDS = 4 * 3600
 """How long one commission may be at work in an agent that does not report
 what its model requests used, before the user is asked whether it is to go

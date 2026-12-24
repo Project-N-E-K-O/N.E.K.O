@@ -936,6 +936,145 @@ async def test_a_commission_gone_on_with_in_a_session_begun_anew_is_counted_stil
     assert [item["measure"] for item in asked] == ["messages"]
 
 
+def _reports(driver: Any) -> list[dict[str, Any]]:
+    return [{key: event.get(key) for key in ("status", "summary", "details", "artifacts", "create_pr", "delivery") if event.get(key)}
+            for event in driver.events.of("report")]
+
+
+async def _with_the_agent(driver: Any) -> None:
+    """Wait until a turn is: what is said from there on waits for the next."""
+    async with asyncio.timeout(20):
+        while not driver.runtime._sessions["s1"].in_turn:
+            await asyncio.sleep(0.01)
+
+
+async def _reported_with_more_waiting(tmp_path: Path, driver: Any, first: dict[str, Any], then: str) -> None:
+    """A turn reports what ``first`` says once ``then`` was sent to the session, which is what its next turn is of."""
+    await driver.started(make_spec(tmp_path))
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", f"!until {gate}\n!host report {json.dumps(first)}\n!say Have a look.")
+    await _with_the_agent(driver)
+    await driver.runtime.steer("s1", then)
+    gate.touch()
+
+
+async def test_a_commission_is_not_over_while_more_was_said_of_it(tmp_path: Path, agent) -> None:
+    """The agent reports it done before it sees what the user added: that is a step, and the whole is told once that is done as well."""
+    _seen, report = _reporting()
+    driver = agent(HostCallbacks(report=report))
+    more = {"status": "ready", "summary": "and in blue", "artifacts": ["b.png", "a.png"]}
+    await _reported_with_more_waiting(
+        tmp_path, driver,
+        {"status": "ready", "summary": "drew it", "details": "on paper", "artifacts": ["a.png"], "create_pr": True, "delivery": "passive"},
+        "make it blue\n!host report " + json.dumps(more),
+    )
+    assert (await driver.events.wait_ended("s1", 20))["reason"] == "completed"
+    assert _reports(driver) == [
+        {"status": "progress", "summary": "drew it", "details": "on paper"},
+        {"status": "ready", "summary": "drew it\n\nand in blue", "details": "on paper", "artifacts": ["a.png", "b.png"],
+         "create_pr": True, "delivery": "passive"},
+    ]
+    # What is reported from here on is of what comes after.
+    await driver.run("s1", '!host report {"status": "ready", "summary": "anew"}')
+    assert _reports(driver)[2:] == [{"status": "ready", "summary": "anew"}]
+
+
+@pytest.mark.parametrize(("then", "told"), [
+    # It did what was added, and says so without a report.
+    ("make it blue\n!say It is blue now.", [{"status": "ready", "summary": "drew it\n\nIt is blue now."}]),
+    ("make it blue\n!think about it", [{"status": "ready", "summary": "drew it"}]),
+    ('!host report {"status": "blocked", "summary": "no blue left"}', [{"status": "blocked", "summary": "drew it\n\nno blue left"}]),
+    # The user is to answer first: it is not over, though its run is.
+    ('!host report {"status": "waiting", "summary": "which blue?"}\n!host report {"status": "progress", "summary": "half way"}',
+     [{"status": "waiting", "summary": "which blue?"}, {"status": "progress", "summary": "half way"}]),
+    ("make it blue\n!fail out of sorts", []),
+], ids=["says-so", "says-nothing", "blocked", "asks", "fails"])
+async def test_what_was_done_before_is_told_with_how_it_ends(tmp_path: Path, agent, then: str, told: list[dict[str, Any]]) -> None:
+    _seen, report = _reporting()
+    driver = agent(HostCallbacks(report=report))
+    await _reported_with_more_waiting(tmp_path, driver, {"status": "ready", "summary": "drew it"}, then)
+    await driver.events.wait_ended("s1", 20)
+    assert _reports(driver) == [{"status": "progress", "summary": "drew it"}, *told]
+
+
+async def test_what_was_done_before_the_agent_asked_goes_with_what_it_reports_after(tmp_path: Path, agent) -> None:
+    _seen, report = _reporting()
+    driver = agent(HostCallbacks(report=report))
+    await _reported_with_more_waiting(tmp_path, driver, {"status": "ready", "summary": "drew it"}, '!host report {"status": "waiting", "summary": "which blue?"}')
+    await driver.events.wait_ended("s1", 20)
+    # What comes in is not always the answer: that its question is settled is the agent's to say.
+    await driver.run("s1", "the shop is open\n!say I see.")
+    assert [report["status"] for report in _reports(driver)] == ["progress", "waiting"]
+    await driver.run("s1", 'light blue\n!host report {"status": "ready", "summary": "in light blue"}')
+    assert _reports(driver)[2:] == [{"status": "ready", "summary": "drew it\n\nin light blue"}]
+
+
+async def test_what_a_commission_before_had_done_is_not_told_of_the_next(tmp_path: Path, agent) -> None:
+    _seen, report = _reporting()
+    driver = agent(HostCallbacks(report=report))
+    await _reported_with_more_waiting(tmp_path, driver, {"status": "ready", "summary": "drew it"}, "!fail out of sorts")
+    await driver.events.wait_ended("s1", 20)
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", '!host report {"status": "ready", "summary": "swept the floor"}', opening=True)
+    await driver.events.wait_ended("s1", 20, start=position)
+    assert _reports(driver)[1:] == [{"status": "ready", "summary": "swept the floor"}]
+
+
+async def test_one_that_is_being_stopped_has_nothing_more_to_go_on_with(tmp_path: Path, agent) -> None:
+    """What was said meanwhile gets no turn then: what it reports is how it ends."""
+    driver = agent(HostCallbacks(report=_reporting()[1]))
+    await driver.started(make_spec(tmp_path))
+    await driver.runtime.prompt("s1", f"!until {tmp_path / 'never'}")
+    await _with_the_agent(driver)
+    await driver.runtime.steer("s1", "make it blue")
+    session = driver.runtime._sessions["s1"]
+    session.aborting = True
+    driver.runtime._on_report(session, {"status": "ready", "summary": "drew it"})
+    assert _reports(driver) == [{"status": "ready", "summary": "drew it"}]
+    session.aborting = False
+    await driver.runtime.abort("s1")
+    await driver.events.wait_ended("s1", 20)
+
+
+@pytest.mark.parametrize("status", ["blocked", "failed", "waiting"])
+async def test_one_that_cannot_go_on_says_so_whatever_else_was_said(tmp_path: Path, agent, status: str) -> None:
+    _seen, report = _reporting()
+    driver = agent(HostCallbacks(report=report))
+    await _reported_with_more_waiting(tmp_path, driver, {"status": status, "summary": "no paper"}, "make it blue")
+    await driver.events.wait_ended("s1", 20)
+    assert _reports(driver) == [{"status": status, "summary": "no paper"}]
+
+
+_BARE = {"code": -32603, "message": "Internal error", "data": {"message": "Codex turn failed."}}
+
+
+def _unnumbered(*pieces: str) -> str:
+    return "\n".join(
+        "!update " + json.dumps({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": piece}}) for piece in pieces
+    )
+
+
+@pytest.mark.parametrize(("steps", "error", "told"), [
+    # As Codex does it: what went wrong is a message of its own, without a number, before an error that says nothing.
+    (_unnumbered("Warning: on another way now.\n\n", "It cannot reach its service. Check\nyour network.\n\n"), _BARE,
+     "Internal error: It cannot reach its service. Check your network."),
+    # One that numbers no message may say it in pieces.
+    (_unnumbered("Warning.\n", "\nIt cannot ", "reach its service."), _BARE, "Internal error: It cannot reach its service."),
+    (_unnumbered("I will look at the header.") + '\n!call {"title": "read"}', _BARE, "Internal error"),
+    # What it said of its work is no reason, and neither is what another turn ended with.
+    ("!say I will look at the header.", _BARE, "Internal error"),
+    ("", _BARE, "Internal error"),
+    ("!say-bare It cannot reach its service.", {"code": -32603, "message": "Internal error: the disk is full"}, "Internal error: the disk is full"),
+    ("!say-bare It cannot reach its service.", {"code": -32602, "message": "bad input"}, "bad input"),
+], ids=["said-first", "in-pieces", "said-of-its-work", "a-reply", "nothing-said", "says-it-itself", "another-error"])
+async def test_a_turn_that_fails_without_a_reason_is_told_with_what_the_agent_said_of_it(tmp_path: Path, agent, steps: str, error: dict[str, Any], told: str) -> None:
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "!say-bare Something else altogether.")
+    ended = await driver.run("s1", f"{steps}\n!error {json.dumps(error)}")
+    assert (ended["reason"], ended["error"]) == ("error", told)
+
+
 async def test_a_kind_that_reports_its_tokens_is_not_limited_by_time_or_messages(tmp_path: Path, agent, monkeypatch) -> None:
     monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
     asked, budget = _budget([])

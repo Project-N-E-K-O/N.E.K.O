@@ -105,6 +105,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _INVALID_PARAMS = -32602
+_INTERNAL_ERROR = -32603
 _RESOURCE_NOT_FOUND = -32002
 # How long an agent that opens a session though nobody is signed in may take to say whether someone is.
 _SIGNED_IN_SECONDS = 15.0
@@ -228,6 +229,24 @@ class _Given(str):
         made.number = number
         made.human = human
         return made
+
+
+def _together(before: dict[str, Any] | None, now: dict[str, Any]) -> dict[str, Any]:
+    """Return a report with what was reported before it, and not told as one."""
+    if before is None:
+        return now
+
+    def joined(key: str) -> str | None:
+        return "\n\n".join(text for text in (before.get(key), now.get(key)) if text) or None
+
+    return {
+        **now,
+        "summary": joined("summary"),
+        "details": joined("details"),
+        "delivery": now.get("delivery") or before.get("delivery"),
+        "artifacts": list(dict.fromkeys([*(before.get("artifacts") or ()), *(now.get("artifacts") or ())])) or None,
+        "create_pr": now["status"] == "ready" and True in (before.get("create_pr"), now.get("create_pr")),
+    }
 
 
 # How many turns that go wrong a late result is sent whole with (``_to_send_again``).
@@ -417,6 +436,10 @@ class AcpSession:
     shown: dict[str, str] = field(default_factory=dict)
     # The mode it is in, as it last said or was set to.
     mode: str = ""
+    # What it reported done of its commission while more was waiting for it: told once that is done too (``_on_report``).
+    reported: dict[str, Any] | None = None
+    # It asked the user something since: whether that is settled is its own to say, so its next report tells of it.
+    asked_since: bool = False
 
     @property
     def id(self) -> str:
@@ -646,8 +669,36 @@ class AcpRuntime:
             return "account_quota", {"account": account, **gone}
         if error.code != _AUTH_REQUIRED:
             return None, {}
+        if self._kind.asks_sign_in_offline:
+            # Nothing is said of the account then. It found out as its process came up: the
+            # next session has one of its own.
+            if session.process is not None:
+                session.process.signed_out = True
+            return "account_or_network", {"account": account}
         await self._not_signed_in(session)
         return "account_needs_login", {"account": account}
+
+    def _why(self, session: AcpSession, error: AcpError) -> str:
+        """What a turn that went wrong is reported with.
+
+        Codex answers a turn that failed with nothing but "Internal error",
+        and says what went wrong just before, as the last paragraph of a
+        message without a number. That goes with it then.
+        """
+        if error.code == _AUTH_REQUIRED and self._kind is not None and self._kind.asks_sign_in_offline:
+            return self._refusal(error)
+        said = ""
+        if (
+            error.code == _INTERNAL_ERROR and error.detail.strip(" .").casefold() == "internal error"
+            and session.reply_open and not session.last_message_id
+        ):
+            said = " ".join(session.last_text.strip().rsplit("\n\n", 1)[-1].split())
+        if not said:
+            return error.detail
+        from config.nekopower_settings import ACP_SAID_BEFORE_ERROR_MAX_TOKENS
+        from utils.tokenize import truncate_to_tokens
+
+        return f"{error.detail}: {truncate_to_tokens(said, ACP_SAID_BEFORE_ERROR_MAX_TOKENS)}"
 
     async def _quota_back_at(self, session: AcpSession, account: str) -> float | None:
         """Ask an agent that refused a turn for want of quota, and did not say until when, what is left; no model is asked."""
@@ -983,6 +1034,17 @@ class AcpRuntime:
             # From a call of a session that is gone: under its id there may be
             # another session by now, whose report this is not.
             return
+        status = payload["status"]
+        if status == "waiting":
+            session.asked_since = True
+        elif status == "ready" and self._goes_on_with_more(session):
+            # It has not seen yet what was said since. Told as done, its commission would be
+            # over, and what it reports of the rest heard by nobody.
+            session.reported = _together(session.reported, payload)
+            session.asked_since = False
+            payload = {"status": "progress", "summary": payload.get("summary"), "details": payload.get("details")}
+        elif status != "progress":
+            payload, session.reported = _together(session.reported, payload), None
         self._emit(
             session,
             protocol.ReportEvent(
@@ -995,6 +1057,19 @@ class AcpRuntime:
                 create_pr=payload.get("create_pr") is True,
             ),
         )
+
+    @staticmethod
+    def _goes_on_with_more(session: AcpSession) -> bool:
+        """Whether something the host sent waits for the turn under way to be over, and gets a turn then."""
+        return (
+            any(isinstance(text, _Given) for text in session.queue)
+            and not session.aborting and not session.winding_up and not session.gone and session.closing is None
+        )
+
+    def _report_the_rest(self, session: AcpSession) -> None:
+        """Tell of what was reported done before, as a run ends that did the rest and reported nothing: its last reply says what."""
+        if session.reported is not None and not session.asked_since and not session.queue:
+            self._on_report(session, {"status": "ready", "summary": session.last_text.strip()})
 
     def _own_tools(self, session: AcpSession) -> dict[str, frozenset[str]]:
         """The host's own tools a session is offered: each name an agent may give a call of one, and what it may be given.
@@ -1965,6 +2040,11 @@ class AcpRuntime:
         """What a start the agent refused is reported with."""
         if error.code == _AUTH_REQUIRED and self._kind is not None:
             # Signing in is done in the agent's own program, never by the host.
+            if self._kind.asks_sign_in_offline:
+                return (
+                    f"{self._name} is not signed in, or cannot reach the network: see to either, then try again"
+                    f" ({error.detail})"
+                )
             return f"{self._name} is not signed in: sign in with its own program, then try again ({error.detail})"
         return f"{self._name} refused the session: {error.detail}"
 
@@ -2384,6 +2464,11 @@ class AcpRuntime:
                     # would have this one's run on from the last one's.
                     session.last_message_id = ""
                     session.reply_open = False
+                    if any(isinstance(text, _Given) and text.opening for text in texts):
+                        # Of the commission before.
+                        session.reported = None
+                    if session.reported is not None:
+                        session.last_text = ""
                     session.ended_calls.clear()
                     session.turn += 1
                     session.in_turn = True
@@ -2415,7 +2500,7 @@ class AcpRuntime:
                     ):
                         # Nor is it known that it has those of a turn it answered so.
                         session.owed = [*_to_send_again(late), *session.owed]
-                        reason, error = "error", exc.detail
+                        reason, error = "error", self._why(session, exc)
                         # The turn went wrong and is over: what would go on from it of itself (a
                         # result that comes late) does not; whether it is tried again is the host's.
                         session.stopped_upto = session.turn
@@ -2511,6 +2596,8 @@ class AcpRuntime:
             # the host closes the session, and tells again what it is not
             # said to have taken.
             self._drop_queue(session)
+        else:
+            self._report_the_rest(session)
         session.aborting = False
         self._emit(
             session,

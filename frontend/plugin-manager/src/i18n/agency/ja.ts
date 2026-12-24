@@ -143,6 +143,7 @@ const messages: AgencyMessages = {
       runtime_version_unknown: 'バージョンがわかりません',
       runtime_node_too_old: 'このパソコンの Node.js が古すぎて動きません',
       account_needs_login: 'アカウントの再ログインが必要です',
+      account_or_network: 'ログインが必要か、ネットワークにつながっていません',
       account_gone: '使っていたアカウントが削除されました',
       account_quota: 'アカウントの利用枠を使い切りました',
     },

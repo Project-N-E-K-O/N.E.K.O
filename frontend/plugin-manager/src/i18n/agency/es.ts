@@ -145,6 +145,7 @@ const messages: AgencyMessages = {
       runtime_version_unknown: 'No dice qué versión es',
       runtime_node_too_old: 'El Node.js de este equipo es demasiado antiguo',
       account_needs_login: 'Hay que volver a iniciar sesión en su cuenta',
+      account_or_network: 'Hay que iniciar sesión, o no tiene conexión a la red',
       account_gone: 'Su cuenta se eliminó',
       account_quota: 'Su cuenta ha agotado su cuota',
     },
