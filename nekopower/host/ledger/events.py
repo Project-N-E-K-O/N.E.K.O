@@ -1399,7 +1399,9 @@ class EventsMixin:
             if stuck is None:
                 return False
             conn.execute(
-                "UPDATE sessions SET wanted_runtime = ? WHERE id = (SELECT session_id FROM commissions WHERE id = ?)",
+                # The account it was to work with is one of the runtime it leaves.
+                "UPDATE sessions SET wanted_runtime = ?, account = '' "
+                "WHERE id = (SELECT session_id FROM commissions WHERE id = ?)",
                 (runtime, commission_id),
             )
             self._event(conn, commission_id, "runtime_changed", {"wanted": stuck["wanted"], "runtime": runtime})
@@ -1425,6 +1427,8 @@ class EventsMixin:
                     "wanted": str(payload.get("wanted") or ""),
                     "reason": str(payload.get("reason") or ""),
                     "code": code if isinstance(code, str) and code else None,
+                    # Which account it is about, and when that has something left again.
+                    **{name: payload[name] for name in ("account", "resets_at") if name in payload},
                 }
             if event["type"] == "runtime_changed" or payload.get("to") in ("working", "failed"):
                 return None

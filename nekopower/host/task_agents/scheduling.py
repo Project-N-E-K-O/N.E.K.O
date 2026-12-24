@@ -50,6 +50,7 @@ from nekopower.host.permissions import (
     SessionActionScope,
 )
 from nekopower.host.runtimes import (
+    ACCOUNT_REFUSALS,
     RUNTIME_BUILTIN,
     RUNTIME_REFUSALS,
     Destination,
@@ -57,6 +58,7 @@ from nekopower.host.runtimes import (
     unfit_for,
 )
 from nekopower.host.tree_work import PullRequestUnderReview
+from nekopower.runtime_drivers import AccountRefused, accounts_of
 from .lifecycle import (
     ActiveSetFence,
     CleanupScope,
@@ -1018,7 +1020,7 @@ class SchedulingMixin:
                 # taken in before ``start`` returns. Marked ahead of that, or it counts
                 # as the first provider output, and as the end of the commission.
                 session.refused_runtime = driver.name
-                if where.by == "asked":
+                if where.by == "asked" or (where.by == "owner" and account):
                     refusal = session.start_refusal = asyncio.get_running_loop().create_future()
             await runtime.start(spec)
             if driver is not None and not driver.opened(runtime, session.session_id):
@@ -1269,6 +1271,7 @@ class SchedulingMixin:
             # Uninstall/replace must see this commission before pre-compaction or gateway setup yields.
             session.runtime, session.runtime_name = runtime, runtime_name
             driver = self._runtimes.driver_for(runtime_name)
+            account = await self._account_for(kept, runtime_name, begun_in)
             if self._on_own_account(runtime_name):
                 # It works on the user's own account there, and not with the model above:
                 # nothing it does goes against the free daily quota.
@@ -1445,7 +1448,7 @@ class SchedulingMixin:
                 return await self._spec(
                     commission, kept, model, workdir=workdir, session_dir=session_path,
                     gateway=gateway_spec if self._runtimes.capabilities(name).gateway else None,
-                    template=template, head_of=now_as,
+                    template=template, head_of=now_as, account=account if name == runtime_name else "",
                 )
 
             spec = await spec_for(runtime_name)
@@ -1474,6 +1477,7 @@ class SchedulingMixin:
             await self._ledger.update_session(
                 session.session_id,
                 runtime=runtime_name,
+                account=account,
                 # (Where the session works, not the worktree this commission has.)
                 workdir=home,
                 session_dir=session_path,
@@ -1518,9 +1522,15 @@ class SchedulingMixin:
                 # The runtime was made ready and still opened no session. It
                 # says why in an event, which came or is on its way.
                 if refusal is not None:
-                    # It was asked for by name: nothing else takes its place.
-                    raise RuntimeUnavailable(
-                        where.name, await self._said_of_refused_start(where.name, refusal), "runtime_not_started"
+                    refused = await self._said_of_refused_start(where.name, refusal)
+                    code = getattr(refused, "code", None)
+                    if where.by == "asked" or code in ACCOUNT_REFUSALS:
+                        # It was asked for by name, or holds what was said and lacks only the
+                        # account to go on with it: nothing else takes its place.
+                        raise RuntimeUnavailable(where.name, refused, code or "runtime_not_started")
+                    await self._ledger.append_event(
+                        commission.id, "runtime_fallback",
+                        {"wanted": where.name, "runtime": self._runtimes.fallback_name, "reason": str(refused)},
                     )
                 # The reason is recorded there (``_on_error``). The runtime
                 # does not hold the commission, so the built-in one takes it
@@ -1532,9 +1542,12 @@ class SchedulingMixin:
                 session.runtime, session.runtime_name = runtime, runtime_name
                 session.free, session.fallback_free = model_keys
                 await self._ledger.update(commission.id, runtime=runtime_name)
-                await self._ledger.update_session(session.session_id, runtime=runtime_name)
+                account = ""
+                await self._ledger.update_session(session.session_id, runtime=runtime_name, account="")
                 if gateway_spec is not None and spec.gateway is None:
                     spec = await spec_for(runtime_name)
+                elif spec.account:
+                    spec = spec.model_copy(update={"account": ""})
                 if not await open_if_authorized(runtime, spec):
                     return False
             if driver is not None and begun_in == runtime_name and not (
@@ -1923,6 +1936,34 @@ class SchedulingMixin:
         self._runtimes.refused(runtime_name, reason)
         return reason
 
+    async def _account_for(self, kept: Session, runtime_name: str, begun_in: str | None) -> str:
+        """Return the account a session works with in a runtime, by its id; "" for a runtime that is given none.
+
+        The one it worked with, or was made for; for any other the one used
+        last there. It does not go over to another by itself: raises
+        ``RuntimeUnavailable`` (``account_gone``) where the one it is to
+        work with was removed.
+        """
+        driver = self._runtimes.driver_for(runtime_name)
+        accounts = accounts_of(driver) if driver is not None else None
+        if accounts is None:
+            return ""
+        wanted = kept.account
+        if not wanted and begun_in == runtime_name:
+            # Begun there before accounts were kept.
+            return "own"
+        try:
+            if not wanted:
+                return await accounts.default(runtime_name)
+            await accounts.account(runtime_name, wanted)
+        except AccountRefused as exc:
+            if exc.code == "no_account":
+                raise RuntimeUnavailable(
+                    runtime_name, "the account it works with was removed", "account_gone", {"account": wanted},
+                ) from exc
+            raise RuntimeUnavailable(runtime_name, "the accounts registered for it cannot be read") from exc
+        return wanted
+
     async def _model_of(self, config: dict[str, Any], *, resolve_fallback: bool = True) -> Any:
         """Return the ``ModelConfig`` a session is opened with, from the model as it is configured.
 
@@ -1982,7 +2023,7 @@ class SchedulingMixin:
 
     async def _spec(
         self, commission: Commission, kept: Session, model: Any, *, workdir: str, session_dir: str, gateway: Any,
-        idle_compaction: bool = False, template: Any = None, head_of: str = "",
+        idle_compaction: bool = False, template: Any = None, head_of: str = "", account: str = "",
     ) -> Any:
         """Return what a runtime is given to open a session with, for the commission that is worked on in it.
 
@@ -2084,6 +2125,7 @@ class SchedulingMixin:
             session_id=kept.id,
             workdir=workdir,
             session_dir=session_dir,
+            account=account,
             model=model,
             instructions=instructions,
             instructions_encoded=bool(instructions),

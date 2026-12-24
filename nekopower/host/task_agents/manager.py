@@ -1871,6 +1871,9 @@ class TaskAgentManager(
     # (``usage_limit.UsageLimitStore.get``). Set by the host; a manager
     # made without one goes by the setting.
     usage_limit_of: Callable[[], Awaitable[int | None]] | None = None
+    # Likewise the limits of time and messages the user set, by name, for a runtime that
+    # reports no tokens (``work_limit.WorkLimitStore.get``).
+    work_limits_of: Callable[[], Awaitable[dict[str, int]]] | None = None
 
     # -- shutdown ---------------------------------------------------------
 

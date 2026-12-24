@@ -42,7 +42,8 @@ from nekopower.host.ledger import (
     extract_capability_target,
 )
 from nekopower.host.reports import CHANNEL_TASK_AGENT
-from nekopower.host.runtimes import RuntimeUnavailable
+from nekopower.host.runtimes import ACCOUNT_REFUSALS, RuntimeUnavailable, Said
+from nekopower.runtime_drivers import AccountRefused, accounts_of
 from .lifecycle import (
     ActiveSetFence,
     RefCountFence,
@@ -1634,7 +1635,10 @@ class RuntimeEventsMixin:
                 # Nothing of it was taken: it did not start, rather than stop. (Not so of a
                 # commission opened by an earlier start, which this one only went on with.)
                 said = "start" if session.sent == 0 or session.opening_sent else "run"
-                await self._fail(commission_id, error or "the run failed", said=said, detail=error, free=session.free)
+                await self._fail(
+                    commission_id, error or "the run failed", said=said, detail=error, free=session.free,
+                    stuck_on=self._stuck_on_account(session, event),
+                )
                 self._keep_unsent(session)
             else:
                 # A run takes its prompt into the session's transcript before
@@ -1658,9 +1662,37 @@ class RuntimeEventsMixin:
                 # the commission is, is then said again when it is taken up;
                 # twice in the transcript does less harm than not at all.)
                 error = str(event.get("error") or "")
-                await self._fail(commission_id, error or "the run failed", said="run", detail=error, free=session.free)
+                await self._fail(
+                    commission_id, error or "the run failed", said="run", detail=error, free=session.free,
+                    stuck_on=self._stuck_on_account(session, event), at_work=True,
+                )
         await self._end_what_it_started(commission_id)
         await self._close_session(session)
+
+    @staticmethod
+    def _stuck_on_account(session: _Session, event: dict[str, Any]) -> RuntimeUnavailable | None:
+        """Return what a run that went wrong is stuck on where that is the account it works with, else None."""
+        code = event.get("code")
+        if code not in ACCOUNT_REFUSALS or not session.runtime_name:
+            return None
+        return RuntimeUnavailable(session.runtime_name, str(event.get("error") or ""), code, event.get("params"))
+
+    async def _said_of_account(self, stuck_on: RuntimeUnavailable) -> dict[str, Any]:
+        """Return what goes on record beside the code of what a commission is stuck on: which account it is about, as a page names it."""
+        more = dict(stuck_on.more) if stuck_on.code in ACCOUNT_REFUSALS else {}
+        account_id = more.get("account")
+        if not isinstance(account_id, str):
+            return more
+        name = ""
+        driver = self._runtimes.driver_for(stuck_on.runtime)
+        accounts = accounts_of(driver) if driver is not None else None
+        if accounts is not None:
+            try:
+                name = (await accounts.account(stuck_on.runtime, account_id)).shown_name
+            except AccountRefused:
+                # It was removed: nothing is known of it any more.
+                pass
+        return {**more, "account": {"id": account_id, "name": name}}
 
     async def _end_what_it_started(self, commission_id: str) -> None:
         """End the task agents a commission that is over had started: they must not go on working for nobody.
@@ -1850,12 +1882,15 @@ class RuntimeEventsMixin:
                 # A runtime's word on the session it did not open. It is left
                 # alone for a while by whatever does not ask for it by name.
                 refused, session.refused_runtime = session.refused_runtime, None
-                self._runtimes.refused(refused, message)
                 awaited, session.start_refusal = session.start_refusal, None
+                said = Said(message, event.get("code"), event.get("params"))
+                if awaited is None or said.code not in ACCOUNT_REFUSALS:
+                    # (What is the matter with one account says nothing of another.)
+                    self._runtimes.refused(refused, message)
                 if awaited is not None:
                     # Asked for by name: the start decides, and waits for this.
                     if not awaited.done():
-                        awaited.set_result(message)
+                        awaited.set_result(said)
                     return
                 # Another one takes the commission (``_start``), and why is on the record.
                 await self._ledger.append_event(
@@ -1987,12 +2022,15 @@ class RuntimeEventsMixin:
     async def _fail(
         self, commission_id: str, reason: str, *, said: str, detail: str = "", free: bool = False,
         start_noted: bool | None = None, stops_seen: int | None = None, stuck_on: RuntimeUnavailable | None = None,
+        at_work: bool = False,
     ) -> None:
         """End a commission as failed for a reason of the host's own.
 
         As stuck, not failed, with ``stuck_on``: the runtime it was asked to
-        run in by name cannot take it. Nothing was tried in its place, and it
-        is for the user to say what is (``give_to_builtin``).
+        run in by name cannot take it, or the account it works with there
+        has to be seen to (then also of one that was ``at_work``). Nothing
+        was tried in its place, and it is for the user to say what is
+        (``give_to_builtin``).
 
         ``reason`` is what goes on record, in English. ``said`` says what
         it was: ``quota`` (the task agent's model ran out of quota before a
@@ -2095,7 +2133,10 @@ class RuntimeEventsMixin:
             await self._ledger.append_event(
                 commission_id,
                 "runtime_unavailable",
-                {"wanted": stuck_on.runtime, "reason": str(stuck_on.reason), "code": stuck_on.code},
+                {
+                    "wanted": stuck_on.runtime, "reason": str(stuck_on.reason), "code": stuck_on.code,
+                    **await self._said_of_account(stuck_on), **({"at_work": True} if at_work else {}),
+                },
             )
         await self._end(
             commission_id,

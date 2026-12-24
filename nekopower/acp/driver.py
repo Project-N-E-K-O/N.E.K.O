@@ -25,7 +25,9 @@ with. What a host can count on, and where an agent makes it differ:
   ``start`` and ended when they have all been idle for a while
   (``ACP_IDLE_EXIT_SECONDS``), which closes them (``ended`` / ``closed``).
   A kind that cannot hold more than one session in a process
-  (``Kind.sessions_per_process``) gets a process for each.
+  (``Kind.sessions_per_process``) gets a process for each. Each account
+  registered for the kind (``account_book.py``) has processes of its own,
+  as its directory and its key are given to a process.
 * **A session's id in the agent is the agent's own.** The driver keeps the
   pair in the session directory (``NOTE_FILE``) and takes the session up
   from it: with ``session/resume`` where the agent has it, else with
@@ -67,20 +69,25 @@ import logging
 import os
 import time
 import uuid
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from nekopower.acp.accounts import OWN as _OWN_ACCOUNT
+from nekopower.acp.accounts import AccountRefused
 from nekopower.acp.connection import METHOD_NOT_FOUND, AcpClosed, AcpConnection, AcpError
 from nekopower.acp.errors import AcpSessionUnread, AcpUnavailable
 from nekopower.acp.permissions import CallFacts, host_name_of, unsaid
+from nekopower.acp.standing import AUTH_REQUIRED as _AUTH_REQUIRED
+from nekopower.acp.standing import AUTH_STATUS, QUOTA_UPDATE, STATE_NEEDS_LOGIN, quota_gone, read_auth
 from nekopower.runtime import protocol
 from nekopower.runtime.host import HostBridge, NoHost
 from nekopower.runtime.protocol import EventSink
 from utils.asyncio_executor import to_thread_through_cancellation
 
 if TYPE_CHECKING:
+    from nekopower.acp.account_book import AccountBook
     from nekopower.acp.catalog import Kind
     from nekopower.acp.handshake import Negotiated
     from nekopower.acp.limits import Measure, WorkMeter
@@ -89,10 +96,16 @@ logger = logging.getLogger(__name__)
 
 _INVALID_PARAMS = -32602
 _RESOURCE_NOT_FOUND = -32002
-_AUTH_REQUIRED = -32000
+# How long an agent that opens a session though nobody is signed in may take to say whether someone is.
+_SIGNED_IN_SECONDS = 15.0
 _IDLE_POLL_SECONDS = 1.0
 # How long ``shutdown`` lets sessions on their way in finish starting before it gives them up.
 _SHUTDOWN_OPENING_WAIT_SECONDS = 5.0
+# Why a process cannot be started for a registered account, by the code the book refuses it with.
+_ACCOUNT_REFUSED = {
+    "account_gone": "it was removed",
+    "account_needs_login": "nobody is signed in to it, or somebody else is",
+}
 # Where a session directory notes which session of the agent is its own.
 NOTE_FILE = "acp-session.json"
 # The host's tools an agent of another maker is handed (design ``02``, section 6.2).
@@ -121,6 +134,19 @@ class OwnProcess:
 
     session_id: str
     workdir: str
+    # The registered account it works with; empty: the sign-in the user had there already.
+    account: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class AccountProcess:
+    """The key of the process the sessions of one registered account share; those of the user's own sign-in share ``SHARED``."""
+
+    account: str
+
+
+# The key of the process every session shares that works with no registered account.
+SHARED = "shared"
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +191,8 @@ class AcpProcess:
     watcher: asyncio.Task[None] | None = None
     # What is used of the agent, from its answer to ``initialize``; None for a subclass that reads it itself.
     agent: "Negotiated | None" = None
+    # It said nobody is signed in: one that is started once somebody is does not have to notice that.
+    signed_out: bool = False
 
     @property
     def unreleased(self) -> bool:
@@ -456,10 +484,16 @@ class AcpRuntime:
         kind: "Kind | None" = None,
         idle_exit_seconds: float | None = None,
         environment: Mapping[str, str] | None = None,
+        accounts: "AccountBook | None" = None,
     ) -> None:
-        """``name`` is what the agent is called in what is told of it; ``kind`` its catalog record, if it has one."""
+        """``name`` is what the agent is called in what is told of it; ``kind`` its catalog record, if it has one.
+
+        ``accounts`` are those registered for the kind; without them every
+        session works with the user's own sign-in.
+        """
         self._name = name
         self._kind = kind
+        self._accounts = accounts if kind is not None else None
         self._on_event = on_event
         self._host: HostBridge = host if host is not None else NoHost()
         self._launch = launch
@@ -520,14 +554,19 @@ class AcpRuntime:
 
     def _process_key(self, spec: protocol.TaskAgentSpec) -> Hashable:
         """Which process a session goes to: one for every session, for a kind that holds one in a process."""
+        account = spec.account if self._accounts is not None and spec.account != _OWN_ACCOUNT else ""
         if self._kind is not None and self._kind.sessions_per_process == 1:
-            return OwnProcess(spec.session_id, spec.workdir)
-        return "shared"
+            return OwnProcess(spec.session_id, spec.workdir, account)
+        return AccountProcess(account) if account else SHARED
+
+    @staticmethod
+    def _account_in(key: Hashable) -> str:
+        """Return the account a process works with."""
+        return (key.account if isinstance(key, (OwnProcess, AccountProcess)) else "") or _OWN_ACCOUNT
 
     async def _stale(self, process: AcpProcess) -> bool:
         """Whether a process nobody is in should be replaced by a new one for the next session."""
-        del process
-        return False
+        return process.signed_out
 
     async def _plan_launch(self, key: Hashable) -> LaunchPlan:
         """Work out what a process is started with; raises ``Unavailable`` when it cannot be."""
@@ -538,6 +577,9 @@ class AcpRuntime:
         launch = await asyncio.to_thread(self._launch)
         # As the commands of a task agent get it: without the host's internal secrets.
         base = env_for_task_agent_subprocess(self._environment if self._environment is not None else os.environ)
+        account = self._account_in(key)
+        if account != _OWN_ACCOUNT:
+            base = await self._environment_as(account)
         for name in launch.unset:
             base.pop(name, None)
         base.update(launch.env)
@@ -548,6 +590,79 @@ class AcpRuntime:
         # agents work nowhere else); a shared one where no session does, as each says its own.
         cwd = key.workdir if isinstance(key, OwnProcess) else os.path.expanduser("~")
         return LaunchPlan(argv=list(launch.argv), cwd=cwd, env=base, extra={"launch": launch})
+
+    # -- the accounts registered for the kind ------------------------------
+
+    async def _environment_as(self, account: str) -> dict[str, str]:
+        """Return what a process is started with to work with a registered account; raises ``Unavailable`` when it cannot."""
+        assert self._accounts is not None and self._kind is not None
+        try:
+            return await self._accounts.environment(self._kind.id, account)
+        except AccountRefused as exc:
+            why = _ACCOUNT_REFUSED.get(exc.code, "it cannot be used just now")
+            raise self.Unavailable(
+                f"{self._name} cannot work with the account chosen: {why}", code=exc.code, account=account,
+            ) from exc
+
+    async def _tell_accounts(self, telling: Awaitable[None]) -> None:
+        """Have something of an account written down; nothing waits on whether it could be."""
+        try:
+            await telling
+        except (AccountRefused, OSError) as exc:
+            logger.warning("what became of an account of %s could not be written down (%s)", self._name, type(exc).__name__)
+
+    async def _over_account(self, session: AcpSession, error: AcpError) -> tuple[str | None, dict[str, Any]]:
+        """Return the code of an error that is about the account a session works with, and what goes with it; None for any other."""
+        if self._accounts is None or self._kind is None:
+            return None, {}
+        account = session.spec.account or _OWN_ACCOUNT
+        gone = quota_gone(error)
+        if gone is not None:
+            return "account_quota", {"account": account, **gone}
+        if error.code != _AUTH_REQUIRED:
+            return None, {}
+        await self._not_signed_in(session)
+        return "account_needs_login", {"account": account}
+
+    async def _not_signed_in(self, session: AcpSession) -> None:
+        if session.process is not None:
+            session.process.signed_out = True
+        if self._accounts is not None and self._kind is not None:
+            account = session.spec.account or _OWN_ACCOUNT
+            await self._tell_accounts(self._accounts.note_not_signed_in(self._kind.id, account))
+
+    async def _must_be_signed_in(self, session: AcpSession) -> None:
+        """Ask an agent that opens a session without it whether somebody is signed in; raises ``Unavailable`` if nobody is.
+
+        Otherwise its commission would be taken, and fail at its first turn.
+        """
+        process = session.process
+        assert process is not None
+        try:
+            state, _who = read_auth(await process.connection.request(AUTH_STATUS, {}, timeout=_SIGNED_IN_SECONDS))
+        except AcpClosed:
+            raise
+        except (AcpError, asyncio.TimeoutError):
+            # It does not say: its first turn will.
+            return
+        if state != STATE_NEEDS_LOGIN:
+            return
+        await self._not_signed_in(session)
+        raise self.Unavailable(
+            f"{self._name} is not signed in: sign in with its own program, then try again",
+            code="account_needs_login", account=session.spec.account or _OWN_ACCOUNT,
+        )
+
+    async def let_go_of(self, account: str) -> None:
+        """End the processes that are up for an account, and the idle sessions in them; return once they are gone."""
+        for process in [item for item in self._processes.values() if self._account_in(item.key) == account]:
+            process.retiring = True
+            if self._processes.get(process.key) is process:
+                del self._processes[process.key]
+            await self._retire(process)
+        if self._retiring:
+            # Some may have been on their way out already.
+            await asyncio.wait(set(self._retiring))
 
     def _make_process(self, key: Hashable, connection: AcpConnection, plan: LaunchPlan) -> AcpProcess:
         del plan
@@ -702,14 +817,14 @@ class AcpRuntime:
         """
         del session, given, human, opening
 
-    def _fresh_count(self, session: AcpSession, *, at_limit: bool = False) -> None:
-        """Begin a commission's count anew (``limits.py``); ``at_limit``: with nothing left of it."""
+    def _fresh_count(self, session: AcpSession, *, at_limit: bool = False, chosen: object = None) -> None:
+        """Begin a commission's count anew (``limits.py``), within what the user set (``chosen``); ``at_limit``: with nothing left of it."""
         from nekopower.acp.limits import WorkMeter
 
         if session.clock is not None:
             session.clock.cancel()
             session.clock = None
-        meter = session.meter = WorkMeter.from_settings()
+        meter = session.meter = WorkMeter.from_settings(chosen)
         if at_limit:
             meter.seconds, meter.messages = meter.seconds_allowed, meter.messages_allowed
         session.winding_up = False
@@ -797,12 +912,14 @@ class AcpRuntime:
         self._deliver(protocol.dump(event))
 
     def _reject(
-        self, session_id: str, command: str, message: str, serial: int | None = None, *, ask_id: str | None = None
+        self, session_id: str, command: str, message: str, serial: int | None = None, *, ask_id: str | None = None,
+        code: str | None = None, params: Mapping[str, Any] | None = None,
     ) -> None:
         self._deliver(
             protocol.dump(
                 protocol.ErrorEvent(
-                    session_id=session_id, command=command, message=message, serial=serial, ask_id=ask_id
+                    session_id=session_id, command=command, message=message, serial=serial, ask_id=ask_id,
+                    code=code, params=dict(params or {}),
                 )
             )
         )
@@ -886,7 +1003,10 @@ class AcpRuntime:
             raise self.Unavailable("the runtime is shutting down")
         if self._kind is not None and self._kind.sessions_per_process == 1:
             return
-        await self._ensure_process("shared")
+        if self._accounts is not None:
+            # There is a process for each account, and which one a session works with is not known here.
+            return
+        await self._ensure_process(SHARED)
 
     async def _ensure_process(self, key: Hashable) -> AcpProcess:
         async with self._process_lock:
@@ -1052,6 +1172,14 @@ class AcpRuntime:
     # -- the agent speaks -------------------------------------------------
 
     def _on_notification(self, process: AcpProcess, method: str, params: dict[str, Any]) -> None:
+        if method == QUOTA_UPDATE and self._accounts is not None and self._kind is not None:
+            # What is left of the account's quota, told as it works.
+            told = asyncio.ensure_future(self._tell_accounts(
+                self._accounts.note_quota(self._kind.id, self._account_in(process.key), params)
+            ))
+            self._closing_quietly.add(told)
+            told.add_done_callback(self._closing_quietly.discard)
+            return
         if method != "session/update":
             return
         session = process.by_agent_id.get(str(params.get("sessionId") or ""))
@@ -1528,12 +1656,12 @@ class AcpRuntime:
         if isinstance(reply, Mapping) and reply.get("stop") is not True:
             if reply.get("allow") is True:
                 if opening or session.meter is None:
-                    self._fresh_count(session)
+                    self._fresh_count(session, chosen=reply.get("limits"))
                 return True
             notice = reply.get("notice")
             if isinstance(notice, str) and notice:
                 if opening or session.meter is None:
-                    self._fresh_count(session, at_limit=True)
+                    self._fresh_count(session, at_limit=True, chosen=reply.get("limits"))
                 self._wind_up(session, notice)
                 return True
         self._let_count_go(session)
@@ -1696,10 +1824,11 @@ class AcpRuntime:
             raise
         except AcpUnavailable as exc:
             self._abandon(session)
-            self._reject(session_id, "start", str(exc))
+            self._reject(session_id, "start", str(exc), code=exc.code, params=exc.facts)
         except AcpError as exc:
             self._abandon(session)
-            self._reject(session_id, "start", self._refusal(exc))
+            code, params = await self._over_account(session, exc)
+            self._reject(session_id, "start", self._refusal(exc), code=code, params=params)
         except Exception as exc:  # noqa: BLE001 - reported to the host, never raised
             logger.exception("could not start %s session %s", self._name, session_id)
             self._abandon(session)
@@ -1741,6 +1870,8 @@ class AcpRuntime:
         self._seat(session, process, known if resumable else None)
         session.process = process
         process.sessions[session.id] = session
+        if self._kind is not None and self._kind.opens_unsigned:
+            await self._must_be_signed_in(session)
         tools = self._open_tools(session)
         servers = self._mcp_servers(session, tools)
         connection = process.connection
@@ -1800,6 +1931,8 @@ class AcpRuntime:
         # Noted only now that the session is ready: one whose start fails
         # part way is closed and leaves no note behind.
         await self._note(session)
+        if self._accounts is not None and self._kind is not None:
+            await self._tell_accounts(self._accounts.note_used(self._kind.id, spec.account or _OWN_ACCOUNT))
         return resumed, tools
 
     # -- texts ------------------------------------------------------------
@@ -1844,6 +1977,7 @@ class AcpRuntime:
             "version": launch_version,
             "briefed": session.briefed,
             "previous": list(session.previous),
+            **({"account": session.spec.account} if session.spec.account else {}),
             **({"work": took} if took is not None else {}),
             **({"late": late} if late else {}),
         }
@@ -2103,6 +2237,8 @@ class AcpRuntime:
         assert process is not None
         reason: protocol.EndReason = "completed"
         error: str | None = None
+        code: str | None = None
+        params: dict[str, Any] = {}
         stop_reason: str | None = None
         session.spoke = False
         session.last_text = ""
@@ -2180,6 +2316,7 @@ class AcpRuntime:
                         session.stopped_upto = session.turn
                         # Nor does what came in before it went wrong and waits.
                         self._drop_past(session)
+                        code, params = await self._over_account(session, exc)
                         if session.meter is not None:
                             # What it took, this turn included, for a session taken up later.
                             await self._note_turn(session)
@@ -2274,6 +2411,8 @@ class AcpRuntime:
                 stop_reason=stop_reason or None,
                 text=session.last_text if reason == "completed" else "",
                 error=error,
+                code=code if reason == "error" else None,
+                params=params if reason == "error" else {},
                 inputs=session.taken,
                 # (Counted on as the run ended, above.)
                 run=session.runs - 1,

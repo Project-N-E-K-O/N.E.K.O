@@ -165,6 +165,8 @@ class SignIn:
     # Whether a window was opened for it. Where not, the user runs ``command`` in one of their own.
     window: bool
     command: str
+    # What the user types into the program then, where the command alone does not sign in.
+    then: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -356,6 +358,14 @@ class AccountBook:
         # Accounts being asked about: whoever asks meanwhile gets the same answer.
         self._asking: dict[tuple[str, str], asyncio.Task[Account]] = {}
 
+    def bind(
+        self, *, working: Callable[[str, str], Awaitable[list[dict[str, Any]]]],
+        let_go: Callable[[str, str], Awaitable[None]],
+    ) -> None:
+        """Say who knows the sessions at work with an account, and who ends its processes: whoever runs them."""
+        self._working = working
+        self._let_go = let_go
+
     # -- the files ---------------------------------------------------------
 
     def _root(self) -> Path:
@@ -473,10 +483,37 @@ class AccountBook:
         """Return what a page is told of a kind's accounts beside its name; None for one that has none."""
         if not self.has_accounts(runtime):
             return None
+        accounts = await self.accounts(runtime)
         return {
             **self._ways(runtime).to_json(),
-            "count": len(await self.accounts(runtime)), "default": await self.default(runtime),
+            "count": len(accounts), "default": await self.default(runtime), "signed_in": self._signed_in(accounts),
         }
+
+    @staticmethod
+    def _signed_in(accounts: Sequence[Account]) -> str:
+        """Whether there is an account to work with: ``yes``, ``no``, or ``unknown`` while one was not asked about."""
+        there = [account for account in accounts if account.state != STATE_REFUSED]
+        # One with a key has it there; whether the key is taken was not tried.
+        if any(
+            account.state == STATE_OK or (account.login == LOGIN_KEY and account.state != STATE_NEEDS_LOGIN)
+            for account in there
+        ):
+            return "yes"
+        return "no" if all(account.state == STATE_NEEDS_LOGIN for account in there) else "unknown"
+
+    async def own_sign_in(self, runtime: str) -> dict[str, Any] | None:
+        """Return how the user signs in to the program they installed, in a terminal of their own (``own``).
+
+        None where it is not installed, or has no sign-in.
+        """
+        ways = self._ways_of(runtime) if self.has_accounts(runtime) else None
+        if ways is None or not ways.sign_in:
+            return None
+        try:
+            program = await asyncio.to_thread(self._find, runtime)
+        except AcpUnavailable:
+            return None
+        return {"command": command_line((*program.command, *ways.sign_in), program.env), "then": ways.sign_in_then}
 
     def to_json(self, account: Account, used_by: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
         """Return an account as a page gets it."""
@@ -582,7 +619,7 @@ class AccountBook:
             self._waiting[place] = waiting
         return SignIn(
             account=account, window=opened is not None,
-            command=command_line(argv, {**variables_of(ways, directory), **program.env}),
+            command=command_line(argv, {**variables_of(ways, directory), **program.env}), then=ways.sign_in_then,
         )
 
     async def _wait_for_sign_in(self, account: Account, window: Any) -> None:
@@ -832,7 +869,9 @@ class AccountBook:
             account = next((item for item in table.of(runtime) if item.id == account_id), None)
             if account is None:
                 return table
-            table = table.with_account(replace(account, last_used_at=now))
+            # It took a session: whoever was seen not to be signed in has done it since.
+            state = STATE_UNKNOWN if account.state == STATE_NEEDS_LOGIN else account.state
+            table = table.with_account(replace(account, last_used_at=now, state=state))
             return replace(table, last_used={**table.last_used, runtime: account_id})
 
         self._ways(runtime)

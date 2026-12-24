@@ -45,6 +45,8 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+from nekopower.runtime_drivers import AccountRefused as AccountRefused
+
 # The sign-in the user already had on this computer, which the host never changes.
 OWN = "own"
 
@@ -56,15 +58,6 @@ Subscription = Literal["many", "own_only", "none"]
 QuotaReport = Literal["none", "before_session", "after_session"]
 KEY_FIELD_NAMES = ("key", "base_url", "model", "region")
 _KEY_FIELD_MAX_LENGTH = 4096
-
-
-class AccountRefused(ValueError):
-    """What was asked of an account cannot be done; ``code`` says why, for the page to word it."""
-
-    def __init__(self, code: str, **more: Any) -> None:
-        self.code = code
-        self.more = more
-        super().__init__(code)
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +89,8 @@ class AccountWays:
     subscription: Subscription = "many"
     # What goes after what starts its program (``Found.command``), to sign in.
     sign_in: tuple[str, ...] = ()
+    # What the user types into the program once it is open, where that command alone does not sign in.
+    sign_in_then: str | None = None
     # Variables that go before the sign-in in the directory; taken out for a registered account.
     overrides: tuple[str, ...] = ()
     key_fields: tuple[KeyField, ...] = ()

@@ -117,6 +117,8 @@ class SessionsMixin:
         row["adhoc"] = 0
         row["wanted_runtime"] = ""
         row["read_cursor"] = 0
+        row["account"] = ""
+        row["partners"] = ""
         row.update(values)
         if row.get("forked_from"):
             if row.get("forked_event_rowid") is None:
@@ -2488,9 +2490,11 @@ class SessionsMixin:
                     "preset": session.preset,
                     "agent_id": agent.id,
                     # Which model the user set it to goes with it, as its card does,
-                    # and which runtime it was asked to run in.
+                    # which runtime it was asked to run in and as whom, and whom it may ask.
                     "model_set": session.model_set,
                     "wanted_runtime": session.wanted_runtime,
+                    "account": session.account,
+                    "partners": session.partners,
                     "created_at": at,
                     "last_active_at": at,
                     **{name: getattr(session, name) for name in sorted(_CARD_COLUMNS)},

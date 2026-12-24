@@ -191,6 +191,9 @@ class Kind:
     sessions_per_process: int = 0
     # How long a call of one of the host's tools may take in it; 0 for ``ACP_TOOL_CALL_SECONDS``.
     tool_call_seconds: float = 0.0
+    # It opens a session though nobody is signed in, and says so only at the first turn: it is
+    # asked who is signed in before a session is opened.
+    opens_unsigned: bool = False
     # What is known to go wrong, for a page to say when it is installed or summoned.
     known_issues: tuple[str, ...] = ()
     verified: tuple[Verified, ...] = ()
@@ -308,6 +311,7 @@ CATALOG: tuple[Kind, ...] = (
         resume=True,
         images=True,
         config_home="CLAUDE_CONFIG_DIR",
+        opens_unsigned=True,
     ),
     Kind(
         id="opencode",
@@ -352,6 +356,17 @@ class Found:
     version: str = ""
     # Variables its process is to be given (where a required program is, say).
     env: Mapping[str, str] = field(default_factory=dict)
+
+
+def _number_of(text: str) -> str | None:
+    """Return the version number in what a program said of its version, as it wrote it; None where there is none."""
+    match = _VERSION.search(text or "")
+    return match.group(0) if match is not None else None
+
+
+def _unfit(reason: str, code: str, program: str, *, have: str | None = None, need: str | None = None) -> AcpUnavailable:
+    """Return why a program cannot be used, with what a page says of it (which program, its version, the one needed)."""
+    return AcpUnavailable(reason, code=code, program=program, have=have, need=need or None)
 
 
 def version_of(text: str) -> tuple[int, ...] | None:
@@ -399,7 +414,7 @@ def command_for(path: str, environment: Mapping[str, str] | None = None) -> tupl
     try:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
-        raise AcpUnavailable(f"{path} cannot be read: {exc}") from exc
+        raise _unfit(f"{path} cannot be read: {exc}", "runtime_not_started", Path(path).stem) from exc
     directory = Path(path).parent
     targets = [target for target in _SHIM_TARGET.findall(text) if not target.lower().endswith("node.exe")]
     if targets:
@@ -416,7 +431,10 @@ def command_for(path: str, environment: Mapping[str, str] | None = None) -> tupl
     # Not one npm wrote, or not as expected: through cmd.exe, which cannot take a
     # path with spaces or quotes as an argument the way it is passed here.
     if any(character in path for character in ' "&|<>^%!()'):
-        raise AcpUnavailable(f"{path} cannot be started: its path has characters cmd.exe takes for its own")
+        raise _unfit(
+            f"{path} cannot be started: its path has characters cmd.exe takes for its own",
+            "runtime_not_started", Path(path).stem,
+        )
     return (os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c", path)
 
 
@@ -446,17 +464,20 @@ def ask_version(command: Sequence[str], args: Sequence[str], environment: Mappin
     return ""
 
 
-def _node_reason(command: Sequence[str], least: str, environment: Mapping[str, str]) -> str | None:
-    """Why the Node a command runs on is not enough; None where it is, or where it runs on none."""
+def _node_fits(display: str, command: Sequence[str], least: str, environment: Mapping[str, str]) -> None:
+    """Refuse a program that runs on a Node older than it needs, or on one that did not say how old it is."""
     if not least or len(command) < 2 or Path(command[0]).stem.lower() != "node":
-        return None
+        return
     version = ask_version(command[:1], ("--version",), environment)
     if not new_enough(version, least):
-        return f"it needs Node {least} or newer, and the Node it runs on {f'is {version}' if version else 'did not say its version'}"
-    return None
+        said = f"is {version}" if version else "did not say its version"
+        raise _unfit(
+            f"{display} cannot be used: it needs Node {least} or newer, and the Node it runs on {said}",
+            "runtime_node_too_old", "node", have=_number_of(version), need=least,
+        )
 
 
-def _fit(display: str, version: str, least: str) -> None:
+def _fit(display: str, program: str, version: str, least: str) -> None:
     """Refuse a program that is older than is needed, or that did not say how old it is.
 
     What it asks about before it does it can hang on its version: one that
@@ -465,9 +486,15 @@ def _fit(display: str, version: str, least: str) -> None:
     if not least:
         return
     if version_of(version) is None:
-        raise AcpUnavailable(f"{display} did not say its version ({least} or newer is needed); try again in a while")
+        raise _unfit(
+            f"{display} did not say its version ({least} or newer is needed); try again in a while",
+            "runtime_version_unknown", program, need=least,
+        )
     if not new_enough(version, least):
-        raise AcpUnavailable(f"{display} {version} is too old: {least} or newer is needed")
+        raise _unfit(
+            f"{display} {version} is too old: {least} or newer is needed",
+            "runtime_too_old", program, have=_number_of(version), need=least,
+        )
 
 
 def find(
@@ -486,23 +513,25 @@ def find(
     environment = env_without_secrets(env_for_task_agent_subprocess(environment if environment is not None else os.environ))
     path = _which(kind.detect, search, environment)
     if path is None:
-        raise AcpUnavailable(f"{kind.display} is not installed (looked for {', '.join(kind.detect.names)})")
+        raise _unfit(
+            f"{kind.display} is not installed (looked for {', '.join(kind.detect.names)})",
+            "runtime_not_installed", kind.detect.names[0], need=kind.min_version,
+        )
     command = command_for(path, environment)
-    reason = _node_reason(command, kind.needs_node, environment)
-    if reason is not None:
-        raise AcpUnavailable(f"{kind.display} cannot be used: {reason}")
+    _node_fits(kind.display, command, kind.needs_node, environment)
     version = ask_version(command, kind.detect.version_args, environment)
-    _fit(kind.display, version, kind.min_version)
+    _fit(kind.display, kind.detect.names[0], version, kind.min_version)
     env: dict[str, str] = {}
     if kind.requires is not None:
         required = kind.requires
         other = _which(required.detect, search, environment)
         if other is None:
-            raise AcpUnavailable(
-                f"{kind.display} is not installed (looked for {', '.join(required.detect.names)})"
+            raise _unfit(
+                f"{kind.display} is not installed (looked for {', '.join(required.detect.names)})",
+                "runtime_not_installed", required.detect.names[0], need=required.min_version,
             )
         other_version = ask_version(command_for(other, environment), required.detect.version_args, environment)
-        _fit(kind.display, other_version, required.min_version)
+        _fit(kind.display, required.detect.names[0], other_version, required.min_version)
         if required.variable:
             env[required.variable] = other
         if not version:
@@ -519,20 +548,30 @@ class Finder:
         self.kind = kind
         self._search = tuple(search) if search is not None else None
         self._environment = environment
-        self._kept: tuple[float, Found | None, str | None] | None = None
+        self._kept: tuple[float, Found | None, AcpUnavailable | None] | None = None
 
-    def look(self, *, again: bool = False) -> tuple[Found | None, str | None]:
-        """Return what was found, or None and why not. Blocking."""
+    def look(self, *, again: bool = False) -> tuple[Found | None, AcpUnavailable | None]:
+        """Return what was found, or None and why not (its text, code and facts). Blocking."""
         now = time.monotonic()
         if not again and self._kept is not None and now - self._kept[0] < _FOUND_KEPT_SECONDS:
             return self._kept[1], self._kept[2]
+        found: Found | None = None
+        unfit: AcpUnavailable | None = None
         try:
-            found: Found | None = find(self.kind, search=self._search, environment=self._environment)
-            reason: str | None = None
+            found = find(self.kind, search=self._search, environment=self._environment)
         except AcpUnavailable as exc:
-            found, reason = None, str(exc)
-        self._kept = (now, found, reason)
-        return found, reason
+            # Kept without where it was raised: that holds on to what the look had in hand.
+            unfit = exc.with_traceback(None)
+        self._kept = (now, found, unfit)
+        return found, unfit
+
+    def found(self, *, again: bool = False) -> Found:
+        """Return what was found; raises ``AcpUnavailable`` where it is not there or not fit. Blocking."""
+        found, unfit = self.look(again=again)
+        if found is None:
+            unfit = unfit or AcpUnavailable(f"{self.kind.display} is not installed", code="runtime_not_installed")
+            raise AcpUnavailable(str(unfit), code=unfit.code, **unfit.facts)
+        return found
 
     def forget(self) -> None:
         self._kept = None

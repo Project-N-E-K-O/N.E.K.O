@@ -129,7 +129,7 @@ async def test_ledger_v19_owner_inbox_peek_decay_and_ack(tmp_path: Path):
     await ledger.open()
     try:
         version = await ledger.run(lambda conn: conn.execute("PRAGMA user_version").fetchone()[0])
-        assert version == _SCHEMA_VERSION == 22
+        assert version == _SCHEMA_VERSION == 23
 
         first = await ledger.enqueue_owner_inbox("小满", "Group 1 mentioned Friday dinner.", source_label="qq:g1")
         assert first is not None and first["duplicate"] is False

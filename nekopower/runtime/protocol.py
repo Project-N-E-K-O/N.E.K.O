@@ -276,6 +276,9 @@ class TaskAgentSpec(_Strict):
     # True when prompt caching has already been observed for the session's model
     # (allows cache-preserving context management from the first resumed turn).
     cache_supported: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Which of the accounts registered for its runtime the session works with
+    # (``own``: the sign-in the user had there already); empty for a runtime that is given none.
+    account: str = Field(default="", exclude_if=lambda value: not value)
 
 
 # ---------------------------------------------------------------------------
@@ -841,6 +844,10 @@ class EndedEvent(_SessionEvent):
     model_error: bool = False
     # Exact model name that produced the terminal model error (primary or fallback).
     error_model: str | None = None
+    # Why it went wrong, where that is something the user sees to (the account
+    # it works with has nothing left, say), and what goes with it.
+    code: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    params: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 class ErrorEvent(_SessionEvent):
@@ -853,6 +860,9 @@ class ErrorEvent(_SessionEvent):
     # Of a refused ``ask_ephemeral`` command: the request id to wake immediately.
     ask_id: str | None = None
     error_kind: ErrorKind | None = None
+    # As of ``ended``.
+    code: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    params: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 class HostRequestEvent(_Strict):

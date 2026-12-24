@@ -2840,6 +2840,12 @@ ACP_WORK_LIMIT_MESSAGES = 60
 before the user is asked whether it is to go on; see the limit above. 0 sets
 no limit."""
 
+ACP_WORK_LIMIT_SECONDS_BOUNDS = (30 * 60, 40 * 3600)
+"""The least and the most the user can set the first of the two limits to."""
+
+ACP_WORK_LIMIT_MESSAGES_BOUNDS = (10, 600)
+"""The same of the second."""
+
 ACP_WORK_WIND_UP_SECONDS = 600.0
 """How long a commission the user allowed no more has to hand over what it
 has, in the one turn it is given for that, before it is stopped."""

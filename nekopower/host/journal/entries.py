@@ -344,8 +344,23 @@ class _Builder:
             if thought["turn"] == turn["id"] and thought["ended_at"] is None:
                 _bump(thought, row.rowid)
 
-    def _blocked_turn(self, row: Row, reason: str, code: str | None) -> None:
-        """A turn for a commission that could not get to work: with what it was given, ended at once."""
+    def _blocked_turn(self, row: Row, reason: str, code: str | None, more: Mapping[str, Any], at_work: bool) -> None:
+        """A turn for a commission that could not get to work: with what it was given, ended at once.
+
+        Of one that was ``at_work``, the turn that ended is what this is said
+        of. ``more`` goes with the code.
+        """
+        ended = self.last_turn
+        if at_work and self.turn is None and ended is not None:
+            ended.update({"end": "blocked", "reason": reason, **({"code": code} if code else {}), **more})
+            _bump(ended, row.rowid)
+            return
+        self._could_not_start(row, reason, code)
+        if self.last_turn is not None:
+            self.last_turn.update(more)
+
+    def _could_not_start(self, row: Row, reason: str, code: str | None) -> None:
+        """The turn of a commission that never got to work: the one that ended before it could, or one of its own."""
         unstarted = self.unstarted
         if self.turn is None and unstarted is not None and unstarted is self.last_turn:
             # It ended already, before it could start: this says why.
@@ -530,7 +545,10 @@ class _Builder:
 
     def _on_runtime_unavailable(self, row: Row, payload: Mapping[str, Any]) -> None:
         code = payload.get("code")
-        self._blocked_turn(row, str(payload.get("reason") or ""), code if isinstance(code, str) and code else None)
+        self._blocked_turn(
+            row, str(payload.get("reason") or ""), code if isinstance(code, str) and code else None,
+            {name: payload[name] for name in ("account", "resets_at") if name in payload}, payload.get("at_work") is True,
+        )
 
     def _on_ended(self, row: Row, payload: Mapping[str, Any]) -> None:
         reason = str(payload.get("reason") or "")

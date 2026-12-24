@@ -290,6 +290,32 @@ def test_a_kind_is_not_used_on_a_node_that_is_too_old_or_does_not_say(tmp_path: 
     assert find(replace(kind, needs_node=""), search=[str(tmp_path / "bin")]).version == "fake-agent 1.4.2"
 
 
+@pytest.mark.parametrize(("change", "node", "problem"), [
+    ({}, "v22.1.0", None),
+    ({"detect": Detect(names=("nowhere-agent",))}, "", ("runtime_not_installed", "nowhere-agent", None, "1.4.0")),
+    ({"min_version": "2.0.0"}, "", ("runtime_too_old", "fake-agent", "1.4.2", "2.0.0")),
+    ({"needs_node": "22.0.0"}, "v18.20.0", ("runtime_node_too_old", "node", "18.20.0", "22.0.0")),
+    ({"needs_node": "22.0.0"}, "", ("runtime_node_too_old", "node", None, "22.0.0")),
+    # One it drives: named itself, as it is what the user has to see to.
+    ({"requires": Requires(detect=Detect(names=("nowhere-cli",)), min_version="9.0.0", variable="FAKE_CLI")}, "",
+     ("runtime_not_installed", "nowhere-cli", None, "9.0.0")),
+])
+def test_what_is_the_matter_with_a_program_is_told_by_a_code(tmp_path: Path, monkeypatch, change, node: str, problem) -> None:
+    """A page has words of its own for it, in the user's language; the sentence in English is kept beside it."""
+    _program(tmp_path / "bin", "fake-agent", "fake-agent 1.4.2")
+    monkeypatch.setattr(catalog, "command_for", lambda path, environment=None: ("node", path))
+    monkeypatch.setattr(catalog, "ask_version", lambda command, *args, **kwargs: node if len(command) == 1 else "fake-agent 1.4.2")
+    kind = replace(Kind(id="fake", display="Fake", detect=Detect(names=("fake-agent",)), min_version="1.4.0"), **change)
+    driver = AcpKindDriver(kind, search=[str(tmp_path / "bin")])
+    told = driver.fitness()
+    assert told["min_version"] == kind.min_version
+    if problem is None:
+        assert told["problem"] is None and told["version"] == "fake-agent 1.4.2" and driver.installed()
+        return
+    assert told["version"] is None and not driver.installed() and str(driver.unfit())
+    assert tuple(told["problem"][name] for name in ("code", "program", "have", "need")) == problem
+
+
 def test_a_program_is_asked_its_version_with_nobodys_secrets(tmp_path: Path, monkeypatch) -> None:
     """It is asked as the list of runtimes is looked at: the user chose it for nothing yet."""
     _program(tmp_path / "bin", "fake-adapter", "adapter 0.1.0")

@@ -61,6 +61,8 @@ with ``!`` is a step, carried out in order::
     !until <file>            wait until that file is there (a minute at most); a cancel ends it
     !stop                    it ends the turn as ``cancelled``, though nobody told it to
     !fail <message>          the prompt fails with that message
+    !error <json>            it fails with that error: ``{"code", "message", "data"}``
+    !quota <json>            it tells what is left of its account's quota, unasked
     !crash                   the process exits at once
 
 A prompt without steps is answered with ``echo: <the prompt>``.
@@ -156,10 +158,11 @@ def modes() -> list[str]:
 
 
 class RpcError(Exception):
-    def __init__(self, code: int, message: str) -> None:
+    def __init__(self, code: int, message: str, data: Any = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.data = data
 
 
 class Service:
@@ -360,6 +363,10 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
                 record("host-call", session=session_id, tool=tool, failed=bool(result.get("isError")), text=body)
 
             threading.Thread(target=call_in_background, daemon=True).start()
+        elif verb == "error":
+            raise RpcError(**json.loads(rest))
+        elif verb == "quota":
+            send({"jsonrpc": "2.0", "method": "quota/status_update", "params": json.loads(rest)})
         elif verb == "plan":
             update(session_id, {"sessionUpdate": "plan", "entries": json.loads(rest)})
         elif verb == "mode":
@@ -390,7 +397,8 @@ def handle(message: dict[str, Any]) -> None:
     try:
         result = dispatch(method, params)
     except RpcError as exc:
-        send({"jsonrpc": "2.0", "id": request_id, "error": {"code": exc.code, "message": exc.message}})
+        data = {} if exc.data is None else {"data": exc.data}
+        send({"jsonrpc": "2.0", "id": request_id, "error": {"code": exc.code, "message": exc.message, **data}})
         return
     except Exception as exc:  # noqa: BLE001 - a bug in the fake is shown to the test
         send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32603, "message": f"fake acp: {type(exc).__name__}: {exc}"}})
