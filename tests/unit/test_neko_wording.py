@@ -80,10 +80,16 @@ def test_english_prompts_stored_with_the_old_word_are_still_recognised():
     assert not is_default_prompt(old_prompt + " She is quiet.")
 
     guidance = get_persona_prompt_guidance("natural_chat", "en")
-    old_guidance = guidance.replace("companion neko", "companion catgirl")
+    old_guidance = guidance.replace("neko", "catgirl")
     assert old_guidance != guidance
     male = persona_override_for_gender({"preset_id": "natural_chat", "prompt_guidance": old_guidance}, "male")
     assert male["prompt_guidance"] == get_persona_prompt_guidance("natural_chat", "en", gender="male")
+
+    # Shipped texts never mixed both words, so this one was edited by the user.
+    edited = guidance.replace("neko", "catgirl", 1)
+    assert "neko" in edited
+    kept = persona_override_for_gender({"preset_id": "natural_chat", "prompt_guidance": edited}, "male")
+    assert kept["prompt_guidance"] == edited
 
 
 @pytest.mark.unit

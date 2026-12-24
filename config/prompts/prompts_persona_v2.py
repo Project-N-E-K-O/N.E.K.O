@@ -66,8 +66,11 @@ def current_neko_wording(text: str) -> str:
     """Reword a stored English prompt that was shipped before "neko" replaced the old term.
 
     Stored copies keep the text of the release that wrote them. Without this,
-    an untouched default would look like one the user had edited.
+    an untouched default would look like one the user had edited. The shipped
+    texts used one term throughout, so a text mixing both was edited: leave it.
     """
+    if "neko" in text.lower():
+        return text
     return text.replace("Catgirl", "Neko").replace("catgirl", "neko")
 
 
