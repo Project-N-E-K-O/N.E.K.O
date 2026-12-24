@@ -1708,3 +1708,17 @@ def test_the_later_of_two_turns_is_told_by_their_rows_where_one_does_not_say_whe
     failed, after = {"ended_at": 100.0, "rev": 5}, {"ended_at": 0.0, "rev": 9}
     assert _later(after, failed) and not _later(failed, after)
     assert _later({"ended_at": 200.0, "rev": 5}, {"ended_at": 100.0, "rev": 9})
+
+
+async def test_one_that_the_user_linked_elsewhere_is_left_so_by_the_next_list(there, tmp_path):  # noqa: F811
+    host, _driver, homes = await _two_accounts(there, tmp_path)
+    await host.outside.share("fake", True)
+    other = tmp_path / "other"
+    other.mkdir()
+    sharing._unlink(homes[0] / "projects")
+    sharing._link(other, homes[0] / "projects")
+    await listed(host)
+    assert (homes[0] / "projects").resolve() == other.resolve() and sharing.is_link(homes[1] / "projects")
+    # Asked to, it is the user's word.
+    await host.outside.share("fake", True)
+    assert (homes[0] / "projects").resolve() == (tmp_path / "own-home" / "projects").resolve()

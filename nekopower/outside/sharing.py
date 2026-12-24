@@ -26,8 +26,9 @@ is not a matter of looking once more: no step here could do it.
 
 * A file of a session is made where there is none of that name (which is
   refused where one came to be meanwhile), or written to at its end. None
-  that is there is replaced, or removed. (Taken back is only what this
-  module wrote a moment ago and could not write whole, ``_taken_back``.)
+  that is there is replaced, removed or cut. (Where a line could not be
+  written whole, those bytes of it, which nobody else ever wrote, are made
+  empty lines in their place: ``_add``.)
 * A folder of sessions is given another name. One goes only where it is
   empty, or where nobody but this module ever knew of it (``part``).
 * Of two that do not go on from each other both stay, the account's own in
@@ -147,19 +148,21 @@ def _goes_on(one: Path, other: Path) -> int | None:
         return much if longer.read(1) else None
 
 
-def _taken_back(path: Path, much: int, more: bytes) -> None:
-    """Cut a file to what it was before ``more`` was written to its end, and not whole.
-
-    Half a line is lost with whatever is written after it. Not where there is
-    anything else than that at its end: another program wrote it.
-    """
-    try:
-        with path.open("r+b") as file:
-            file.seek(much)
-            if more.startswith(file.read(len(more) + 1)):
-                file.truncate(much)
-    except OSError:
-        logger.warning("what was written to a session in part could not be taken back: %s", path, exc_info=True)
+def _add(file: BinaryIO, path: Path, lines: bytes) -> None:
+    """Write whole lines to the end of a file that was opened for it. Raises ``OSError`` where they do not go in, the disk being full."""
+    wrote = file.write(lines)
+    if wrote == len(lines):
+        return
+    # Half a line would be lost with whatever is written after it. The file is not cut for that: another program may
+    # have written to it since. What is there of that line is made empty lines instead, which say nothing to anybody.
+    half = lines[lines.rfind(b"\n", 0, wrote) + 1 : wrote]
+    with path.open("r+b") as again:
+        at = file.tell() - len(half)
+        again.seek(at)
+        if again.read(len(half)) == half:
+            again.seek(at)
+            again.write(b"\n" * len(half))
+    raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(path))
 
 
 def _brought_on(one: Path, other: Path) -> bool:
@@ -167,21 +170,13 @@ def _brought_on(one: Path, other: Path) -> bool:
     much = _goes_on(one, other)
     if much is None or other.stat().st_size != much:
         return False
-    with one.open("rb") as longer:
-        longer.seek(much)
-        # All of it at once: in between two pieces another program may write, and in the middle of a line that is lost
-        # with the line.
-        more = longer.read()
-    if shutil.disk_usage(other.parent).free <= len(more):
+    if shutil.disk_usage(other.parent).free <= one.stat().st_size - much:
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(other))
-    with _to_append(other) as at_the_end:
-        rest = memoryview(more)
-        try:
-            while rest:
-                rest = rest[at_the_end.write(rest):]
-        except BaseException:
-            _taken_back(other, much, more)
-            raise
+    with one.open("rb") as longer, _to_append(other) as at_the_end:
+        longer.seek(much)
+        # Whole lines at a time: what another program writes meanwhile comes between two of them, and not into one.
+        while lines := longer.readlines(1 << 20):
+            _add(at_the_end, other, b"".join(lines))
     told = one.stat()
     if other.stat().st_size == told.st_size:
         # As old as what it has now: a list goes by that.
@@ -325,7 +320,7 @@ def _copy_those(source: Path, target: Path, sessions: Collection[str]) -> None:
         there = target / here.relative_to(source)
         for name in [name for name in folders if is_theirs(name)]:
             folders.remove(name)
-            shutil.copytree(here / name, there / name, dirs_exist_ok=True)
+            _copy_in(here / name, there / name, Shared())
         for name in files:
             if is_theirs(name):
                 there.mkdir(parents=True, exist_ok=True)
@@ -399,8 +394,15 @@ def _join_again(link: Path, target: Path) -> str:
     return str(aside) if aside.exists() else ""
 
 
+def _leads_to(link: Path, target: Path) -> bool:
+    return os.path.realpath(link) == os.path.realpath(target)
+
+
 def shares(own: Path, home: Path, folders: Sequence[str]) -> bool:
-    """Whether every session folder of an account is a link to that of ``own``. (The user may have linked one elsewhere.)"""
-    return bool(folders) and all(
-        is_link(home / name) and os.path.realpath(home / name) == os.path.realpath(own / name) for name in folders
-    )
+    """Whether every session folder of an account is a link to that of ``own``."""
+    return bool(folders) and all(is_link(home / name) and _leads_to(home / name, own / name) for name in folders)
+
+
+def is_elsewhere(own: Path, home: Path, folders: Sequence[str]) -> bool:
+    """Whether the user linked a session folder of an account to some other place."""
+    return any(is_link(home / name) and not _leads_to(home / name, own / name) for name in folders)

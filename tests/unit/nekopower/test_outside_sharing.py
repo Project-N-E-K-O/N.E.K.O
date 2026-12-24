@@ -349,19 +349,27 @@ def test_what_is_written_to_the_shared_one_as_it_is_brought_on_stays(tmp_path, m
 @pytest.mark.parametrize("what", ["full before", "full half way", "said meanwhile"])
 def test_where_the_disk_is_full_no_half_of_a_line_is_left_at_the_end(tmp_path, monkeypatch, what):
     import errno
+    import json
     from collections import namedtuple
 
     from nekopower.outside import sharing
 
     own, home = tmp_path / "own", tmp_path / "acc"
-    write(own / "projects" / "s.jsonl", "1\n")
-    write(home / "projects" / "s.jsonl", "1\n" + "2 is a long line\n" * 100)
+    lines = [json.dumps({"n": number, "text": "x" * 30}) + "\n" for number in range(100)]
+    write(own / "projects" / "s.jsonl", lines[0])
+    write(home / "projects" / "s.jsonl", "".join(lines))
     shared, real = own / "projects" / "s.jsonl", sharing._to_append
     before = shared.read_bytes()
 
+    def says(text):
+        with real(shared) as terminal:
+            terminal.write((json.dumps({"said": text}) + "\n").encode())
+
     class Full:
+        """Takes as much as goes in, as the system does."""
+
         def __init__(self, path):
-            self.file, self.wrote = real(path), 0
+            self.file = real(path)
 
         def __enter__(self):
             return self
@@ -369,13 +377,15 @@ def test_where_the_disk_is_full_no_half_of_a_line_is_left_at_the_end(tmp_path, m
         def __exit__(self, *_what):
             self.file.close()
 
+        def tell(self):
+            return self.at
+
         def write(self, piece):
-            if self.wrote:
-                if what == "said meanwhile":
-                    self.file.write(b"theirs\n")
-                raise OSError(errno.ENOSPC, "No space left on device")
-            self.wrote = self.file.write(piece[:1300])
-            return self.wrote
+            wrote = self.file.write(piece[:1300])
+            self.at = self.file.tell()
+            if what == "said meanwhile":
+                says("just then")
+            return wrote
 
     if what == "full before":
         monkeypatch.setattr(sharing.shutil, "disk_usage", lambda _path: namedtuple("usage", "free")(100))
@@ -384,11 +394,35 @@ def test_where_the_disk_is_full_no_half_of_a_line_is_left_at_the_end(tmp_path, m
     with pytest.raises(OSError) as refused:
         share(own, home, ("projects",))
     assert refused.value.errno == errno.ENOSPC and not is_link(home / "projects")
-    if what == "said meanwhile":
-        # What another program said there is not cut off, whatever it comes after.
-        assert shared.read_bytes().startswith(before) and shared.read_bytes().endswith(b"theirs\n")
-    else:
+    assert shared.read_bytes().startswith(before)
+    if what == "full before":
         assert shared.read_bytes() == before
+    # Whatever is said there from now on can be read, and so can all that is there.
+    says("next")
+    rows = [json.loads(line) for line in shared.read_text(encoding="utf-8").splitlines() if line]
+    assert [row["said"] for row in rows if "said" in row] == [*(["just then"] if what == "said meanwhile" else []), "next"]
+    whole = [row["n"] for row in rows if "n" in row]
+    assert whole == list(range(len(whole))) and (len(whole) == 1) is (what == "full before")
+
+
+def test_a_session_with_a_folder_of_its_own_says_that_the_disk_is_full_as_it_is_parted(tmp_path, monkeypatch):
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(own / "projects" / "s-1" / "wire.jsonl", "1\n")
+    home.mkdir()
+    share(own, home, ("projects",))
+
+    def full(_one, _other, **_more):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(sharing.shutil, "copy2", full)
+    with pytest.raises(OSError) as refused:
+        part(home, ("projects",), ("s-1",))
+    assert refused.value.errno == 28 and is_link(home / "projects")
+    monkeypatch.undo()
+    part(home, ("projects",), ("s-1",))
+    assert (home / "projects" / "s-1" / "wire.jsonl").read_text(encoding="utf-8") == "1\n"
 
 
 def test_a_copy_that_could_not_be_made_leaves_nothing_behind(tmp_path, monkeypatch):
@@ -433,9 +467,9 @@ def test_one_that_the_user_linked_elsewhere_is_not_taken_for_a_shared_one(tmp_pa
     for folder in (own / "projects", home, other):
         folder.mkdir(parents=True)
     sharing._link(other, home / "projects")
-    assert not shares(own, home, ("projects",))
+    assert not shares(own, home, ("projects",)) and sharing.is_elsewhere(own, home, ("projects",))
     share(own, home, ("projects",))
-    assert shares(own, home, ("projects",))
+    assert shares(own, home, ("projects",)) and not sharing.is_elsewhere(own, home, ("projects",))
 
 
 def test_what_is_brought_on_is_not_torn_by_what_another_program_writes_meanwhile(tmp_path, monkeypatch):

@@ -918,6 +918,8 @@ class OutsideSessions:
             apart = [
                 account for account, own, home in await self._homes(kind, way, skipped=[])
                 if not await asyncio.to_thread(sharing.shares, own, home, way.shared_folders)
+                # (Not one that the user linked to some other place, unless they say so: ``share``.)
+                and not await asyncio.to_thread(sharing.is_elsewhere, own, home, way.shared_folders)
             ]
             if not apart:
                 return
