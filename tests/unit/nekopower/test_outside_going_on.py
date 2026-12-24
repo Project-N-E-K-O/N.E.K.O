@@ -1261,6 +1261,8 @@ async def test_that_they_share_is_on_record_as_it_is_though_nobody_waits_for_it(
     host, _driver, homes = await _two_accounts(there, tmp_path)
     if not on:
         await host.outside.share("fake", True)
+        # (Another kind does too, so there is something to write.)
+        (host.outside._state_dir() / "outside-shared.json").write_text('["fake", "other"]', encoding="utf-8")
     real, writing, go_on = file_utils.atomic_write_json, threading.Event(), threading.Event()
 
     def slow(path: Any, value: Any, **more: Any) -> None:
@@ -1827,3 +1829,48 @@ async def test_those_of_other_programs_take_nobodys_place_on_a_page_on_another_c
     monkeypatch.setattr("app.agent_server.api_console.is_remote_backend_deployment", lambda: False)
     library = (await client.get("/console/library?limit=1", headers=HEADERS)).json()
     assert ([row["session_id"] for row in library["familiars"]], library["total"]) == ([session], 2)
+
+
+async def test_what_could_not_be_done_for_want_of_room_is_not_done_later_unasked(there, tmp_path, monkeypatch):  # noqa: F811
+    from utils import file_utils
+
+    host, _driver, homes = await _two_accounts(there, tmp_path)
+    real, written = file_utils.atomic_write_json, []
+
+    def full(path: Any, value: Any, *more: Any, **named: Any) -> None:
+        if Path(path).name == "outside-shared.json":
+            if written:
+                raise OSError(28, "No space left on device")
+            written.append(value)
+        real(path, value, *more, **named)
+
+    def no_room(*_what: Any) -> Any:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as now:
+        now.setattr(file_utils, "atomic_write_json", full)
+        now.setattr(sharing, "share", no_room)
+        with pytest.raises(OutsideRefused) as refused:
+            await host.outside.share("fake", True)
+    assert refused.value.code == "failed" and written == [["fake"]]
+    # There is room again.
+    await listed(host)
+    assert not any(sharing.is_link(home / "projects") for home in homes)
+
+
+async def test_one_that_is_kept_beside_does_not_make_the_shared_one_look_later_than_it_is(there):  # noqa: F811
+    """An account had another one of the same id, used later; by that time the shared one would be among the latest."""
+    host, _client, _driver, theirs = there
+    theirs.put("one", "a")
+    records, now = host.outside.records, host.ledger._clock()
+    old, late = (replace(theirs.rows["one"], updated_at=now - days * 86400.0) for days in (40, 1))
+    for account, row in (("own", old), ("acc", late)):
+        await records.put("fake", account, [row], whole=False, since=None, archived=True, projects={})
+    held = (await records.listing(since=None))["sessions"][0]
+    await records.settle_accounts("fake", there=frozenset({"own", "acc"}), linked=frozenset({"acc"}), own="own")
+    # All of the last thirty days, and it is not among them.
+    await records.put("fake", "own", [], whole=True, since=now - 30 * 86400.0, archived=True, projects={})
+    assert (await records.get(held.id)).missing_since is None
+    # All there are: now it is known.
+    await records.put("fake", "own", [], whole=True, since=None, archived=True, projects={})
+    assert (await records.get(held.id)).missing_since is not None

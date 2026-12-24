@@ -804,6 +804,10 @@ class OutsideSessions:
                 kinds = set(self._shared())
                 (kinds.add if shared_now else kinds.discard)(kind)
                 path = self._state_dir() / _SHARED_FILE
+                if not kinds:
+                    # Also where the disk is full, which may be why this is taken back.
+                    path.unlink(missing_ok=True)
+                    return
                 path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_json(path, sorted(kinds))
 

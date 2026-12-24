@@ -339,9 +339,8 @@ def test_what_is_written_to_the_shared_one_as_it_is_brought_on_stays(tmp_path, m
     monkeypatch.setattr(sharing, name, meanwhile)
     done = share(own, home, ("projects",))
     told = (own / "projects" / "s.jsonl").read_text(encoding="utf-8")
-    # Noticed, nothing is written to it and the user is told; not noticed, both are there.
-    assert told == ("1\ntheirs\n" if name == "_goes_on" else "1\ntheirs\n2\n")
-    assert done.differing == (["s.jsonl"] if name == "_goes_on" else done.differing)
+    # It is noticed either way: nothing is written to it, and the user is told.
+    assert (told, done.differing) == ("1\ntheirs\n", ["s.jsonl"])
     assert (home / "projects.before-sharing" / "s.jsonl").read_text(encoding="utf-8") == "1\n2\n"
     assert not list(own.rglob("*.copying"))
 
@@ -495,8 +494,12 @@ def test_what_is_brought_on_is_not_torn_by_what_another_program_writes_meanwhile
         def __exit__(self, *_what):
             self.file.close()
 
+        def tell(self):
+            return self.at
+
         def write(self, piece):
             wrote = self.file.write(piece)
+            self.at = self.file.tell()
             said.append(f"theirs {len(said)}")
             with real(self.path) as terminal:
                 terminal.write((json.dumps({"said": said[-1]}) + "\n").encode())
@@ -657,3 +660,46 @@ def test_a_folder_the_user_linked_elsewhere_stays_so_as_the_others_are_parted(tm
     assert [link.name for link, _target in part(own, home, ("projects", "todos"), ("s-1",))] == ["todos"]
     assert is_link(home / "projects") and (home / "projects" / "s-2.jsonl").read_text(encoding="utf-8") == "2"
     assert not is_link(home / "todos")
+
+
+@pytest.mark.parametrize("when", ["before", "between"])
+def test_what_another_program_says_as_one_is_brought_on_is_told_of(tmp_path, monkeypatch, when):
+    """Also the last time it is looked at, after which nobody compares them again."""
+    from nekopower.outside import sharing
+
+    one, other = tmp_path / "mine.jsonl", tmp_path / "shared.jsonl"
+    write(one, "1\n2\n3\n")
+    write(other, "1\n")
+    real = sharing._to_append
+
+    class Told:
+        def __init__(self, path):
+            self.file = real(path)
+            if when == "before":
+                self.says()
+
+        def says(self):
+            with real(other) as terminal:
+                terminal.write(b"theirs\n")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_what):
+            self.file.close()
+
+        def tell(self):
+            return self.file.tell()
+
+        def write(self, piece):
+            if when == "between":
+                self.says()
+            return self.file.write(piece)
+
+    monkeypatch.setattr(sharing, "_to_append", Told)
+    assert not sharing._brought_on(one, other)
+    # Looked at in time, it is not written to at all.
+    assert other.read_bytes().split() == ([b"1", b"theirs"] if when == "before" else [b"1", b"theirs", b"2", b"3"])
+    monkeypatch.undo()
+    write(other, "1\n")
+    assert sharing._brought_on(one, other) and other.read_bytes() == one.read_bytes()

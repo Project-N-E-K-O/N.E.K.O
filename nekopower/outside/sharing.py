@@ -170,22 +170,27 @@ def _add(file: BinaryIO, path: Path, lines: bytes) -> None:
 
 
 def _brought_on(one: Path, other: Path) -> bool:
-    """Write to the end of ``other`` what ``one`` has more; False where that does not go on from it."""
+    """Write to the end of ``other`` what ``one`` has more; False where that does not go on from it, or did not any more."""
     much = _goes_on(one, other)
-    if much is None or other.stat().st_size != much:
+    if much is None:
         return False
     if shutil.disk_usage(other.parent).free <= one.stat().st_size - much:
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(other))
     with one.open("rb") as longer, _to_append(other) as at_the_end:
+        if other.stat().st_size != much:
+            # Something else was said there since it was compared.
+            return False
         longer.seek(much)
         # Whole lines at a time: what another program writes meanwhile comes between two of them, and not into one.
         while lines := longer.readlines(1 << 20):
             _add(at_the_end, other, b"".join(lines))
+        # Further on than that, there is something of another program's between: both are in it, and that is to be told.
+        alone = at_the_end.tell() == longer.tell()
     told = one.stat()
     if other.stat().st_size == told.st_size:
         # As old as what it has now: a list goes by that.
         os.utime(other, ns=(told.st_atime_ns, told.st_mtime_ns))
-    return True
+    return alone
 
 
 def _copy_in(source: Path, target: Path, result: Shared, *, again: bool = False) -> None:

@@ -993,7 +993,9 @@ async def test_the_tasks_of_a_page_on_another_computer_have_nothing_of_what_the_
     assert {task["id"] for task in hud.all()} == ({mine.id} if remote else {mine.id, theirs.id})
     # Nor is it told of as it changes.
     await host.ledger.transition(theirs.id, "cancelled")
-    await wait_until(lambda: wiring.mount_module._updates is None or wiring.mount_module._updates.empty(), what="the changes being told")
+    if wiring.mount_module._updates is not None:
+        # (Empty, it may still be at the last one.)
+        await asyncio.wait_for(wiring.mount_module._updates.join(), 10)
     assert (hud.get(theirs.id) is None) is remote
     assert any(task["id"] == theirs.id for task in wiring.updates()) is not remote
     assert "plum" not in str(wiring.events) or not remote

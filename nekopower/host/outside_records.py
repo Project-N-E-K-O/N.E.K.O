@@ -371,7 +371,8 @@ class OutsideRecords:
                     for name, at in _loaded(row["times"], {}).items():
                         name = own if name in linked else name
                         if name in has:
-                            times[name] = max(at, times.get(name, at))
+                            # Which of them is there now is not known here: by the later one, it might be taken for gone.
+                            times[name] = min(at, times.get(name, at))
                     values["times"] = json.dumps(times)
                     if any(name not in there for name in had):
                         values.update(_times_of(has, times))
