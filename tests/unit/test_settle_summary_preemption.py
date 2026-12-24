@@ -1609,45 +1609,44 @@ async def test_turns_skipped_with_strong_memory_off_are_read_after_the_wait(back
 @pytest.mark.parametrize("unsaved", ["facts", "facts without sync", "start"])
 async def test_a_page_that_cannot_be_saved_is_not_sent_to_the_model_every_round(backlog, runtime, monkeypatch, unsaved):
     """A full disk with strong memory off: the page waits longer each time and is never given up."""
-    from datetime import datetime, timedelta
-
     w = backlog
     w.powerful.return_value = False
     await w.kept.put_off(w.name, w.start)
     held = await w.unread_since()
+    # Each model call takes most of a minute, which is not part of the wait.
+    clock = SimpleNamespace(minute=0)
+    monkeypatch.setattr(w.signals, "_monotonic", lambda: clock.minute * 60)
 
     async def rounds(*minutes):
-        for minute in minutes:
-            try:
-                await w.signals._catch_up_with_strong_memory_off(w.name, began + timedelta(minutes=minute))
-            except (OSError, w.handoff.ExtractionStorageDeferred):
-                pass
+        for clock.minute in minutes:
+            await w.tick()
         return w.off_pass.await_count
 
-    with monkeypatch.context() as broken:
-        if unsaved == "start":
-            def full(*_args):
-                raise OSError("disk full")
+    async def slow_answer(*_args, **_kwargs):
+        clock.minute += 0.9
+        if unsaved == "facts":
+            raise w.handoff.ExtractionStorageDeferred("extraction_storage_unavailable")
+        if unsaved == "facts without sync":
+            raise OSError("disk full")
+        return []
 
+    def full(*_args):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as broken:
+        w.off_pass.side_effect = slow_answer
+        if unsaved == "start":
             broken.setattr(runtime.cursor_store, "update_cursors", full)
-        else:
-            w.off_pass.side_effect = (
-                OSError("disk full") if unsaved == "facts without sync"
-                else w.handoff.ExtractionStorageDeferred("extraction_storage_unavailable"))
-        began = datetime.now()
-        for _ in range(30):
-            await w.tick()
-        assert w.off_pass.await_count == 1
-        assert await rounds(2) == 2
-        # Two minutes now, then four, eight and never more than fifteen.
-        assert await rounds(3.5) == 2 and await rounds(5) == 3
-        assert await rounds(8) == 3 and await rounds(10, 19, 35, 51) == 7
+        assert await rounds(*[0] * 30) == 1
+        assert await rounds(1.5) == 1 and await rounds(2) == 2
+        # Two minutes after this one, then four, eight and never more than fifteen.
+        assert await rounds(3.9) == 2 and await rounds(5) == 3
+        assert await rounds(8.9) == 3 and await rounds(10, 19, 35, 51) == 7
         assert await rounds(65) == 7 and await rounds(67) == 8
         assert await w.unread_since() == held
     w.off_pass.reset_mock(side_effect=True)
     # Saved again: the rest follows without a pause.
-    await rounds(68)
-    assert w.off_pass.await_count == 0
+    assert await rounds(68) == 0
     await rounds(*range(90, 100))
     assert w.lines(w.off_pass) == [0, 2, 4, 6, 8, 10]
     assert await w.unread_since() is None

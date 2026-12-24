@@ -22,6 +22,7 @@ plus the evidence-signal dispatch helper and the negative-keyword hook.
 """
 
 import asyncio
+import time
 from contextlib import AsyncExitStack, nullcontext
 from datetime import datetime, timedelta
 
@@ -937,9 +938,11 @@ async def _run_path_b_after_a(name: str, rows: list, *, more: bool, extracted: b
     state['b_follows_backlog'] = more or (follows and _path_b_is_behind(state))
 
 
-# How long a page waits after its result could not be saved: doubled each time, up to the longest.
-_CATCH_UP_PAUSE = timedelta(minutes=1)
-_CATCH_UP_LONGEST_PAUSE = timedelta(minutes=15)
+# Seconds a page waits after its result could not be saved: doubled each time, up to the longest.
+_CATCH_UP_PAUSE = 60
+_CATCH_UP_LONGEST_PAUSE = 15 * 60
+# ``now`` is when the round began; a pause starts when the save failed, after the model call.
+_monotonic = time.monotonic
 
 
 async def _catch_up_with_strong_memory_off(name: str, now: datetime) -> None:
@@ -957,10 +960,10 @@ async def _catch_up_with_strong_memory_off(name: str, now: datetime) -> None:
     if start is None or not await outbox_infra._cache_index_ready(name):
         return
     state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
-    page, pause, paused_at = state.get('catch_up_pause') or (None, None, now)
+    page, pause, retry_at = state.get('catch_up_pause') or (None, 0, 0)
     if page != start:
-        pause = None
-    elif timedelta(0) <= now - paused_at < pause:
+        pause = 0
+    elif _monotonic() < retry_at:
         return
     store = runtime.fact_store
     handoff = await begin_extraction(store, name)
@@ -992,7 +995,8 @@ async def _catch_up_with_strong_memory_off(name: str, now: datetime) -> None:
     except Exception:
         # The model answered, but the result or the new start could not be saved. A full disk can
         # stay full for days and must not cost a model call every round. The page is not given up.
-        state['catch_up_pause'] = (start, min(2 * pause, _CATCH_UP_LONGEST_PAUSE) if pause else _CATCH_UP_PAUSE, now)
+        pause = min(2 * pause, _CATCH_UP_LONGEST_PAUSE) if pause else _CATCH_UP_PAUSE
+        state['catch_up_pause'] = (start, pause, _monotonic() + pause)
         raise
     state.pop('catch_up_failures', None)
     state.pop('catch_up_pause', None)
