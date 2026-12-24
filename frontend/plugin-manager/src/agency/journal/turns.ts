@@ -186,7 +186,7 @@ function withDraft(entry: StepEntry, written: Map<string, Draft[]>): StepEntry {
   written.delete(entry.id)
   // Of a long thought the beginning is here; of what a tool gives, the end.
   if (entry.type === 'thinking') return { ...entry, text: joined(entry.text, entry.text.length, more) }
-  if (entry.type === 'tool') return { ...entry, result: joined(entry.result, entry.result_full?.size ?? entry.result.length, more) }
+  if (entry.type === 'tool') return { ...entry, result: joined(entry.result, entry.result_size ?? entry.result_full?.size ?? entry.result.length, more) }
   return entry
 }
 

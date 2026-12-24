@@ -15,7 +15,7 @@
           @change="choose"
         >
           <el-radio v-for="item in view.runtimes" :key="item.name" :value="item.name">
-            <span class="choice">{{ item.name === 'builtin' ? t('power.runtime.choose.builtin') : item.name }}<small>{{ choiceHint(item) }}</small></span>
+            <span class="choice">{{ item.name === 'builtin' ? t('power.runtime.choose.builtin') : item.display || item.name }}<small>{{ choiceHint(item) }}</small></span>
           </el-radio>
         </el-radio-group>
         <p class="muted">{{ t('power.runtime.choose.note') }}</p>

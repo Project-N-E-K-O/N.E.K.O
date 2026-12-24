@@ -55,6 +55,11 @@ DISPATCH_TEXT_MAX_TOKENS = 600
 DISPATCH_USER_TEXT_MAX_TOKENS = 800
 """Cap on the user's own words that come with a dispatch."""
 
+AGENCY_COMMISSION_TEXT_MAX_TOKENS = 4000
+"""The most the user may write to a session in the agency at once (a ``console`` commission). All of
+it is kept, shown in the journal and given to the task agent whole, once; what is longer is refused
+(``too_long``), never cut."""
+
 COMMISSION_TITLE_MAX_TOKENS = 24
 """Cap on a commission's title (derived from the dispatched sentence)."""
 
@@ -900,6 +905,16 @@ TASK_AGENT_EVENT_TEXT_MAX_CHARS = 4000
 """Size of one stored ``text`` or ``tool_update`` event row (display only,
 never sent to a model). Longer runs of output are split into several rows."""
 
+JOURNAL_FULL_TEXT_MAX_BYTES = 4 * 1024 * 1024
+"""The longest text (UTF-8) of a session's journal that is kept whole in the
+session's ``journal/`` directory, beside the preview its row keeps: the
+arguments or the result of a call, its output while it runs, a thought.
+Longer ones keep the preview only. Display only, never sent to a model."""
+
+JOURNAL_SESSION_MAX_BYTES = 64 * 1024 * 1024
+"""How much one session's ``journal/`` directory may hold. Beyond it what
+comes keeps its preview only. Removed with the session's transcript."""
+
 TASK_AGENT_CHILD_RESULT_MAX_TOKENS = 3000
 """Cap on a child task agent's result when it is handed back to its parent."""
 
@@ -1568,6 +1583,14 @@ whole stretch."""
 SESSION_RECORD_MAX_BYTES = 64 * 1024 * 1024
 """A session's record larger than this is not read by ``read_session``; the
 task agent is told so and reads the results instead."""
+
+SESSION_RECORD_JOURNAL_SCAN_ENTRIES = 20000
+"""How many entries of other sessions' journals (``journal/``), all of them
+together, are looked through when a file with a second name (a hard link) is
+read, for one of them under that name. Every read of such a file comes by
+there (a pnpm project's files have two names), at some 7 ms a thousand entries
+on Windows; past this the rest are not looked through: a second name of a
+journal's file is made by a shell command, which reads the file as well."""
 
 SESSION_RECORD_ALIAS_SCAN_ENTRIES = 100000
 """How many entries of a directory are looked at, before it is searched, for a
@@ -2765,6 +2788,61 @@ DSH_RETRY_SECONDS = 300.0
 or did not load the permission guard) new commissions go to the built-in
 runtime without trying dsh again. A commission that began in dsh is tried
 there all the same: only dsh has what was said in it."""
+
+# ---------------------------------------------------------------------------
+# Agents of other makers, driven over ACP (``nekopower/acp/``)
+# ---------------------------------------------------------------------------
+
+ACP_READY_SECONDS = 60.0
+"""How long an agent's process may take to answer ``initialize`` once it was
+started. Some start a server of their own first (Codex's adapter starts
+Codex), which takes a while on the first start."""
+
+ACP_REQUEST_SECONDS = 60.0
+"""How long an agent may take to open, resume or load a session, or to set
+its mode: it connects to the tools it is handed meanwhile."""
+
+ACP_CLOSE_SECONDS = 15.0
+"""How long an agent may take to close a session, and its process to end
+once its input is closed, before it is killed."""
+
+ACP_IDLE_EXIT_SECONDS = 300.0
+"""How long an agent's process is kept once all its sessions are idle; it is
+ended after that, which closes them (one is taken up again with its next
+work, where the agent can)."""
+
+ACP_STDERR_LINES_KEPT = 40
+"""How many of the last lines an agent wrote to its standard error are kept,
+for the reason given when it could not be started."""
+
+ACP_RETRY_SECONDS = 300.0
+"""How long after a kind of agent could not be made ready new commissions
+that were not given to it by name go elsewhere without trying it again."""
+
+ACP_TOOL_CALL_SECONDS = 50.0
+"""How long a call of one of the host's tools may take before the agent is
+answered that it goes on, and is sent its result as a message of its own
+once it is done. For a kind whose catalog record gives no number of its own
+(``Kind.tool_call_seconds``): agents give such a call up after a minute or
+so, and the answer has to be in before."""
+
+ACP_WORK_LIMIT_SECONDS = 4 * 3600
+"""How long one commission may be at work in an agent that does not report
+what its model requests used, before the user is asked whether it is to go
+on: the time a turn was under way and nobody was being asked anything
+(``nekopower/acp/limits.py``). Allowed, it gets as much again from there.
+Stands in for ``TASK_AGENT_USAGE_LIMIT_TOKENS``, which cannot be kept there.
+An estimate the owner set (2026-12-21), to be looked at once in use. 0 sets
+no limit."""
+
+ACP_WORK_LIMIT_MESSAGES = 60
+"""How many messages the host may send one commission in such an agent
+before the user is asked whether it is to go on; see the limit above. 0 sets
+no limit."""
+
+ACP_WORK_WIND_UP_SECONDS = 600.0
+"""How long a commission the user allowed no more has to hand over what it
+has, in the one turn it is given for that, before it is stopped."""
 
 # ---------------------------------------------------------------------------
 # Task-agent media artifacts (inline delivery & image-gen plugin contract)

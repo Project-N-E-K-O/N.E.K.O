@@ -195,7 +195,10 @@ async def test_a_call_goes_to_the_hosts_callback_of_the_session_that_made_it(tmp
     assert started["content"][0]["text"] == "started subagent agent-1"
     assert calls == [
         ("report", "s1", {"status": "blocked", "summary": "no network", "details": "tried twice", "delivery": None}),
-        ("subagent_start", "s2", {"description": "look it up", "prompt": "find the file", "name": None, "cwd": str(tmp_path / "sub")}),
+        (
+            "subagent_start", "s2",
+            {"description": "look it up", "prompt": "find the file", "name": None, "cwd": str(tmp_path / "sub"), "tool_call_id": "subagent"},
+        ),
     ]
     # The report is announced once the host took it.
     assert reports == [calls[0][2]]

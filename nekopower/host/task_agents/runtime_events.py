@@ -67,15 +67,21 @@ from .types import (
     _NonHumanNote,
     _shows_work_taken,
     _shows_run_at_work,
+    _ENDS_A_THOUGHT,
 )
 
 
 class RuntimeEventsMixin:
     # -- events -----------------------------------------------------------
 
-    async def _flush(self, session: _Session) -> None:
-        """Write buffered text and tool output as event rows."""
+    async def _flush(self, session: _Session, *, ending: bool = True) -> None:
+        """Write buffered text and tool output as event rows.
+
+        ``ending``: what the session puts out next is no text, so the reply
+        it was saying is over (``_Session.reply_id``).
+        """
         from config.nekopower_settings import TASK_AGENT_EVENT_TEXT_MAX_CHARS
+        from nekopower.host.journal.text import units
 
         rows: list[tuple[str, dict[str, Any]]] = []
         if session.text:
@@ -84,23 +90,193 @@ class RuntimeEventsMixin:
             session.text_size = 0
             for start in range(0, len(text), TASK_AGENT_EVENT_TEXT_MAX_CHARS):
                 rows.append(("text", {"text": text[start : start + TASK_AGENT_EVENT_TEXT_MAX_CHARS]}))
+        outputs: list[tuple[str, str, bool]] = []
         for call_id, parts in session.updates.items():
             text = "".join(parts)
             # Of long output the end is what shows where the tool stands.
+            shown = text[-TASK_AGENT_EVENT_TEXT_MAX_CHARS:]
+            # Where what is kept stands in all the call put out so far (for the journal).
+            before = session.output_sizes.get(call_id, 0)
+            whole = units(text)
+            session.output_sizes[call_id] = before + whole
+            session.output_pending.pop(call_id, None)
+            # Whether this piece goes into the whole as well: said in the row, which the journal
+            # goes by (one piece left out, and the whole is not whole any more).
+            kept = session.call_seqs.get(call_id) is not None and await self._may_keep(session, text)
             rows.append(
                 (
                     "tool_update",
                     {
                         "tool_call_id": call_id,
                         "tool_name": session.update_names.get(call_id, ""),
-                        "text": text[-TASK_AGENT_EVENT_TEXT_MAX_CHARS:],
+                        "text": shown,
+                        "offset": before + whole - units(shown),
+                        "kept": kept,
+                        # How much came before it: a piece whose row could not be written is missed by this.
+                        "_after": before,
                     },
                 )
             )
+            if kept:
+                # Whether it opens the whole: one that does not is added only where what came before it is.
+                outputs.append((call_id, text, before == 0))
         session.updates.clear()
         session.update_names.clear()
+        if ending:
+            session.reply_id = None
         if rows:
-            await self._ledger.append_events(session.commission_id, rows)
+            try:
+                await self._ledger.append_events(session.commission_id, rows)
+            except (Exception, asyncio.CancelledError):
+                self._forgo_wholes(session, [text for _call_id, text, _opens in outputs])
+                raise
+        for call_id, text, opens in outputs:
+            directory = await self._journal_dir(session)
+            if directory is not None:
+                self.journal_texts.put(
+                    directory, session.commission_id, session.call_seqs[call_id], "output", text, append=True, opens=opens
+                )
+
+    # -- the journal of the session (``nekopower.host.journal``) ------------
+    #
+    # Rows only the journal reads (``JOURNAL_ONLY_EVENT_TYPES``), and the whole of what a row keeps
+    # a piece of. None of it is ever given to a model, and none of it may hold up a runtime's events:
+    # a row that cannot be written leaves the journal without it.
+
+    async def _journal_row(self, session: _Session, kind: str, payload: dict[str, Any]) -> int | None:
+        """Write a row only the journal reads; its sequence number, None where it could not be written."""
+        try:
+            return await self._ledger.append_event(session.commission_id, kind, payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the journal goes without it
+            logger.warning("a row of the journal (%s) could not be written", kind, exc_info=True)
+            return None
+
+    def _journal_delta(self, session: _Session, entry: str, kind: str, offset: int, text: str) -> None:
+        """Tell whoever shows the journal a piece of text as it is said; it is on record once its row is."""
+        hub = self.journal_hub
+        if hub is None or not text or not session.session_id:
+            return
+        hub.delta(
+            {
+                "session": session.session_id, "entry": entry, "type": kind, "turn": session.turn_id,
+                "commission": session.commission_id, "offset": offset, "text": text,
+            }
+        )
+
+    async def _journal_dir(self, session: _Session) -> Any:
+        """Return where the session is kept, as the whole of a text is kept there; None where that cannot be told."""
+        known = self._journal_dirs.get(session.session_id)
+        if known is not None:
+            return known or None
+        found: Any = None
+        try:
+            row = await self._ledger.get_session(session.session_id)
+            if row is not None:
+                found = await asyncio.to_thread(self.session_dir_of, row)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - kept as a preview only
+            logger.warning("where a session is kept could not be told; long texts of it keep a preview only", exc_info=True)
+            # Not taken for an answer: asked again with the next long text.
+            return None
+        self._journal_dirs[session.session_id] = found or ""
+        return found or None
+
+    async def _may_keep(self, session: _Session, text: str) -> bool:
+        directory = await self._journal_dir(session)
+        return directory is not None and await self.journal_texts.keeps(directory, text)
+
+    def _forgo_wholes(self, session: _Session, texts: list[str]) -> None:
+        """Give back what was taken (``_may_keep``) for texts that are not written after all."""
+        directory = self._journal_dirs.get(session.session_id)
+        if directory:
+            for text in texts:
+                self.journal_texts.forgo(directory, text)
+
+    @staticmethod
+    def _journal_view(event: dict[str, Any], payload: dict[str, Any]) -> None:
+        """Put in the row of a call what the journal shows of it (``_subject``, ``_detail``, ``_steps`` of a list)."""
+        from nekopower.host.journal import kinds
+
+        name = str(event.get("tool_name") or "")
+        kind = kinds.tool_kind(name, event.get("tool_kind"))
+        args = kinds.arguments(event.get("args"))
+        capability = payload.get("capability_target")
+        subject = kinds.subject_of(kind, args, title=event.get("title"), capability=capability)
+        if subject:
+            payload["_subject"] = subject
+        detail = kinds.detail_of(kind, args, capability=capability)
+        if detail:
+            payload["_detail"] = detail
+        todos = args.get("todos")
+        if name == "todo_write" and isinstance(todos, list):
+            payload["_steps"] = [
+                {
+                    "text": str(item.get("content") or item.get("text") or "")[:1000],
+                    "status": item.get("status") if item.get("status") in ("pending", "in_progress", "completed") else "pending",
+                }
+                for item in todos[:200]
+                if isinstance(item, dict)
+            ]
+
+    async def _end_thought(self, session: _Session) -> None:
+        """Put the thought the session was having on record as over: its beginning, and the whole where it is long."""
+        from nekopower.host.journal.entries import PREVIEW_UNITS
+        from nekopower.host.journal.text import head, units
+
+        if session.thought_seq is None:
+            return
+        seq, whole = session.thought_seq, "".join(session.thought)
+        session.thought_seq, session.thought = None, []
+        shown = head(whole, PREVIEW_UNITS)
+        size = units(whole)
+        kept = size > units(shown) and await self._may_keep(session, whole)
+        try:
+            written = await self._journal_row(session, "thinking_end", {"of": seq, "text": shown, "size": size, "full": bool(kept)})
+        except asyncio.CancelledError:
+            if kept:
+                self._forgo_wholes(session, [whole])
+            raise
+        if not kept:
+            return
+        if written is None:
+            # Its row is not on record: nothing reads the whole, which is not kept.
+            self._forgo_wholes(session, [whole])
+            return
+        self.journal_texts.put(await self._journal_dir(session), session.commission_id, seq, "text", whole)
+
+    async def _journal_wholes(self, session: _Session, kind: str, event: dict[str, Any], payload: dict[str, Any]) -> list[tuple[str, str]]:
+        """Mark in the row of a call what of it is kept whole, and return that: ``(field, text)``."""
+        from config.nekopower_settings import TASK_AGENT_EVENT_TEXT_MAX_CHARS
+        from nekopower.host.journal import kinds
+        from nekopower.host.journal.entries import PREVIEW_UNITS
+        from nekopower.host.journal.text import tail, units
+
+        wholes: list[tuple[str, str]] = []
+        # Kept whole wherever its preview is cut: by what a page counts, or by what a row keeps.
+        if kind == "tool_start":
+            args = event.get("args")
+            text = args if isinstance(args, str) else json.dumps(args or {}, ensure_ascii=False, default=str)
+            cut = len(text) > TASK_AGENT_EVENT_TEXT_MAX_CHARS or units(text) > PREVIEW_UNITS
+            if len(text) > TASK_AGENT_EVENT_TEXT_MAX_CHARS:
+                # The row keeps a cut of them, which reads as no arguments: what the call is about is
+                # worked out now, while they are whole, and kept beside it.
+                self._journal_view(event, payload)
+            if cut and await self._may_keep(session, text):
+                wholes.append(("args", text))
+        elif kind == "tool_end":
+            text = str(event.get("text") or "")
+            if len(text) > TASK_AGENT_EVENT_TEXT_MAX_CHARS or units(text) > PREVIEW_UNITS:
+                if kinds.tool_kind(str(event.get("tool_name") or ""), event.get("tool_kind")) == "shell":
+                    # Of a command, what shows how it went is how its output ends.
+                    payload["_tail"] = tail(text, PREVIEW_UNITS)
+                if await self._may_keep(session, text):
+                    wholes.append(("result", text))
+        if wholes:
+            payload["_full"] = {field: units(text) for field, text in wholes}
+        return wholes
 
     @staticmethod
     def _compact(event: dict[str, Any]) -> dict[str, Any]:
@@ -114,6 +290,22 @@ class RuntimeEventsMixin:
                 compact["capability_target"] = cap_target[:256]
         for key, value in event.items():
             if key in ("type", "session_id", "_taint_tracked"):
+                continue
+            if key == "steps" and isinstance(value, list):
+                # A runtime's plan, step by step: each step cut, the list kept a list.
+                compact[key] = [
+                    {**item, "text": item["text"][:1000]} if isinstance(item, dict) and isinstance(item.get("text"), str) else item
+                    for item in value[:200]
+                ]
+                continue
+            if key == "files" and isinstance(value, list):
+                # What a call changed, file by file: each difference cut, the list kept a list.
+                compact[key] = [
+                    {**item, "patch": item["patch"][:TASK_AGENT_EVENT_TEXT_MAX_CHARS]}
+                    if isinstance(item, dict) and isinstance(item.get("patch"), str)
+                    else item
+                    for item in value[:200]
+                ]
                 continue
             if isinstance(value, (dict, list)):
                 dumped = json.dumps(value, ensure_ascii=False, default=str)
@@ -247,7 +439,7 @@ class RuntimeEventsMixin:
         if session is None:
             # Process-level messages, and events of sessions already released.
             return
-        if kind in ("text", "tool_start", "usage", "ended", "error") and not (
+        if kind in ("text", "thinking", "tool_start", "usage", "ended", "error") and not (
             kind == "error" and event.get("command") == "start" and session.refused_runtime
         ):
             session.first_output.set()
@@ -383,6 +575,15 @@ class RuntimeEventsMixin:
             # Before anything is written: a write that fails below would
             # leave a call that hands the commission back unnoticed.
             self._watch_copy(session, event)
+        if kind in _ENDS_A_THOUGHT and kind != "thinking":
+            # The session puts out something else: the thought it was having is over.
+            await self._end_thought(session)
+        if working and session.turn_id is None and not event.get("ephemeral"):
+            # The first sign of a run at work: a turn of the journal begins (before its opening is noted).
+            # Not what a side question used (``ask_ephemeral``): that is no run of its work.
+            begun = await self._journal_row(session, "turn_start", {})
+            if begun is not None:
+                session.turn_id = f"{session.commission_id}/{begun}"
         if at_work:
             session.carried = []
             if session.session_id in self._copy_news and session.carries_on_for is None:
@@ -446,21 +647,82 @@ class RuntimeEventsMixin:
                 # what the run took without word, and the session's place
                 # held. That the commission was opened is noted later.
                 logger.warning("noting that a commission was opened failed; its run's end is acted on all the same", exc_info=True)
-        if kind == "text":
+        if kind == "thinking":
             delta = str(event.get("delta") or "")
+            if event.get("begins") is True:
+                # Its runtime begins to think anew (a part of its own, or a request tried again):
+                # what it thought before is another thought.
+                await self._end_thought(session)
+            if not delta:
+                return
+            if session.text or session.updates:
+                await self._flush(session)
+            else:
+                session.reply_id = None
+            if session.thought_seq is None:
+                session.thought_seq = await self._journal_row(session, "thinking", {})
+                session.thought, session.thought_size = [], 0
+            if session.thought_seq is not None and delta:
+                from nekopower.host.journal.text import units
+
+                self._journal_delta(
+                    session, f"{session.commission_id}:{session.thought_seq}", "thinking", session.thought_size, delta
+                )
+                session.thought.append(delta)
+                session.thought_size += units(delta)
+            return
+        if kind == "text":
+            from nekopower.host.journal.text import units
+
+            delta = str(event.get("delta") or "")
+            if session.reply_id is None:
+                begun = await self._journal_row(session, "reply_start", {})
+                session.reply_id, session.reply_size = (f"{session.commission_id}:{begun}" if begun is not None else ""), 0
+            if session.reply_id:
+                self._journal_delta(session, session.reply_id, "reply", session.reply_size, delta)
+            session.reply_size += units(delta)
             session.text.append(delta)
             session.text_size += len(delta)
             if session.text_size >= TASK_AGENT_EVENT_TEXT_MAX_CHARS:
-                await self._flush(session)
+                await self._flush(session, ending=False)
             return
         if kind == "tool_update":
             call_id = str(event.get("tool_call_id") or "")
-            session.updates.setdefault(call_id, []).append(str(event.get("text") or ""))
+            piece = str(event.get("text") or "")
+            seq = session.call_seqs.get(call_id)
+            if seq is not None and piece:
+                from nekopower.host.journal.text import units
+
+                buffered = session.output_pending.get(call_id, 0)
+                self._journal_delta(
+                    session, f"{session.commission_id}:{seq}", "tool", session.output_sizes.get(call_id, 0) + buffered, piece
+                )
+                session.output_pending[call_id] = buffered + units(piece)
+            session.updates.setdefault(call_id, []).append(piece)
             session.update_names[call_id] = str(event.get("tool_name") or "")
             return
         try:
             await self._flush(session)
-            await self._ledger.append_event(session.commission_id, str(kind), self._compact(event))
+            payload = self._compact(event)
+            wholes = await self._journal_wholes(session, str(kind), event, payload)
+            try:
+                written = await self._ledger.append_event(session.commission_id, str(kind), payload)
+            except (Exception, asyncio.CancelledError):
+                self._forgo_wholes(session, [text for _field, text in wholes])
+                raise
+            call_id = str(event.get("tool_call_id") or "")
+            if kind == "tool_start" and call_id:
+                session.call_seqs[call_id] = written
+            # The whole, by the row of the call it is of (``nekopower.host.journal.fulltext``).
+            of = written if kind == "tool_start" else session.call_seqs.get(call_id)
+            for field_name, text in wholes:
+                if of is not None:
+                    self.journal_texts.put(await self._journal_dir(session), session.commission_id, of, field_name, text)
+                else:
+                    self._forgo_wholes(session, [text])
+            if kind == "tool_end":
+                session.output_sizes.pop(call_id, None)
+                session.output_pending.pop(call_id, None)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - what the event means is acted on all the same, see below
@@ -477,6 +739,8 @@ class RuntimeEventsMixin:
         elif kind in ("tool_start", "tool_end"):
             self._schedule_doing_update(session.commission_id)
         elif kind == "ended":
+            # The run is over, and with it the turn of the journal.
+            session.turn_id = None
             await self._on_ended(session, event)
         elif kind == "error":
             await self._on_error(session, event, refused)
@@ -1353,14 +1617,21 @@ class RuntimeEventsMixin:
                     raise
                 except Exception:  # noqa: BLE001 - classification note is diagnostic only
                     logger.debug("noting classified error failed", exc_info=True)
-            if session.sent == 0:
+            # A start's texts are numbered from 1, its first work (its opening, where it has
+            # one) first: a run that says it took none of them (it ended before it was sent
+            # anything: the host could not say it may be worked on, say) took nothing this start sent.
+            inputs = event.get("inputs")
+            if session.sent == 0 or (isinstance(inputs, int) and inputs == 0):
                 # Ended before its prompt was sent (the runtime process
-                # went away meanwhile): what it was to send is kept, and
-                # again once the failure is written, for what came meanwhile.
+                # went away meanwhile), or before it was taken: what it was
+                # to send is kept, and again once the failure is written,
+                # for what came meanwhile.
                 self._keep_unsent(session)
                 error = str(event.get("error") or "")
-                # Nothing of it was taken: it did not start, rather than stop.
-                await self._fail(commission_id, error or "the run failed", said="start", detail=error, free=session.free)
+                # Nothing of it was taken: it did not start, rather than stop. (Not so of a
+                # commission opened by an earlier start, which this one only went on with.)
+                said = "start" if session.sent == 0 or session.opening_sent else "run"
+                await self._fail(commission_id, error or "the run failed", said=said, detail=error, free=session.free)
                 self._keep_unsent(session)
             else:
                 # A run takes its prompt into the session's transcript before
@@ -1819,7 +2090,9 @@ class RuntimeEventsMixin:
                 await self._ledger.transition(commission_id, "queued", reason="taken up again")
             # Before its status: whoever reads that it is stuck finds on what.
             await self._ledger.append_event(
-                commission_id, "runtime_unavailable", {"wanted": stuck_on.runtime, "reason": stuck_on.reason}
+                commission_id,
+                "runtime_unavailable",
+                {"wanted": stuck_on.runtime, "reason": str(stuck_on.reason), "code": stuck_on.code},
             )
         await self._end(
             commission_id,

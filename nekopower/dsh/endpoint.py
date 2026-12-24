@@ -112,7 +112,7 @@ class LocalEndpoint:
     """Serves the model endpoint and the host's tools to the driver's dsh processes."""
 
     def __init__(
-        self, *, forwarder: ModelForwarder, tools: HostTools,
+        self, *, forwarder: ModelForwarder | None, tools: HostTools,
         device_view: DeviceView | None = None, retained_output=None, plugin_command: PluginCommand | None = None,
     ) -> None:
         self._retained_output = retained_output
@@ -360,6 +360,10 @@ class LocalEndpoint:
                     return
                 await respond_json(send, 200, view)
             elif body is not None:
+                if self._forwarder is None:
+                    # Nobody here is given a model endpoint.
+                    await respond_json(send, 404, {"error": "not found"})
+                    return
                 # A model name stands for a session of the process that asks, and of no other.
                 await self._forwarder.serve(process, body, receive, send)
             return

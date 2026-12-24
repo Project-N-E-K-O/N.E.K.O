@@ -65,6 +65,9 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        # Both sides of the 2026-12-23 chat-typing-effect main merge.
+        "2026-12-22-chat-typing-effect-names",
+        "2026-12-23-acp-work-limit-main-merge",
         "2026-12-22-chat-typing-effect-hint",
         "2026-12-22-chat-typing-effect-wave3-merge",
         # Both sides of the 2026-12-22 chat-typing-effect main merge.
@@ -76,6 +79,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         # Both sides of the 2026-12-11 chat-typing-effect main merge.
         "2026-12-09-chat-typing-combo",
         "2026-12-08-chat-typing-effect",
+        "2026-12-22-single-line-labels-leftover-text",
         "2026-12-21-male-persona-character-terms-merge",
         "2026-12-20-role-actions-card-panel-merge",
         "2026-12-20-role-action-confirmations",
@@ -979,6 +983,8 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-22-model-preview-translations-merge",
         "2026-12-22-model-save-timeout",
         "2026-12-22-model-write-confirmation",
+        "2026-12-22-model-write-confirmation-labels-merge",
+        "2026-12-23-acp-work-limit-notice",
     }
 )
 
@@ -991,7 +997,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "b2ff6d427ad7381f776f4b3d82edc73335b8aedc93664d99fa131c2350e7fcf7"
+LOCALE_KEY_SIGNATURE = "dacace5e8186826123e953e7c98d82bee381cc82b2a3cba2abc55a000f5ff114"
 
 
 _BUMP_INSTRUCTIONS = (
