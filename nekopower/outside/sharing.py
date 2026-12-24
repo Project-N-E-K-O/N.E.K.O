@@ -191,7 +191,11 @@ def _brought_on(one: Path, other: Path) -> bool:
         longer.seek(much)
         # Whole lines at a time: what another program writes meanwhile comes between two of them, and not into one.
         while (left := upto - longer.tell()) > 0:
-            _add(at_the_end, other, b"".join(longer.readlines(min(left, 1 << 20))))
+            lines = longer.readlines(min(left, 1 << 20))
+            if not lines or not lines[-1].endswith(b"\n"):
+                # It is not as long as it was a moment ago: its program made it shorter.
+                return False
+            _add(at_the_end, other, b"".join(lines))
         # Further on than that, there is something of another program's between: both are in it, and that is to be told.
         alone = at_the_end.tell() == longer.tell()
     told = one.stat()
@@ -201,28 +205,24 @@ def _brought_on(one: Path, other: Path) -> bool:
     return alone
 
 
-def _copy_in(source: Path, target: Path, result: Shared, *, again: bool = False) -> None:
-    """Have what is below ``source`` below ``target`` too, and note in ``result`` what is something else there.
+def _copy_in(source: Path, target: Path, *, again: bool = False) -> list[str]:
+    """Have what is below ``source`` below ``target`` too; returns what is something else there, by where it is below them.
 
     ``again``: this was done already, and most is as it was (a copy has the
     time of what it is a copy of).
     """
+    differing: list[str] = []
     for here, _folders, files in _walk(source):
         there = target / here.relative_to(source)
         there.mkdir(parents=True, exist_ok=True)
         for name in files:
             one, other = here / name, there / name
-            about = str(one.relative_to(source))
+            if _made_there(one, other) or filecmp.cmp(one, other, shallow=again):
+                continue
             # (Where the other one goes on from this, it has all of it.)
-            if (
-                _made_there(one, other) or filecmp.cmp(one, other, shallow=again)
-                or _brought_on(one, other) or _goes_on(other, one) is not None
-            ):
-                if about in result.differing:
-                    # It was in the middle of a line the first time.
-                    result.differing.remove(about)
-            elif about not in result.differing:
-                result.differing.append(about)
+            if not _brought_on(one, other) and _goes_on(other, one) is None:
+                differing.append(str(one.relative_to(source)))
+    return differing
 
 
 def _free(path: Path, ending: str = KEPT) -> Path:
@@ -302,7 +302,8 @@ def _share(own: Path, home: Path, folders: Sequence[str], result: Shared) -> Non
             _unlink(link)
         aside: Path | None = None
         if link.exists():
-            _copy_in(link, target, result)
+            # (What is not the same yet is looked at once more: a line may be in the middle of being written.)
+            _copy_in(link, target)
             aside = _free(link)
             # At once, or not at all: while a program has something in it open, Windows refuses.
             os.rename(link, aside)
@@ -317,7 +318,7 @@ def _share(own: Path, home: Path, folders: Sequence[str], result: Shared) -> Non
         result.made.append((link, aside, elsewhere))
         if aside is not None:
             # What was written to it while it was copied, and by whoever had something in it open.
-            _copy_in(aside, target, result, again=True)
+            result.differing.extend(_copy_in(aside, target, again=True))
             with contextlib.suppress(OSError):
                 # Goes only where there is nothing in it.
                 os.rmdir(aside)
@@ -328,7 +329,7 @@ def _share(own: Path, home: Path, folders: Sequence[str], result: Shared) -> Non
             # The host may have gone away after a folder was put aside, and before there was a link in its place.
             for left in sorted(link.parent.glob(f"{name}{KEPT}*")):
                 if left.is_dir() and not is_link(left):
-                    _copy_in(left, target, result, again=True)
+                    result.differing.extend(_copy_in(left, target, again=True))
 
 
 def _copy_those(source: Path, target: Path, sessions: Collection[str]) -> None:
@@ -341,7 +342,7 @@ def _copy_those(source: Path, target: Path, sessions: Collection[str]) -> None:
         there = target / here.relative_to(source)
         for name in [name for name in folders if is_theirs(name)]:
             folders.remove(name)
-            _copy_in(here / name, there / name, Shared())
+            _copy_in(here / name, there / name)
         for name in files:
             if is_theirs(name):
                 there.mkdir(parents=True, exist_ok=True)
@@ -410,7 +411,7 @@ def _join_again(link: Path, target: Path) -> str:
             _clear(link)
             os.rename(aside, link)
             raise
-        _copy_in(aside, target, Shared(), again=True)
+        _copy_in(aside, target, again=True)
     except OSError:
         logger.warning("a folder of sessions could not be linked again: %s", link, exc_info=True)
     return str(aside) if aside.exists() else ""

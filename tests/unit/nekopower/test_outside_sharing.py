@@ -111,11 +111,12 @@ def test_what_is_written_as_it_is_copied_is_copied_too(tmp_path, monkeypatch):
     write(home / "projects" / "a.jsonl", "1\n")
     real, times = sharing._copy_in, []
 
-    def copy(source, target, result, **more):
-        real(source, target, result, **more)
+    def copy(source, target, **more):
+        found = real(source, target, **more)
         times.append(source)
         if len(times) == 1:
             write(source / "a.jsonl", "1\n2\n")
+        return found
 
     monkeypatch.setattr(sharing, "_copy_in", copy)
     done = share(own, home, ("projects",))
@@ -277,14 +278,14 @@ def test_what_is_written_to_the_shared_one_as_it_is_copied_is_not_written_over(t
     write(home / "projects" / "s.jsonl", "1\n")
     real = sharing._copy_in
 
-    def copy(source, target, result, *, again=False):
+    def copy(source, target, *, again=False):
         if again:
             # Once it was copied, and before it is looked at again: a terminal goes on in the one that is shared now.
             with (own / "projects" / "s.jsonl").open("a", encoding="utf-8", newline="\n") as file:
                 file.write("theirs\n")
             with (source / "s.jsonl").open("a", encoding="utf-8", newline="\n") as file:
                 file.write(mine)
-        real(source, target, result, again=again)
+        return real(source, target, again=again)
 
     monkeypatch.setattr(sharing, "_copy_in", copy)
     done = share(own, home, ("projects",))
@@ -738,3 +739,68 @@ def test_half_of_a_line_is_not_brought_on(tmp_path, monkeypatch, finished):
         assert (told, done.differing) == ('{"n": 1}\n{"n": 2}\n{"n": 3}\n', [])
     else:
         assert (told, done.differing) == ('{"n": 1}\n', ["s.jsonl"])
+
+
+@pytest.mark.parametrize("left", ["1\n2\n", "1\n2\n3"])
+def test_one_that_is_made_shorter_as_it_is_brought_on_is_let_be(tmp_path, monkeypatch, left):
+    """By its own program, just then: what is waited for never comes, and an account is held for as long as this takes."""
+    from nekopower.outside import sharing
+
+    one, other = tmp_path / "mine.jsonl", tmp_path / "shared.jsonl"
+    one.write_bytes(b"1\n2\n3\n4\n")
+    other.write_bytes(b"1\n")
+    before, added = sharing._to_append, []
+
+    def opened(path):
+        added.append(path)
+        return before(path)
+
+    class Shorter:
+        """What it has is less from the first line on that is read of it."""
+
+        def __init__(self, file):
+            self.file = file
+
+        def __getattr__(self, name):
+            return getattr(self.file, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_what):
+            self.file.close()
+
+        def readlines(self, hint):
+            if one.stat().st_size > len(left):
+                at = self.file.tell()
+                with one.open("r+b") as program:
+                    program.truncate(len(left))
+                self.file.seek(at)
+            told = self.file.readlines(hint)
+            calls.append(told)
+            assert len(calls) < 5, "it goes on for ever"
+            return told
+
+    calls, open_it = [], Path.open
+
+    def opens(self, mode="r", *more, **named):
+        file = open_it(self, mode, *more, **named)
+        return Shorter(file) if self == one and mode == "rb" and added else file
+
+    monkeypatch.setattr(sharing, "_to_append", opened)
+    monkeypatch.setattr(sharing, "_goes_on", lambda *_two: added.append(None) or 2)
+    monkeypatch.setattr(Path, "open", opens)
+    assert not sharing._brought_on(one, other)
+    monkeypatch.undo()
+    # Whole lines at the most, and none that is cut off.
+    assert other.read_bytes() in (b"1\n", b"1\n2\n")
+
+
+def test_what_is_left_of_one_backup_is_told_of_though_another_has_the_same(tmp_path):
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(own / "projects" / "s.jsonl", "1\n2\n")
+    # The host went away twice, before there was a link in the place of the folder.
+    write(home / "projects.before-sharing" / "s.jsonl", "1\nanother\n")
+    write(home / "projects.before-sharing-2" / "s.jsonl", "1\n2\n")
+    assert share(own, home, ("projects",)).differing == ["s.jsonl"]
+    assert (own / "projects" / "s.jsonl").read_text(encoding="utf-8") == "1\n2\n"
