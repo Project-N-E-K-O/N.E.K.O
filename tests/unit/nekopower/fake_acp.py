@@ -28,6 +28,8 @@ the shapes the agents of the catalog take (design ``02``, section 12):
   (in its home, whatever process) says a word, then fails.
 * ``FAKE_ACP_IGNORE_CANCEL=1``: it does not stop a turn when told to.
 * ``FAKE_ACP_CANCEL_ERROR=1``: a turn it is told to stop ends in an error, not ``cancelled``.
+* ``FAKE_ACP_BEGINS_WITH=<file>``: a turn begins once that file is there (a minute at most); one
+  stopped before that is answered ``cancelled`` like any other.
 * ``FAKE_ACP_EXIT_SECONDS``: how long it takes to exit once its input ends.
 * ``FAKE_ACP_CLOSE_FAILS=1``: ``session/close`` fails, and the session stays.
 * ``FAKE_ACP_CLOSE_SECONDS``: how long ``session/close`` takes to answer; the session stays till then.
@@ -246,6 +248,11 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
     cancel.clear()
     steps = [line[1:].strip() for line in text.splitlines() if line.startswith("!")]
     steps = steps or json.loads(os.environ.get("FAKE_ACP_STEPS") or "[]")
+    begins_with = os.environ.get("FAKE_ACP_BEGINS_WITH")
+    deadline = time.monotonic() + 60
+    while begins_with and not Path(begins_with).exists() and time.monotonic() < deadline:
+        if cancel.wait(0.02):
+            return {"stopReason": "cancelled"}
     said: list[str] = []
     # It ended the turn by itself: what it said till then is kept as of any other.
     stopped = False

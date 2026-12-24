@@ -2266,7 +2266,7 @@ class NekoPowerHost:
         display = getattr(driver, "display", None)
         return {
             "name": name,
-            # What a page calls a kind of agent of another maker; the others go by their name.
+            # What a page calls a runtime of another maker; one that has none goes by its name.
             **({"display": display} if isinstance(display, str) and display else {}),
             "installed": driver is None or await asyncio.to_thread(driver.installed),
             "default": name == default,

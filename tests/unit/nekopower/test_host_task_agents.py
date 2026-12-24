@@ -1395,7 +1395,10 @@ async def test_a_closing_session_whose_runtime_went_away_is_released(hosts, tmp_
     # Given up for the quota, its session waits for its close; the runtime
     # process exits before answering, which ends the session with an error.
     paid = [True, False, True]
-    pick = lambda spec: ScriptedLLM([[say("done"), finish()]])  # noqa: E731
+    answers = asyncio.Event()
+    answers.set()
+    # (Two replies: what is said to it while it is at the first is its next turn.)
+    pick = lambda spec: ScriptedLLM([[answers.wait, say("done"), finish()], [say("done"), finish()]])  # noqa: E731
     host = _host(hosts, tmp_path, pick)
 
     async def meter(commission_id: str) -> bool:
@@ -1419,7 +1422,16 @@ async def test_a_closing_session_whose_runtime_went_away_is_released(hosts, tmp_
     await wait_status(host, first.commission_id, "failed")
     await wait_until(lambda: closes == [first.commission_id], what="the close being asked for")
     host.task_agents._notes.setdefault(first.commission_id, []).append("skip the drafts")
+    # Gone from the runtime as with its process (the in-process runtime
+    # stands in for it), without a word, and before the host hears of it:
+    # the note takes the commission up again as soon as it does, and a
+    # close that came after that would end the session opened for it.
+    runtime.core._sessions[first.commission_id]._emit_sink = lambda _event: None
+    runtime.close = close
+    await close(first.commission_id)
     assert first.commission_id in host.task_agents._sessions
+    # Taken up again by the note, it is still at it when more is said to it.
+    answers.clear()
 
     await host.task_agents._handle(
         {"type": "ended", "session_id": first.commission_id, "reason": "error", "error": "the runtime process exited"}
@@ -1427,12 +1439,9 @@ async def test_a_closing_session_whose_runtime_went_away_is_released(hosts, tmp_
 
     assert first.commission_id not in host.task_agents._sessions
     assert host.task_agents._notes.get(first.commission_id) == ["skip the drafts"]
-    # Gone from the runtime as with its process (the in-process runtime
-    # stands in for it); what it says now finds no session.
-    runtime.close = close
-    await close(first.commission_id)
     await host.task_agents.settle()
     assert await host.task_agents.tell(first.commission_id, "try again") is True
+    answers.set()
     await wait_status(host, first.commission_id, "done", timeout=10)
 
 

@@ -742,6 +742,7 @@ class Reporter:
         *,
         reason: str = "",
         report: tuple[str, dict[str, Any]] | None = None,
+        unreported: tuple[str, dict[str, Any]] | None = None,
         archive_full_result: str | None = None,
         archive_artifacts: list[dict[str, Any]] | None = None,
         preserve_archive_full_result: bool = False,
@@ -750,18 +751,21 @@ class Reporter:
         """Change a commission's status and store ``report`` in the same transaction.
 
         Same as ``Ledger.transition`` otherwise. ``report`` is what
-        ``task_result_report`` built, or None to report nothing. When the
+        ``task_result_report`` built, or None to report nothing: then
+        ``unreported`` is stored, where there is one (what ``hud_note``
+        built, of something the user is to know in any case). When the
         change is refused nothing is stored, and the sender is nudged only
         when a row was stored. Where the change brought the commission's
         task agent to a level, the report says so (``with_level_up``).
         ``archive_full_result`` and ``archive_artifacts`` are written into
         ``commission_archives`` inside the same transaction.
         """
+        told = report if report is not None else unreported
         moved = await self._ledger.transition(
             commission_id,
             status,
             reason=reason,
-            outbox=[report] if report is not None else (),
+            outbox=[told] if told is not None else (),
             leveled=with_level_up,
             archive_full_result=archive_full_result,
             archive_artifacts=archive_artifacts,
@@ -863,7 +867,15 @@ class Reporter:
         Shown once, where a front end is connected then; what it says is
         on record wherever the host keeps it, for a screen to show later.
         """
-        payload = {
+        kind, payload = self.hud_note(lanlan_name, about=about, text=text, ui_notice=ui_notice)
+        return await self._add(commission, kind, payload)
+
+    @staticmethod
+    def hud_note(
+        lanlan_name: str, *, about: str, text: str, ui_notice: dict[str, Any] | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        """Build what ``note`` stores, to be stored with something else (``transition``)."""
+        payload: dict[str, Any] = {
             "lanlan_name": lanlan_name,
             "task_id": None,
             "receipt": about,
@@ -881,7 +893,7 @@ class Reporter:
                 summary_budget=TASK_SUMMARY_MAX_TOKENS,
                 detail_budget=TASK_ERROR_MAX_TOKENS,
             )
-        return await self._add(commission, KIND_RECEIPT, payload)
+        return KIND_RECEIPT, payload
 
     async def turn_notice(
         self,

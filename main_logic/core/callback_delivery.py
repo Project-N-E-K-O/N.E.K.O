@@ -355,6 +355,23 @@ class CallbackDelivery:
         survivors = host.filter_deliverable_callbacks(callbacks)
         host.pending_agent_callbacks.extend(survivors)
 
+    def _requeue_text_tail(self, overflow: list, snapshot_ids: set[int], *, resuming: bool) -> list:
+        """Queue the deferred tail behind its restored prefix and ahead of newer cues.
+
+        Returns the prefix cues that went back to the queue. This is a method
+        because its caller is a ``finally`` with several ways out, and Nuitka
+        4.2.2 cannot compile a comprehension written directly in one.
+        """
+        host = self._host
+        restored = [cb for cb in host.pending_agent_callbacks if id(cb) in snapshot_ids]
+        if overflow or resuming:
+            # The sweep at voice start cannot see a topic hook parked here.
+            host._retract_unavailable_topic_hook_snapshots(overflow)
+            host.pending_agent_callbacks = restored + overflow + [
+                cb for cb in host.pending_agent_callbacks if id(cb) not in snapshot_ids
+            ]
+        return restored
+
     def _defer_for_input(self, callbacks: list) -> bool:
         """Onset can precede a transcript and may produce no response.done."""
         from . import proactive as bridge
@@ -796,13 +813,7 @@ class CallbackDelivery:
             # Both are older than what arrived meanwhile: a steady stream of
             # new cues must not keep pushing them back.
             _overflow = getattr(host, "_proactive_turn_overflow", None) or []
-            _restored = [cb for cb in host.pending_agent_callbacks if id(cb) in snapshot_ids]
-            if _overflow or resuming_tail:
-                # The sweep at voice start cannot see a topic hook parked here.
-                host._retract_unavailable_topic_hook_snapshots(_overflow)
-                host.pending_agent_callbacks = _restored + _overflow + [
-                    cb for cb in host.pending_agent_callbacks if id(cb) not in snapshot_ids
-                ]
+            _restored = self._requeue_text_tail(_overflow, snapshot_ids, resuming=resuming_tail)
             host._proactive_turn_overflow = []
             # A prefix that went back to the queue brings its own wake-up or
             # waits for the next event. The tail waits with it: a retry here
