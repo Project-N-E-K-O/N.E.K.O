@@ -35,7 +35,8 @@
             <BringIn :key="row.name" :row="row" :looking="looking" @look="look" />
           </template>
           <!-- Also where none of them holds: another may be signed in to again, or given a key. -->
-          <AccountList v-if="(canCome(state) || state === 'signin') && accounts.length" class="kpage__accounts" :accounts="accounts" :ways="row.accounts!" :asking="asking" @add="desk!.start('add')" @act="act" />
+          <AccountList v-if="row.accounts && (canCome(state) || state === 'signin') && accounts.length" class="kpage__accounts" :accounts="accounts" :ways="row.accounts" :asking="asking" @add="desk!.start('add')" @act="act" />
+          <p v-if="standing === 'failed' && (canCome(state) || state === 'signin')" class="kpage__unread" role="status" data-testid="accounts-unread">{{ t('kinds.account.unread') }}<button type="button" @click="again">{{ t('turn.readAgain') }}</button></p>
         </div>
         <AgencyGuide class="kpage__her" :say="say" small="(max-width: 1240px), (max-height: 700px)" />
       </div>
@@ -63,7 +64,7 @@ import type { KindAccount } from '../summon/accounts'
 import BringIn from '../summon/BringIn.vue'
 import { aboutOf } from '../summon/catalog'
 import { askOwn, checkAccount, listKinds, readKind, removeAccount } from '../summon/client'
-import { canCome, isBroken, saidOfBroken, stateOf, stateWords, toneOf, whyWords } from '../summon/kindRow'
+import { canCome, hasSignIns, isBroken, saidOfBroken, stateOf, stateWords, toneOf, whyWords } from '../summon/kindRow'
 import type { KindRow } from '../summon/kindRow'
 import { refusedWords } from '../summon/refused'
 import { useWords } from '../words'
@@ -120,7 +121,7 @@ async function makeDefault() {
 const maker = computed(() => kindOf(row.value!.name))
 const name = computed(() => maker.value.full ?? t('kind.house'))
 const state = computed(() => stateOf(row.value!))
-const { accounts, take } = useAccounts(computed(() => (row.value?.accounts ? row.value.name : null)))
+const { accounts, standing, take, again } = useAccounts(computed(() => (row.value && hasSignIns(row.value) ? row.value.name : null)))
 const desk = ref<InstanceType<typeof AccountDesk> | null>(null)
 const asking = reactive(new Set<string>())
 const refused = (error: unknown) => ElMessage.error(refusedWords(error, words, tt, te).said)
@@ -136,7 +137,8 @@ watch(accounts, async (now) => {
   const name = props.kind
   if (!row.value || !now.length) return
   const lost = now.every((each) => each.state === 'needs_login' || each.state === 'refused')
-  if (state.value === 'signin' ? !now.some((each) => each.state === 'ok' || (each.login === 'key' && each.state !== 'needs_login')) : !lost) return
+  // (Nothing of them in what was read of the kind: they could not be read then.)
+  if (row.value.accounts && (state.value === 'signin' ? !now.some((each) => each.state === 'ok' || (each.login === 'key' && each.state !== 'needs_login')) : !lost)) return
   const one = await readKind(name).catch(() => null)
   if (one && mine === restated && name === props.kind && row.value) row.value = { ...row.value, ...one }
 })
@@ -244,6 +246,10 @@ const can = computed(() => {
 .kpage__low { flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 652px) minmax(0, 1fr); column-gap: 32px; margin-top: 28px; }
 .kpage__low > div { padding-bottom: 40px; }
 .bring + .kpage__accounts { margin-top: 36px; }
+.kpage__unread { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.kpage__accounts + .kpage__unread, .bring + .kpage__unread { margin-top: 18px; }
+.kpage__unread button { margin-inline-start: 14px; padding: 0; border: 0; background: none; color: var(--nk-primary-ink); font: inherit; letter-spacing: inherit; cursor: pointer; }
+.kpage__unread button:hover { text-decoration: underline; text-underline-offset: 3px; }
 /* In the corner she stands in on every page of the agency, whatever is scrolled. */
 .kpage__her { position: sticky; bottom: 34px; align-self: end; justify-self: end; margin-inline-end: -18px; --nk-guide-pet: 178px; --nk-guide-w: 240px; --nk-guide-font: var(--nk-fs-md); }
 .kpage--console .kpage__her { margin-inline-end: 0; }

@@ -1,6 +1,7 @@
 /** The user's sign-ins in one kind (`GET /console/runtimes/{name}/accounts`), and what is said of them. */
 import { onBeforeUnmount, ref, watch } from 'vue'
 import type { Ref } from 'vue'
+import { consoleErrorCode } from '@/api/console'
 import { useNow } from '../useNow'
 import type { Words } from '../words'
 import { listAccounts } from './client'
@@ -94,7 +95,8 @@ export function useAccounts(kind: Ref<string | null>) {
     const before = changes
     const mine = ++asked
     if (!name) return
-    const answer = await listAccounts(name).catch(() => null)
+    // One that is given none says so: that is an answer.
+    const answer = await listAccounts(name).catch((error) => (consoleErrorCode(error) === 'accounts_none' ? { accounts: [], default: null } : null))
     if (gone || mine !== asked) return
     if (answer && before === changes) {
       last.value = answer.default

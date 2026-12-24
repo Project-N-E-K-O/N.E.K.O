@@ -53,6 +53,8 @@ export function stateOf(row: KindRow): KindState {
 }
 /** Those that come with us, or are ours to install; the others are programs of the user's own. */
 export const isOurs = (row: Pick<KindRow, 'name'>) => row.name === 'builtin' || row.name === 'dsh'
+/** Another maker's has sign-ins. The list has none of one whose cannot be read just then either: only the answer for it by its name tells that from being given none. */
+export const hasSignIns = (row: Pick<KindRow, 'name'>) => !isOurs(row)
 export const canCome = (state: KindState) => state === 'house' || state === 'ready' || state === 'tripped'
 /** Its program is on this computer, whether or not it can be used. */
 export const isHere = (state: KindState) => state !== 'away' && state !== 'coming'

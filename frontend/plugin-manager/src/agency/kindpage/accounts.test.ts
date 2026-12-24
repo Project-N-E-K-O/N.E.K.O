@@ -173,6 +173,19 @@ describe('where none of the sign-ins holds', () => {
     expect(at('bring-signin')).toBeNull()
     expect(at('kind-summon')).not.toBeNull()
   })
+  it('it is said where they cannot be read, and they are there once they can be', async () => {
+    const codex = ROWS.find((row) => row.name === 'codex')!
+    vi.mocked(listKinds).mockResolvedValueOnce({ default: 'builtin', runtimes: [{ ...codex, accounts: null }] })
+    vi.mocked(readKind).mockResolvedValueOnce({ ...codex, accounts: null })
+    vi.mocked(listAccounts).mockRejectedValueOnce(refusal('accounts_unreadable'))
+    await show('codex')
+    expect(at('accounts-unread')!.textContent).toContain('账号没读出来')
+    expect(line('own')).toBeNull()
+    at('accounts-unread')!.querySelector('button')!.click()
+    await settle()
+    expect(at('accounts-unread')).toBeNull()
+    expect(line('own')).not.toBeNull()
+  })
   it('what was read of the kind before the accounts changed once more is passed over', async () => {
     await show('codex')
     let slow: (read: KindRow) => void = () => {}

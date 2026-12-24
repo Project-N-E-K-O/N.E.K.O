@@ -5,7 +5,7 @@
       <KindRoster v-if="step === 'who'" :rows="rows" :model-value="chosen" @update:model-value="choose" @take="take" />
       <FamiliarForm v-else-if="step === 'what'" :model-value="form" class="summon__form" :busy="busy" :presets="presets" @fill="fill" @pick="pick" />
       <BringIn v-else :key="row.name" :row="row" :looking="looking" class="summon__form" @look="look" />
-      <KindStage v-if="step === 'who'" :key="row.name" :row="row" :accounts="accounts" :account="account" :standing="row.accounts ? standing : 'there'" @again="again" @update:account="account = $event" @take="take" @more="router.push({ name: 'AgencyKind', params: { kind: row.name }, query: hand ? { hand: hand.session } : {} })" />
+      <KindStage v-if="step === 'who'" :key="row.name" :row="row" :accounts="accounts" :account="account" :standing="hasSignIns(row) ? standing : 'there'" @again="reread" @update:account="account = $event" @take="take" @more="router.push({ name: 'AgencyKind', params: { kind: row.name }, query: hand ? { hand: hand.session } : {} })" />
       <section v-else class="summon__one">
         <KindFigure :kind="row.name" :state="state" />
         <h2 :class="{ 'is-latin': kind.full }">{{ kind.full ?? t('kind.house') }}</h2>
@@ -44,7 +44,7 @@ import { askOwn, listKinds, readKind } from './client'
 import FamiliarForm from './FamiliarForm.vue'
 import KindRoster from './KindRoster.vue'
 import KindStage from './KindStage.vue'
-import { canCome, isBroken, saidOfBroken, stateOf } from './kindRow'
+import { canCome, hasSignIns, isBroken, saidOfBroken, stateOf } from './kindRow'
 import type { KindRow } from './kindRow'
 import { refusedWords } from './refused'
 import SummonHead from './SummonHead.vue'
@@ -66,7 +66,7 @@ const form = reactive({ about: hand?.text ?? '', name: '', title: '', preset: 'g
 const row = computed(() => rows.value.find((each) => each.name === chosen.value) ?? rows.value[0])
 const kind = computed(() => kindOf(row.value?.name ?? 'builtin'))
 const state = computed(() => (row.value ? stateOf(row.value) : 'house'))
-const { accounts: listed, last, standing, again } = useAccounts(computed(() => (row.value?.accounts ? row.value.name : null)))
+const { accounts: listed, last, standing, again } = useAccounts(computed(() => (row.value && hasSignIns(row.value) ? row.value.name : null)))
 const now = useNow()
 /** Which one that was, until it is full again. */
 const spent = computed(() => (hand?.spent && row.value?.name === hand.kind && !(hand.spent.at !== null && hand.spent.at <= now.value) ? hand.spent : null))
@@ -86,13 +86,18 @@ const choose = (name: string) => { chosen.value = name }
 /** It had to be asked to come first: that was the second step then. */
 const brought = ref(false)
 /** With which sign-in is not settled: they are not read yet, or not one of them can be worked with now. The host would take the one used last, which nobody chose. */
-const unsettled = computed(() => canCome(state.value) && Boolean(row.value?.accounts) && (standing.value !== 'there' || (accounts.value.length > 0 && !accounts.value.some(usable))))
+const unsettled = computed(() => canCome(state.value) && Boolean(row.value && hasSignIns(row.value)) && (standing.value !== 'there' || (accounts.value.length > 0 && !accounts.value.some(usable))))
 function take() {
   if (unsettled.value && standing.value !== 'reading') return void (step.value = 'who')
   step.value = canCome(state.value) ? 'what' : 'bring'
   brought.value = step.value === 'bring'
   trouble.value = ''
   if (brought.value) void look()
+}
+/** Where the list had nothing of them either, how the kind stands is read with them. */
+function reread() {
+  again()
+  if (!row.value!.accounts) void look()
 }
 const looking = ref(false)
 /** Looked at anew by its name: the list may be half a minute old, and says nothing of how it is installed. Once it is there, on to what it comes for. */
