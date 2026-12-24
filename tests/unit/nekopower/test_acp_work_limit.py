@@ -147,27 +147,34 @@ async def test_what_a_commission_took_is_handed_back_with_it_and_to_no_other(hos
     await let_go(host)
 
 
-async def test_what_a_commission_took_is_put_down_though_the_ledger_takes_it_only_at_the_second_try(hosts, tmp_path, monkeypatch) -> None:
-    """The session may be over with it: no later word makes up for one that is lost."""
+@pytest.mark.parametrize(("kind", "first", "then"), [
+    ("work", {"seconds": 60.0, "messages": 3}, {"seconds": 90.0, "messages": 9}),
+    ("context", {"used": 3000, "window": 200_000}, {"used": 9000, "window": 200_000}),
+], ids=["work", "context"])
+async def test_what_a_runtime_tells_of_itself_is_put_down_though_the_ledger_takes_it_only_at_the_second_try(
+    hosts, tmp_path, monkeypatch, kind: str, first: dict[str, Any], then: dict[str, Any],
+) -> None:
+    """The session may be over with it, or it stays as it is: no later word makes up for one that is lost."""
     from config import nekopower_settings
 
     monkeypatch.setattr(nekopower_settings, "REST_LOOK_RETRY_DELAYS", (0.01, 0.01))
     host, commission_id, session_id, release = await _at_work(hosts, tmp_path)
     append, tries = host.ledger.append_event, []
 
-    async def locked_once(of: str, kind: str, payload: Any = None) -> int:
-        if kind == "work":
+    async def locked_once(of: str, row: str, payload: Any = None) -> int:
+        if row == kind:
             tries.append(payload)
-            if len(tries) == 1 or payload["messages"] == 9:
+            if len(tries) == 1 or payload == then:
                 raise RuntimeError("database is locked")
-        return await append(of, kind, payload)
+        return await append(of, row, payload)
 
     monkeypatch.setattr(host.ledger, "append_event", locked_once)
-    host.task_agents._on_runtime_event({"type": "work", "session_id": session_id, "seq": 7, "seconds": 60.0, "messages": 3})
-    # One that cannot be put down at all is let go of: what the commission took before stands, and it goes on.
-    host.task_agents._on_runtime_event({"type": "work", "session_id": session_id, "seq": 8, "seconds": 90.0, "messages": 9})
+    host.task_agents._on_runtime_event({"type": kind, "session_id": session_id, "seq": 7, **first})
+    # One that cannot be put down at all is let go of: what was told before stands, and the commission goes on.
+    host.task_agents._on_runtime_event({"type": kind, "session_id": session_id, "seq": 8, **then})
     await host.task_agents.settle()
-    assert await host.ledger.last_event_of(commission_id, "work") == {"seconds": 60.0, "messages": 3} and len(tries) == 5
+    of = commission_id if kind == "work" else f"{SESSION_ROWS_PREFIX}{session_id}"
+    assert await host.ledger.last_event_of(of, kind) == first and len(tries) == 5
     release.set()
     await wait_status(host, commission_id, "done")
     await let_go(host)

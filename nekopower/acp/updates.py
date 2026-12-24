@@ -59,6 +59,8 @@ _TOOL_TEXT_MAX_CHARS = 20_000
 # them takes too long for the loop it is done on (difflib slows down quickly with many like lines).
 _DIFF_MAX_CHARS = 400_000
 _DIFF_MAX_LINES = 4_000
+# More tokens than any context has: whatever says so is wrong.
+_CONTEXT_MOST = 1_000_000_000
 _PLAN_STATUSES = frozenset({"pending", "in_progress", "completed"})
 
 
@@ -207,10 +209,11 @@ def context_of(update: Mapping[str, Any]) -> tuple[int, int] | None:
     """Return how much of its context a session uses, and how much there is, from a ``usage_update``; None where that is not said.
 
     Nothing used is taken for not said: a session that is at work has used
-    some, and a page shows no 0 for what is not known.
+    some, and a page shows no 0 for what is not known. Nor is a number that
+    no context has.
     """
     used, size = update.get("used"), update.get("size")
-    if type(used) is not int or type(size) is not int or used <= 0 or size <= 0:
+    if type(used) is not int or type(size) is not int or not 0 < used <= _CONTEXT_MOST or not 0 < size <= _CONTEXT_MOST:
         return None
     return used, size
 

@@ -974,9 +974,9 @@ async def test_what_a_commission_took_is_not_told_of_another_session_that_has_it
 async def test_how_full_the_context_is_is_told_a_hundredth_at_a_time_and_as_it_is_once_the_turn_is_over(tmp_path: Path, agent) -> None:
     driver = agent()
     await driver.started(make_spec(tmp_path))
-    said = [(20_000, 200_000), (20_000, 200_000), (21_999, 200_000), (22_000, 200_000), (0, 200_000), (22_100, 200_000), (9_000, 200_000), (9_500, 200_000)]
+    said = [(20_000, 200_000), (20_000, 200_000), (21_999, 200_000), (22_000, 200_000), (0, 200_000), (10**400, 200_000), (5, 10**12), (22_100, 200_000), (9_000, 200_000), (9_500, 200_000)]
     await driver.run("s1", "\n".join(f"!usage {used} {size}" for used, size in said))
-    # Nothing used is taken for not said. The last is told as the turn ends.
+    # Nothing used is taken for not said, and so is what no context has. The last is told as the turn ends.
     told = [(event["used"], event["window"]) for event in driver.events.of("context")]
     assert told == [(20_000, 200_000), (22_000, 200_000), (9_000, 200_000), (9_500, 200_000)]
     # Another model's window is told at once; the same as before is not told again.
