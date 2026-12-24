@@ -405,8 +405,9 @@ async def test_a_kind_that_says_only_how_full_its_context_is_has_that_number_and
         commissions=[
             {"id": "c1", "session_id": "s-c", "runtime": "codex", "status": "done", "updated_at": NOW},
             {"id": "c2", "session_id": "s-c", "runtime": "codex", "status": "working", "updated_at": NOW - 60},
-            # Any number of others may wait for their turn since: nothing was said for them yet.
+            # Any number of others may wait for their turn since, or have ended before the agent was at them: nothing was said for those.
             *({"id": f"q{at}", "session_id": "s-c", "status": "queued", "started_at": None, "updated_at": NOW + at} for at in range(25)),
+            *({"id": f"f{at}", "session_id": "s-c", "runtime": "codex", "status": "failed", "updated_at": NOW + at} for at in range(25)),
         ],
         rows=[
             ("c1", NOW - 90, "context", {"used": 200_000, "window": 258_400}),
@@ -421,9 +422,18 @@ async def test_a_kind_that_says_only_how_full_its_context_is_has_that_number_and
     # What it is made of is not known, and it made no request that is known of.
     assert await _board(ledger).context_parts("s-c") == {"parts": None, "estimated": False}
     week = await _board(ledger).overview()
-    (codex,) = week["kinds"]
+    codex = next(kind for kind in week["kinds"] if kind["kind"] == "codex")
     assert (codex["kind"], codex["reports"], codex["requests"], codex["tokens"], codex["cost"]) == ("codex", "context", None, None, None)
     assert week["total"]["requests"] == 0 and (await _board(ledger).requests())["requests"] == []
+
+
+async def test_a_kind_whose_requests_are_counted_is_not_searched_for_what_it_never_says(ledger, monkeypatch):
+    """It would be looked for in every row of its latest commissions, each time the numbers are read."""
+    from nekopower.host import usage_board
+
+    await _a_week(ledger)
+    monkeypatch.setattr(usage_board, "_context_told", lambda *_: pytest.fail("looked for"))
+    assert (await _board(ledger).meter("s-a"))["speed"] is not None
 
 
 async def test_a_kind_that_has_said_nothing_yet_has_no_numbers_at_all(ledger):

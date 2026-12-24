@@ -222,12 +222,13 @@ class UsageBoard:
         kind = session.runtime or (latest.runtime if latest is not None else None) or session.wanted_runtime or RUNTIME_BUILTIN
         can = recorded_capabilities(kind)
         now = self._clock()
-        rows = await self._ledger.read(lambda conn: _of_session(conn, session_id, latest.id if latest else None, now))
+        counted = can.usage == "full"
+        rows = await self._ledger.read(lambda conn: _of_session(conn, session_id, latest.id if latest else None, now, counted))
         told: dict[str, Any] = {
             "kind": kind, "reports": can.usage, "context": None, "speed": None, "allowance": None,
             "helpers": rows["helpers"],
         }
-        if can.usage != "full":
+        if not counted:
             told["context"] = rows["context"]
         else:
             told["context"] = await self._context(session, latest, can, rows["last"])
@@ -351,8 +352,13 @@ class UsageBoard:
 # -- read off the event loop, on a connection that only reads ----------------
 
 
-def _of_session(conn: sqlite3.Connection, session_id: str, commission_id: str | None, now: float) -> dict[str, Any]:
-    """The latest requests of a session, how its latest turn went, and the task agents its commission started."""
+def _of_session(conn: sqlite3.Connection, session_id: str, commission_id: str | None, now: float, counted: bool) -> dict[str, Any]:
+    """The latest requests of a session, how its latest turn went, and the task agents its commission started.
+
+    Of a kind whose requests are not told one by one (``counted``), how full its context is in place of the first two.
+    """
+    if not counted:
+        return {"context": _context_told(conn, session_id), "helpers": _helpers(conn, commission_id) if commission_id else []}
     recent = _recent(conn, session_id)
     turn = _latest_turn(conn, session_id, now)
     speed = None
@@ -381,7 +387,6 @@ def _of_session(conn: sqlite3.Connection, session_id: str, commission_id: str | 
         }
     return {
         "last": recent[-1][1] if recent else None,
-        "context": _context_told(conn, session_id),
         "speed": speed,
         "helpers": _helpers(conn, commission_id) if commission_id else [],
     }
@@ -393,11 +398,16 @@ def _context_told(conn: sqlite3.Connection, session_id: str) -> dict[str, Any] |
     It says no more than that: not when it sums up, nor what a request found in its cache.
     """
     latest = None
-    # Those never begun come last: nothing was said for them, and any number may have been queued since.
+    # How many are looked at once one has said it: the latest that changed is not always the last it was said for.
+    # (Before that, all of them: any number may have ended before the agent was at them.)
+    left = _COMMISSIONS_LOOKED_AT
     for row in conn.execute(
-        "SELECT id FROM commissions WHERE session_id = ? ORDER BY started_at IS NULL, updated_at DESC LIMIT ?",
-        (session_id, _COMMISSIONS_LOOKED_AT),
+        "SELECT id FROM commissions WHERE session_id = ? AND started_at IS NOT NULL ORDER BY updated_at DESC", (session_id,)
     ).fetchall():
+        if latest is not None:
+            left -= 1
+            if left < 0:
+                break
         said = conn.execute(
             "SELECT rowid, payload FROM events WHERE commission_id = ? AND type = 'context' ORDER BY seq DESC LIMIT 1", (row["id"],)
         ).fetchone()
