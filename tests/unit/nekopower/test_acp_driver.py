@@ -323,7 +323,13 @@ async def test_an_agent_that_asks_whether_it_may_has_begun_to_act(tmp_path: Path
     (_CALLS.format(kind="tool_call_update", id="on", status="in_progress"), []),
     (_CALLS.format(kind="tool_call_update", id="on", status="completed"), []),
     (_CALLS.format(kind="tool_call_update", id="over", status="completed"), []),
-], ids=["no-sign", "words", "a-thought", "a-call", "a-call-that-is-over", "a-call-begun-by-an-update", "a-call-told-of-as-it-ends", "a-call-by-an-old-id", "goes-on", "ends-late", "ended-twice"])
+    # Told of more than once, too.
+    (_CALLS.format(kind="tool_call_update", id="on", status="in_progress") * 2, []),
+    (_CALLS.format(kind="tool_call_update", id="on", status="in_progress")
+     + _CALLS.format(kind="tool_call_update", id="on", status="completed"), []),
+    (_CALLS.format(kind="tool_call_update", id="over", status="completed") * 2, []),
+], ids=["no-sign", "words", "a-thought", "a-call", "a-call-that-is-over", "a-call-begun-by-an-update", "a-call-told-of-as-it-ends", "a-call-by-an-old-id", "goes-on", "ends-late", "ended-twice",
+    "goes-on-and-on", "goes-on-and-ends", "ended-three-times"])
 async def test_a_failed_run_says_which_texts_the_agent_had_begun_to_act_on(
     tmp_path: Path, agent, begins: str, worked_on: list[int], goes: str,
 ) -> None:

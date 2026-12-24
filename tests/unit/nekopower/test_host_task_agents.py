@@ -4433,6 +4433,35 @@ async def test_what_was_said_before_a_redirect_is_not_told_again_once_that_was_t
     assert not ({"one", "the other way", "a third way"} - set(told)) & set(said.split("\n\n"))
 
 
+async def test_what_is_said_one_after_the_other_as_what_it_started_is_ended_keeps_its_order(hosts, tmp_path, monkeypatch):
+    host, runtimes = _recording_host(hosts, tmp_path)
+    commission, runtime = await _started(host, runtimes)
+    agents = host.task_agents
+    end_others, failed, said = agents._end_what_it_started, asyncio.Event(), asyncio.Event()
+
+    async def slow(commission_id: str) -> None:
+        failed.set()
+        await said.wait()
+        await end_others(commission_id)
+
+    monkeypatch.setattr(agents, "_end_what_it_started", slow)
+    runtime.say(commission.id, "taken", inputs=1)
+    assert await agents.tell(commission.id, "keep the logo")
+    before = len(runtime.sent)
+    runtime.say(commission.id, "ended", reason="error", error="the model cannot be reached", inputs=2)
+    await asyncio.wait_for(failed.wait(), 10)
+    # Taken up again by the first, and joined by the second, before its old session is on its way out.
+    for text in ("use blue", "no, use red"):
+        assert await agents.tell(commission.id, text)
+    said.set()
+    await wait_until(lambda: len(runtime.sent) > before, what="the commission being taken up again")
+    await agents.settle()
+
+    assert "\n\n".join(text for _kind, _session, text in runtime.sent[before:]).endswith(
+        "keep the logo\n\nuse blue\n\nno, use red"
+    )
+
+
 async def test_what_is_said_one_after_the_other_as_a_failed_session_closes_keeps_its_order(hosts, tmp_path, monkeypatch):
     host, runtimes = _recording_host(hosts, tmp_path)
     commission, runtime = await _started(host, runtimes)

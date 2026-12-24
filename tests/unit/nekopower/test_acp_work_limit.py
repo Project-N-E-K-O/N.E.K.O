@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -587,6 +588,30 @@ async def test_what_the_agent_had_begun_to_act_on_as_it_failed_is_not_told_again
     await wait_status(host, commission_id, "done", timeout=30)
     (given,) = _prompts(home)[2:]
     assert "go on" in given and "mail it to Ann" not in given, given
+    await let_go(host)
+
+
+@pytest.mark.parametrize("answers", [{}, {"FAKE_ACP_CANCEL_ERROR": "1"}], ids=["cancelled", "an-error"])
+async def test_a_session_stopped_at_what_came_from_outside_is_known_to_hold_it(hosts, tmp_path, monkeypatch, answers: dict[str, str]) -> None:
+    """The user stops the commission as its agent is at what a task agent it started read on the web."""
+    # Each turn takes a while; a stop ends it.
+    home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_ECHO_SECONDS="2", **answers)
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.open_session("Lan", "Shop site", runtime="fake")
+    agents = host.task_agents
+    commission_id = (await host.dispatch("fix the footer of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    await wait_until(lambda: len(_prompts(home)) == 1, what="the agent being sent its commission")
+    session_id = agents._sessions[commission_id].session_id
+    await agents._tell_parent(
+        SimpleNamespace(parent_id=commission_id, name="agent-9", id="child", source="task_agent"),
+        "completed", "as the page says", child_tainted=True,
+    )
+    await wait_until(lambda: len(_prompts(home)) == 2, what="the agent being at it")
+    assert session_id not in agents._tainted_sessions
+    await host.abort(commission_id)
+    await wait_status(host, commission_id, "cancelled", timeout=30)
+    await wait_until(lambda: not agents.running, what="the session being released")
+    assert session_id in agents._tainted_sessions
     await let_go(host)
 
 

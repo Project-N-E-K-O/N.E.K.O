@@ -331,7 +331,8 @@ class AcpSession:
     stopped_upto: int = 0
     # The calls whose end was told in the turn under way: what they say after that is not heard.
     ended_calls: set[str] = field(default_factory=set)
-    # The calls told of in the turns before: one may go on beside the turn under way, and is no sign of work on that.
+    # The calls told of in the turns before, and not begun anew since: one may go on beside the turn
+    # under way, and is no sign of work on that, however often it is told of.
     past_calls: set[str] = field(default_factory=set)
     # Set while the session waits between turns for results it was told come later (``_await_late``):
     # stopping or closing it ends the wait.
@@ -858,8 +859,8 @@ class AcpRuntime:
 
     @staticmethod
     def _of_an_earlier_turn(session: AcpSession, call_id: str) -> bool:
-        """Whether a call was told of in a turn that is over, and not in the one under way."""
-        return call_id in session.past_calls and call_id not in session.calls and call_id not in session.ended_calls
+        """Whether a call was begun in a turn that is over, and not in the one under way."""
+        return call_id in session.past_calls
 
     @staticmethod
     def _worked_on(session: AcpSession) -> list[int]:
@@ -1106,10 +1107,13 @@ class AcpRuntime:
         kind = update.get("sessionUpdate")
         if kind in _AT_WORK:
             self._heard(session)
-        elif kind == "tool_call" or kind == "tool_call_update" and not self._of_an_earlier_turn(
-            session, str(update.get("toolCallId") or "")
-        ):
-            self._heard(session, acts=True)
+        elif kind in ("tool_call", "tool_call_update"):
+            call_id = str(update.get("toolCallId") or "")
+            if kind == "tool_call":
+                # A call that begins now, though its id may have been another's in a turn before.
+                session.past_calls.discard(call_id)
+            if not self._of_an_earlier_turn(session, call_id):
+                self._heard(session, acts=True)
         if kind == "agent_message_chunk":
             text = updates.chunk_text(update)
             if not text:
