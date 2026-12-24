@@ -145,7 +145,7 @@ const messages: AgencyMessages = {
       runtime_node_too_old: 'このパソコンの Node.js が古すぎて動きません',
       account_needs_login: 'アカウントの再ログインが必要です',
       account_gone: '使っていたアカウントが削除されました',
-      account_quota: 'アカウントを使い切りました',
+      account_quota: 'アカウントの利用枠を使い切りました',
     },
   },
   notice: {

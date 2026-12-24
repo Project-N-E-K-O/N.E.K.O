@@ -153,7 +153,7 @@ const messages = {
       runtime_node_too_old: 'Node.js on this computer is too old for it',
       account_needs_login: 'Its account has to be signed in to again',
       account_gone: 'Its account was removed',
-      account_quota: 'Its account is used up',
+      account_quota: 'Its account has no quota left',
     },
   },
   notice: {

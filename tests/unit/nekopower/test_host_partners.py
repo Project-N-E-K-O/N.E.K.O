@@ -399,8 +399,10 @@ async def test_parts_handed_out_at_once_wait_for_one_answer_of_the_user(at: Desk
     await wait_until(lambda: len(at.asked) == 2, what="the user being asked")
     await asyncio.sleep(0.05)
     held.set()
-    assert [answer["name"] for answer in await asyncio.gather(*parts)] == ["agent-1", "agent-2"] and len(at.asked) == 2
+    names = [answer["name"] for answer in await asyncio.gather(*parts)]
     await at.json("POST", f"/commissions/{other}/stop")
+    # (Which of the two is filed first is as it comes.)
+    assert sorted(names) == ["agent-1", "agent-2"] and len(at.asked) == 2
 
 
 @pytest.mark.parametrize(("more", "why"), [

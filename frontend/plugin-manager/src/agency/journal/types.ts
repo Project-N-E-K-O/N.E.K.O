@@ -23,8 +23,8 @@ export interface SessionCommission {
   /** As the ledger has it: `queued`, `working`, `waiting_user`, `done`, `blocked`, `failed`, `cancelled`; or `resting`. */
   status: string
   started_at: number | null
-  /** It names a kind of familiar that cannot be started: the kind, and why. Null otherwise. */
-  stuck_on_runtime?: { wanted: string; code?: string | null; reason: string } | null
+  /** It names a kind of familiar that cannot be started: the kind, and why. Null otherwise. Of an account (`account_…`), whether the house can take it over is said by `builtin`. */
+  stuck_on_runtime?: { wanted: string; code?: string | null; reason: string; builtin?: boolean } | null
 }
 
 export interface SessionRow {

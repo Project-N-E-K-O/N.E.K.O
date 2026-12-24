@@ -70,17 +70,18 @@ const stuck = computed(() => {
 /** Why, in the page's own words where it has some; what the host wrote is for people who know its names. */
 const whyOf = (code: string | null | undefined, reason: string) => (code && has(`trouble.why.${code}`) ? t(`trouble.why.${code}`) : notTakenUp(code) || reason)
 const words = computed(() => props.view.briefs[props.view.briefs.length - 1]?.text.trim() ?? '')
-/** Its sign-in stands in the way: it goes on once the user has seen to that. (With one that was removed it never does: the house may take it.) */
-const ofAccount = computed(() => stuck.value?.code === 'account_needs_login' || stuck.value?.code === 'account_quota')
+/** Its sign-in stands in the way: it goes on once the user has seen to that. With one that was removed it never does, and the house takes it where it can. */
+const ofAccount = computed(() => Boolean(stuck.value?.code?.startsWith('account_')) && !(stuck.value?.code === 'account_gone' && stuck.value.builtin))
 const trouble = computed(() => {
   if (stuck.value && !ofAccount.value) {
     const kind = kindOf(stuck.value.wanted).full ?? t('kind.house')
     return { kind: 'stuck', what: t('trouble.stuck', { kind }), why: whyOf(stuck.value.code, stuck.value.reason), how: t('trouble.stuckHow', { kind }), act: t('trouble.useHouse') }
   }
   const end = stuck.value ? 'blocked' : props.view.end
-  const why = stuck.value ? whyOf(stuck.value.code, stuck.value.reason) : whyOf(props.view.code, props.view.reason)
-  // Without words it was told there is nothing to try again with.
-  const again = words.value ? t('trouble.again') : ''
+  const { code, reason } = stuck.value ?? props.view
+  const why = whyOf(code, reason)
+  // Without words it was told there is nothing to try again with, and without its account it cannot.
+  const again = words.value && code !== 'account_gone' ? t('trouble.again') : ''
   if (end === 'failed') return { kind: 'failed', what: t('trouble.failed'), why, how: '', act: again }
   if (end === 'blocked') return { kind: 'blocked', what: t('trouble.blocked'), why, how: '', act: again }
   if (end === 'stopped') return { kind: 'stopped', what: t('trouble.stopped'), why: '', how: '', act: '' }

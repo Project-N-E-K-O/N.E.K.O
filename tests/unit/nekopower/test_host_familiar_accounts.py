@@ -193,8 +193,21 @@ async def test_a_session_whose_account_was_removed_is_stuck_and_says_so_and_goes
     commission = await _worked(host, session_id, "blocked")
     stuck = await host.task_agents.stuck_on_runtime(commission)
     assert (stuck["wanted"], stuck["code"], stuck["account"]) == ("fake", "account_gone", {"id": one, "name": ""})
-    # What is on record was said there: the built-in runtime does not take it over.
+    # What is on record was said there: the built-in runtime does not take it over, and is not offered to.
     assert (await host.ledger.get_session(session_id)).runtime == "fake"
+    assert stuck["builtin"] is False and await host.task_agents.give_to_builtin(commission.id) is False
+
+
+async def test_one_that_never_began_with_the_account_that_was_removed_may_be_taken_over(at) -> None:
+    host, client, _driver = at
+    one = await _with_key(client, "key-one")
+    session_id = await _familiar(client, "Shop site", account=one)
+    await _json(client.delete(f"/console/runtimes/fake/accounts/{one}"))
+    commission = await _worked(host, session_id, "blocked")
+    stuck = await host.task_agents.stuck_on_runtime(commission)
+    assert (stuck["code"], stuck["builtin"]) == ("account_gone", True)
+    assert await host.task_agents.give_to_builtin(commission.id) is True
+    assert (await wait_status(host, commission.id, "done", timeout=30)).runtime == "builtin"
 
 
 async def test_a_commission_that_runs_out_of_quota_is_stuck_till_the_user_sees_to_it(at) -> None:
