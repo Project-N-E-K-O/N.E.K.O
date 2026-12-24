@@ -336,19 +336,28 @@ def _install_stalling_transport(
 ) -> list[str]:
     """Answer normally, except requests under ``stall_prefix`` never answer.
 
-    The stalled request waits on an Event nobody sets, and MockTransport
-    applies no per-request timeout, so only the service's own limits can end
-    the wait. Tests built on this assert state and order, never elapsed time.
+    MockTransport applies no per-request timeout, so only the service's own
+    limits can end the stalled request. Those limits run on loop time, which
+    from here on moves only while a request is stalled: a slow first render
+    (cold imports, tokenizer load) or a frozen CI machine uses up none of the
+    deadline. Tests built on this assert state and order, never elapsed time.
     """
     httpx_module = load_httpx()
     real_client = httpx_module.AsyncClient
     paths: list[str] = []
-    never = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
 
     async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal now
         paths.append(request.url.path)
         if request.url.path.startswith(stall_prefix):
-            await never.wait()
+            gives_up_at = now + 60.0
+            while now < gives_up_at:
+                now += 0.01
+                await asyncio.sleep(0)
+            raise AssertionError("the service never ended the stalled request")
         if request.url.path.startswith("/query_memory/"):
             return httpx.Response(200, json={"results": [_hit("Likes green tea")]})
         return httpx.Response(200, json={"effective_language": "zh"})

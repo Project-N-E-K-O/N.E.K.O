@@ -5843,7 +5843,7 @@
                     "headless_browser": "use the headless browser",
                     "browser_reopen": "open the browser again (the one that was open has been closed)",
                     "space_command": "run the command {{detail}}, which touches the familiars' long-term memory files",
-                    "dsh_plugin_add": "run the command {{detail}}, which lets dsh load a plugin: it runs inside dsh with all its rights, no sandbox",
+                    "dsh_plugin_add": "run the command {{detail}}, which lets DSH load a plugin: it runs inside DSH with all its rights, no sandbox",
                     "managed_delivery_arguments": "send task input {{detail}}",
                     "managed_delivery_result": "deliver a task result {{detail}}",
                     "managed_delivery_value": "deliver a result to the program {{detail}}",
@@ -5954,6 +5954,7 @@
             "lowDiskProject": "Only {{free}} is left on the disk {{disk}}, so the projects on it take no new tasks and run no scheduled ones for now. They go on once {{needed}} is free on that disk.",
             "modelWindowReminder": "The model \"{{model}}\" takes less context than the {{was}} tokens it was counted with, so NekoPower now counts with {{window}} tokens for it by itself. You will need to set this model's context length yourself later; there is no screen for changing that number yet.",
             "usageLimitStopped": "This task reached the usage limit set for one task ({{used}} tokens used) and the user did not allow more, so it was stopped. The familiar did not hand a result over in the few steps it was left for that; how far it got is in its earlier reports and in the files it left.",
+            "refusedStopped": "“{{title}}” stopped before it was finished: {{turns}} times in a row, what the familiar tried to do was not allowed, and it could not go on. How far it got is in its earlier reports and in the files it left. To go on with it, tell it to do it another way, or allow what it needs and tell it to continue.",
             "workLimitStopped": "This task reached the limit of time or of messages set for one task and the user did not allow more, so it was stopped. The familiar did not hand a result over in the one turn it was left for that; how far it got is in its earlier reports and in the files it left.",
             "taskFailed": {
                 "start": "The familiar could not start on it.",

@@ -77,6 +77,8 @@ class DshDriver:
     """The installation belongs to the host. Runtime instances belong to Runtimes."""
 
     name = RUNTIME_DSH
+    # What a page calls it, as its maker writes it (the same as ``frontend/plugin-manager/src/agency/kinds.ts``).
+    display = "DeepSeek Harness"
     capabilities = CAPABILITIES
 
     def __init__(

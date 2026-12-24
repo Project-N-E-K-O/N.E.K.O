@@ -956,4 +956,4 @@ def start_directory(home: Path) -> Path:
         except OSError:
             continue
         return candidate
-    raise DshUnavailable("dsh has to be started from a directory on drive C:, and none could be made")
+    raise DshUnavailable("DSH has to be started from a directory on drive C:, and none could be made")

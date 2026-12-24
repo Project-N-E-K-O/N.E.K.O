@@ -189,7 +189,7 @@ class DshInstallation:
         """Blocking: return what a dsh process is started with; raises ``DshUnavailable``."""
         executable = self._executable()
         if executable is None:
-            raise DshUnavailable("dsh is not installed")
+            raise DshUnavailable("DSH is not installed")
         home = self.home()
         home.mkdir(parents=True, exist_ok=True)
         from nekopower.dsh.plugin_command import write_command
@@ -303,7 +303,7 @@ class DshInstallation:
             # Both may read files (the system's version, the storage settings).
             tag = await asyncio.to_thread(platform_tag)
             if tag is None:
-                raise DshUnavailable("dsh is not released for this platform")
+                raise DshUnavailable("DSH is not released for this platform")
             root = await asyncio.to_thread(self.root)
             wheel = DSH_WHEELS[tag]
             # From here on it counts as downloading, till the ``finally`` below.
@@ -325,7 +325,7 @@ class DshInstallation:
                 raise
             except Exception as exc:  # noqa: BLE001 - told to whoever asked, with the reason
                 self._last_error = f"{type(exc).__name__}: {exc}"
-                raise DshUnavailable(f"dsh could not be installed: {self._last_error}") from exc
+                raise DshUnavailable(f"DSH could not be installed: {self._last_error}") from exc
             finally:
                 self._progress = None
                 await to_thread_through_cancellation(_remove, archive)

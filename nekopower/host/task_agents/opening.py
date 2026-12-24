@@ -220,9 +220,11 @@ class OpeningMixin:
 
         For her own commissions only (see ``_keep_excerpt``): not for one
         filed for what another session wrote, which nobody dispatched and
-        which what she and the user said has nothing to do with.
+        which what she and the user said has nothing to do with, nor for one
+        the user wrote to a session in the agency (``console``): those are
+        the user's own words, said to it and not to her.
         """
-        if self._conversation is None or commission.parent_id is not None or commission.source in ("session", "cron"):
+        if self._conversation is None or commission.parent_id is not None or commission.source in ("session", "cron", "console"):
             return []
         try:
             turns = self._conversation.recent(commission.lanlan_name)
@@ -630,6 +632,13 @@ class OpeningMixin:
             # the commission is. Not cut either: a frame cut short would
             # leave what follows it looking like part of the note.
             whole = await self._opening_of_notes(commission)
+            parts = []
+        elif commission.source == "console":
+            # What the user wrote to it in the agency: said once and whole (it is short enough by the
+            # time it is filed, ``AGENCY_COMMISSION_TEXT_MAX_TOKENS``).
+            whole = texts.TASK_AGENT_AGENCY_COMMISSION_TEMPLATE.format(
+                commission_id=commission.id, user_text=commission.user_text or commission.dispatch_text
+            )
             parts = []
         else:
             parts = [

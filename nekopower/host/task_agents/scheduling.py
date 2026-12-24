@@ -304,7 +304,8 @@ class SchedulingMixin:
         # would then belong to nobody.
         if on_handoff is not None:
             on_handoff()
-        if commission.source in ("ask", "cron") and still_wanted is not None:
+        # (And what the user said in the agency: NekoPower may be switched off as it is started.)
+        if commission.source in ("ask", "cron", "console") and still_wanted is not None:
             return await asyncio.shield(
                 self._spawn(
                     self._launch(
@@ -1248,7 +1249,7 @@ class SchedulingMixin:
                     # It was looked at when the runtime was named (``runtime_refusal``): its
                     # preset or its model was changed since, or the preset names the runtime
                     # itself. (Of one that is not there, that is the reason: ``choose``.)
-                    raise RuntimeUnavailable(where.name, RUNTIME_REFUSALS[unfit])
+                    raise RuntimeUnavailable(where.name, RUNTIME_REFUSALS[unfit], unfit)
             from nekopower.host.role_models import is_free_key
 
             model = await self._model_of(config)
@@ -1363,7 +1364,9 @@ class SchedulingMixin:
                 # as it was. What it was to be told goes with the stop.
                 if outcome is not None:
                     outcome[:] = ["unwanted"]
-                if commission.source == "cron" and commission.status not in ENDED_STATUSES:
+                # (What the user said in the agency has nobody to take it up again once its
+                # request is answered: left queued and out of the queue, its session would be busy for good.)
+                if commission.source in ("cron", "console") and commission.status not in ENDED_STATUSES:
                     await abandon_unwanted_start()
                 elif commission.status == "queued":
                     # A PR repair has a worktree reservation to give back. Other
@@ -1516,7 +1519,9 @@ class SchedulingMixin:
                 # says why in an event, which came or is on its way.
                 if refusal is not None:
                     # It was asked for by name: nothing else takes its place.
-                    raise RuntimeUnavailable(where.name, await self._said_of_refused_start(where.name, refusal))
+                    raise RuntimeUnavailable(
+                        where.name, await self._said_of_refused_start(where.name, refusal), "runtime_not_started"
+                    )
                 # The reason is recorded there (``_on_error``). The runtime
                 # does not hold the commission, so the built-in one takes it
                 # here and now, as when it could not be made ready (starting
