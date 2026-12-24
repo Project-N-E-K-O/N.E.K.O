@@ -748,24 +748,44 @@ async def test_story_deleted_after_failed_character_rollback_stays_deleted(stage
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("delete_story", [False, True])
-@pytest.mark.parametrize("kind", ["public_archive", "end_receipt", "staged_archive"])
-async def test_pending_cold_archive_after_session_and_index_restored(stage, delete_story, kind):
-    from services.theater.numeric_v2_archive import NumericV2ArchiveStore
+@pytest.mark.parametrize("later", ["none", "delete", "forget"])
+@pytest.mark.parametrize("kind", [
+    "public_archive", "end_receipt", "staged_archive", "quarantined_session", "quarantined_archive",
+    "damaged_session", "damaged_archive",
+])
+async def test_pending_cold_archive_after_session_and_index_restored(stage, later, kind):
+    from services.theater.numeric_v2_archive import NumericV2ArchiveStore, quarantined_file_name
     from services.theater.numeric_v2_maintenance import delete_numeric_v2_story_transactionally
 
-    registry, runtime, original, _, _ = await _start_character_story(stage)
+    registry, runtime, original, binding, _ = await _start_character_story(stage)
     theater = stage.root / "theater"
     store = NumericV2ArchiveStore(theater)
-    if kind == "public_archive":
+    story_id, owner = original.session.story_package_id, binding["character_id"]
+    if later == "none":
+        # The first startup can put the character's own earlier marker
+        # back before it manages to publish the remaining archive.
+        store.record_forget_marker(story_id, owner, "prior")
+    if kind in ("quarantined_session", "damaged_session"):
+        source = runtime.store._path(original.session.session_id)
+        archive = store.session_quarantine_root / quarantined_file_name("duplicate", source.name)
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, archive)
+    elif kind in ("public_archive", "quarantined_archive", "damaged_archive"):
         store.write_public_archive(title="Opening", session=original.session, ending=None)
         archive = store._public_archive_path(original.session.session_id)
+        if kind != "public_archive":
+            store.public_archive_quarantine_root.mkdir(parents=True, exist_ok=True)
+            archive = archive.rename(
+                store.public_archive_quarantine_root / quarantined_file_name("invalid", archive.name)
+            )
     else:
         receipt = store.create_or_get(original.session)
         archive = store._receipt_path(receipt["receipt_id"])
         if kind == "staged_archive":
             store.stage_public_archive(receipt=receipt, title="Opening", session=original.session, ending=None)
             archive = store._staged_archive_path(receipt["receipt_id"])
+    if kind.startswith("damaged_"):
+        archive.write_bytes(b"{broken")
     before = archive.read_bytes()
     await _fail_file_rollback(stage, "delete")
     restore = journal_module.restore_character_path
@@ -781,24 +801,60 @@ async def test_pending_cold_archive_after_session_and_index_restored(stage, dele
     assert await runtime.restore_session(original.session.session_id) == original
     pending = [item for item in _journal(stage.cm)["records"] if item["backup"] and not item.get("done")]
     assert [Path(item["target"]["path"]).name for item in pending] == [archive.name]
-    if delete_story:
-        await delete_numeric_v2_story_transactionally(theater, registry, original.session.story_package_id)
+    if later == "none":
+        assert store.forget_marker(story_id, owner) == "prior"
+        store.record_forget_marker(story_id, "other", "different character")
+        assert recover_pending_character_operations(stage.cm)[0]["outcome"] == "rolled_back"
+        assert archive.read_bytes() == before
+    else:
+        if later == "delete":
+            await delete_numeric_v2_story_transactionally(theater, registry, story_id)
+        else:
+            pending = store.prepare_forget(
+                story_id=story_id, character_id=owner, legacy_catgirl_name="Old", session=original.session,
+            )
+            store.record_forget_marker(story_id, owner, "later")
+            store.delete_forget_files(pending)
+            store.complete_forget(story_id, owner)
         assert recover_pending_character_operations(stage.cm)[0]["outcome"] == "abandoned"
         assert not archive.exists()
         assert _journal_dirs(stage.cm)
-    else:
-        assert recover_pending_character_operations(stage.cm)[0]["outcome"] == "rolled_back"
-        assert archive.read_bytes() == before
+        if later == "forget":
+            assert store.forget_marker(story_id, owner) == "later"
 
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["none", "source", "before_handover", "after_handover", "edited_copy"])
+async def test_unattributable_quarantine_keeps_backup_for_manual_recovery(stage):
+    from services.theater.numeric_v2_archive import NumericV2ArchiveStore, quarantined_file_name
+
+    await _start_character_story(stage)
+    store = NumericV2ArchiveStore(stage.root / "theater")
+    unknown = store.session_quarantine_root / quarantined_file_name("invalid", "unknown.json")
+    unknown.parent.mkdir(parents=True, exist_ok=True)
+    unknown.write_bytes(b"{broken")
+    await _fail_file_rollback(stage, "delete")
+    assert recover_pending_character_operations(stage.cm)[0]["outcome"] == "abandoned"
+    assert not unknown.exists()
+    directory, = _journal_dirs(stage.cm)
+    assert next(directory.rglob(unknown.name)).read_bytes() == b"{broken"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    "none", "source", "before_handover", "after_handover", "edited_copy", "missing_proof", "retry", "retry_reinstall",
+])
 async def test_carried_story_package_keeps_deletion_guard(stage, tmp_path, change):
+    from launcher_core import runtime as launcher
     from services.theater.numeric_v2_maintenance import delete_numeric_v2_story_transactionally
     from services.theater.numeric_v2_registry import NumericV2PackageRegistry
     from tests.unit.test_theater_numeric_v2_contract import numeric_v2_story
-    from utils.storage.migration import _copy_and_verify_entry, metadata_fingerprint
+    from utils.storage.migration import (
+        create_pending_storage_migration,
+        metadata_fingerprint,
+        run_pending_storage_migration,
+    )
 
     registry, _, original, _, _ = await _start_character_story(stage)
     await _fail_file_rollback(stage, "delete")
@@ -815,9 +871,9 @@ async def test_carried_story_package_keeps_deletion_guard(stage, tmp_path, chang
         await replace_package(stage.root)
         os.utime(source, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
     moved = tmp_path / "moved" / stage.root.name
-    for entry in stage.root.iterdir():
-        if entry.name != BACKUP_ROOT_DIRNAME:
-            _copy_and_verify_entry(entry, moved / entry.name)
+    create_pending_storage_migration(stage.cm, source_root=stage.root, target_root=moved, selection_source="recommended")
+    result = run_pending_storage_migration(stage.cm)
+    assert result["completed"], result.get("error_code")
     copied = moved / source.relative_to(stage.root)
     assert copied.read_bytes() == source.read_bytes()
     assert copied.stat().st_mtime_ns == source.stat().st_mtime_ns
@@ -828,7 +884,22 @@ async def test_carried_story_package_keeps_deletion_guard(stage, tmp_path, chang
         old_stat = copied.stat()
         copied.write_bytes(copied.read_bytes() + b" ")
         os.utime(copied, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
-    assert carry_pending_character_operations(stage.root, moved) == 1
+    if change == "missing_proof":
+        result["payload"]["copied_entries"]["theater"].pop("story_package_fingerprints", None)
+    if change in ("retry", "retry_reinstall"):
+        with patch.object(journal_module, "_stage_marker", side_effect=OSError("journal busy")):
+            launcher._carry_character_operation_journals(stage.cm, result)
+        assert _journal_dirs(stage.cm)
+        if change == "retry_reinstall":
+            old_stat = copied.stat()
+            await replace_package(moved)
+            os.utime(copied, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+            assert copied.read_bytes() == source.read_bytes()
+        with patch.object(launcher, "load_storage_migration", return_value=result["payload"]):
+            launcher._carry_character_operation_journals(SimpleNamespace(app_docs_dir=moved), {})
+    else:
+        launcher._carry_character_operation_journals(stage.cm, result)
+    assert not _journal_dirs(stage.cm)
     if change == "after_handover":
         old_stat = copied.stat()
         await replace_package(moved)
@@ -837,7 +908,7 @@ async def test_carried_story_package_keeps_deletion_guard(stage, tmp_path, chang
     assert Path(cm.app_docs_dir) == moved
     session = copied.parent.parent / "sessions" / f"{original.session.session_id}.json"
     outcome = recover_pending_character_operations(cm)[0]["outcome"]
-    if change == "none":
+    if change in ("none", "retry"):
         assert outcome == "rolled_back"
         assert session.is_file()
         assert _facts(cm, "Old") == {"note": "history"}
@@ -3612,7 +3683,7 @@ def _launcher_for_carrying(monkeypatch, tmp_path, *, current_root, migration_res
     monkeypatch.setattr(launcher, "recover_pending_character_operations", lambda _manager: [])
     monkeypatch.setattr(
         launcher, "carry_pending_character_operations",
-        lambda source, target: calls.append((str(source), str(target))) or 0,
+        lambda source, target, *, story_package_fingerprints: calls.append((str(source), str(target))) or 0,
     )
     monkeypatch.setattr(launcher, "run_pending_storage_migration", lambda _manager: migration_result)
     monkeypatch.setattr(launcher, "load_storage_migration", lambda _manager, **_kwargs: checkpoint)

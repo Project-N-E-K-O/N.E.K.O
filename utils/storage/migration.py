@@ -1272,6 +1272,23 @@ def metadata_fingerprint(path: Path) -> str:
     return _metadata_fingerprint(path)
 
 
+def _story_package_fingerprints(theater: Path) -> dict[str, str]:
+    """Pin the published files before the application can reinstall a story."""
+    packages = theater / "numeric_v2" / "packages"
+    if _has_linked_parent(theater, "numeric_v2/packages") or classify_entry_no_follow(packages) != "dir":
+        return {}
+    try:
+        return {
+            package.name: metadata_fingerprint(package)
+            for package in packages.glob("*.json")
+            if classify_entry_no_follow(package) == "file"
+        }
+    except (OSError, StorageMigrationError):
+        # Optional evidence for deferred character recovery. An unproven
+        # package cannot inherit the source's identity on a later launch.
+        return {}
+
+
 def rewrite_migrated_config_paths(*, source_root: Path, target_root: Path, config_root: Path) -> None:
     """Rebase workshop paths in ``config_root/config`` the way migration does."""
     _rewrite_migrated_runtime_config_paths(
@@ -4678,6 +4695,8 @@ def run_pending_storage_migration(
                         "target_manifest": actual_manifest,
                         "transaction": str(payload.get("txid") or ""),
                     }
+                    if entry_name == "theater":
+                        copied_entries[entry_name]["story_package_fingerprints"] = _story_package_fingerprints(target_entry)
                 payload = _persist_migration_payload(
                     config_manager,
                     payload,

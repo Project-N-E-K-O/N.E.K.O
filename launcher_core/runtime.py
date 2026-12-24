@@ -439,7 +439,12 @@ def _carry_character_operation_journals(config_manager, migration_result: dict, 
         # data. Its rollback journals belong with the original data only.
         if checkpoint.get("accepted_existing_target") is True or not source_root or not target_root:
             return
-        carried = carry_pending_character_operations(source_root, target_root)
+        copied = checkpoint.get("copied_entries")
+        theater = copied.get("theater") if isinstance(copied, dict) else None
+        fingerprints = theater.get("story_package_fingerprints") if isinstance(theater, dict) else None
+        carried = carry_pending_character_operations(
+            source_root, target_root, story_package_fingerprints=fingerprints,
+        )
     except Exception as exc:
         print(f"[Launcher] Warning: carrying character operation journals failed: {exc}", flush=True)
         return

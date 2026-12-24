@@ -909,21 +909,61 @@ def _is_plain_name(name: Any) -> bool:
     )
 
 
-def _backup_story_id(folder: str, backup: Path) -> str:
+def _backup_story_id(folder: str, backup: Path, directory: Path, records: list) -> str:
     """Find the installed story that owns a missing theater file."""
-    if folder == "sessions":
-        from services.theater.numeric_v2_store import _read_numeric_v2_session_summary
+    from services.theater.numeric_v2_archive import (
+        PUBLIC_ARCHIVE_QUARANTINE_DIRNAME,
+        SESSION_QUARANTINE_DIRNAME,
+        NumericV2ArchiveError,
+        NumericV2ArchiveStore,
+        _QUARANTINED_ARCHIVE_KEY_RE,
+        _QUARANTINED_SESSION_NAME_RE,
+    )
+    from services.theater.numeric_v2_store import _read_numeric_v2_session_summary
 
+    if folder == "sessions":
         summary = _read_numeric_v2_session_summary(backup, raise_on_io_error=True)
         return summary["story_id"] if summary else ""
     if folder in ("public_archives", "end_receipts"):
-        from services.theater.numeric_v2_archive import NumericV2ArchiveStore
-
         # Public archives, staged archives and ending receipts identify the
         # story directly. A session pointer only names a receipt.
         payload = NumericV2ArchiveStore._read(backup)
         return str((payload or {}).get("story_id") or "").strip()
-    return ""
+    if folder not in (PUBLIC_ARCHIVE_QUARANTINE_DIRNAME, SESSION_QUARANTINE_DIRNAME):
+        return ""
+
+    # Quarantine can contain invalid JSON. Scoped theater deletes also
+    # recognize the original basename or session ID in this case.
+    try:
+        identity = NumericV2ArchiveStore._read(backup)
+    except NumericV2ArchiveError as exc:
+        if isinstance(exc.__cause__, OSError):
+            raise
+        identity = None
+    if folder == SESSION_QUARANTINE_DIRNAME:
+        identity = NumericV2ArchiveStore._quarantined_session_identity(identity)
+        match = _QUARANTINED_SESSION_NAME_RE.fullmatch(backup.name)
+    else:
+        match = _QUARANTINED_ARCHIVE_KEY_RE.search(backup.name)
+    if story := NumericV2ArchiveStore._payload_text(identity, "story_id"):
+        return story
+    session_id = NumericV2ArchiveStore._payload_text(identity, "session_id")
+    for record in records:
+        raw = record.get("target") if isinstance(record, dict) else None
+        if not isinstance(raw, dict) or raw.get("base") != _TARGET_IN_DATA_ROOT:
+            continue
+        target = PurePosixPath(str(raw.get("path") or ""))
+        source = record.get("backup")
+        if target.parent != PurePosixPath("theater/numeric_v2/sessions"):
+            continue
+        if not isinstance(source, str) or not _is_contained_relative(source):
+            continue
+        key = target.stem if folder == SESSION_QUARANTINE_DIRNAME else NumericV2ArchiveStore._session_key(target.stem)
+        if session_id == target.stem or (match and match.group(1) == key):
+            summary = _read_numeric_v2_session_summary(directory / PurePosixPath(source), raise_on_io_error=True)
+            if summary and summary["story_id"]:
+                return summary["story_id"]
+    raise ValueError("cannot attribute quarantined theater backup")
 
 
 class _Recovery:
@@ -1231,6 +1271,24 @@ class _Recovery:
             targets.add(str(self.config_manager.card_face_meta_path(name)))
         return targets
 
+    def _story_forget_marker(self, story_id: str) -> str:
+        from services.theater.numeric_v2_archive import NumericV2ArchiveStore
+
+        owner = str(self.payload.get("character_id") or "")
+        if not owner:
+            return ""
+        store = NumericV2ArchiveStore(self.theater_index.parent.parent)
+        marker = store.forget_marker(story_id, owner)
+        if marker:
+            # The original marker can itself be restored on an earlier
+            # attempt. That is not a new forget by the user.
+            path = store._forget_marker_path(story_id, owner)
+            encoded = _encode_target(self.data_root, path)
+            for item in self.payload["records"]:
+                if item["target"] == encoded and _matches_original(path, self._decode_backup(item.get("backup"))):
+                    return ""
+        return marker
+
     def _pending_snapshot(self, target: Path, backup: Path | None) -> dict[str, int | str]:
         from utils.storage.migration import metadata_fingerprint, snapshot_runtime_entry
 
@@ -1240,8 +1298,10 @@ class _Recovery:
             # archive. Each missing file needs its own deletion guard.
             from services.theater.numeric_v2_registry import NumericV2PackageRegistry
 
-            story_id = _backup_story_id(target.parent.name, backup)
+            story_id = _backup_story_id(target.parent.name, backup, self.directory, self.payload["records"])
             registry = NumericV2PackageRegistry(self.theater_index.parent / "packages")
+            if story_id and (marker := self._story_forget_marker(story_id)):
+                snapshot["forget_marker"] = marker
             if story_id and registry.package_file_exists(story_id):
                 snapshot["story_package"] = metadata_fingerprint(registry.package_path(story_id))
         return snapshot
@@ -1284,10 +1344,12 @@ class _Recovery:
                     continue
                 if item.get("done") and not (pending_index and target.parent == self.theater_index.parent / "sessions"):
                     continue
-                if item.get("published") or roster_only or (
-                    "pending_snapshot" in item and item["pending_snapshot"] != self._pending_snapshot(target, backup)
-                ):
+                if item.get("published") or roster_only:
                     raise _Unrecoverable("theater data was removed after the failed character operation")
+                if "pending_snapshot" in item:
+                    previous = item["pending_snapshot"]
+                    if previous is None or previous != self._pending_snapshot(target, backup):
+                        raise _Unrecoverable("cannot confirm the missing theater file still belongs to this rollback")
                 continue
             exact = str(target) in targets
             if item.get("published"):
@@ -1908,7 +1970,7 @@ def _skip_marker_of(directory: Path):
     return ignore
 
 
-def _rebase_story_packages(payload: dict, directory: Path, staging: Path) -> bool:
+def _rebase_story_packages(payload: dict, directory: Path, staging: Path, fingerprints: dict[str, str]) -> bool:
     """Transfer only verified package identities to the copied data root."""
     if payload.get("schema") != _ROLLBACK_SCHEMA or payload.get("state") != STATE_ACTIVE:
         return False
@@ -1928,16 +1990,19 @@ def _rebase_story_packages(payload: dict, directory: Path, staging: Path) -> boo
             continue
         folder = PurePosixPath(str(item["target"].get("path") or "")).parent.name
         try:
-            story_id = _backup_story_id(folder, staging / PurePosixPath(backup))
+            story_id = _backup_story_id(folder, staging / PurePosixPath(backup), staging, payload["records"])
             if not story_id or not source.package_file_exists(story_id) or not copied.package_file_exists(story_id):
                 continue
             original, replica = source.package_path(story_id), copied.package_path(story_id)
             # A migration copies bytes and mtime, but not change/creation
             # time. Check both ends before handing the guard to the new
             # file. A reinstall can have byte-identical package contents.
-            fingerprint = metadata_fingerprint(replica)
+            # A failed handover may be retried long after the application
+            # used the new root. Only the migration can vouch for its copy.
+            fingerprint = fingerprints.get(replica.name)
             if (
-                metadata_fingerprint(original) == snapshot["story_package"]
+                fingerprint and metadata_fingerprint(replica) == fingerprint
+                and metadata_fingerprint(original) == snapshot["story_package"]
                 and original.stat().st_mtime_ns == replica.stat().st_mtime_ns
                 and _same_snapshot_contents(original, replica)
                 and metadata_fingerprint(replica) == fingerprint
@@ -1951,7 +2016,7 @@ def _rebase_story_packages(payload: dict, directory: Path, staging: Path) -> boo
     return changed
 
 
-def _stage_marker(directory: Path, staging: Path) -> None:
+def _stage_marker(directory: Path, staging: Path, fingerprints: dict[str, str] | None) -> None:
     """Give a staged copy its marker, whole and flushed or not at all.
 
     It goes in after everything else is copied and on disk. A staged copy
@@ -1960,9 +2025,10 @@ def _stage_marker(directory: Path, staging: Path) -> None:
     """
     partial = staging / (JOURNAL_FILENAME + ".partial")
     shutil.copyfile(directory / JOURNAL_FILENAME, partial)
-    payload = json.loads(partial.read_text(encoding="utf-8"))
-    if _rebase_story_packages(payload, directory, staging):
-        partial.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    if isinstance(fingerprints, dict) and fingerprints:
+        payload = json.loads(partial.read_text(encoding="utf-8"))
+        if _rebase_story_packages(payload, directory, staging, fingerprints):
+            partial.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     _flush_file(partial)
     os.replace(partial, staging / JOURNAL_FILENAME)
     _flush_tree(staging / JOURNAL_FILENAME)
@@ -2028,7 +2094,9 @@ def _publish_staged_journals(source: Path, target: Path) -> int:
     return published
 
 
-def carry_pending_character_operations(source_root, target_root) -> int:
+def carry_pending_character_operations(
+    source_root, target_root, *, story_package_fingerprints: dict[str, str] | None = None,
+) -> int:
     """Move journals that are still pending from a migrated-away data root to the new one.
 
     A storage migration does not copy the scratch directory. A journal whose
@@ -2081,7 +2149,7 @@ def carry_pending_character_operations(source_root, target_root) -> int:
                     # not record a launch must never be scanned without its note.
                     _deferred_note(destination).touch()
                 _flush_tree(staging, up_to=Path(target_root))
-                _stage_marker(directory, staging)
+                _stage_marker(directory, staging, story_package_fingerprints)
                 # Closed before the copy becomes visible: published while still
                 # pending in the old root, the journal could be recovered here
                 # and then carried over again. A failure leaves the old root
