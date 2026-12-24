@@ -3993,17 +3993,20 @@ def run_pending_storage_migration(
 
         completed_at = _utc_now_iso()
         try:
-            # Keep the original source identity across retries, including a
-            # restart between committing the storage policy and this write.
+            # When resuming a COMMITTING record without proof, the original
+            # disk may already be gone. Explicit null never matches, unlike
+            # the absent field on legacy, already completed handovers.
+            payload.setdefault("character_backup_source_identity", None)
             pending = (
                 _probe_character_backups(source_root) is not False
                 or not character_backup_source_matches(payload, source_root)
             )
             payload = _persist_migration_payload(
                 config_manager,
-                _with_character_backup_status(payload, source_root, pending),
+                payload,
                 anchor_root=normalized_anchor_root,
                 status=STORAGE_MIGRATION_STATUS_COMPLETED,
+                character_backup_handover_pending=pending,
                 backup_root=str(source_root),
                 retained_source_root=str(source_root),
                 retained_source_mode="manual_retention",
@@ -4397,10 +4400,13 @@ def run_pending_storage_migration(
         # handle still open on them could write there meanwhile.
         moved_backup_fingerprints: dict[str, str] = {}
 
-        # Create a fallback witness only once copying is actually about to
-        # start. Preflight and cancelled restart requests must not touch A.
-        if "character_backup_source_identity" not in payload and has_retained_character_backups(source_root):
-            payload = _with_character_backup_status(payload, source_root, True)
+        # Even if there are no backups yet, the source may go offline after
+        # commit. Wait until copying so cancelled requests leave no witness.
+        if "character_backup_source_identity" not in payload:
+            identity = _character_backup_source_identity(source_root, prepare=True)
+            if not identity:
+                raise StorageMigrationError("source_root_missing", "原始数据目录不存在，无法继续迁移。")
+            payload["character_backup_source_identity"] = identity
         payload = _persist_migration_payload(
             config_manager,
             payload,

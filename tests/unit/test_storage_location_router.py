@@ -2852,6 +2852,88 @@ def test_character_backup_handover_waits_for_original_source(tmp_path, monkeypat
 
 
 @pytest.mark.unit
+def test_character_backup_handover_requires_source_identity_before_copy(tmp_path):
+    from utils.storage import migration
+
+    manager = _make_real_config_manager(tmp_path)
+    source, target = [tmp_path / name / "N.E.K.O" for name in ("initial", "second")]
+    config = Path("config") / "characters.json"
+    (source / config).parent.mkdir(parents=True)
+    (source / config).write_text("{}", encoding="utf-8")
+    with patch.object(migration, "_character_backup_source_identity", return_value={}):
+        create_pending_storage_migration(manager, source_root=source, target_root=target, selection_source="recommended")
+        result = run_pending_storage_migration(manager)
+    assert result["error_code"] == "source_root_missing"
+    assert (source / config).read_text(encoding="utf-8") == "{}"
+    assert not (target / config).exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("resume", ["offline", "legacy_offline", "legacy_replaced"])
+def test_character_backup_handover_checks_source_after_interrupted_commit(tmp_path, monkeypatch, resume):
+    from launcher_core import runtime as launcher
+    from services import character_operation_journal as journals
+    from utils.storage import migration
+
+    manager = _make_real_config_manager(tmp_path)
+    source, target, next_root = [tmp_path / name / "N.E.K.O" for name in ("initial", "second", "third")]
+    (source / "config").mkdir(parents=True)
+    (source / "config" / "characters.json").write_text("{}", encoding="utf-8")
+    _hide_directory_inode(monkeypatch, source)
+    create_pending_storage_migration(manager, source_root=source, target_root=target, selection_source="recommended")
+    assert not list(source.glob(".neko-character-source-*"))
+    persist = migration._persist_migration_payload
+
+    def interrupt(*args, **kwargs):
+        if kwargs.get("status") == "completed":
+            raise OSError("interrupted after policy commit")
+        return persist(*args, **kwargs)
+
+    with patch.object(migration, "_persist_migration_payload", side_effect=interrupt):
+        assert run_pending_storage_migration(manager)["error_code"] == "migration_commit_pending"
+    if resume.startswith("legacy"):
+        # A previous version may have committed without recording the source.
+        checkpoint = load_storage_migration(manager)
+        checkpoint.pop("character_backup_source_identity", None)
+        save_storage_migration(manager, checkpoint)
+    original = source.rename(tmp_path / "disconnected")
+    relative = Path(journals.BACKUP_ROOT_DIRNAME) / "neko-rename-character-other" / "other.png"
+    if resume == "legacy_replaced":
+        source.mkdir()
+    result = run_pending_storage_migration(manager)
+    assert result["completed"]
+    reloaded = _make_real_config_manager(tmp_path)
+    (source / relative).parent.mkdir(parents=True)
+    (source / relative).write_bytes(b"other disk")
+    launcher._carry_character_operation_journals(reloaded, result)
+    launcher._carry_character_operation_journals(reloaded, {})
+    assert not (target / relative).exists()
+    assert (source / relative).read_bytes() == b"other disk"
+    assert load_storage_migration(reloaded)["character_backup_handover_pending"] is True
+    assert _cleanup_request(tmp_path, source).status_code == 409
+    with _build_client(reloaded) as client:
+        response = client.post("/api/storage/location/preflight", json={
+            "selected_root": str(next_root), "selection_source": "recommended",
+        })
+    assert response.status_code == 409, response.json()
+    assert response.json()["error_code"] == "migration_character_backup_pending"
+
+    source.rename(tmp_path / "replacement")
+    original.rename(source)
+    (source / relative).parent.mkdir(parents=True)
+    (source / relative).write_bytes(b"original disk")
+    launcher._carry_character_operation_journals(reloaded, {})
+    if resume == "offline":
+        assert (target / relative).read_bytes() == b"original disk"
+        assert load_storage_migration(reloaded)["character_backup_handover_pending"] is False
+        assert _cleanup_request(tmp_path, source).json()["retained_root_kept"] is False
+    else:
+        assert not (target / relative).exists()
+        assert (source / relative).read_bytes() == b"original disk"
+        assert load_storage_migration(reloaded)["character_backup_handover_pending"] is True
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("state", ["ordinary", "zero_inode", "cleaned", "confirmed_without_identity"])
 def test_completed_character_backup_handover_ignores_replacement_root(tmp_path, monkeypatch, state):
     from launcher_core import runtime as launcher
