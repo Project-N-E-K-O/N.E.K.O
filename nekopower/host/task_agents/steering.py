@@ -32,7 +32,7 @@ from nekopower.host.ledger import (
     ENDED_STATUSES,
     Commission,
 )
-from nekopower.host.runtimes import RUNTIME_BUILTIN
+from nekopower.host.runtimes import ACCOUNT_REFUSALS, RUNTIME_BUILTIN
 from .lifecycle import ActiveSetFence
 from .types import (
     logger,
@@ -395,24 +395,46 @@ class SteeringMixin:
         return False
 
     async def stuck_on_runtime(self, commission: Commission) -> dict[str, Any] | None:
-        """Return ``{"wanted", "reason"}`` of a commission the built-in runtime can take over, None for any other.
+        """Return ``{"wanted", "reason", "code"}`` of a commission that is stuck on the runtime it is to run in, None for any other.
 
         One that could not start in the runtime it was asked to run in
-        (``Ledger.stuck_on_runtime``), in a session in which nothing was said.
-        Once another commission is or was at work there, the session stays
-        where that is: said more to, this one goes on there as well.
+        (``Ledger.stuck_on_runtime``), in a session in which nothing was said:
+        the built-in runtime can take it over (``give_to_builtin``). Once
+        another commission is or was at work there, the session stays
+        where that is: said more to, this one goes on there as well. Or one
+        that is stuck on the account its session works with
+        (``ACCOUNT_REFUSALS``), whatever was said there: it goes on once the
+        user has seen to that, and ``builtin`` says whether the built-in runtime
+        can take it over all the same. (Also while its session is still being let
+        go of: that is over a moment after it is stuck, and nobody is told of it.)
         """
+        stuck = await self._ledger.stuck_on_runtime(commission.id)
+        if stuck is None:
+            return None
+        if stuck["code"] in ACCOUNT_REFUSALS:
+            return {**stuck, "builtin": await self._fit_for_builtin(commission)}
         if self._in_use(str(commission.session_id), except_hold_of=commission.id):
             return None
-        stuck = await self._ledger.stuck_on_runtime(commission.id)
-        kept = await self._ledger.get_session(commission.session_id) if stuck is not None else None
-        if stuck is None or kept is None:
-            return None
+        return None if await self._holds_something(commission) else stuck
+
+    async def _fit_for_builtin(self, commission: Commission) -> bool:
+        """Whether the built-in runtime can go on with a stuck commission in its session: nothing was said there that it cannot read."""
+        return not (
+            await self._holds_something(commission)
+            or not await self._ledger.goes_on_in(commission.session_id)
+            or await self._ledger.awaits_project_pr(commission.id)
+        )
+
+    async def _holds_something(self, commission: Commission) -> bool:
+        """Whether something was said in the session a commission is worked on in, in whichever runtime (or it is gone)."""
+        kept = await self._ledger.get_session(commission.session_id)
+        if kept is None:
+            return True
 
         def owner() -> str | None:
             return self._runtimes.session_owner(kept, self._session_dir_of(kept), _task_agents_facade._begun_in)
 
-        return stuck if await asyncio.to_thread(owner) is None else None
+        return await asyncio.to_thread(owner) is not None
 
     async def give_to_builtin(self, commission_id: str) -> bool:
         """Have the built-in runtime take a commission that is stuck on the one it was asked to run in, as the user says.
@@ -432,11 +454,7 @@ class SteeringMixin:
         if commission is None or commission.route != "task_agent":
             raise LookupError(commission_id)
         stuck = await self.stuck_on_runtime(commission)
-        if (
-            stuck is None
-            or not await self._ledger.goes_on_in(commission.session_id)
-            or await self._ledger.awaits_project_pr(commission_id)
-        ):
+        if stuck is None or not await self._fit_for_builtin(commission):
             return False
         if self._in_use(str(commission.session_id), except_hold_of=commission_id) or not (
             await self._ledger.give_to_runtime(commission_id, RUNTIME_BUILTIN)

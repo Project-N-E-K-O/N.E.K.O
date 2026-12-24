@@ -378,7 +378,7 @@ async def test_channel_bindings_1_to_1_crud_and_sync_mirrors(tmp_path: Path) -> 
         # Schema version bumped to 20 and UNIQUE constraint enforced at SQLite level.
         conn = sqlite3.connect(tmp_path / "ledger.db")
         try:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 22
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 23
             with pytest.raises(sqlite3.IntegrityError):
                 conn.execute(
                     "INSERT INTO channel_bindings "

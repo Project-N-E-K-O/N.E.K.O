@@ -541,7 +541,7 @@ async def test_memory_tables_prune_on_terminal_settle_and_keep_owed_usage_locks(
         return MergeResult("landed", detail="ok")
 
     monkeypatch.setattr(mgr.worktrees, "merge_back", fake_merge_back)
-    fake_tree_row = SimpleNamespace(id="t1", project="Shop", project_dir=str(tmp_path))
+    fake_tree_row = SimpleNamespace(id="t1", session_id="", project="Shop", project_dir=str(tmp_path))
     res = await mgr._merge_back(fake_tree_row, SimpleNamespace(kind="copy"), landing=None)
     assert res is not None and res.status == "landed"
     assert mgr._landing_locks == {}

@@ -38,16 +38,20 @@ make_home() {
              "$state/avatar_tools" "$state/chat_avatars" "$state/workshop" \
              "$state/theater" "$state/jukebox" "$state/watch_together" "$state/theme_studio" \
              "$state/character_cards" "$state/card_faces" \
-             "$state/runtimes" "$state/embedding_models" "$state/state" \
+             "$state/runtimes" "$state/embedding_models" "$state/state/familiar_accounts/acc_x" \
              "$state/cloudsave" "$state/.cloudsave_staging" "$state/cloudsave_backups" \
              "$state/.neko-plugin-installations/plugins/demo/vendor" \
              "$state/.neko-plugin-installations/plugins/.v/sharedkey" \
              "$state/.neko-plugin-installations/plugins/.g/deadbeef/demo/vendor" "$home/ssl"
     printf 'core\n'      > "$state/config/core_config.json"
+    printf '{}\n'        > "$state/state/subscriptions.json"
+    printf '{}\n'        > "$state/state/familiar_accounts/keys.json"
+    printf '{}\n'        > "$state/state/familiar_accounts/acc_x/auth.json"
     printf 'sync\n'      > "$state/chat_sync/sync.db"
     printf 'ledger\n'    > "$state/nekopower/ledger.db"
     printf '{}\n'        > "$state/nekopower/role_models.json"
     printf '{}\n'        > "$state/nekopower/usage_limit.json"
+    printf '{}\n'        > "$state/nekopower/work_limit.json"
     printf '{}\n'        > "$state/nekopower/runtimes.json"
     printf '{}\n'        > "$state/nekopower/landing.json"
     printf '{}\n'        > "$state/nekopower/storage.json"
@@ -117,6 +121,7 @@ if sh "$BACKUP" --home "$WORK/t2home" --out "$WORK/t2out" --no-stop >"$WORK/t2.l
                     .local/share/N.E.K.O/nekopower/ledger.db \
                     .local/share/N.E.K.O/nekopower/role_models.json \
                     .local/share/N.E.K.O/nekopower/usage_limit.json \
+                    .local/share/N.E.K.O/nekopower/work_limit.json \
                     .local/share/N.E.K.O/nekopower/runtimes.json \
                     .local/share/N.E.K.O/nekopower/landing.json \
                     .local/share/N.E.K.O/nekopower/storage.json \
@@ -146,10 +151,13 @@ if sh "$BACKUP" --home "$WORK/t2home" --out "$WORK/t2out" --no-stop >"$WORK/t2.l
                     .local/share/N.E.K.O/runtimes/ocr.bin \
                     .local/share/N.E.K.O/embedding_models/model.bin \
                     .local/share/N.E.K.O/instance_access.key \
+                    .local/share/N.E.K.O/state/subscriptions.json \
                     ssl/N.E.K.O.crt; do
             printf '%s\n' "$entries" | grep -qxF "$want" || fail "主副本缺失: $want"
         done
         printf '%s\n' "$entries" | grep -qF 'nekopower/task_agents/' && fail "nekopower/task_agents 不应被打包" || pass "nekopower/task_agents 已正确排除"
+        printf '%s\n' "$entries" | grep -qF 'familiar_accounts' && fail "给使魔登记的账号被打包了（里面有用户的登录和密钥）" || pass "给使魔登记的账号不在归档内"
+        grep -qF 'familiar_accounts' "$WORK/t2.log" && pass "说明了账号不在备份内" || fail "没有说明账号不在备份内"
         # 插件 vendor/ 是插件的 Python 依赖，容器启动时不会重建：默认必须备份，
         # 否则恢复出来的插件会报依赖缺失并被跳过。
         printf '%s\n' "$entries" | grep -qF 'vendor' \

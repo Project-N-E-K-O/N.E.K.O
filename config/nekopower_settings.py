@@ -2336,6 +2336,11 @@ are carried out is in hand from the next reply on, since the calls after it
 in the same reply were written before the group could be read. A client that
 names no reply has a group in hand as soon as it is handed over."""
 
+GATEWAY_CALL_ID_META_KEY = "nekopower/toolCall"
+"""Where a task agent's runtime names the tool call a ``tools/call`` carries
+out, under its ``_meta``: what the call starts goes on record with it. A
+client that names none starts it all the same."""
+
 GATEWAY_TOOL_GROUP_MAX_TOKENS = 2000
 """Token budget for loading one built-in tool group through ``capability_search``."""
 
@@ -2892,6 +2897,17 @@ ACP_WORK_LIMIT_MESSAGES = 60
 """How many messages the host may send one commission in such an agent
 before the user is asked whether it is to go on; see the limit above. 0 sets
 no limit."""
+
+ACP_WORK_LIMIT_SECONDS_BOUNDS = (30 * 60, 40 * 3600)
+"""The least and the most the user can set the first of the two limits to."""
+
+ACP_WORK_LIMIT_MESSAGES_BOUNDS = (10, 600)
+"""The same of the second."""
+
+PARTNER_NOTE_MAX_TOKENS = 160
+"""How much of the line the user wrote of a partner is told to the task
+agent that may ask it in (``nekopower/host/partners.py``); the page takes at
+most 120 characters."""
 
 ACP_WORK_WIND_UP_SECONDS = 600.0
 """How long a commission the user allowed no more has to hand over what it
