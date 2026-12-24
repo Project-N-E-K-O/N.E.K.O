@@ -298,6 +298,15 @@ async def test_signing_in_again_nothing_works_with_the_account_till_it_is_seen_w
     assert (await desk.book.account(KIND, new.id)).code is None and await desk.book.environment(KIND, new.id)
 
 
+async def test_an_account_whose_agent_says_only_its_plan_is_signed_in_to_again_as_ever(desk: Desk) -> None:
+    """Nobody could be told from another by that: there is nothing to wait for."""
+    account = await desk.added(Standing(state="ok", identity=Identity(label="Personal", plan="pro")))
+    await desk.book.sign_in(KIND, account.id)
+    await desk.closes_window()
+    now = await desk.book.account(KIND, account.id)
+    assert (now.state, now.code) == ("ok", None) and await desk.book.environment(KIND, account.id)
+
+
 def test_who_is_back_is_told_by_what_was_known_of_them() -> None:
     a, there = Identity(email="a@example.com", organization="X"), Identity(organization="X")
     assert Identity(email="A@example.com").is_again(a) and a.is_again(there) and there.is_again(there)
@@ -399,7 +408,6 @@ async def test_a_removed_account_leaves_nothing_and_what_it_links_to_stays(desk:
     assert await desk.book.default(KIND) == OWN and len(await desk.book.accounts(KIND)) == 1
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="only Windows holds on to a directory with an open file")
 @pytest.mark.parametrize("file", ["accounts.json", "keys.json"])
 @pytest.mark.parametrize("how", ["fails", "goes away"])
 async def test_an_account_is_removed_whole_or_not_at_all(desk: Desk, monkeypatch, file: str, how: str) -> None:
@@ -409,13 +417,13 @@ async def test_an_account_is_removed_whole_or_not_at_all(desk: Desk, monkeypatch
     write, reached, go = desk.book._write, threading.Event(), threading.Event()
 
     def broken(name: str, value: Any) -> None:
-        if name != file or reached.is_set():
-            return write(name, value)
-        reached.set()
-        if how == "fails":
-            raise OSError("the disk is full")
-        go.wait(20)
-        return write(name, value)
+        # (A disk that is full takes nothing at all, also of what would undo it.)
+        if name == file or (how == "fails" and reached.is_set()):
+            reached.set()
+            if how == "fails":
+                raise OSError("the disk is full")
+            go.wait(20)
+        write(name, value)
 
     monkeypatch.setattr(desk.book, "_write", broken)
     removing = asyncio.create_task(desk.book.remove(KIND, account.id))
@@ -424,15 +432,19 @@ async def test_an_account_is_removed_whole_or_not_at_all(desk: Desk, monkeypatch
         removing.cancel()
         await asyncio.sleep(0.02)
         go.set()
-    with pytest.raises((OSError, asyncio.CancelledError)):
+    if (file, how) == ("keys.json", "fails"):
         await removing
-    # Whoever wanted it went away with its record gone already: then it is removed.
-    over = how == "goes away" and file == "accounts.json"
+    else:
+        with pytest.raises((OSError, asyncio.CancelledError)):
+            await removing
+    # Only where its record could not be taken away is it there still, with all it had.
+    over = (file, how) != ("accounts.json", "fails")
     assert [item.name for item in desk.root.iterdir() if item.is_dir()] == ([] if over else [account.id])
     for book in (desk.book, desk.again()):
         assert [item.id for item in await book.accounts(KIND)] == ([OWN] if over else [OWN, account.id])
-        assert (book._read_keys() == {}) is over
         assert (desk.directory(account.id) / "talk").exists() is not over
+    # A key that could not be taken away is as the host starts again.
+    assert (desk.again()._read_keys() == {}) is over
     if not over:
         assert (await desk.book.environment(KIND, account.id))["FAKE_KEY"] == "one"
 
@@ -442,16 +454,16 @@ async def test_one_account_removed_beside_another_does_not_take_what_that_one_ma
     for account in (kept, other):
         await desk.book.environment(KIND, account.id)
     (desk.directory(kept.id) / "talk").write_text("what was said", encoding="utf-8")
-    put, reached, go = desk.book._put_key, asyncio.Event(), asyncio.Event()
+    change, reached, go = desk.book._change, asyncio.Event(), asyncio.Event()
 
-    async def fails(account_id: str, given: Any) -> None:
-        if account_id == kept.id and given is None:
+    async def fails(what: Any) -> Any:
+        if not reached.is_set():
             reached.set()
             await go.wait()
             raise OSError("the disk is full")
-        await put(account_id, given)
+        return await change(what)
 
-    monkeypatch.setattr(desk.book, "_put_key", fails)
+    monkeypatch.setattr(desk.book, "_change", fails)
     removing = asyncio.create_task(desk.book.remove(KIND, kept.id))
     await reached.wait()
     # The other one goes, and is cleared away, while this one is half way.
@@ -465,15 +477,22 @@ async def test_one_account_removed_beside_another_does_not_take_what_that_one_ma
 
 async def test_a_removal_the_host_ended_in_is_undone_or_seen_through_as_the_record_has_it(desk: Desk) -> None:
     kept = await desk.book.add_key(KIND, {"key": "one"})
+    # One of a later version of ours, and a key of an account that is gone.
+    accounts, keys = (json.loads((desk.root / name).read_text(encoding="utf-8")) for name in ("accounts.json", "keys.json"))
+    accounts["accounts"][KIND].append({"id": "acc_later", "login": "in some new way"})
+    keys["keys"].update(acc_later={"key": "later"}, acc_00000000={"key": "gone"})
+    (desk.root / "accounts.json").write_text(json.dumps(accounts), encoding="utf-8")
+    (desk.root / "keys.json").write_text(json.dumps(keys), encoding="utf-8")
     await desk.book.environment(KIND, kept.id)
     (desk.directory(kept.id) / "talk").write_text("what was said", encoding="utf-8")
     desk.directory(kept.id).rename(desk.root / f"{kept.id}.leaving")
     (desk.root / "acc_00000000.leaving").mkdir()
     assert [item.id for item in await desk.again().accounts(KIND)] == [OWN, kept.id]
     assert [item.name for item in desk.root.iterdir() if item.is_dir()] == [kept.id]
-    assert (desk.directory(kept.id) / "talk").exists()
+    assert (desk.directory(kept.id) / "talk").exists() and set(desk.book._read_keys()) == {kept.id, "acc_later"}
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows holds on to a directory with an open file")
 async def test_an_account_a_program_still_has_files_open_of_is_not_half_removed(desk: Desk) -> None:
     account = await desk.added(person("a"))
     with open(desk.directory(account.id) / "settings", encoding="utf-8"):

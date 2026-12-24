@@ -68,8 +68,8 @@ const stuck = computed(() => {
 /** Why, in the page's own words where it has some; what the host wrote is for people who know its names. */
 const whyOf = (code: string | null | undefined, reason: string) => (code && has(`trouble.why.${code}`) ? t(`trouble.why.${code}`) : reason)
 const words = computed(() => props.view.briefs[props.view.briefs.length - 1]?.text.trim() ?? '')
-/** Its sign-in stands in the way: it goes on once the user has seen to that, and the house does not take over what was said there. */
-const ofAccount = computed(() => Boolean(stuck.value?.code?.startsWith('account_')))
+/** Its sign-in stands in the way: it goes on once the user has seen to that. (With one that was removed it never does: the house may take it.) */
+const ofAccount = computed(() => stuck.value?.code === 'account_needs_login' || stuck.value?.code === 'account_quota')
 const trouble = computed(() => {
   if (stuck.value && !ofAccount.value) {
     const kind = kindOf(stuck.value.wanted).full ?? t('kind.house')

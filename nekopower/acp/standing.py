@@ -104,6 +104,11 @@ class Identity:
             for mine, theirs in ((self.organization, other.organization), (self.plan, other.plan))
         )
 
+    @property
+    def tells_who(self) -> bool:
+        """Whether another person would be told from this one by it: a plan or a label alone says nothing of that."""
+        return bool(self.email or self.organization)
+
     def is_again(self, other: "Identity") -> bool:
         """Whether this is seen to be whom another was: by the address where that one's is known, else by the organization.
 
