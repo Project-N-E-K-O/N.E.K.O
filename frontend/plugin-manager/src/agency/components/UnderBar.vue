@@ -10,6 +10,7 @@
     </el-popover>
     <span v-if="permission" class="plain plain--said" :title="permission.about" data-testid="under-permission"><NekoIcon :icon="iconShield" :size="15" /><span>{{ permission.words }}</span></span>
     <span v-if="row.workdir" class="plain plain--said plain--path" :title="row.workdir" data-testid="under-directory"><NekoIcon :icon="iconFolder" :size="15" /><span class="is-code plain__path">{{ row.workdir }}</span></span>
+    <slot />
   </div>
 </template>
 
@@ -21,7 +22,7 @@ import type { KindAbilities, SessionRow } from '../journal/types'
 import { kindColor, kindOf } from '../kinds'
 import { useWords } from '../words'
 
-/** Under the input, in small words: which kind of familiar it is, what it asks before doing, where it works. */
+/** Under the input, in small words: which kind of familiar it is, what it asks before doing, where it works. At its end, how it stands (`board/SmallNumbers.vue`). */
 const props = defineProps<{ row: SessionRow; abilities: KindAbilities | null }>()
 const { t } = useWords()
 const kind = computed(() => kindOf(props.row.runtime))
@@ -42,13 +43,18 @@ const can = computed(() => {
 </script>
 
 <style scoped>
-.under { display: flex; align-items: center; gap: 4px; min-width: 0; height: 34px; margin-top: 6px; padding: 0 4px; }
+.under { container-type: inline-size; display: flex; align-items: center; gap: 4px; min-width: 0; height: 34px; margin-top: 6px; padding: 0 4px; }
 .plain { display: inline-flex; flex: none; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: 0; border-radius: var(--nk-r-row); background: none; color: var(--nk-ink-2); font: var(--nk-type-hint); font-size: var(--nk-fs-xs); letter-spacing: calc(var(--nk-ls) * .06em); }
 button.plain { cursor: pointer; transition: background var(--nk-t-fast) var(--nk-ease); }
 button.plain:hover { background: var(--nk-primary-soft); }
 .plain__caret { width: 11px; height: 11px; stroke-width: 2.2; opacity: .75; }
 .plain--path { flex: 0 1 auto; min-width: 0; }
 .plain__path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plain--said { flex: 0 1 auto; min-width: 0; }
+.plain--said > .nk-icon { flex: none; }
+.plain--said > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* No room for a path that would only be its first letters. */
+@container (max-width: 560px) { .plain--path { display: none; } }
 .is-code { font-family: var(--nk-font-mono); font-size: 11.5px; letter-spacing: 0; }
 .card__name { display: block; color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-page-title-track); }
 .card__model { margin: 2px 0 0; color: var(--nk-ink-2); font: 400 12px/1.5 var(--nk-font-mono); letter-spacing: 0; overflow-wrap: anywhere; }

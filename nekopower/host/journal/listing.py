@@ -37,11 +37,14 @@ from typing import Any
 # told by ``unlanded`` (``board.STATES``).
 _STATE: dict[str, str] = {"landing": "working", "resolving": "working", "held": "idle", "unlanded": "idle"}
 _UNLANDED: frozenset[str] = frozenset({"held", "unlanded"})
+# A git worktree that is still there for the user to see to: also one that waits for its pull request, and one they
+# keep. Of several the first of these is told (as ``board.tree_of`` has it).
+_TREE_LEFT: tuple[str, ...] = ("held", "unlanded", "pr_open", "kept")
 _ROW_STATES: frozenset[str] = frozenset({"waiting_user", "working", "compacting", "idle", "asleep"})
 
 
 def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[str, Any]]:
-    """Of each session: where it was copied from, how new it is, how many it started are at work, how many ask."""
+    """Of each session: where it was copied from, how new it is, how many it started are at work, how many ask, how its worktree stands."""
     from nekopower.host.ledger import SESSION_ROWS_PREFIX
     from nekopower.host.outside_records import OUTSIDE_PREFIX
 
@@ -74,7 +77,16 @@ def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[s
                 "rev": max(int(row["own"] or 0), int(row["itself"] or 0), int(row["outside"] or 0), int(row["started"] or 0)),
                 "subagents_running": int(row["running"] or 0),
                 "asks_behind": max(0, int(row["asking"] or 0) - 1),
+                "tree": None,
             }
+        # (Not of its card: only one on the board has a worktree on it.)
+        for row in conn.execute(
+            f"SELECT session_id, state FROM worktrees WHERE state IN ({', '.join('?' for _ in _TREE_LEFT)}) AND session_id IN ({holes})",
+            [*_TREE_LEFT, *some],
+        ):
+            marks = found.get(str(row["session_id"]))
+            if marks is not None and (marks["tree"] is None or _TREE_LEFT.index(row["state"]) < _TREE_LEFT.index(marks["tree"])):
+                marks["tree"] = row["state"]
     return found
 
 
@@ -127,6 +139,7 @@ def _row(card: dict[str, Any], project: str | None, marks: dict[str, Any], stand
         "unread": bool(standing.get("unread")),
         "last_failed": bool(standing.get("last_failed")),
         "unlanded": state in _UNLANDED,
+        "tree": marks.get("tree"),
         "archived": archived,
         "last_active_at": card.get("last_active_at") or 0,
         "doing": card.get("doing") or standing.get("said") or "",

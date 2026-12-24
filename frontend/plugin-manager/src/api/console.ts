@@ -1149,6 +1149,7 @@ export interface CommissionFileDiff {
   path: string
   patch: string
   truncated?: boolean
+  omitted_by_budget?: boolean
   binary?: boolean
   size_bytes?: number
 }

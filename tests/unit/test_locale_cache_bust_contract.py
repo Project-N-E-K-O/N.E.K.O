@@ -972,7 +972,14 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-22-model-write-confirmation-labels-merge",
         "2026-12-23-acp-work-limit-notice",
         "2026-12-23-acp-work-limit-main-merge",
+        "2026-12-23-sticker-upload-notices",
+        "2026-12-23-sticker-upload-acp-merge",
+        "2026-12-23-sticker-edit-conflict",
+        "2026-12-23-sticker-vision-notice",
+        "2026-12-23-sticker-save-confirmation",
         "2026-12-23-acp-refused-stopped",
+        "2026-12-24-sticker-save-acp-merge",
+        "2026-12-24-partner-asked-in",
     }
 )
 
@@ -985,7 +992,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "947dad480b18dc14967ff26ba59d74245b1739b86e9f1059833a9d60f1dfa37e"
+LOCALE_KEY_SIGNATURE = "0d05d72f053eae003feed33fff4e1f79fef50da1b34d6ced72f2a3e2617f3109"
 
 
 _BUMP_INSTRUCTIONS = (

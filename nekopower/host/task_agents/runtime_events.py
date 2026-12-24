@@ -59,6 +59,8 @@ from .types import (
     _STATUS_TO_REPORT,
     _Session,
     _number,
+    _numbers,
+    _reached,
     _ends_kept,
     _not_refused,
     _refused_answer,
@@ -452,6 +454,12 @@ class RuntimeEventsMixin:
             # of the writes below may be the one that does not answer):
             # see ``_Session.ending``.
             session.ending = event
+            reached = _reached(event)
+            if reached is not None:
+                # What the agent was handed and no ``taken`` was said of may be in its
+                # conversation all the same: a session that holds what came from outside is
+                # known as one. As with ``taken``, before anything is awaited.
+                self._commit_pending_input_taint(session.commission_id, reached)
         elif kind == "error":
             # Out of the count from here on, likewise: stopped at a write
             # below as the host shuts down, what the runtime says next to
@@ -551,6 +559,7 @@ class RuntimeEventsMixin:
             if taken_num is not None:
                 if taken_num > session.taken:
                     session.taken = taken_num
+                session.carried = []
                 # Commit confirmed input taint synchronously before any await inside
                 # ``_on_taken`` so cancellation during shutdown cannot drop it.
                 self._commit_pending_input_taint(session.commission_id, taken_num)
@@ -587,7 +596,8 @@ class RuntimeEventsMixin:
             if begun is not None:
                 session.turn_id = f"{session.commission_id}/{begun}"
         if at_work:
-            session.carried = []
+            if kind in ("tool_start", "tool_update", "tool_end", "report", "ended"):
+                session.carried = []
             if session.session_id in self._copy_news and session.carries_on_for is None:
                 # News from copies held for it while it waited, or rested.
                 self._news_of_copies(session.session_id)
@@ -1326,6 +1336,8 @@ class RuntimeEventsMixin:
                 if event.get("reason") == "completed":
                     await self._note_space_delivered(session, number=upto)
 
+            waited = self._waited_behind(session, event)
+
             async def told() -> None:
                 self._end_kept(session, event)
                 # Not in hand any more from here on, for shutting down to
@@ -1353,10 +1365,67 @@ class RuntimeEventsMixin:
                 # can be written. Left to a later run, they would be told
                 # with that run's words, or of nothing.
                 await told()
+                await self._go_on_with(session, *waited)
                 raise
             await told()
         finally:
             session.settling -= 1
+
+    @staticmethod
+    def _waited_behind(session: _Session, event: dict[str, Any]) -> tuple[list[tuple[int, str]], list[int]]:
+        """Return what waited in a session behind a turn that failed: the texts (``_Session.to_tell``), and the wake requests others brought.
+
+        None where that turn was handed nothing (the runtime could not
+        ask whether it may go on, say): the next would come to the same.
+        """
+        upto = _number(event.get("inputs"))
+        if event.get("reason") != "error" or upto is None or not _numbers(event, "open_inputs"):
+            return [], []
+        said = [session.to_tell[number] for number in sorted(session.to_tell) if number > upto]
+        return said, [wake for number, wakes in session.handed.items() if number > upto for wake in wakes]
+
+    async def _go_on_with(self, session: _Session, waited: list[tuple[int, str]], wakes: list[int]) -> None:
+        """Send on what waited behind a turn that failed, where what its end means could not be acted on.
+
+        The runtime leaves that to the host, which closes the session and
+        tells it with the next start. Here it did neither: the commission is
+        at work on record, in a session with nothing under way. What the
+        failed turn was handed is not sent again: refused once, it would be
+        again, and each time what follows is fewer.
+        """
+        commission_id = session.commission_id
+        runtime = self._runtime_of(session)
+        if (
+            self._closed or runtime is None or session.closing or self._sessions.get(commission_id) is not session
+            or session.handing_back is not None or session.handing_over is not None
+            or (session.stands is not None and session.stands.status in ENDED_STATUSES)
+        ):
+            return
+        if wakes:
+            session.handed = {
+                number: left for number, brought in session.handed.items()
+                if (left := [wake for wake in brought if wake not in wakes])
+            }
+            await self._put_back(wakes)
+        session.to_tell = {number: said for number, said in session.to_tell.items() if said not in waited}
+        for _serial, text in waited:
+            # (Kept for the next start by now, where the failure could not be written.)
+            kept = self._carried.get(commission_id, [])
+            at = next((index for index, said in enumerate(kept) if said is text), None)
+            if at is not None:
+                self._carried[commission_id] = [*kept[:at], *kept[at + 1:]]
+        for index, (_serial, text) in enumerate(waited):
+            human = not isinstance(text, (_Unsaid, _Found, _NonHumanNote))
+            try:
+                sent = await self._send_text(runtime, session, "steer", text, human=human, keep=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - what the end could not be acted on for is what is raised
+                logger.warning("sending on what waited in session %s failed", session.session_id, exc_info=True)
+                sent = False
+            if not sent:
+                session.refused_to_tell.extend(waited[index:])
+                return
 
     def _end_kept(self, session: _Session, event: dict[str, Any]) -> None:
         """Keep what the senders of a run's notes are told of it, for a text that is said to be taken after it.
@@ -1628,6 +1697,10 @@ class RuntimeEventsMixin:
             # one) first: a run that says it took none of them (it ended before it was sent
             # anything: the host could not say it may be worked on, say) took nothing this start sent.
             inputs = event.get("inputs")
+            # What it had begun to act on reached it, though no ``taken`` says so: said again, it might be done twice.
+            worked_on = _numbers(event, "worked_on")
+            for number in worked_on:
+                session.to_tell.pop(number, None)
             if session.sent == 0 or (isinstance(inputs, int) and inputs == 0):
                 # Ended before its prompt was sent (the runtime process
                 # went away meanwhile), or before it was taken: what it was
@@ -1648,8 +1721,16 @@ class RuntimeEventsMixin:
                 # its first model request, and the next start goes on from
                 # that transcript: what was kept is there, and is not sent
                 # again; nor is what the commission is, if this run took that.
-                session.carried = []
-                if event.get("error") != PROCESS_EXITED_ERROR:
+                # (``inputs`` counts what the run was given. An agent may refuse
+                # what it is given, and act on none of it: then it is told again.
+                # A runtime that says nothing of what it was given is taken to
+                # have it.)
+                exited = event.get("error") == PROCESS_EXITED_ERROR
+                has_it = session.taken > 0 or bool(worked_on) or not (isinstance(inputs, int) or exited)
+                if has_it:
+                    session.carried = []
+                self._keep_untold(session)
+                if has_it and not exited:
                     try:
                         await self._note_opened(session)
                     except asyncio.CancelledError:
@@ -1670,7 +1751,15 @@ class RuntimeEventsMixin:
                     stuck_on=self._stuck_on_account(session, event), at_work=True,
                 )
         await self._end_what_it_started(commission_id)
+        if reason == "error":
+            # What was said to it while its end was written and acted on.
+            self._keep_untold(session)
         await self._close_session(session)
+
+    def _keep_untold(self, session: _Session) -> None:
+        """``_keep_unsent`` for a session that was at work: where something said to it did not get through, or waits yet."""
+        if session.carried or session.to_tell or session.refused_to_tell or self._notes.get(session.commission_id):
+            self._keep_unsent(session)
 
     @staticmethod
     def _stuck_on_account(session: _Session, event: dict[str, Any]) -> RuntimeUnavailable | None:
@@ -2648,7 +2737,7 @@ class RuntimeEventsMixin:
         # Before the parent's next model request, so a parent that waits for
         # its task agents sees the result as soon as it looks; an idle parent is
         # started by it. Child results are never human user input (human=False).
-        if not await self._send_text(runtime, parent, "steer", outbound, human=False):
+        if not await self._send_text(runtime, parent, "steer", outbound, human=False, keep=True):
             await self._wake_closed_parent(parent_id, outbound)
 
     async def _note_child_result(self, parent_id: str, child: Commission, status: str, text: str) -> None:
@@ -2749,7 +2838,7 @@ class RuntimeEventsMixin:
                     return False
                 # It came back, and was given its work, while the ledger was read.
                 msg_human = human and not isinstance(message, (_Handed, _Unsaid, _Found, _NonHumanNote))
-                if await self._send_text(self._runtime_of(session), session, "steer", message, human=msg_human):
+                if await self._send_text(self._runtime_of(session), session, "steer", message, human=msg_human, keep=True):
                     _propagate_found_taint()
                     return True
                 # Its run or runtime changed during admission. Look up the owner again.

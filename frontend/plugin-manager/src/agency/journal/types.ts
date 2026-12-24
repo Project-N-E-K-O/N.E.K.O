@@ -55,6 +55,8 @@ export interface SessionRow {
   last_failed: boolean
   /** What it changed waits to be merged. */
   unlanded: boolean
+  /** The copy of the project it worked in, where that is still there for the user to see to: held back or not merged, waiting for its pull request, or kept. */
+  tree: 'held' | 'unlanded' | 'pr_open' | 'kept' | null
   archived: boolean
   last_active_at: number
   /** What it is at in a few words, or the beginning of the last thing it said. */

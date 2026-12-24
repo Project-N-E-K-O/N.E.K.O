@@ -7,6 +7,7 @@
       <span v-if="row.preset" class="head__state"><span>{{ t(isStuck(row) ? 'status.stuck' : `status.${status}`) }}</span><span v-if="since" class="nk-num">{{ since }}</span></span>
     </template>
     <span class="head__tools">
+      <button v-if="row?.commission && !row.archived" type="button" class="nk-winbtn" :aria-label="t(overview.place.value === 'off' ? 'board.overview.open' : 'board.overview.close')" :title="t(overview.place.value === 'off' ? 'board.overview.open' : 'board.overview.close')" :aria-pressed="overview.place.value !== 'off'" data-testid="overview-toggle" @click="overview.toggle"><NekoIcon :icon="iconPanel" class="head__panel" /></button>
       <ActionMenu v-if="row?.preset" :items="menu" :label="t('shell.more')" testid="session-more" @select="emit('menu', $event)" />
       <span v-if="row?.preset" class="head__gap" />
       <WindowButtons />
@@ -20,6 +21,7 @@ import { iconChevRight, iconPanel } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import ActionMenu from '@/components/console/ActionMenu.vue'
 import WindowButtons from './WindowButtons.vue'
+import { useOverview } from '../board/overview'
 import { spanWords } from '../format'
 import type { SessionRow } from '../journal/types'
 import { kindColor, kindOf } from '../kinds'
@@ -33,6 +35,7 @@ const emit = defineEmits<{ menu: [what: string] }>()
 const words = useWords()
 const { t } = words
 const now = useNow()
+const overview = useOverview()
 const kind = computed(() => kindOf(props.row?.runtime ?? 'builtin'))
 const status = computed(() => (props.row ? statusOf(props.row) : 'idle'))
 const since = computed(() => {
@@ -51,5 +54,6 @@ const menu = computed(() => [{ id: 'console', label: t('shell.inConsole'), icon:
 .head__state { display: inline-flex; flex: 0 1000 auto; align-items: baseline; gap: 8px; min-width: 0; margin-inline-start: 8px; overflow: hidden; white-space: nowrap; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: calc(var(--nk-ls) * .06em); }
 .head__state .nk-num { font-size: 13px; }
 .head__tools { display: flex; flex: none; align-items: center; gap: 6px; margin-inline-start: auto; -webkit-app-region: no-drag; }
+.head__panel { width: 18px; height: 18px; scale: -1 1; }
 .head__gap { width: 1px; height: 16px; margin: 0 6px; background: var(--nk-line); }
 </style>

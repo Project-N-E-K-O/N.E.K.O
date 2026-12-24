@@ -1757,11 +1757,15 @@ async def test_nothing_of_one_gone_on_with_is_told_to_a_page_on_another_computer
                 found.add(path)
         return found
 
+    # (Its own rows, too: what is asked in a session for no commission.)
+    for of in (theirs.id, f"session:{session}", plain.id):
+        await host.ledger.append_event(of, "usage", {"input": 900, "cache_read": 0, "cache_write": 0, "output": 100})
     # Where a page begins to read what happened, it is told how all of them stood there.
     monkeypatch.setattr(nekopower_settings, "CONSOLE_TIMELINE_RECENT_EVENT_ROWS", 0)
     words = ("plum", "Fix the shop", session, theirs.id, asks.id)
     before = await telling(words, (theirs, session))
-    for path in ("commissions", "commissions/{commission_id}", "commissions/{commission_id}/events", "timeline", "waits", "board", "sessions", "questions", "timeline/start", "runtimes/{name}/accounts"):
+    for path in ("commissions", "commissions/{commission_id}", "commissions/{commission_id}/events", "timeline", "waits", "board", "sessions", "questions", "timeline/start", "runtimes/{name}/accounts",
+                 "usage", "usage/requests"):
         assert f"/console/{path}" in before
     about_other = await telling(("pear", other.id), (plain, other.id))
     monkeypatch.setattr("app.agent_server.api_console.is_remote_backend_deployment", lambda: True)

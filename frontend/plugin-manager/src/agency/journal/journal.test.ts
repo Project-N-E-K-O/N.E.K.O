@@ -525,6 +525,25 @@ describe('an open journal', () => {
     expect(holdOf(journal, 't1').loaded.value).toBe(true)
   })
 
+  it('has whoever asks for a turn that is being read wait until it is here', async () => {
+    host([[1, 1, 9, null]])
+    const journal = openJournal('s')
+    await journal.load()
+    const slow = holdBack()
+    const first = journal.ensure('t1')
+    await vi.advanceTimersByTimeAsync(0)
+    let here = false
+    const second = journal.ensure('t1').then(() => { here = holdOf(journal, 't1').loaded.value })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(here).toBe(false)
+    for (let at = 0; at < 4; at += 1) {
+      slow[at]?.()
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    await Promise.all([first, second])
+    expect(here).toBe(true)
+  })
+
   it('is not taken back by a page that was on its way when something was missed', async () => {
     host([[1, 1, 9, null]])
     const journal = openJournal('s')

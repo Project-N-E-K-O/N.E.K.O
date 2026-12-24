@@ -83,7 +83,7 @@ from .types import (
     _LeaderAsk,
     _Session,
     _carried_on,
-    _withdraw,
+    _not_sent,
     _Handed,
     _Unsaid,
     _Found,
@@ -1871,17 +1871,26 @@ class SchedulingMixin:
                 break
             session.ready = True
             # What was passed on while the session was being set up. Like the
-            # prompt, it is the user's until the run is seen at work.
-            for note in self._notes.pop(commission.id, []):
-                session.carried.append(note)
+            # prompt, it is the user's until the session took it.
+            notes = self._notes.pop(commission.id, [])
+            for index, note in enumerate(notes):
                 note_human = not isinstance(note, (_Handed, _Unsaid, _Found, _NonHumanNote, self._TaintedNote))
-                if not await self._send_text(runtime, session, "steer", note, human=note_human):
-                    await self._wake_working(
+                try:
+                    if not await self._send_text(
+                        runtime, session, "steer", note, human=note_human, keep=True
+                    ) and not await self._wake_working(
                         commission.id,
                         note,
                         reason="its idle session was closed; a queued note takes it up again",
                         human=note_human,
-                    )
+                    ):
+                        # Its session is over, or waits for the user: so does what follows.
+                        self._keep_rest(session, notes[index:])
+                        break
+                except Exception:
+                    # Kept with those that went out before it (``_keep_unsent``), after them.
+                    self._notes[commission.id] = [*notes[index:], *self._notes.get(commission.id, [])]
+                    raise
             return True
         except asyncio.CancelledError:
             if outcome is not None and outcome != ["prompted"] and (self._closed or unwanted()):
@@ -2492,6 +2501,7 @@ class SchedulingMixin:
         opening: bool = False,
         wakes: Iterable[int] | None = None,
         human: bool | None = None,
+        keep: bool = False,
     ) -> bool:
         """Send and count the text; return False when an answer needs routing to the current run.
 
@@ -2513,9 +2523,30 @@ class SchedulingMixin:
         other for the user's. The runtime is told only where it is not: a note
         carries nobody's permissions, and the run it starts is not one
         the user spoke in.
+
+        ``keep`` says that the text is told with the next start where the
+        run fails before the session took it (``_keep_unsent``): for one
+        that nothing else would tell again. (What wake requests brought is
+        put back by itself.)
         """
         if human is None:
             human = not isinstance(text, (_Handed, _Unsaid, _Found, _NonHumanNote))
+        kept = None if not keep or isinstance(text, _Handed) else text
+        return await self._send_kept(runtime, session, command, text, kept, opening=opening, wakes=wakes, human=human)
+
+    async def _send_kept(
+        self,
+        runtime: Any,
+        session: _Session,
+        command: str,
+        text: str,
+        kept: str | None,
+        *,
+        opening: bool,
+        wakes: Iterable[int] | None,
+        human: bool,
+    ) -> bool:
+        """``_send_text``, with ``kept`` for what is told again should this not get through (None: nothing)."""
         if isinstance(text, _Unsaid):
             live = self._permissions.current_run(session.commission_id)
             async with self._answer_delivery(session, [text]) as render:
@@ -2523,7 +2554,8 @@ class SchedulingMixin:
                     live() and self._sessions.get(session.commission_id) is session and not session.closing
                     and (session.stands is None or session.stands.status not in ENDED_STATUSES)
                 ):
-                    return await self._send_text(runtime, session, command, render([text], steer=command == "steer"), opening=opening, wakes=wakes, human=False)
+                    said = render([text], steer=command == "steer")
+                    return await self._send_kept(runtime, session, command, said, kept, opening=opening, wakes=wakes, human=False)
             return False
         said = {} if human else {"human": False}
         riding = list(wakes if wakes is not None else getattr(text, "wakes", ()))
@@ -2532,6 +2564,11 @@ class SchedulingMixin:
         session.serial += 1
         serial = session.serial
         session.numbered[serial] = number
+        if kept is not None:
+            if isinstance(kept, _Unsaid):
+                # An answer that was refused is sent anew by itself: it is told again for this time alone.
+                session.refused_to_tell = [said for said in session.refused_to_tell if said[1] is not kept]
+            session.to_tell[number] = (serial, kept)
         if riding:
             session.handed[number] = riding
         if isinstance(text, self._TaintedNote):
@@ -2555,7 +2592,7 @@ class SchedulingMixin:
             failed = session.answer_receipts.pop(failed_num, None)
             if failed_num is not None:
                 self._withdraw_pending_space(session.commission_id, failed_num)
-            _withdraw(session, serial)
+            _not_sent(session, serial)
             if opening:
                 session.opening_sent = False
             if woke:
@@ -2565,11 +2602,21 @@ class SchedulingMixin:
             raise
         return True
 
-    def _keep_unsent(self, session: _Session) -> None:
-        """Keep what the user said that a failed start did not get into the session, for the next start.
+    def _keep_rest(self, session: _Session, rest: list[str]) -> None:
+        """Keep what a start could not pass on to its session, the first of it having been turned away."""
+        commission_id = session.commission_id
+        if self._sessions.get(commission_id) is session and not session.closing:
+            # Open yet, at a question of its own: it waits there, as what comes to such a one does (``tell``).
+            self._notes[commission_id] = [*rest, *self._notes.get(commission_id, [])]
+        elif session.stands is None or session.stands.status not in ("done", "cancelled"):
+            self._keep_for_next(commission_id, rest)
 
-        What this start was to send, then what was passed on since, in the
-        order it came: the next start sends it ahead of what it is given.
+    def _keep_unsent(self, session: _Session) -> None:
+        """Keep what was said and did not get into the session before it failed, for the next start.
+
+        What this start was to send, then what was said to the session
+        since and it did not take, then what still waited, in the order it
+        came: the next start sends it ahead of what it is given.
         Called once the failure is written, so what came meanwhile is kept too.
         A session closed by a stop keeps nothing: its commission is over.
 
@@ -2581,20 +2628,31 @@ class SchedulingMixin:
         that is another commission's by then.
         """
         commission_id = session.commission_id
+        told = [text for _serial, text in sorted([*session.refused_to_tell, *session.to_tell.values()], key=lambda said: said[0])]
+        session.to_tell, session.refused_to_tell = {}, []
         if session.closing and not session.keep_notes:
             session.carried = []
             return
         session.keep_notes = True
-        unsent = [*session.carried, *self._notes.pop(commission_id, [])]
+        # What waits for one that is on its way back already goes with that, after the words that took it up.
+        waits = [] if commission_id in self._queue or commission_id in self._requeueing else self._notes.pop(commission_id, [])
+        unsent = [*session.carried, *told, *waits]
         session.carried = []
+        self._keep_for_next(commission_id, unsent)
+
+    def _keep_for_next(self, commission_id: str, unsent: list[str]) -> None:
+        """Keep texts for the next start of a commission, after those kept before (``_keep_unsent``)."""
         kept = [text for text in unsent if not isinstance(text, _Handed)]
         if len(kept) != len(unsent) and not self._closed:
             # Looked up in the ledger, and not put back from what the text
             # names: one that was put back already (the session refused it)
             # may be on its way to another commission by now.
             self._spawn(self._return_untaken(commission_id, self._ledger.fired_mark()))
+        # An answer that was refused may have been kept already, and was sent anew since.
+        before = self._carried.get(commission_id, [])
+        kept = [text for text in kept if not (isinstance(text, _Unsaid) and any(text is said for said in before))]
         if kept:
-            self._carried[commission_id] = [*self._carried.get(commission_id, []), *kept]
+            self._carried[commission_id] = [*before, *kept]
 
     def _cancel_control_calls(self, commission_id: str) -> None:
         session = self._sessions.get(commission_id)
@@ -2761,6 +2819,10 @@ class SchedulingMixin:
                 # The checks it did not take up are for nobody now. (One blocked or failed may be
                 # taken up again when the user says more: its checks are kept for that.)
                 desk.forget(commission.id)
+            # Over with what came from outside sent to its session, and no word yet of whether it took
+            # that (some say so only as the turn ends, and report that they are done in the midst of it):
+            # it may be in its conversation, which other work goes on in.
+            self._commit_pending_input_taint(commission.id, None)
             cleanup_commission_state(self, commission.id, CleanupScope.COMMISSION_TERMINAL)
             self._prune_terminal_session_of(commission.id, commission.session_id)
         if (

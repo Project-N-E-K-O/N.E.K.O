@@ -76,7 +76,7 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
   const holds = shallowReactive(new Map<string, Held>())
   const ready = ref(false)
   const failed = shallowRef<unknown>(null)
-  const loading = new Set<string>()
+  const loading = new Map<string, Promise<void>>()
   let waiting: DeltaEvent[] = []
   let closed = false
   let epoch: number | null = null
@@ -261,30 +261,37 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
       return false
     }
   }
-  async function ensure(turn: string) {
-    const mine = holds.get(turn)
-    const outline = mine?.outline.value
-    if (!mine || !outline || mine.loaded.value || loading.has(turn)) return
-    loading.add(turn)
-    mine.failed.value = false
-    try {
-      // To its beginning, however long it is.
-      let before: number | null = outline.last + 1
-      while (before !== null && before > outline.first && !mine.loaded.value) {
-        const page: JournalPage = await getJournal(session, before)
-        if (!goesOn(page)) return
-        putPage(page, before)
-        before = page.before !== null && page.before < before ? page.before : null
+  /** Have all of a turn; done once it is here, whoever asked for it first. */
+  function ensure(turn: string): Promise<void> {
+    const going = loading.get(turn)
+    if (going) return going
+    const reading = fill(turn).finally(() => loading.delete(turn))
+    loading.set(turn, reading)
+    return reading
+  }
+  async function fill(turn: string) {
+    // Again where more of it became known on the way.
+    for (;;) {
+      const mine = holds.get(turn)
+      const outline = mine?.outline.value
+      if (closed || !mine || !outline || mine.loaded.value) return
+      mine.failed.value = false
+      try {
+        // To its beginning, however long it is.
+        let before: number | null = outline.last + 1
+        while (before !== null && before > outline.first && !mine.loaded.value) {
+          const page: JournalPage = await getJournal(session, before)
+          if (!goesOn(page)) return
+          putPage(page, before)
+          before = page.before !== null && page.before < before ? page.before : null
+        }
+        if (!mine.loaded.value) mine.checked.value = outline
+        mine.drawn.value = true
+      } catch {
+        mine.failed.value = true
+        return
       }
-      if (!mine.loaded.value) mine.checked.value = outline
-      mine.drawn.value = true
-    } catch {
-      mine.failed.value = true
-    } finally {
-      loading.delete(turn)
     }
-    // More of it became known on the way.
-    if (!closed && !mine.failed.value && !mine.loaded.value) await ensure(turn)
   }
   return {
     session, turns, ready, failed, load, ensure, put, add,

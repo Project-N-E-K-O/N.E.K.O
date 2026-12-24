@@ -82,6 +82,7 @@ from .types import (
     _Beside,
     _Session,
     _number,
+    _reached,
     _ended_as,
     _refused_answer,
     _refusal,
@@ -1735,6 +1736,8 @@ class TaskAgentManager(
         summary: bool = False,
         fallback: bool = False,
         fallback_model: str = "",
+        duration_ms: int | None = None,
+        first_output_ms: int | None = None,
     ) -> bool:
         """Record dialogue turn usage on the session row and account against free quota when metered.
 
@@ -1798,6 +1801,23 @@ class TaskAgentManager(
                     still_allowed = False
             if explicit_denial:
                 self._note_quota(False, now=now)
+        self._note_request_of_session(
+            session_id,
+            {
+                "input": input_tokens,
+                "output": output_tokens,
+                "cache_read": cache_read,
+                "cache_write": cache_write,
+                "context_tokens": context_tokens or 0,
+                "summary": summary,
+                "fallback": fallback,
+                "prefix_changed": prefix_changed,
+                "request_started_at": request_started_at,
+                "duration_ms": duration_ms,
+                "first_output_ms": first_output_ms,
+                "model": resolved_model,
+            },
+        )
         # Observe prompt-cache TTL only AFTER ledger usage and free quota metering commit,
         # so turn-deadline cancellation during capability-store locking cannot drop billing.
         if count_request and not fallback and self._model_capabilities is not None and model:
@@ -2152,6 +2172,9 @@ class TaskAgentManager(
             elif event.get("type") == "tool_end":
                 self._finish_control_event(session, event)
             elif event.get("type") == "ended":
+                reached = _reached(event)
+                if reached is not None:
+                    self._commit_pending_input_taint(session.commission_id, reached)
                 self._owe_end(session, event)
         for session in list(self._sessions.values()):
             # What it took in a run that was not seen to end: told with how
