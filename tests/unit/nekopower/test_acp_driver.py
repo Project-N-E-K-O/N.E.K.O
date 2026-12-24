@@ -973,6 +973,8 @@ async def test_a_commission_is_not_over_while_more_was_said_of_it(tmp_path: Path
         {"status": "progress", "summary": "drew it", "details": "on paper"},
         {"status": "ready", "summary": "drew it\n\nand in blue", "details": "on paper", "artifacts": ["a.png", "b.png"], "delivery": "passive"},
     ]
+    # What it may have asked the user before needs no answer any more: the host is told so of the step.
+    assert [event.get("done_so_far") for event in driver.events.of("report")] == [True, None]
     # Whether it is over is the host's to say, which it is not if more was said just then: what is told next is all of it.
     await driver.run("s1", '!host report {"status": "ready", "summary": "and bigger"}')
     assert [event["summary"] for event in driver.events.of("report")][2:] == ["drew it\n\nand in blue\n\nand bigger"]
@@ -1086,6 +1088,34 @@ async def test_one_that_cannot_go_on_says_so_whatever_else_was_said(tmp_path: Pa
     await _reported_with_more_waiting(tmp_path, driver, {"status": status, "summary": "no paper"}, "make it blue")
     await driver.events.wait_ended("s1", 20)
     assert _reports(driver) == [{"status": status, "summary": "no paper"}]
+
+
+async def test_what_was_done_before_is_noted_by_the_end_of_the_run(tmp_path: Path, agent) -> None:
+    """Not only as the session is let go of: a host that ends abruptly has not lost it then."""
+    driver = agent(HostCallbacks(report=_reporting()[1]))
+    spec, gate = make_spec(tmp_path), tmp_path / "gate"
+    await driver.started(spec)
+    await driver.run("s1", "hello")
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", f'!until {gate}\n!host report {{"status": "ready", "summary": "drew it"}}')
+    await _with_the_agent(driver)
+    await driver.runtime.steer("s1", '!host report {"status": "waiting", "summary": "which blue?"}')
+    gate.touch()
+    await driver.events.wait_ended("s1", 20, start=position)
+    assert _noted(spec)["reported"] == {"summary": "drew it"}
+
+
+async def test_what_was_said_of_the_rest_is_told_though_a_later_turn_says_nothing(tmp_path: Path, agent) -> None:
+    driver = agent(HostCallbacks(report=_reporting()[1]))
+    gate = tmp_path / "blue"
+    await _reported_with_more_waiting(tmp_path, driver, {"status": "ready", "summary": "drew it"}, f"make it blue\n!until {gate}\n!say It is blue.")
+    async with asyncio.timeout(20):
+        while driver.runtime._sessions["s1"].turn < 2:
+            await asyncio.sleep(0.01)
+    await driver.runtime.steer("s1", "thank you\n!think of nothing")
+    gate.touch()
+    assert (await driver.events.wait_ended("s1", 20))["text"] == "drew it\n\nIt is blue."
+    assert driver.runtime._sessions["s1"].turn == 3
 
 
 _BARE = {"code": -32603, "message": "Internal error", "data": {"message": "Codex turn failed."}}

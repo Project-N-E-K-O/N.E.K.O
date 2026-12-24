@@ -705,6 +705,36 @@ async def test_what_went_wrong_with_an_account_of_its_own_is_not_told_as_the_key
     await let_go(host)
 
 
+async def test_what_an_agent_asked_and_then_needed_no_more_does_not_hold_its_commission_up(hosts, tmp_path, monkeypatch) -> None:
+    """It asked the user something, and finds in a later turn that it is done, as one more thing waits for it."""
+    let_it = tmp_path / "let-it"
+    home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_BEGINS_WITH=str(let_it))
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.open_session("Lan", "Shop site", runtime="fake")
+    agents = host.task_agents
+    commission_id = (await host.dispatch("fix the footer of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    await wait_until(lambda: len(_prompts(home)) == 1, what="the agent being sent its commission")
+    session = agents._sessions[commission_id]
+    driver = agents._runtime_of(session)
+    theirs = driver._sessions[session.session_id]
+    driver._on_report(theirs, {"status": "waiting", "summary": "which blue?"})
+    await wait_status(host, commission_id, "waiting_user", timeout=30)
+    await agents._tell_parent(
+        SimpleNamespace(parent_id=commission_id, name="agent-9", id="child", source="task_agent"), "completed", "the blue is mixed",
+    )
+    await wait_until(lambda: bool(theirs.queue), what="the result waiting for the turn to be over")
+    # How far it is says nothing of what it asked.
+    driver._on_report(theirs, {"status": "progress", "summary": "half way"})
+    await agents.settle()
+    assert (await host.ledger.get(commission_id)).status == "waiting_user"
+    driver._on_report(theirs, {"status": "ready", "summary": "the footer is fixed"})
+    let_it.touch()
+    # It says nothing more by a report.
+    done = await wait_status(host, commission_id, "done", timeout=30)
+    assert "the footer is fixed" in done.result_summary and done.question() is None
+    await let_go(host)
+
+
 @pytest.mark.parametrize("sessions", ["resume,close", "close"], ids=["taken-up", "begun-anew"])
 async def test_what_was_done_before_the_user_was_asked_is_told_though_the_session_was_let_go_of(hosts, tmp_path, monkeypatch, sessions: str) -> None:
     """Nobody answers for a while, and its process is ended. Where the agent has the session no more, the commission is opened again."""

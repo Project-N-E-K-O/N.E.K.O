@@ -645,6 +645,9 @@ class ReportEvent(_SessionEvent):
     delivery: ReportDelivery | None = None
     artifacts: list[str] | None = None
     create_pr: bool = False
+    # Of a ``progress``: the session said it is done, and more waits for it. What it
+    # asked the user before that needs no answer any more.
+    done_so_far: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class UsageEvent(_SessionEvent):

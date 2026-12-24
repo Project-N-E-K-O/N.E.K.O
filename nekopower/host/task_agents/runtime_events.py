@@ -1050,6 +1050,9 @@ class RuntimeEventsMixin:
         details = str(event.get("details") or "")
         if status == "progress":
             self._push_milestone(session, summary)
+            if event.get("done_so_far") is True and session.handing_over is None:
+                # As where it reports its commission over, which it does without a report from here on, maybe.
+                await self._takes_its_question_back(session, "ready")
             return
         if session.handing_over is not None:
             # Handed over already: whoever has it now reports on it.

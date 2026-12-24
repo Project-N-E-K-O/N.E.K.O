@@ -455,6 +455,8 @@ class AcpSession:
     # What it reported done of its commission while more was waiting for it: told with how that ends
     # (``_on_report``). In the note too: the session may be let go of before that, as it waits for the user, say.
     reported: dict[str, Any] | None = None
+    # The turn that was reported in: what was said in that one is no reply to what came after.
+    reported_in: int = 0
 
     @property
     def id(self) -> str:
@@ -1056,7 +1058,9 @@ class AcpRuntime:
             # It has not seen yet what was said since. Told as done, its commission would be
             # over, and what it reports of the rest heard by nobody.
             self._keep_reported(session, _together(session.reported, payload))
-            payload = {"status": "progress", "summary": payload.get("summary"), "details": payload.get("details")}
+            payload = {
+                "status": "progress", "summary": payload.get("summary"), "details": payload.get("details"), "done_so_far": True,
+            }
         elif status not in ("progress", "waiting"):
             payload = _together(session.reported, payload)
             if session.reported is not None:
@@ -1073,6 +1077,7 @@ class AcpRuntime:
                 delivery=payload.get("delivery"),
                 artifacts=payload.get("artifacts"),
                 create_pr=payload.get("create_pr") is True,
+                done_so_far=payload.get("done_so_far") is True,
             ),
         )
 
@@ -1089,7 +1094,7 @@ class AcpRuntime:
         """Keep what was reported and is not told as a report yet, or that all of it is; the note says so by the time the session is let go of."""
         if report is None and session.reported is None:
             return
-        session.reported = _untold(report)
+        session.reported, session.reported_in = _untold(report), session.turn
         session.note_behind = True
 
     @staticmethod
@@ -2541,7 +2546,7 @@ class AcpRuntime:
                         # Of the commission before. (Not so as the first thing said since the session was
                         # started for one: that may be opened again, and what is kept here is of it.)
                         self._keep_reported(session, None)
-                    if session.reported is not None:
+                    if session.reported is not None and session.reported_in == session.turn:
                         session.last_text = ""
                     session.ended_calls.clear()
                     session.turn += 1
@@ -2607,8 +2612,8 @@ class AcpRuntime:
                     # twice does no harm, never told loses the commission.
                     session.briefed = True
                     await self._note_turn(session)
-                if session.meter is not None or late:
-                    # What it took so far, and what it is owed, for a session that is taken up in another process.
+                if session.meter is not None or late or (session.reported is not None and session.note_behind):
+                    # What it took so far, what it is owed and what it had done, for a session that is taken up in another process.
                     await self._note_turn(session)
                 if session.gone:
                     # Its process went meanwhile: the end is told now (below), whatever the user is
