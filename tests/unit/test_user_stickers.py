@@ -263,6 +263,26 @@ def test_sticker_edits_in_one_millisecond_keep_commit_order(tmp_path, monkeypatc
     assert (saved["label"], saved["description"]) == ("困猫", "小猫在打哈欠")
 
 
+def test_stored_sticker_label_survives_preferences_and_description_edits(tmp_path):
+    import json
+
+    cm = _make_config_manager(tmp_path)
+    store = UserStickerStore(cm)
+    created = store.create_sticker(prepare_sticker_upload(_make_png()), label="【 (猫) 】", description="小猫")
+    sid = created["id"]
+    assert created["label"] == "(猫)"
+    for catalog in (
+        store.list_stickers(),
+        store.update_preferences(order=[sid]),
+        store.update_preferences(hidden_builtins=["builtin-cat-calm"]),
+    ):
+        assert next(item["label"] for item in catalog["items"] if item["id"] == sid) == "(猫)"
+    assert store.update_sticker(sid, description="小猫在打哈欠")["label"] == "(猫)"
+    manifest = json.loads((cm.user_stickers_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["items"][sid]["label"] == "(猫)"
+    assert store.update_sticker(sid, label="「鱼」")["label"] == "鱼"
+
+
 def test_sticker_edit_replaces_an_oversized_timestamp_without_losing_the_manifest(tmp_path, monkeypatch):
     import json
     import sys

@@ -8694,6 +8694,8 @@
             credentials: 'same-origin',
             headers: { 'X-CSRF-Token': token },
             body: form,
+            // Allow for image processing and the 15 s vision call, including reading the reply.
+            signal: AbortSignal.timeout(45_000),
         }).catch(() => null);
         const data = await res?.json().catch(() => null);
         if (retry && res?.status === 403 && data?.error_code === 'csrf_validation_failed') {

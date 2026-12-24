@@ -221,13 +221,14 @@ test('emote_maker exposes one-click save-to-stickers button targeting /api/stick
   assert.doesNotMatch(js, /fetch\(['"]\/api\/stickers\/['"]/);
   assert.match(js, /neko-user-stickers-sync/);
   assert.match(js, /stickerSaveInFlight/);
-  assert.match(js, /sticker_limit_reached/);
+  assert.match(js, /data\.error_code === 'sticker_limit_reached' \|\| data\.error_code === 'too_many_stickers'\)\) \{\s*showToast\(t\('emoteMaker\.saveToStickersLimitReached'\)\)/);
+  assert.match(js, /data\?\.error_code === 'csrf_validation_failed'\) \{\s*showToast\(t\('chat\.stickerErrVerification'\)\);\s*\} else \{\s*showToast\(t\('emoteMaker\.saveToStickersFailed'\)\)/);
   assert.match(js, /if \(unconfirmed\) \{\s*showToast\(t\('chat\.stickerSaveUnconfirmed'\)\)/);
   assert.match(js, /visionStatus !== 'ok' && visionStatus !== 'manual'\) \{\s*showToast\(t\('chat\.stickerAddedWithoutVision'\)\)/);
   assert.match(js, /interpolate\(t\('emoteMaker\.saveToStickersSuccessNamed'\),\s*\{\s*label\s*\}\)/);
 });
 
-function loadStandaloneEmoteMaker(fetch) {
+function loadStandaloneEmoteMaker(fetch, abortSignal = AbortSignal) {
   const window = {};
   const source = readRepo('static/js/emote_maker.js');
   vm.runInNewContext(source.replace(/\}\)\(\);\s*$/, 'window.postSticker = postSticker; window.translate = t; })();'), {
@@ -237,7 +238,7 @@ function loadStandaloneEmoteMaker(fetch) {
       createElement: () => ({ addEventListener() {} }),
       body: { appendChild() {} },
     },
-    AbortSignal,
+    AbortSignal: abortSignal,
     fetch,
   });
   return window;
@@ -274,6 +275,27 @@ test('standalone emote maker requests a catalog refresh without replaying an unc
     assert.equal(result.unconfirmed, true);
     assert.equal(uploads, 1);
     assert.deepEqual(keys, ['neko.userStickers.updatedAt']);
+  }
+});
+
+test('standalone emote maker bounds the upload and body read without resending', async () => {
+  for (const phase of ['headers', 'body']) {
+    const controller = new AbortController();
+    let uploads = 0;
+    const window = loadStandaloneEmoteMaker(async (url, init) => {
+      if (url === '/api/config/page_config') return Response.json({ autostart_csrf_token: 'token' });
+      uploads++;
+      const stall = () => new Promise((resolve, reject) => {
+        if (init.signal !== controller.signal) return resolve(null);
+        init.signal.addEventListener('abort', () => reject(init.signal.reason));
+        controller.abort();
+      });
+      return phase === 'headers' ? stall() : { ok: true, status: 201, json: stall };
+    }, { timeout: ms => ms === 45000 ? controller.signal : AbortSignal.timeout(ms) });
+    const result = await window.postSticker(new FormData());
+    assert.equal(controller.signal.aborted, true);
+    assert.equal(result.unconfirmed, true);
+    assert.equal(uploads, 1);
   }
 });
 

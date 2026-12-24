@@ -13,6 +13,7 @@ import {
   formatStickerErrorMessage,
   getCurrentUiLanguage,
   isUnconfirmedStickerWrite,
+  orderStickerItems,
   resolveStickerDisplayLabel,
   subscribeStickersCatalogUpdated,
   updateUserSticker,
@@ -180,6 +181,7 @@ export function useCompactToolbarStickers({
       setLoadError(msg || 'Failed to load stickers');
     } finally {
       if (catalogAbortRef.current === controller) {
+        catalogAbortRef.current = null;
         setLoading(false);
         catalogRecoveryRef.current?.finish();
       }
@@ -391,27 +393,10 @@ export function useCompactToolbarStickers({
     return true;
   }, [clearBurstTimer, discardPending, flushPending, syncPendingUiState]);
 
-  const uploadSticker = useCallback(async (
-    file: Blob,
-    options: { filename?: string; label?: string; description?: string; autoDescribe?: boolean } = {},
-  ) => {
-    setMutating(true);
-    try {
-      const result = await uploadUserSticker(file, {
-        ...options,
-        language: getCurrentUiLanguage(),
-      });
-      await refresh({ silent: true });
-      return result;
-    } finally {
-      setMutating(false);
-    }
-  }, [refresh]);
-
   // Only the latest GET finishes recovery. A cross-window refresh may replace
   // the request, but it must not restart the deadline or unlock stale lists.
-  const recoverCatalog = useCallback(async () => {
-    if (!enabled) return;
+  const recoverCatalog = useCallback(async (mode: 'wait' | 'reload') => {
+    if (!enabled || (mode === 'wait' && !catalogAbortRef.current)) return;
     if (catalogRecoveryRef.current) return catalogRecoveryRef.current.done;
     let finish!: () => void;
     const done = new Promise<void>(resolve => {
@@ -426,9 +411,26 @@ export function useCompactToolbarStickers({
       };
     });
     catalogRecoveryRef.current = { done, finish };
-    void refresh({ silent: true });
+    if (mode === 'reload') void refresh({ silent: true });
     return done;
   }, [enabled, refresh]);
+
+  const uploadSticker = useCallback(async (
+    file: Blob,
+    options: { filename?: string; label?: string; description?: string; autoDescribe?: boolean } = {},
+  ) => {
+    setMutating(true);
+    try {
+      const result = await uploadUserSticker(file, {
+        ...options,
+        language: getCurrentUiLanguage(),
+      });
+      await recoverCatalog('wait');
+      return result;
+    } finally {
+      setMutating(false);
+    }
+  }, [recoverCatalog]);
 
   const runCatalogUpdate = useCallback(async <T,>(update: (beforeSend: () => void) => Promise<T>): Promise<T> => {
     // A silent GET already in flight when an action was clicked can replace the
@@ -444,12 +446,16 @@ export function useCompactToolbarStickers({
     setMutating(true);
     try {
       ensureCurrent();
-      return await update(() => {
+      const result = await update(() => {
         // A DELETE can reach this guard again after an explicit CSRF rejection.
         dispatched = false;
         ensureCurrent();
         dispatched = true;
       });
+      // The success notification already started a GET. Keep controls disabled
+      // until it settles, without restarting it or failing a confirmed write.
+      await recoverCatalog('wait');
+      return result;
     } catch (error) {
       if (error instanceof StickerApiError && (
         (error.status === 403 && error.code === 'csrf_validation_failed')
@@ -464,7 +470,7 @@ export function useCompactToolbarStickers({
       } else {
         throw error;
       }
-      await recoverCatalog();
+      await recoverCatalog('reload');
       throw error;
     } finally {
       setMutating(false);
@@ -495,11 +501,22 @@ export function useCompactToolbarStickers({
 
   const savePreferences = useCallback((patch: { order?: string[]; hiddenBuiltins?: string[] }) => (
     runCatalogUpdate(async beforeSend => {
-      // The PUT response may contain older sticker text. Its success notification
-      // already triggers a GET, so only that read should reconcile the editor.
-      await updateUserStickerPreferences(patch, beforeSend);
+      const saved = await updateUserStickerPreferences(patch, beforeSend);
+      if (saved.degraded || catalogRevision !== latestCatalogRevisionRef.current) return;
+      // Show the confirmed preference even if the follow-up GET fails. The
+      // response may contain older text, so keep the existing sticker records.
+      if (patch.order) {
+        setOrder(saved.order);
+        setItems(prev => orderStickerItems(prev, saved.order));
+      }
+      if (patch.hiddenBuiltins) {
+        setHiddenBuiltins(saved.hiddenBuiltins);
+        setItems(prev => prev.map(item => item.kind === 'builtin'
+          ? { ...item, hidden: saved.hiddenBuiltins.includes(item.id) }
+          : item));
+      }
     })
-  ), [runCatalogUpdate]);
+  ), [catalogRevision, runCatalogUpdate]);
 
   const moveSticker = useCallback(async (stickerId: string, delta: -1 | 1) => {
     const currentOrder = order.length > 0 ? [...order] : items.map(entry => entry.id);

@@ -44,6 +44,7 @@ type ToolbarMutationInit = {
   method: 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   onCsrfFailure?: 'retry' | 'refresh-only';
   beforeSend?: () => void;
+  timeoutMs?: number;
   credentials?: RequestCredentials;
   headers?: Record<string, string>;
   body?: string | FormData;
@@ -51,12 +52,14 @@ type ToolbarMutationInit = {
 
 export async function toolbarMutationFetch(
   url: string,
-  { onCsrfFailure = 'retry', beforeSend, ...init }: ToolbarMutationInit,
+  { onCsrfFailure = 'retry', beforeSend, timeoutMs, ...init }: ToolbarMutationInit,
 ): Promise<Response> {
   const send = async (forceRefresh: boolean) => {
     const csrfHeaders = await resolveMutationCsrfHeaders(forceRefresh);
     beforeSend?.();
-    return fetch(url, { ...init, headers: { ...init.headers, ...csrfHeaders } });
+    // Start a fresh deadline after token resolution, including on a CSRF retry.
+    const signal = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
+    return fetch(url, { ...init, signal, headers: { ...init.headers, ...csrfHeaders } });
   };
   const response = await send(false);
   if (response.status !== 403 || typeof response.clone !== 'function') return response;

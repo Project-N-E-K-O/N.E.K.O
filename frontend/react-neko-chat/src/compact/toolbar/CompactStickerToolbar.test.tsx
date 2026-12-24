@@ -228,6 +228,30 @@ describe('sticker requests', () => {
     }
   });
 
+  it('bounds the upload through the response body and never replays it on timeout', async () => {
+    window.nekoLocalMutationSecurity = { getMutationHeaders: () => ({ 'X-CSRF-Token': 'token' }) };
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    const fetchMock = vi.fn<typeof fetch>(async (_url, init) => {
+      const response = new Response(null, { status: 201 });
+      response.json = () => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(controller.signal.reason));
+        controller.abort();
+        if (!init?.signal) reject(new Error('missing signal'));
+      });
+      return response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await expect(uploadUserSticker(new Blob(['png']))).rejects.toMatchObject({ code: 'upload_unconfirmed' });
+      expect(timeout).toHaveBeenCalledWith(45_000);
+      expect(fetchMock.mock.calls[0][1]?.signal).toBe(controller.signal);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it.each([[503, 'manifest_corrupted'], [413, 'image_too_large']] as const)(
     'preserves explicit upload rejection %s %s', async (status, code) => {
       window.nekoLocalMutationSecurity = { getMutationHeaders: vi.fn().mockResolvedValue({ 'X-CSRF-Token': 'token' }) };
@@ -443,17 +467,20 @@ describe('sticker catalog recovery', () => {
       const { result, fetchMock, catalog } = await setupRecovery('loaded');
       const first = SAMPLE_ITEMS[0].id;
       const saved = { ...catalog, hiddenBuiltins: [first] };
+      const next = { ...saved, hiddenBuiltins: [first, 'other'] };
       fetchMock.mockImplementationOnce(async () => {
         if (failure === 'disconnect') throw new TypeError('offline');
         return failure === 'gateway error' ? new Response(null, { status: 502 }) : Response.json({ ok: true });
       }).mockResolvedValueOnce(Response.json(saved))
-        .mockResolvedValueOnce(Response.json({ ...saved, hiddenBuiltins: [first, 'other'] }))
-        .mockImplementationOnce(pendingCatalog);
+        .mockResolvedValueOnce(Response.json(next))
+        .mockResolvedValueOnce(Response.json(next));
       await act(async () => { await expect(result.current.toggleBuiltinHidden(first)).rejects.toThrow(); });
       expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PUT', 'GET']);
       expect(result.current.hiddenBuiltins).toEqual([first]);
       await act(async () => { await result.current.toggleBuiltinHidden('other'); });
       expect(JSON.parse(fetchMock.mock.calls[3][1]!.body as string).hiddenBuiltins).toEqual([first, 'other']);
+      expect(result.current.hiddenBuiltins).toEqual(next.hiddenBuiltins);
+      expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PUT', 'GET', 'PUT', 'GET']);
     },
   );
 
@@ -565,29 +592,100 @@ describe('sticker catalog recovery', () => {
     await act(async () => { write = result.current.moveSticker(SAMPLE_ITEMS[0].id, 1); });
     await act(async () => { window.dispatchEvent(new Event('neko:stickers-updated')); });
     expect(result.current.items[1]).toMatchObject({ label: 'new', description: 'newer' });
+    await act(async () => { finishPut(Response.json({ ...catalog, order: [SAMPLE_ITEMS[1].id, SAMPLE_ITEMS[0].id] })); });
+    expect(result.current.items[1]).toMatchObject({ label: 'new', description: 'newer' });
     await act(async () => {
-      finishPut(Response.json(catalog));
+      finishGet(Response.json({ ...current, order: current.items.map(item => item.id).reverse() }));
       await write;
     });
-    expect(result.current.items[1]).toMatchObject({ label: 'new', description: 'newer' });
-    await act(async () => { finishGet(Response.json({ ...current, order: current.items.map(item => item.id).reverse() })); });
     expect(result.current.items[0]).toMatchObject({ label: 'new', description: 'newer' });
     expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PUT', 'GET', 'GET']);
   });
 
-  it('does not let a preference response clear a pending refresh from the update notification', async () => {
-    // Exercise the same-window event only. BroadcastChannel can also echo this update.
+  it('keeps actions disabled through the notified refresh and uses its result for the next PUT', async () => {
+    let receive!: (event: MessageEvent) => void;
+    let echo: unknown;
+    vi.stubGlobal('BroadcastChannel', class {
+      set onmessage(handler: (event: MessageEvent) => void) { receive = handler; }
+      postMessage(data: unknown) { echo = data; }
+      close() {}
+    });
+    const { result, fetchMock, catalog } = await setupRecovery('loaded');
+    const first = SAMPLE_ITEMS[0].id;
+    const order = [SAMPLE_ITEMS[1].id, first];
+    let finish!: (response: Response) => void;
+    fetchMock.mockResolvedValueOnce(Response.json({ ...catalog, order }))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    let write!: Promise<void>;
+    await act(async () => { write = result.current.moveSticker(first, 1); });
+    expect(result.current.mutating).toBe(true);
+    expect(echo).toBeDefined();
+    await act(async () => { receive(new MessageEvent('message', { data: echo })); });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(result.current.mutating).toBe(true);
+    await act(async () => {
+      finish(Response.json({ ...catalog, order, hiddenBuiltins: ['other'] }));
+      await write;
+    });
+    expect(result.current.mutating).toBe(false);
+    fetchMock.mockResolvedValueOnce(Response.json({ ...catalog, order, hiddenBuiltins: ['other', first] }))
+      .mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { await result.current.toggleBuiltinHidden(first); });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PUT', 'GET', 'PUT', 'GET']);
+    expect(JSON.parse(fetchMock.mock.calls[3][1]!.body as string).hiddenBuiltins).toEqual(['other', first]);
+    expect(result.current.hiddenBuiltins).toEqual(['other', first]);
+    expect(result.current.visibleItems.map(item => item.id)).toEqual([SAMPLE_ITEMS[1].id]);
+    expect(result.current.mutating).toBe(false);
+    fetchMock.mockResolvedValueOnce(Response.json(catalog));
+    await act(async () => { receive(new MessageEvent('message', { data: { type: 'updated' } })); });
+    expect(result.current.hiddenBuiltins).toEqual([]);
+  });
+
+  it('waits for the latest notified catalog after upload without starting a duplicate GET', async () => {
     vi.stubGlobal('BroadcastChannel', undefined);
     const { result, fetchMock, catalog } = await setupRecovery('loaded');
-    fetchMock.mockResolvedValueOnce(Response.json(catalog))
+    const item = { ...SAMPLE_ITEMS[1], id: 'uploaded' };
+    let finish!: (response: Response) => void;
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: true, item }, { status: 201 }))
       .mockImplementationOnce(pendingCatalog)
-      .mockResolvedValueOnce(Response.json({ ...catalog, hiddenBuiltins: ['other'] }));
-    await act(async () => { await result.current.moveSticker(SAMPLE_ITEMS[0].id, 1); });
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    let write!: Promise<unknown>;
+    await act(async () => { write = result.current.uploadSticker(new Blob(['png'])); });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await act(async () => { window.dispatchEvent(new Event('neko:stickers-updated')); });
+    expect(result.current.mutating).toBe(true);
+    expect(fetchMock.mock.calls[2][1]?.signal?.aborted).toBe(true);
+    await act(async () => {
+      finish(Response.json({ ...catalog, items: [...SAMPLE_ITEMS, item] }));
+      await write;
+    });
+    expect(result.current.items[2].id).toBe(item.id);
+    expect(result.current.mutating).toBe(false);
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST', 'GET', 'GET']);
+  });
+
+  it('keeps a confirmed order on timeout and waits for a new GET before allowing further edits', async () => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    const { result, fetchMock, catalog } = await setupRecovery('loaded');
+    const order = [SAMPLE_ITEMS[1].id, SAMPLE_ITEMS[0].id];
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    fetchMock.mockResolvedValueOnce(Response.json({ ...catalog, order }))
+      .mockImplementationOnce(pendingCatalog)
+      .mockResolvedValueOnce(Response.json({ ...catalog, order }));
+    let write!: Promise<void>;
+    await act(async () => { write = result.current.moveSticker(SAMPLE_ITEMS[0].id, 1); });
+    expect(result.current.mutating).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await write;
+    });
+    expect(result.current.mutating).toBe(false);
+    expect(result.current.items.map(item => item.id)).toEqual(order);
+    expect(fetchMock.mock.calls[2][1]?.signal?.aborted).toBe(true);
     await act(async () => {
       await expect(result.current.toggleBuiltinHidden(SAMPLE_ITEMS[0].id)).rejects.toMatchObject({ code: 'catalog_stale' });
     });
     expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PUT', 'GET', 'GET']);
-    expect(result.current.hiddenBuiltins).toEqual(['other']);
   });
 
   it('keeps writes blocked when a recovery GET succeeds with a degraded catalog', async () => {

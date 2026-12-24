@@ -308,6 +308,11 @@ def _clean_text(raw: object) -> str:
     return cleaned
 
 
+def clean_stored_sticker_label(raw: object) -> str:
+    """Enforce text safety and length without stripping literal brackets again."""
+    return _clean_text(raw)[:STICKER_LABEL_MAX_CHARS].strip()
+
+
 def normalize_sticker_label(raw: object, *, fallback: str = "") -> str:
     """Normalize a sticker label and enforce strictly < 7 characters (max 6)."""
     cleaned = _clean_text(raw).strip("\"'“”‘’「」【】[]()")

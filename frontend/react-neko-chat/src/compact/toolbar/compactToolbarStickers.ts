@@ -13,6 +13,8 @@ export const STICKER_ACCEPTED_MIME = 'image/png,image/gif,image/webp,image/jpeg'
 const STICKER_SYNC_CHANNEL = 'neko-user-stickers-sync';
 const STICKER_SYNC_STORAGE_KEY = 'neko.userStickers.updatedAt';
 const STICKER_SYNC_EVENT = 'neko:stickers-updated';
+// The local CustomEvent already delivered the update to this window.
+const STICKER_SYNC_SOURCE = Math.random().toString(36).slice(2);
 
 export type UserStickerKind = 'builtin' | 'custom';
 
@@ -214,12 +216,7 @@ function normalizeLimits(raw: unknown): UserStickerLimits {
   };
 }
 
-function normalizeCatalogPayload(data: Record<string, unknown>): UserStickerCatalog {
-  const rawItems = Array.isArray(data.items) ? data.items : [];
-  const parsedItems = rawItems.map(normalizeStickerItem).filter((item): item is UserStickerItem => item !== null);
-  const order = Array.isArray(data.order)
-    ? data.order.filter((sid): sid is string => typeof sid === 'string' && sid.length > 0)
-    : parsedItems.map(item => item.id);
+export function orderStickerItems(parsedItems: UserStickerItem[], order: string[]): UserStickerItem[] {
   const byId = new Map(parsedItems.map(item => [item.id, item] as const));
   const items: UserStickerItem[] = [];
   const seen = new Set<string>();
@@ -236,12 +233,21 @@ function normalizeCatalogPayload(data: Record<string, unknown>): UserStickerCata
       seen.add(item.id);
     }
   }
+  return items;
+}
+
+function normalizeCatalogPayload(data: Record<string, unknown>): UserStickerCatalog {
+  const rawItems = Array.isArray(data.items) ? data.items : [];
+  const parsedItems = rawItems.map(normalizeStickerItem).filter((item): item is UserStickerItem => item !== null);
+  const order = Array.isArray(data.order)
+    ? data.order.filter((sid): sid is string => typeof sid === 'string' && sid.length > 0)
+    : parsedItems.map(item => item.id);
   const hiddenBuiltins = Array.isArray(data.hiddenBuiltins)
     ? data.hiddenBuiltins.filter((sid): sid is string => typeof sid === 'string' && sid.length > 0)
     : [];
   return {
     degraded: data.degraded === true,
-    items,
+    items: orderStickerItems(parsedItems, order),
     order,
     hiddenBuiltins,
     visionAvailable: Boolean(data.visionAvailable),
@@ -312,6 +318,7 @@ export async function uploadUserSticker(
   try {
     const response = await toolbarMutationFetch('/api/stickers', {
       method: 'POST',
+      timeoutMs: 45_000,
       credentials: 'same-origin',
       body: form,
     });
@@ -411,7 +418,7 @@ export function notifyStickersCatalogUpdated(): void {
   try {
     if (typeof BroadcastChannel !== 'undefined') {
       const channel = new BroadcastChannel(STICKER_SYNC_CHANNEL);
-      channel.postMessage({ type: 'updated', ts: Date.now() });
+      channel.postMessage({ type: 'updated', ts: Date.now(), source: STICKER_SYNC_SOURCE });
       channel.close();
     }
   } catch {
@@ -436,7 +443,9 @@ export function subscribeStickersCatalogUpdated(onUpdate: () => void): () => voi
   try {
     if (typeof BroadcastChannel !== 'undefined') {
       channel = new BroadcastChannel(STICKER_SYNC_CHANNEL);
-      channel.onmessage = () => onUpdate();
+      channel.onmessage = event => {
+        if (event.data?.source !== STICKER_SYNC_SOURCE) onUpdate();
+      };
     }
   } catch {
     channel = null;
