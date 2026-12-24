@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 
@@ -276,6 +277,10 @@ export default defineConfig({
       '@neko-ui-assets': NEKO_UI_ASSETS_DIR,
       '@neko-hud-familiars': NEKO_HUD_FAMILIARS_DIR,
     },
+  },
+  test: {
+    // 每个测试文件跑完，取消它留下的定时器
+    setupFiles: ['./src/test/leftoverTimers.ts'],
   },
   build: {
     rolldownOptions: {
