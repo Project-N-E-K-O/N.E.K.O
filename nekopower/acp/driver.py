@@ -492,7 +492,7 @@ def _listed(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
-def _read_note(session_dir: str) -> dict[str, Any] | None:
+def _read_note(session_dir: str, name: str = NOTE_FILE) -> dict[str, Any] | None:
     """Blocking: return what a session directory's note says, or None where there is none.
 
     One that is there and cannot be read is no missing one, and raises: the
@@ -500,7 +500,7 @@ def _read_note(session_dir: str) -> dict[str, Any] | None:
     which session of the agent this was, and of the results that one is owed.
     """
     try:
-        data = json.loads(_tried_again(lambda: Path(session_dir, NOTE_FILE).read_text(encoding="utf-8")))
+        data = json.loads(_tried_again(lambda: Path(session_dir, name).read_text(encoding="utf-8")))
     except (FileNotFoundError, NotADirectoryError, ValueError):
         return None
     except OSError as exc:
@@ -508,11 +508,13 @@ def _read_note(session_dir: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _write_note(session_dir: str, note: Mapping[str, Any], wanted: Callable[[], bool] = lambda: True) -> None:
+def _write_note(
+    session_dir: str, note: Mapping[str, Any], wanted: Callable[[], bool] = lambda: True, name: str = NOTE_FILE,
+) -> None:
     """Blocking: write a session directory's note, unless it is no longer ``wanted`` once it could take the place of the one there."""
     directory = Path(session_dir)
     # Its own: one that was given up on may still be at it (``AcpRuntime._note_last``).
-    temporary = directory / f"{NOTE_FILE}.{uuid.uuid4().hex}.tmp"
+    temporary = directory / f"{name}.{uuid.uuid4().hex}.tmp"
     text = json.dumps(dict(note), ensure_ascii=False)
 
     def write() -> None:
@@ -520,7 +522,7 @@ def _write_note(session_dir: str, note: Mapping[str, Any], wanted: Callable[[], 
         try:
             temporary.write_text(text, encoding="utf-8")
             if wanted():
-                os.replace(temporary, directory / NOTE_FILE)
+                os.replace(temporary, directory / name)
         finally:
             with contextlib.suppress(OSError):
                 temporary.unlink(missing_ok=True)

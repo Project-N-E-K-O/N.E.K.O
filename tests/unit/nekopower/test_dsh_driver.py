@@ -811,6 +811,43 @@ async def test_a_note_being_written_when_shutdown_gives_its_start_up_is_written_
     assert [event["command"] for event in driver.events.of("error", "s1")] == ["start"]
 
 
+@pytest.mark.parametrize("for_good", [False, True])
+async def test_a_note_that_cannot_be_read_just_now_is_not_taken_for_none(tmp_path: Path, dsh, monkeypatch: pytest.MonkeyPatch, for_good: bool) -> None:
+    """Begun anew for it, a session would be noted over the only word of which one of dsh's it was, and of what it had done."""
+    from nekopower.acp import driver as acp_driver
+    from nekopower.acp.errors import AcpSessionUnread
+
+    driver, spec = dsh(), make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "begin")
+    driver.runtime._keep_reported(driver.runtime._sessions["s1"], {"summary": "drew it"})
+    await driver.runtime.shutdown()
+    kept = Path(spec.session_dir, SESSION_FILE)
+    before, read, failed = json.loads(kept.read_text(encoding="utf-8")), Path.read_text, []
+    assert before["reported"] == {"summary": "drew it"}
+
+    def in_use(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path.name == SESSION_FILE and (for_good or not failed):
+            failed.append(path)
+            raise PermissionError(13, "in use by another program")
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(acp_driver, "_NOTE_PAUSES", (0.01, 0.01))
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "read_text", in_use)
+        if for_good:
+            with pytest.raises(AcpSessionUnread, match="could not be read"):
+                await driver.runtime.start(spec)
+        else:
+            answer = await driver.started(spec)
+    assert failed
+    if for_good:
+        assert json.loads(kept.read_text(encoding="utf-8")) == before
+        answer = await driver.started(spec)
+    assert answer["resumed"] is True
+    assert json.loads(kept.read_text(encoding="utf-8")) == before
+
+
 @pytest.mark.parametrize("given_up", [False, True])
 async def test_a_note_that_is_being_written_is_not_the_last_word(tmp_path: Path, dsh, monkeypatch: pytest.MonkeyPatch, given_up: bool) -> None:
     """What is reported meanwhile is noted before the session is let go of; one that was given up on takes the place of none."""

@@ -75,12 +75,9 @@ built-in runtime, and the host decides what to do about it.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
-import json
 import logging
 import os
-import uuid
 from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -208,12 +205,8 @@ def _shape_tag(shape: Shape) -> str:
 
 
 def _read_session_file(session_dir: str) -> dict[str, Any] | None:
-    """Blocking: return what the session file says, or None."""
-    try:
-        data = json.loads(Path(session_dir, SESSION_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+    """Blocking: return what the session file says, or None where there is none; raises where it cannot be read just now."""
+    return acp._read_note(session_dir, SESSION_FILE)
 
 
 def _write_session_file(
@@ -244,10 +237,6 @@ def _write_session_file(
     """
     from config.nekopower_settings import DSH_VERSION
 
-    directory = Path(session_dir)
-    directory.mkdir(parents=True, exist_ok=True)
-    # Its own: one that was given up on may still be at it (``AcpRuntime._note_last``).
-    temporary = directory / f"{SESSION_FILE}.{uuid.uuid4().hex}.tmp"
     note = {
         "session": dsh_id,
         "workdir": workdir,
@@ -257,13 +246,7 @@ def _write_session_file(
         "previous": list(previous),
         **({"reported": reported} if reported is not None else {}),
     }
-    try:
-        temporary.write_text(json.dumps(note, ensure_ascii=False), encoding="utf-8")
-        if wanted():
-            os.replace(temporary, directory / SESSION_FILE)
-    finally:
-        with contextlib.suppress(OSError):
-            temporary.unlink(missing_ok=True)
+    acp._write_note(session_dir, note, wanted, SESSION_FILE)
 
 
 def _gone(error: AcpError) -> bool:
