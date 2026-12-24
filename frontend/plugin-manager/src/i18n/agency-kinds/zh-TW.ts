@@ -32,6 +32,7 @@ const messages: KindsMessages = {
     broken: '它起不來，去看看怎麼回事吧',
     ready: '它隨時能來',
     what: '說一句要它做什麼，剩下的我來填',
+    handing: '這件事我帶過來了，給它取個名字吧',
     bring: '裝好了，我就能看見它',
     signinHow: '在它自己的視窗裡登入，我看不見你的密碼',
     page: '哪個快用完了，這裡一看就知道',
@@ -127,7 +128,7 @@ const messages: KindsMessages = {
     quota: { what: '它的帳號額度用完了', row: '帳號額度用完了', how: '可以等額度回來接著辦，也可以另請一隻，把這件事交給它' },
     which: '用的是「{account}」', signin: '去登入', carry: '接著辦', another: '另請一隻',
   },
-  asks: { title: '{name}想請 {partner} 來幫忙', line: '想請 {partner} 來幫忙' },
+  asks: { title: '{name}想請 {partner} 來幫忙', line: '想請 {partner} 來幫忙', worker: '它會改檔案，先改在自己的那一份裡，辦完再合回來', scout: '它只看，不改檔案' },
   came: { done: '{name}辦完了', failed: '{name}沒辦成', blocked: '{name}卡住了', cancelled: '{name}停下了' },
 }
 export default messages

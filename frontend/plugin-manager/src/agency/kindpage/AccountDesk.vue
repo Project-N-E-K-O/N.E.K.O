@@ -165,8 +165,8 @@ defineExpose({
 .desk { display: grid; row-gap: 16px; padding-top: 2px; }
 .desk__say { margin: 0; color: var(--nk-ink); font: var(--nk-type-hint); font-size: var(--nk-fs-md); line-height: 1.7; letter-spacing: var(--nk-type-hint-track); }
 .desk__command { display: block; max-height: 132px; padding: 12px 16px; overflow: auto; border-radius: var(--nk-r-ctl); background: var(--nk-surface-sunken); color: var(--nk-ink); font: 400 12px/1.7 var(--nk-font-mono); letter-spacing: 0; overflow-wrap: anywhere; }
-.desk__ways { display: grid; row-gap: 2px; margin: 0 -10px 2px; }
-.desk__way { display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: center; column-gap: 14px; min-height: 56px; padding: 6px 10px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; text-align: start; }
+.desk__ways { display: grid; row-gap: 4px; }
+.desk__way { display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: center; column-gap: 14px; min-height: 56px; padding: 6px 14px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; text-align: start; }
 .desk__way:hover { background: var(--nk-primary-soft); }
 .desk__way:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: -2px; }
 .desk__way[aria-checked="true"] { background: color-mix(in srgb, var(--nk-primary) 8%, transparent); }

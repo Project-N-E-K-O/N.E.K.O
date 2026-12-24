@@ -32,6 +32,7 @@ const messages: KindsMessages = {
     broken: 'No arranca. Veamos qué le pasa',
     ready: 'Puede venir cuando quieras',
     what: 'Dime en una frase para qué es. Yo relleno el resto',
+    handing: 'Ya traje la tarea. Solo ponle un nombre',
     bring: 'Cuando esté instalado, podré verlo',
     signinHow: 'Inicias sesión en su propia ventana. Yo no veo tu contraseña',
     page: 'Aquí se ve enseguida cuál se está agotando',
@@ -127,7 +128,7 @@ const messages: KindsMessages = {
     quota: { what: 'Su cuenta está agotada', row: 'Cuenta agotada', how: 'Puedes esperar a que vuelva y continuar, o invocar a otro y encargarle esto' },
     which: 'Usa «{account}»', signin: 'Iniciar sesión', carry: 'Continuar', another: 'Invocar a otro',
   },
-  asks: { title: '{name} quiere pedir ayuda a {partner}', line: 'Quiere pedir ayuda a {partner}' },
+  asks: { title: '{name} quiere pedir ayuda a {partner}', line: 'Quiere pedir ayuda a {partner}', worker: 'Cambia archivos: primero en su propia copia, y al terminar se integra', scout: 'Solo mira, no cambia archivos' },
   came: { done: '{name} ha terminado', failed: '{name} no lo consiguió', blocked: '{name} se atascó', cancelled: '{name} se detuvo' },
 }
 export default messages

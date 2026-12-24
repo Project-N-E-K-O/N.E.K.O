@@ -157,7 +157,7 @@ function back() {
   else step.value = 'who'
 }
 const say = computed(() => {
-  if (step.value === 'what') return t('kinds.her.what')
+  if (step.value === 'what') return t(hand ? 'kinds.her.handing' : 'kinds.her.what')
   if (step.value === 'bring') return t(state.value === 'signin' ? 'kinds.her.signinHow' : isBroken(state.value) ? saidOfBroken(state.value) : 'kinds.her.bring')
   const busy = accounts.value.find((each) => each.used_by.length)
   const free = bestOf(accounts.value, last.value)

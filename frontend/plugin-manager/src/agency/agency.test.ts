@@ -592,6 +592,19 @@ describe('an agent of another maker that is to be called in', () => {
     expect(askLine(ask, words, tt, () => false)).toBe('想请 Claude Code 来帮忙')
     expect(askFacts(ask, tt, () => false).map((fact) => fact.name)).toEqual(['by', 'title', 'preset'])
   })
+  it('says whether it changes files, in place of what we call that', () => {
+    const said = (preset: string) => {
+      const { host } = show(AskCard, { row, ask: { ...ask, detail: { ...ask.detail, preset } }, commission: 'c', quiet: 0, stopping: false, answer: async () => {} })
+      const text = get(host, 'ask-card')!.textContent!
+      unmount?.()
+      return text
+    }
+    expect(said('worker')).toContain('它会改文件')
+    expect(said('worker')).toContain('补登录页的用例')
+    expect(said('worker')).not.toContain('职能')
+    expect(said('scout')).toContain('它只看')
+    expect(said('brand_new')).not.toContain('kinds.asks')
+  })
 })
 
 describe('the connection', () => {

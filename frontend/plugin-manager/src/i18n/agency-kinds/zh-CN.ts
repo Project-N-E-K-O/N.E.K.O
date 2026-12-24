@@ -32,6 +32,7 @@ const messages = {
     broken: '它起不来，去看看怎么回事吧',
     ready: '它随时能来',
     what: '说一句要它干什么，剩下的我来填',
+    handing: '这件事我带过来了，给它起个名字吧',
     bring: '装好了，我就能看见它',
     signinHow: '在它自己的窗口里登录，我看不见你的密码',
     page: '哪个快用完了，这里一看就知道',
@@ -128,7 +129,7 @@ const messages = {
     quota: { what: '它的账号额度用完了', row: '账号额度用完了', how: '可以等额度回来接着办，也可以另请一只，把这件事交给它' },
     which: '用的是「{account}」', signin: '去登录', carry: '接着办', another: '另请一只',
   },
-  asks: { title: '{name}想请 {partner} 来帮忙', line: '想请 {partner} 来帮忙' },
+  asks: { title: '{name}想请 {partner} 来帮忙', line: '想请 {partner} 来帮忙', worker: '它会改文件，先改在自己的那一份里，办完再合回来', scout: '它只看，不改文件' },
   /** What one that was sent out came back with, by how it ended. */
   came: { done: '{name}办完了', failed: '{name}没办成', blocked: '{name}卡住了', cancelled: '{name}停下了' },
 }

@@ -137,6 +137,8 @@ const why = computed(() => {
   const whose = change ? [change.setting_key && settingKeyLabel(change.setting_key, tt, te), change.target_name].filter(Boolean).join(' · ') : ''
   if (topic.value) return question.value ? questionText(question.value) : whose || (lines.value[0] ?? '')
   const detail = props.ask.detail ?? {}
+  // Of an agent that is called in: whether it changes files. Its preset is a name of ours for that.
+  if (partnerOf(props.ask)) return has(`kinds.asks.${detail.preset}`) ? t(`kinds.asks.${detail.preset}`) : ''
   const said = [detail.reason, detail.description].find((each): each is string => typeof each === 'string' && each.trim() !== '')
   return hint.value ?? said ?? (look.value === 'words' || look.value === 'yesno' ? lines.value.slice(1).join('\n') : '')
 })
@@ -145,7 +147,7 @@ const where = computed(() => {
   return typeof dir === 'string' && dir ? t('ask.where', { path: dir }) : ''
 })
 /** The reason and the directory are said above, in their own places. */
-const factsLeft = computed(() => facts.value.filter((fact) => !['reason', 'description', 'cwd', 'workdir', 'irreversible', ...(partnerOf(props.ask) ? ['by'] : [])].includes(fact.name)))
+const factsLeft = computed(() => facts.value.filter((fact) => !['reason', 'description', 'cwd', 'workdir', 'irreversible', ...(partnerOf(props.ask) ? ['by', 'preset'] : [])].includes(fact.name)))
 const cautions = computed(() => [
   ...(warning.value ? [warning.value] : []),
   ...(settingChange.value?.conflict_warnings ?? []).map((each) => settingConflictText(each, tt, te)),

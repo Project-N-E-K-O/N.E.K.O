@@ -32,6 +32,7 @@ const messages: KindsMessages = {
     broken: '실행이 안 돼요. 무슨 일인지 봐요',
     ready: '언제든 올 수 있어요',
     what: '무슨 일을 맡길지 한마디만 해 줘요. 나머지는 내가 채울게요',
+    handing: '할 일은 가져왔어요. 이름만 지어 주세요',
     bring: '설치가 끝나면 나도 볼 수 있어요',
     signinHow: '로그인은 그 아이 창에서 해요. 비밀번호는 나한테 안 보여요',
     page: '어떤 게 거의 다 됐는지 여기서 바로 보여요',
@@ -127,7 +128,7 @@ const messages: KindsMessages = {
     quota: { what: '계정을 다 썼어요', row: '계정을 다 씀', how: '돌아올 때까지 기다렸다 이어 가거나, 다른 아이를 불러 이 일을 맡길 수 있어요' },
     which: '“{account}” 사용 중', signin: '로그인하기', carry: '이어서 하기', another: '다른 아이 부르기',
   },
-  asks: { title: '{name}: {partner}에게 도움을 청하고 싶대요', line: '{partner}에게 도움을 청하고 싶대요' },
+  asks: { title: '{name}: {partner}에게 도움을 청하고 싶대요', line: '{partner}에게 도움을 청하고 싶대요', worker: '파일을 바꿔요. 먼저 자기 사본에서 바꾸고, 끝나면 합쳐요', scout: '보기만 하고 파일은 바꾸지 않아요' },
   came: { done: '{name}: 끝냈어요', failed: '{name}: 해내지 못했어요', blocked: '{name}: 막혔어요', cancelled: '{name}: 멈췄어요' },
 }
 export default messages

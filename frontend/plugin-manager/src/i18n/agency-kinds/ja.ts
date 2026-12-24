@@ -32,6 +32,7 @@ const messages: KindsMessages = {
     broken: '起動しないみたい。様子を見てみよう',
     ready: 'いつでも来られるよ',
     what: '何をしてほしいか、一言だけ教えて。残りは、私が書くよ',
+    handing: '用事は持ってきたよ。名前をつけてあげて',
     bring: '入れ終わったら、私にも見えるよ',
     signinHow: 'ログインは、あの子の画面でね。パスワードは、私には見えないよ',
     page: 'どれが減ってるか、ここですぐわかるよ',
@@ -127,7 +128,7 @@ const messages: KindsMessages = {
     quota: { what: 'アカウントを使い切りました', row: 'アカウントを使い切り', how: '戻るのを待って続けるか、別の子を呼んでこの用事を任せられます' },
     which: '使っているのは「{account}」', signin: 'ログインする', carry: '続ける', another: '別の子を呼ぶ',
   },
-  asks: { title: '{name}が {partner} に手伝ってもらいたいそうです', line: '{partner} に手伝ってもらいたいそうです' },
+  asks: { title: '{name}が {partner} に手伝ってもらいたいそうです', line: '{partner} に手伝ってもらいたいそうです', worker: 'ファイルを変更します。まず自分用のコピーで作業し、終わったら元に戻します', scout: '見るだけで、ファイルは変更しません' },
   came: { done: '{name}が終わりました', failed: '{name}はうまくいきませんでした', blocked: '{name}が止まっています', cancelled: '{name}は中止しました' },
 }
 export default messages
