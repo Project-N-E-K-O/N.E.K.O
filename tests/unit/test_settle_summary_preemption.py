@@ -1183,6 +1183,189 @@ async def test_her_own_lines_are_read_even_if_another_device_read_the_users(runt
         f"line {index}" for index in range(len(rows))}
 
 
+@pytest.fixture
+def backlog(runtime, monkeypatch, tmp_path):
+    """An old chat (user lines 0, 2, 4..., each stored with her answer) read five rows at a time, with real cursors on disk."""
+    from datetime import datetime, timedelta
+
+    from app.memory_server import extraction_backlog, extraction_handoff, gates, outbox_infra, review
+    from app.memory_server import signal_extraction as signals
+    from memory import cursors
+
+    name = "Neko"
+    start = datetime.now() - timedelta(days=2)
+    rows = [(start + timedelta(minutes=index // 2), "s", json.dumps(
+        {"type": "ai" if index % 2 else "human", "data": {"content": f"line {index}"}})) for index in range(11)]
+
+    async def read(_name, begin, end, limit_rows=None):
+        return [row for row in rows if begin <= row[0] <= end][:limit_rows]
+
+    world = SimpleNamespace(
+        name=name, start=start, rows=rows, signals=signals, kept=extraction_backlog, handoff=extraction_handoff,
+        user_pass=AsyncMock(return_value=([], [], [])), own_pass=AsyncMock(return_value=[]),
+        off_pass=AsyncMock(return_value=[]), begin=AsyncMock(return_value=None), powerful=AsyncMock(return_value=True),
+    )
+    world.waiting = extraction_handoff.ExtractionDeferred("extraction_view_changed")
+    config = SimpleNamespace(memory_dir=str(tmp_path), aload_characters=AsyncMock(return_value={"猫娘": {name: {}}}))
+    monkeypatch.setattr(cursors, "get_config_manager", lambda: config)
+    monkeypatch.setattr(runtime, "_config_manager", config)
+    monkeypatch.setattr(runtime, "time_manager", SimpleNamespace(aretrieve_original_by_timeframe=read))
+    monkeypatch.setattr(runtime, "fact_store", SimpleNamespace(
+        aextract_facts_and_detect_signals=world.user_pass, aextract_facts_with_known_pool=world.own_pass,
+        extract_facts=world.off_pass, aload_facts=AsyncMock(return_value=[]),
+        aextraction_progress=AsyncMock(return_value={"a": [], "b": []})))
+    monkeypatch.setattr(runtime, "reflection_engine", SimpleNamespace(aauto_promote_stale=AsyncMock()))
+    monkeypatch.setattr(signals, "MAX_AI_AWARE_WINDOW_MSGS", 5)
+    monkeypatch.setattr(signals, "_run_signal_check_with_character_locale", lambda n, fn: fn(n))
+    monkeypatch.setattr(signals, "_judge_pending", AsyncMock())
+    monkeypatch.setattr(signals, "_organizes", lambda _: True)
+    monkeypatch.setattr(review, "is_character_periodic_write_admitted", lambda _: True)
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", world.powerful)
+    monkeypatch.setattr(gates, "_is_idle", lambda: False)
+    monkeypatch.setattr(outbox_infra, "_cache_index_ready", AsyncMock(return_value=True))
+    monkeypatch.setattr(extraction_handoff, "begin_extraction", world.begin)
+
+    def restart():
+        # A new process has the files and nothing else.
+        monkeypatch.setattr(signals, "_signal_check_state", {})
+        monkeypatch.setattr(runtime, "cursor_store", cursors.CursorStore())
+
+    async def tick():
+        await signals._periodic_signal_extraction_loop(single_tick=True)
+
+    def lines(mock):
+        return [int(m.content.split()[-1]) for call in mock.await_args_list
+                for m in (call.args[0] if mock is world.off_pass else call.args[1])]
+
+    world.restart, world.tick, world.lines = restart, tick, lines
+    restart()
+    return world
+
+
+@pytest.mark.asyncio
+async def test_a_restart_during_the_wait_or_the_catch_up_loses_no_messages(backlog):
+    from datetime import timedelta
+
+    w = backlog
+    w.signals._signal_check_state[w.name] = {
+        "turns_since": 2, "last_check_ts": (w.start - timedelta(minutes=1)).isoformat()}
+    w.begin.side_effect = w.waiting
+    await w.tick()
+    held = await w.kept.unread_since(w.name)
+    assert held == w.start - timedelta(minutes=1)
+    # Still waiting after a restart, and nobody has talked since.
+    w.restart()
+    await w.tick()
+    assert await w.kept.unread_since(w.name) == held
+    w.user_pass.assert_not_awaited()
+
+    w.begin.side_effect = None
+    await w.tick()
+    assert w.lines(w.user_pass) == [0, 2]
+    # Stopped between two pages.
+    w.restart()
+    for _ in range(6):
+        await w.tick()
+    assert w.lines(w.user_pass) == [0, 2, 4, 6, 8, 10]
+    assert set(w.lines(w.own_pass)) == set(range(11))
+    assert await w.kept.unread_since(w.name) is None
+    # Read once: the next start is an ordinary one.
+    w.restart()
+    calls = w.user_pass.await_count
+    await w.tick()
+    assert w.user_pass.await_count == calls
+
+
+@pytest.mark.asyncio
+async def test_her_own_lines_reach_the_end_from_a_start_far_behind_the_users(backlog):
+    from datetime import timedelta
+
+    w = backlog
+    # Path A has two pages left; path B still has all eleven rows and needs more than one page for each.
+    w.signals._signal_check_state[w.name] = {
+        "turns_since": 1, "last_check_ts": (w.start + timedelta(minutes=3)).isoformat(), "last_b_check_ts": w.start}
+    for _ in range(2):
+        await w.tick()
+    assert set(w.lines(w.own_pass)) == set(range(11))
+    state = w.signals._signal_check_state[w.name]
+    assert state["last_b_check_ts"] == state["last_a_msg_ts"] == w.rows[-1][0]
+
+    # A pass that keeps failing stops where it is instead of repeating within one round.
+    w.own_pass.reset_mock(side_effect=True, return_value=True)
+    w.own_pass.return_value = None
+    state.update(turns_since=1, last_check_ts=(w.start + timedelta(minutes=4)).isoformat(), last_b_check_ts=w.start,
+                 b_follows_backlog=True)
+    await w.tick()
+    w.own_pass.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("then", ["stays_off", "turned_on"])
+async def test_turns_skipped_with_strong_memory_off_are_read_after_the_wait(backlog, monkeypatch, then):
+    from datetime import timedelta
+
+    from app.memory_server import post_turn, runtime
+    from memory.facts import FactExtractionFailed
+
+    w = backlog
+    w.powerful.return_value = False
+    w.begin.side_effect = w.waiting
+    monkeypatch.setattr(runtime, "persona_manager", SimpleNamespace(arecord_mentions=AsyncMock()))
+    monkeypatch.setattr(post_turn, "_record_user_profile_activity", AsyncMock())
+    turn = post_turn._run_post_turn_signals.__wrapped__
+    for index in (0, 4):
+        # Whatever else runs per turn has no bearing here and may fail against these stubs.
+        await turn([HumanMessage(f"line {index}")], w.name, conversation_at=w.rows[index][0])
+    # The first skipped turn counts, not the latest.
+    assert w.start - timedelta(minutes=2) < await w.kept.unread_since(w.name) <= w.start
+    w.off_pass.assert_not_awaited()
+    w.restart()
+    await w.tick()
+    w.off_pass.assert_not_awaited()
+
+    w.begin.side_effect = None
+    if then == "turned_on":
+        w.powerful.return_value = True
+        for _ in range(6):
+            await w.tick()
+        assert w.lines(w.user_pass) == [0, 2, 4, 6, 8, 10]
+        w.off_pass.assert_not_awaited()
+    else:
+        w.off_pass.side_effect = FactExtractionFailed("model unavailable")
+        await w.tick()
+        await w.tick()
+        assert w.lines(w.off_pass) == [0, 2, 0, 2]
+        w.off_pass.reset_mock(side_effect=True)
+        for _ in range(6):
+            await w.tick()
+        assert w.lines(w.off_pass) == [0, 2, 4, 6, 8, 10]
+        w.user_pass.assert_not_awaited()
+    assert await w.kept.unread_since(w.name) is None
+
+
+@pytest.mark.asyncio
+async def test_a_page_the_model_cannot_read_does_not_block_the_catch_up_with_strong_memory_off(backlog):
+    from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+    from memory.facts import FactExtractionFailed
+
+    w = backlog
+    w.powerful.return_value = False
+    await w.kept.keep_unread(w.name, w.start)
+
+    async def model(messages, *_args, **_kwargs):
+        if messages[0].content == "line 0":
+            raise FactExtractionFailed("unreadable")
+        return []
+
+    w.off_pass.side_effect = model
+    for _ in range(MEMORY_LIVENESS_MAX_ATTEMPTS + 5):
+        await w.tick()
+    read = w.lines(w.off_pass)
+    assert read.count(0) == MEMORY_LIVENESS_MAX_ATTEMPTS
+    assert [line for line in read if line > 2] == [4, 6, 8, 10]
+    assert await w.kept.unread_since(w.name) is None
+
+
 @pytest.mark.asyncio
 async def test_pending_settlement_queues_index_and_signals_if_engine_unavailable(
     tmp_path, runtime, monkeypatch, cache_outbox,

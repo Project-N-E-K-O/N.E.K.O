@@ -40,6 +40,8 @@ logger = get_module_logger(__name__, "Memory")
 
 # Cursor-key constants keep string magic values from being scattered throughout the code
 CURSOR_REBUTTAL_CHECKED_UNTIL = "rebuttal_checked_until"
+# Present only while messages from this moment on still wait for fact extraction.
+CURSOR_EXTRACTION_UNREAD_SINCE = "extraction_unread_since"
 
 
 class CursorStore:
@@ -135,6 +137,15 @@ class CursorStore:
             serialized[key] = value.isoformat()
             atomic_write_json(self._cursor_path(name), serialized)
             data[key] = value
+
+    def clear_cursor(self, name: str, key: str) -> None:
+        """Remove a cursor, with the same write order as :meth:`set_cursor`."""
+        with self._get_lock(name):
+            data = self._load_unlocked(name)
+            if key not in data:
+                return
+            atomic_write_json(self._cursor_path(name), {k: v.isoformat() for k, v in data.items() if k != key})
+            del data[key]
 
     # ── public API (async) ──────────────────────────────────────
 

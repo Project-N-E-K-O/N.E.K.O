@@ -163,3 +163,15 @@ async def test_concurrent_async_sets_do_not_corrupt_file(tmp_path):
     fresh = _fresh_store(str(tmp_path))
     for i, k in enumerate(keys):
         assert await fresh.aget_cursor("小天", k) == base + timedelta(minutes=i)
+
+
+def test_clearing_one_cursor_survives_a_restart_and_keeps_the_others(tmp_path):
+    store = _fresh_store(str(tmp_path))
+    ts = datetime(2026, 4, 17, 5, 23, 0)
+    store.set_cursor("小天", "rebuttal_checked_until", ts)
+    store.set_cursor("小天", "extraction_unread_since", ts)
+    store.clear_cursor("小天", "extraction_unread_since")
+    store.clear_cursor("小天", "never_set")
+    for current in (store, _fresh_store(str(tmp_path))):
+        assert current.get_cursor("小天", "extraction_unread_since") is None
+        assert current.get_cursor("小天", "rebuttal_checked_until") == ts

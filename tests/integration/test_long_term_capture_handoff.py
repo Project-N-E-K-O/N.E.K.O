@@ -740,6 +740,7 @@ def _judgment_state(w):
 @pytest.mark.parametrize('path', ['pending', 'a'])
 @pytest.mark.parametrize('when_waiting', ['unchanged', 'snapshot', 'replacement', 'paused', 'marker', 'busy'])
 async def test_judgment_rechecks_original_window_under_settlement(judgment, monkeypatch, path, when_waiting):
+    from datetime import datetime, timedelta
     from app.memory_server import routes
     w = judgment
     lock = w.native.runtime._get_settle_lock(NAME)
@@ -781,7 +782,16 @@ async def test_judgment_rechecks_original_window_under_settlement(judgment, monk
     success = when_waiting == 'unchanged'
     assert _judgment_state(w) == ((True, 1.5, 1.5, 2) if success else (False, 1, 1, 0))
     if path == 'a':
-        assert bool(w.signal._signal_check_state[NAME].get('last_check_ts')) == (success or when_waiting == 'busy')
+        state = w.signal._signal_check_state[NAME]
+        if success or when_waiting == 'busy':
+            assert state['last_check_ts'] and not state['unread']
+        elif when_waiting == 'replacement':
+            # The messages went with the replaced character.
+            assert state.get('last_check_ts') is None and not state.get('unread')
+        else:
+            # Not read, and a cold start stays where it began instead of following the clock.
+            assert datetime.fromisoformat(state['last_check_ts']) < datetime.now() - timedelta(minutes=9)
+            assert state['unread'] and state['turns_since'] == 1
     if success:
         assert w.owed.exists()
     if when_waiting in ('marker', 'busy'):
@@ -910,7 +920,9 @@ async def test_busy_judgment_cannot_skip_a_window_without_a_safe_handoff(judgmen
         assert sorted((r['id'], r['entity']) for r in batch) == sorted(expected)
         assert [(r['id'], r['entity']) for r in json.loads(w.facts.read_bytes())] == [('shared', 'master')]
     state = w.signal._signal_check_state[NAME]
-    assert state['last_check_ts'] is None and state['turns_since'] == 1
+    # Only a deferral pins the start of a cold window; either way nothing counts as read.
+    assert bool(state.get('unread')) == bool(state['last_check_ts']) == (failure == 'registration')
+    assert state['turns_since'] == 1
     assert not state.get('b_tick_counter') and not state.get('last_a_msg_ts')
     w.signal.runtime.reflection_engine.aauto_promote_stale.assert_not_awaited()
     assert _judgment_state(w) == ((False, 1.5, 1.5, 2) if failure == 'after_votes' else (False, 1, 1, 0))
