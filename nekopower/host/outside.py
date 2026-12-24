@@ -39,6 +39,7 @@ import contextlib
 import json
 import logging
 import os
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -132,6 +133,7 @@ class OutsideSessions:
         self._read_at: dict[str, float] = {}
         # By kind: held while its accounts are given one set of sessions, or each its own.
         self._sharing: dict[str, asyncio.Lock] = {}
+        self._writing = threading.Lock()
         self._watching: asyncio.Task[None] | None = None
         self._left_alone: dict[str, float] = {}
         self._settling: set[asyncio.Task[Any]] = set()
@@ -186,6 +188,10 @@ class OutsideSessions:
             raise OutsideRefused("not_installed")
         found, unfit = await asyncio.to_thread(driver.finder.look)
         if found is None:
+            own_home = self._home(way, self._own_environment())
+            if account == OWN and await asyncio.to_thread(way.alone, own_home):
+                # What can be told without its program is.
+                return Place(kind=kind, account=account, command=(), environment=self._own_environment(), home=own_home)
             code = getattr(unfit, "code", "") or ""
             raise OutsideRefused("too_old" if "old" in code or "version" in code else "not_installed", str(unfit or ""))
         own = self._own_environment()
@@ -204,28 +210,29 @@ class OutsideSessions:
             home=self._home(way, environment), version=found.version,
         )
 
-    async def _accounts(self, kind: str, shared: bool) -> tuple[list[str], frozenset[str] | None]:
-        """Return the accounts whose sessions are asked for, and all that have sessions of their own (None: that is not known).
+    async def _accounts(self, kind: str, way: Way) -> list[str]:
+        """Return the accounts whose sessions are asked for, once it is put right on record where those are that are known.
 
         Where they were given one set of sessions, that is the user's own
-        sign-in, and any that could not be linked yet. One that cannot be used
-        just now is not asked, and has its sessions all the same.
+        sign-in, and any that could not be linked yet: told by its folders,
+        and not by whether it can be used just now.
         """
-        way = self.way(kind)
         book = accounts_of(self._drivers[kind])
-        if book is None or way is None or way.abilities.shares == "already":
-            return [OWN], frozenset({OWN})
+        if book is None or way.abilities.shares == "already":
+            return [OWN]
         try:
             accounts = await book.accounts(kind)
-            homes = await self._homes(kind, way, []) if shared else []
-        except AccountRefused:
-            return [OWN], None
-        linked = {
-            account for account, _own, home in homes if await asyncio.to_thread(sharing.shares, home, way.shared_folders)
-        }
-        there = {account.id: account.state for account in accounts if account.id not in linked}
-        there.setdefault(OWN, "ok")
-        return [name for name, state in there.items() if state not in ("refused", "signing_in")] or [OWN], frozenset(there)
+            homes = await self._homes(kind, way) if kind in await asyncio.to_thread(self._shared) else []
+            linked = frozenset([
+                account for account, _own, home in homes if await asyncio.to_thread(sharing.shares, home, way.shared_folders)
+            ])
+        except (AccountRefused, OSError) as exc:
+            logger.warning("where the accounts of %s have their sessions could not be told: %s", kind, type(exc).__name__)
+            return [OWN]
+        await self.records.settle_accounts(kind, there=frozenset({OWN, *(account.id for account in accounts)}), linked=linked, own=OWN)
+        return [
+            account.id for account in accounts if account.id not in linked and account.state not in ("refused", "signing_in")
+        ] or [OWN]
 
     # -- the list -----------------------------------------------------------
 
@@ -287,16 +294,20 @@ class OutsideSessions:
         # Those that were tried first, then the others, each in the order they are shown.
         kinds = sorted((kind for kind in WAYS if self.way(kind) is not None), key=lambda kind: not self._ways[kind].tried)
         places: list[tuple[str, str]] = []
-        there: dict[str, frozenset[str] | None] = {}
         for kind in kinds:
-            if (await asyncio.to_thread(self._drivers[kind].finder.look))[0] is None:
+            way = self.way(kind)
+            if (await asyncio.to_thread(self._drivers[kind].finder.look))[0] is None and not await asyncio.to_thread(
+                way.alone, self._home(way, self._own_environment())
+            ):
                 # Not there: nothing went wrong, and nothing is said of it.
                 continue
-            await self._join_late(kind)
-            asked_as, there[kind] = await self._accounts(kind, kind in await asyncio.to_thread(self._shared))
+            try:
+                await self._join_late(kind)
+                asked_as = await self._accounts(kind, way)
+            except Exception:  # noqa: BLE001 - what is the matter with one kind does not keep the others from being asked
+                logger.warning("which accounts of %s to ask could not be told", kind, exc_info=True)
+                asked_as = [OWN]
             places.extend((kind, account) for account in asked_as)
-            if there[kind] is not None:
-                await self.records.left(kind, there[kind])
         self._asked = {key: self._asked.get(key) or Asked(*key) for key in places}
         for asked in self._asked.values():
             asked.state = "waiting"
@@ -306,7 +317,7 @@ class OutsideSessions:
 
         async def ask(key: tuple[str, str]) -> None:
             async with gate:
-                await self._ask(self._asked[key], since, projects, ours.get(key[0], frozenset()), there[key[0]])
+                await self._ask(self._asked[key], since, projects, ours.get(key[0], frozenset()))
 
         try:
             await asyncio.gather(*(ask(key) for key in places))
@@ -318,7 +329,6 @@ class OutsideSessions:
 
     async def _ask(
         self, asked: Asked, since: float | None, projects: Mapping[str, str], ours: frozenset[str],
-        there: frozenset[str] | None,
     ) -> None:
         from config.nekopower_settings import OUTSIDE_LIST_MAX
 
@@ -332,7 +342,7 @@ class OutsideSessions:
                 way.list(place, since=since, limit=OUTSIDE_LIST_MAX, folders=sorted(projects), archived=True), _PLACE_SECONDS,
             )
             await self.records.put(
-                asked.kind, asked.account, told.rows, whole=told.whole, since=since, archived=told.archived_whole, there=there,
+                asked.kind, asked.account, told.rows, whole=told.whole, since=since, archived=told.archived_whole,
                 projects=_by_folder(projects, [row.workdir for row in told.rows]), ours=ours, asked_at=begun,
             )
             asked.state, asked.count, asked.at = "done", len(told.rows), self._ledger._clock()
@@ -407,7 +417,7 @@ class OutsideSessions:
                 # It is being told of as it happens.
                 return False
             way = self._way_of(held)
-            place = await self._place(held.runtime, held.account)
+            place = await self._place(held.runtime, held.found_as)
             try:
                 stamp = await way.stamp(place, held.listed)
                 if stamp is not None and stamp == held.stamp and not done.runs:
@@ -541,7 +551,7 @@ class OutsideSessions:
             raise OutsideRefused("folder_gone")
         try:
             async with asyncio.timeout(_FIRST_SECONDS):
-                if await self._way_of(held).in_use(await self._place(held.runtime, held.account), held.listed):
+                if await self._way_of(held).in_use(await self._place(held.runtime, held.found_as), held.listed):
                     raise OutsideRefused("in_use")
                 await self.follow(held.id, starting=True)
         except (OutsideRefused, TimeoutError) as failed:
@@ -598,7 +608,7 @@ class OutsideSessions:
             way = self._way_of(held)
             there = way.abilities.renames and not held.only_read and held.missing_since is None
             if there:
-                await way.rename(await self._place(held.runtime, held.account), held.listed, title)
+                await way.rename(await self._place(held.runtime, held.found_as), held.listed, title)
             changed = await self.records.update(outside_id, **({"title": title, "own_title": ""} if there else {"own_title": title}))
             return changed or held, there
 
@@ -608,7 +618,7 @@ class OutsideSessions:
             way = self._way_of(held)
             there = way.abilities.archives and not held.only_read and held.missing_since is None
             if there:
-                await way.archive(await self._place(held.runtime, held.account), held.listed, on)
+                await way.archive(await self._place(held.runtime, held.found_as), held.listed, on)
             # Where its program knows nothing of it, what it lists would bring it back: out of sight here instead.
             changed = await self.records.update(outside_id, **({"archived": int(on)} if there else {"hidden": int(on)}))
             return changed or held, there
@@ -631,7 +641,7 @@ class OutsideSessions:
                 way = self._way_of(held)
                 if not way.abilities.deletes or held.only_read:
                     raise OutsideRefused("unsupported")
-                place = await self._place(held.runtime, held.account)
+                place = await self._place(held.runtime, held.found_as)
                 # On record first: where the host goes away in between, the next list settles it.
                 await self.records.note(outside_id, deleting_at=self._ledger._clock())
                 try:
@@ -669,16 +679,19 @@ class OutsideSessions:
         def write() -> None:
             from utils.file_utils import atomic_write_json
 
-            kinds = set(self._shared())
-            (kinds.add if on else kinds.discard)(kind)
-            path = self._state_dir() / _SHARED_FILE
-            path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_json(path, sorted(kinds))
+            # (One file for all kinds: two of them may be changed at once.)
+            with self._writing:
+                kinds = set(self._shared())
+                (kinds.add if on else kinds.discard)(kind)
+                path = self._state_dir() / _SHARED_FILE
+                path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_json(path, sorted(kinds))
 
         told: dict[str, Any] = {"kept": [], "differing": [], "skipped": []}
         shared: list[sharing.Shared] = []
         try:
-            async with self._holding(kind, way, told["skipped"]) as homes:
+            # (Parted are all that are linked, also one that cannot be used just now.)
+            async with self._holding(kind, way, told["skipped"] if on else None) as homes:
                 try:
                     for account, own_home, home in homes:
                         if on:
@@ -702,10 +715,12 @@ class OutsideSessions:
         except AccountRefused as exc:
             raise OutsideRefused("in_use" if exc.code == "account_in_use" else "failed", exc.code) from exc
         self._asked_at = None
+        # Whose they are now is put on record at once: an account may be removed before the next list.
+        await self._accounts(kind, way)
         return told
 
     @contextlib.asynccontextmanager
-    async def _holding(self, kind: str, way: Way, skipped: list[str]) -> AsyncIterator[list[tuple[str, Path, Path]]]:
+    async def _holding(self, kind: str, way: Way, skipped: list[str] | None) -> AsyncIterator[list[tuple[str, Path, Path]]]:
         """Hold every account of a kind while their folders change hands; gives what ``_homes`` does.
 
         One at a time for a kind, whoever does it. From the look at whether a
@@ -715,7 +730,7 @@ class OutsideSessions:
         """
         async with self._sharing.setdefault(kind, asyncio.Lock()):
             # Asked for first: where an account is, is not told while it is held.
-            homes = await self._homes(kind, way, skipped)
+            homes = await self._homes(kind, way, skipped=skipped)
             book = accounts_of(self._drivers[kind])
             async with contextlib.AsyncExitStack() as held:
                 for account, _own_home, _home in homes:
@@ -724,21 +739,26 @@ class OutsideSessions:
                     raise OutsideRefused("in_use")
                 yield homes
 
-    async def _homes(self, kind: str, way: Way, skipped: list[str]) -> list[tuple[str, Path, Path]]:
-        """Return each account of a kind with the user's own directory and its own; what cannot be used now is named in ``skipped``."""
-        book = accounts_of(self._drivers[kind])
-        own_home = self._home(way, self._own_environment())
+    async def _homes(self, kind: str, way: Way, *, skipped: list[str] | None = None) -> list[tuple[str, Path, Path]]:
+        """Return each account of a kind with the user's own directory and its own.
+
+        Where ``skipped`` is given, only those that can be used just now: the others are named in it.
+        """
+        book, own = accounts_of(self._drivers[kind]), self._own_environment()
+        own_home = self._home(way, own)
         if book is None or own_home is None:
             return []
         found = []
         for account in await book.accounts(kind):
             if account.id == OWN:
                 continue
-            try:
-                home = self._home(way, await book.environment(kind, account.id))
-            except AccountRefused:
-                skipped.append(account.shown_name or account.id)
-                continue
+            if skipped is not None:
+                try:
+                    await book.environment(kind, account.id)
+                except AccountRefused:
+                    skipped.append(account.shown_name or account.id)
+                    continue
+            home = self._home(way, {**own, **book.points_at(kind, account.id)})
             if home is not None and home != own_home:
                 found.append((account.id, own_home, home))
         return found
@@ -750,7 +770,7 @@ class OutsideSessions:
             return
         try:
             apart = [
-                account for account, _own, home in await self._homes(kind, way, [])
+                account for account, _own, home in await self._homes(kind, way, skipped=[])
                 if not await asyncio.to_thread(sharing.shares, home, way.shared_folders)
             ]
             if not apart:

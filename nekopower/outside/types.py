@@ -200,6 +200,14 @@ class Way:
     def __init__(self, talks: Any) -> None:
         self.talks = talks
 
+    def alone(self, home: Path | None) -> bool:
+        """Whether there are sessions that are told of without its program being there. Blocking.
+
+        ``Place.command`` is empty then, and whatever needs the program is refused (``not_installed``).
+        """
+        del home
+        return False
+
     async def list(
         self, place: Place, *, since: float | None, limit: int, folders: Sequence[str], archived: bool,
     ) -> Listing:

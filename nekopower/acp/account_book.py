@@ -963,6 +963,10 @@ class AccountBook:
         directory = await asyncio.to_thread(_make_directory, self._root(), account, ways)
         return environment_of(ways, environment, directory, key)
 
+    def points_at(self, runtime: str, account_id: str) -> dict[str, str]:
+        """Return the variables that say where a registered account's directory is, whatever state the account is in. Makes nothing, and looks at nothing."""
+        return variables_of(self._ways(runtime), self._root() / account_id)
+
     async def environment(self, runtime: str, account_id: str) -> dict[str, str]:
         """Return the environment a kind's process is started with to work as an account.
 

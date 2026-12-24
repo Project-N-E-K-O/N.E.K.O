@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from dataclasses import replace
 import json
 import os
 import shutil
@@ -356,3 +357,16 @@ def test_whether_one_is_open_is_told_by_its_column_and_not_by_its_title():
     ]
     for table in ("\n".join([heads, *rows]), "\n".join(rows)):
         assert [is_active(table, each) for each in (idle, busy, "unknown")] == [False, True, False]
+
+
+async def test_those_of_the_app_are_had_without_the_command_line(home, place):
+    way, bare = AntigravityWay(Talks(Talk(ROWS))), replace(place, command=())
+    told = await way.list(bare, since=None, limit=10, folders=(), archived=True)
+    # What the command line left as it was removed is not told of, and is not gone for that.
+    assert ([row.foreign_id for row in told.rows], told.whole, told.refused) == ([APP], False, None)
+    assert (await way.read(bare, told.rows[0])).turns and await way.stamp(bare, told.rows[0])
+    for name in ("antigravity-cli", "antigravity-acp"):
+        shutil.rmtree(home / name, ignore_errors=True)
+    assert (await way.list(bare, since=None, limit=10, folders=(), archived=True)).whole
+    assert way.talks.did == []
+    assert way.alone(home) and not way.alone(home / "antigravity")

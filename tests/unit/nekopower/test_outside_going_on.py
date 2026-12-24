@@ -39,6 +39,7 @@ from nekopower.host.outside_records import OurTurns
 from nekopower.host.task_agents.types import _Session
 from nekopower.outside import sharing
 from nekopower.outside.types import Abilities, Item, OutsideRefused, Turn
+from nekopower.runtime_drivers import AccountRefused
 from tests.unit.nekopower import test_acp_driver as drivers
 from tests.unit.nekopower.host_fakes import let_go, wait_status, wait_until
 from tests.unit.nekopower.test_acp_driver import agent  # noqa: F401
@@ -689,12 +690,12 @@ async def test_what_was_parted_as_the_list_was_asked_for_is_not_joined_again(the
     looked, go_on = asyncio.Event(), asyncio.Event()
     real = host.outside._homes
 
-    async def slow(kind: str, way: Any, skipped: list[str]) -> Any:
+    async def slow(kind: str, way: Any, *, skipped: Any = None) -> Any:
         # The list saw that they share, and is held up before it looks at who is linked.
         monkeypatch.setattr(host.outside, "_homes", real)
         looked.set()
         await go_on.wait()
-        return await real(kind, way, skipped)
+        return await real(kind, way, skipped=skipped)
 
     monkeypatch.setattr(host.outside, "_homes", slow)
     joining = asyncio.ensure_future(host.outside._join_late("fake"))
@@ -715,3 +716,112 @@ async def test_where_it_cannot_be_put_on_record_that_they_share_they_do_not(ther
     with pytest.raises(OutsideRefused):
         await host.outside.share("fake", True)
     assert not any(sharing.is_link(home / "projects") for home in homes)
+
+
+async def _only_one_has(there: Any, tmp_path: Path) -> tuple[Any, Any, str]:  # noqa: F811
+    """Two accounts, and a session of long ago that only the first of them has."""
+    host, driver, _homes = await _two_accounts(there, tmp_path)
+    (first, *_rest) = [account.id for account in await driver.accounts.accounts("fake") if account.id != "own"]
+    there[3].put("old", "a", age=60 * 86400.0)
+    await host.outside.records.put(
+        "fake", first, [there[3].rows["old"]], whole=True, since=None, archived=True, projects={},
+    )
+    return host, driver, first
+
+
+async def _old_one(host: Any) -> Any:
+    (held,) = (await host.outside.records.listing())["sessions"]
+    return held
+
+
+@pytest.mark.parametrize("answers", [True, False])
+async def test_what_only_one_account_had_is_the_users_own_once_they_share(there, tmp_path, answers):  # noqa: F811
+    host, _driver, first = await _only_one_has(there, tmp_path)
+    there[3].abilities = replace(there[3].abilities, renames=True)
+    await host.outside.share("fake", True)
+    there[3].refuses = None if answers else OutsideRefused("failed")
+    await listed(host)
+    held = await _old_one(host)
+    # Too old for the list that was asked for, or the list was not had: it is there all the same, and gone on with as before.
+    assert (held.missing_since, held.accounts, held.account, held.found_as) == (None, ("own",), first, "own")
+    there[3].refuses = None
+    assert (await host.outside.rename(held.id, "Another"))[1] and there[3].renamed == [("old", "Another")]
+
+
+async def test_one_of_an_account_that_was_removed_after_they_shared_is_there_still(there, tmp_path):  # noqa: F811
+    host, driver, first = await _only_one_has(there, tmp_path)
+    await host.outside.share("fake", True)
+    await driver.accounts.remove("fake", first)
+    await listed(host)
+    held = await _old_one(host)
+    assert (held.missing_since, held.accounts, held.account) == (None, ("own",), "own")
+
+
+async def test_a_linked_account_that_cannot_be_used_just_now_is_not_asked_by_itself(there, tmp_path, monkeypatch):  # noqa: F811
+    host, driver, _homes = await _two_accounts(there, tmp_path)
+    await host.outside.share("fake", True)
+
+    async def refuses(_runtime: str, _account: str) -> Any:
+        raise AccountRefused("account_other_person")
+
+    monkeypatch.setattr(driver.accounts, "environment", refuses)
+    await listed(host)
+    assert list(host.outside._asked) == [("fake", "own")]
+
+
+@pytest.mark.parametrize("where", ["directory", "link", "book"])
+async def test_what_is_the_matter_with_the_accounts_of_one_kind_keeps_no_list_from_being_had(  # noqa: F811
+    there, tmp_path, monkeypatch, where,
+):
+    host, driver, _homes = await _two_accounts(there, tmp_path)
+    await host.outside.share("fake", True)
+    there[3].put("one", "a")
+
+    async def fails(*_args: Any) -> Any:
+        raise PermissionError(13, "denied") if where == "directory" else RuntimeError("broken")
+
+    def cannot_be_looked_at(*_args: Any) -> bool:
+        raise PermissionError(13, "denied")
+
+    if where == "link":
+        monkeypatch.setattr(sharing, "shares", cannot_be_looked_at)
+        # Nor is it said of what was done that it was not.
+        assert (await host.outside.share("fake", True))["skipped"] == []
+    else:
+        monkeypatch.setattr(driver.accounts, "environment" if where == "directory" else "accounts", fails)
+    host.outside.refresh(days=30)
+    await wait_until(lambda: host.outside._refreshing.done(), what="the places being asked")
+    assert host.outside._refreshing.exception() is None and host.outside._asked_at is not None
+    assert {key: asked.state for key, asked in host.outside._asked.items()} == {("fake", "own"): "done"}
+
+
+async def test_two_kinds_that_are_shared_at_once_are_both_on_record(there, tmp_path, monkeypatch):  # noqa: F811
+    from utils import file_utils
+
+    host, driver, _homes = await _two_accounts(there, tmp_path)
+    monkeypatch.setattr("nekopower.host.outside.WAYS", {"fake": ("", ""), "other": ("", "")})
+    monkeypatch.setitem(host.outside._drivers, "other", driver)
+    real = file_utils.atomic_write_json
+
+    async def none(*_args: Any, **_more: Any) -> list[Any]:
+        return []
+
+    def slow(path: Any, value: Any, **more: Any) -> None:
+        time.sleep(0.3)
+        real(path, value, **more)
+
+    monkeypatch.setattr(host.outside, "_homes", none)
+    monkeypatch.setattr(host.outside, "_accounts", none)
+    monkeypatch.setattr(file_utils, "atomic_write_json", slow)
+    await asyncio.gather(host.outside.share("fake", True), host.outside.share("other", True))
+    assert set(host.outside._shared()) == {"fake", "other"}
+
+
+async def test_what_is_had_without_its_program_is_listed_and_read_where_that_is_not_installed(there, monkeypatch):  # noqa: F811
+    host, _client, driver, theirs = there
+    theirs.put("one", "a")
+    monkeypatch.setattr(driver.finder, "look", lambda **_more: (None, None))
+    assert (await listed(host))["sessions"] == [] and host.outside._asked == {}
+    monkeypatch.setattr(theirs, "alone", lambda _home: True)
+    (row,) = (await listed(host))["sessions"]
+    assert await host.outside.follow(row["id"])

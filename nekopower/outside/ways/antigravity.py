@@ -64,6 +64,7 @@ logger = logging.getLogger(__name__)
 _ACP = ("acp",)
 _CLI = "antigravity-cli"
 _APPS = ("antigravity", "antigravity-ide")
+_INDEX = "conversation_summaries.db"
 # Of the ACP server it had before ``agy acp``, which lists these too and moves one over as it opens it.
 _FORMER = "antigravity-acp"
 # The second has long texts cut short.
@@ -120,6 +121,11 @@ class AntigravityWay(Way):
         needs_folder=False, shares="already",
     )
 
+    def alone(self, home: Path | None) -> bool:
+        # The app and the IDE keep an index of their own: many have one of them, and not the command line.
+        home = home if home is not None else Path(self.home_folder).expanduser()
+        return any((home / name / _INDEX).is_file() for name in _APPS)
+
     async def list(
         self, place: Place, *, since: float | None, limit: int, folders: Sequence[str], archived: bool,
     ) -> Listing:
@@ -138,6 +144,9 @@ class AntigravityWay(Way):
         listing = await asyncio.to_thread(_with_the_apps, _home(place), told, since, limit, archived)
         if refused is None:
             return listing
+        if not place.command:
+            # No trouble where there is nothing but the app. What a command line that was there once left is not told of.
+            return replace(listing, whole=listing.whole and not await asyncio.to_thread(_had_a_command_line, _home(place)))
         if not listing.rows:
             raise refused
         return replace(listing, whole=False, refused=refused)
@@ -213,8 +222,14 @@ def _home(place: Place) -> Path:
     return place.home if place.home is not None else Path(AntigravityWay.home_folder).expanduser()
 
 
+def _had_a_command_line(home: Path) -> bool:
+    return any((home / name).exists() for name in (_CLI, _FORMER))
+
+
 def _plainly(place: Place) -> Place:
     """Return the place without what says "you run inside of Antigravity": it would use the directory of the app then."""
+    if not place.command:
+        raise OutsideRefused("not_installed")
     off = "AGY_CLI_DISABLE_AUTO_UPDATE"
     kept = {
         name: value for name, value in place.environment.items()
@@ -348,7 +363,7 @@ def _index(store: Path) -> list[dict[str, Any]]:
     that directory. What was not written into it yet (``-wal``) is copied
     along; both have to be as they were once that is done.
     """
-    index = store / "conversation_summaries.db"
+    index = store / _INDEX
     parts = (index, index.with_name(index.name + "-wal"))
     with tempfile.TemporaryDirectory(prefix="neko-antigravity-", ignore_cleanup_errors=True) as folder:
         for attempt in range(_TRIES):
