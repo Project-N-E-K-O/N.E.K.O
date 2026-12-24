@@ -21,6 +21,7 @@ The host keeps each session in a directory of its own
     task_agents/projects/<project>/sessions/<session id>/
     task_agents/dialogue/<channel>/sessions/<session id>/
     task_agents/dialogue/<session id>/                      (as before there were channels)
+    task_agents/sideask/<copy>/                             (a copy made to answer one question)
 
 What lies directly in it under one of ``RECORD_FILES``, and all of its
 ``journal/``, is the record of the session. A file of such a name anywhere else
@@ -34,14 +35,20 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from nekopower.runtime.precompact import PRECOMPACT_FILE
 from nekopower.runtime.snapshot import SYSTEM_FILE
 from nekopower.runtime.transcript_io import TRANSCRIPT_ARCHIVE_FILE, TRANSCRIPT_FILE
 
 # The files a session keeps of itself, as the host names them when one of them is asked for by its path
-# (``dsh-session.json`` is ``host.paths.DSH_SESSION_NAME``), and the directory of the whole of its long texts.
-RECORD_FILES: frozenset[str] = frozenset({TRANSCRIPT_FILE, TRANSCRIPT_ARCHIVE_FILE, SYSTEM_FILE, "dsh-session.json"})
+# (``dsh-session.json`` is ``host.paths.DSH_SESSION_NAME``), what was summed up of it ahead of time, and a copy of
+# a record that is still being made (``runtime.fork``); and the directory of the whole of its long texts.
+RECORD_FILES: frozenset[str] = frozenset({
+    TRANSCRIPT_FILE, TRANSCRIPT_ARCHIVE_FILE, f"{TRANSCRIPT_FILE}.partial", SYSTEM_FILE, "dsh-session.json", PRECOMPACT_FILE,
+})
 JOURNAL_DIRECTORY = "journal"
 _KINDS = frozenset({"projects", "dialogue"})
+# Those that hold directories of sessions themselves, right below ``task_agents``.
+_HOLD_SESSIONS = frozenset({"dialogue", "sideask"})
 
 
 def _parts(path: str) -> tuple[str, ...]:
@@ -79,7 +86,7 @@ class OthersRecords:
             if parts[at] == "sessions":
                 if at < 3 or parts[at - 2] not in _KINDS or parts[at - 3] != "task_agents":
                     continue
-            elif parts[at] != "dialogue" or parts[at - 1] != "task_agents":
+            elif parts[at] not in _HOLD_SESSIONS or parts[at - 1] != "task_agents":
                 continue
             kept = parts[at + 2 :]
             if kept[0] != JOURNAL_DIRECTORY and (len(kept) > 1 or kept[0] not in RECORD_FILES):
