@@ -147,6 +147,16 @@ class Outside:
         }
 
 
+def _named(held: Outside) -> dict[str, str]:
+    """What the session of the host that goes on with one is called; empty where it has no name."""
+    from nekopower.host.ledger.schema import _card_line
+
+    title = " ".join(held.shown_title.split())
+    if not title:
+        return {}
+    return {"name": title[:40].rstrip(), "title": _card_line("title", title), "title_by": "user" if held.own_title else "creator"}
+
+
 def _loaded(text: Any, otherwise: Any) -> Any:
     try:
         value = json.loads(text)
@@ -266,6 +276,7 @@ class OutsideRecords:
                 if any(was[name] != value for name, value in values.items()):
                     changed = changed or not (known.ours or is_ours)
                 self._write(conn, known.id, {**values, "seen_at": now})
+                self._name_as_shown(conn, known)
             if whole:
                 for row in conn.execute(
                     "SELECT * FROM outside_sessions WHERE runtime = ? AND missing_since IS NULL "
@@ -337,6 +348,27 @@ class OutsideRecords:
 
         await self._ledger.run(work)
 
+    def _name_as_shown(self, conn: sqlite3.Connection, was: Outside) -> None:
+        """Give the session of the host that goes on with one the name the list has, where that is another than it ``was``."""
+        held = _outside(conn.execute("SELECT * FROM outside_sessions WHERE id = ?", (was.id,)).fetchone())
+        if held is None or held.continued_at is None or held.shown_title == was.shown_title:
+            return
+        named = _named(held)
+        if not named:
+            return
+        # (Its own name keeps nothing from it.)
+        conn.execute("UPDATE sessions SET name = id WHERE id = ?", (held.id,))
+        row = conn.execute("SELECT lanlan_name, agent_id FROM sessions WHERE id = ?", (held.id,)).fetchone()
+        if row is None:
+            return
+        named["name"] = self._ledger._free_name(conn, row["lanlan_name"], named["name"])
+        conn.execute(
+            "UPDATE sessions SET name = ?, title = ?, title_by = ? WHERE id = ?",
+            (named["name"], named["title"], named["title_by"], held.id),
+        )
+        conn.execute("UPDATE agents SET name = ? WHERE id = ?", (named["name"], row["agent_id"]))
+        self._ledger._session_changed(conn, held.id, "name")
+
     @staticmethod
     def _write(conn: sqlite3.Connection, outside_id: str, values: Mapping[str, Any]) -> None:
         names = ", ".join(f"{name} = ?" for name in values)
@@ -354,7 +386,10 @@ class OutsideRecords:
         """Write columns of a row that a page shows; returns the row as it is then."""
 
         def work(conn: sqlite3.Connection) -> Outside | None:
+            was = _outside(conn.execute("SELECT * FROM outside_sessions WHERE id = ?", (outside_id,)).fetchone())
             self._write(conn, outside_id, values)
+            if was is not None:
+                self._name_as_shown(conn, was)
             self._list_changed(conn)
             held = _outside(conn.execute("SELECT * FROM outside_sessions WHERE id = ?", (outside_id,)).fetchone())
             if held is not None and values.keys() & {"title", "archived"}:
@@ -633,10 +668,9 @@ class OutsideRecords:
             if held is None:
                 raise LookupError(outside_id)
             now = ledger._clock()
-            title = " ".join(held.shown_title.split())
             values = {
-                "id": held.id, "lanlan_name": lanlan_name, "kind": SESSION_KIND_OUTSIDE, "name": title[:40] or held.runtime,
-                "title": title, "title_by": "user" if held.own_title else "creator",
+                "id": held.id, "lanlan_name": lanlan_name, "kind": SESSION_KIND_OUTSIDE,
+                **(_named(held) or {"name": held.runtime, "title": "", "title_by": "creator"}),
                 "project": held.project or None, "workdir": held.workdir or None,
                 "wanted_runtime": held.runtime, "account": held.account,
             }

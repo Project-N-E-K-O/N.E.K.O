@@ -198,6 +198,7 @@ async def test_the_command_lines_sessions_come_over_acp_and_the_apps_from_a_copy
     monkeypatch.setattr(shutil, "copyfile", written_to_meanwhile)
     partly = await way.list(place, since=None, limit=10, folders=(), archived=False)
     assert [row.foreign_id for row in partly.rows] == [CLI] and not partly.whole and len(copies) == 6
+    assert partly.refused.code == "failed" and partly.refused.detail.startswith("antigravity: ")
 
 
 def test_a_record_is_read_as_turns():

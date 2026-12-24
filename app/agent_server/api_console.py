@@ -1622,9 +1622,13 @@ def build_console_router(
         name = text_of(payload or {}, "name", required=True)
         if not name or not name.strip():
             raise _refuse(400, "bad_name")
+        from nekopower.outside.types import OutsideRefused
+
         host = await get_host()
         try:
             renamed = await host.rename(session_id, name.strip())
+        except OutsideRefused as refused:
+            raise _refuse(409, f"outside_{refused.code}", message=refused.detail) from None
         except LookupError:
             raise _refuse(404, "no_familiar") from None
         except ValueError as exc:

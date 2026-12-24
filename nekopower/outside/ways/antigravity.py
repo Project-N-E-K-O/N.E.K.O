@@ -317,7 +317,7 @@ def _latest(row: Listed) -> float:
 
 def _with_the_apps(home: Path, told: Sequence[Listed], since: float | None, limit: int, archived: bool) -> Listing:
     """Blocking: return the sessions of the command line, as ``agy`` told them, with those of the app and the IDE."""
-    whole = not limit or len(told) <= limit
+    whole, refused = not limit or len(told) <= limit, None
     cli, rows = home / _CLI, {}
     kept = _kept(cli)
     for listed in told:
@@ -331,14 +331,15 @@ def _with_the_apps(home: Path, told: Sequence[Listed], since: float | None, limi
             more = _of_an_app(home / name, since, limit, archived)
         except (OSError, sqlite3.Error) as exc:
             logger.warning("the sessions in %s could not be listed: %s", home / name, exc)
-            whole = False
+            # The others are told, and that these are missing.
+            whole, refused = False, OutsideRefused("failed", f"{name}: {exc}")
             continue
         for listed in more:
             rows.setdefault(listed.foreign_id, listed)
     ordered = sorted((row for row in rows.values() if archived or not row.archived), key=_latest, reverse=True)
     if limit and len(ordered) > limit:
-        return Listing(rows=tuple(ordered[:limit]), whole=False)
-    return Listing(rows=tuple(ordered), whole=whole)
+        return Listing(rows=tuple(ordered[:limit]), whole=False, refused=refused)
+    return Listing(rows=tuple(ordered), whole=whole, refused=refused)
 
 
 def _of_an_app(store: Path, since: float | None, limit: int, archived: bool) -> list[Listed]:

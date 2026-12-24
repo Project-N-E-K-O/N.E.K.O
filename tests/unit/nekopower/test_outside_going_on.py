@@ -1093,3 +1093,50 @@ async def test_one_whose_program_is_too_old_is_refused_before_anything_is_begun(
     answer = await say(client, session, "!say fine")
     assert answer.status_code != 200 and "outside_too_old" in answer.text
     assert (await host.outside.records.get(session)).continued_at is None
+
+
+async def test_one_gone_on_with_has_the_same_name_in_the_list_and_as_it_is_open(there, tmp_path):  # noqa: F811
+    host, client, _driver, theirs, session = await gone_on(there, tmp_path)
+    theirs.abilities = replace(theirs.abilities, renames=True)
+
+    async def names() -> tuple[str, str, str]:
+        held, open_ = await host.outside.records.get(session), await host.ledger.get_session(session)
+        (agent,) = await host.ledger.run(
+            lambda conn: conn.execute("SELECT name FROM agents WHERE id = ?", (open_.agent_id,)).fetchone()
+        )
+        return held.shown_title, open_.name, agent
+
+    assert await names() == ("Fix the shop",) * 3
+    # Renamed in the list.
+    await client.patch(f"/console/outside/{session}", headers=HEADERS, json={"title": "Mend it"})
+    assert await names() == ("Mend it",) * 3
+    # Where it is open.
+    answer = await client.post(f"/console/familiars/{session}/rename", headers=HEADERS, json={"name": "Mend  all"})
+    assert (answer.status_code, answer.json()["name"], answer.json()["changed"]) == (200, "Mend all", True)
+    assert await names() == ("Mend all",) * 3 and theirs.renamed == [("theirs-1", "Mend it"), ("theirs-1", "Mend all")]
+    # In its own program, as the next list has it.
+    theirs.rows["theirs-1"] = replace(theirs.rows["theirs-1"], title="Another")
+    cursor = await host.ledger.run(lambda conn: conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0])
+    await listed(host)
+    assert await names() == ("Another",) * 3
+    told = await host.ledger.run(lambda conn: [
+        row["type"] for row in conn.execute("SELECT type FROM events WHERE rowid > ? AND type = 'session_changed'", (cursor,))
+    ])
+    assert told == ["session_changed"]
+    # What a long one is cut to is its own already, and no other's.
+    for title in ("n" * 45, "n" * 50):
+        await host.outside.rename(session, title)
+        assert await names() == (title, "n" * 40, "n" * 40)
+    theirs.rows["theirs-1"] = replace(theirs.rows["theirs-1"], title="Another")
+    await listed(host)
+    # Listed again, nothing of it changes.
+    await listed(host)
+    assert await names() == ("Another",) * 3
+
+    async def refuses(*_args: Any) -> None:
+        raise OutsideRefused("in_use", "open elsewhere")
+
+    theirs.rename = refuses
+    answer = await client.post(f"/console/familiars/{session}/rename", headers=HEADERS, json={"name": "Not so"})
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (409, "outside_in_use")
+    assert await names() == ("Another",) * 3

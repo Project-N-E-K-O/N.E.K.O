@@ -57,7 +57,7 @@ import contextlib
 import json
 import logging
 import os
-from collections.abc import AsyncIterator, Callable, Iterable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal
@@ -2886,8 +2886,23 @@ class NekoPowerHost:
         }
 
     async def rename(self, session_id: str, name: str) -> dict[str, Any]:
-        """Rename a familiar, updating both its agent record and current session name."""
+        """Rename a familiar, updating both its agent record and current session name.
+
+        One that goes on with a session of another program is renamed as that
+        is, there too where it can be; raises ``OutsideRefused`` where its
+        program does not do it.
+        """
         self._first_use()
+        if await self.outside.records.get(session_id) is not None:
+            clean = " ".join(str(name or "").split())
+            if not clean or len(clean) > 64:
+                raise ValueError("bad_name")
+            before = await self.ledger.get_session(session_id)
+            await self.outside.rename(session_id, clean)
+            now = await self.ledger.get_session(session_id)
+            if before is None or now is None:
+                raise LookupError(session_id)
+            return {"session_id": now.id, "agent_id": now.agent_id, "name": now.name, "changed": now.name != before.name}
         async with self._project_lock:
             session, agent, changed = await self.ledger.rename_agent(session_id, name, by="user")
         if session is None or agent is None:
