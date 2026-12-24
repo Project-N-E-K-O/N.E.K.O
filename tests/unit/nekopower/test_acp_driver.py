@@ -1913,6 +1913,28 @@ async def test_after_the_turn_to_hand_over_in_a_late_result_is_waited_for_by_nob
     assert (notice["code"], notice["params"]) == ("late_result_held", {"tool": "note_lesson"})
 
 
+async def test_a_late_result_of_the_turn_to_hand_over_in_is_noted_by_the_end_of_it(tmp_path: Path, agent, monkeypatch) -> None:
+    """It goes with what the host sends next: a host that ends abruptly before that has not lost it."""
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
+    _asked, budget = _budget([{"notice": "[From the host] Hand over now."}])
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(0.6)
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(budget=budget, note_lesson=note_lesson))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "one", opening=True)
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    # Its result comes in while it is still at that turn, and sets nothing going any more.
+    await driver.run("s1", f"!host note_lesson {json.dumps(lesson)}\n!sleep 1.5")
+    assert len(driver.record("session/prompt")) == 2
+    assert [item["tool"] for item in _noted(spec)["late"]] == ["note_lesson"]
+
+
 async def test_an_agent_that_goes_while_the_user_is_asked_for_more_is_told_gone_at_once(tmp_path: Path, agent, monkeypatch) -> None:
     monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
     monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)

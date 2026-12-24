@@ -2642,7 +2642,7 @@ class AcpRuntime:
                     # twice does no harm, never told loses the commission.
                     session.briefed = True
                     await self._note_turn(session)
-                if late or session.note_behind:
+                if late or session.owed or session.note_behind:
                     # What it is owed, or is not any more, and what it had done, for a session that is taken up in another process.
                     await self._note_turn(session)
                 if session.gone:
