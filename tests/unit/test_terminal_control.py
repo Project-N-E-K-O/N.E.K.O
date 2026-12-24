@@ -21,6 +21,7 @@ from main_routers import terminal_control
 from utils import external_route_registry
 from utils.visit_route_state import VISIT_SOCKET_BOUND_ATTR
 
+from tests.support.loop_waits import wait_until as _until
 from tests.support.websocket_source_harness import read_websocket_source
 
 
@@ -159,15 +160,6 @@ def _install(monkeypatch, manager: _Manager, names=("Lan",)) -> dict:
     return session_ids
 
 
-async def _until(predicate, timeout: float = 2.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return
-        await asyncio.sleep(0.002)
-    raise AssertionError("condition not reached")
-
-
 async def _settle(rounds: int = 20) -> None:
     for _ in range(rounds):
         await asyncio.sleep(0)
@@ -194,7 +186,8 @@ async def _close(*pairs) -> None:
         if not task.done():
             socket.hang_up()
     for _socket, task in pairs:
-        await asyncio.wait_for(task, 2)
+        await _until(task.done)
+        await task
 
 
 def _request(socket: _LiveSocket, op: str = "request") -> None:
