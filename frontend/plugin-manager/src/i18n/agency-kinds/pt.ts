@@ -128,7 +128,7 @@ const messages: KindsMessages = {
     which: 'Usa “{account}”', back: 'volta {when}', signin: 'Fazer login', carry: 'Continuar', another: 'Invocar outro',
     notBackUntil: 'A cota ainda não voltou. Tente {when}', notDueYet: 'Ela deve voltar {when}. Clique de novo para tentar agora', notBack: 'A cota ainda não voltou. Tente daqui a pouco', notSignedIn: 'O login ainda não foi feito. Faça login primeiro',
   },
-  asks: { title: '{name} quer pedir ajuda a {partner}', line: 'Quer pedir ajuda a {partner}', worker: 'Ele altera arquivos: primeiro na própria cópia, e no fim tudo volta', scout: 'Ele só olha, não altera arquivos', outside: 'Ele fica fora da nossa área isolada e gasta a cota da sua conta {partner}' },
+  asks: { title: '{name} quer pedir ajuda a {partner}', line: 'Quer pedir ajuda a {partner}', worker: 'Ele altera arquivos: primeiro na própria cópia e, no fim, as alterações são integradas à pasta original', scout: 'Ele só olha, não altera arquivos', outside: 'Ele fica fora da nossa área isolada e gasta a cota da sua conta {partner}' },
   came: { done: '{name} terminou', failed: '{name} não conseguiu', blocked: '{name} travou', cancelled: '{name} parou' },
 }
 export default messages

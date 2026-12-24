@@ -95,6 +95,11 @@ let later: ReturnType<typeof setTimeout> | undefined
 let gone = false
 // An answer asked for before a change that was taken since is older than it, and says nothing.
 let changes = 0
+/** One that is being fetched goes on over there, also after an answer that did not come: looked at again and again until it is here. One such look at a time. */
+function goOn() {
+  clearTimeout(later)
+  if (!gone && view.value?.dsh.downloading) later = setTimeout(() => void load(), error.value ? EVERY_MS * 3 : EVERY_MS)
+}
 async function load() {
   clearTimeout(later)
   const before = changes
@@ -108,8 +113,7 @@ async function load() {
     if (gone || before !== changes) return
     error.value = describeConsoleError(failure, tt, te)
   } finally {
-    // One that is being fetched goes on over there, also after an answer that did not come.
-    if (!gone && view.value?.dsh.downloading) later = setTimeout(() => void load(), error.value ? EVERY_MS * 3 : EVERY_MS)
+    goOn()
   }
 }
 void load()
@@ -192,7 +196,7 @@ async function choose(name: string) {
     ElMessage.error(describeConsoleError(failure, tt, te))
   } finally {
     busy.value = false
-    if (!gone && view.value?.dsh.downloading) { clearTimeout(later); later = setTimeout(() => void load(), EVERY_MS) }
+    goOn()
   }
 }
 </script>

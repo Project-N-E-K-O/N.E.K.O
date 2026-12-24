@@ -22,6 +22,8 @@ export function addKinds(kinds, others) {
     if (!row) kinds.rows.push(row = { ...structuredClone(like), name, display, installed: false, version: null, sessions: 0, problem: { code: 'runtime_not_installed', program: name, have: null, need: null } })
     row.capabilities.tried = tried
   }
+  // The sign-in of the computer's own is there with every one of them, asked about or not.
+  for (const { name, accounts } of kinds.rows) if (accounts) kinds.accounts[name] ??= [{ ...structuredClone(kinds.accounts.codex[0]), runtime: name, name: '', state: 'unknown', identity: null, quota: null, used_by: [] }]
 }
 
 /**
@@ -67,10 +69,9 @@ function changeAccounts(kinds, name, id, does, method, body, refuse) {
   return [{ success: true, account }]
 }
 
-/** As the host reckons it from the accounts there are; where there are none to go by, as the kind has it. */
+/** As the host reckons it from the accounts there are. */
 function signedIn(kinds, row) {
   const there = (kinds.accounts[row.name] ?? []).filter((each) => each.state !== 'refused')
-  if (!there.length) return row.accounts.signed_in
   if (there.some((each) => each.state === 'ok' || (each.login === 'key' && each.state !== 'needs_login'))) return 'yes'
   return there.every((each) => each.state === 'needs_login') ? 'no' : 'unknown'
 }

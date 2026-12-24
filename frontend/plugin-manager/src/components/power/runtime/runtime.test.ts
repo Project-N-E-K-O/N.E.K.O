@@ -104,6 +104,28 @@ describe('the kinds in the console', () => {
     await settle()
     expect(listed('outside')).toEqual(['codex', 'claude-code', 'qwen-code', '…', 'codebuddy', 'opencode'])
   })
+  it('are not looked at any more once the page is left, whichever look was the last to be answered', async () => {
+    vi.useFakeTimers()
+    const fetching = view({ dsh: { downloading: true, installed: false } })
+    vi.mocked(getRuntime).mockResolvedValueOnce(fetching)
+    vi.mocked(setDefaultRuntime).mockResolvedValue({ default: 'codex', runtimes: fetching.runtimes })
+    show(RuntimeKinds)
+    await settle()
+    let answer: (read: RuntimeView) => void = () => {}
+    vi.mocked(getRuntime).mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    await vi.advanceTimersByTimeAsync(1000)
+    at('runtime-swap')!.click()
+    await vi.waitFor(() => expect(document.querySelector('.kinds-pop [role="radio"]')).not.toBeNull())
+    document.querySelector<HTMLElement>('.kinds-pop [data-kind="codex"]')!.click()
+    await settle()
+    answer(fetching)
+    await settle()
+    expect(getRuntime).toHaveBeenCalledTimes(2)
+    unmount!()
+    unmount = null
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(getRuntime).toHaveBeenCalledTimes(2)
+  })
   it('have new work go to another first, of those that can come', async () => {
     vi.mocked(setDefaultRuntime).mockResolvedValue({ default: 'codex', runtimes: view({ default: 'codex' }).runtimes })
     show(RuntimeKinds)
