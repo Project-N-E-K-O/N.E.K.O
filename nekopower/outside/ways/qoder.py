@@ -78,7 +78,9 @@ class QoderWay(Way):
                 except OutsideRefused as exc:
                     if exc.code in _FOR_ALL:
                         raise
-                    refused = exc
+                    if exc.code != "gone":
+                        # (A folder it knows nothing of has none: that is no trouble.)
+                        refused = exc
                     continue
                 answered = True
                 if folder is None and any(row.workdir and not _at_home(row.workdir) for row in rows.values()):
@@ -87,7 +89,7 @@ class QoderWay(Way):
         if refused is not None and not answered:
             raise refused
         # One that is not among these may be in a folder nobody named.
-        return Listing(rows=_latest(rows, limit), whole=False)
+        return Listing(rows=_latest(rows, limit), whole=False, refused=refused)
 
     async def stamp(self, place: Place, listed: Listed) -> str | None:
         async with self.talks.acp(place, _ARGS) as talk:

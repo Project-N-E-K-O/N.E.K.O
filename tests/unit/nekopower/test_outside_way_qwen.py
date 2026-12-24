@@ -145,6 +145,15 @@ async def test_the_projects_are_found_from_its_directory_and_each_is_asked_for(t
     )
 
 
+async def test_why_one_project_was_not_told_is_told_with_the_others(tmp_path):
+    agent = Agent({"/one": [told(ONE, "/one", "2026-12-21T08:00:00Z")], "/two": OutsideRefused("failed", "its words"), "/gone": OutsideRefused("gone")})
+    listing = await way(agent).list(place(None), since=None, limit=10, folders=["/one", "/two", "/gone"], archived=False)
+    assert [row.foreign_id for row in listing.rows] == [ONE] and not listing.whole
+    assert (listing.refused.code, listing.refused.detail) == ("failed", "its words")
+    # That there is nothing in a folder is no trouble.
+    assert (await way(agent).list(place(None), since=None, limit=10, folders=["/one", "/gone"], archived=False)).refused is None
+
+
 async def test_a_project_all_of_which_is_too_old_to_be_shown_is_not_asked_for(tmp_path):
     kept(tmp_path, "/one", ONE, NOW)
     kept(tmp_path, "/two", TWO, NOW - 5000)

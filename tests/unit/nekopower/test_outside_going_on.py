@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -535,3 +536,39 @@ async def test_a_page_is_told_of_one_in_which_nothing_is_left(there):  # noqa: F
     finally:
         hub.disconnect(listener)
     assert said(await host.journal.entries(session)) == []
+
+
+async def test_what_was_said_in_one_is_not_told_to_a_page_on_another_computer(there, tmp_path, monkeypatch):  # noqa: F811
+    host, client, _driver, theirs, session = await gone_on(there, tmp_path)
+    theirs.put("theirs-2", "another", workdir=str(tmp_path))
+    other = (await listed(host))["sessions"][0]["id"]
+    await host.outside.open(other)
+    mine = await host.ledger.create_session(name="Scout", lanlan_name="Lan", kind="single")
+    paths = ("journal", "journal/outline", "journal?since=0", "journal/content?commission=x&seq=1&field=text")
+    for path in paths[:3]:
+        assert (await client.get(f"/console/sessions/{other}/{path}", headers=HEADERS)).status_code == 200
+    monkeypatch.setattr("app.agent_server.api_console.is_remote_backend_deployment", lambda: True)
+    for one in (session, other):
+        for path in paths:
+            answer = await client.get(f"/console/sessions/{one}/{path}", headers=HEADERS)
+            assert (answer.status_code, answer.json()["detail"]["code"]) == (501, "remote_backend")
+    assert (await client.get(f"/console/sessions/{mine.id}/journal", headers=HEADERS)).status_code == 200
+
+
+async def test_a_journal_says_how_often_it_was_written_anew(there):  # noqa: F811
+    host, client, _driver, theirs = there
+    theirs.put("one", "a", "b")
+    session = (await listed(host))["sessions"][0]["id"]
+    await host.outside.open(session)
+
+    async def epochs() -> list[int]:
+        return [(await client.get(f"/console/sessions/{session}/{path}", headers=HEADERS)).json()["epoch"]
+                for path in ("journal", "journal/outline", "journal?since=0")]
+
+    assert await epochs() == [0, 0, 0]
+    # The user went back in it there, and said something else.
+    theirs.turns["one"] = []
+    theirs.say("one", "c")
+    theirs.turns["one"] = [replace(each, key="other") for each in theirs.turns["one"]]
+    await host.outside.follow(session)
+    assert await epochs() == [1, 1, 1] and said(await host.journal.entries(session)) == ["c", "re: c"]

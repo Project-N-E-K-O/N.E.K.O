@@ -242,8 +242,10 @@ export interface TurnOutline {
 }
 
 /** `between`: what belongs to no turn (`turn` null), whole. */
-export interface JournalOutline { turns: TurnOutline[]; between: JournalEntry[] }
-export interface JournalPage {
+/** How often it was written anew from its beginning: only that of another program is. What was read by another count is of before. */
+export interface Counted { epoch?: number }
+export interface JournalOutline extends Counted { turns: TurnOutline[]; between: JournalEntry[] }
+export interface JournalPage extends Counted {
   /** Oldest first. */
   entries: JournalEntry[]
   /** Passed as `before` for what is older; null at the beginning. */
@@ -253,7 +255,7 @@ export interface JournalPage {
  * What has a newer row than the one asked about, whether it is new or was changed: the oldest change first. Entries of
  * one `rev` are never on two pages: asked for what is newer than `next`, the host would leave out the rest of them.
  */
-export interface JournalChanges {
+export interface JournalChanges extends Counted {
   entries: JournalEntry[]
   /** Passed as `since` for the rest; null where that is all. */
   next: number | null

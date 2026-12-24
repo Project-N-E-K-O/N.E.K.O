@@ -207,7 +207,7 @@ export const useAgencyStore = defineStore('agency', () => {
       delta: (event) => { if (journal.value?.session === event.session) journal.value.add(event) },
       outside: (event) => {
         if ('listed' in event) outside.changed()
-        else if (journal.value?.session === event.session) void more(event.epoch)
+        else void readOn(event.session)
       },
       ask: (event) => {
         if (event.state === 'open') settled.delete(event.session)
@@ -238,33 +238,27 @@ export const useAgencyStore = defineStore('agency', () => {
     journal.value = null
     for (const id of [...held]) release(id)
   }
-  /** How often what is shown was written anew, where it is of another program. */
-  let epoch = 0
+  /** How often what is shown was begun again, its own program having written it anew. */
   const again = ref(0)
-  /** What is shown has more to read. Written anew from its beginning, all that is here is of before. */
-  async function more(now: number) {
-    const at = journal.value
-    if (!at) return
-    if (now === epoch) {
-      if (!(await at.load())) poll()
-      return
-    }
-    epoch = now
-    at.close()
-    journal.value = openJournal(at.session, reconcile)
-    again.value += 1
-    if (!(await journal.value.load())) poll()
+  function begun(session: string): Journal {
+    return openJournal(session, reconcile, () => {
+      if (journal.value?.session !== session) return
+      journal.value = begun(session)
+      again.value += 1
+      void readOn(session)
+    })
   }
-  /** Whoever opens one of another program knows how often it was written anew by then. */
-  const asOf = (session: string, now: number) => { if (journal.value?.session === session) epoch = now }
-  /** It was read by the host just now: whoever shows it has that as well, from its beginning where it was written anew. */
-  const upTo = async (session: string, now: number) => { if (journal.value?.session === session) await more(now) }
+  /** There is more to read of a session, if it is the one that is shown. */
+  async function readOn(session: string) {
+    const at = journal.value
+    if (at?.session === session && !(await at.load()) && journal.value === at) poll()
+  }
   /** Show one session (null: none), and listen to what happens in it. */
   function show(session: string | null) {
     if ((journal.value?.session ?? null) === session) return
     journal.value?.close()
     aside.value = null
-    journal.value = session ? openJournal(session, reconcile) : null
+    journal.value = session ? begun(session) : null
     // Before there is a connection, `start` does it.
     if (!line) return
     connect()
@@ -360,6 +354,6 @@ export const useAgencyStore = defineStore('agency', () => {
 
   return {
     rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, settled, abilitiesOf,
-    again, asOf, upTo, start, stop, show, loadSessions, say, takeBack, forget, seen,
+    again, readOn, start, stop, show, loadSessions, say, takeBack, forget, seen,
   }
 })

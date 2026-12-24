@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import request from '@/utils/request'
 import AgencySession from '../AgencySession.vue'
 import fixture from '../fixtures/outside.json'
-import { getSessions } from '../journal/client'
+import { getChanges, getJournal, getOutline, getSessions } from '../journal/client'
 import type { SessionRow } from '../journal/types'
 import { useAgencyStore } from '../store'
 import { AGENCY_WORDS, provideWords } from '../words'
@@ -20,7 +20,7 @@ vi.mock('./client', () => ({
   getOutside: vi.fn(), openOutside: vi.fn(), changeOutside: vi.fn(), deleteOutside: vi.fn(), refreshOutside: vi.fn(), getOutsideSession: vi.fn(), shareOutside: vi.fn(),
 }))
 vi.mock('@/utils/request', () => ({ default: { get: vi.fn(() => new Promise(() => {})), request: vi.fn(() => new Promise(() => {})) } }))
-vi.mock('../journal/client', async (load) => ({ ...(await load<typeof import('../journal/client')>()), getSessions: vi.fn() }))
+vi.mock('../journal/client', async (load) => ({ ...(await load<typeof import('../journal/client')>()), getSessions: vi.fn(), getOutline: vi.fn(() => new Promise(() => {})), getJournal: vi.fn(() => new Promise(() => {})), getChanges: vi.fn(() => new Promise(() => {})) }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }))
 const LIST = { total: 20, kinds: {}, ...fixture.list } as unknown as OutsideList
 const row = (more: Partial<OutsideRow>): OutsideRow => ({ ...LIST.sessions[0]!, ...more })
@@ -110,15 +110,23 @@ describe('one that is shown', () => {
     expect(await store.open('o-1')).toBe(false)
     expect(store.rowOf('o-1')?.missing).toBe(true)
   })
-  it('is shown from its beginning where it was written anew, and goes on where it was not', () => {
+  it('is begun again where its own program wrote it anew, whichever answer tells of that', async () => {
+    let epoch = 3
+    vi.mocked(getOutline).mockImplementation(async () => ({ epoch, turns: [], between: [] }))
+    vi.mocked(getJournal).mockImplementation(async () => ({ epoch, entries: [], before: null }))
+    vi.mocked(getChanges).mockImplementation(async () => ({ epoch, entries: [], next: null }))
     const store = useAgencyStore()
     store.show('o-1')
-    store.asOf('o-1', 3)
-    const before = store.journal
-    void store.upTo('o-1', 3)
-    expect(store.journal).toBe(before)
-    void store.upTo('o-1', 4)
-    expect(store.journal).not.toBe(before)
+    const before = store.journal!
+    await store.readOn('o-1')
+    await store.readOn('o-1')
+    expect([store.journal === before, store.again]).toEqual([true, 0])
+    // It was missed as it happened: what is asked for after a break in the connection tells of it.
+    epoch = 4
+    await before.load()
+    expect([store.journal === before, store.again]).toEqual([false, 1])
+    await vi.waitFor(() => expect(store.journal!.ready.value).toBe(true))
+    expect(store.again).toBe(1)
     store.show(null)
   })
   it('is read on like any other once the user said something to it here', async () => {

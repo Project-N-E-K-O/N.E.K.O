@@ -123,6 +123,8 @@ async def test_one_of_the_two_that_fails_does_not_keep_the_other_from_telling():
     listing = await KimiWay(Talks(command=old, acp=[{"sessionId": "s3", "cwd": "/three", "updatedAt": AT}])).list(
         PLACE, since=None, limit=5, folders=[], archived=False)
     assert [row.foreign_id for row in listing.rows] == ["s3"] and not listing.whole
+    # And why the others are not there is told with them.
+    assert listing.refused is not None and listing.refused.code == "too_old"
     with pytest.raises(OutsideRefused) as refused:
         await KimiWay(Talks(command=old, acp=OutsideRefused("failed", "gone wrong"))).list(PLACE, since=None, limit=5, folders=[], archived=False)
     assert refused.value.code == "too_old"

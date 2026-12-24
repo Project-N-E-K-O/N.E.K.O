@@ -93,12 +93,9 @@ const shown = computed(() => wasRead.value || Boolean(mine.value))
 const unread = computed(() => others.unread.get(session) ?? null)
 const whyOf = ({ code, detail }: Refusal) => [t(has(`outside.why.${code}`) ? `outside.why.${code}` : 'outside.why.failed'), detail].filter(Boolean).join('：')
 async function read() {
-  // What is here by now is as of what is known of it.
-  const known = others.rowOf(session)
-  if (known) store.asOf(session, known.epoch)
   const went = await others.open(session)
   // What was read of it before is there also where its program does not answer now.
-  await store.upTo(session, others.rowOf(session)?.epoch ?? known?.epoch ?? 0)
+  await store.readOn(session)
   wasRead.value = went || Boolean(journal.value?.turns.value.length)
 }
 const shut = computed(() => (!theirs.value ? '' : theirs.value.only_read ? t('outside.talk.onlyRead') : theirs.value.missing ? t('outside.talk.gone', { kind: kindName.value }) : ''))

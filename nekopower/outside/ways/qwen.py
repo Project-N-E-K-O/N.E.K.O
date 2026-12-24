@@ -133,13 +133,14 @@ class QwenWay(Way):
                                 rows[listed.foreign_id] = listed
                         answered = True
                     except OutsideRefused as refused:
-                        failure, whole = failure or refused, False
+                        # (A folder it knows nothing of has none: that is no trouble.)
+                        failure, whole = failure or (refused if refused.code != "gone" else None), False
                         if refused.code == "timeout" or not talk.alive:
                             break
         if failure is not None and not answered:
             raise failure
         told = sorted(rows.values(), key=lambda row: row.updated_at or 0.0, reverse=True)
-        return Listing(rows=tuple(told[:limit] if limit else told), whole=whole and (not limit or len(told) <= limit))
+        return Listing(rows=tuple(told[:limit] if limit else told), whole=whole and (not limit or len(told) <= limit), refused=failure)
 
     async def stamp(self, place: Place, listed: Listed) -> str | None:
         file = await _file_of(place, listed)

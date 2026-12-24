@@ -103,8 +103,13 @@ async def test_else_one_folder_after_another_is_asked_for_in_each_way_it_may_be_
 
     assert {item.foreign_id for item in told.rows} == {"a", "b"}
     # A session in a folder nobody named is not told: that one is missing says nothing.
-    assert not told.whole
+    assert not told.whole and told.refused is None
     assert agent.asked == [None, "D:/work/app", "D:\\work\\app", "d:\\work\\app", "/srv/none"]
+
+
+async def test_why_one_folder_was_not_told_is_told_with_the_others():
+    told = await listed_by(Agent({"/a": [row("a", "/a")], "/b": OutsideRefused("failed", "its words")}), ["/a", "/b"])
+    assert [item.foreign_id for item in told.rows] == ["a"] and told.refused.detail == "its words"
 
 
 async def test_what_it_refuses_for_every_folder_is_told_at_once():

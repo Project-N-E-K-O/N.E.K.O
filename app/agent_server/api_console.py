@@ -47,6 +47,8 @@ from urllib.parse import quote
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
+from utils.deployment import is_remote_backend_deployment
+
 logger = logging.getLogger(__name__)
 
 TOKEN_HEADER = "X-CSRF-Token"
@@ -1271,7 +1273,23 @@ def build_console_router(
             session = await host.outside.records.get(session_id)
         if session is None:
             raise _refuse(404, "no_session")
+        if elsewhere(session) and is_remote_backend_deployment():
+            # What the account this runs as has in other programs is not told to a page on another computer.
+            raise _refuse(501, "remote_backend")
         return session
+
+    def elsewhere(session: Any) -> bool:
+        """Whether the user has a session in another program, also one that is gone on with here."""
+        return getattr(session, "kind", "outside") == "outside"
+
+    async def epoch_of(host: Any, session: Any) -> int:
+        """How often the journal of a session was written anew from its beginning: a page that has it as it was before reads it anew.
+
+        Only that of another program is. Asked before the journal is read: one
+        that is written anew meanwhile is told of with the next answer.
+        """
+        held = await host.outside.records.get(session.id) if elsewhere(session) else None
+        return held.epoch if held is not None else 0
 
     @router.get("/sessions")
     async def list_sessions(archived: bool = False, before: int | None = None) -> dict[str, Any]:
@@ -1285,8 +1303,8 @@ def build_console_router(
     async def journal_outline(session_id: str) -> dict[str, Any]:
         """Return an outline of every turn of a session's journal, and whatever belongs to no turn, whole."""
         host = await get_host()
-        await session_or_404(host, session_id)
-        return {"success": True, **(await host.journal.outline(session_id))}
+        epoch = await epoch_of(host, await session_or_404(host, session_id))
+        return {"success": True, "epoch": epoch, **(await host.journal.outline(session_id))}
 
     @router.get("/sessions/{session_id}/journal")
     async def journal_page(
@@ -1299,10 +1317,10 @@ def build_console_router(
         if not 1 <= limit <= _JOURNAL_PAGE_MAX:
             raise _refuse(400, "bad_number", field="limit")
         host = await get_host()
-        await session_or_404(host, session_id)
+        epoch = await epoch_of(host, await session_or_404(host, session_id))
         if since is not None:
-            return {"success": True, **(await host.journal.changes(session_id, since=since, limit=limit))}
-        return {"success": True, **(await host.journal.page(session_id, before=before, limit=limit))}
+            return {"success": True, "epoch": epoch, **(await host.journal.changes(session_id, since=since, limit=limit))}
+        return {"success": True, "epoch": epoch, **(await host.journal.page(session_id, before=before, limit=limit))}
 
     @router.get("/sessions/{session_id}/journal/content")
     async def journal_content(session_id: str, commission: str, seq: int, field: str, offset: int = 0) -> dict[str, Any]:
@@ -1485,6 +1503,8 @@ def build_console_router(
                     note = await listener.next(_STREAM_BEAT_SECONDS)
                     if await request.is_disconnected():
                         return
+                    if note is not None and note.event == "outside" and is_remote_backend_deployment():
+                        continue
                     yield ": still here\n\n" if note is None else note.text()
             finally:
                 hub.disconnect(listener)
