@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from config import DEFAULT_CONFIG_DATA
+from config.character_defaults import RETIRED_DEFAULT_CARD_TEXT
 from utils.file_utils import atomic_write_json, scrub_non_finite_numbers
 from utils.preferences_sanitize import sanitize_preferences_payload
 from utils.storage_path_rewrite import rebase_runtime_bound_workshop_config_paths
@@ -324,6 +325,15 @@ def _normalize_catgirl_payload(payload: Any) -> dict[str, Any] | None:
     return normalized_payload
 
 
+def _with_current_default_text(value: Any) -> Any:
+    """Return a copy with retired default card values swapped for the current ones, for comparison only."""
+    if isinstance(value, dict):
+        return {key: _with_current_default_text(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_with_current_default_text(item) for item in value]
+    return RETIRED_DEFAULT_CARD_TEXT.get(value, value) if isinstance(value, str) else value
+
+
 def _characters_payload_for_content_comparison(payload: Any) -> Any:
     if not isinstance(payload, dict):
         return payload
@@ -334,7 +344,7 @@ def _characters_payload_for_content_comparison(payload: Any) -> Any:
             name: _catgirl_payload_without_character_id(catgirl_payload) if isinstance(catgirl_payload, dict) else catgirl_payload
             for name, catgirl_payload in catgirl_map.items()
         }
-    return comparable_payload
+    return _with_current_default_text(comparable_payload)
 
 
 def _character_payload_looks_default(config_manager, name: str, payload: Any) -> bool:
@@ -342,14 +352,19 @@ def _character_payload_looks_default(config_manager, name: str, payload: Any) ->
     if normalized_payload is None:
         return False
     default_payload = _normalize_catgirl_payload((_load_seed_characters_payload(config_manager).get("猫娘") or {}).get(name))
-    return default_payload is not None and normalized_payload == default_payload
+    # Map both sides: a value retired in one locale can still be current in another.
+    return default_payload is not None and (
+        _with_current_default_text(normalized_payload) == _with_current_default_text(default_payload)
+    )
 
 
 def _master_payload_looks_default(config_manager, payload: Any) -> bool:
     if not isinstance(payload, dict):
         return False
     default_payload = _load_seed_characters_payload(config_manager).get("主人")
-    return default_payload is not None and payload == default_payload
+    return default_payload is not None and (
+        _with_current_default_text(payload) == _with_current_default_text(default_payload)
+    )
 
 
 def _normalize_preferences_payload(payload: Any) -> list[Any]:

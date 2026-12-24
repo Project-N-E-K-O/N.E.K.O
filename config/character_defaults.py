@@ -33,6 +33,37 @@ CONFIG_FILES = [
     'workshop_config.json',
 ]
 
+# Values shipped in config/characters/<locale>.json before the current ones, mapped to their
+# replacements. Save recovery uses this to still recognize an untouched profile seeded by an
+# earlier release; it never rewrites the profile. Add the old value here when changing a seed.
+RETIRED_DEFAULT_CARD_TEXT = {
+    "碳基生物": "宿主",
+    "喜欢待在碳基生物身边": "喜欢待在宿主身边",
+    "哼，盯着碳基生物别乱来的，当然只有本喵啦~": "哼，盯着宿主别乱来的，当然只有本喵啦~",
+    "喜歡待在碳基生物身邊": "喜歡待在宿主身邊",
+    "哼，盯著碳基生物別亂來的，當然只有本喵啦~": "哼，盯著宿主別亂來的，當然只有本喵啦~",
+    "Carbon-Based Lifeform": "Human",
+    "Loves staying close to Carbon-Based Lifeform": "Loves staying close to Human",
+    "Hmph, obviously this kitty has to keep an eye on Carbon-Based Lifeform, meow~": "Hmph, obviously this kitty has to keep an eye on Human, meow~",
+    "炭素生物": "マスター",
+    "猫娘": "ネコ",
+    "炭素生物のそばにいるのが好き": "マスターのそばにいるのが好き",
+    "猫娘の好奇心で、周りを観察するのが好き": "ネコの好奇心で、周りを観察するのが好き",
+    "ふん、炭素生物が変なことしないよう見てるのは本にゃんだけにゃん〜": "ふん、マスターが変なことしないよう見てるのは本にゃんだけにゃん〜",
+    "탄소 생물": "인간",
+    "탄소 생물 곁에 있는 걸 좋아함": "인간 곁에 있는 걸 좋아함",
+    "흥, 탄소 생물이 딴짓하지 않게 지켜보는 건 당연히 이 냥이다냥~": "흥, 인간이 딴짓하지 않게 지켜보는 건 당연히 이 냥이다냥~",
+    "Углеродная форма жизни": "Носитель",
+    "Не отходит от Углеродной формы жизни, хоть и делает вид, что это случайность": "Не отходит от Носителя, хоть и делает вид, что это случайность",
+    "Хмф, следить, чтобы эта Углеродная форма жизни не натворила глупостей, конечно, должна я, мяу~": "Хмф, следить, чтобы Носитель не натворил глупостей, конечно, должна я, мяу~",
+    "Forma de Vida Basada en Carbono": "Anfitrión",
+    "Le encanta estar cerca de la Forma de Vida Basada en Carbono": "Le encanta estar cerca del Anfitrión",
+    "Hmf, está claro que esta gatita tiene que vigilar a la Forma de Vida Basada en Carbono, miau~": "Hmf, está claro que esta gatita tiene que vigilar al Anfitrión, miau~",
+    "Forma de Vida Baseada em Carbono": "Anfitrião",
+    "Adora ficar perto da Forma de Vida Baseada em Carbono": "Adora ficar perto do Anfitrião",
+    "Hmf, é claro que esta gatinha precisa ficar de olho na Forma de Vida Baseada em Carbono, miau~": "Hmf, é claro que esta gatinha precisa ficar de olho no Anfitrião, miau~",
+}
+
 # Fallback for an existing profile with a missing or damaged user entry. New installs are seeded
 # from config/characters/<locale>.json, so changing the names here would rename existing users.
 DEFAULT_MASTER_TEMPLATE = {
