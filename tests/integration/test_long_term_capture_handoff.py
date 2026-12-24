@@ -366,6 +366,38 @@ async def test_local_extraction_pins_identity_before_reading_the_window(window, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('replaced', [False, True])
+async def test_a_reload_puts_the_extraction_off_unless_the_character_changed_too(window, monkeypatch, replaced):
+    """Creating or renaming any character rebuilds the stores under an extraction that waits for the model."""
+    from app.memory_server import routes, runtime as memory_runtime
+    from app.memory_server.extraction_handoff import ExtractionDeferred, ExtractionOwnerChanged, begin_extraction
+
+    monkeypatch.setattr(routes, '_published_locale_identities', {})
+    handoff = await begin_extraction(window.store, NAME)
+    monkeypatch.setattr(memory_runtime, 'fact_store', object())
+    if replaced:
+        routes._replace_locale_identity(NAME)
+    with pytest.raises(ExtractionDeferred) as stopped:
+        await handoff.check_current()
+    assert isinstance(stopped.value, ExtractionOwnerChanged) == replaced
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fault', ['locked', 'epoch'])
+async def test_a_quarantined_writer_puts_the_extraction_off(window, monkeypatch, fault):
+    from unittest.mock import Mock
+
+    from app.memory_server.extraction_handoff import ExtractionDeferred, ExtractionOwnerChanged, begin_extraction
+    from services.chat_sync.writer import WriterQuarantined
+
+    monkeypatch.setattr(type(window.runtime.writer), fault, Mock(side_effect=WriterQuarantined()))
+    with pytest.raises(ExtractionDeferred) as stopped:
+        await begin_extraction(window.store, NAME)
+    # It lasts until the user acts, so the start of the unread chat has to be kept.
+    assert not isinstance(stopped.value, ExtractionOwnerChanged)
+
+
+@pytest.mark.asyncio
 async def test_index_write_retires_before_periodic_release(window, monkeypatch):
     from memory.timeindex import TimeIndexedMemory
     w = window

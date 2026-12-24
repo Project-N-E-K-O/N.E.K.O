@@ -1,5 +1,6 @@
 """Notices anchored to the Pet viewport remain visible when its window is cropped."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -143,3 +144,29 @@ def test_blocked_memory_deletion_notice_opens_its_question(page: Page, crop_x: i
     notice.get_by_role("button", name="chatSync.close").click()
     expect(notice).to_have_count(0)
     expect(page.locator("#neko-feedback-upgrade-notice")).to_be_visible()
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("choice", ["keep", "apply"])
+@pytest.mark.parametrize(("language", "width", "height"), [("en", 300, 240), ("ru", 300, 300), ("ru", 400, 300)])
+def test_a_short_pet_window_still_reaches_both_answers(page: Page, language: str, width: int, height: int, choice: str):
+    labels = json.loads((STATIC / "locales" / f"{language}.json").read_text(encoding="utf-8"))["chatSync"]
+    _show_feedback_notice(page, 440, 330, width, height)
+    page.add_style_tag(path=str(STATIC / "css" / "chat_sync.css"))
+    page.evaluate("""labels => {
+        window.t = (key, values = {}) => (labels[key.replace('chatSync.', '')] || key).replace(/{{(.*?)}}/g, (_, name) => values[name]);
+        window.lanlan_config = {lanlan_name: 'Neko'}; window.posts = [];
+        window.fetch = async (path, options) => {
+            if (options && options.method === 'POST') window.posts.push(JSON.parse(options.body));
+            return {ok: true, json: async () => path.endsWith('/status') ? {characters: [{
+                displayName: 'Neko', characterSyncId: 'c'.repeat(32), binding: {enabled: true, channelStatus: {long_term: {status: 'waiting'}},
+                    localMemoryDiagnostics: ['long_term_memory_wipe_blocked'],
+                    longTermWipe: {bindingId: 'd'.repeat(32), generation: 1, revision: 2, completedAt: 3, choice: null}}
+            }]} : {}};
+        };
+    }""", labels)
+    page.add_script_tag(content=flat_domain_source("static/app/app-chat-sync.js"))
+    page.evaluate("window.nekoChatSync.openSettings('Neko')")
+    # A real click: it scrolls as a user would and fails when the button stays out of the window.
+    page.get_by_role("button", name=labels["wipeKeep" if choice == "keep" else "wipeApply"]).click(timeout=5000)
+    assert [post["choice"] for post in page.evaluate("window.posts")] == [choice]

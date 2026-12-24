@@ -54,10 +54,16 @@ async def put_off(name: str, turn_at: datetime) -> None:
     await _update(name, change)
 
 
-async def read_up_to(name: str, position: datetime, *, more: bool) -> None:
-    """The user pass has read everything before ``position``; ``more`` says later messages still wait."""
+async def read_up_to(name: str, position: datetime, *, more: bool, seen: datetime | None) -> None:
+    """The user pass has read everything before ``position``; ``more`` says later messages still wait.
+
+    ``seen`` is the start the pass knew of. A different one was put off meanwhile
+    and may lie before what the pass read, so it stands.
+    """
 
     def change(cursors):
+        if cursors.get(CURSOR_EXTRACTION_UNREAD_SINCE) != seen:
+            return
         if more or _latest_put_off.get(name, position) > position:
             # A turn put off while this pass was running lies behind it and still counts.
             cursors[CURSOR_EXTRACTION_UNREAD_SINCE] = position
@@ -69,11 +75,12 @@ async def read_up_to(name: str, position: datetime, *, more: bool) -> None:
     await _update(name, change)
 
 
-async def keep_positions(name: str, user_pass: datetime, own_pass: datetime | None) -> None:
-    """Both passes of the extraction loop, while either still has messages to read."""
+async def keep_positions(name: str, user_pass: datetime, own_pass: datetime | None, *, seen: datetime | None) -> None:
+    """Both passes of the extraction loop, while either still has messages to read (``seen`` as above)."""
 
     def change(cursors):
-        cursors[CURSOR_EXTRACTION_UNREAD_SINCE] = user_pass
+        if cursors.get(CURSOR_EXTRACTION_UNREAD_SINCE) == seen:
+            cursors[CURSOR_EXTRACTION_UNREAD_SINCE] = user_pass
         if own_pass is None:
             cursors.pop(CURSOR_EXTRACTION_OWN_UNREAD_SINCE, None)
         else:

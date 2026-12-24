@@ -47,22 +47,28 @@ class _Grant:
 @contextmanager
 def current_grant(name, *, blocking=True):
     """Worker only. Never leak a memory file error through the chat writer's fault gate."""
+    from services.chat_sync.writer import WriterQuarantined
+
     writer = long_term_sync._authority()
     if writer is None:
         yield None
         return
-    with writer.locked(blocking=blocking):
-        try:
-            uid = long_term_sync._uid(name)
-            binding = long_term_sync._binding(uid) if uid else None
-            if binding is None:
-                yield None
-                return
-            yield _Grant(DesktopLongTermAdapter(runtime._config_manager), binding, writer.epoch())
-        except (OSError, sqlite3.Error, MaintenanceModeError) as exc:
-            raise ExtractionStorageDeferred('extraction_storage_unavailable') from exc
-        except LongTermMemoryRecoveryRequired as exc:
-            raise ExtractionDeferred('extraction_view_recovery_pending') from exc
+    try:
+        with writer.locked(blocking=blocking):
+            try:
+                uid = long_term_sync._uid(name)
+                binding = long_term_sync._binding(uid) if uid else None
+                if binding is None:
+                    yield None
+                    return
+                yield _Grant(DesktopLongTermAdapter(runtime._config_manager), binding, writer.epoch())
+            except (OSError, sqlite3.Error, MaintenanceModeError) as exc:
+                raise ExtractionStorageDeferred('extraction_storage_unavailable') from exc
+            except LongTermMemoryRecoveryRequired as exc:
+                raise ExtractionDeferred('extraction_view_recovery_pending') from exc
+    except WriterQuarantined as exc:
+        # Lasts until the user confirms the recovery, like a blocked deletion.
+        raise ExtractionDeferred('extraction_writer_quarantined') from exc
 
 
 @dataclass(frozen=True)
@@ -78,9 +84,12 @@ class ExtractionHandoff:
 
     def _check_owner(self):
         from .routes import published_character_identity
-        if (self.store is not runtime.fact_store or not review.is_character_periodic_write_admitted(self.name)
+        if (not review.is_character_periodic_write_admitted(self.name)
                 or published_character_identity(self.name) != self.identity):
             raise ExtractionOwnerChanged('extraction_owner_changed')
+        if self.store is not runtime.fact_store:
+            # Any character's creation, rename or deletion rebuilds the stores. This one is still there.
+            raise ExtractionDeferred('extraction_store_reloaded')
 
     def _check_views(self, grant):
         self._check_owner()

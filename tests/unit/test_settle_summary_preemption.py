@@ -1031,17 +1031,17 @@ async def test_signal_window_and_turn_counter_survive_a_gap(runtime, monkeypatch
     ready, begin, read = AsyncMock(return_value=True), AsyncMock(return_value=None), AsyncMock(return_value=[])
     waiting = extraction_handoff.ExtractionDeferred("extraction_view_changed")
     if gap == "cache_index":
-        ready.side_effect = [False, False, True]
+        ready.side_effect = [False, False, True, True, True]
     elif gap == "sync_inbox":
-        begin.side_effect = [waiting, waiting, None]
+        begin.side_effect = [waiting, waiting, None, None, None]
     elif gap == "inbox_while_reading":
-        begin.return_value = SimpleNamespace(check_current=AsyncMock(side_effect=[waiting, waiting, None]))
+        begin.return_value = SimpleNamespace(check_current=AsyncMock(side_effect=[waiting, waiting, None, None, None]))
     else:
         # A page full of one timestamp is read again whole; that second read comes back empty.
         stored = datetime.now()
         full = [(stored, "s", "{}"), (stored, "s", "{}")]
         monkeypatch.setattr(signals, "MAX_AI_AWARE_WINDOW_MSGS", len(full))
-        read.side_effect = [full, [], full, [], []]
+        read.side_effect = [full, [], full, [], [], [], []]
     reads_early = gap in ("inbox_while_reading", "partial_read")
     monkeypatch.setattr(outbox_infra, "_cache_index_ready", ready)
     monkeypatch.setattr(extraction_handoff, "begin_extraction", begin)
@@ -1067,9 +1067,12 @@ async def test_signal_window_and_turn_counter_survive_a_gap(runtime, monkeypatch
     assert datetime.fromisoformat(state["last_check_ts"]) == anchor
     # The character's own lines are read only here, so that pass keeps its start too.
     assert state["last_b_check_ts"] == anchor - signals._path_b_cold_lookback()
-    await tick()
-    assert read.await_args.args[1] == anchor
-    assert state["turns_since"] == 0
+    # A window known to have messages is not taken as empty at the first empty read.
+    for _ in range(3):
+        assert state["turns_since"] == 2
+        await tick()
+        assert read.await_args.args[1] == anchor
+    assert state["turns_since"] == 0 and not state["unread"]
 
 
 @pytest.mark.asyncio
@@ -1330,6 +1333,8 @@ async def test_her_own_lines_are_not_forgotten_once_the_users_are_read(backlog, 
     state["last_check_ts"] = (datetime.now() - timedelta(minutes=6)).isoformat()
     await w.tick()
     assert {8, 9, 10} <= set(w.lines(w.own_pass))
+    await w.tick()
+    await w.tick()
     assert await w.kept.unread_since(w.name) is None
     assert await w.kept.own_lines_unread_since(w.name) is None
     # Level means level: nothing is sent again.
@@ -1351,9 +1356,51 @@ async def test_a_turn_put_off_meanwhile_keeps_or_moves_the_start(backlog):
     assert await w.kept.unread_since(w.name) == turns[1] - timedelta(minutes=1)
     # A pass that read up to minute 25 finishes after the turn at minute 30 was put off.
     read_to = w.start + timedelta(minutes=25)
-    await w.kept.read_up_to(w.name, read_to, more=False)
+    first = turns[1] - timedelta(minutes=1)
+    await w.kept.read_up_to(w.name, read_to, more=False, seen=first)
     assert await w.kept.unread_since(w.name) == read_to
-    await w.kept.read_up_to(w.name, w.start + timedelta(minutes=40), more=False)
+    await w.kept.read_up_to(w.name, w.start + timedelta(minutes=40), more=False, seen=read_to)
+    assert await w.kept.unread_since(w.name) is None
+
+    # Strong memory was switched on while an older turn still waited for the model: the
+    # pass that is running knows nothing of the start that turn leaves behind.
+    await w.kept.put_off(w.name, turns[1])
+    await w.kept.keep_positions(w.name, w.start + timedelta(minutes=40), None, seen=None)
+    assert await w.kept.unread_since(w.name) == first
+    await w.kept.read_up_to(w.name, w.start + timedelta(minutes=40), more=False, seen=None)
+    assert await w.kept.unread_since(w.name) == first
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("powerful", [True, False])
+async def test_a_failed_read_does_not_give_up_a_kept_start(backlog, monkeypatch, powerful):
+    from datetime import timedelta
+
+    from app.memory_server import runtime
+
+    w = backlog
+    w.powerful.return_value = powerful
+    passed = w.user_pass if powerful else w.off_pass
+    await w.kept.put_off(w.name, w.start)
+    kept = await w.kept.unread_since(w.name)
+    with monkeypatch.context() as broken:
+        # A failed read answers with no rows, twice in a row.
+        broken.setattr(runtime, "time_manager", SimpleNamespace(aretrieve_original_by_timeframe=AsyncMock(return_value=[])))
+        await w.tick()
+        await w.tick()
+        assert await w.kept.unread_since(w.name) == kept
+    for _ in range(6):
+        await w.tick()
+    assert w.lines(passed) == [0, 2, 4, 6, 8, 10]
+    assert await w.kept.unread_since(w.name) is None
+
+    # The chat really is gone: a few rounds later the start goes too.
+    await w.kept.put_off(w.name, w.start - timedelta(days=1))
+    w.rows.clear()
+    w.restart()
+    for _ in range(3):
+        assert await w.kept.unread_since(w.name) is not None
+        await w.tick()
     assert await w.kept.unread_since(w.name) is None
 
 

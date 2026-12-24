@@ -317,12 +317,13 @@ export function init(): void {
         }
         const open = waitingWipes.filter(function (item) { return !closedWipeNotices.has(item.key); });
         const next = open.find(function (item) { return item.name === liveCharacterName(); }) || open[0];
-        // An unchanged background read keeps focus and listeners.
-        if (wipeNotice && next && wipeNoticeKey === next.key) return;
+        // An unchanged background read keeps focus and listeners. A rename changes the text and what the button opens.
+        const shown = next ? JSON.stringify([next.key, next.name]) : '';
+        if (wipeNotice && next && wipeNoticeKey === shown) return;
         if (wipeNotice) wipeNotice.remove();
         wipeNotice = null;
         if (!next) return;
-        wipeNoticeKey = next.key;
+        wipeNoticeKey = shown;
         wipeNotice = document.createElement('aside');
         wipeNotice.id = 'neko-memory-sync-notice';
         // The desktop shell treats .neko-dialog elements as clickable.
@@ -632,7 +633,7 @@ export function init(): void {
         if (modelFlight || syncHost.appState?.isSwitchingCatgirl || !document.getElementById('live2d-container') || typeof syncHost.handleModelReload !== 'function') return;
         var switchAttempt = syncHost.appState?._switchAttemptCounter || 0;
         function isCurrentRole() {
-            return characterName() === name && !syncHost.appState?.isSwitchingCatgirl &&
+            return liveCharacterName() === name && !syncHost.appState?.isSwitchingCatgirl &&
                 (syncHost.appState?._switchAttemptCounter || 0) === switchAttempt;
         }
         modelFlight = true;
@@ -716,11 +717,12 @@ export function init(): void {
 
     async function refreshReadyModel() {
         if (!onHomePage()) return;
-        var name = characterName();
+        // The settings dialog can show another character; only the one on stage can take a model.
+        var name = liveCharacterName();
         var state = await api<SyncStatus>('/status');
         renderWipeNotice(state);
         const role = state.characters.find(function (item) { return item.displayName === name; });
-        if (role && characterName() === name) await applyReadyModel(role.characterSyncId, name);
+        if (role && liveCharacterName() === name) await applyReadyModel(role.characterSyncId, name);
     }
 
     let pendingMemoryName: string | null = null;

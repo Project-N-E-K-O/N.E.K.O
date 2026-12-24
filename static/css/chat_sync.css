@@ -82,6 +82,15 @@
 /* 模型的两份选一份 */
 #chat-sync-dialog .chat-sync-model:not(:empty) { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; flex: none; padding: 14px 6px 0; }
 #chat-sync-dialog .chat-sync-model p { flex-basis: 100%; margin: 0 2px 4px; color: var(--nk-ink-2); font: var(--nk-type-hint); line-height: 1.6; letter-spacing: var(--nk-track); overflow-wrap: anywhere; }
+/* 桌面宠物窗口裁得很矮时，连问题和按钮都放不下：分项先让到没有，再不够就在这里滚，按钮总能滚到 */
+@media (max-height: 480px) {
+    #chat-sync-dialog .chat-sync-view:not([hidden]) { flex-shrink: 9999; }
+    #chat-sync-dialog .chat-sync-model:not(:empty) { flex: 0 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; }
+}
+/* 再矮就只剩一条压扁的空卡片：有问题要答时不画分项，位置让给问题 */
+@media (max-height: 360px) {
+    #chat-sync-dialog .chat-sync-view:has(~ .chat-sync-model:not(:empty)) { display: none; }
+}
 /* 底栏：左边「什么时候要核验」的说明，右边是唯一的主按钮 */
 #chat-sync-dialog .chat-sync-recovery-row { justify-content: space-between; }
 #chat-sync-dialog .chat-sync-recover { margin-left: auto; }

@@ -74,6 +74,8 @@ Schema:
     'b_tick_counter': int,        # ticks since last path B trigger
     'b_follows_backlog': bool,    # path B still owes part of a backlog, so it runs with path A's next pass too
     'unread': bool,               # either path is known to have messages waiting; kept on disk (extraction_backlog)
+    'kept_since': datetime | None, # the start on disk as this pass found it
+    'empty_reads': int,           # consecutive empty reads of a window known to have messages
     'catch_up_failures': int,     # strong memory off: consecutive failures on the page being caught up
     # Liveness counters (in-memory only): cursor key -> consecutive failure count.
     # Successful mark_done clears the corresponding path's counter. Resetting on restart is an intentional soft fallback:
@@ -494,6 +496,9 @@ def _path_b_cold_lookback() -> timedelta:
     return timedelta(minutes=ticks * EVIDENCE_SIGNAL_CHECK_IDLE_MINUTES)
 
 
+_EMPTY_READS_TAKEN_AS_EMPTY = 3
+
+
 class _WindowReadIncomplete(RuntimeError):
     """A window read came back short; its start must stay for the next round."""
 
@@ -523,9 +528,10 @@ async def _restore_unread_window(name: str) -> None:
     if not review.is_character_periodic_write_admitted(name):
         return
     start = await extraction_backlog.unread_since(name)
+    state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
+    state['kept_since'] = start
     if start is None:
         return
-    state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
     last = state.get('last_check_ts')
     if last is not None and datetime.fromisoformat(last) <= start:
         return
@@ -562,9 +568,21 @@ async def _store_unread_window(name: str) -> None:
         _keep_awake(state)
     position = datetime.fromisoformat(last)
     if state.get('unread'):
-        await extraction_backlog.keep_positions(name, position, state.get('last_b_check_ts') if behind else None)
+        await extraction_backlog.keep_positions(
+            name, position, state.get('last_b_check_ts') if behind else None, seen=state.get('kept_since'))
     else:
-        await extraction_backlog.read_up_to(name, position, more=False)
+        await extraction_backlog.read_up_to(name, position, more=False, seen=state.get('kept_since'))
+
+
+def _may_be_unreadable(state: dict, rows: list) -> bool:
+    """Whether an empty read of a window known to have messages should be tried again.
+
+    The time index answers a failed read with no rows. Taking the first one at
+    its word would give up a start that was kept for days.
+    """
+    empty = 0 if rows else int(state.get('empty_reads', 0) or 0) + 1
+    state['empty_reads'] = empty % _EMPTY_READS_TAKEN_AS_EMPTY
+    return state['empty_reads'] > 0
 
 
 async def _read_path_a_page(name: str, start: datetime, now: datetime) -> tuple[list, datetime, bool]:
@@ -939,9 +957,11 @@ async def _catch_up_with_strong_memory_off(name: str, now: datetime) -> None:
     rows, read_end, more = await _read_path_a_page(name, start, now)
     if handoff is not None:
         await handoff.check_current()
+    state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
+    if _may_be_unreadable(state, rows):
+        return
     said = [row for row in _extract_role_tagged_messages_from_rows(rows) if row['type'] == 'human']
     messages = await _unread_messages(name, 'a', convert_to_messages(said)) if said else []
-    state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
     if messages:
         try:
             await store.extract_facts(
@@ -959,7 +979,7 @@ async def _catch_up_with_strong_memory_off(name: str, now: datetime) -> None:
             if handoff is not None:
                 await handoff.schedule()
     state['catch_up_failures'] = 0
-    await extraction_backlog.read_up_to(name, read_end, more=more)
+    await extraction_backlog.read_up_to(name, read_end, more=more, seen=start)
 
 
 async def _sleep(delay: float) -> None:
@@ -1077,6 +1097,11 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                 if more:
                     # The turns still pending are what starts the next round.
                     processed_turns = 0
+                state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
+                if state.get('unread') and _may_be_unreadable(state, rows):
+                    # A's window stays; B can still owe the end of a backlog.
+                    await _run_path_b_after_a(name, rows, more=more, extracted=False)
+                    return
                 if not rows:
                     _signal_check_mark_done(
                         name, read_end, processed_turns=processed_turns, more=more,

@@ -553,6 +553,20 @@ def test_home_page_says_a_blocked_deletion_waits_until_it_is_answered_or_closed(
         await find(notice,'chatSync.wipeNoticeOpen').events.click();
         assert.equal(body.children[0].open,true);
 
+        body.children[0].close();
+
+        // A rename changes the text and the character the button opens, for the same version.
+        characters[2].displayName='Renamed';window.lanlan_config.lanlan_name='Renamed';
+        await poll();
+        [notice]=notices();
+        assert(find(notice,'chatSync.wipeNotice:Renamed'));
+        await find(notice,'chatSync.wipeNoticeOpen').events.click();
+        assert(body.children[0].querySelectorAll('*').some(node=>node.textContent==='chatSync.wipeQuestion'));
+        body.children[0].close();
+        characters[2].displayName='Neko';window.lanlan_config.lanlan_name='Neko';
+        await poll();
+        [notice]=notices();
+
         // Closing it moves on to the next character and stays closed for that version only.
         const close=notice.children[notice.children.length-1];
         assert.equal(close.className,'nk-popup__close');
@@ -574,6 +588,27 @@ def test_home_page_says_a_blocked_deletion_waits_until_it_is_answered_or_closed(
         characters=[role('Neko','c',null)];
         await poll();
         assert.equal(notices().length,0);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """)
+
+
+def test_a_dialog_for_another_character_does_not_try_its_model_on_stage():
+    run_script(r"""(async()=>{
+        const role=(name,uid)=>({displayName:name,characterSyncId:uid.repeat(32),binding:{enabled:true,channelStatus:{}}});
+        const asked=[],posts=[];
+        global.fetch=async(path,options)=>{
+            if(path.endsWith('/status'))return{ok:true,json:async()=>({characters:[role('Neko','c'),role('Other','e')]})};
+            if(options&&options.method==='POST')posts.push(path);else asked.push(path);
+            return{ok:true,json:async()=>path.includes('e'.repeat(32))?{candidate:{name:'Other',path:'/m.json',token:'t'}}:{}};
+        };
+        global.document.getElementById=()=>headerButton;
+        window.live2dManager={};window.handleModelReload=async()=>{throw new Error('Not the character on stage');};
+        await window.nekoChatSync.openSettings('Other');
+        asked.length=0;
+        await window.nekoChatSync.notifyMediaChanged();
+        // Reporting a model that never got its turn as failed would drop the download.
+        assert.deepEqual(posts,[]);
+        assert(asked.length&&asked.every(path=>path.includes('c'.repeat(32))));
     })().catch(error=>{console.error(error);process.exitCode=1;});
     """)
 
