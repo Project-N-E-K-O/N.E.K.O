@@ -33,6 +33,7 @@ from .numeric_v2_turn_control import optimized_turn_enabled
 from utils.tokenize import count_tokens, truncate_head_tail_tokens, truncate_to_tokens
 
 from .llm_context import (
+    CharacterProfileReadError,
     THEATER_BEHAVIOR_PERSONA_FIELDS,
     THEATER_STYLE_PERSONA_FIELDS,
     _load_character_profile,
@@ -82,7 +83,7 @@ from .numeric_v2_context import (
     transition_delivery_references,
 )
 from .numeric_v2_fixed_narration import ENTRY_TRIGGER_ACTION_RULE, actor_note, add_entry, displayed_ids, has_pending_entry
-from .numeric_v2_identity import numeric_v2_authoring_names
+from .numeric_v2_identity import numeric_v2_cast_binding, numeric_v2_catgirl_binding, numeric_v2_authoring_names
 from .numeric_v2_actor_output import (
     NumericV2ActorError,
     NumericV2ActorOutputError,
@@ -252,8 +253,14 @@ async def _model_config(config_manager: Any) -> dict[str, Any]:
 class NumericV2Actor:
     """Orchestrate Actor narrative, recommendations, and transition intent without Session write authority."""  # noqa: DOCSTRING_CJK
 
-    def __init__(self, config_manager: Any):
+    def __init__(self, config_manager: Any, catgirl_name: str | None = None, character_id: str | None = None):
         self.config_manager = config_manager
+        # A cast Session performs as another installed character. The name always comes from a
+        # server-resolved Session binding, so it is optional and never taken from client input.
+        self.catgirl_name = str(catgirl_name or "").strip() or None
+        # The immutable id this Actor performs as: reading the name through it keeps a rename
+        # during the turn on the same card instead of a name that no longer exists.
+        self.character_id = str(character_id or "").strip() or None
         # Count actual provider requests by this Actor instance; narrative resampling and lightweight recommendation calls count separately.
         self.provider_call_count = 0
         # Distinguish recommendation triggers from real provider cost to identify optimization opportunities in stress testing.
@@ -267,23 +274,66 @@ class NumericV2Actor:
         self.base_fact_candidate_parse_counts: dict[str, int] = {}
 
     def _character_profile(self) -> str:
-        """Read current server-side neko persona summaries only; accept no client character names."""  # noqa: DOCSTRING_CJK
+        """Read the bound character's server-side persona summaries only; accept no client character names."""  # noqa: DOCSTRING_CJK
 
+        if self.character_id:
+            # A confirmed character may legitimately have no persona fields; a binding id that
+            # cannot resolve, or a card that cannot be read after it resolved, must stop
+            # generation instead of posing as a confirmed empty persona. The id is resolved and
+            # its card read from one strict snapshot, never from a separately resolved old name.
+            try:
+                return _load_character_profile(
+                    self.config_manager,
+                    "",
+                    require_card=True,
+                    character_id=self.character_id,
+                )
+            except CharacterProfileReadError as exc:
+                raise NumericV2ActorUnavailableError("numeric_v2_actor_character_unavailable") from exc
         try:
-            characters = self.config_manager.load_characters()
-        except Exception:
-            characters = {}
-        current_name = str(characters.get("当前猫娘") or "").strip() if isinstance(characters, Mapping) else ""
-        return _load_character_profile(
-            self.config_manager,
-            current_name,
-        )
+            name = self._persona_catgirl_name()
+        except NumericV2ActorUnavailableError:
+            return ""
+        if not name:
+            return ""
+        return _load_character_profile(self.config_manager, name)
 
     def _current_catgirl_name(self) -> str:
+        if self.character_id:
+            return self._name_for_character_id()
+        if self.catgirl_name:
+            return self.catgirl_name
         try:
             return numeric_v2_authoring_names(self.config_manager)["catgirl_name"]
         except Exception as exc:
             raise NumericV2ActorUnavailableError("numeric_v2_actor_config_unavailable") from exc
+
+    def _persona_catgirl_name(self) -> str:
+        """Name the persona may be read by; empty when a bound character id no longer resolves."""
+
+        if self.character_id:
+            # Reading by the turn-start name would hand the request whoever reuses that name now, so a
+            # binding that stopped resolving fails generation instead of falling back by name.
+            return self._name_for_character_id()
+        if self.catgirl_name:
+            return self.catgirl_name
+        try:
+            return numeric_v2_authoring_names(self.config_manager)["catgirl_name"]
+        except Exception as exc:
+            raise NumericV2ActorUnavailableError("numeric_v2_actor_config_unavailable") from exc
+
+    def _name_for_character_id(self) -> str:
+        """Resolve the display name of the bound character by id, so renames keep the card readable."""
+
+        try:
+            current = numeric_v2_catgirl_binding(self.config_manager)
+            if str(current.get("character_id") or "") == self.character_id:
+                return str(current.get("catgirl_name") or "")
+            return str(numeric_v2_cast_binding(self.config_manager, self.character_id)["catgirl_name"])
+        except Exception as exc:
+            # An unresolvable bound id is a retryable generation failure; falling back by name
+            # would hand the turn to whoever now owns that display name.
+            raise NumericV2ActorUnavailableError("numeric_v2_actor_character_unavailable") from exc
 
     async def _ensure_suggestions(
         self,
@@ -374,9 +424,14 @@ class NumericV2Actor:
         actor_budget_profile: str = NUMERIC_V2_DEFAULT_ACTOR_BUDGET_PROFILE,
         retry_hint: str = "",
         allow_suggestion_fill: bool = False,
+        character_profile: str | None = None,
     ) -> dict[str, Any]:
         actor_budget = numeric_v2_actor_budget(actor_budget_profile)
-        profile = self._character_profile()
+        profile = (
+            self._character_profile()
+            if character_profile is None
+            else str(character_profile)
+        )
         catgirl_name = self._current_catgirl_name()
         configured_address = _load_player_address(self.config_manager)
         player_address_known = bool(engine.story["initial_state"]["player_address_known"])
@@ -486,7 +541,10 @@ class NumericV2Actor:
             if character_profile is None
             else str(character_profile)
         )
-        catgirl_name = str(session.catgirl_binding.get("catgirl_name") or "").strip() or self._current_catgirl_name()
+        # Prefer the server-resolved current name on this Actor; the Session binds the name it
+        # started with and can be stale after a rename, while this Actor still carries the same
+        # immutable character id for later commit validation.
+        catgirl_name = self.catgirl_name or str(session.catgirl_binding.get("catgirl_name") or "").strip() or self._current_catgirl_name()
         configured_address = str(
             session.catgirl_binding.get("player_address")
             or _load_player_address(self.config_manager)

@@ -1215,7 +1215,11 @@ class NumericV2SessionStore:
         )
         # Delivery was validated above against its captured names. Renaming must
         # not rewrite already displayed text while replaying the ledger.
-        replay_session = replace(replay_session, opening_performance=stored.session.opening_performance)
+        replay_session = replace(
+            replay_session,
+            opening_performance=stored.session.opening_performance,
+            cast_admitted=stored.session.cast_admitted,
+        )
         if len(stored.session.performance_history) != len(events):
             raise NumericV2StoreError("numeric_performance_history_mismatch")
         for event_index, event in enumerate(events):

@@ -964,6 +964,13 @@ async def collect_numeric_v2_character_purge(
             character_id,
             legacy_catgirl_name,
         )
+    ) + tuple(
+        # Retention retry markers only hold this character's story/character scope.
+        await asyncio.to_thread(
+            archive_store.retention_pending_paths_for_character,
+            character_id,
+            legacy_catgirl_name,
+        )
     )
     # Startup maintenance moves corrupt public archives out of the strict scan
     # above; their copies may still hold this character's transcript. Erase the

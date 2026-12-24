@@ -1,6 +1,7 @@
 """Verify static frontend contracts after theater moved into N.E.K.O capsules."""  # noqa: DOCSTRING_CJK
 
 import json
+from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -192,11 +193,11 @@ def test_selector_does_not_publish_stale_story_after_archive_load():
     active_catch = script.index("} catch (_) {", active_await)
     active_failure = script.index("setStatus('theater.failed', '出错了');", active_catch)
     archive_await = script.index(
-        "await loadMemoryArchives(storyId, selectionCharacterEpoch, selectionEpoch);",
+        "await loadMemoryArchives(storyId, selectionCharacterEpoch, 'selection');",
         selection,
     )
     archive_catch = script.index("} catch (_) {", archive_await)
-    archive_failure = script.index("setStatus('theater.failed', '出错了');", archive_catch)
+    archive_failure = script.index("showArchiveListLoadError();", archive_catch)
     recheck = script.index(
         "if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return;",
         archive_await,
@@ -311,9 +312,10 @@ def test_theater_character_switch_invalidates_restore_and_selector_requests():
     assert "characterEpoch += 1;" in selector[selector_switch:]
     assert "state.characterId = '';" in selector[selector_switch:]
     assert "state.session = null;" in selector[selector_switch:]
-    assert "loadStories(selectedStoryId, switchCharacterEpoch)" in selector[selector_switch:]
+    assert "loadStories(selectedStoryId, switchCharacterEpoch, reloadManualSelectionEpoch, ownGuard !== null)" in selector[selector_switch:]
+    assert "manualSelectionEpochAtStart === undefined" in selector[selector_switch:]
     stories_start = selector.index("async function loadStories(")
-    stories_response = selector.index("var result = await requestJson(api.stories);", stories_start)
+    stories_response = selector.index("var result = await requestJson(api.stories + castQuery('?'));", stories_start)
     stories_guard = selector.index("storiesCharacterEpoch !== characterEpoch", stories_response)
     stories_publish = selector.index("state.stories = result.stories;", stories_guard)
     character_publish = selector.index("state.characterId = String(result.character_id || '');", stories_publish)
@@ -358,6 +360,35 @@ def test_selector_binds_session_start_to_displayed_character():
     assert "!state.characterId" in start
     assert "var startCharacterId = state.characterId;" in start
     assert "character_id: startCharacterId" in start
+
+
+def test_selector_clears_unknown_session_state_on_confirmed_session_adoption():
+    """Successful start/continue/end confirmations must clear the unknown-session lock."""
+
+    selector = _source("static/js/theater_selector.js")
+    helper = selector[
+        selector.index("function adoptConfirmedSession("):
+        selector.index("// 玩家主动退出", selector.index("function adoptConfirmedSession("))
+    ]
+    start = selector[
+        selector.index("async function startSession("):
+        selector.index("async function continueSession(")
+    ]
+    continue_block = selector[
+        selector.index("async function continueSession("):
+        selector.index("async function endSession(")
+    ]
+    end = selector[
+        selector.index("async function endSession("):
+        selector.index("async function beginSession(")
+    ]
+
+    assert "state.session = session;" in helper
+    assert "state.sessionStatusUnknown = false;" in helper
+    assert start.count("adoptConfirmedSession(active.session);") == 1
+    assert start.count("adoptConfirmedSession(result.session);") == 1
+    assert continue_block.count("adoptConfirmedSession(result.session);") == 1
+    assert end.count("adoptConfirmedSession(result.session);") == 1
 
 
 def test_selector_shows_preparing_status_before_opening_request():
@@ -454,12 +485,19 @@ def test_end_receipt_uses_single_transport_and_stable_deduplication():
         "state.pendingEnd.end_receipt_id === message.end_receipt_id",
         handler_start,
     )
-    publish = selector.index("state.pendingEnd = message;", dedupe)
+    publish = selector.index("state.pendingEnd = Object.assign({}, message, {", dedupe)
+    publish_end = selector.index("});", publish)
 
     assert "if (postDirect(target, directMessage)) return;" in send_block
     assert "postMessage(content);" in send_block
     assert "postMessage(Object.assign" not in send_block
     assert dedupe < publish
+    # 本体侧广播不带选角，页面必须自己补上这场演绎的角色，且只认通知自带的角色，
+    # 不能退回页面当前选角，否则回执会被错认成别人的。
+    assert (
+        "character_id: String(message.character_id || "
+        "(state.session && state.session.character_id) || '')"
+    ) in selector[publish:publish_end]
 
 
 def test_capsule_runtime_requires_chat_host_before_launch_ready():
@@ -662,6 +700,105 @@ def test_selector_renders_only_without_market_parameter():
     assert "theater-market-connection" not in html
 
 
+_VOID_HTML_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+    "param", "source", "track", "wbr",
+})
+
+
+class _ElementAncestors(HTMLParser):
+    """Collect each element's ancestor attributes to assert template nesting."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack: list[tuple[str, dict[str, str | None]]] = []
+        self.ancestors: dict[str, list[dict[str, str | None]]] = {}
+        self.attributes: dict[str, dict[str, str | None]] = {}
+
+    def _record(self, tag: str, attrs: list[tuple[str, str | None]]) -> bool:
+        attributes = dict(attrs)
+        node_id = attributes.get("id")
+        if node_id:
+            self.ancestors[node_id] = [dict(item) for _tag, item in self.stack]
+            self.attributes[node_id] = attributes
+        if tag in _VOID_HTML_TAGS:
+            return False
+        self.stack.append((tag, attributes))
+        return True
+
+    def handle_starttag(self, tag, attrs):
+        self._record(tag, attrs)
+
+    def handle_startendtag(self, tag, attrs):
+        self._record(tag, attrs)
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] == tag:
+                del self.stack[index:]
+                return
+
+
+def test_cast_controls_stay_outside_the_story_dependent_detail_panel():
+    """With no story for the cast character, hiding the detail panel must not hide casting."""
+
+    rendered = Environment(autoescape=True).from_string(_source("templates/theater.html")).render(
+        request=SimpleNamespace(query_params={}), static_asset_version="test",
+    )
+    parser = _ElementAncestors()
+    parser.feed(rendered)
+    cast_ancestors = parser.ancestors["theater-cast-field"]
+    ancestor_ids = [item.get("id") for item in cast_ancestors]
+    ancestor_classes = {
+        name
+        for item in cast_ancestors
+        for name in str(item.get("class") or "").split()
+    }
+    assert "theater-detail-content" not in ancestor_ids
+    assert "theater-empty-state" not in ancestor_ids
+    assert "theater-story-library" in ancestor_classes
+    assert "theater-library-heading" in ancestor_classes
+    assert "hidden" not in parser.attributes["theater-cast-field"]
+    assert "hidden" in parser.attributes["theater-detail-content"]
+    assert "hidden" not in parser.attributes["theater-cast-toggle"]
+    assert "disabled" in parser.attributes["theater-cast-toggle"]
+    assert "hidden" in parser.attributes["theater-cast-select"]
+    assert "disabled" in parser.attributes["theater-cast-select"]
+    assert "hidden" in parser.attributes["theater-cast-error"]
+    assert "hidden" in parser.attributes["theater-cast-retry-btn"]
+    for control_id in ("theater-cast-toggle", "theater-cast-select"):
+        ancestors = parser.ancestors[control_id]
+        assert "theater-cast-field" in [
+            item.get("id") for item in ancestors
+        ]
+        # A hidden checkbox or wrapping label would leave both controls reachable in the tree yet invisible.
+        assert all("hidden" not in item for item in ancestors), control_id
+
+
+def test_inline_feedback_stays_outside_the_story_dependent_detail_panel():
+    """With no story selected, import feedback must stay visible instead of hiding inside the detail panel."""
+
+    rendered = Environment(autoescape=True).from_string(_source("templates/theater.html")).render(
+        request=SimpleNamespace(query_params={}), static_asset_version="test",
+    )
+    parser = _ElementAncestors()
+    parser.feed(rendered)
+    feedback_ancestors = parser.ancestors["theater-inline-feedback"]
+    ancestor_ids = [item.get("id") for item in feedback_ancestors]
+    ancestor_classes = {
+        name
+        for item in feedback_ancestors
+        for name in str(item.get("class") or "").split()
+    }
+    assert "theater-detail-content" not in ancestor_ids
+    assert "theater-detail-placeholder" not in ancestor_ids
+    assert "theater-empty-state" not in ancestor_ids
+    assert "theater-story-detail" in ancestor_classes
+    assert all("hidden" not in item for item in feedback_ancestors)
+    assert "hidden" in parser.attributes["theater-inline-feedback"]
+    assert "hidden" in parser.attributes["theater-detail-content"]
+
+
 def test_selector_title_bar_has_shared_window_controls():
     """The selector is its own window; its title bar must keep the shared window buttons."""
 
@@ -767,3 +904,74 @@ def test_actor_retry_keeps_the_real_actor_call_budget():
     asyncio.run(run())
     budget = str(len(calls))
     assert budget == "4"
+
+
+def test_cast_retry_list_reload_defers_while_busy_and_guards_detail_commits():
+    script = _source("static/js/theater_selector.js")
+    retry = script[
+        script.index("async function retryLoadCastOptions("):script.index("function castSaveOutcomeMatches(")
+    ]
+    # 名册重试成功后的重载会推进角色世代：结束时请求在途时必须先记为待办、等忙碌解除后再重载，
+    # 否则结束响应与 theater:external-end 通知都会被丢弃。
+    assert "if (state.busy) {" in retry
+    assert "pendingCastRetryStoriesReload = {" in retry
+    assert "manualSelectionEpoch: retryManualSelectionEpoch," in retry
+    assert "await reloadStoriesForCharacter(retryManualSelectionEpoch, true, !reloadNeedsNewView);" in retry
+    busy = script[script.index("function setBusy(busy, options) {"):script.index("function selectedStory() {")]
+    assert "if (!busy && pendingCastRetryStoriesReload) {" in busy
+    assert "pendingCastRetryStoriesReload = null;" in busy
+    reload = script[
+        script.index("async function reloadStoriesForCharacter("):script.index("async function retryStoryListLoad(")
+    ]
+    # 重载期间复用列表重试的提交保护，并让保护跟着重载推进后的世代。
+    assert "storiesRetryOwner = ownGuard;" in reload
+    assert "storiesRetryInFlight = true;" in reload
+    assert "storiesRetryCharacterEpoch = switchCharacterEpoch;" in reload
+    assert "storiesRetryInFlight = false;" in reload
+
+
+def test_cast_retry_reload_binds_its_guard_and_keeps_the_confirmed_session():
+    script = _source("static/js/theater_selector.js")
+    retry = script[
+        script.index("async function retryLoadCastOptions("):script.index("function castSaveOutcomeMatches(")
+    ]
+    # 只有绑定变了、视图已作废、或列表仍停在别的登台角色上时才作废旧视图；
+    # 绑定未变、只是上次列表读取失败时按同一角色重读列表，保留已确认的会话与详情。
+    assert (
+        "var reloadNeedsNewView = outcome.bindingChanged || reloadForInvalidatedView "
+        "|| storiesNeedReloadForConfirmedCharacter();" in retry
+    )
+    assert "if (reloadNeedsNewView || storiesReadFailed) {" in retry
+    assert "keepSession: !reloadNeedsNewView" in retry
+    reload = script[
+        script.index("async function reloadStoriesForCharacter("):script.index("async function retryStoryListLoad(")
+    ]
+    assert (
+        "async function reloadStoriesForCharacter(manualSelectionEpochAtStart, guardDetailCommit, keepSession) {"
+        in reload
+    )
+    assert "var switchCharacterEpoch = keepSession === true ? characterEpoch : invalidateCharacterView();" in reload
+    # 保护必须绑定到这次列表请求的世代：被更新列表取代的旧请求不再锁住开演/续演/结束与重试入口。
+    assert (
+        "await loadStories(selectedStoryId, switchCharacterEpoch, reloadManualSelectionEpoch, ownGuard !== null);"
+        in reload
+    )
+    assert "storiesRetryListEpoch = null;" in reload
+
+
+def test_cast_retry_deferred_reload_drains_the_pending_end_notice_after_it_lands():
+    script = _source("static/js/theater_selector.js")
+    busy = script[script.index("function setBusy(busy, options) {"):script.index("function selectedStory() {")]
+    # 延后重载会作废角色视图并清掉 state.pendingEnd：两条待处理读取必须等它落地后再接续，
+    # 否则结束通知会被这次作废静默吞掉。
+    assert "pendingCastRetryReload.keepSession === true" in busy
+    assert "}).then(function () {" in busy
+    assert "drainDeferredSelections();" in busy
+    assert busy.index("drainDeferredSelections();") > busy.index("reloadStoriesForCharacter(")
+    drain = script[
+        script.index("function drainDeferredSelections() {"):script.index("function setBusy(busy, options) {")
+    ]
+    # 接续前把通知按新世代放回，否则 selectPendingEnd 会因 state.pendingEnd 已被清空而直接早退。
+    assert "if (!state.pendingEnd) state.pendingEnd = deferredEndReceipt;" in drain
+    assert "selectPendingEnd(deferredEndReceipt);" in drain
+    assert "pendingUnknownSessionSelection = null;" in drain

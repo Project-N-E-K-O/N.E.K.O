@@ -83,6 +83,7 @@ from utils.llm_client import (
 from utils.time_format import format_elapsed as _format_elapsed
 from utils.asyncio_retirement import await_retirement
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
+from utils.config_manager import get_reserved, normalize_character_id
 from memory.external_markdown_import import MAX_ENTRIES, MAX_ENTRY_CHARS
 from memory.outbox import OP_PERSIST_PROMPT_LOCALE, OP_POST_TURN_SIGNALS, OP_REPAIR_CACHE_INDEX
 from memory.render_writes import guard_render_writes
@@ -141,6 +142,10 @@ class HistoryRequest(BaseModel):
     # forgotten, only writes carrying its current marker (issued after the
     # forget completed) are stored; late writes issued before it are dropped.
     theater_forget_marker: str | None = Field(default=None, max_length=128)
+    # Stable id of the character the theater authorized for this archive.
+    # A rename can free the old name for a successor while the request is in
+    # flight; when sent, the receiver verifies that the name still owns this id.
+    theater_character_id: str | None = Field(default=None, max_length=128)
     # Subject keys of the visit pair a keyed diary write belongs to. The
     # shared-experience card written beside the diary is tagged with them, so
     # forgetting that person takes the card along. Ignored on any other write.
@@ -1313,6 +1318,68 @@ def _recent_lock_unavailable(exc: RecentLockDirectoryError, *, before_append: bo
     return result
 
 
+def _theater_identity_refusal(status_code: int, error_code: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "status": "error",
+            "ok": False,
+            "error_code": error_code,
+            "detail": error_code,
+            "message": error_code,
+        },
+    )
+
+
+async def _theater_character_identity_failure(
+    lanlan_name: str,
+    character_id: str | None,
+) -> JSONResponse | None:
+    """Refuse a by-name theater memory request whose authorized character no longer owns the name.
+
+    ``/cache``, ``/theater/forget`` and ``/theater/retract`` are addressed by character
+    name. Casting lets the theater authorize a non-current character, and a rename can
+    publish its old name to a successor while the request is in flight. The route's
+    foreground admission lease keeps a rename from moving storage until this request
+    finishes (a rename drain waits for admitted requests), so re-reading the
+    authoritative roster here under the settle lock closes both directions: a request
+    admitted before the hold writes before the move, and one arriving after publication
+    finds either no card or a different id under the name. Callers that omit the field
+    keep the previous by-name behavior.
+    """
+
+    if character_id is None:
+        return None
+    requested = str(character_id).strip()
+    if not requested:
+        return _theater_identity_refusal(422, "theater_character_identity_invalid")
+    wanted = normalize_character_id(requested)
+    if not wanted:
+        return _theater_identity_refusal(422, "theater_character_identity_invalid")
+    try:
+        characters = await runtime._config_manager.aload_characters(require_authoritative=True)
+    except Exception:
+        logger.warning(
+            "[MemoryServer] theater identity check could not read authoritative characters",
+            exc_info=True,
+        )
+        return _theater_identity_refusal(503, "theater_character_identity_unavailable")
+    catgirls = characters.get("猫娘") if isinstance(characters, dict) else None
+    profile = catgirls.get(lanlan_name) if isinstance(catgirls, dict) else None
+    current = (
+        normalize_character_id(get_reserved(profile, "character_id", default=""))
+        if isinstance(profile, dict)
+        else ""
+    )
+    if current != wanted:
+        logger.warning(
+            "[MemoryServer] theater request refused: %s is no longer the authorized character",
+            lanlan_name,
+        )
+        return _theater_identity_refusal(409, "theater_character_identity_mismatch")
+    return None
+
+
 @app.post("/cache/{lanlan_name}")
 @character_write_policy(CharacterWriteMode.PATH)
 async def cache_conversation(request: HistoryRequest, lanlan_name: str):
@@ -1368,6 +1435,23 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
         gates._touch_activity()
         try:
             input_history = convert_to_messages(json.loads(request.input_history))
+            theater_episode_batch = (
+                len(input_history) == 1
+                and is_theater_episode_summary(input_history[0])
+            )
+            requested_character_id = (
+                str(request.theater_character_id).strip()
+                if request.theater_character_id is not None
+                else None
+            )
+            if requested_character_id is not None and not theater_episode_batch:
+                return JSONResponse(
+                    {
+                        "status": "error",
+                        "message": "theater_character_id_requires_theater_episode",
+                    },
+                    status_code=422,
+                )
             if not input_history:
                 if _KEYED_CACHE_KEY_RE.fullmatch(str(request.idempotency_key or "").strip()) is not None:
                     # Keyed writes cannot use the empty-batch-is-cached shortcut: callers would treat diary writing as complete.
@@ -1376,10 +1460,6 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                         status_code=422,
                     )
                 return {"status": "cached", "count": 0}
-            theater_episode_batch = (
-                len(input_history) == 1
-                and is_theater_episode_summary(input_history[0])
-            )
             idempotency_key = str(request.idempotency_key or "").strip()
             if len(idempotency_key) > 160:
                 return {"status": "error", "message": "idempotency_key_too_long"}
@@ -1413,6 +1493,12 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
             theater_index_events = {}
             pending_steps = []
             async with runtime._get_settle_lock(lanlan_name):
+                if requested_character_id is not None:
+                    identity_failure = await _theater_character_identity_failure(
+                        lanlan_name, request.theater_character_id,
+                    )
+                    if identity_failure is not None:
+                        return identity_failure
                 if theater_episode_batch:
                     # Theater cold archives hold full scenario text; recent updates only a summary capsule
                     # per Session, so resuming after pause does not append the entire original again.

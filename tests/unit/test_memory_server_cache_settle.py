@@ -306,6 +306,233 @@ async def test_cache_restores_recent_when_theater_index_update_fails():
     fake_spawn_outbox.assert_not_awaited()
 
 
+def _theater_identity_payload() -> str:
+    return json.dumps([{
+        "role": "system",
+        "content": "这一周目仍在继续。",
+        "metadata": {
+            "source": "theater_numeric_v2",
+            "memory_tier": "episode_summary",
+            "message_kind": "episode_summary",
+            "story_id": "story_identity",
+            "session_id": "session_identity",
+        },
+    }], ensure_ascii=False)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_theater_cache_write_accepts_the_name_owned_by_the_authorized_character():
+    from app import memory_server
+    from utils.llm_client import SystemMessage
+
+    metadata = {
+        "source": "theater_numeric_v2",
+        "memory_tier": "episode_summary",
+        "message_kind": "episode_summary",
+        "story_id": "story_identity",
+        "session_id": "session_identity",
+        "story_title": "雨夜合租",
+        "episode_status": "completed",
+    }
+    stored = SystemMessage(
+        content="这一周目仍在继续。",
+        metadata={**metadata, "run_index": 1, "story_run_count": 1},
+    )
+    fake_config = MagicMock()
+    fake_config.aload_characters = AsyncMock(return_value={
+        "猫娘": {
+            "测试角色": {"_reserved": {"character_id": "character_" + "1" * 32}},
+        },
+    })
+    fake_recent = MagicMock()
+    fake_recent.aget_recent_history = AsyncMock(return_value=[stored])
+    fake_recent.upsert_theater_episode = AsyncMock(return_value=stored)
+    fake_time = MagicMock()
+    fake_time.areconcile_theater_conversations = AsyncMock(
+        return_value={"removed": 0, "stored": 1}
+    )
+    fake_spawn_outbox = AsyncMock()
+    request = memory_server.HistoryRequest(
+        input_history=_theater_identity_payload(),
+        idempotency_key="theater_archive_identity_match",
+        theater_archive_attempt=1,
+        theater_character_id="character_" + "1" * 32,
+    )
+
+    with patch.object(memory_server.runtime, "_config_manager", fake_config), \
+         patch.object(memory_server.runtime, "recent_history_manager", fake_recent), \
+         patch.object(memory_server.runtime, "time_manager", fake_time), \
+         patch.object(memory_server.post_turn, "_spawn_outbox_post_turn_signals", fake_spawn_outbox):
+        result = await memory_server.cache_conversation(request, "测试角色")
+
+    assert result == {"status": "cached", "count": 1}
+    fake_config.aload_characters.assert_awaited_once_with(require_authoritative=True)
+    fake_recent.upsert_theater_episode.assert_awaited_once()
+    fake_spawn_outbox.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_theater_cache_write_refuses_a_reused_name_owned_by_a_successor():
+    """A summary must not land in the memory of whoever took over the old name."""
+
+    from app import memory_server
+
+    fake_config = MagicMock()
+    fake_config.aload_characters = AsyncMock(return_value={
+        "猫娘": {
+            "改后的名字": {"_reserved": {"character_id": "character_" + "2" * 32}},
+        },
+    })
+    fake_recent = MagicMock()
+    fake_recent.aget_recent_history = AsyncMock()
+    fake_recent.upsert_theater_episode = AsyncMock()
+    request = memory_server.HistoryRequest(
+        input_history=_theater_identity_payload(),
+        idempotency_key="theater_archive_identity_reused",
+        theater_archive_attempt=1,
+        theater_character_id="character_" + "1" * 32,
+    )
+
+    with patch.object(memory_server.runtime, "_config_manager", fake_config), \
+         patch.object(memory_server.runtime, "recent_history_manager", fake_recent):
+        response = await memory_server.cache_conversation(request, "改后的名字")
+
+    assert response.status_code == 409
+    assert json.loads(response.body)["error_code"] == "theater_character_identity_mismatch"
+    fake_config.aload_characters.assert_awaited_once_with(require_authoritative=True)
+    fake_recent.aget_recent_history.assert_not_awaited()
+    fake_recent.upsert_theater_episode.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_theater_cache_identity_check_fails_closed_when_the_roster_is_unavailable():
+    from app import memory_server
+
+    fake_config = MagicMock()
+    fake_config.aload_characters = AsyncMock(side_effect=OSError("config unavailable"))
+    fake_recent = MagicMock()
+    fake_recent.aget_recent_history = AsyncMock()
+    fake_recent.upsert_theater_episode = AsyncMock()
+    request = memory_server.HistoryRequest(
+        input_history=_theater_identity_payload(),
+        idempotency_key="theater_archive_identity_unavailable",
+        theater_archive_attempt=1,
+        theater_character_id="character_" + "1" * 32,
+    )
+
+    with patch.object(memory_server.runtime, "_config_manager", fake_config), \
+         patch.object(memory_server.runtime, "recent_history_manager", fake_recent):
+        response = await memory_server.cache_conversation(request, "测试角色")
+
+    assert response.status_code == 503
+    assert json.loads(response.body)["error_code"] == "theater_character_identity_unavailable"
+    fake_recent.aget_recent_history.assert_not_awaited()
+    fake_recent.upsert_theater_episode.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_blank_theater_character_id_is_rejected_instead_of_skipping_identity_check():
+    from app import memory_server
+
+    fake_config = MagicMock()
+    fake_config.aload_characters = AsyncMock(return_value={})
+    fake_recent = MagicMock()
+    fake_recent.record_theater_story_forget = AsyncMock()
+    fake_recent.record_theater_retraction = AsyncMock()
+    fake_recent.aget_recent_history = AsyncMock()
+    cached_request = memory_server.HistoryRequest(
+        input_history=_theater_identity_payload(),
+        idempotency_key="theater_archive_blank_identity",
+        theater_archive_attempt=1,
+        theater_character_id="   ",
+    )
+    forget_request = memory_server.TheaterMemoryForgetRequest(
+        story_id="story_identity", theater_character_id="   ",
+    )
+    retract_request = memory_server.TheaterEpisodeRetractRequest(
+        story_id="story_identity",
+        session_id="session_identity",
+        archive_through_revision=1,
+        archive_request_id="theater_archive_blank_identity",
+        archive_attempt=1,
+        theater_character_id="   ",
+    )
+
+    ordinary_request = memory_server.HistoryRequest(
+        input_history=_build_history_request_payload([
+            {"role": "user", "content": "普通对话"},
+            {"role": "assistant", "content": "回应"},
+        ]),
+        theater_character_id="   ",
+    )
+    with patch.object(memory_server.runtime, "_config_manager", fake_config), \
+         patch.object(memory_server.runtime, "recent_history_manager", fake_recent):
+        cached = await memory_server.cache_conversation(cached_request, "测试角色")
+        ordinary = await memory_server.cache_conversation(ordinary_request, "测试角色")
+        forgotten = await memory_server.forget_theater_memory("测试角色", forget_request)
+        retracted = await memory_server.retract_theater_episode("测试角色", retract_request)
+
+    for response in (cached, forgotten, retracted):
+        assert response.status_code == 422
+        assert json.loads(response.body)["error_code"] == "theater_character_identity_invalid"
+    assert ordinary.status_code == 422
+    assert json.loads(ordinary.body)["message"] == "theater_character_id_requires_theater_episode"
+    fake_config.aload_characters.assert_not_awaited()
+    fake_recent.aget_recent_history.assert_not_awaited()
+    fake_recent.record_theater_story_forget.assert_not_awaited()
+    fake_recent.record_theater_retraction.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_theater_forget_and_retract_refuse_a_name_owned_by_a_successor():
+    from app import memory_server
+
+    fake_config = MagicMock()
+    fake_config.aload_characters = AsyncMock(return_value={
+        "猫娘": {
+            "改后的名字": {"_reserved": {"character_id": "character_" + "2" * 32}},
+        },
+    })
+    fake_recent = MagicMock()
+    fake_recent.record_theater_story_forget = AsyncMock()
+    fake_recent.record_theater_retraction = AsyncMock()
+    fake_recent.aget_recent_history = AsyncMock()
+    original_id = "character_" + "1" * 32
+
+    with patch.object(memory_server.runtime, "_config_manager", fake_config), \
+         patch.object(memory_server.runtime, "recent_history_manager", fake_recent):
+        forgotten = await memory_server.forget_theater_memory(
+            "改后的名字",
+            memory_server.TheaterMemoryForgetRequest(
+                story_id="story_identity", theater_character_id=original_id,
+            ),
+        )
+        retracted = await memory_server.retract_theater_episode(
+            "改后的名字",
+            memory_server.TheaterEpisodeRetractRequest(
+                story_id="story_identity",
+                session_id="session_identity",
+                archive_through_revision=1,
+                archive_request_id="theater_archive_identity",
+                archive_attempt=1,
+                theater_character_id=original_id,
+            ),
+        )
+
+    for response in (forgotten, retracted):
+        assert response.status_code == 409
+        assert json.loads(response.body)["error_code"] == "theater_character_identity_mismatch"
+    assert fake_config.aload_characters.await_count == 2
+    fake_recent.record_theater_story_forget.assert_not_awaited()
+    fake_recent.record_theater_retraction.assert_not_awaited()
+    fake_recent.aget_recent_history.assert_not_awaited()
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_forget_theater_memory_rebuilds_remaining_story_index():
