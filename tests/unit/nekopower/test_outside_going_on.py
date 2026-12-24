@@ -1340,3 +1340,50 @@ async def test_a_ledger_of_an_earlier_build_of_this_gets_the_column_added_since(
     finally:
         await again.close()
     assert "card_title" in names
+
+
+@pytest.mark.parametrize("why", ["said", "timeout", "gone"])
+async def test_what_is_said_there_just_as_ours_begins_is_not_taken_for_ours(there, tmp_path, monkeypatch, why):  # noqa: F811
+    host, client, _driver, theirs, session = await begun(there, tmp_path)
+    # It does not say when each turn began, and looks changed once it was read.
+    theirs.abilities = replace(theirs.abilities, reads_quietly=False, timed=False)
+
+    def says(text: str) -> None:
+        theirs.say("theirs-1", text)
+        turn = theirs.turns["theirs-1"][-1]
+        items = tuple(replace(item, at=None) for item in turn.items)
+        theirs.turns["theirs-1"][-1] = replace(turn, items=items, at=None, ended_at=None)
+
+    await host.outside.open(session)
+    while await host.outside.follow(session):
+        pass
+    real, reads = theirs.read, []
+
+    async def read(place: Any, about: Any) -> Any:
+        reads.append(about)
+        if len(reads) == 2 and why != "said":
+            raise OutsideRefused(why)
+        told = await real(place, about)
+        if len(reads) == 1:
+            says("said in the terminal just then")
+        return told
+
+    async def stamp(_place: Any, _about: Any) -> str:
+        return f"{len(theirs.turns['theirs-1'])}:{min(len(reads), 1)}"
+
+    monkeypatch.setattr(theirs, "read", read)
+    monkeypatch.setattr(theirs, "stamp", stamp)
+    # (What was read last was read by another stamp.)
+    await host.outside.records.note(session, stamp="")
+    host.outside._read_at.clear()
+    answer = await say(client, session, "!say fine")
+    if why == "gone":
+        assert answer.status_code != 200 and "outside_gone" in answer.text
+        return
+    says("!say fine")
+    await over(host, answer)
+    await settled(host)
+    while await host.outside.follow(session):
+        pass
+    told = said(await host.journal.entries(session))
+    assert told.count("said in the terminal just then") == 1 and told.count("!say fine") == 1

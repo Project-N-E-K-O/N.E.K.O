@@ -59,6 +59,8 @@ logger = logging.getLogger(__name__)
 
 OWN = "own"
 _SHARED_FILE = "outside-shared.json"
+# What a session that is refused for cannot be gone on with, whatever could be read of it.
+_NOT_GONE_ON_WITH = ("gone", "not_signed_in", "not_installed", "in_use")
 # How many places are asked at a time, and how long each may take, in seconds.
 _AT_A_TIME = 2
 _PLACE_SECONDS = 150.0
@@ -519,6 +521,9 @@ class OutsideSessions:
             if not found.rows and not way.abilities.reads_quietly:
                 stamp = await self._stamp_after(way, place, held.listed, stamp, found.mark)
             await self.records.follow(outside_id, found.rows, found.mark, stamp="" if found.rows else stamp or "", anew=anew)
+            if starting and not found.rows and stamp == "":
+                # Something was said there that is not read yet: what ours does now is not the first of what is new.
+                await self.records.behind(outside_id, True)
             return bool(found.rows)
 
     @staticmethod
@@ -538,6 +543,8 @@ class OutsideSessions:
             again = follow(mark, latest(await way.read(place, listed), OUTSIDE_ROWS_MAX))
             return "" if again.rows or again.broken else await way.stamp(place, listed)
         except OutsideRefused as refused:
+            if refused.code in _NOT_GONE_ON_WITH:
+                raise
             # What was read is read all the same; the rest is for the next time.
             logger.info("whether something was said in a session as it was read could not be told: %s", refused.code)
             return ""
@@ -646,7 +653,7 @@ class OutsideSessions:
         except (OutsideRefused, TimeoutError) as failed:
             if isinstance(failed, OutsideRefused) and (
                 # Without its program nothing is gone on with, whatever is the matter with that.
-                place is None or not place.command or failed.code in ("gone", "not_signed_in", "not_installed", "in_use")
+                place is None or not place.command or failed.code in _NOT_GONE_ON_WITH
             ):
                 raise
             # What was said there meanwhile is read later; what the user says now is not held up by it.
