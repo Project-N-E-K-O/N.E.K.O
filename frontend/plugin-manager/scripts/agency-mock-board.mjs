@@ -48,11 +48,11 @@ export function meterOf(row, sessions, now, { daily = dailyAllowance(now) } = {}
   return {
     kind: row.runtime, reports,
     context: { used: 122_000, window: 200_000, compact_at: house ? 170_000 : null, cached: 118_600, fresh: 3400 },
-    speed: house ? {
+    speed: {
       turn: { rate: 41.3, written: 5120, seconds: 124 }, last: { rate: 48.2, written: 612, seconds: 12.7 },
       first_output_ms: 1240, first_output_avg_ms: 1810, thinking_seconds: 96, doing_seconds: 276,
       recent: reused.map((share, index) => ({ at: now - (reused.length - index) * 31, rate: index === reused.length - 1 ? 48.2 : Math.round((34 + roll() * 22) * 10) / 10, reused: share })),
-    } : null,
+    },
     allowance: row.commission ? {
       commission: { id: row.commission.id, title: row.commission.title, status: row.commission.status, used: 1_604_000, limit: 5_000_000, requests: 34, started_at: row.commission.started_at, ended_at: null },
       own: null, daily,
@@ -165,7 +165,7 @@ export function requestsOf(params, now) {
     context = read + written
     return {
       id: 5000 - index, kind: thing.kind, session: thing.session, commission: { id: thing.id, title: thing.title },
-      read, cached, fresh: read - cached, written, thought: wrote > 0.4 ? Math.round(written * 0.4) : null, seconds: thing.kind === 'dsh' ? null : seconds, first_output_ms: thing.kind === 'dsh' ? null : Math.round(800 + luck * 1700), rate: thing.kind === 'dsh' ? null : Math.round((written / seconds) * 10) / 10,
+      read, cached, fresh: read - cached, written, thought: wrote > 0.4 ? Math.round(written * 0.4) : null, seconds, first_output_ms: Math.round(800 + luck * 1700), rate: Math.round((written / seconds) * 10) / 10,
       context: read, window: 200_000, model: thing.kind === 'dsh' ? 'deepseek-chat' : 'free-agent', part: luck > 0.985 ? 'aside' : 'work', fallback: luck > 0.955 && luck < 0.97, missed, compacted,
     }
   }).reverse()

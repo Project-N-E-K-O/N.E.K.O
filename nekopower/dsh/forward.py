@@ -52,6 +52,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -74,8 +75,18 @@ _ERROR_BODY_MAX_BYTES = 1_000_000
 
 Send = Callable[[dict[str, Any]], Awaitable[None]]
 Receive = Callable[[], Awaitable[dict[str, Any]]]
-# Called with the session and the usage one answer reported, as the endpoint wrote it.
-UsageListener = Callable[[str, dict[str, Any]], None]
+
+
+@dataclass(frozen=True, slots=True)
+class Took:
+    """How long one request took, and how long the first of its answer took to come; the latter only where it was streamed."""
+
+    duration_ms: int
+    first_output_ms: int | None = None
+
+
+# Called with the session, the usage one answer reported, as the endpoint wrote it, and how long the request took.
+UsageListener = Callable[[str, dict[str, Any], Took], None]
 
 
 def unsupported_reason(model: ModelConfig) -> str | None:
@@ -211,6 +222,20 @@ def prepare_request(payload: dict[str, Any], model: ModelConfig) -> tuple[str, d
     return f"{base_url.rstrip('/')}/chat/completions", {str(k): str(v) for k, v in headers.items()}, body
 
 
+# Where a streamed answer holds what the model wrote. (Some endpoints send its name and the like ahead.)
+_WRITTEN_FIELDS = ("content", "reasoning_content", "reasoning", "reasoning_details", "tool_calls", "function_call")
+
+
+def _says_something(event: Any) -> bool:
+    """Return whether a piece of a streamed answer holds something the model wrote: text, thinking or a tool call."""
+    choices = event.get("choices") if isinstance(event, dict) else None
+    for choice in choices if isinstance(choices, list) else ():
+        delta = choice.get("delta") if isinstance(choice, dict) else None
+        if isinstance(delta, dict) and any(delta.get(name) for name in _WRITTEN_FIELDS):
+            return True
+    return False
+
+
 class _UsageReader:
     """Finds the usage in an answer as it streams by, without holding the answer."""
 
@@ -220,6 +245,8 @@ class _UsageReader:
         self._whole: list[bytes] = []
         self._size = 0
         self.usage: dict[str, Any] | None = None
+        # Whether the model has begun to write. An endpoint may open the answer long before that.
+        self.begun = False
 
     def feed(self, chunk: bytes) -> None:
         if not self._streamed:
@@ -235,12 +262,13 @@ class _UsageReader:
 
     def _line(self, line: bytes) -> None:
         line = line.strip()
-        if not line.startswith(b"data:") or b'"usage"' not in line:
+        if not line.startswith(b"data:") or (self.begun and b'"usage"' not in line):
             return
         try:
             event = json.loads(line[5:].decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return
+        self.begun = self.begun or _says_something(event)
         usage = event.get("usage") if isinstance(event, dict) else None
         if isinstance(usage, dict):
             self.usage = usage
@@ -256,6 +284,10 @@ class _UsageReader:
             return None
         usage = answer.get("usage") if isinstance(answer, dict) else None
         return usage if isinstance(usage, dict) else None
+
+
+def _ms_since(moment: float) -> int:
+    return int((time.monotonic() - moment) * 1000)
 
 
 def _error(message: str, kind: str = "nekopower_forward_error") -> dict[str, Any]:
@@ -426,6 +458,8 @@ class ModelForwarder:
         )
         started = False
         counted = False
+        asked_at = time.monotonic()
+        first_output_ms: int | None = None
         # Fed only with an answer that is no error, so an error counts as no request.
         reader = _UsageReader(streamed)
         # The beginning of what a request was refused with, as far as it may
@@ -442,7 +476,7 @@ class ModelForwarder:
                 return
             counted = True
             try:
-                self._on_usage(route.session_id, usage)
+                self._on_usage(route.session_id, usage, Took(_ms_since(asked_at), first_output_ms))
             except Exception:  # noqa: BLE001 - counting must not fail the request
                 logger.exception("handing on the usage of a model request failed")
 
@@ -464,6 +498,8 @@ class ModelForwarder:
                         continue
                     if answer.status_code < 400:
                         reader.feed(chunk)
+                        if first_output_ms is None and reader.begun:
+                            first_output_ms = _ms_since(asked_at)
                     elif answer.status_code in _OVERFLOW_STATUSES and len(refusal) < _REFUSAL_READ_BYTES:
                         refusal.extend(chunk[: _REFUSAL_READ_BYTES - len(refusal)])
                     await send({"type": "http.response.body", "body": chunk, "more_body": True})
