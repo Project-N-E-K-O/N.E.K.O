@@ -266,7 +266,7 @@ class _UsageReader:
             return
         try:
             event = json.loads(line[5:].decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, RecursionError):
             return
         self.begun = self.begun or _says_something(event)
         usage = event.get("usage") if isinstance(event, dict) else None
@@ -280,7 +280,7 @@ class _UsageReader:
             return self.usage
         try:
             answer = json.loads(b"".join(self._whole).decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, RecursionError):
             return None
         usage = answer.get("usage") if isinstance(answer, dict) else None
         return usage if isinstance(usage, dict) else None

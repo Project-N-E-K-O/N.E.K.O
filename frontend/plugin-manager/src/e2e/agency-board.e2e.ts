@@ -68,6 +68,12 @@ test('what was handed over since the user last read there is marked until it is 
   // To have read the conversation to its end is not to have looked at that.
   await expect.poll(() => row.read_cursor).toBe(row.cursor)
   await expect(said).toHaveAttribute('data-tone', 'new')
+  // Nor to have gone elsewhere and come back.
+  await page.locator('[data-session="s-zhencha"]').click()
+  await expect(said).toHaveText('2 件')
+  await page.goBack()
+  await expect(said).toHaveText('1 件')
+  await expect(said).toHaveAttribute('data-tone', 'new')
   await page.getByTestId('board-made').locator('.quiet__head').click()
   await expect(said).not.toHaveAttribute('data-tone')
   await page.reload()

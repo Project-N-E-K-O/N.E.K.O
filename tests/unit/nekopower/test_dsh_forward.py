@@ -346,6 +346,19 @@ async def test_how_long_a_request_took_is_handed_on_and_when_the_model_began_to_
     assert took[1].first_output_ms is None and took[1].duration_ms >= 0
 
 
+async def test_an_answer_with_a_line_that_cannot_be_read_is_passed_back_and_counted_all_the_same() -> None:
+    # Nested deeper than a reader goes: what is only read to tell when the model began must not end the answer.
+    stream = b"data: " + b"[" * 200_000 + b"\n\n" + _sse({"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 1}})
+    usage: list[tuple[str, dict[str, Any]]] = []
+    forwarder = _forwarder(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=stream), usage)
+    asgi = _Asgi()
+
+    await forwarder.serve(PROCESS, json.dumps(_payload()).encode(), asgi.receive, asgi.send)
+    await forwarder.aclose()
+
+    assert asgi.body == stream and usage == [("commission-1", {"prompt_tokens": 5, "completion_tokens": 1})]
+
+
 class _ServerAsgi(_Asgi):
     """As a server may do it: with an answer's last piece its connection is reported as gone, before the send returns."""
 

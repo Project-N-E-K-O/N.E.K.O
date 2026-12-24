@@ -98,18 +98,21 @@ const spent = computed(() => {
 })
 const lines = computed(() => linesOf(props.task?.files ?? []))
 const OVER = new Set(['done', 'failed', 'blocked', 'cancelled'])
+const QUIET = new Set(['blocked', 'failed', 'unread', 'idle', 'asleep'])
 const helpers = computed(() => (props.meter?.helpers ?? []).map((helper) => {
   const row = helper.session_id ? store.rowOf(helper.session_id) : null
   // Its row tells how it is doing now, as long as it is still at this.
   const mine = row?.commission?.id === helper.commission_id ? row : null
   const over = OVER.has(helper.status)
-  const status = mine ? statusOf(mine) : helper.status
+  const at = mine ? statusOf(mine) : helper.status
+  // It is stuck until it goes on: to have read what it said last does not change that.
+  const status = helper.status === 'blocked' && QUIET.has(at) ? 'stuck' : at
   return { ...helper, row: mine, over, status, state: has(`status.${status}`) ? t(`status.${status}`) : t(over ? 'status.idle' : 'status.working') }
 }))
 /** Of its helpers: the ones that need the user before all else, then how many are at it. */
 const helping = computed<{ said: string; tone: 'plain' | 'warn' }>(() => {
   const many = (...of: string[]) => helpers.value.filter(({ status }) => of.includes(status)).length
-  const [asking, stuck, busy] = [many('waiting', 'waiting_user'), many('failed', 'blocked'), many('working', 'helpers')]
+  const [asking, stuck, busy] = [many('waiting', 'waiting_user'), many('failed', 'stuck'), many('working', 'helpers')]
   if (asking) return { said: n('board.overview.asking', asking), tone: 'warn' }
   if (stuck) return { said: n('board.overview.stuck', stuck), tone: 'warn' }
   return { said: busy ? n('home.tag.busy', busy) : n('board.overview.count', helpers.value.length), tone: 'plain' }

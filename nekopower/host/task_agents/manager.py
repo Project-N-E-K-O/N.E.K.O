@@ -1724,6 +1724,8 @@ class TaskAgentManager(
         summary: bool = False,
         fallback: bool = False,
         fallback_model: str = "",
+        duration_ms: int | None = None,
+        first_output_ms: int | None = None,
     ) -> bool:
         """Record dialogue turn usage on the session row and account against free quota when metered.
 
@@ -1757,21 +1759,6 @@ class TaskAgentManager(
             raise
         except Exception:  # noqa: BLE001 - best-effort ledger accounting
             logger.debug("recording dialogue session usage failed for %s", session_id, exc_info=True)
-        await self._note_request_of_session(
-            session_id,
-            {
-                "input": input_tokens,
-                "output": output_tokens,
-                "cache_read": cache_read,
-                "cache_write": cache_write,
-                "context_tokens": context_tokens or 0,
-                "summary": summary,
-                "fallback": fallback,
-                "prefix_changed": prefix_changed,
-                "request_started_at": request_started_at,
-                "model": resolved_model,
-            },
-        )
         still_allowed = True
         if free:
             now = self._ledger._clock()
@@ -1802,6 +1789,24 @@ class TaskAgentManager(
                     still_allowed = False
             if explicit_denial:
                 self._note_quota(False, now=now)
+        # Only shown: after what is counted, so that a turn cut off while this is written is counted all the same.
+        await self._note_request_of_session(
+            session_id,
+            {
+                "input": input_tokens,
+                "output": output_tokens,
+                "cache_read": cache_read,
+                "cache_write": cache_write,
+                "context_tokens": context_tokens or 0,
+                "summary": summary,
+                "fallback": fallback,
+                "prefix_changed": prefix_changed,
+                "request_started_at": request_started_at,
+                "duration_ms": duration_ms,
+                "first_output_ms": first_output_ms,
+                "model": resolved_model,
+            },
+        )
         # Observe prompt-cache TTL only AFTER ledger usage and free quota metering commit,
         # so turn-deadline cancellation during capability-store locking cannot drop billing.
         if count_request and not fallback and self._model_capabilities is not None and model:

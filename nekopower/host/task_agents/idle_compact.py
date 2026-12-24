@@ -833,7 +833,6 @@ class IdleCompactMixin:
             call_type=call_type,
         )
         await self._note_usage(session_id, None, event)
-        await self._note_request_of_session(session_id, event)
         if free:
             ledger = getattr(self, "_ledger", None)
             clock = getattr(ledger, "_clock", None)
@@ -843,6 +842,8 @@ class IdleCompactMixin:
                     self._note_quota(False, now=checked_at)
                 else:
                     self._note_quota(False)
+        # Only shown: after what is counted, so that being cut off here leaves nothing uncounted.
+        await self._note_request_of_session(session_id, event)
 
     async def _note_request_of_session(self, session_id: str, event: dict[str, Any]) -> None:
         """Put a request made for no commission on record among the rows of its session (``SESSION_ROWS_PREFIX``).

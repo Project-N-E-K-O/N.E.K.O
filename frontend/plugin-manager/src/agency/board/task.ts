@@ -57,16 +57,22 @@ export function readTask(journal: Journal, commission: string): void {
 
 const actsOf = (turn: TurnHold) => {
   const outline = turn.outline.value
-  // One that was not read yet is counted by its line in the table of contents.
-  return turn.loaded.value || !outline ? turn.entries.value.filter((entry) => entry.type === 'tool').length : outline.steps - (outline.kinds.thinking ?? 0)
+  if (turn.loaded.value || !outline) return turn.entries.value.filter((entry) => entry.type === 'tool' && entry.tool_kind !== 'todo' && entry.tool_kind !== 'ask').length
+  // One that was not read yet is counted by its line in the table of contents, which has more in it than what it did.
+  return outline.steps - (outline.kinds.thinking ?? 0) - (outline.kinds.todo ?? 0) - (outline.kinds.ask ?? 0)
 }
 /** The one it is at: the one it says so of; of those of which it says nothing, the first that is not done. */
-const atOf = (steps: PlanEntry['steps']) => (steps.find((step) => step.status === 'in_progress') ?? steps.find((step) => step.status !== 'completed'))?.text ?? null
+const indexOf = (steps: readonly { status: StepStatus }[]) => {
+  const said = steps.findIndex((step) => step.status === 'in_progress')
+  return said < 0 ? steps.findIndex((step) => step.status !== 'completed') : said
+}
+const atOf = (steps: PlanEntry['steps']) => steps[indexOf(steps)]?.text ?? null
 /**
  * Its list, and what was done in each step of it. A familiar writes its list anew whenever something in it changes, so
  * what lies between two of them belongs to the step it was at then. A step is known by its words: it has nothing else.
+ * `ended`: when the last turn was over, where that is known without its first entry.
  */
-export function planOf(entries: readonly JournalEntry[]): TaskPlan {
+export function planOf(entries: readonly JournalEntry[], ended: number | null = null): TaskPlan {
   const steps = new Map<string, TaskStep>()
   const before: ToolEntry[] = []
   const past: PastPlan[] = []
@@ -112,7 +118,8 @@ export function planOf(entries: readonly JournalEntry[]): TaskPlan {
       over = entry.ended_at
     }
   }
-  if (over !== null) pause(over)
+  const end = ended ?? over
+  if (end !== null) pause(end)
   return { steps: list.map(({ text, status }) => ({ ...steps.get(text)!, status })), before, past }
 }
 export function taskOf(journal: Journal, commission: string): TaskView | null {
@@ -129,7 +136,7 @@ export function taskOf(journal: Journal, commission: string): TaskView | null {
   const last = views[views.length - 1]!
   return {
     told: briefs[0]?.text.trim() ?? '',
-    ...planOf(entries),
+    ...planOf(entries, last.endedAt),
     acts: turns.reduce((sum, turn) => sum + actsOf(turn), 0),
     from: views[0]!.at || null,
     to: last.endedAt,
@@ -148,7 +155,7 @@ export function linesOf(files: readonly FileChange[]): { added: number; deleted:
 /** Which steps there is room for: those around the one it is at. The rest is counted. */
 export function stepsShown<Step extends { status: StepStatus }>(steps: readonly Step[], room: number): { shown: readonly Step[]; more: number } {
   if (steps.length <= room) return { shown: steps, more: 0 }
-  const at = steps.findIndex((step) => step.status !== 'completed')
+  const at = indexOf(steps)
   const from = Math.min(Math.max(0, (at < 0 ? steps.length : at) - 2), steps.length - room)
   return { shown: steps.slice(from, from + room), more: steps.length - room }
 }

@@ -20,6 +20,7 @@ comments; what a request writes on record is held to a host with scripted models
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import json
 import sqlite3
@@ -257,6 +258,20 @@ async def test_how_a_turn_goes_is_told_by_its_own_requests_and_calls(ledger):
     ]
 
 
+async def test_a_turn_is_found_however_many_commissions_were_queued_since(ledger):
+    began = _at(24, 15, 0)
+    await _put(
+        ledger,
+        sessions=[{"id": "s-a", "runtime": "builtin", "context_tokens": 1000, "requests": 1}],
+        commissions=[
+            {"id": "a1", "session_id": "s-a", "runtime": "builtin", "status": "working", "updated_at": began},
+            *({"id": f"q{at}", "session_id": "s-a", "runtime": "builtin", "status": "queued", "updated_at": began + at} for at in range(1, 5)),
+        ],
+        rows=[("a1", began, "turn_start", {}), ("a1", began + 10, "usage", _used(2000, 8000, 400, duration_ms=10_000))],
+    )
+    assert (await _board(ledger).meter("s-a"))["speed"]["turn"] == {"rate": 40.0, "written": 400, "seconds": 10.0}
+
+
 async def test_a_kind_that_reports_nothing_has_no_numbers_at_all(ledger):
     await _put(
         ledger, sessions=[{"id": "s-c", "runtime": "codex"}],
@@ -322,7 +337,8 @@ async def test_what_is_used_for_no_commission_is_on_record_with_its_session(tmp_
         talk = await host.ledger.create_session(lanlan_name="Lan", kind="dialogue", project=None, runtime="builtin", status="running")
         idle = await host.ledger.create_session(lanlan_name="Lan", kind="single", project=None, runtime="builtin", status="closed")
         await host.task_agents.record_dialogue_usage(
-            talk.id, free=False, input_tokens=100, output_tokens=20, cache_write=5000, model="m", request_started_at=1.0
+            talk.id, free=False, input_tokens=100, output_tokens=20, cache_write=5000, model="m", request_started_at=1.0,
+            duration_ms=1500, first_output_ms=300,
         )
         await host.task_agents._record_service_usage(
             idle.id, {"type": "usage", "session_id": idle.id, "input": 7, "output": 3, "summary": True, "duration_ms": 2000}
@@ -330,6 +346,7 @@ async def test_what_is_used_for_no_commission_is_on_record_with_its_session(tmp_
         board = UsageBoard(host)
         summed_up, said = (await board.requests(1))["requests"]
         assert (said["session"]["id"], said["read"], said["written"], said["model"], said["part"]) == (talk.id, 5100, 20, "m", "work")
+        assert (said["seconds"], said["first_output_ms"]) == (1.5, 300)
         assert (summed_up["session"]["id"], summed_up["seconds"], summed_up["part"]) == (idle.id, 2.0, "summary")
         assert said["commission"] is summed_up["commission"] is None
         found = await board.overview(1)
@@ -337,5 +354,32 @@ async def test_what_is_used_for_no_commission_is_on_record_with_its_session(tmp_
         # Counted once more nowhere: the sessions' own counts are what they were.
         assert (await host.ledger.get_session(talk.id)).tokens == 5120
         assert (await host.ledger.get_session(idle.id)).tokens == 10
+    finally:
+        await host.shutdown()
+
+
+async def test_what_is_used_is_counted_before_it_is_put_down_to_be_shown(tmp_path, monkeypatch):
+    counted: list[tuple[int, int]] = []
+
+    async def count(_key: str, read: int, written: int) -> bool:
+        counted.append((read, written))
+        return True
+
+    async def cut_off(*_args: Any, **_more: Any) -> None:
+        raise asyncio.CancelledError
+
+    host = make_host(tmp_path, None, task_agent_token_meter=count)
+    try:
+        talk = await host.ledger.create_session(lanlan_name="Lan", kind="dialogue", project=None, runtime="builtin", status="running")
+        idle = await host.ledger.create_session(lanlan_name="Lan", kind="single", project=None, runtime="builtin", status="closed")
+        with monkeypatch.context() as patched:
+            patched.setattr(host.task_agents, "_note_request_of_session", cut_off)
+            with pytest.raises(asyncio.CancelledError):
+                await host.task_agents.record_dialogue_usage(talk.id, free=True, input_tokens=100, output_tokens=20, model="m")
+            with pytest.raises(asyncio.CancelledError):
+                await host.task_agents._record_service_usage(
+                    idle.id, {"type": "usage", "session_id": idle.id, "input": 7, "output": 3, "summary": True}, free=True
+                )
+        assert counted == [(100, 20), (7, 3)]
     finally:
         await host.shutdown()

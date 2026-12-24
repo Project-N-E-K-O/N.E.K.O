@@ -1,6 +1,9 @@
 <template>
   <!-- How one number went over the last few requests: one line on a scale of its own. The value beside it is the last one's, or that of the one pointed at. -->
-  <div class="trend" role="img" :aria-label="aloud" @pointermove="point" @pointerleave="emit('hot', null)">
+  <div
+    class="trend" role="slider" tabindex="0" :aria-label="label" aria-valuemin="1" :aria-valuemax="values.length" :aria-valuenow="at + 1" :aria-valuetext="shown ? say(shown.value) : '—'"
+    @pointermove="point" @pointerleave="emit('hot', null)" @blur="emit('hot', null)" @keydown="step"
+  >
     <span class="trend__name">{{ label }}</span>
     <span class="trend__plot" ref="plot" :style="{ '--trend-c': color }">
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
@@ -55,7 +58,14 @@ const shown = computed(() => {
   const value = props.hot === null ? null : props.values[props.hot] ?? null
   return props.hot === null ? last.value : value === null ? null : { at: props.hot, value }
 })
-const aloud = computed(() => `${props.label} ${props.values.map((value) => (value === null ? '—' : props.say(value))).join(' ')}`)
+const at = computed(() => props.hot ?? last.value?.at ?? 0)
+/** With the keys, from one request to the next. */
+function step(event: KeyboardEvent) {
+  const to = { ArrowLeft: at.value - 1, ArrowRight: at.value + 1, Home: 0, End: props.values.length - 1 }[event.key]
+  if (to === undefined) return
+  event.preventDefault()
+  emit('hot', Math.min(props.values.length - 1, Math.max(0, to)))
+}
 function point(event: PointerEvent) {
   const box = plot.value?.getBoundingClientRect()
   if (!box?.width || !props.values.length) return
@@ -65,7 +75,7 @@ function point(event: PointerEvent) {
 </script>
 
 <style scoped>
-.trend { display: grid; grid-template-columns: 5.4em minmax(0, 1fr) 4.4em; align-items: center; column-gap: 10px; height: 40px; }
+.trend { border-radius: var(--nk-r-row); display: grid; grid-template-columns: 5.4em minmax(0, 1fr) 4.4em; align-items: center; column-gap: 10px; height: 40px; }
 .trend__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .trend__plot { position: relative; height: 32px; box-shadow: 0 1px 0 var(--nk-line); }
 .trend__plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }

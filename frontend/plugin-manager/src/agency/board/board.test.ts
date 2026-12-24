@@ -4,10 +4,11 @@ import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 import type { Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18n } from '@/i18n'
+import type { Journal } from '../journal/journal'
 import type { JournalEntry, PlanEntry, SessionRow } from '../journal/types'
 import { AGENCY_WORDS, provideWords } from '../words'
 import type { Words } from '../words'
-import { getCommissionDiff, getCommissionFileDiff } from '@/api/console'
+import { getCommissionDiff, getCommissionFileDiff, getFamiliarPullRequest, listWorktrees } from '@/api/console'
 import ChangesPanel from './ChangesPanel.vue'
 import { getContextParts, getMeter } from './client'
 import ContextCard from './ContextCard.vue'
@@ -17,13 +18,15 @@ import { useMeter } from './meter'
 import { amountWords, countWords, shareWords, standingOf, toneOf } from './numbers'
 import { paceWords } from './pace'
 import OverviewCards from './OverviewCards.vue'
-import { planOf } from './task'
+import SessionTrees from './SessionTrees.vue'
+import { planOf, stepsShown, taskOf } from './task'
 import type { TaskView } from './task'
 import TaskPanel from './TaskPanel.vue'
+import TrendLine from './TrendLine.vue'
 import type { DailyAllowance, MeterHelper, SessionMeter, UsageCount, UsageDay, UsageOverview } from './types'
 
 vi.mock('./client', async (load) => ({ ...(await load<typeof import('./client')>()), getContextParts: vi.fn(), getMeter: vi.fn(), getRequests: vi.fn(async () => ({ requests: [], next: null })), getUsage: vi.fn() }))
-vi.mock('@/api/console', async (load) => ({ ...(await load<typeof import('@/api/console')>()), getCommissionDiff: vi.fn(), getCommissionFileDiff: vi.fn() }))
+vi.mock('@/api/console', async (load) => ({ ...(await load<typeof import('@/api/console')>()), getCommissionDiff: vi.fn(), getCommissionFileDiff: vi.fn(), getFamiliarPullRequest: vi.fn(), listWorktrees: vi.fn() }))
 const query = vi.hoisted(() => ({}) as { view?: string })
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => ({ query }) }))
 
@@ -131,6 +134,20 @@ describe('the plan, and what was done in each step of it', () => {
     const { steps, before } = planOf([turn('u1', 0, 20), plan('u1', 1, ['read', 'in_progress']), did('u1', 2), plan('u1', 3, ['read', 'completed']), did('u1', 4)])
     expect(before).toEqual([])
     expect(steps.map(({ did: done, seconds }) => [done.length, seconds])).toEqual([[1, 2]])
+  })
+  it('stops with a turn that is over, also where the first entry of that was not read', () => {
+    const { steps } = planOf([plan('u1', 10, ['read', 'in_progress'])], 40)
+    expect(steps.map(({ seconds, since }) => [seconds, since])).toEqual([[30, null]])
+  })
+  it('counts what it did, and not its lists and questions, read or not', () => {
+    const entries = [turn('u1', 0, 30), plan('u1', 1, ['read', 'in_progress']), did('u1', 2), did('u1', 3, 'todo'), did('u1', 4)]
+    const outline = { commission: 'c1', steps: 7, kinds: { read: 1, todo: 2, thinking: 1, ask: 2 } }
+    const journal = (loaded: boolean) => ({ turns: { value: [{ id: 'u1', outline: { value: outline }, entries: { value: loaded ? entries : [] }, loaded: { value: loaded }, view: { value: { briefs: [], at: 0, endedAt: 30 } } }] } }) as unknown as Journal
+    expect([true, false].map((loaded) => taskOf(journal(loaded), 'c1')!.acts)).toEqual([2, 2])
+  })
+  it('shows the step it is at, wherever in the list that is', () => {
+    const steps = Array.from({ length: 9 }, (_, index) => ({ text: String(index), status: index === 8 ? 'in_progress' as const : 'pending' as const }))
+    expect(stepsShown(steps, 7).shown.map(({ text }) => text)).toEqual(['2', '3', '4', '5', '6', '7', '8'])
   })
   it('counts nobody’s time between two turns', () => {
     const { steps } = planOf([turn('u1', 0, 30), plan('u1', 10, ['read', 'in_progress']), turn('u2', 1000, null), did('u2', 1005), plan('u2', 1010, ['read', 'completed'], ['write', 'in_progress'])])
@@ -279,6 +296,51 @@ describe('what it changed, file by file', () => {
     down = false
     of('f3.py').querySelector('button')!.click()
     await vi.waitFor(() => expect(of('f3.py').querySelector('[data-testid="step-diff"]')).not.toBeNull())
+  })
+})
+
+describe('what it left in a copy of its own', () => {
+  it('says that its pull request could not be read, and reads it again when asked to', async () => {
+    vi.mocked(listWorktrees).mockResolvedValue({ worktrees: [] } as unknown as Awaited<ReturnType<typeof listWorktrees>>)
+    vi.mocked(getFamiliarPullRequest).mockRejectedValueOnce(new Error('down')).mockResolvedValue({ pull_request: null } as Awaited<ReturnType<typeof getFamiliarPullRequest>>)
+    const host = show(SessionTrees, { row: { id: 's1', project: 'p' } })
+    await settle()
+    const said = host.querySelector('[data-testid="familiar-pull-request"]')
+    expect(said).not.toBeNull()
+    said!.querySelector<HTMLElement>('.pull-request__act')!.click()
+    await settle()
+    expect(host.querySelector('[data-testid="familiar-pull-request"]')).toBeNull()
+  })
+})
+
+describe('the two charts, by the keys', () => {
+  const press = (of: Element, key: string) => of.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  it('goes from square to square, and says each', async () => {
+    const host = show(HourGrid, { days, total: { requests: 910, tokens: 910_000, read: 0, cached: 0, written: 0 } })
+    const grid = host.querySelector<HTMLElement>('.hours__grid')!
+    const said = () => host.querySelector('.hours__said')!.textContent
+    const all = said()
+    grid.focus()
+    await nextTick()
+    const first = said()
+    expect(first).not.toBe(all)
+    press(grid, 'ArrowUp')
+    await nextTick()
+    expect(host.querySelectorAll('.is-hot[data-at]')).toHaveLength(1)
+    expect(said()).not.toBe(first)
+    grid.blur()
+    await nextTick()
+    expect(said()).toBe(all)
+  })
+  it('goes from one request to the next, and no further than the last', () => {
+    const hot = vi.fn()
+    const host = show(TrendLine, { label: 'x', values: [1, 2, 3], color: 'red', say: String, hot: null, onHot: hot })
+    const line = host.querySelector('[role="slider"]')!
+    expect([line.getAttribute('aria-valuenow'), line.getAttribute('aria-valuetext')]).toEqual(['3', '3'])
+    press(line, 'ArrowLeft')
+    press(line, 'ArrowRight')
+    press(line, 'Home')
+    expect(hot.mock.calls).toEqual([[1], [2], [0]])
   })
 })
 

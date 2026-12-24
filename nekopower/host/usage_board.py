@@ -398,7 +398,8 @@ def _latest_turn(conn: sqlite3.Connection, session_id: str, now: float) -> dict[
     told: dict[str, Any] = {"rate": None, "first_output_avg_ms": None, "thinking_seconds": None, "doing_seconds": None}
     began = None
     for row in conn.execute(
-        "SELECT id FROM commissions WHERE session_id = ? ORDER BY updated_at DESC LIMIT 3", (session_id,)
+        # Those that wait for their turn come last: any number of them may have been queued since it began with this one.
+        "SELECT id FROM commissions WHERE session_id = ? ORDER BY status = 'queued', updated_at DESC LIMIT 3", (session_id,)
     ).fetchall():
         start = conn.execute(
             "SELECT rowid, commission_id, seq FROM events WHERE commission_id = ? AND type = 'turn_start' ORDER BY seq DESC LIMIT 1",

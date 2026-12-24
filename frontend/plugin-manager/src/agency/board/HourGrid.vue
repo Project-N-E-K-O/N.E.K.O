@@ -8,11 +8,11 @@
       <p class="hours__said" role="status">{{ said }}</p>
       <span class="hours__key" aria-hidden="true">{{ t('board.usage.little') }}<i v-for="depth in 5" :key="depth" :style="{ background: `var(--nk-heat-${depth})` }" />{{ t('board.usage.much') }}</span>
     </figcaption>
-    <div class="hours__grid" @pointerover="point" @pointerleave="hot = null">
+    <div class="hours__grid" role="group" tabindex="0" :aria-label="t('board.usage.span', { count: days.length })" @pointerover="point" @pointerleave="hot = null" @focus="hot ??= newest()" @blur="hot = null" @keydown="step">
       <template v-for="(day, at) in days" :key="day.day">
         <span class="hours__day" :class="{ 'is-hot': hot?.day === at }">{{ dayWords(day.day, days, locale, words) }}<small>{{ dateWords(day.day, locale) }}</small></span>
         <span class="hours__row" role="img" :aria-label="`${dayWords(day.day, days, locale, words, 'long')} ${say(sumOf(day, measure))}`">
-          <i v-for="(hour, index) in day.hours" :key="index" :data-at="`${at}:${index}`" :class="{ 'is-later': at === days.length - 1 && index > nowHour, 'is-now': at === days.length - 1 && index === nowHour }" :style="{ background: `var(--nk-heat-${depths[at]![index]})` }"><b v-if="star && star.day === day.day && star.hour === index" class="nk-star hours__peak" /></i>
+          <i v-for="(hour, index) in day.hours" :key="index" :data-at="`${at}:${index}`" :class="{ 'is-later': at === days.length - 1 && index > nowHour, 'is-now': at === days.length - 1 && index === nowHour, 'is-hot': hot?.day === at && hot.hour === index }" :style="{ background: `var(--nk-heat-${depths[at]![index]})` }"><b v-if="star && star.day === day.day && star.hour === index" class="nk-star hours__peak" /></i>
         </span>
         <span class="hours__sum" :class="{ 'is-none': !sumOf(day, measure) }">{{ sumOf(day, measure) ? say(sumOf(day, measure)) : '' }}</span>
       </template>
@@ -42,6 +42,7 @@ const depths = computed(() => depthsOf(props.days, measure.value))
 const nowHour = computed(() => new Date(now.value * 1000).getHours())
 const say = (amount: number) => (measure.value === 'requests' ? requestWords(amount, locale.value, words) : amountWords(amount, locale.value))
 const hot = ref<{ day: number; hour: number } | null>(null)
+const newest = () => ({ day: props.days.length - 1, hour: nowHour.value })
 /** One line for all squares: how much in the one that is pointed at, or in all of them. */
 const said = computed(() => {
   if (props.hint) return props.hint
@@ -54,6 +55,15 @@ const said = computed(() => {
 function point(event: PointerEvent) {
   const at = (event.target as HTMLElement).dataset?.at?.split(':').map(Number)
   if (at) hot.value = { day: at[0]!, hour: at[1]! }
+}
+const STEPS: Record<string, readonly [day: number, hour: number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }
+/** With the keys, from square to square. */
+function step(event: KeyboardEvent) {
+  const by = STEPS[event.key]
+  if (!by) return
+  event.preventDefault()
+  const from = hot.value ?? newest()
+  hot.value = { day: Math.min(props.days.length - 1, Math.max(0, from.day + by[0])), hour: Math.min(23, Math.max(0, from.hour + by[1])) }
 }
 </script>
 
@@ -69,14 +79,14 @@ function point(event: PointerEvent) {
 .hours__key i { width: 12px; height: 12px; border-radius: 4px; }
 .hours__key i:first-of-type { margin-inline-start: 6px; }
 .hours__key i:last-of-type { margin-inline-end: 6px; }
-.hours__grid { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; align-items: center; column-gap: 18px; row-gap: 0; }
+.hours__grid { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; align-items: center; column-gap: 18px; row-gap: 0; border-radius: var(--nk-r-ctl); }
 .hours__day { display: inline-flex; align-items: baseline; gap: 8px; color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); white-space: nowrap; }
 .hours__day small { color: var(--nk-ink-2); font: var(--nk-type-value); font-size: var(--nk-fs-xs); letter-spacing: 0; }
 .hours__day.is-hot { color: var(--nk-primary-ink); }
 .hours__row { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); }
 /* The squares touch, so that the pointer is never between two; what is seen of each is smaller. */
 .hours__row i { display: grid; place-items: center; height: var(--hour-h, 32px); border: 2px solid transparent; border-radius: 9px; background-clip: padding-box !important; }
-.hours__row i:hover { border-color: var(--nk-ink-2); }
+.hours__row i.is-hot { border-color: var(--nk-ink-2); }
 .hours__row i.is-later { opacity: .45; }
 .hours__row i.is-now { box-shadow: inset 0 0 0 1.5px var(--nk-primary); }
 .hours__peak { width: 14px; height: 14px; color: var(--nk-surface-solid); pointer-events: none; }

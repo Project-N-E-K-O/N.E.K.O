@@ -26,6 +26,8 @@ const closed = ref(kept().closed)
 const over = ref(false)
 /** Which of the quiet lines are open: as the user left them, in every conversation, until the window is closed. */
 export const opened = reactive({ changes: false, helpers: false, made: false, usage: false })
+/** Up to which row the user has seen what each familiar handed over: to have read the conversation is not to have looked at that. */
+export const looked = reactive(new Map<string, number>())
 function keep() {
   try {
     localStorage.setItem(KEY, JSON.stringify({ width: width.value, closed: closed.value }))
