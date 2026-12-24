@@ -81,6 +81,7 @@
 三点说明：
 
 - 「能不能分叉」不单加一位，仍然读 `owns_transcript`：分叉靠宿主复制记录，记录不在宿主手里就不能（`delegation.py:1389`、`forks_beside.py:417,1429` 已经这样写）。
+- `tried`（2026-12-24 加）：在真机上试没试过。没试过的，`asks_before` 只是照它的文档填的，界面写「还没试过」，不写它会先问。
 - `asks_before` 是如实告知，不是开关。dsh 靠守卫插件做到每个工具都问，所以是 `every_tool`。
 - 内置的能力表要补一个 `has_transcript`（查 `transcript.jsonl` 在不在）。现在只有它没有这个探测，所以 `types.py:1034-1035` 得按名字单写一支。
 

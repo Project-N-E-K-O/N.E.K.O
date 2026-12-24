@@ -99,6 +99,12 @@ class RuntimeUnavailable(RuntimeError):
 # Why a session cannot be worked on for the account it works with in its runtime. Another
 # runtime does not take such a session over by itself: it is for the user to see to the account.
 ACCOUNT_REFUSALS: frozenset[str] = frozenset({"account_needs_login", "account_gone", "account_quota"})
+# Why a session the user began in another program cannot be gone on with (design ``08``, section 7):
+# its program has it no more, or takes none up, or has it open just now, or lets nobody else go on with
+# it; the folder it was in is not there.
+OUTSIDE_REFUSALS: frozenset[str] = frozenset(
+    {"outside_gone", "outside_not_taken_up", "outside_folder_gone", "outside_in_use", "outside_only_read"}
+)
 # Why a runtime that was asked for by name could not take a session, as a page says it
 # (``journal-contract.md`` 3.6): those of ``RUNTIME_REFUSALS``; that its program could not be
 # started, is too old, does not say how old it is, runs on a Node too old for it, or is busy
@@ -106,7 +112,7 @@ ACCOUNT_REFUSALS: frozenset[str] = frozenset({"account_needs_login", "account_go
 REFUSAL_CODES: frozenset[str] = frozenset(
     {
         *RUNTIME_REFUSALS, *ACCOUNT_REFUSALS, "runtime_not_started", "runtime_too_old", "runtime_version_unknown",
-        "runtime_node_too_old", "runtime_busy",
+        "runtime_node_too_old", "runtime_busy", *OUTSIDE_REFUSALS,
     }
 )
 

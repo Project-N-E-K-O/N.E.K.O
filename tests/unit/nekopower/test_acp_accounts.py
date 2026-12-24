@@ -18,11 +18,12 @@ FAKE = Path(__file__).with_name("fake_acp.py")
 @pytest.mark.parametrize("kind", CATALOG, ids=lambda kind: kind.id)
 def test_every_kind_is_pointed_at_a_directory_by_the_variable_it_is_known_by(kind) -> None:
     ways = ways_of(kind.id)
-    assert ways is not None and kind.config_home in ways.home
+    # (Nothing points Antigravity at another directory: it has the user's own sign-in, and no account besides.)
+    assert ways is not None and (kind.config_home in ways.home if kind.config_home else not ways.home)
     # A variable that is set for the account is not among those taken away for it.
     assert not set(ways.home) & set(ways.overrides)
     if ways.subscription == "many":
-        assert ways.sign_in
+        assert ways.sign_in or ways.sign_in_then
 
 
 def test_what_the_user_set_for_all_programs_does_not_go_before_the_account(tmp_path: Path) -> None:

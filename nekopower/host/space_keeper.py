@@ -1260,6 +1260,16 @@ class SpaceKeeper:
             events = await self._events(commission_id)
             if any(event.type == "review" for event in events):
                 return "already"
+            if await self._ledger.run(lambda conn: conn.execute(
+                "SELECT 1 FROM sessions WHERE id = ? AND kind = 'outside'", (commission.session_id,)
+            ).fetchone()) is not None:
+                # What the user does in a session of another program is theirs: no model is asked about it,
+                # and nothing of it is kept for the task agents to go by.
+
+                async def theirs() -> dict[str, Any]:
+                    return {"status": "skipped", "reason": "outside"}
+
+                return await self._conclude(commission, theirs)
             # The task agents it started are part of it: what they did
             # counts as its work and is told in its review.
             children = {

@@ -1,6 +1,6 @@
 <template>
   <div class="agency" :class="{ 'agency--strip': strip, 'is-dragging': dragging }" :style="{ '--rail-w': `${strip ? STRIP : width}px` }">
-    <SessionRail ref="rail" :current="current" :strip="strip" :at-usage="route.name === 'AgencyUsage'" @usage="router.push({ name: 'AgencyUsage' })" @home="router.push({ name: 'Agency' })" @open="open" @summon="summon" @console="toConsole()" />
+    <SessionRail ref="rail" :current="current" :strip="strip" :elsewhere="route.name === 'AgencyElsewhere'" :at-usage="route.name === 'AgencyUsage'" @elsewhere="router.push({ name: 'AgencyElsewhere' })" @usage="router.push({ name: 'AgencyUsage' })" @home="router.push({ name: 'Agency' })" @open="open" @summon="summon" @console="toConsole()" />
     <!-- The edge between the two can be moved. -->
     <div
       v-if="!strip" class="agency__edge" role="separator" aria-orientation="vertical" tabindex="0" :aria-label="t('shell.resize')"
@@ -14,7 +14,7 @@
       <!-- One screen gives way to another by its opacity alone, the old one gone before the new one comes. -->
       <router-view v-slot="{ Component, route: shown }">
         <Transition name="agency-swap" mode="out-in">
-          <component :is="Component" :key="shown.fullPath" class="agency__screen" v-on="shown.name === 'Agency' ? { summon, open } : shown.name === 'AgencyUsage' ? { open } : {}" />
+          <component :is="Component" :key="shown.fullPath" class="agency__screen" v-on="shown.name === 'Agency' ? { summon, open } : shown.name === 'AgencyUsage' || shown.name === 'AgencyElsewhere' ? { open } : {}" />
         </Transition>
       </router-view>
     </main>
@@ -33,6 +33,7 @@ import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
 import SessionHead from './components/SessionHead.vue'
 import SessionRail from './components/SessionRail.vue'
 import type { SessionRow } from './journal/types'
+import { sessionOf, useOutsideStore } from './outside/store'
 import { useAgencyStore } from './store'
 import { provideWords } from './words'
 
@@ -49,14 +50,20 @@ const router = useRouter()
 rememberAsks()
 
 const current = computed(() => (route.name === 'AgencySession' ? String(route.params.session) : null))
-const row = computed(() => (current.value ? store.rowOf(current.value) : null))
+const others = useOutsideStore()
+const row = computed(() => {
+  if (!current.value) return null
+  const theirs = others.rowOf(current.value)
+  return store.rowOf(current.value) ?? (theirs ? sessionOf(theirs, t('outside.untitled')) : null)
+})
 watch(current, (session) => store.show(session), { immediate: true, flush: 'sync' })
-watchEffect(() => { document.title = `${row.value?.name ?? t(route.name === 'AgencyUsage' ? 'board.usage.title' : 'title')} - ${tt('app.titleSuffix')}` })
+watchEffect(() => { document.title = `${row.value?.name ?? t(route.name === 'AgencyUsage' ? 'board.usage.title' : route.name === 'AgencyElsewhere' ? 'outside.title' : 'title')} - ${tt('app.titleSuffix')}` })
 
 const open = (session: string) => void router.push({ name: 'AgencySession', params: { session } })
 /** The console has a window of its own as well: this one stays where it is. */
 function toConsole(of?: SessionRow | null) {
-  const to = of ? { path: '/familiars/space', query: { project: of.project ?? undefined, familiar: of.id, view: 'talk' } } : { path: '/' }
+  // (One of another program is a member of no project: there it is among those that belong to none.)
+  const to = of ? { path: '/familiars/space', query: { project: of.outside ? undefined : of.project ?? undefined, familiar: of.id, view: 'talk' } } : { path: '/' }
   window.open(router.resolve(to).href, 'neko_plugin_dashboard')
 }
 const asked = ref(false)
