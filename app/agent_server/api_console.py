@@ -1299,9 +1299,9 @@ def build_console_router(
             before, found = now, await read()
             now = await epoch() if elsewhere(session) else before
             if now == before:
-                break
-        # (Written anew each time: told as it was before, it is read anew with the next answer.)
-        return {"epoch": before, **found}
+                return {"epoch": before, **found}
+        # Written anew each time it was read: which of them this is of cannot be told.
+        raise _refuse(503, "journal_changing")
 
     async def without_elsewhere(host: Any, note: Any) -> Any:
         """What a page on another computer is told of a note: nothing of what the user has in other programs, also of one gone on with here."""

@@ -306,8 +306,9 @@ class OutsideRecords:
                     if gone.foreign_id in told or account not in gone.accounts:
                         continue
                     # By when it was changed in this one: that another has a later copy is no reason for this to tell of it.
-                    at = gone.times.get(account, gone.updated_at)
-                    if since is not None and at is not None and at < since:
+                    at = gone.times.get(account, gone.updated_at if len(gone.accounts) == 1 else None)
+                    if since is not None and (at < since if at is not None else len(gone.accounts) > 1):
+                        # (Or it is not known when, and only that it was in some of them: it may be older than was asked for.)
                         continue
                     changed = True
                     others = [name for name in gone.accounts if name != account]

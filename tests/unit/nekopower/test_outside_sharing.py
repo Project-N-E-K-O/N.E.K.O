@@ -331,3 +331,22 @@ def test_two_of_one_size_that_differ_are_both_kept(tmp_path):
     done = share(own, home, ("projects",))
     assert done.differing == ["s.jsonl"] and (own / "projects" / "s.jsonl").read_text(encoding="utf-8") == "1\na\n"
     assert (home / "projects.before-sharing" / "s.jsonl").read_text(encoding="utf-8") == "1\nb\n"
+
+
+def test_what_is_written_to_a_copy_the_moment_it_is_there_is_not_taken_for_the_copy(tmp_path, monkeypatch):
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(home / "projects" / "s.jsonl", "1\n")
+    real, times = sharing.os.replace, []
+
+    def replaced(one, other):
+        real(one, other)
+        times.append(other)
+        if len(times) == 1:
+            with open(other, "a", encoding="utf-8") as file:
+                file.write("theirs\n")
+
+    monkeypatch.setattr(sharing.os, "replace", replaced)
+    share(own, home, ("projects",))
+    assert (own / "projects" / "s.jsonl").read_text(encoding="utf-8") == "1\ntheirs\n" and len(times) == 1

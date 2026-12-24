@@ -1468,6 +1468,27 @@ async def test_a_later_copy_in_another_account_is_no_reason_for_this_one_to_tell
     assert (await _old_one(host)).missing_since is not None
 
 
+async def test_where_it_is_not_known_when_an_account_changed_its_copy_that_is_left_to_it(there):  # noqa: F811
+    host, _client, _driver, theirs = there
+    records, now = host.outside.records, time.time()
+    theirs.put("one", "a")
+    for account in ("acct-a", "acct-b"):
+        await records.put("fake", account, [theirs.rows["one"]], whole=True, since=None, archived=True, projects={})
+    # As a ledger has it that was written before that was noted of each.
+    held = await _old_one(host)
+    await records.note(held.id, times="{}")
+    await records.put("fake", "acct-a", [], whole=True, since=now - 30 * 86400, archived=True, projects={})
+    held = await _old_one(host)
+    assert (held.account, held.accounts) == ("acct-a", ("acct-a", "acct-b"))
+    # Asked for all there is, it would have been told of.
+    await records.put("fake", "acct-a", [], whole=True, since=None, archived=True, projects={})
+    assert (await _old_one(host)).accounts == ("acct-b",)
+    # In one account alone it is that one's time.
+    await records.note(held.id, times="{}")
+    await records.put("fake", "acct-b", [], whole=True, since=now - 30 * 86400, archived=True, projects={})
+    assert (await _old_one(host)).missing_since is not None
+
+
 async def test_the_whole_name_the_user_gives_is_taken_though_it_is_called_that_there_already(there, tmp_path):  # noqa: F811
     host, client, _driver, theirs, session = await gone_on(there, tmp_path)
     theirs.abilities = replace(theirs.abilities, renames=True)
@@ -1567,6 +1588,27 @@ async def test_a_page_is_told_what_is_written_with_how_often_it_was(there, monke
         monkeypatch.setattr(host.journal, name, meanwhile)
         answer = (await client.get(f"/console/sessions/{session}/{path}", headers=HEADERS)).json()
         assert answer["epoch"] == (await host.outside.records.get(session)).epoch and len(times) == 2
+
+
+@pytest.mark.parametrize("path", ["journal/outline", "journal", "journal?since=0"])
+async def test_one_that_is_written_anew_each_time_it_is_read_is_to_be_asked_for_again(there, monkeypatch, path):  # noqa: F811
+    host, client, _driver, theirs = there
+    theirs.put("one", "a")
+    session = (await listed(host))["sessions"][0]["id"]
+    await host.outside.open(session)
+    records, times = host.outside.records, []
+    real = records.get
+
+    async def another(outside_id: str) -> Any:
+        times.append(outside_id)
+        held = await real(outside_id)
+        return replace(held, epoch=len(times))
+
+    monkeypatch.setattr(records, "get", another)
+    answer = await client.get(f"/console/sessions/{session}/{path}", headers=HEADERS)
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (503, "journal_changing")
+    monkeypatch.setattr(records, "get", real)
+    assert (await client.get(f"/console/sessions/{session}/{path}", headers=HEADERS)).status_code == 200
 
 
 async def test_a_page_on_another_computer_is_told_nothing_of_one_gone_on_with(there, tmp_path, monkeypatch):  # noqa: F811
