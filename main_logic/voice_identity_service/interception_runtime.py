@@ -450,6 +450,9 @@ class PrewireInterceptionRuntime(ActiveSessionInterceptionRuntime):
                     end = await asyncio.wait_for(self._gate.finish_stream(self._stream), timeout=math.inf)
                     if self._closed:
                         raise InterceptionRuntimeError("runtime_closed_while_finishing")
+                    # finish()'s timer can be late, and no later step would
+                    # notice that the last settlement ended past the deadline.
+                    self._finish_remaining()
                     if isinstance(end, PrewireEndEvent):
                         break
                     if not isinstance(end, PrewireGatePlan) or not end.events:

@@ -10,6 +10,7 @@ from main_logic.voice_identity_service import interception_runtime
 from main_logic.voice_identity_service.interception_runtime import PrewireInterceptionFactory
 from main_logic.voice_identity_service.prewire_gate.contracts import PrewireDecisionState
 from main_logic.voice_identity_service.prewire_gate.decision import CalibratedIdentityEvidence, CalibratedIdentityOutcome
+from main_logic.voice_identity_service.prewire_gate.gate import PrewireEndEvent
 from main_logic.voice_identity_service.prewire_gate.ledger import PrewireIntervalLedger, PrewireTransitionError
 from main_logic.voice_identity_service.prewire_gate.scheduler import ScorerCapabilities
 from main_logic.voice_input.interception import InterceptionDecision
@@ -219,6 +220,49 @@ async def test_finish_reports_a_deadline_that_expired_before_the_flush(monkeypat
     finally:
         worker.released.set()
         await asyncio.gather(task, return_exceptions=True)
+        await runtime.close()
+
+
+class _ExtractsOnFlush(_Tse):
+    """Hold every chunk until flush, so finish() is what releases the audio."""
+
+    def __init__(self):
+        super().__init__()
+        self.held = []
+
+    async def push(self, pcm, *, start_sample):
+        self.held.extend(await super().push(pcm, start_sample=start_sample))
+        return []
+
+    async def flush(self):
+        return self.held
+
+
+@pytest.mark.asyncio
+async def test_finish_withholds_audio_when_the_last_settlement_ends_after_the_deadline(monkeypatch):
+    # The settlement starts in time and ends after the deadline, but before
+    # finish()'s late timer. Nothing awaits after it except retirement.
+    runtime, jump, _ = _finish_deadline_rig(monkeypatch, _ExtractsOnFlush(), stall=1.0)
+    settle, ended = runtime._gate.finish_stream, []
+
+    async def settle_late(stream):
+        end = await settle(stream)
+        if isinstance(end, PrewireEndEvent):
+            ended.append(end)
+            jump(_FINISH_TIMEOUT_S - 0.5)
+            for _ in range(50):
+                await asyncio.sleep(0)
+        return end
+
+    monkeypatch.setattr(runtime._gate, "finish_stream", settle_late)
+    try:
+        assert not (await _feed(runtime, 2000)).pcm16
+        result = await asyncio.wait_for(runtime.finish(), timeout=60)
+        assert ended
+        assert result.decision is InterceptionDecision.UNAVAILABLE
+        assert result.reason == "finish_deadline_expired"
+        assert not result.pcm16 and not result.events
+    finally:
         await runtime.close()
 
 
