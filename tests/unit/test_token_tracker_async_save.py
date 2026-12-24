@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.support.loop_waits import wait_until
+
 
 @pytest.fixture
 def tracker_factory(tmp_path, monkeypatch):
@@ -171,9 +173,7 @@ async def test_cancelled_wait_does_not_cancel_a_queued_save(tracker_factory, mon
     monkeypatch.setattr(tracker, "submit_save", submit)
     task = asyncio.create_task(tracker.asave(report_timeout=1))
     try:
-        async with asyncio.timeout(2):
-            while not submitted:
-                await asyncio.sleep(0)
+        await wait_until(lambda: submitted, 2, poll=0)
         task.cancel("stop waiting")
         with pytest.raises(asyncio.CancelledError, match="stop waiting"):
             await task
@@ -806,9 +806,7 @@ async def test_periodic_save_loop_retries_pending_dir_sync_and_unread_queue_whil
     tracker._save_interval = 0.01
     tracker.start_periodic_save()
     try:
-        async with asyncio.timeout(2):
-            while tracker._storage_dir_sync_pending:
-                await asyncio.sleep(0.01)
+        await wait_until(lambda: not tracker._storage_dir_sync_pending, 2)
         await asyncio.sleep(0.05)
     finally:
         if tracker._save_task is not None:

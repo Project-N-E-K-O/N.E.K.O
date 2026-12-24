@@ -20,6 +20,8 @@ from main_logic.asr_client.endpointing.smart_turn_audio_evidence import (
     create_smart_turn_audio_evidence_recorder,
 )
 
+from tests.support.loop_waits import WaitBudget
+
 
 def _complete_record_count(index_path: Path) -> int:
     # Accept only complete, flushed JSON lines: the writer opens, writes, then flushes;
@@ -984,9 +986,9 @@ async def test_audio_evidence_reclaims_closed_history_when_skipping_oversized_tu
             probability=0.9,
             threshold=0.5,
         )
-        deadline = time.monotonic() + 5.0
+        budget = WaitBudget(5.0)
         while _complete_record_count(active_sibling._run_dir / "index.jsonl") < 1:
-            if time.monotonic() >= deadline:
+            if budget.spent():
                 raise AssertionError("Timed out waiting for active sibling initial turn")
             await asyncio.sleep(0.01)
 
@@ -1116,9 +1118,9 @@ async def test_audio_evidence_rollback_preserves_index_for_undeletable_older_wav
             probability=0.9,
             threshold=0.5,
         )
-        deadline = time.monotonic() + 5.0
+        budget = WaitBudget(5.0)
         while _complete_record_count(recorder._run_dir / "index.jsonl") < 1:
-            if time.monotonic() >= deadline:
+            if budget.spent():
                 raise AssertionError("Timed out waiting for turn 1 index write")
             await asyncio.sleep(0.01)
 
@@ -1179,9 +1181,9 @@ async def test_audio_evidence_budget_remeasures_total_before_deleting_current_wa
             probability=0.9,
             threshold=0.5,
         )
-        deadline = time.monotonic() + 5.0
+        budget = WaitBudget(5.0)
         while _complete_record_count(recorder._run_dir / "index.jsonl") < 1:
-            if time.monotonic() >= deadline:
+            if budget.spent():
                 raise AssertionError("Timed out waiting for turn 1")
             await asyncio.sleep(0.01)
 

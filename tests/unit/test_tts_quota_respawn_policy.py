@@ -20,6 +20,8 @@ from main_logic.core._shared import (
     TTS_RESPAWN_DELAY_SECONDS,
 )
 
+from tests.support.loop_waits import WaitBudget
+
 
 @pytest.fixture(autouse=True)
 def _no_telemetry(monkeypatch):
@@ -77,9 +79,8 @@ def _free_quota_error():
 
 
 async def _wait_for(predicate, timeout=2.0):
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    while loop.time() < deadline:
+    budget = WaitBudget(timeout)
+    while not budget.spent():
         if predicate():
             return True
         await asyncio.sleep(0.005)

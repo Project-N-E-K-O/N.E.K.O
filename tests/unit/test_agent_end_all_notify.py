@@ -21,6 +21,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests.support.loop_waits import WaitBudget
+
 
 class _Desktop:
     """Stands in for ``nekopower.builtin.desktop.Desktop``: only what end_all touches."""
@@ -240,8 +242,8 @@ def test_end_all_kills_a_browser_that_does_not_close_in_the_time_it_has(srv, mon
         assert result["success"] is True
         assert closing == ["asked", "given up"] and desktop.released == 1
         # Killed, off the event loop.
-        deadline = asyncio.get_running_loop().time() + 5.0
-        while not killed_in and asyncio.get_running_loop().time() < deadline:
+        budget = WaitBudget(5.0)
+        while not killed_in and not budget.spent():
             await asyncio.sleep(0.01)
         assert len(killed_in) == 1 and killed_in[0] is not threading.current_thread()
 

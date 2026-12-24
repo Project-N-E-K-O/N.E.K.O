@@ -13,6 +13,8 @@ from main_logic.voice_identity_service.process_startup import (
     start_owned_process,
 )
 
+from tests.support.loop_waits import wait_until
+
 pytestmark = pytest.mark.runtime
 
 
@@ -119,9 +121,7 @@ async def test_blocked_startup_returns_owner_and_retires_after_waiter_cancel(
             await error.retirement_task
     finally:
         release.set()
-    async with asyncio.timeout(2):
-        while not error.retirement_owner.confirmed_stopped:
-            await asyncio.sleep(0.01)
+    await wait_until(lambda: error.retirement_owner.confirmed_stopped, 2)
     assert stopped.is_set() is (not startup_fails)
     assert closed.is_set() is (not startup_fails)
 
@@ -240,9 +240,7 @@ async def test_failed_retirement_retains_child_until_physical_stop(
             with pytest.raises(asyncio.CancelledError):
                 await owner.retirement_task
         allow_stop.set()
-        async with asyncio.timeout(2):
-            while not owner.confirmed_stopped:
-                await asyncio.sleep(0.01)
+        await wait_until(lambda: owner.confirmed_stopped, 2)
         assert not process.alive and process.closed and pipe_closed.is_set()
         if not cancel_waiter:
             await asyncio.wait_for(owner.retirement_task, 1)
@@ -250,9 +248,7 @@ async def test_failed_retirement_retains_child_until_physical_stop(
         release_start.set()
         allow_stop.set()
         if owner is not None:
-            async with asyncio.timeout(2):
-                while not owner.confirmed_stopped:
-                    await asyncio.sleep(0.01)
+            await wait_until(lambda: owner.confirmed_stopped, 2)
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

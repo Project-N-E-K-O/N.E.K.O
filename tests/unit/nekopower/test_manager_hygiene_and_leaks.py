@@ -33,6 +33,7 @@ from nekopower.host.service import NekoPowerHost
 from nekopower.host.task_agents.types import _Session
 from nekopower.runtime.protocol import ModelConfig
 from nekopower.runtime.session import TaskAgentSession
+from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
@@ -317,8 +318,8 @@ async def test_governance_budget_change_immediately_starts_queued_commissions(ho
     await asyncio.wait_for(first_started.wait(), timeout=5.0)
     r2 = await host.dispatch("SECOND-TASK queued", lanlan_name="Lan", lang="en")
     # Wait until r2 is visibly queued because limit is 1.
-    deadline = time.monotonic() + 5.0
-    while r2.commission_id not in host.task_agents.queued and time.monotonic() < deadline:
+    budget = WaitBudget(5.0)
+    while r2.commission_id not in host.task_agents.queued and not budget.spent():
         await asyncio.sleep(0.02)
     assert r2.commission_id in host.task_agents.queued
     assert not second_started.is_set()

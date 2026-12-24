@@ -1,15 +1,17 @@
-"""The shared event-loop wait survives a frozen machine and still gives up."""
+"""The shared polling waits survive a frozen machine and still give up."""
 
 import asyncio
+import threading
 import time
 
 import pytest
 
-from tests.support.loop_waits import wait_until
+from tests.support.loop_waits import WaitBudget, wait_until
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = pytest.mark.unit
 
 
+@pytest.mark.asyncio
 async def test_a_frozen_loop_does_not_spend_the_whole_wait():
     met = []
 
@@ -27,6 +29,37 @@ async def test_a_frozen_loop_does_not_spend_the_whole_wait():
     await task
 
 
-async def test_a_condition_never_met_still_fails():
+@pytest.mark.asyncio
+@pytest.mark.parametrize("poll", [0, 0.002])
+async def test_a_condition_never_met_still_fails(poll):
     with pytest.raises(AssertionError, match="condition not reached"):
-        await wait_until(lambda: False, timeout=0.05)
+        await wait_until(lambda: False, timeout=0.05, poll=poll)
+
+
+@pytest.mark.asyncio
+async def test_a_wait_does_not_use_a_replaced_sleep(monkeypatch):
+    async def never(_seconds):
+        await asyncio.Event().wait()
+
+    met = []
+    asyncio.get_running_loop().call_later(0.02, met.append, True)
+    monkeypatch.setattr(asyncio, "sleep", never)
+    await wait_until(lambda: met)
+
+
+def test_a_frozen_round_of_a_thread_poll_is_charged_as_one_round():
+    met = threading.Event()
+    budget = WaitBudget(0.3)
+    time.sleep(0.4)  # A stall: by the wall clock the wait is over already.
+    threading.Timer(0.02, met.set).start()
+    while not met.is_set():
+        assert not budget.spent()
+        time.sleep(0.005)
+
+
+def test_a_budget_runs_out_in_about_the_time_it_was_given():
+    budget = WaitBudget(0.15)
+    began = time.monotonic()
+    while not budget.spent():
+        time.sleep(0.005)
+    assert 0.1 <= time.monotonic() - began

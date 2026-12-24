@@ -38,6 +38,8 @@ from main_routers.visit_router import credentials as cr
 from main_routers.visit_router import runtime as rtm
 from main_routers.visit_router.session_pool import VisitSession
 
+from tests.support.loop_waits import WaitBudget
+
 NOW = 1_800_000_000.0
 KID = "kt2026"
 VISIT_ID = "AbCdEfGhIjKlMnOpQrStUv"
@@ -517,10 +519,9 @@ async def settle(rounds: int = 30) -> None:
 
 async def wait_for(pred: Callable[[], bool], timeout: float = 5.0, step: float = 0.01) -> None:
     """Wait (real time, bounded) until ``pred()``; fails the test on timeout."""
-    loop = asyncio.get_running_loop()
-    end = loop.time() + timeout
+    budget = WaitBudget(timeout)
     while not pred():
-        if loop.time() > end:
+        if budget.spent():
             raise AssertionError("condition not reached in time")
         await asyncio.sleep(step)
 

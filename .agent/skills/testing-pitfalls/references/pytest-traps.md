@@ -43,6 +43,7 @@
 - 要把并发方精确送进某个窗口，可以用 `Event` 的子类，在 `clear()` / `set()` 里卡住。
 - 「协程让出控制权之前状态是否已经更新」要在 `asyncio.to_thread` 的边界上观测。在 worker 里观测，两种实现都能过。
 - 断言「读不被写阻塞」：让 worker 持锁卡住，主线程的读必须立刻返回。
+- ⚠️ 轮询等一个条件成立时，不要拿墙上时钟比时限（`while time.monotonic() < deadline`、`asyncio.timeout(n)` 里套循环）。CI 机器会整体停住几秒，醒来时时限已过，正要让条件成立的任务还没轮到，用例就误判失败。用 `tests/support/loop_waits.py`：事件循环里的简单条件用 `await wait_until(条件, 秒数)`；循环体更复杂、条件要 `await`、或者在线程里用 `time.sleep` 轮询时，用 `budget = WaitBudget(秒数)`，每轮问一次 `budget.spent()`。本来就要量真实时间的窗口（「0.3 秒内不该发生」）仍用真实时钟。
 - ⚠️ `time.monotonic()` 在 Windows 上粒度约 15 毫秒，「先取 t0、做点事、再取 t1」经常得到 `t0 == t1`。用时间戳区分先后的判据必须另有一条不依赖时钟的硬判据（例如单调递增的代号）。
 - 测试桩里 `raise AssertionError` 表示「不该被调用」时，如果产品代码用 `try/except` 包着那个调用点，异常会被吞成默认值，和「没调用」分不开。改用计数断言。
 - 夹具里故意吞 `CancelledError` 的 handler，释放动作必须写在 `finally` 里。否则断言一失败，事件循环拆除时它继续吞，用例变成挂起，CI 上表现为超时而不是失败。

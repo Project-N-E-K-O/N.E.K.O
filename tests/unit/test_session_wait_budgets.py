@@ -8,6 +8,7 @@ import pytest
 from main_logic import core as core_module
 from main_logic.core import lifecycle, session_lifecycle
 from main_logic.core.tts_records import MAX_LIVE_TTS_RUNTIMES
+from tests.support.loop_waits import wait_until
 from tests.unit.session_handoff_harness import ProviderClient, drain_manager, make_full_manager
 from tests.unit.test_session_handoff_lifecycle import make_manager
 
@@ -86,9 +87,11 @@ async def test_runtime_fallback_real_elapsed_deadline(monkeypatch, expired, occu
         assert (loop.time() > original_deadline) == expired
         current = manager._tts_runtime
         current.response_queue.put(('__error__', 'controlled provider failure'))
-        async with asyncio.timeout(3):
-            while current.fallback_task is None and not manager.tts_handler_task.done() and not replaced.is_set():
-                await asyncio.sleep(0)
+        await wait_until(
+            lambda: current.fallback_task is not None or manager.tts_handler_task.done() or replaced.is_set(),
+            3,
+            poll=0,
+        )
         release_old.set()
         try:
             await asyncio.wait_for(replaced.wait(), 2)
@@ -110,9 +113,7 @@ async def test_end_timeout_retains_owned_cleanup_and_never_reports_unsafe_succes
         await manager.lock.acquire()
     ending = asyncio.create_task(manager.end_session(by_server=True))
     try:
-        async with asyncio.timeout(2):
-            while not manager._session_retirements:
-                await asyncio.sleep(0)
+        await wait_until(lambda: manager._session_retirements, 2, poll=0)
         retirement = manager._session_retirements[-1]
         if safe:
             await asyncio.wait_for(client.close_entered.wait(), 2)
@@ -217,10 +218,11 @@ async def test_full_audio_to_text_start(monkeypatch, slow_worker, delayed_config
             monkeypatch.setattr(manager._config_manager, 'aget_core_config', controlled_config_read)
         handoff = asyncio.create_task(manager._rebuild_offline_session_for_text_input('text'))
         tasks.append(handoff)
-        async with asyncio.timeout(3):
-            while not manager._session_retirements:
-                await asyncio.sleep(0)
-            await manager._session_retirements[-1].handoff_safe.wait()
+        await wait_until(
+            lambda: manager._session_retirements and manager._session_retirements[-1].handoff_safe.is_set(),
+            3,
+            poll=0,
+        )
         assert client.closed.is_set()
         assert runtime.retired and runtime.thread.is_alive()
         assert manager._live_tts_runtime_count() == 1

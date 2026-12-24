@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.chat_sync_writer_fixture import isolated_chat_sync_writer  # noqa: F401
+from tests.support.loop_waits import WaitBudget
 
 from memory.recent_sync import RecentMemoryAdapter
 from services.chat_sync.ledger import ChatDomain
@@ -973,8 +974,8 @@ Path(sys.argv[3]).touch()
         process = subprocess.Popen([sys.executable, '-c', child, str(path), str(ready), str(done)],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         processes.append(process)
-        deadline = time.monotonic() + 5
-        while not ready.exists() and time.monotonic() < deadline:
+        budget = WaitBudget(5)
+        while not ready.exists() and not budget.spent():
             time.sleep(0.01)
         assert ready.exists(), 'separate writer did not start'
         time.sleep(0.15)

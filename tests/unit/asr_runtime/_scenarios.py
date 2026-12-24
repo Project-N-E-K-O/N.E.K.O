@@ -1,4 +1,3 @@
-import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from main_logic.asr_client.lifecycle import VoiceLifecycleState
@@ -12,6 +11,7 @@ from tests.support.asr_fakes import (
 from tests.support.core_asr_harness import (
     _ReadyDetector,
 )
+from tests.support.loop_waits import wait_until
 
 
 async def _start_runtime_with_callback_candidates(
@@ -84,10 +84,8 @@ async def _wait_for_activation_output(
     expected_count: int,
 ) -> None:
     try:
-        async with asyncio.timeout(1.0):
-            while call_count() < expected_count:
-                await asyncio.sleep(0)
-    except TimeoutError as exc:
+        await wait_until(lambda: call_count() >= expected_count, 1.0, poll=0)
+    except AssertionError as exc:
         raise AssertionError(
             "activation replay did not drain: "
             f"expected {expected_count}, received {call_count()}"

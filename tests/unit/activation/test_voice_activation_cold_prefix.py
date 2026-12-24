@@ -16,12 +16,11 @@ from main_logic.voice_input.activation import ActivationState
 from main_logic.voice_turn.contracts import SpeechActivityEvent
 from tests.support.asr_fakes import _Runtime, _selection, CoordinatorState
 from tests.support.activation_harness import _Clock, _Factory
+from tests.support.loop_waits import wait_until
 
 
 async def _until(predicate):
-    async with asyncio.timeout(3):
-        while not predicate():
-            await asyncio.sleep(0.001)
+    await wait_until(predicate, 3)
 
 
 class _Vad:
