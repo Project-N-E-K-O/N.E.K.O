@@ -445,6 +445,27 @@ describe('with which sign-in, before that is settled', () => {
     expect(at('accounts-unread')).toBeNull()
     expect((at('summon-take') as HTMLButtonElement).disabled).toBe(false)
   })
+  it('it is said where they cannot be read again and again while one is signed in to, and no more once they can', async () => {
+    vi.useFakeTimers()
+    const there = { accounts: [structuredClone(ACCOUNTS.codex![0]!), { ...structuredClone(ACCOUNTS.codex![1]!), state: 'signing_in' as const }], default: 'own' }
+    vi.mocked(listAccounts).mockResolvedValue(there)
+    router.query = { kind: 'codex' }
+    show(SummonScreen)
+    await settle()
+    vi.mocked(listAccounts).mockRejectedValue({ response: { status: 502 } })
+    // One that did not come is made up for by the next.
+    await vi.advanceTimersByTimeAsync(2100)
+    await settle()
+    expect(at('accounts-unread')).toBeNull()
+    await vi.advanceTimersByTimeAsync(4100)
+    await settle()
+    expect(at('accounts-unread')).not.toBeNull()
+    expect(document.querySelectorAll('.accounts__row')).toHaveLength(2)
+    vi.mocked(listAccounts).mockResolvedValue(there)
+    await vi.advanceTimersByTimeAsync(2100)
+    await settle()
+    expect(at('accounts-unread')).toBeNull()
+  })
   it('a kind that has none is held up by nothing', async () => {
     vi.mocked(listAccounts).mockRejectedValue({ response: { status: 502 } })
     show(SummonScreen)

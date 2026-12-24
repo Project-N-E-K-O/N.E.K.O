@@ -80,6 +80,8 @@ export function windowWords(meter: Meter, { n }: Pick<Words, 'n'>): string {
   return !hours ? meter.label : hours < 24 ? n('kinds.account.windowHours', hours) : n('kinds.account.windowDays', Math.round(hours / 24))
 }
 const SIGNING_MS = 2000
+/** So many readings in a row that came to nothing are said; one is made up for by the next, a moment later. */
+const MISSES = 3
 /** Read again with every other kind that is looked at, and every other moment while the user signs in to one: that is done in another window. */
 export function useAccounts(kind: Ref<string | null>) {
   const accounts = ref<KindAccount[]>([])
@@ -96,6 +98,7 @@ export function useAccounts(kind: Ref<string | null>) {
   // What was asked for before a change says nothing of it; nor does an answer that comes after a later one, as when one kind is looked at, another, and the first again.
   let changes = 0
   let asked = 0
+  let missed = 0
   async function read() {
     clearTimeout(later)
     const name = kind.value
@@ -105,11 +108,12 @@ export function useAccounts(kind: Ref<string | null>) {
     // One that is given none says so: that is an answer.
     const answer = await listAccounts(name).catch((error) => (consoleErrorCode(error) === 'accounts_none' ? { accounts: [], default: null } : null))
     if (gone || mine !== asked) return
+    missed = answer ? 0 : missed + 1
     if (answer && before === changes) {
       last.value = answer.default
       accounts.value = answer.accounts
       standing.value = 'there'
-    } else if (!answer && standing.value === 'reading') standing.value = 'failed'
+    } else if (!answer && (standing.value === 'reading' || missed >= MISSES)) standing.value = 'failed'
     wait()
   }
   function wait() {
