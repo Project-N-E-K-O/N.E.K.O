@@ -44,8 +44,8 @@ export interface TaskView {
   files: FileChange[]
   /** What was changed in each file, piece by piece, the oldest first. */
   patches: Map<string, string[]>
-  made: Artifact[]
-  /** The row the latest of that came with; 0 where there is none. */
+  made: readonly Artifact[]
+  /** The row of the report that came with; 0 where nothing was handed over. */
   madeAt: number
 }
 
@@ -127,7 +127,8 @@ function boundOf(turn: TurnHold): readonly (JournalEntry | Bounds)[] {
   const entries = turn.entries.value
   return outline && !entries.some((entry) => entry.type === 'turn') ? [{ type: 'turn', at: outline.at, ended_at: outline.ended_at }, ...entries] : entries
 }
-export function taskOf(journal: Journal, commission: string): TaskView | null {
+/** `made`: what it handed over (`useMade`). */
+export function taskOf(journal: Journal, commission: string, made: readonly Artifact[] = []): TaskView | null {
   const turns = turnsOf(journal, commission)
   if (!turns.length) return null
   const entries: JournalEntry[] = turns.flatMap((turn) => turn.entries.value)
@@ -147,10 +148,14 @@ export function taskOf(journal: Journal, commission: string): TaskView | null {
     to: last.endedAt,
     files: filesOf(entries),
     patches,
-    // Also what it handed over along the way, which the end of a turn does not list.
-    made: entries.flatMap((entry) => (entry.type === 'report' ? entry.artifacts : [])),
-    madeAt: Math.max(0, ...entries.flatMap((entry) => (entry.type === 'report' && entry.artifacts.length ? [entry.cursor] : []))),
+    made,
+    madeAt: made.length ? handedOverAt(entries) : 0,
   }
+}
+/** Where it said that it was done, or, of one that did not yet, where it last said anything of it. */
+function handedOverAt(entries: readonly JournalEntry[]): number {
+  const reports = entries.filter((entry) => entry.type === 'report')
+  return (reports.filter((report) => report.status === 'done').pop() ?? reports.pop())?.cursor ?? 0
 }
 /** Lines added and taken away in all of them; null where that is not known of any. */
 export function linesOf(files: readonly FileChange[]): { added: number; deleted: number } | null {

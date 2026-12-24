@@ -1,6 +1,6 @@
 <template>
   <div class="cpanel">
-    <SessionTrees v-if="row.unlanded" :row="row" />
+    <SessionTrees :row="row" />
     <ul v-if="files.length > 1" class="cpanel__list">
       <li v-for="file in files" :key="file.path"><button type="button" class="cpanel__jump" @click="jump(file.path)"><NekoIcon :icon="iconFile" class="cpanel__icon" /><span class="cpanel__path">{{ file.path }}</span><FileLines :file="file" /></button></li>
     </ul>

@@ -311,6 +311,7 @@ const messages: AgencyMessages = {
       dropped: '나중에 뺐어요',
       agreed: '당신이 동의한 계획',
       asked: '맡긴 일',
+      unmerged: '아직 합치지 않음',
       noPatch: '볼 수 있는 변경 내용이 없어요',
       unread: '이 파일의 변경 내용을 읽지 못했어요',
       cut: '변경이 길어서 앞부분만 남아 있어요',

@@ -311,6 +311,7 @@ const messages: AgencyMessages = {
       dropped: 'あとで外しました',
       agreed: 'あなたが承認した計画',
       asked: '頼んだこと',
+      unmerged: 'まだ取り込み前',
       noPatch: '表示できる変更内容がありません',
       unread: 'このファイルの変更を読めませんでした',
       cut: '変更が長いため、はじめの部分だけ残っています',

@@ -67,6 +67,7 @@ import { useMeter } from './board/meter'
 import { OVERVIEW, PANEL, looked, opened, useOverview } from './board/overview'
 import OverviewBar from './board/OverviewBar.vue'
 import SmallNumbers from './board/SmallNumbers.vue'
+import { useMade } from './board/made'
 import { readTask, taskOf } from './board/task'
 import type { Place } from './board/task'
 import AskCard from './components/AskCard.vue'
@@ -224,9 +225,10 @@ const meter = useMeter(session, () => journal, () => row.value)
 const overview = useOverview()
 const panel = ref<'task' | 'changes' | 'made' | null>(null)
 const PANEL_W = `clamp(${PANEL.narrowest}px, 100% - ${PANEL.talk}px, ${PANEL.widest}px)`
-const task = computed(() => (journal && commission.value ? taskOf(journal, commission.value) : null))
 /** Nothing was asked of it yet: there is nothing to show beside the conversation either. */
 const place = computed(() => (row.value?.commission && !row.value.archived ? overview.place.value : 'off'))
+const made = useMade(() => row.value, () => place.value !== 'off')
+const task = computed(() => (journal && commission.value ? taskOf(journal, commission.value, made.value) : null))
 watchEffect(() => { if (journal && commission.value && place.value !== 'off') readTask(journal, commission.value) })
 /** What it handed over and the user has not seen: begun with how far they had read when they first came here, before being here moves that. */
 watch(row, (now) => { if (now && !looked.has(session)) looked.set(session, now.read_cursor) }, { immediate: true, flush: 'sync' })

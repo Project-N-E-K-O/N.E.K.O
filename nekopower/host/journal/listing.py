@@ -37,6 +37,8 @@ from typing import Any
 # told by ``unlanded`` (``board.STATES``).
 _STATE: dict[str, str] = {"landing": "working", "resolving": "working", "held": "idle", "unlanded": "idle"}
 _UNLANDED: frozenset[str] = frozenset({"held", "unlanded"})
+# A git worktree that is still there for the user to see to: also one they keep, and one that waits for its pull request.
+_TREE_LEFT: frozenset[str] = frozenset({"held", "unlanded", "kept", "pr_open"})
 _ROW_STATES: frozenset[str] = frozenset({"waiting_user", "working", "compacting", "idle", "asleep"})
 
 
@@ -117,6 +119,7 @@ def _row(card: dict[str, Any], project: str | None, marks: dict[str, Any], stand
         "unread": bool(standing.get("unread")),
         "last_failed": bool(standing.get("last_failed")),
         "unlanded": state in _UNLANDED,
+        "has_tree": (card.get("tree") or {}).get("state") in _TREE_LEFT,
         "archived": archived,
         "last_active_at": card.get("last_active_at") or 0,
         "doing": card.get("doing") or standing.get("said") or "",

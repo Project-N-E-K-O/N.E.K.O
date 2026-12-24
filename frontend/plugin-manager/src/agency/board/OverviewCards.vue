@@ -10,9 +10,10 @@
 
     <!-- One card, for what it is at. What came of it is one line each, and a card once it is opened. -->
     <div class="cards__quiet">
-      <QuietPart v-if="task?.files.length" v-model:open="opened.changes" :icon="iconDiff" :title="t('board.overview.changes')" :said="n('board.overview.files', task.files.length)" data-testid="board-changes">
+      <!-- What it changed by its commands alone is known of no step: the copy it is in says that there is something. -->
+      <QuietPart v-if="task && (task.files.length || row.has_tree)" v-model:open="opened.changes" :icon="iconDiff" :title="t('board.overview.changes')" :said="task.files.length ? n('board.overview.files', task.files.length) : t('board.overview.unmerged')" data-testid="board-changes">
         <template v-if="lines" #side><FileLines :file="{ status: 'modified', ...lines }" class="cards__lines" /></template>
-        <ul class="cards__files">
+        <ul v-if="task.files.length" class="cards__files">
           <li v-for="file in task.files.slice(0, ROOM)" :key="file.path"><NekoIcon :icon="iconFile" class="cards__icon" /><span class="cards__path" @pointerenter="titleWhenCut">{{ file.path }}</span><FileLines :file="file" /></li>
         </ul>
         <button type="button" class="cards__all" data-testid="board-changes-all" @click="emit('panel', 'changes')">{{ t('board.overview.all') }}</button>

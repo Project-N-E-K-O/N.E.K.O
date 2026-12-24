@@ -262,6 +262,36 @@ async def test_how_a_turn_goes_is_told_by_its_own_requests_and_calls(ledger):
     ]
 
 
+async def test_the_time_the_user_takes_to_answer_is_not_told_as_time_at_work(ledger):
+    began = _at(24, 13, 0)
+    await _put(
+        ledger,
+        sessions=[{"id": each, "runtime": "builtin", "context_tokens": 1000, "requests": 1} for each in ("s-a", "s-b")],
+        commissions=[
+            {"id": "a1", "session_id": "s-a", "runtime": "builtin", "status": "working"},
+            {"id": "b1", "session_id": "s-b", "runtime": "builtin", "status": "waiting_user"},
+        ],
+        rows=[
+            ("a1", began, "turn_start", {}),
+            ("a1", began, "usage", _used(100, 0, 10)),
+            # A command of 100 seconds, and a question put 20 seconds into it that is answered two hours later.
+            ("a1", began, "tool_start", {"tool_call_id": "x"}),
+            ("a1", began + 20, "tool_start", {"tool_call_id": "ask"}),
+            ("a1", began + 20, "status", {"from": "working", "to": "waiting_user"}),
+            ("a1", began + 7220, "status", {"from": "waiting_user", "to": "working"}),
+            ("a1", began + 7220, "tool_end", {"tool_call_id": "ask"}),
+            ("a1", began + 7300, "tool_end", {"tool_call_id": "x"}),
+            # It still waits.
+            ("b1", began, "turn_start", {}),
+            ("b1", began, "usage", _used(100, 0, 10)),
+            ("b1", began, "tool_start", {"tool_call_id": "ask"}),
+            ("b1", began + 5, "status", {"from": "working", "to": "waiting_user"}),
+        ],
+    )
+    board = _board(ledger)
+    assert [(await board.meter(each))["speed"]["doing_seconds"] for each in ("s-a", "s-b")] == [100.0, 5.0]
+
+
 async def test_a_turn_is_found_however_many_commissions_were_queued_since(ledger):
     began = _at(24, 15, 0)
     await _put(
@@ -396,3 +426,26 @@ async def test_what_is_used_is_counted_before_it_is_put_down_to_be_shown(tmp_pat
         assert counted == [(100, 20), (7, 3)]
     finally:
         await host.shutdown()
+
+
+async def test_a_picture_handed_over_is_on_the_record_of_the_commission_and_comes_with_the_report_that_ends_it(hosts, tmp_path):
+    from PIL import Image
+
+    async def draws() -> None:
+        [found] = await host.ledger.run(lambda conn: conn.execute("SELECT workdir FROM commissions").fetchall())
+        await asyncio.to_thread(Image.new("RGB", (4, 4)).save, Path(found["workdir"]) / "pic.png", "PNG")
+
+    llm = ScriptedLLM([
+        [call("glob", {"pattern": "*.md"}), draws, finish("tool_calls")],
+        [call("report", {"status": "ready", "summary": "drawn", "artifacts": ["pic.png"]}), finish("tool_calls")],
+    ])
+    host = _host(hosts, tmp_path, llm, Installation(), default=RUNTIME_BUILTIN)
+    done = await _over(host, await _dispatch(host, "draw me a picture"))
+    assert done.status == "done"
+    # What the overview reads (``board/made.ts``): there as soon as the commission is over.
+    [made] = (await host.commission_artifacts(done.id))["items"]
+    assert (made["name"], made["mime"], made["exists"]) == ("pic.png", "image/png", True) and made["artifact_id"]
+    # The journal says when, and not what: as new as this is what was handed over.
+    page = await host.journal.page(done.session_id, before=None, limit=80)
+    [report] = [entry for entry in page["entries"] if entry["type"] == "report"]
+    assert report["status"] == "done" and report["cursor"] > 0

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createPinia } from 'pinia'
-import { createApp, defineComponent, h, nextTick, ref } from 'vue'
+import { createApp, defineComponent, h, nextTick, reactive, ref } from 'vue'
 import type { Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18n } from '@/i18n'
@@ -8,15 +8,17 @@ import type { Journal } from '../journal/journal'
 import type { JournalEntry, PlanEntry, SessionRow } from '../journal/types'
 import { AGENCY_WORDS, provideWords } from '../words'
 import type { Words } from '../words'
-import { getCommissionDiff, getCommissionFileDiff, getFamiliarPullRequest, listWorktrees } from '@/api/console'
+import { getCommissionArtifacts, getCommissionDiff, getCommissionFileDiff, getCommissionPlan, getFamiliarPullRequest, listWorktrees } from '@/api/console'
 import ChangesPanel from './ChangesPanel.vue'
 import { getContextParts, getMeter } from './client'
 import ContextCard from './ContextCard.vue'
 import { againstBefore, brief, dayWords, depthsOf, heading, partOf } from './days'
 import HourGrid from './HourGrid.vue'
+import { useMade } from './made'
 import { useMeter } from './meter'
 import { amountWords, countWords, shareWords, standingOf, toneOf } from './numbers'
 import { paceWords } from './pace'
+import OverviewBar from './OverviewBar.vue'
 import OverviewCards from './OverviewCards.vue'
 import SessionTrees from './SessionTrees.vue'
 import { planOf, stepsShown, taskOf } from './task'
@@ -26,7 +28,7 @@ import TrendLine from './TrendLine.vue'
 import type { DailyAllowance, MeterHelper, SessionMeter, UsageCount, UsageDay, UsageOverview } from './types'
 
 vi.mock('./client', async (load) => ({ ...(await load<typeof import('./client')>()), getContextParts: vi.fn(), getMeter: vi.fn(), getRequests: vi.fn(async () => ({ requests: [], next: null })), getUsage: vi.fn() }))
-vi.mock('@/api/console', async (load) => ({ ...(await load<typeof import('@/api/console')>()), getCommissionDiff: vi.fn(), getCommissionFileDiff: vi.fn(), getFamiliarPullRequest: vi.fn(), listWorktrees: vi.fn() }))
+vi.mock('@/api/console', async (load) => ({ ...(await load<typeof import('@/api/console')>()), getCommissionDiff: vi.fn(), getCommissionFileDiff: vi.fn(), getFamiliarPullRequest: vi.fn(async () => ({ pull_request: null })), listWorktrees: vi.fn(async () => ({ worktrees: [] })), getCommissionPlan: vi.fn(), getCommissionArtifacts: vi.fn() }))
 const query = vi.hoisted(() => ({}) as { view?: string })
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => ({ query }) }))
 
@@ -309,7 +311,69 @@ describe('what it changed, file by file', () => {
   })
 })
 
+describe('the plan the user agreed to', () => {
+  const agreed = (content: string) => ({ available: true, content, truncated: false, approved_at: 5 })
+  const proposed = (content: string) => ({ ...agreed(content), approved_at: null })
+  const task = { told: 'x', steps: [], before: [], past: [], acts: 1, from: 0, to: null, files: [], patches: new Map(), made: [], madeAt: 0 } as TaskView
+  it('is shown once they agreed, never while they are asked, and as they agreed to it', async () => {
+    const at = reactive({ status: 'working', acts: 1 })
+    vi.mocked(getCommissionPlan).mockReset().mockResolvedValue({ available: false, content: '' })
+    const host = show(defineComponent({ setup: () => () => h(OverviewBar, {
+      row: { id: 's1', commission: { id: 'c1', title: 'x', status: at.status } } as SessionRow, task: { ...task, acts: at.acts }, meter: null, fresh: false, panel: 'task',
+    }) }), {})
+    const says = async (change: Partial<typeof at>, found: Awaited<ReturnType<typeof getCommissionPlan>>) => {
+      vi.mocked(getCommissionPlan).mockResolvedValue(found)
+      Object.assign(at, change)
+      await settle()
+      return host.textContent!
+    }
+    expect(await says({ status: 'waiting_user' }, proposed('first'))).not.toContain('first')
+    // Sent back, and put to them again.
+    expect(await says({ status: 'working' }, proposed('first'))).not.toContain('first')
+    expect(await says({ status: 'waiting_user' }, proposed('second'))).not.toContain('second')
+    // They agreed; that is written down only after it is at work again.
+    expect(await says({ status: 'working' }, proposed('second'))).not.toContain('second')
+    expect(await says({ acts: 2 }, agreed('second'))).toContain('second')
+    const reads = vi.mocked(getCommissionPlan).mock.calls.length
+    await says({ acts: 3 }, agreed('second'))
+    expect(getCommissionPlan).toHaveBeenCalledTimes(reads)
+  })
+})
+
+describe('what it handed over', () => {
+  it('is read from the record of the commission, anew when that ends, and is as new as the report it came with', async () => {
+    const row = reactive({ commission: { id: 'c1', status: 'working' } }) as unknown as SessionRow
+    vi.mocked(getCommissionArtifacts).mockReset().mockResolvedValue({ items: [] })
+    let made!: ReturnType<typeof useMade>
+    show(defineComponent({ setup: () => { made = useMade(() => row, () => true); return () => null } }), {})
+    await settle()
+    expect(made.value).toEqual([])
+    vi.mocked(getCommissionArtifacts).mockResolvedValue({ items: [{ artifact_id: 'a0-1', name: 'pic.png', mime: 'image/png', size_bytes: 9, exists: true }, { artifact_id: 'a1-2', name: 'gone.png', mime: 'image/png', exists: false }] })
+    row.commission!.status = 'done'
+    await settle()
+    expect(made.value).toEqual([{ id: 'a0-1', name: 'pic.png', mime: 'image/png', bytes: 9 }])
+    // The journal's own reports name nothing.
+    const report = (cursor: number, status: string) => ({ id: `r${cursor}`, type: 'report', turn: 'u1', at: 1, cursor, status, text: '', artifacts: [] }) as unknown as JournalEntry
+    const journal = { turns: { value: [{ id: 'u1', outline: { value: { commission: 'c1' } }, entries: { value: [turn('u1', 0, 9), report(3, 'progress'), report(7, 'done'), report(8, 'progress')] }, loaded: { value: true }, view: { value: { briefs: [], at: 0, endedAt: 9 } } }] } } as unknown as Journal
+    expect([taskOf(journal, 'c1', made.value)!, taskOf(journal, 'c1')!].map((task) => [task.made.length, task.madeAt])).toEqual([[1, 7], [0, 0]])
+  })
+})
+
 describe('what it left in a copy of its own', () => {
+  it('leads to the changes, though no file of it is known, and stays there while its pull request is open', async () => {
+    const words = AGENCY_WORDS['zh-CN'].board.overview
+    const task = { told: 'x', steps: [], before: [], past: [], acts: 1, from: 0, to: 60, files: [], patches: new Map(), made: [], madeAt: 0 } as TaskView
+    const cards = (has_tree: boolean) => show(OverviewCards, { row: { id: 's1', has_tree, commission: { id: 'c1', title: 'x' } }, task, meter: null, planned: false, fresh: false })
+    expect(cards(true).querySelector('[data-testid="board-changes"] .quiet__said')!.textContent).toBe(words.unmerged)
+    unmount!()
+    expect(cards(false).querySelector('[data-testid="board-changes"]')).toBeNull()
+    unmount!()
+    vi.mocked(getCommissionDiff).mockResolvedValue({ available: false, files: [] })
+    vi.mocked(getFamiliarPullRequest).mockResolvedValue({ pull_request: { number: 7, url: 'https://x.test/7', state: 'open' } } as unknown as Awaited<ReturnType<typeof getFamiliarPullRequest>>)
+    const host = show(ChangesPanel, { row: { id: 's1', project: 'p', unlanded: false, has_tree: true }, commission: 'c1', task })
+    await settle()
+    expect(host.querySelector('[data-testid="familiar-pull-request"]')!.textContent).toContain('7')
+  })
   it('says that its pull request could not be read, and reads it again when asked to', async () => {
     vi.mocked(listWorktrees).mockResolvedValue({ worktrees: [] } as unknown as Awaited<ReturnType<typeof listWorktrees>>)
     vi.mocked(getFamiliarPullRequest).mockRejectedValueOnce(new Error('down')).mockResolvedValue({ pull_request: null } as Awaited<ReturnType<typeof getFamiliarPullRequest>>)

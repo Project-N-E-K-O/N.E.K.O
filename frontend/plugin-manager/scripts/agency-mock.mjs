@@ -346,6 +346,11 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     }
     if (commission && commission[2] === 'plan') return json({ available: false, content: '' })
     if (commission && commission[2] === 'diff') return json({ available: false, reason: 'no_worktree_baseline', files: [] })
+    if (commission && commission[2] === 'artifacts') {
+      const told = state.journals.get(holding(commission[1])?.id) ?? []
+      const items = told.filter((each) => each.type === 'report').flatMap((each) => each.artifacts)
+      return json({ items: items.map((item) => ({ artifact_id: item.id, name: item.name, mime: item.mime, size_bytes: item.bytes, caption: '', exists: true, preview_url: null })) })
+    }
     if (path.includes('/artifacts/')) {
       response.writeHead(200, { 'content-type': 'image/webp', 'cache-control': 'no-store' })
       createReadStream(resolve(HERE, '../src/assets/agency/yui-chibi.webp')).pipe(response)

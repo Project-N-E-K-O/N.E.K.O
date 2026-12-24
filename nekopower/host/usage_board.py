@@ -413,11 +413,14 @@ def _latest_turn(conn: sqlite3.Connection, session_id: str, now: float) -> dict[
     waits: list[float] = []
     under_way: dict[str, float] = {}
     spans: list[tuple[float, float]] = []
+    # While it waits for the user, whatever it waits in: that is not its own time.
+    waits_since: float | None = None
+    asked: list[tuple[float, float]] = []
     over: float | None = None
     for row in conn.execute(
-        "SELECT ts, type, CASE WHEN type = 'usage' THEN payload "
-        "WHEN json_valid(payload) THEN json_extract(payload, '$.tool_call_id') END AS said FROM events "
-        "WHERE commission_id = ? AND seq > ? AND type IN ('usage', 'tool_start', 'tool_end', 'ended') ORDER BY seq",
+        "SELECT ts, type, CASE WHEN type = 'usage' THEN payload WHEN NOT json_valid(payload) THEN NULL "
+        "WHEN type = 'status' THEN json_extract(payload, '$.to') ELSE json_extract(payload, '$.tool_call_id') END AS said FROM events "
+        "WHERE commission_id = ? AND seq > ? AND type IN ('usage', 'tool_start', 'tool_end', 'status', 'ended') ORDER BY seq",
         (began["commission_id"], began["seq"]),
     ):
         at = float(row["ts"])
@@ -432,18 +435,24 @@ def _latest_turn(conn: sqlite3.Connection, session_id: str, now: float) -> dict[
                 written += _whole(used.get("output"))
                 if isinstance(used.get("first_output_ms"), int):
                     waits.append(used["first_output_ms"])
+        elif row["type"] == "status":
+            if waits_since is not None:
+                asked.append((waits_since, at))
+            waits_since = at if row["said"] == "waiting_user" else None
         elif row["type"] == "tool_start":
             under_way[str(row["said"] or "")] = at
         elif (since := under_way.pop(str(row["said"] or ""), None)) is not None:
             spans.append((since, at))
     # Still at them, or left at them when the turn ended.
     spans.extend((since, over if over is not None else now) for since in under_way.values())
+    if waits_since is not None:
+        asked.append((waits_since, over if over is not None else now))
     if seconds > 0:
         rate = _rate(written, seconds)
         told["rate"] = {"rate": rate, "written": int(written), "seconds": round(seconds, 1)} if rate is not None else None
         told["thinking_seconds"] = round(seconds, 1)
     told["first_output_avg_ms"] = int(sum(waits) / len(waits)) if waits else None
-    told["doing_seconds"] = round(_covered(spans), 1)
+    told["doing_seconds"] = round(_covered([*spans, *asked]) - _covered(asked), 1)
     return told
 
 

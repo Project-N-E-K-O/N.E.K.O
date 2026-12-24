@@ -319,6 +319,7 @@ const messages = {
       dropped: 'dropped later',
       agreed: 'The plan you agreed to',
       asked: 'What was asked',
+      unmerged: 'not merged yet',
       noPatch: 'There is nothing of the change to show',
       unread: 'The change of this file could not be read',
       cut: 'A long change: only the beginning of it was kept',

@@ -313,6 +313,7 @@ const messages: AgencyMessages = {
       dropped: 'se quitó después',
       agreed: 'El plan que aprobaste',
       asked: 'Lo que se pidió',
+      unmerged: 'sin fusionar',
       noPatch: 'No hay contenido del cambio que mostrar',
       unread: 'No se pudo leer el cambio de este archivo',
       cut: 'El cambio es largo: solo se guardó el principio',

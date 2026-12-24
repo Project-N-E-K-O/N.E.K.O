@@ -6,7 +6,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, shallowRef } from 'vue'
+import { ref, shallowRef, watch } from 'vue'
 import { getFamiliarPullRequest, listWorktrees } from '@/api/console'
 import type { Worktree, WorktreePullRequest } from '@/api/console'
 import FamiliarPullRequest from '@/components/power/space/FamiliarPullRequest.vue'
@@ -28,7 +28,7 @@ async function read() {
   failed.value = request.status === 'rejected'
   loading.value = false
 }
-onMounted(read)
+watch(() => props.row.has_tree, read, { immediate: true })
 </script>
 
 <style scoped>

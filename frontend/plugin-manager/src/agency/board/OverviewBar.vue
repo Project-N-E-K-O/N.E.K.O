@@ -53,14 +53,24 @@ function back() {
 }
 /** The plan the user agreed to, where there was one. */
 const plan = ref('')
-watch(commission, async (now, before) => {
+/** One was put to the user, and is not agreed to as far as is known: that is written down a moment after they answered, so it is looked at again with whatever it does next. */
+const proposed = ref(false)
+let asked = 0
+watch(commission, (now, before) => {
   // Another thing in hand: what was opened of the last one is over.
   if (before) panel.value = null
   plan.value = ''
-  if (!now) return
+  proposed.value = false
+}, { flush: 'sync' })
+watch(() => [commission.value, props.row.commission?.status, proposed.value && props.task?.acts].join('|'), async () => {
+  const mine = ++asked
+  if (!commission.value) return
   try {
-    const found = await getCommissionPlan(now)
-    if (found.available && commission.value === now) plan.value = found.content
+    const found = await getCommissionPlan(commission.value)
+    if (mine !== asked) return
+    const agreed = found.available && found.approved_at != null
+    plan.value = agreed ? found.content : ''
+    proposed.value = found.available && !agreed
   } catch {
     // Its own list says as much.
   }

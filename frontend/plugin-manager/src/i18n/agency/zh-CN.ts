@@ -311,6 +311,7 @@ const messages: AgencyMessages = {
       dropped: '后来去掉了',
       agreed: '你点过头的计划',
       asked: '交代的事',
+      unmerged: '还没合回',
       noPatch: '没有可以看的改动内容',
       unread: '没读到这个文件的改动',
       cut: '改动太长，只留了前面一段',
