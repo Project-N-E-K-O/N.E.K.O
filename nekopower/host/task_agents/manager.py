@@ -306,6 +306,9 @@ class TaskAgentManager(
         # What became of rows that wait to be written so (``_write_settled``): of each its state, why, and
         # the session that has it.
         self._settles: dict[int, tuple[str, str, str | None]] = {}
+        # What a commission's task agent reported done while more was to be said to it, and nobody was told yet, as
+        # the ledger has it (``commissions.reported``): told with how the commission ends (``_end``).
+        self._reported: dict[str, dict[str, Any]] = {}
         # How many results of task agents it started a commission is still to be told that could not be put on record yet.
         self._results_to_come: collections.Counter[str] = collections.Counter()
         # And how often a row was turned away in all, where it does not say so yet.

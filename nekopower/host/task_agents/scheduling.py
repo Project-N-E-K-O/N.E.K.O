@@ -1097,6 +1097,7 @@ class SchedulingMixin:
                 # and it could not be put back among the queued with its session (``_ask_beside``).
                 # It is the session's it starts in.
                 commission = await self._ledger.update(commission_id, session_id=session.session_id) or commission
+            self._reported_before(commission)
             kept = await self._ledger.get_session(session.session_id)
             if kept is None:
                 raise RuntimeError("the session of the commission is not on record")

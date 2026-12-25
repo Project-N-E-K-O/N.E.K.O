@@ -406,6 +406,7 @@ class CommissionsMixin:
             origin_trust_tier="T0",
             pr_delivery_requested=0,
             pr_auto_allowed=0,
+            reported="",
             usage_refused=0,
             **{name: 0 for name in _USAGE_COLUMNS},
         )

@@ -457,8 +457,6 @@ class _Session:
     # nothing.
     given: list[Given] = field(default_factory=list)
     held_end: dict[str, Any] | None = None
-    # What it reported done while more was to be said to it: told with how that ends (``_reported_too_soon``).
-    reported: dict[str, Any] | None = None
     # Counts what was sent to it, refused or not: every text goes under a number of its own.
     serial: int = 0
     # The word to wrap up, where the task agent that started it sent it that (``_graceful_wind_up``).

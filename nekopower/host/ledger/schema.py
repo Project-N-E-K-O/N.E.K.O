@@ -281,7 +281,8 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # other programs are listed (``outside_sessions``, ``nekopower.host.outside_records``), and what
 # was read of them is in ``events`` under ``outside:``; nothing of an earlier ledger is rewritten. 25: what is to be said to a
 # task agent is on record until it has it (``to_tell``); what was said to the commissions of an
-# earlier ledger that are not over is given its rows.)
+# earlier ledger that are not over is given its rows. So is what it reported done and nobody was told
+# (``commissions.reported``), and that it asked for a pull request (``worktrees.pr_asked``).)
 _SCHEMA_VERSION = 25
 # The first version in which what is to be said to a task agent is on record until it has it
 # (``to_tell``): what was said in a ledger of an earlier one is given its rows from ``events``.
@@ -564,6 +565,7 @@ CREATE TABLE IF NOT EXISTS worktrees (
     pr_optional INTEGER NOT NULL DEFAULT 0,
     pr_auto_repair INTEGER NOT NULL DEFAULT 0,
     pr_last_auto_repair_head TEXT NOT NULL DEFAULT '',
+    pr_asked INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -771,6 +773,9 @@ class Commission:
     # Explicit one-task choice, written at filing and kept when the task resumes.
     pr_delivery_requested: int = 0
     pr_auto_allowed: int = 0
+    # What its task agent reported done while more was to be said to it, and nobody was told yet (JSON,
+    # ``nekopower.runtime.reported``): told with how it ends, in whichever session, and by whichever host process.
+    reported: str = ""
 
     @property
     def active(self) -> bool:
@@ -822,6 +827,7 @@ _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("origin_trust_tier", "TEXT NOT NULL DEFAULT 'T0'"),
     ("pr_delivery_requested", "INTEGER NOT NULL DEFAULT 0"),
     ("pr_auto_allowed", "INTEGER NOT NULL DEFAULT 0"),
+    ("reported", "TEXT NOT NULL DEFAULT ''"),
 )
 # What is counted of the model requests, with a commission and with a session.
 _USAGE_COLUMNS: tuple[str, ...] = ("requests", "tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write")
@@ -1874,6 +1880,9 @@ class Tree:
     pr_optional: int = 0
     pr_auto_repair: int = 0
     pr_last_auto_repair_head: str = ""
+    # One that might have been landed either way (``pr_optional``), and is to be by a pull request since a report that
+    # its task agent is done asked for one: until another report says otherwise.
+    pr_asked: int = 0
 
     def pr_target(self) -> dict[str, str] | None:
         """Return the destination fixed for this worktree when it was made."""
@@ -1918,7 +1927,7 @@ _TREE_UPDATABLE: frozenset[str] = frozenset(
     {
         "session_id", "commission_id", "repo_root", "path", "workdir", "token", "state", "rounds", "checks",
         "conflicts", "reason", "pr_remote", "pr_base_branch", "pr_repository", "pr_url", "pr_optional",
-        "pr_auto_repair", "pr_last_auto_repair_head",
+        "pr_auto_repair", "pr_last_auto_repair_head", "pr_asked",
     }
 )
 
@@ -2244,7 +2253,8 @@ class SchemaLifecycleMixin:
                                             ("pr_optional", "INTEGER NOT NULL DEFAULT 0"),
                                             ("pr_url", "TEXT NOT NULL DEFAULT ''"),
                                             ("pr_auto_repair", "INTEGER NOT NULL DEFAULT 0"),
-                                            ("pr_last_auto_repair_head", "TEXT NOT NULL DEFAULT ''"))),
+                                            ("pr_last_auto_repair_head", "TEXT NOT NULL DEFAULT ''"),
+                                            ("pr_asked", "INTEGER NOT NULL DEFAULT 0"))),
                              ("cron_jobs", (("revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("schedule_revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("claim_token", "TEXT"))),

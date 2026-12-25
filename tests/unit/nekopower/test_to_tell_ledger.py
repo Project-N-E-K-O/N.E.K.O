@@ -167,6 +167,7 @@ def test_what_was_said_goes_wherever_the_events_that_show_it_go():
 
 @pytest.mark.parametrize("taken_too", [False, True], ids=["handed-over", "back-from-a-copy"])
 async def test_a_commission_goes_to_another_session_with_what_that_one_is_to_be_told(ledger, taken_too):
+    taken_too = ("said", "answer", "redirect", "note") if taken_too else ()
     commission = await _commission(ledger)
     was_in = commission.session_id
     await ledger.transition(commission.id, "working")
@@ -201,6 +202,69 @@ async def test_a_commission_goes_to_another_session_with_what_that_one_is_to_be_
     assert [item.type for item in await ledger.events(commission.id)].count("moved") == 2
 
 
+# What stands of a sentence as its commission leaves a session (design 02, 10.1), and whether the next is told it: handed
+# over to another; back from a copy, which wrote down what it found; and back from one that wrote nothing down.
+_STANDS = {
+    "waits": (("said", "redirect", "answer", "note", "child", "asked", "host"), "waiting", (True, True, True)),
+    "was turned away": (("said", "child"), "refused", (True, True, True)),
+    "is had by the one it leaves": (("said", "redirect", "answer", "note"), "taken", (False, True, True)),
+    "was acted on there": (("said", "note"), "acted", (False, True, True)),
+    "is in what that one found": (("child", "asked", "host"), "taken", (False, False, True)),
+    "is had by the one it goes to": (("said", "answer", "note", "child"), "main", (False, False, False)),
+    "was taken back": (("said", "redirect"), "void", (False, False, False)),
+}
+
+
+@pytest.mark.parametrize("goes", ["handed-over", "back", "back-with-nothing"])
+async def test_what_the_next_session_is_told_of_what_was_said_to_a_commission(ledger, goes: str):
+    from nekopower.host.task_agents.untold import TOLD_AGAIN, TOLD_AGAIN_WITH_NOTHING_FOUND
+
+    way = ["handed-over", "back", "back-with-nothing"].index(goes)
+    commission = await _commission(ledger)
+    main = commission.session_id
+    copy = (await ledger.create_session(lanlan_name="Lan", kind="fork", forked_from=main, name="a-copy")).id
+    await ledger.transition(commission.id, "working")
+    await ledger.update(commission.id, session_id=copy)
+    told, settled, refused = [], {}, {}
+    for stands, (kinds, state, next_is_told) in _STANDS.items():
+        for kind in kinds:
+            row = await ledger.to_tell_add(commission.id, kind, f"{kind} that {stands}")
+            if next_is_told[way]:
+                told.append((row.kind, row.text, int(state == "refused")))
+            if state == "refused":
+                refused[row.id] = 1
+            elif state != "waiting":
+                settled[row.id] = ("taken" if state == "main" else state, "", {"main": main, "void": None}.get(state, copy))
+    await ledger.to_tell_settle(settled, refused)
+    moved = await ledger.to_tell_move(
+        commission.id, main, "how it stands", out_of=copy, taken_too=((), TOLD_AGAIN, TOLD_AGAIN_WITH_NOTHING_FOUND)[way],
+    )
+    # What it is told first, and then each in the order it was said.
+    assert [(row.kind, row.text, row.refused) for row in moved] == [("host", "how it stands", 0), *told]
+    assert [row.id for row in await ledger.to_tell_waiting(commission.id)] == [row.id for row in moved]
+    # What others handed back is kept nowhere but where it is still to be said.
+    assert [(text, state) for kind, text, state in _rows(ledger.path, "kind", "text", "state")
+            if kind in ("child", "asked", "host") and text and state != "waiting"] == []
+
+
+@pytest.mark.parametrize("came_to", ["not-known", "nothing"])
+async def test_an_answer_a_copy_was_given_goes_back_once_whatever_became_of_the_call(ledger, came_to: str):
+    """It is there twice: to be said to the copy should the call come to nothing, and as what the copy was answered."""
+    commission = await _commission(ledger)
+    main = commission.session_id
+    await ledger.transition(commission.id, "working")
+    await ledger.update(commission.id, session_id="a-copy")
+    await ledger.transition(commission.id, "waiting_user", pending_question=json.dumps({"kind": "questions", "id": "q1"}))
+    answer = await ledger.to_tell_answer(commission.id, "q1", "The user answered: blue")
+    await ledger.transition(commission.id, "working")
+    await ledger.to_tell_add(commission.id, "answer", "blue", has_it="a-copy", again_of=answer.id)
+    if came_to == "nothing":
+        # Said to it after all.
+        await ledger.to_tell_settle({answer.id: ("taken", "", "a-copy")})
+    moved = await ledger.to_tell_move(commission.id, main, "how it stands", out_of="a-copy", taken_too=("said", "answer"))
+    assert [row.text for row in moved] == ["how it stands", "blue"]
+
+
 async def test_a_session_is_not_told_again_what_it_took_before_there_was_a_copy(ledger):
     """The commission went on in a copy, and comes back: of what was said to it, only the copy's part is new there. Twice, too."""
     commission = await _commission(ledger)
@@ -213,7 +277,7 @@ async def test_a_session_is_not_told_again_what_it_took_before_there_was_a_copy(
         await ledger.update(commission.id, session_id=copy)
         there = await ledger.to_tell_add(commission.id, "said", text)
         await ledger.to_tell_settle({there.id: ("taken", "", copy)})
-        moved = await ledger.to_tell_move(commission.id, main, f"found in {copy}", out_of=copy, taken_too=True)
+        moved = await ledger.to_tell_move(commission.id, main, f"found in {copy}", out_of=copy, taken_too=("said",))
         heard.append([row.text for row in moved])
         await ledger.to_tell_settle({row.id: ("taken", "", main) for row in moved})
     assert heard == [["found in a-copy", "keep the logo"], ["found in another-copy", "mind the margins"]]

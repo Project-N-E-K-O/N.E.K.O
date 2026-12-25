@@ -46,6 +46,10 @@ if TYPE_CHECKING:
 # How often a session is sent the same thing at the most. Turned away, it is sent once more before
 # the commission is done there; turned away again, it is not sent forever.
 SENT_AT_MOST = 2
+# Of what a copy took, what the session it goes back to is told as well, which heard none of it: what was said there.
+# What a task agent handed back is in what the copy found; but where the copy wrote nothing down, that is told, too.
+TOLD_AGAIN = ("said", "answer", "redirect", "note")
+TOLD_AGAIN_WITH_NOTHING_FOUND = (*TOLD_AGAIN, "asked", "child", "host")
 
 
 @dataclass(slots=True, eq=False)

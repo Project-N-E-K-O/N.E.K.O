@@ -261,24 +261,23 @@ async def _rows(world: World, commission_id: str, *columns: str) -> list[tuple[A
 @runtimes(BUILTIN)
 async def test_a_second_report_in_the_same_words_does_not_take_the_place_of_the_first(world: World) -> None:
     agents, ends = world.host.task_agents, []
-    acts = agents._end
+    collects = agents._collect_report_media_artifacts
 
-    async def ended(commission_id: str, target: str, **values: Any) -> bool:
-        ends.append((target, values["text"], list(values["report_artifacts"])))
-        return await acts(commission_id, target, **values)
+    async def collected(commission: Any, *, text: str, explicit_paths: Any, **more: Any) -> Any:
+        ends.append((text, list(explicit_paths)))
+        return await collects(commission, text=text, explicit_paths=explicit_paths, **more)
 
-    world.monkeypatch.setattr(agents, "_end", ended)
     world.script(held())
     commission_id = await world.dispatch()
     await world.at_turn(1)
     (session,) = agents._sessions.values()
     world.monkeypatch.setattr(agents, "_more_to_say", lambda _session: True)
     first = {"type": "report", "status": "ready", "summary": FIXED, "details": "in base.html", "artifacts": ["a.png"], "given": 1}
-    assert agents._as_it_goes_on(session, first)["status"] == "progress"
+    assert (await agents._as_it_goes_on(session, first))["status"] == "progress"
     world.monkeypatch.undo()
-    world.monkeypatch.setattr(agents, "_end", ended)
+    world.monkeypatch.setattr(agents, "_collect_report_media_artifacts", collected)
     await agents._on_report(session, {"type": "report", "status": "ready", "summary": FIXED, "artifacts": ["b.png"], "given": 1})
-    assert ends == [("done", f"{FIXED}\n\n{FIXED}\nin base.html", ["a.png", "b.png"])]
+    assert ends == [(f"{FIXED}\nin base.html\n\n{FIXED}", ["a.png", "b.png"])]
     assert (await world.status(commission_id, "done")).result_summary
 
 
@@ -368,7 +367,7 @@ async def test_each_of_what_it_reported_is_told_once_whoever_kept_it(world: Worl
 async def test_what_it_reported_done_is_told_where_what_was_said_then_comes_to_nothing(world: World) -> None:
     """It fails at what the user added as it reported: they are told of that, and of what is done, with what came of it."""
     agents, said, ends = world.host.task_agents, [], []
-    acts, end = agents._on_report, agents._end
+    acts, collects = agents._on_report, agents._collect_report_media_artifacts
 
     async def told_first(session: Any, event: dict[str, Any]) -> None:
         if not said:
@@ -377,44 +376,95 @@ async def test_what_it_reported_done_is_told_where_what_was_said_then_comes_to_n
             event = {**event, "artifacts": ["footer.png"]}
         await acts(session, event)
 
-    async def ended(of: str, target: str, **values: Any) -> bool:
-        ends.append((target, list(values.get("report_artifacts") or ())))
-        return await end(of, target, **values)
+    async def collected(commission: Any, *, explicit_paths: Any, **more: Any) -> Any:
+        ends.append(list(explicit_paths))
+        return await collects(commission, explicit_paths=explicit_paths, **more)
 
     world.monkeypatch.setattr(agents, "_on_report", told_first)
-    world.monkeypatch.setattr(agents, "_end", ended)
+    world.monkeypatch.setattr(agents, "_collect_report_media_artifacts", collected)
     world.script(Turn("reports", says=FIXED), "fails")
     commission_id = await world.dispatch()
     await world.failed(commission_id)
     (told,) = [row.payload["text"] for row in await outbox(world.host, "task_result")]
     assert told.startswith(FIXED) and "stopped on an error" in told
-    assert ends == [("failed", ["footer.png"])]
+    assert ends == [["footer.png"]]
+
+
+async def _has_reported(world: World, commission_id: str) -> Any:
+    """Its session reported that it is done as more was to be said to it, which the host keeps; returns the session."""
+    session = world.host.task_agents._sessions[commission_id]
+    await world.host.task_agents._reported_too_soon(
+        session, {"status": "ready", "summary": FIXED, "details": None, "delivery": "passive", "artifacts": ["footer.png"]}
+    )
+    return session
+
+
+
+
+@pytest.fixture
+def shown(monkeypatch: Any) -> list[str]:
+    from nekopower.host.task_agents import TaskAgentManager
+
+    files: list[str] = []
+    collects = TaskAgentManager._collect_report_media_artifacts
+
+    async def collected(self: Any, commission: Any, *, explicit_paths: Any, **more: Any) -> Any:
+        files[:] = list(explicit_paths)
+        return await collects(self, commission, explicit_paths=explicit_paths, **more)
+
+    monkeypatch.setattr(TaskAgentManager, "_collect_report_media_artifacts", collected)
+    return files
+
+
+# Each way a run ends after a report the host kept back (design 02, 10.1): all of that is told with how the commission ends.
 
 
 @runtimes(BUILTIN, DSH, ACP)
-@pytest.mark.parametrize("again", [False, True], ids=["ends", "reports-again"])
-async def test_a_pull_request_it_asked_for_as_more_was_said_is_forgotten_only_by_another_report(world: World, again: bool) -> None:
-    """Landed with none asked for, its worktree would be merged, which nobody chose; and it is not opened by what was allowed before."""
-    agents, said, lands = world.host.task_agents, [], []
-    acts, land = agents._on_report, agents._lands_first
+@pytest.mark.parametrize("goes", ["its-session-closed", "the-host-gone", "the-host-cut-off"])
+async def test_what_it_reported_done_is_told_with_its_end_in_another_session(world: World, shown: list[str], goes: str) -> None:
+    world.script("asks")
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "waiting_user")
+    session = await _has_reported(world, commission_id)
+    if goes == "its-session-closed":
+        await world.host.task_agents._close_session(session)
+        await world.released()
+        world.script()
+        assert await world.host.answer(commission_id, A)
+    else:
+        await world.went_away(cleanly=goes == "the-host-gone")
+        await world.open()
+        assert (await world.host.ledger.get(commission_id)).status == "failed"
+        await world.goes_on(commission_id)
+    await world.status(commission_id, "done")
+    (row,) = [row for row in await outbox(world.host, "task_result") if FIXED in row.payload["text"]]
+    assert row.payload["text"].startswith(FIXED) and row.payload["delivery_mode"] == "passive" and shown == ["footer.png"]
+    # Once: it is told by then.
+    assert (await world.host.ledger.get(commission_id)).reported == "" and world.host.task_agents._reported == {}
 
-    async def told_first(session: Any, event: dict[str, Any]) -> None:
-        if not said:
-            said.append(A)
-            session.pr_repository, session.pr_permit = "github.com/example/project", lambda: True
-            await add(world, session.commission_id, A)
-            event = {**event, "create_pr": True}
-        await acts(session, event)
 
-    async def landed(session: Any, **values: Any) -> bool:
-        lands.append((values.get("pr_repository", ""), values.get("pr_permit")))
-        return await land(session, **values)
-
-    world.monkeypatch.setattr(agents, "_on_report", told_first)
-    world.monkeypatch.setattr(agents, "_lands_first", landed)
-    world.script(Turn("reports", says=FIXED), Turn("reports", says=BLUE) if again else "works")
-    await world.status(await world.dispatch(), "done")
-    assert lands == [("" if again else "github.com/example/project", None)]
+@runtimes(BUILTIN)
+@pytest.mark.parametrize("ends", ["refused-too-often", "interrupted", "stopped"])
+async def test_what_it_reported_done_is_told_where_the_host_ends_it_but_not_where_the_user_does(world: World, shown: list[str], ends: str) -> None:
+    agents = world.host.task_agents
+    world.script(held())
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    session = await _has_reported(world, commission_id)
+    if ends == "stopped":
+        await world.host.abort(commission_id)
+        await world.status(commission_id, "cancelled")
+        await wait_until(lambda: not agents._reported, what="it being forgotten")
+        assert [row for row in await outbox(world.host, "task_result") if FIXED in str(row.payload)] == []
+        return
+    if ends == "refused-too-often":
+        assert await agents._stuck_over_refusals(session, 3, None) == {"stop": True}
+    else:
+        await agents.interrupt(commission_id, "its runtime is started again")
+    (row,) = await outbox(world.host, "task_result")
+    assert row.payload["text"].startswith(FIXED) and row.payload["text"] != FIXED and shown == ["footer.png"]
+    # On the screen as well, ahead of why it stopped.
+    assert row.payload["ui_notice"]["prefix_text"] == FIXED
 
 
 @runtimes(BUILTIN)
@@ -486,8 +536,7 @@ async def test_what_it_reported_done_is_told_where_it_may_use_no_more(world: Wor
     world.script(held())
     commission_id = await world.dispatch()
     await world.at_turn(1)
-    (session,) = agents._sessions.values()
-    session.reported = {"status": "ready", "summary": FIXED, "details": None, "delivery": None, "artifacts": None}
+    session = await _has_reported(world, commission_id)
     session.wind_up_left = 0
     assert await agents._wind_up_step(session) == {"stop": True}
     await world.status(commission_id, "blocked")
@@ -979,9 +1028,9 @@ async def test_a_commission_stays_where_it_is_while_what_became_of_what_was_said
     with world.monkeypatch.context() as broken:
         broken.setattr(ledger, "to_tell_settle", full)
         with pytest.raises(RuntimeError):
-            await agents._moved_to(commission_id, "the-other", FOUND, out_of=is_in, tainted=False, taken_too=True)
+            await agents._moved_to(commission_id, "the-other", FOUND, out_of=is_in, tainted=False, taken_too=("said",))
     assert (await ledger.get(commission_id)).session_id == is_in
-    assert await agents._moved_to(commission_id, "the-other", FOUND, out_of=is_in, tainted=False, taken_too=True)
+    assert await agents._moved_to(commission_id, "the-other", FOUND, out_of=is_in, tainted=False, taken_too=("said",))
     assert [word.text for word in agents._untold.of(commission_id)] == [FOUND]
 
 
@@ -1239,6 +1288,15 @@ async def test_what_its_leader_had_not_taken_as_it_hands_it_over_is_said_to_the_
     as_said(led.world.heard(member), BRIEF, A, B)
 
 
+@leaders
+async def test_what_its_leader_reported_done_is_told_with_how_the_member_ends_it(led: Any) -> None:
+    await _has_reported(led.world, led.id)
+    led.world.let_go()
+    await led.world.status(led.id, "done")
+    (row,) = await outbox(led.world.host, "task_result")
+    assert row.payload["text"].startswith(FIXED) and row.payload["text"] != FIXED
+
+
 EXPORT, RENAME = "add the export", "rename the chart"
 
 
@@ -1252,7 +1310,8 @@ async def copied(request: Any, tmp_path: Path, monkeypatch: Any) -> Any:
     """A commission carried on in a copy of its session, which another one holds.
 
     The copy is about to change something, and so to hand it back; or, with
-    ``stuck``, to report that it cannot go on.
+    ``stuck``, to report that it cannot go on; or, with ``fails``, to fail
+    once it has looked at something.
     """
     held_up, let_copy = asyncio.Event(), asyncio.Event()
 
@@ -1268,6 +1327,8 @@ async def copied(request: Any, tmp_path: Path, monkeypatch: Any) -> Any:
     first = ScriptedLLM([[holds, *done("exported")]])
     second = ScriptedLLM([
         *([[waits, *done("It is in chart.py.", "blocked")]] if getattr(request, "param", "") == "stuck" else [
+            [waits, call("glob", {"pattern": "*.py"}, "call-1"), finish("tool_calls")], [RuntimeError("the service is busy")],
+        ] if getattr(request, "param", "") == "fails" else [
             [waits, call("write", {"file_path": "chart.py", "content": "x"}, "call-1"), finish("tool_calls")],
             [say("It is in chart.py."), finish()],
         ]),
@@ -1288,6 +1349,34 @@ async def copied(request: Any, tmp_path: Path, monkeypatch: Any) -> Any:
     held_up.set()
     let_copy.set()
     await made.aclose()
+
+
+async def test_what_a_copy_reported_done_is_told_with_how_it_ends_in_the_session(copied: Any) -> None:
+    await _has_reported(copied.world, copied.id)
+    copied.hands_back()
+    await copied.world.status(copied.id, "queued")
+    copied.frees()
+    await copied.world.status(copied.id, "done")
+    (told,) = [row.payload["text"] for row in await outbox(copied.world.host, "task_result") if FIXED in row.payload["text"]]
+    assert told.startswith(FIXED) and "renamed" in told
+
+
+@pytest.mark.parametrize("copied", ["fails"], indirect=True)
+@pytest.mark.parametrize("cleared", [False, True], ids=["there", "cleared"])
+async def test_all_that_a_copy_that_failed_was_told_is_told_the_session(copied: Any, cleared: bool) -> None:
+    """It wrote nothing down of it, and what was said in the copy may be gone by then."""
+    world, copy = copied.world, (await copied.world.host.ledger.get(copied.id)).session_id
+    await add(world, copied.id, A)
+    await hands_back(world, copied.id, FOUND)
+    copied.hands_back()
+    await world.status(copied.id, "failed")
+    copied.frees()
+    await world.released()
+    if cleared:
+        await world.host.ledger.mark_session_cleared(copy)
+    await add(world, copied.id, "go on")
+    await world.status(copied.id, "done")
+    as_said(conversation(copied.model)[-1:], A, FOUND, "go on")
 
 
 async def test_what_was_said_to_a_copy_is_said_to_the_session_it_comes_back_to(copied: Any) -> None:

@@ -29,7 +29,6 @@ from typing import Any
 from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
 from nekopower.host.permissions import OPEN_SESSION, USAGE_LIMIT
-from nekopower.runtime.reported import after
 from .lifecycle import RefCountFence
 from .types import (
     logger,
@@ -2086,17 +2085,14 @@ class BillingUsageMixin:
             # Before its run is stopped: what the run says as it stops
             # must not turn it into a stopped one.
             session.wound_up = True
-            # (With what it reported done before, and was not told.)
-            whole = after(session.reported, text)
             await self._end(
                 commission_id,
                 "blocked",
                 reason=_WORK_REASON if work else _USAGE_REASON,
-                text=whole["text"],
-                shown=after(session.reported, shown)["text"] if shown is not None else None,
+                text=text,
+                shown=shown,
                 ui_notice=ui_notice,
                 result_summary=self._summary(text),
-                report_artifacts=whole["artifacts"],
             )
             await self._end_what_it_started(commission_id)
         await self._close_session(session)

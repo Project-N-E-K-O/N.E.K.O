@@ -381,6 +381,12 @@ COMMISSION_CLEANUP_SPECS: tuple[CleanupSpec, ...] = (
     ),
     # -- Terminal-only: kept across failed/blocked discards because the commission may resume --
     CleanupSpec(
+        attr="_reported",
+        kind="dict",
+        scopes=frozenset({CleanupScope.COMMISSION_TERMINAL}),
+        reason="what was reported done and nobody was told, told with how the commission ends",
+    ),
+    CleanupSpec(
         attr="_tainted_commissions",
         kind="set",
         scopes=frozenset({CleanupScope.COMMISSION_TERMINAL}),

@@ -858,11 +858,12 @@ class CallbacksMixin:
         session_id = self._at_work_in(session_id)
         questions = list(payload.get("questions") or [])
         active_jobs = int(payload.get("active_jobs") or 0)
+        call_id = str(payload.get("tool_call_id") or "")
         answer = await self._ask(
             session_id,
             {"kind": "questions", "questions": questions},
             allow_unload=(active_jobs <= 0),
-            call_id=str(payload.get("tool_call_id") or ""),
+            call_id=call_id,
         )
         text = str(answer.get("text") or "")
         answers = build_answers(questions, text, answer.get("selected"))
@@ -882,11 +883,15 @@ class CallbacksMixin:
                 # The text goes back with the commission as it always did.
                 noted["said"] = shown
             try:
-                await self._ledger.to_tell_add(session_id, "answer", said, noted=("answered", noted), has_it=live.session_id)
+                # (In place of what is there to be said should the call come to nothing: another session is told it once.)
+                given = next((word.id for of, word in live.handed if of == call_id), None)
+                await self._ledger.to_tell_add(
+                    session_id, "answer", said, noted=("answered", noted), has_it=live.session_id, again_of=given,
+                )
             except Exception:  # noqa: BLE001 - the answer is the tool's all the same
                 logger.warning("noting what the user answered a copy failed", exc_info=True)
-                for call_id, word in live.handed:
-                    if call_id == str(payload.get("tool_call_id") or ""):
+                for of, word in live.handed:
+                    if of == call_id:
                         word.only_here = True
         return answers
 
@@ -1259,6 +1264,8 @@ class CallbacksMixin:
         await self._agents_still_at_work(session_id, payload)
         if payload.get("create_pr") is True:
             await self._authorize_pr_report(session_id, payload)
+        if payload.get("status") == "ready":
+            await self._note_pr_asked(session_id, payload.get("create_pr") is True)
         duty = payload.get("duty")
         if not isinstance(duty, str) or not duty.strip():
             return None
@@ -1302,6 +1309,29 @@ class CallbacksMixin:
         rules = self._permissions.current_rules(commission_id, "github_pr")
         session.pr_permit = lambda: rules() and self._tree_of.get(commission_id) == tree_id
         self._permissions.release_grant(decision.grant_id)
+
+    async def _note_pr_asked(self, session_id: str, asked: bool) -> None:
+        """Have the worktree of a commission landed by a pull request from here on where a report that it is done asks for one; either way again where a later one does not.
+
+        On record with the worktree: a commission may end otherwise than by
+        that report (with a later run that reports nothing, in another
+        session, after it failed), and is not landed some other way by that,
+        which nobody chose. The user is asked then (``REASON_PR_APPROVAL``).
+        """
+        commission_id = self._held_by.get(session_id)
+        session, tree_id = self._sessions.get(commission_id), self._tree_of.get(commission_id)
+        if session is None or not session.pr_repository or tree_id is None:
+            return
+        try:
+            if asked:
+                await self._ledger.update_tree(tree_id, still={"pr_optional": 1}, pr_optional=0, pr_asked=1)
+            else:
+                await self._ledger.update_tree(tree_id, still={"pr_asked": 1}, pr_optional=1, pr_asked=0)
+        except Exception:
+            if asked:
+                # Not known to have asked, it might be landed otherwise: it is told, and reports again.
+                raise
+            logger.warning("noting that a report asked for no pull request failed; the user is asked", exc_info=True)
 
     async def _own_duty(self, session_id: str, duty: str) -> dict[str, Any] | None:
         """Write what a session says it takes on its card; returns what its task agent is told, if anything.

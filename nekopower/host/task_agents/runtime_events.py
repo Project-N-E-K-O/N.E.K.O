@@ -726,7 +726,7 @@ class RuntimeEventsMixin:
             session.update_names[call_id] = str(event.get("tool_name") or "")
             return
         if kind == "report":
-            event = self._as_it_goes_on(session, event)
+            event = await self._as_it_goes_on(session, event)
         try:
             await self._flush(session)
             payload = self._compact(event)
@@ -1125,9 +1125,6 @@ class RuntimeEventsMixin:
         target = _REPORT_TO_STATUS.get(status)
         if target is None:
             return
-        # With what it reported done before and was not told, as more was to be said to it then.
-        whole = together(session.reported, event)
-        summary, details = str(whole.get("summary") or ""), str(whole.get("details") or "")
         text = f"{summary}\n{details}" if details else summary
         if session.carries_on_for is not None and (session.hand_back is not None or session.handing_back is not None):
             # A copy that called a tool which changes something, and reports
@@ -1139,9 +1136,10 @@ class RuntimeEventsMixin:
                 # What it wrote since it was told to write down what it found
                 # came in pieces as it was streamed: joined as it came.
                 found = "".join(session.findings).strip()
+                text = after(self._reported.get(session.commission_id), text)["text"]
                 await self._hand_back_or_later(session, said=f"{found}\n{text}".strip() if found else text)
             return
-        raw_artifacts = whole.get("artifacts")
+        raw_artifacts = event.get("artifacts")
         report_artifacts = (
             [str(item).strip() for item in raw_artifacts if isinstance(item, str) and item.strip()]
             if isinstance(raw_artifacts, list)
@@ -1158,13 +1156,13 @@ class RuntimeEventsMixin:
         if target == "done" and told_more():
             # It is not the last of it: what it is still to be told is said once this run is over, or was said just
             # now, after this was put on record as it came (``_as_it_goes_on``).
-            self._reported_too_soon(session, event)
+            await self._reported_too_soon(session, event)
             return
         if target == "done" and await self._lands_first(
             session,
             text=text,
             reason=f"the task agent reported {status}",
-            delivery=whole.get("delivery"),
+            delivery=event.get("delivery"),
             artifacts=report_artifacts,
             pr_repository=session.pr_repository if event.get("create_pr") is True else "",
             pr_permit=pr_permit,
@@ -1172,21 +1170,20 @@ class RuntimeEventsMixin:
             # Worked on in a git worktree: what it changed is landed in its
             # project's directory first, and the commission is done then, told
             # with all of this.
-            session.reported = None
             return
         ended = await self._end(
             commission_id,
             target,
             reason=f"the task agent reported {status}",
             text=text,
-            suggested_delivery=whole.get("delivery"),
+            suggested_delivery=event.get("delivery"),
             result_summary=self._summary(text),
             report_artifacts=report_artifacts,
             unless=told_more if target == "done" else None,
             hold=target == "done",
         )
         if not ended and target == "done" and told_more():
-            self._reported_too_soon(session, event)
+            await self._reported_too_soon(session, event)
 
     def _not_known_of(self, session: _Session, event: dict[str, Any]) -> bool:
         """Whether the user said something that a session was sent and did not know of as it reported this: it was on its way, or is not read yet.
@@ -1200,7 +1197,7 @@ class RuntimeEventsMixin:
             word.by_the_user and self._untold.holds(word) for given in session.given[upto:] for word in given.words
         )
 
-    def _as_it_goes_on(self, session: _Session, event: dict[str, Any]) -> dict[str, Any]:
+    async def _as_it_goes_on(self, session: _Session, event: dict[str, Any]) -> dict[str, Any]:
         """Return a report as it is put on record and acted on: one that says done, where more is to be said to the session, as a step on the way.
 
         That is what a driver makes of it itself (``done_so_far``) where it
@@ -1213,15 +1210,40 @@ class RuntimeEventsMixin:
             or not (self._more_to_say(session) or self._not_known_of(session, event))
         ):
             return event
-        self._reported_too_soon(session, event)
+        await self._reported_too_soon(session, event)
         kept = {name: event[name] for name in ("type", "session_id", "seq", "given", "artifacts") if name in event}
         return {**kept, "status": "progress", "summary": event.get("summary"), "details": event.get("details"), "done_so_far": True}
 
-    @staticmethod
-    def _reported_too_soon(session: _Session, event: dict[str, Any]) -> None:
-        """Keep what a session reported done though more is to be said to it, for how it ends: the user is told once, of all of it."""
-        report = {name: event.get(name) for name in ("status", "summary", "details", "delivery", "artifacts", "create_pr")}
-        session.reported = together(session.reported, report)
+    async def _reported_too_soon(self, session: _Session, event: dict[str, Any]) -> None:
+        """Keep what a session reported done though more is to be said to it, for how its commission ends (``_end``): the user is told once, of all of it.
+
+        With the commission, on record: it may go on in another session, or
+        under another host process. (Not that it asked for a pull request,
+        which is on record with its worktree: ``_cb_report``.)
+        """
+        commission_id = session.commission_id
+        report = {name: event.get(name) for name in ("status", "summary", "details", "delivery", "artifacts")}
+        kept = self._reported[commission_id] = together(self._reported.get(commission_id), report)
+        try:
+            await self._looked(
+                lambda: self._ledger.update(commission_id, reported=json.dumps(kept, ensure_ascii=False)),
+                what="to put on record what was reported done",
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - told all the same, unless this process ends before
+            logger.warning("putting on record what commission %s reported done failed", commission_id, exc_info=True)
+
+    def _reported_before(self, commission: Commission) -> dict[str, Any] | None:
+        """Return what was reported done of a commission and nobody was told yet, as an earlier host process may have left it on record."""
+        if commission.id not in self._reported and commission.reported:
+            try:
+                kept = json.loads(commission.reported)
+            except ValueError:
+                kept = None
+            if isinstance(kept, dict):
+                self._reported[commission.id] = kept
+        return self._reported.get(commission.id)
 
     async def _takes_its_question_back(self, session: _Session, status: str) -> None:
         """A session that stands at a question it put to the user reports its commission over: the question is taken back.
@@ -1599,9 +1621,8 @@ class RuntimeEventsMixin:
                 # closing report: its last words are what it handed over,
                 # and the commission is stuck, not done. Whatever task
                 # agents it started are not waited for.
-                told = after(session.reported, str(event.get("text") or ""), artifacts=event.get("artifacts") or ())
-                event_text, artifacts = told["text"], told["artifacts"]
-                if event_text:
+                event_text = str(event.get("text") or "")
+                if event_text.strip():
                     text, shown, ui_notice = event_text, None, None
                 else:
                     text, shown, ui_notice = await self._usage_stopped_notice(commission)
@@ -1615,7 +1636,7 @@ class RuntimeEventsMixin:
                     shown=shown,
                     ui_notice=ui_notice,
                     result_summary=self._summary(text),
-                    report_artifacts=artifacts,
+                    report_artifacts=event.get("artifacts") or (),
                 )
             elif commission.status == "working":
                 if self._run_over_in_tree(session, event):
@@ -1647,13 +1668,8 @@ class RuntimeEventsMixin:
                     # seen at the outset.
                     session.held_end = event
                     return
-                # The run ended without a closing report: its last words are the result, after what it reported
-                # done before that was not told.
-                told = after(
-                    session.reported, str(event.get("text") or ""), artifacts=event.get("artifacts") or (), delivery=event.get("delivery"),
-                    create_pr=event.get("create_pr") is True,
-                )
-                text, artifacts, delivery = told["text"], told["artifacts"], told["delivery"]
+                # The run ended without a closing report: its last words are the result.
+                text, artifacts, delivery = str(event.get("text") or ""), event.get("artifacts") or (), event.get("delivery")
 
                 def went_on() -> bool:
                     # (Or something is still to be said to it, turned away as the run went on or said as it
@@ -1662,10 +1678,10 @@ class RuntimeEventsMixin:
 
                 if not went_on() and await self._lands_first(
                     session, text=text, reason="the run completed", run_over=True, artifacts=artifacts,
-                    delivery=delivery, pr_repository=session.pr_repository if told["create_pr"] else "",
+                    delivery=delivery,
                 ):
                     # Worked on in a git worktree: done once what it changed is landed.
-                    session.idle, session.reported = True, None
+                    session.idle = True
                     return
                 # (Writing it asks the ledger once more, and again where
                 # that fails: looked at there too, for what is said to the
@@ -2119,8 +2135,6 @@ class RuntimeEventsMixin:
                 except Exception:  # noqa: BLE001 - only what is said of it: the failure is written all the same
                     # Not known whether the note waits again: nothing is said of another try.
                     logger.warning("reading whether a commission filed for a note took it failed", exc_info=True)
-        live = self._sessions.get(commission_id)
-        done_before = live.reported if live is not None else None
         own = commission is not None and self._on_own_account(commission.runtime)
         if said in ("start", "run") and detail and not free and stuck_on is None and not own:
             said = model_failure_kind(detail) or said
@@ -2171,18 +2185,15 @@ class RuntimeEventsMixin:
                     **await self._said_of_account(stuck_on), **({"at_work": True} if at_work else {}),
                 },
             )
-        # (What it reported done before that, and was not told as more was to be said to it, is told all the same.)
-        whole = after(done_before, told)
         await self._end(
             commission_id,
             "failed" if stuck_on is None else "blocked",
             reason=reason,
-            text=whole["text"],
-            shown=after(done_before, shown)["text"] if shown is not None else None,
+            text=told,
+            shown=shown,
             ui_notice=ui_notice,
             quiet=said in _QUIET_FAILURES,
             result_summary=self._summary(told),
-            report_artifacts=whole["artifacts"],
         )
 
     def _start_failed(self, session_id: str, stops_seen: int | None = None) -> bool:
@@ -2390,6 +2401,9 @@ class RuntimeEventsMixin:
         A report to her is stored in the same transaction as the status
         change, so a crash in between cannot leave a finished commission
         that is never reported. A parent task agent is told after the change.
+        Whatever it ends with, but that the user stopped it, what it reported
+        done before and nobody was told (``_reported_too_soon``) is told
+        ahead of that: here, for every way there is to end.
         ``text`` is what she, or the parent, is told; ``shown``, what the
         HUD shows instead, when that differs. ``quiet``: she is not woken
         for it but told later (passive: with the user's next turn in a text
@@ -2419,6 +2433,19 @@ class RuntimeEventsMixin:
             return False
         if unless is not None and unless():
             return False
+        kept = self._reported_before(commission)
+        if kept is not None and target != "cancelled":
+            told, before = after(kept, text, artifacts=report_artifacts, delivery=suggested_delivery), after(kept, "")["text"]
+            text, report_artifacts = told["text"], told["artifacts"]
+            if target == "done":
+                # (Not one that is stuck: that it be told quietly was wished for work that was done.)
+                suggested_delivery = told["delivery"]
+                values["result_summary"] = self._summary(text)
+            if shown is not None:
+                shown = after(kept, shown)["text"]
+            if ui_notice is not None and before:
+                prefix = "\n\n".join(part for part in (before, ui_notice.get("prefix_text")) if part)
+                ui_notice = {**ui_notice, "prefix_text": prefix, "joiner": "\n\n"}
         report = None
         media_artifacts: list[dict[str, Any]] = []
         output_hint = ""
@@ -2506,10 +2533,12 @@ class RuntimeEventsMixin:
                 archive_full_result=text if text else None,
                 archive_artifacts=media_artifacts or None,
                 preserve_archive_full_result=preserve_archive_full_result,
+                **({"reported": ""} if kept is not None else {}),
                 **values,
             )
         if not moved.applied or moved.commission is None:
             return False
+        self._reported.pop(commission_id, None)
         if moved.commission.parent_id is not None:
             await self._tell_parent(
                 moved.commission, _STATUS_TO_REPORT.get(target, target), text, child_tainted=child_tainted

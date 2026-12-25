@@ -870,12 +870,10 @@ class EndedEvent(_SessionEvent):
     # Text of the last model response of the run. With what the session said it
     # had done before, where that was told as a step only as more was waiting
     # for it, and nothing was reported since; ``artifacts`` are those of that,
-    # ``delivery`` how it wished that to be told, and ``create_pr`` that it
-    # asked for a pull request of it.
+    # and ``delivery`` how it wished that to be told.
     text: str = ""
     artifacts: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     delivery: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    create_pr: bool = Field(default=False, exclude_if=lambda value: not value)
     error: str | None = None
     error_kind: ErrorKind | None = None
     # Up to which of the texts the session was given this run is accounted

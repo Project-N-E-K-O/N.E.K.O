@@ -1766,7 +1766,7 @@ async def test_a_later_run_of_what_is_being_landed_is_told_with_what_it_handed_o
     host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
     manager = host.task_agents
     manager._dones["c1"] = _Done(text="first", reason="", delivery="silent", sent=1, artifacts=("a.png",))
-    assert manager._run_over_in_tree(SimpleNamespace(commission_id="c1", sent=2, idle=False, reported=None), ended)
+    assert manager._run_over_in_tree(SimpleNamespace(commission_id="c1", sent=2, idle=False), ended)
     done = manager._dones.pop("c1")
     assert (done.text, done.artifacts, done.delivery) == told and done.run_over.is_set()
 
@@ -1776,31 +1776,21 @@ async def test_a_later_run_of_what_is_being_landed_is_told_with_what_the_host_ke
 
     host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
     manager = host.task_agents
-    manager._dones["c1"] = _Done(text="first", reason="", delivery=None, sent=1, artifacts=("a.png",))
-    kept = {"status": "ready", "summary": "second", "details": None, "delivery": "passive", "artifacts": ["b.png"]}
-    session = types.SimpleNamespace(commission_id="c1", sent=3, idle=False, reported=kept)
-    assert manager._run_over_in_tree(session, {"text": "and that too"})
-    done = manager._dones.pop("c1")
-    assert (done.text, done.artifacts, done.delivery, session.reported) == ("second\n\nand that too", ("b.png",), "passive", None)
-
-
-@pytest.mark.parametrize("kept_by", ["the-host", "its-driver"])
-async def test_a_pull_request_asked_for_in_a_report_that_was_kept_back_is_not_landed_some_other_way(hosts, tmp_path, kept_by: str):
-    from nekopower.host.tree_work import _Done
-
-    host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
-    manager, there = host.task_agents, "github.com/example/project"
-    manager._dones["c1"] = _Done(text="first", reason="", delivery=None, sent=1)
-    kept = {"status": "ready", "summary": "second", "create_pr": True} if kept_by == "the-host" else None
-    session = types.SimpleNamespace(commission_id="c1", sent=3, idle=False, reported=kept, pr_repository=there)
-    assert manager._run_over_in_tree(session, {"text": "and that too", **({} if kept else {"create_pr": True})})
-    done = manager._dones.pop("c1")
-    # Nor is it opened by that: the user allowed it for what was done then.
-    assert (done.pr_repository, done.pr_permit) == (there, None)
+    # (Told ahead of this as the commission ends, ``_end``: here it takes the place of what was to be told before.)
+    for sent, words in ((3, "and that too"), (1, "")):
+        manager._dones["c1"] = _Done(text="first", reason="", delivery=None, sent=1, artifacts=("a.png",))
+        manager._reported["c1"] = {"status": "ready", "summary": "second", "delivery": "passive", "artifacts": ["b.png"]}
+        assert manager._run_over_in_tree(types.SimpleNamespace(commission_id="c1", sent=sent, idle=False), {"text": words})
+        done = manager._dones.pop("c1")
+        assert (done.text, done.artifacts, done.delivery) == (words, (), "passive")
+    # Reported before what is being landed, it is told ahead of that, which stands.
+    manager._dones["c1"] = _Done(text="last", reason="", delivery=None, sent=1, reported=manager._reported["c1"])
+    assert manager._run_over_in_tree(types.SimpleNamespace(commission_id="c1", sent=1, idle=False), {"text": ""})
+    assert (manager._dones.pop("c1").text, manager._reported.pop("c1")["summary"]) == ("last", "second")
 
 
 async def test_pr_report_keeps_its_target_but_cannot_publish_work_from_a_later_run(hosts, tmp_path, monkeypatch):
-    from nekopower.host.tree_work import REASON_FAILED, _Done
+    from nekopower.host.tree_work import REASON_PR_APPROVAL, _Done
 
     host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
     manager = host.task_agents
@@ -1809,7 +1799,7 @@ async def test_pr_report_keeps_its_target_but_cannot_publish_work_from_a_later_r
         pr_repository="github.com/example/project", pr_permit=lambda: True,
     )
     manager._dones["c1"] = first
-    session = types.SimpleNamespace(commission_id="c1", sent=2, idle=False, reported=None)
+    session = types.SimpleNamespace(commission_id="c1", sent=2, idle=False)
 
     assert manager._run_over_in_tree(session, {"text": "done with the added work"})
     latest = manager._dones["c1"]
@@ -1817,13 +1807,69 @@ async def test_pr_report_keeps_its_target_but_cannot_publish_work_from_a_later_r
     assert latest.pr_repository == first.pr_repository and latest.pr_permit is None
     assert latest.run_over.is_set() and session.idle
 
-    async def retain(row, commission, done, reason, *, detail):
-        assert done is latest and reason == REASON_FAILED
-        assert detail == "the latest run did not request PR delivery again"
+    async def retain(row, commission, done, reason):
+        assert done is latest and reason == REASON_PR_APPROVAL
         return "retained"
 
     monkeypatch.setattr(manager, "_not_landed", retain)
-    assert await manager._land_as_task_pr(None, None, types.SimpleNamespace(id="c1"), latest) == "retained"
+    row = types.SimpleNamespace(id="t1")
+    assert await manager._land_as_task_pr(row, None, types.SimpleNamespace(id="c1"), latest) == "retained"
+
+
+@pytest.mark.parametrize("ends", ["its-words", "it-fails", "found-wanting", "another-report"])
+async def test_what_a_pull_request_was_asked_for_is_landed_by_one_or_as_the_user_says(hosts, tmp_path, monkeypatch, ends: str):
+    """However it ends after the report that asked; only another report that asks for none has it landed as ever."""
+    from nekopower.host.tree_work import CHECK_FAILED, CHECK_PASSED
+
+    async def fails() -> None:
+        raise RuntimeError("the service is busy")
+
+    asks = [call("report", {"status": "ready", "summary": "links repaired", "create_pr": True}), finish("tool_calls")]
+    then = {
+        "its-words": [[say("and in blue"), finish()]], "found-wanting": [[say("seen to"), finish()]],
+        "it-fails": [[fails], [say("and in blue"), finish()]], "another-report": [_report("and in blue")],
+    }[ends]
+    host, trees, workdir, _one, two, members = await _two_members(hosts, tmp_path, [_write("links.txt", "repaired")])
+    agents, ledger, target = host.task_agents, host.ledger, "github.com/example/project"
+    acts, said = agents._on_report, []
+
+    async def allowed(session_id: str, _payload: dict[str, Any]) -> None:
+        # (As where the user let it: in a worktree that may be landed either way.)
+        commission_id = agents._held_by[session_id]
+        agents._sessions[commission_id].pr_repository, agents._sessions[commission_id].pr_permit = target, lambda: True
+        await ledger.update_tree(agents._tree_of[commission_id], pr_repository=target, pr_remote="origin", pr_base_branch="main", pr_optional=1)
+
+    async def told_first(session: Any, event: dict[str, Any]) -> None:
+        if ends != "found-wanting" and not said and event.get("create_pr"):
+            said.append("make it blue")
+            assert await host.tell(session.commission_id, said[0])
+        await acts(session, event)
+
+    async def looked_at(_row: Any, _commission: Any) -> tuple[str, str]:
+        said.append("looked at")
+        return (CHECK_FAILED, "one is broken still") if len(said) == 1 else (CHECK_PASSED, "")
+
+    if ends == "found-wanting":
+        monkeypatch.setattr(agents, "_inspect", looked_at)
+        await host.set_landing_settings(inspect=True)
+    monkeypatch.setattr(agents, "_authorize_pr_report", allowed)
+    monkeypatch.setattr(agents, "_on_report", told_first)
+    members["broken links"].turns += [asks, *then]
+    host.release.set()
+    if ends == "it-fails":
+        await wait_status(host, two.commission_id, "failed")
+        assert await host.tell(two.commission_id, "go on")
+    if ends == "another-report":
+        await wait_status(host, two.commission_id, "done")
+        assert len(trees.merged) == 1 and (workdir / "links.txt").exists()
+        return
+    await wait_status(host, two.commission_id, "blocked")
+    (tree,) = await ledger.trees()
+    assert trees.merged == [] and not (workdir / "links.txt").exists()
+    # Its card says where it would go, and landing it as ever is refused.
+    assert (tree.state, tree.reason, tree.pr_target()["repository"]) == ("held", "pr_approval", target)
+    with pytest.raises(ValueError, match="pr_confirmation_required"):
+        await agents.land_tree(tree.id)
 
 
 def _slow_to_stop(hold: asyncio.Event, gone: asyncio.Event | None = None) -> Any:

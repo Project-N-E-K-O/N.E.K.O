@@ -29,7 +29,7 @@ is read from here, and can be read again at any time.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from nekopower.host import ledger as _ledger_facade  # noqa: F401 - what a test patches is read through it, as in the other modules
@@ -75,12 +75,14 @@ class UntoldMixin:
         tainted: bool = False,
         more: dict[str, Any] | None = None,
         has_it: str | None = None,
+        again_of: int | None = None,
     ) -> ToTell | None:
         """Put on record what is to be said to a commission, with the event that shows it (``noted``: its type and payload).
 
         ``has_it`` is the session that was told it some other way already
         (the tool that asked was given the answer): only another one the
-        commission goes on in is to be told it (``to_tell_move``).
+        commission goes on in is to be told it (``to_tell_move``), and not
+        what it says again (``again_of``) as well.
 
         None, with nothing written, for a commission that is done or
         stopped: nobody is there to be told, and it is not to come up
@@ -93,7 +95,7 @@ class UntoldMixin:
                 return None
             seq = self._event(conn, commission_id, *noted) if noted is not None else None
             settled = {"state": "taken", "session_id": has_it, "settled_at": self._clock()} if has_it is not None else {}
-            return self._to_tell(conn, commission_id, kind, text, event_seq=seq, tainted=tainted, more=more, **settled)
+            return self._to_tell(conn, commission_id, kind, text, event_seq=seq, tainted=tainted, more=more, again_of=again_of, **settled)
 
         return await self.run(work)
 
@@ -168,18 +170,17 @@ class UntoldMixin:
         out_of: str,
         noted: tuple[str, dict[str, Any]] | None = None,
         tainted: bool = False,
-        taken_too: bool = False,
+        taken_too: Collection[str] = (),
         **values: Any,
     ) -> list[ToTell] | None:
         """Give a commission to another session, with what that one is to be told; returns that. ``values`` are further columns of the commission.
 
         Told ``first`` what it needs to know of it (what came of it in the copy it was
         carried on in, or the brief of the leader that hands it over), then what the
-        session it was in had not taken, in the order it was said. With
-        ``taken_too``, also what the user and others said there and that one
-        took: it goes back from a copy to the session that was made of, which
-        heard none of it. (Not what that session itself took before there was a copy. Nor what a task agent of its handed back and the
-        copy took: that is in what the copy found.) Each is a row of its
+        session it was in had not taken, in the order it was said. Also what
+        that one took of the kinds ``taken_too``: it goes back from a copy to the session that was made of, which
+        heard none of it. (Not what that session itself took before there
+        was a copy.) Each is a row of its
         own: what is said is known by its row, and so by whom it was
         taken (``again_of`` names the one it says again).
 
@@ -195,11 +196,11 @@ class UntoldMixin:
             if noted is not None:
                 self._event(conn, commission_id, *noted)
             self._write(conn, commission_id, {"session_id": session_id, **values})
-            also = "OR (state IN ('taken', 'acted') AND session_id = ? AND kind IN ('said', 'answer', 'redirect', 'note'))" if taken_too else ""
+            also = f"OR (state IN ('taken', 'acted') AND session_id = ? AND kind IN ({', '.join('?' for _ in taken_too)}))" if taken_too else ""
             said = conn.execute(
                 f"SELECT * FROM to_tell WHERE commission_id = ? AND COALESCE(text, '') != '' AND (state = 'waiting' {also}) "
                 "AND id NOT IN (SELECT again_of FROM to_tell WHERE commission_id = ? AND again_of IS NOT NULL) ORDER BY id",
-                (commission_id, *((out_of,) if taken_too else ()), commission_id),
+                (commission_id, *((out_of, *taken_too) if taken_too else ()), commission_id),
             ).fetchall()
             self._settle_to_tell(
                 conn, "commission_id = ?", (commission_id,), state="void", reason="said to another session", now=self._clock(),
@@ -283,13 +284,24 @@ class UntoldMixin:
         session_id: str | None = None,
         now: float,
     ) -> None:
-        """Settle the waiting rows ``which`` (SQL, with its ``values``) says. The only way a row leaves ``waiting``."""
+        """Settle the waiting rows ``which`` (SQL, with its ``values``) says. The only way a row leaves ``waiting``.
+
+        What is kept no longer than it waits (``_TO_TELL_KEPT_UNTIL_TAKEN``)
+        is kept once a copy has it, too, for the session it goes back to
+        (``to_tell_move``): until the commission does, or is over.
+        """
         kept = ", ".join("?" for _ in _TO_TELL_KEPT_UNTIL_TAKEN)
         conn.execute(
             "UPDATE to_tell SET state = ?, reason = ?, session_id = ?, settled_at = ?, "
-            f"text = CASE WHEN kind IN ({kept}) THEN '' ELSE text END WHERE state = 'waiting' AND ({which})",
-            (state, reason, session_id, now, *_TO_TELL_KEPT_UNTIL_TAKEN, *values),
+            f"text = CASE WHEN kind IN ({kept}) AND NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.id = ? AND sessions.kind = 'fork') "
+            f"THEN '' ELSE text END WHERE state = 'waiting' AND ({which})",
+            (state, reason, session_id, now, *_TO_TELL_KEPT_UNTIL_TAKEN, session_id, *values),
         )
+        if state == "void":
+            conn.execute(
+                f"UPDATE to_tell SET text = '' WHERE state IN ('taken', 'acted') AND kind IN ({kept}) AND ({which})",
+                (*_TO_TELL_KEPT_UNTIL_TAKEN, *values),
+            )
 
     def _fill_to_tell(self, conn: sqlite3.Connection) -> None:
         """Give what was said to the commissions of an earlier ledger its rows, those that are not over.

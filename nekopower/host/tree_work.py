@@ -72,7 +72,6 @@ from nekopower.host.ledger import (
 )
 from nekopower.host.paths import is_stray_scope, same_directory
 from nekopower.host.permissions import OPEN_SESSION
-from nekopower.runtime.reported import after
 
 if TYPE_CHECKING:
     from nekopower.host.space import ProjectPRDelivery
@@ -166,6 +165,9 @@ class _Done:
     artifacts: tuple[str, ...] = ()
     pr_repository: str = ""
     pr_permit: Callable[[], bool] | None = None
+    # What it had reported done before that and nobody was told (``_reported_too_soon``): with another there now,
+    # it reported once more since.
+    reported: dict[str, Any] | None = None
 
 
 @dataclasses.dataclass
@@ -1655,14 +1657,16 @@ class TreeWork:
         commission_id = session.commission_id
         if commission_id not in self._tree_of or self._closed:
             return False
+        kept = self._reported.get(commission_id)
         done = _Done(
             text=text,
             reason=reason,
-            delivery=delivery,
+            delivery=delivery or (kept or {}).get("delivery"),
             sent=session.sent,
             artifacts=tuple(artifacts or ()),
             pr_repository=pr_repository,
             pr_permit=pr_permit,
+            reported=kept,
         )
         if run_over:
             done.run_over.set()
@@ -1700,24 +1704,21 @@ class TreeWork:
         done = self._dones.get(session.commission_id)
         if done is None:
             return False
-        if session.sent != done.sent:
-            # After what it reported done and was not told, as more was to be said to it then: kept by the host, or
-            # told with the end of the run (``EndedEvent``).
-            told = after(
-                session.reported, str(event.get("text") or ""), artifacts=event.get("artifacts") or (), delivery=event.get("delivery"),
-                create_pr=event.get("create_pr") is True,
-            )
-            last_words, handed_over = told["text"], tuple(told["artifacts"])
+        kept = self._reported.get(session.commission_id)
+        if session.sent != done.sent or kept is not done.reported:
+            # (What it reported since, and nobody was told, is told ahead of its last words as it ends: ``_end``.)
+            last_words, handed_over = str(event.get("text") or ""), tuple(event.get("artifacts") or ())
+            told_since = bool(last_words) or kept is not done.reported
             done = _Done(
-                text=last_words or done.text,
+                text=last_words if told_since else done.text,
                 reason=done.reason,
-                delivery=told["delivery"] or done.delivery,
+                delivery=event.get("delivery") or (kept or {}).get("delivery") or done.delivery,
                 sent=session.sent,
-                artifacts=handed_over or (() if last_words else done.artifacts),
+                artifacts=handed_over or (() if told_since else done.artifacts),
                 # Keep the requested destination, but bind automatic publication to a fresh ready report.
-                pr_repository=done.pr_repository or (session.pr_repository if told["create_pr"] else ""),
+                pr_repository=done.pr_repository,
+                reported=kept,
             )
-            session.reported = None
             self._replace_done(session.commission_id, done)
         session.idle = True
         done.run_over.set()
@@ -1882,7 +1883,7 @@ class TreeWork:
             if self._stale(commission_id, done):
                 return await self._at_work_again(row)
             row = await self._ledger.update_tree(
-                row.id, pr_optional=0, pr_repository="", pr_remote="", pr_base_branch="",
+                row.id, pr_optional=0, pr_asked=0, pr_repository="", pr_remote="", pr_base_branch="",
             ) or row
         if row.pr_repository or chosen["mode"] == "ask":
             if self._stale(commission_id, done):
@@ -1901,9 +1902,10 @@ class TreeWork:
         if self._stale(commission.id, done):
             return await self._at_work_again(row)
         if permitted is None:
-            return await self._not_landed(
-                row, commission, done, REASON_FAILED, detail="the latest run did not request PR delivery again",
-            )
+            # Asked for before the last run, which did not ask again: what was allowed then is not for what this one
+            # did, and the user is asked. (By a pull request or not at all, ``_note_pr_asked``: nobody chose otherwise.)
+            row = await self._ledger.update_tree(row.id, pr_optional=0) or row
+            return await self._not_landed(row, commission, done, REASON_PR_APPROVAL)
         if not permitted():
             return await self._not_landed(row, commission, done, REASON_FAILED, detail="PR permission expired")
 
