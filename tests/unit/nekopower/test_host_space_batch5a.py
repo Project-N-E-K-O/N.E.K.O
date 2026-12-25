@@ -46,7 +46,7 @@ from nekopower.runtime.protocol import ModelConfig, TaskAgentSpec
 from nekopower.runtime.session import TaskAgentSession
 from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
-from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime, wait_status
+from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime, wait_status, to_be_said
 
 TOKEN = "batch5a-console-token"
 HEADERS = {TOKEN_HEADER: TOKEN}
@@ -1633,19 +1633,19 @@ async def test_tainted_child_propagates_to_parent_and_denied_tool_does_not_taint
                 parent_id=live_parent.id,
             )
             await host.task_agents._tell_parent(child2, "ready", "tainted finding", child_tainted=True)
-            # Still queued in _notes while parent is starting: must NOT persist taint yet.
+            # It waits while the parent is starting: must NOT persist taint yet.
             assert live_parent.id not in host.task_agents._tainted_commissions
             assert "live-s" not in host.task_agents._tainted_sessions
-            queued_notes = host.task_agents._notes.pop(live_parent.id, [])
-            assert len(queued_notes) == 1 and isinstance(queued_notes[0], host.task_agents._TaintedNote)
+            [waits] = host.task_agents._untold.of(live_parent.id)
+            assert waits.tainted and "tainted finding" in waits.text
 
-            # Once sent via _send_text, taint goes with that text and is committed on `taken`.
+            # Once sent, taint goes with that text and is committed on `taken`.
             class _FakeRuntime:
                 async def steer(self, sid: str, text: str, **kwargs: Any) -> None:
                     del sid, text, kwargs
 
-            live_stub.ready = True
-            await host.task_agents._send_text(_FakeRuntime(), live_stub, "steer", queued_notes[0])
+            live_stub.ready, live_stub.runtime = True, _FakeRuntime()
+            assert await host.task_agents._send_word(live_stub, waits)
             assert [given.tainted for given in live_stub.given] == [True]
             assert host.task_agents.is_commission_tainted(live_parent) is True
             assert live_parent.id not in host.task_agents._tainted_commissions
@@ -1654,7 +1654,7 @@ async def test_tainted_child_propagates_to_parent_and_denied_tool_does_not_taint
             assert "live-s" in host.task_agents._tainted_sessions
         finally:
             host.task_agents._sessions.pop(live_parent.id, None)
-            host.task_agents._notes.pop(live_parent.id, None)
+            host.task_agents._untold.forget(live_parent.id)
             host.task_agents._tainted_commissions.discard(live_parent.id)
             host.task_agents._tainted_sessions.discard("live-s")
     finally:
@@ -1804,7 +1804,7 @@ async def test_round3_rules_reconcile_shows_long_bodies_whole_and_guards_oversiz
 async def test_round3_unreadable_rules_pauses_tidy_session_taint_and_full_path_read_match(tmp_path, monkeypatch):
     import pytest
 
-    from nekopower.host.task_agents.types import _Session, _Unsaid
+    from nekopower.host.task_agents.types import _Session
     from nekopower.host.task_agents.untold import Given
 
     space, root = _space(tmp_path)
@@ -1915,10 +1915,10 @@ async def test_round3_unreadable_rules_pauses_tidy_session_taint_and_full_path_r
         assert await host.space.record_read(p_path, c2.id, expected_token=old_tok) is False
         assert (await host.space.read_usage(DEFAULT_PROJECT)).get(p_entry.id, {}).get("reads", 0) == 0
 
-        # _Unsaid carries .tainted directly without any bounded nonce table eviction.
-        env = _Unsaid("answer body", c2.id)
-        env.tainted = True  # type: ignore[attr-defined]
-        assert isinstance(env, _Unsaid) and getattr(env, "tainted", False) is True
+        # What another session answered carries its taint on record, without any bounded nonce table eviction.
+        await to_be_said(host, c2.id, "answer body", kind="asked", tainted=True)
+        [row] = await host.ledger.to_tell_waiting(c2.id)
+        assert (row.kind, row.tainted) == ("asked", True)
     finally:
         if installed_read_stub and c2 is not None:
             host.task_agents._sessions.pop(c2.id, None)

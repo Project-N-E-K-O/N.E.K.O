@@ -16,6 +16,7 @@ from nekopower.host.channel_adapter import ExternalChannelAdapter
 from nekopower.host.channel_consolidation import ChannelConsolidator, channel_subject_key
 from nekopower.host.governance import GovernanceEngine
 from nekopower.host.ledger import Ledger, _SCHEMA_VERSION
+from tests.unit.nekopower.host_fakes import answered_by_another
 from tests.unit.nekopower.messenger_dispatch_helpers import dispatch_now
 from nekopower.host.memory_bridge import NullMemoryBridge
 from nekopower.host.paths import HostPaths
@@ -129,7 +130,7 @@ async def test_ledger_v19_owner_inbox_peek_decay_and_ack(tmp_path: Path):
     await ledger.open()
     try:
         version = await ledger.run(lambda conn: conn.execute("PRAGMA user_version").fetchone()[0])
-        assert version == _SCHEMA_VERSION == 24
+        assert version == _SCHEMA_VERSION == 25
 
         first = await ledger.enqueue_owner_inbox("小满", "Group 1 mentioned Friday dinner.", source_label="qq:g1")
         assert first is not None and first["duplicate"] is False
@@ -1793,7 +1794,7 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
     from nekopower.host.channel import ChannelService
     from nekopower.host.governance import GovernanceEngine
     from nekopower.host.memory_bridge import CONTEXT_TIER_PRIVATE, MemoryAccessPolicy, SCOPE_SCOPED
-    from nekopower.host.task_agents.types import _Session, _Unsaid
+    from nekopower.host.task_agents.types import _Session
 
     clock = FakeClock()
     paths = HostPaths(tmp_path)
@@ -1946,7 +1947,7 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
         assert not b_after.memory_policy().get("owner_private_access")
         assert not b_after.memory_policy().get("owner_private_provenance")
 
-        # 3. _answer_delivery blocks a from_dialogue _Unsaid answer if recipient became tainted before final render.
+        # 3. _answer_delivery blocks an answer from a dialogue if recipient became tainted before final render.
         from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision
         from nekopower.host.task_agents.manager import TaskAgentManager
 
@@ -1985,8 +1986,7 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
                 return "g1"
 
         mgr._permissions = _AllowAllPerms()  # type: ignore[assignment]
-        env = _Unsaid("PRIVATE_DIALOGUE_ANSWER", c_parent.id)
-        env.from_dialogue = True  # type: ignore[attr-defined]
+        env = answered_by_another(c_parent.id, "PRIVATE_DIALOGUE_ANSWER", from_dialogue=True)
         live_sess = _Session(commission_id=c_parent.id, session_id=s_parent.id, runtime=None, free=False)
         async with mgr._answer_delivery(live_sess, [env]) as render:
             # Recipient gets externally tainted right before final render!
@@ -1995,10 +1995,9 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
         assert rendered == DENIED_BY_SETTINGS
         assert "PRIVATE_DIALOGUE_ANSWER" not in rendered
 
-        # 4. Same-batch tainted _Unsaid ALSO blocks a from_dialogue _Unsaid on an untainted recipient!
+        # 4. A tainted answer of the same batch ALSO blocks one from a dialogue on an untainted recipient!
         mgr._tainted_commissions.clear()
-        tainted_env = _Unsaid("EXTERNAL_TAINTED_ANSWER", c_parent.id)
-        tainted_env.tainted = True  # type: ignore[attr-defined]
+        tainted_env = answered_by_another(c_parent.id, "EXTERNAL_TAINTED_ANSWER", tainted=True)
         async with mgr._answer_delivery(live_sess, [env, tainted_env]) as render2:
             rendered2, _receipt, _tainted = render2([env, tainted_env])
         assert "PRIVATE_DIALOGUE_ANSWER" not in rendered2

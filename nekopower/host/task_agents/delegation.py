@@ -40,12 +40,11 @@ from .types import (
     _SHUT_DOWN_REASON,
     _STILL_WORKING,
     _Session,
-    _Found,
     _WorkdirHold,
     _has_transcript,
     _has_files,
 )
-from .untold import wakes_taken_back
+from .untold import Word, wakes_taken_back
 
 
 class DelegationMixin:
@@ -1150,14 +1149,35 @@ class DelegationMixin:
             # (That it was handed over is put on record once the other task agent has it: ``_handed_over``.)
             # With whether a member made for it was made as one that changes files, which
             # the user was asked about then: None for a member that was there.
-            live.handing_over = (target.id, target.name, brief, target.preset, made, changes if made else None)
-            self._said_while_handed[commission_id] = []
+            # What it said for the other one comes before all that is said from here on, and after what
+            # was said to the commission and the leader did not take (``_say``).
+            brief_word = self._untold.add(Word.of(written))
+            live.handing_over = (target.id, target.name, brief_word, target.preset, made, changes if made else None)
             done = texts.HAND_OVER_DONE if leads else texts.HAND_OVER_DONE_BY_MEMBER
             return {"message": done.format(name=target.name)}
 
+        import secrets
+
+        from config.prompts.prompts_nekopower_sessions import frame
+
+        nonce = secrets.token_hex(8)
+        written = await self._ledger.to_tell_add(
+            commission_id, "host", frame(texts.TASK_AGENT_HANDED_OVER.format(nonce=nonce), brief, nonce)
+        )
+        if written is None:
+            raise RuntimeError("the commission is not at work any more; nothing is handed over")
+
+        async def marked_or_not() -> dict[str, Any]:
+            try:
+                return marked()
+            except BaseException:
+                # Not handed over after all: nobody is to be told the brief.
+                await self._not_told_after_all([Word.of(written)], "it was not handed over")
+                raise
+
         if made:
             # Made for this commission a moment ago, and kept from then on (``on_its_way_to``).
-            return marked()
+            return await marked_or_not()
         # A member that was there: looked at once more as it is marked, under what a member is
         # merged, dismissed and retired under (``Families.placing``). It was found to take work
         # a moment ago, and may have been dismissed or merged since with nothing here to say it
@@ -1166,8 +1186,9 @@ class DelegationMixin:
         async with self.families.placing:
             again = await self._ledger.get_session(target.id)
             if again is None or not await self._ledger.session_alive(again):
+                await self._not_told_after_all([Word.of(written)], "it was not handed over")
                 raise RuntimeError(texts.HAND_OVER_MEMBER_OVER.format(name=target.name))
-            return marked()
+            return await marked_or_not()
 
     async def _project_workdir(self, member: Session) -> str | None:
         """Return where the project of a member works, for a member that is made beside it.
@@ -1211,8 +1232,8 @@ class DelegationMixin:
             except Exception:  # noqa: BLE001 - asked again, and given up after the last
                 logger.warning("closing a leader's session to hand its commission over failed again", exc_info=True)
         if self._sessions.get(commission_id) is session and not session.closing and not self._closed:
-            session.handing_over = None
-            self._said_while_handed.pop(commission_id, None)
+            brief, session.handing_over = session.handing_over[2], None
+            await self._not_told_after_all([brief], "it was not handed over")
             await self._fail(commission_id, "the lead's session could not be closed to hand it over", said="run")
             self._discard(commission_id)
 
@@ -1241,19 +1262,14 @@ class DelegationMixin:
         session as the commission's from here on, and which leader handed
         it over (the leader is told what came of it with the next
         commission that opens in it, ``Families.leader_notes``). The
-        commission is queued for that session (``_wake_working``) with
-        the leader's brief, framed as no word of the user's; the
-        commission itself is what opens it there.
+        commission is queued for that session, which is told all that waits
+        for the commission (``_start``): what the leader had not taken of what was
+        said to it, the leader's brief, framed as no word of the user's, and what was said since;
+        the commission itself is what opens it there.
         """
-        import secrets
-
-        from config.prompts import prompts_nekopower_brain as texts
-        from config.prompts.prompts_nekopower_sessions import frame
-
         commission_id, leader_id = session.commission_id, session.session_id
         assert session.handing_over is not None
         to, name, brief, preset, made, changes = session.handing_over
-        said_meanwhile = self._said_while_handed.setdefault(commission_id, [])
         candidates = self._candidates.get(commission_id)
         excerpt = self._excerpts.get(commission_id)
         # What was sent to the leader's session and not seen taken goes back
@@ -1272,7 +1288,6 @@ class DelegationMixin:
             # goes to holds nothing to tell what it refers to.
             self._excerpts[commission_id] = excerpt
         if self._closed:
-            self._said_while_handed.pop(commission_id, None)
             return
         try:
             if back:
@@ -1296,23 +1311,10 @@ class DelegationMixin:
                     )
                 self._session_of[commission_id] = to
                 await self._note_writer(to)
-                nonce = secrets.token_hex(8)
-                message = _Found(frame(texts.TASK_AGENT_HANDED_OVER.format(nonce=nonce), brief, nonce))
-                if await self._wake_working(
-                    commission_id, message, reason="handed over by the lead of its project", handed=True
-                ):
-                    while said_meanwhile:
-                        # What the user said to it meanwhile, in the user's own words, after the brief:
-                        # at once, with nothing awaited between, so that it goes along with the brief
-                        # before the commission starts in the other task agent. (Whatever is said from
-                        # here on finds it queued, and goes along with it.)
-                        await self._wake_working(
-                            commission_id, said_meanwhile.pop(0), reason="said while it was handed over", handed=True
-                        )
-                    # Nothing more is kept here from this moment, with nothing awaited since the last
-                    # look: what is said while the record below is written finds the commission
-                    # queued, or at work in the other task agent, and is said to it there (``tell``).
-                    self._said_while_handed.pop(commission_id, None)
+                if await self._queue_again(commission_id, "handed over by the lead of its project"):
+                    if commission_id in self._tainted_commissions:
+                        # What the leader wrote it wrote knowing that.
+                        self._mark_tainted(commission_id, session_id=to)
                     try:
                         # On record once it waits for the other task agent: one whose leader could
                         # not be closed, or that could not be queued, was not handed over.
@@ -1329,20 +1331,13 @@ class DelegationMixin:
             raise
         except Exception as exc:  # noqa: BLE001 - the commission fails with the reason
             logger.warning("handing commission %s over failed: %s", commission_id, exc)
+            if self._session_of.get(commission_id) != to:
+                # It is the leader's yet, which wrote the brief.
+                await self._not_told_after_all([brief], "it was not handed over")
             await self._fail(
                 commission_id, f"it could not be handed over to a member of its project: {exc}", said="run", detail=str(exc)
             )
         finally:
-            unsaid = self._said_while_handed.pop(commission_id, None)
-            if unsaid:
-                # Not handed over after all (stopped meanwhile, or it could not be queued): what was
-                # said to it meanwhile reaches nobody. (What the user said is on record with it,
-                # ``told``; what a task agent it started handed back is with that one's commission.)
-                logger.warning(
-                    "commission %s was not handed over; %d thing(s) said or handed to it meanwhile were not passed on",
-                    commission_id,
-                    len(unsaid),
-                )
             # The leader is free: what waits for it goes on.
             if self._queue and len(self._sessions) < self.limit and not self._closed:
                 self._spawn(self._start_next())

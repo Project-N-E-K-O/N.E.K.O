@@ -30,6 +30,7 @@ from tests.unit.nekopower.host_fakes import (
     make_host,
     outbox,
     scripted_runtime,
+    untold,
     wait_status,
     wait_until,
 )
@@ -520,7 +521,7 @@ async def test_what_the_user_adds_and_a_run_that_fails_did_not_take_is_told_with
     # Its opening taken, what came after it not (the run counts what it was given, taken or not).
     assert ends == [(1 if late else 2, 2)]
     events = [event.type for event in await host.ledger.events(commission_id)]
-    assert ("opened" in events, said, manager._carried.get(commission_id)) == (True, ["run"], ["keep the photos"]), events
+    assert ("opened" in events, said, untold(manager, commission_id)) == (True, ["run"], ["keep the photos"]), events
     await wait_until(lambda: not host.task_agents.running, what="the session being released")
 
     llm.turns.clear()
@@ -717,7 +718,7 @@ async def test_what_the_agent_had_begun_to_act_on_as_it_failed_is_not_told_again
     assert await host.tell(commission_id, f"mail it to Ann\n!update {call}\n{goes}")
     let_it.touch()
     await _failed_and_let_go(host, commission_id)
-    assert len(_prompts(home)) == 2 and host.task_agents._carried == {}
+    assert len(_prompts(home)) == 2 and untold(host, commission_id) == []
 
     assert await host.tell(commission_id, "go on")
     await wait_status(host, commission_id, "done", timeout=30)
@@ -932,7 +933,7 @@ async def test_what_the_user_adds_to_a_commission_they_then_stop_is_not_kept(hos
     await host.abort(commission_id)
     await wait_status(host, commission_id, "cancelled", timeout=30)
     await wait_until(lambda: not host.task_agents.running, what="the session being released")
-    assert (host.task_agents._carried, host.task_agents._notes) == ({}, {})
+    assert untold(host, commission_id) == []
     await let_go(host)
 
 
@@ -1150,7 +1151,7 @@ async def test_an_answer_the_user_gave_is_acted_on_and_not_stopped_over(hosts, t
     await wait_until(lambda: session.run_ended, what="the run that asked being over")
     session.run_ended = False
     assert await host.answer(commission_id, "blue")
-    assert session.held_answer == "blue"
+    assert untold(host, commission_id) == ["blue"]
     told = {"work": {"refused_turns": 3, "inputs": session.sent}}
     assert await host.task_agents._cb_budget(session.session_id, told) == {"stop": True}
     await wait_status(host, commission_id, "done", timeout=30)
@@ -1177,7 +1178,7 @@ async def test_a_question_of_one_that_is_stopped_takes_no_answer_that_would_be_l
     told = {"work": {"refused_turns": 3, "inputs": session.sent}}
     assert await manager._cb_budget(session.session_id, told) == {"stop": True}
     # Not taken: whoever gave it is told so, and says it to the commission instead.
-    assert taken == [False] and session.held_answer is None
+    assert taken == [False] and untold(host, commission_id) == []
     await wait_status(host, commission_id, "blocked")
     await let_go(host)
 

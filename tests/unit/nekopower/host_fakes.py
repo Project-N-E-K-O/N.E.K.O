@@ -519,3 +519,24 @@ def wakes_it_took(session: Any) -> dict[int, list[int]]:
 def may_be_refused(session: Any) -> dict[int, int]:
     """Which text each number it was sent under is, of those that may still be refused."""
     return {given.serial: number for number, given in enumerate(session.given, 1) if given.open}
+
+
+def untold(host: Any, commission_id: str) -> list[str]:
+    """What is still to be said to a commission, in the order it was said, whoever has it this moment.
+
+    ``host``: it, or its manager of task agents.
+    """
+    return [word.text for word in getattr(host, "task_agents", host)._untold.of(commission_id)]
+
+
+async def to_be_said(host: Any, commission_id: str, *said: str, kind: str = "said", **more: Any) -> None:
+    """Have it on record that these are to be said to a commission, as something that could not be said to it yet is."""
+    for text in said:
+        assert await getattr(host, "task_agents", host)._put_down(commission_id, kind, text, **more) is not None, text
+
+
+def answered_by_another(commission_id: str, text: str, **more: Any) -> Any:
+    """What another session answered a commission that asked it something, as it is to be said to that commission."""
+    from nekopower.host.task_agents.untold import Word
+
+    return Word(commission_id, "asked", text, (1, 0), id=1, **more)

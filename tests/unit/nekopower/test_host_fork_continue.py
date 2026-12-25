@@ -124,7 +124,7 @@ async def _has_type(host: Any, commission_id: str, kind: str) -> bool:
 def _news_sent(host: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Note every text the host sends that tells a session what copies of it did, as it is sent."""
     manager = host.task_agents
-    send = manager._send_text
+    send = manager._send
     head = brain_texts.TASK_AGENT_FORKED_WORK.split("{items}")[0]
     sent: list[str] = []
 
@@ -133,7 +133,7 @@ def _news_sent(host: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
             sent.append(str(text))
         return await send(runtime, session, command, text, **kwargs)
 
-    monkeypatch.setattr(manager, "_send_text", noting)
+    monkeypatch.setattr(manager, "_send", noting)
     return sent
 
 
@@ -2185,8 +2185,8 @@ async def test_what_the_user_answered_in_the_copy_goes_with_one_stuck_there_to_t
     assert done.session_id == first.session_id
     said = "\n".join(_said(scripts[FILES].requests[2]))
     head = brain_texts.TASK_AGENT_TAKEN_UP_FROM_COPY.split("{session}")[0]
-    # With what takes it up: what came of it there, then what the user answered there.
-    assert said.index("look under data/") < said.index(head) < said.index("only the tax columns")
+    # What came of it there, what the user answered there, and then what takes it up.
+    assert said.index(head) < said.index("only the tax columns") < said.index("look under data/")
 
 
 @pytest.mark.parametrize("when", ["judged", "copied", "recorded", "recorded_unnoted"])
@@ -2270,7 +2270,7 @@ async def test_what_copies_did_is_told_again_where_steering_it_in_fails(hosts, t
     }
     host = _host(hosts, tmp_path, scripts)
     manager = host.task_agents
-    send = manager._send_text
+    send = manager._send
     failed: list[bool] = []
 
     async def failing_once(runtime: Any, session: Any, command: str, text: str, **kwargs: Any) -> Any:
@@ -2279,7 +2279,7 @@ async def test_what_copies_did_is_told_again_where_steering_it_in_fails(hosts, t
             raise RuntimeError("the runtime is gone")
         return await send(runtime, session, command, text, **kwargs)
 
-    monkeypatch.setattr(manager, "_send_text", failing_once)
+    monkeypatch.setattr(manager, "_send", failing_once)
     first = await _export_at_work(host, scripts)
     done = await wait_status(host, (await _dispatch(host, FILES)).id, "done")
     await wait_until(lambda: failed, what="the failed steer")

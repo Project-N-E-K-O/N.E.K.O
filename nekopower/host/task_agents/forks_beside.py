@@ -38,13 +38,9 @@ from .types import (
     _Session,
     _carried_on,
     _forked_work_text,
-    _Handed,
-    _Unsaid,
-    _Found,
-    _NonHumanNote,
     _in_builtin,
 )
-from .untold import Given
+from .untold import Given, Word
 
 # Late-binding read point for symbols that tests rebind on
 # ``nekopower.host.task_agents`` via ``monkeypatch.setattr``. Do NOT
@@ -168,7 +164,7 @@ class ForksBesideMixin:
         """Tell a project's session, while it is at work, what copies of it finished or handed back. For its information only.
 
         Said before its next step (``steer``), as the user's words are,
-        but as nobody's: it approves nothing (``_Found``). Only while the
+        but as nobody's: it approves nothing. Only while the
         commission that holds it is at work, with a run under way: not
         while it waits for the user (it is told once it goes on), nor
         while it rests or nothing holds it, which this would wake; what
@@ -258,7 +254,7 @@ class ForksBesideMixin:
                 ]
                 return
             holder, live, runtime = now
-            text = _Found(_forked_work_text(done, handed))
+            text = _forked_work_text(done, handed)
             told = [item.id for item in done]
             # With the text they are told in: put on record as told once the
             # session took it (``_on_taken``). A run that is stopped first
@@ -271,8 +267,8 @@ class ForksBesideMixin:
             # the look above and the text being sent.
             self._permissions.received_external_input(holder)
             try:
-                await self._send_text(
-                    runtime, live, "steer", text,
+                await self._send(
+                    runtime, live, "steer", text, human=False,
                     copies=told, handed_back=[(waiting.id, copy_id) for waiting, copy_id in handed],
                 )
             except BaseException:
@@ -288,7 +284,7 @@ class ForksBesideMixin:
             try:
                 # On record as what it was told, under a type of its own: no
                 # word of the user's, which a review reads ``told`` for.
-                await self._ledger.append_event(holder, "told_of_copies", {"text": str(text)})
+                await self._ledger.append_event(holder, "told_of_copies", {"text": text})
             except Exception:  # noqa: BLE001 - the note is for the record; it was told all the same
                 logger.warning("noting what a session was told of its copies failed", exc_info=True)
 
@@ -340,7 +336,7 @@ class ForksBesideMixin:
         return (
             commission_id in self._queue
             and commission_id not in self._sessions
-            and commission_id not in self._resume
+            and commission_id not in self._again
             and self._session_of.get(commission_id) == session_id
             and holder is not None
             and holder != commission_id
@@ -534,9 +530,7 @@ class ForksBesideMixin:
 
     def _said_meanwhile(self, commission_id: str) -> tuple[str, ...]:
         """What the user said to a queued commission since it was handed over, which goes along with it when it starts."""
-        return tuple(
-            str(note) for note in self._notes.get(commission_id, []) if not isinstance(note, (_Handed, _Unsaid, _Found))
-        )
+        return tuple(word.text for word in self._untold.of(commission_id) if word.of_the_work)
 
     def _still_side_question(self, commission_id: str) -> bool:
         """Whether what goes along with a commission is still what was told to be a side question (``_is_side_question``)."""
@@ -766,7 +760,7 @@ class ForksBesideMixin:
 
         The copy lets go of its place and its session; the ledger has the
         session itself as the commission's from here on; the commission is
-        queued for it (``_wake_working``), with what the copy wrote down,
+        queued for it (``_say``), with what the copy wrote down,
         framed as no word of the user's, and then what the user said to it
         while it was in the copy (which the session itself never saw).
         """
@@ -808,31 +802,28 @@ class ForksBesideMixin:
                 # Over meanwhile (stopped, say), or never read before it was
                 # handed back: it stays the copy's, and nothing is queued.
                 return
-            told = await self._told_in_copy(commission_id)
-            await self._ledger.update(commission_id, session_id=main)
-            # The session itself's here too, now that the ledger has it so.
-            self._session_of[commission_id] = main
-        except Exception as exc:  # noqa: BLE001 - the commission fails with the reason
-            logger.warning("handing commission %s back to its session failed: %s", commission_id, exc)
-            await self._fail(commission_id, f"it could not be handed back to its session: {exc}", said="run", detail=str(exc))
-            return
-        nonce = secrets.token_hex(8)
-        message = _Found(
-            frame(
+            nonce = secrets.token_hex(8)
+            found = frame(
                 texts.TASK_AGENT_FORK_HANDED_BACK.format(tool=session.hand_back, nonce=nonce),
                 truncate_to_tokens(session.handing_back or "", TASK_AGENT_FORK_FINDINGS_MAX_TOKENS)
                 or texts.TASK_AGENT_FORK_FOUND_NOTHING,
                 nonce,
             )
-        )
-        # Queued with what it carries, asked again a few times where the
+            # With whatever was said to it so far, which the session itself never saw.
+            await self._looked(
+                lambda: self._moved_out_of_copy(commission_id, copy_id, main, found), what="to give a commission back to its session",
+            )
+        except Exception as exc:  # noqa: BLE001 - the commission fails with the reason
+            logger.warning("handing commission %s back to its session failed: %s", commission_id, exc)
+            await self._fail(commission_id, f"it could not be handed back to its session: {exc}", said="run", detail=str(exc))
+            return
+        # Queued to be told that, asked again a few times where the
         # ledger cannot be written this moment: left as it is, it would stay
         # at work with nobody at it and in no queue. (One that is on its way
-        # back already is not queued a second time: ``_wake_working`` sees
-        # to that.)
+        # back already is not queued a second time: ``_say`` sees to that.)
         for delay in (*REST_LOOK_RETRY_DELAYS, None):
             try:
-                woken = await self._wake_working(commission_id, message, reason="handed back by a copy of its session")
+                woken = await self._say_what_waits(commission_id, "handed back by a copy of its session")
                 break
             except Exception as exc:  # noqa: BLE001 - asked again; the last failure ends the commission
                 if delay is None:
@@ -842,7 +833,6 @@ class ForksBesideMixin:
                 await asyncio.sleep(delay)
         if not woken:
             return
-        self._notes.setdefault(commission_id, []).extend(told)
         # The session itself is told, should it be at work, that this waits
         # for it (``_tell_of_copies``).
         self._handed_back_news.setdefault(main, []).append((commission_id, copy_id))
@@ -861,35 +851,6 @@ class ForksBesideMixin:
             return
         if commission_id in filed:
             self._put_back_in_order(commission_id, main, filed)
-
-    async def _told_in_copy(self, commission_id: str, *, before: int | None = None) -> list[str]:
-        """Return what the user said to a commission a copy hands back, and answered it there, in the order it was said.
-
-        Everything the user said to it so far went to the copy: what came
-        while it was queued went with the work it was given there. (It is
-        handed back once: from then on it is the session's own.) Read a
-        page at a time, each asked again a few times where the ledger
-        cannot be read this moment, before the commission is moved.
-        """
-        told: list[str] = []
-        after = 0
-        while True:
-            page = await self._looked(
-                lambda: self._ledger.events(commission_id, after=after), what="for what was said to a copy"
-            )
-            for event in page:
-                if (
-                    event.type in ("told", "answered")
-                    and (raw_text := str(event.payload.get("text") or "")).strip()
-                    and (before is None or event.seq < before)
-                ):
-                    if event.type == "told" and event.payload.get("human") is False:
-                        told.append(_NonHumanNote(raw_text))
-                    else:
-                        told.append(raw_text)
-            if len(page) < 500 or (before is not None and page[-1].seq >= before):
-                return told
-            after = page[-1].seq
 
     def _put_back_in_order(self, commission_id: str, main: str, filed: dict[str, int]) -> None:
         """Put a commission handed back by a copy among those that wait for the session itself, in the order they were handed over.
@@ -1052,7 +1013,7 @@ class ForksBesideMixin:
         asking = self._asking_beside[commission_id] = _Beside(main, asyncio.get_running_loop().create_future())
         moved: Session | None = None
         started = False
-        handed: list[_Handed] = []
+        handed: list[Word] = []
         try:
             asked = False
             if choice == BESIDE_ASK:
@@ -1171,17 +1132,10 @@ class ForksBesideMixin:
                 # at next. What the user said to the commission goes with it.
                 # Loops, not comprehensions: Nuitka 4.2.2 cannot compile one in a finally whose
                 # try leaves more than one way (tests/unit/test_no_comprehension_in_multi_exit_finally.py).
-                rest: list[str] = []
-                for note in self._notes.get(commission_id, []):
-                    if isinstance(note, _Handed):
-                        handed.append(note)
-                    else:
-                        rest.append(note)
-                if handed:
-                    if rest:
-                        self._notes[commission_id] = rest
-                    else:
-                        self._notes.pop(commission_id, None)
+                for word in self._untold.of(commission_id):
+                    if word.wakes:
+                        handed.append(word)
+                self._untold.drop(handed)
                 # The member's here as well, with nothing awaited between this and its place
                 # being taken: started at once where a place is free, else next in the
                 # queue, for the member. (Stopped meanwhile, it is in no queue any more.)

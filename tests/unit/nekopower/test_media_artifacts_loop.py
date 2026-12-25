@@ -1415,6 +1415,8 @@ async def test_on_report_guards_done_against_redirect_during_media_collection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """_on_report aborts target='done' if session.sent advances while awaiting media collection, but still ends blocked."""
+    from nekopower.host.task_agents.untold import Untold
+
     host_root = tmp_path / "nekopower"
     paths = HostPaths(host_root)
     ledger = Ledger(paths.ledger_db())
@@ -1446,6 +1448,7 @@ async def test_on_report_guards_done_against_redirect_during_media_collection(
         manager._tree_of = {}
         manager._closed = False
         manager._looked = lambda fn: fn()
+        manager._untold = Untold()
 
         session = types.SimpleNamespace(
             commission_id=comm_done.id,
@@ -1454,8 +1457,8 @@ async def test_on_report_guards_done_against_redirect_during_media_collection(
             carries_on_for=None,
             handing_back=None,
             awaiting_prompt=False,
-            held_answer=None,
-            untaken_answer=None,
+            wind_up_left=None,
+            sent_to=None,
         )
 
         async def _collect_with_concurrent_redirect(*args: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], str]:

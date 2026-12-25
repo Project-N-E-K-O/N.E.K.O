@@ -34,6 +34,7 @@ from .schema import (
     COMMISSION_OVER_REASON,
     ENDED_STATUSES,
     PRESET_OF_KIND,
+    QUESTIONS_ANSWERED_IN_WORDS,
     SESSION_KIND_DIALOGUE,
     SOURCES,
     STATUSES,
@@ -790,7 +791,15 @@ class CommissionsMixin:
                 "DELETE FROM outbox WHERE commission_id = ? AND kind = 'question' AND sent_at IS NULL",
                 (commission_id,),
             )
+            # Nor has the answer to it a place any more among what is said to the task agent.
+            self._settle_to_tell(
+                conn, "commission_id = ? AND text IS NULL", (commission_id,), state="void", reason="its question is gone", now=now,
+            )
         updated = _commission(conn.execute("SELECT * FROM commissions WHERE id = ?", (commission_id,)).fetchone())
+        asks = (updated.question() or {}) if status == "waiting_user" and updated is not None else {}
+        if asks.get("kind") in QUESTIONS_ANSWERED_IN_WORDS and asks.get("id"):
+            # The answer has its place from here on: before all that is said while it is waited for.
+            self._to_tell(conn, commission_id, "answer", None, question_id=str(asks["id"]))
         reached = self._level_reached(conn, updated) if status == "done" and updated is not None else None
         return Transition(True, updated, current.status, level_up=reached)
 

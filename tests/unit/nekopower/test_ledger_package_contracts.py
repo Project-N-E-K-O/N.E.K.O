@@ -66,8 +66,9 @@ EXPECTED_MIXIN_BASES = (
 # _moved_to_session). 236: subscribe_moves, _tell_moved, _run_of.
 # 239: the partners of a session (partners_told, partner_ruling), and the accounts sessions work with (note_shown_changed).
 # 240: read. 241: last_event_of. 242: one column of a session written out of what is in it (rewrite_session).
-# 248: what is to be said to a task agent (to_tell_add, to_tell_waiting, to_tell_settle, _to_tell, _settle_to_tell, _fill_to_tell).
-EXPECTED_TOTAL_LEDGER_METHODS = 248
+# 250: what is to be said to a task agent (to_tell_add, to_tell_answer, to_tell_move, to_tell_waiting, to_tell_settle, _to_tell,
+# _settle_to_tell, _fill_to_tell).
+EXPECTED_TOTAL_LEDGER_METHODS = 250
 
 # Minimum baseline of configurable/hookable facade symbols routed through
 # ``_ledger_facade.<attr>`` across all five domain submodules. Any additional

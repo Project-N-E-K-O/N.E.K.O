@@ -20,8 +20,8 @@ that can break off, in every runtime where it can. What the agent was told is
 read from the agent's side (``untold_world.py``), so these say nothing of how
 the host keeps what it has still to say.
 
-Those marked as expected to fail tell what is lost, said twice, or turned round
-today; the numbers are those of the note on how it is kept.
+As a commission is done or fails, the host's index of what it is still to be
+told is compared with the ledger it is read from (``World.read_anew``).
 """
 
 from __future__ import annotations
@@ -44,39 +44,15 @@ A, B, C = "make it blue", "keep the logo", "mind the margins"
 FOUND = "the old footer is in base.html"
 
 
-class NotAsSaid(AssertionError):
-    """What the agent was told is not what was said to it. (Of its own, so that nothing else that goes wrong passes for it.)"""
-
-
-def lost(number: int, what: str) -> Any:
-    """What is lost today: number ``number`` of what is listed as lost in the note on how this is kept (section 2)."""
-    return pytest.mark.xfail(strict=True, raises=NotAsSaid, reason=f"lost today, {number}: {what}")
-
-
-def twice(number: int, what: str) -> Any:
-    """What is said twice today, by the same note."""
-    return pytest.mark.xfail(strict=True, raises=NotAsSaid, reason=f"said twice today, {number}: {what}")
-
-
-def turned_round(number: int, what: str) -> Any:
-    """What is said in another order than it was said in today; the first is by the same note, the others were found by these tests."""
-    return pytest.mark.xfail(strict=True, raises=NotAsSaid, reason=f"turned round today, {number}: {what}")
-
-
 def as_said(heard: list[str], *said: str) -> None:
     """The agent was told all of this, as often as it is here and in this order, and nothing of it besides."""
     told = told_in(heard, *said)
-    if told != list(said):
-        raise NotAsSaid(f"said {list(said)}, told {told}, last of all: {heard[-1][-400:] if heard else 'nothing'}")
+    assert told == list(said), f"said {list(said)}, told {told}, last of all: {heard[-1][-400:] if heard else 'nothing'}"
 
 
-def runtimes(*names: str, marked: dict[str, Any] | None = None) -> Any:
-    """Once in each of these runtimes, with what is expected of one."""
-    marked = marked or {}
-    return pytest.mark.parametrize(
-        "world", [pytest.param(name, id=name, marks=marked.get(name, ())) for name in names or (BUILTIN, DSH, ACP, OUTSIDE)],
-        indirect=True,
-    )
+def runtimes(*names: str) -> Any:
+    """Once in each of these runtimes."""
+    return pytest.mark.parametrize("world", names or (BUILTIN, DSH, ACP, OUTSIDE), indirect=True)
 
 
 @pytest.fixture
@@ -163,7 +139,7 @@ async def test_what_waits_behind_a_turn_that_fails(world: World) -> None:
     as_said(world.heard(), *([A, FOUND, B, "go on"] if world.name != OUTSIDE else [A, B, "go on"]))
 
 
-@runtimes(marked=dict.fromkeys((BUILTIN, DSH, ACP, OUTSIDE), twice(1, "said between the end of a run and the close of its session")))
+@runtimes()
 async def test_what_is_said_as_its_failure_is_written_down(world: World) -> None:
     agents = world.host.task_agents
     fails, said = agents._fail, []
@@ -176,10 +152,13 @@ async def test_what_is_said_as_its_failure_is_written_down(world: World) -> None
 
     world.monkeypatch.setattr(agents, "_fail", told_meanwhile)
     world.script(held("fails"))
+    given = world.given()
     commission_id = await world.dispatch()
     await world.at_turn(1)
     world.let_go()
     await world.failed(commission_id)
+    # Not sent into the session that is about to be closed.
+    assert said and [command for command, *_more in given] == ["prompt"]
     await world.goes_on(commission_id)
     as_said(world.heard(), A, "go on")
 
@@ -228,10 +207,7 @@ async def test_what_its_runtime_turned_away_is_said_as_it_is_taken_up_again(worl
     as_said(world.heard(), A, B, "go on")
 
 
-_TURNED_AWAY = lost(3, "turned away, and the run goes to its end")
-
-
-@runtimes(marked=dict.fromkeys((BUILTIN, DSH, ACP, OUTSIDE), _TURNED_AWAY))
+@runtimes()
 async def test_what_its_runtime_turned_away_is_said_before_it_is_done(world: World) -> None:
     world.script(held())
     commission_id = await world.dispatch()
@@ -275,10 +251,7 @@ async def test_an_answer_to_one_whose_session_was_closed_as_it_waited(world: Wor
     as_said(world.heard(), A, C)
 
 
-_ANSWER = lost(2, "the answer to a question, turned away or not taken as its turn fails")
-
-
-@runtimes(BUILTIN, DSH, ACP, marked=dict.fromkeys((BUILTIN, DSH, ACP), _ANSWER))
+@runtimes(BUILTIN, DSH, ACP, )
 async def test_an_answer_the_agent_did_not_take(world: World) -> None:
     """Its turn fails, or, built in (where it is taken before the model is asked), its runtime turns it away."""
     world.script("asks", "fails")
@@ -293,7 +266,7 @@ async def test_an_answer_the_agent_did_not_take(world: World) -> None:
     as_said(world.heard(), A, "go on")
 
 
-@runtimes(DSH, ACP, marked=dict.fromkeys((DSH, ACP), _ANSWER))
+@runtimes(DSH, ACP, )
 async def test_an_answer_that_waits_for_a_turn_that_fails(world: World) -> None:
     """Given while the turn it was asked in is not over yet (built in, a question ends it at once)."""
     world.script(held("asks_and_fails"))
@@ -309,10 +282,7 @@ async def test_an_answer_that_waits_for_a_turn_that_fails(world: World) -> None:
 # -- the host goes away ------------------------------------------------------
 
 
-_GONE = lost(1, "the process of the host ends")
-
-
-@runtimes(marked=dict.fromkeys((BUILTIN, DSH, ACP, OUTSIDE), _GONE))
+@runtimes()
 @pytest.mark.parametrize("cleanly", [True, False], ids=["shut-down", "cut-off"])
 @pytest.mark.parametrize("at_work", [True, False], ids=["at-work", "queued"])
 async def test_what_was_not_said_yet_as_the_host_went_away(world: World, cleanly: bool, at_work: bool) -> None:
@@ -331,7 +301,7 @@ async def test_what_was_not_said_yet_as_the_host_went_away(world: World, cleanly
     as_said(world.heard(), A, B, "go on")
 
 
-@runtimes(BUILTIN, DSH, ACP, marked=dict.fromkeys((BUILTIN, DSH, ACP), _GONE))
+@runtimes(BUILTIN, DSH, ACP, )
 @pytest.mark.parametrize("closed", [False, True], ids=["on-its-way", "session-closed"])
 async def test_an_answer_the_agent_had_not_taken_as_the_host_went_away(world: World, closed: bool) -> None:
     """Sent to its session, or waiting for a place where that was closed meanwhile: the host is gone before the agent has it."""
@@ -359,7 +329,7 @@ async def test_an_answer_the_agent_had_not_taken_as_the_host_went_away(world: Wo
     as_said(world.heard(), A, "go on")
 
 
-@runtimes(BUILTIN, DSH, ACP, marked=dict.fromkeys((BUILTIN, DSH, ACP), _GONE))
+@runtimes(BUILTIN, DSH, ACP, )
 async def test_what_came_from_outside_is_known_for_it_though_the_host_went_away(world: World) -> None:
     """What a task agent it started came to, having read the web: said to the session it is taken up in, which is known to hold it."""
     world.script(held())
@@ -391,24 +361,24 @@ async def test_what_came_from_outside_is_known_for_it_where_the_turn_before_it_f
 # -- its session is gone, or its place is another's ---------------------------
 
 
-@runtimes(BUILTIN, DSH, ACP, marked=dict.fromkeys((BUILTIN, DSH, ACP), lost(7, "said at the very moment its idle session is closed")))
+@runtimes(BUILTIN, DSH, ACP, )
 async def test_what_is_said_as_its_idle_session_is_closed(world: World) -> None:
     """It waits for a task agent it started, its run over; its runtime closes the session as the user says more."""
     agents, ledger = world.host.task_agents, world.host.ledger
     commission_id = await world.dispatch_and_wait_for_a_child()
     await world.at_rest(commission_id)
     (session,) = agents._sessions.values()
-    append, closed = ledger.append_event, []
+    put_down, closed = ledger.to_tell_add, []
 
-    async def closes_first(of: str, kind: str, payload: Any = None) -> int:
-        written = await append(of, kind, payload)
-        if kind == "told" and not closed:
+    async def closes_first(of: str, kind: str, text: str, **more: Any) -> Any:
+        written = await put_down(of, kind, text, **more)
+        if kind == "said" and not closed:
             closed.append(session)
             await agents._runtime_of(session).close(session.session_id)
             await world.released()
         return written
 
-    world.monkeypatch.setattr(ledger, "append_event", closes_first)
+    world.monkeypatch.setattr(ledger, "to_tell_add", closes_first)
     await add(world, commission_id, A)
     assert closed
     await world.child_is_done(commission_id)
@@ -416,7 +386,7 @@ async def test_what_is_said_as_its_idle_session_is_closed(world: World) -> None:
     as_said(world.heard(), A)
 
 
-@runtimes(ACP, marked={ACP: lost(4, "waiting as the limit of its work stops it")})
+@runtimes(ACP, )
 async def test_what_waits_as_the_limit_of_its_work_stops_it(world: World) -> None:
     """Allowed no more, it has one turn to hand over in; what is said in that one waits as it is stopped."""
     from config import nekopower_settings
@@ -441,7 +411,7 @@ async def test_what_waits_as_the_limit_of_its_work_stops_it(world: World) -> Non
     as_said(world.heard(), A, B, "go on")
 
 
-@runtimes(BUILTIN, DSH, marked=dict.fromkeys((BUILTIN, DSH), lost(4, "waiting as the limit of its tokens stops it")))
+@runtimes(BUILTIN, DSH, )
 async def test_what_waits_as_the_limit_of_its_tokens_stops_it(world: World) -> None:
     """Allowed no more, and the requests it was left to hand over with used up: stopped, with what was said meanwhile not taken."""
     agents = world.host.task_agents
@@ -479,12 +449,11 @@ async def led(request: Any, tmp_path: Path, monkeypatch: Any) -> Any:
     await world.aclose()
 
 
-def leaders(*, marked: Any = ()) -> Any:
-    """Where a leader may be: one of the catalog's kinds is not offered the tool."""
-    return pytest.mark.parametrize("led", [pytest.param(name, id=name, marks=marked) for name in (BUILTIN, DSH)], indirect=True)
+# Where a leader may be: one of the catalog's kinds is not offered the tool.
+leaders = pytest.mark.parametrize("led", (BUILTIN, DSH), indirect=True)
 
 
-@leaders()
+@leaders
 async def test_what_is_said_as_its_leader_hands_it_over_comes_after_the_brief(led: Any) -> None:
     world, agents = led.world, led.world.host.task_agents
     closes, said = agents._close_session, []
@@ -502,7 +471,7 @@ async def test_what_is_said_as_its_leader_hands_it_over_comes_after_the_brief(le
     as_said(world.heard(await world.session_of(led.id)), BRIEF, A, B)
 
 
-@leaders(marked=lost(5, "sent to the leader and not taken as it hands the commission over"))
+@leaders
 async def test_what_its_leader_had_not_taken_as_it_hands_it_over_is_said_to_the_member(led: Any) -> None:
     await add(led.world, led.id, A, B)
     led.world.let_go()
@@ -574,7 +543,6 @@ async def test_what_was_said_to_a_copy_is_said_to_the_session_it_comes_back_to(c
     as_said(conversation(copied.model), "It is in chart.py.", A, A, B, C)
 
 
-@lost(6, "handed back by a task agent and not taken by the copy as that hands the commission back")
 async def test_what_a_task_agent_handed_back_to_a_copy_is_said_to_the_session_it_comes_back_to(copied: Any) -> None:
     agents, closes, said = copied.world.host.task_agents, copied.world.host.task_agents._close_session, []
 
@@ -595,7 +563,6 @@ async def test_what_a_task_agent_handed_back_to_a_copy_is_said_to_the_session_it
     as_said(conversation(copied.model), "It is in chart.py.", A, FOUND)
 
 
-@turned_round(2, "what is told again of a copy that got stuck comes after the words that take it up")
 @pytest.mark.parametrize("copied", ["stuck"], indirect=True)
 async def test_what_was_said_to_a_copy_that_got_stuck_is_said_as_it_is_taken_up_in_the_session(copied: Any) -> None:
     await add(copied.world, copied.id, A, B)
@@ -653,7 +620,7 @@ def _unread_as_its_turn_fails(world: World, *, said_first: tuple[str, ...] = ())
     world.monkeypatch.setattr(agents, "_handle", handled)
 
 
-@runtimes(marked={BUILTIN: turned_round(3, "left in the runtime's own queue by the turn that failed, it comes after what sets the next one going")})
+@runtimes()
 async def test_what_waits_where_the_ledger_cannot_be_read_as_a_turn_fails(world: World) -> None:
     _unread_as_its_turn_fails(world)
     world.script(held("fails"))
@@ -669,7 +636,7 @@ async def test_what_waits_where_the_ledger_cannot_be_read_as_a_turn_fails(world:
     as_said(world.heard(), A, *([B] if world.name == BUILTIN else []))
 
 
-@runtimes(DSH, ACP, OUTSIDE, marked=dict.fromkeys((DSH, ACP, OUTSIDE), twice(3, "said as its turn was over and the host had not heard so yet")))
+@runtimes(DSH, ACP, OUTSIDE, )
 async def test_what_is_said_as_its_turn_failed_where_the_ledger_cannot_be_read(world: World) -> None:
     _unread_as_its_turn_fails(world, said_first=(A,))
     world.script(held("fails"))

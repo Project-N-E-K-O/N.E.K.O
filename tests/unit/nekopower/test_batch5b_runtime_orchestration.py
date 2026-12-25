@@ -65,6 +65,8 @@ from tests.unit.nekopower.host_fakes import (
     fake_model,
     make_host,
     scripted_runtime,
+    to_be_said,
+    untold,
     wait_status,
     wait_until,
 )
@@ -1798,7 +1800,7 @@ async def test_r2_hardening_tell_non_human_does_not_answer_waiting_user_and_redi
         assert ok is True
         after = await host.ledger.get(comm.id)
         assert after is not None and after.status == "waiting_user"
-        assert comm.id in host.task_agents._notes
+        assert untold(host, comm.id) == ["peer update"]
     finally:
         await host.shutdown()
 
@@ -2121,18 +2123,17 @@ async def test_r3_hardening_regression_guards(monkeypatch: Any, tmp_path: Path) 
         finally:
             host.task_agents._gateway = orig_gw
 
-        # R3-03: _release preserves _notes when session.keep_notes=True (idle-unloaded waiting_user).
+        # R3-03: what is to be said to a commission outlasts its session being let go of (idle-unloaded waiting_user).
         from nekopower.host.task_agents.types import _Session
 
         dummy_sess = _Session(comm.id, session_id="sid-r3-notes")
-        dummy_sess.keep_notes = True
         host.task_agents._sessions[comm.id] = dummy_sess
-        host.task_agents._notes[comm.id] = ["important non-human note"]
+        await to_be_said(host, comm.id, "important non-human note")
         await host.task_agents._release(comm.id)
-        assert host.task_agents._notes.get(comm.id) == ["important non-human note"]
-        # Ending the commission while unloaded cleans up _notes.
+        assert untold(host, comm.id) == ["important non-human note"]
+        # Ending the commission while unloaded leaves nothing to be said to it.
         await host.ledger.transition(comm.id, "cancelled", reason="user cancelled")
-        assert comm.id not in host.task_agents._notes
+        assert untold(host, comm.id) == []
 
         # R3-04: Cold disk fallback context_breakdown always sets estimated=True.
         cold_sess = await host.ledger.create_session(lanlan_name="Lan", name="cold-s", kind="line")
@@ -2257,10 +2258,9 @@ async def test_r3_hardening_regression_guards(monkeypatch: Any, tmp_path: Path) 
     assert await check_task is False
 
     # R3B-01, R3B-03, R3B-05: host shutting down rejects ask_ephemeral,
-    # conflicting plan approval choice/selected stays revise, and _told_in_copy
-    # preserves _NonHumanNote for human=False messages.
+    # conflicting plan approval choice/selected stays revise, and what a commission that goes back
+    # to its session is told again is told as what the user said only where the user said it.
     from nekopower.host.service import HostShuttingDown
-    from nekopower.host.task_agents.types import _NonHumanNote
 
     host2 = make_host(tmp_path / "r3b_host", server, task_agent_model=fake_model, decision_llm=FakeDecisionLLM())
     try:
@@ -2277,18 +2277,15 @@ async def test_r3_hardening_regression_guards(monkeypatch: Any, tmp_path: Path) 
         finally:
             host2.task_agents._ask = orig_ask
 
-        # R3B-05: _told_in_copy restores _NonHumanNote when told event has human=False.
+        # R3B-05: told again as it goes back to its session, what nobody but another session said stays so.
         c_copy, _ = await host2.ledger.create(
             lanlan_name="Lan", title="copy", dispatch_text="go", source="dispatch", route="task_agent"
         )
-        await host2.ledger.append_event(c_copy.id, "told", {"text": "peer msg", "human": False})
-        await host2.ledger.append_event(c_copy.id, "told", {"text": "user msg"})
-        restored = await host2.task_agents._told_in_copy(c_copy.id)
-        assert len(restored) == 2
-        assert isinstance(restored[0], _NonHumanNote)
-        assert str(restored[0]) == "peer msg"
-        assert not isinstance(restored[1], _NonHumanNote)
-        assert restored[1] == "user msg"
+        await to_be_said(host2, c_copy.id, "peer msg", kind="note")
+        await to_be_said(host2, c_copy.id, "user msg")
+        await host2.task_agents._moved_out_of_copy(c_copy.id, "the-copy", "the-session", "found")
+        restored = host2.task_agents._untold.of(c_copy.id)
+        assert [(word.text, word.by_the_user) for word in restored] == [("found", False), ("peer msg", False), ("user msg", True)]
 
         # R3B-01: HostService.ask_ephemeral rejects immediately once _shut_down is True.
         host2._shut_down = True

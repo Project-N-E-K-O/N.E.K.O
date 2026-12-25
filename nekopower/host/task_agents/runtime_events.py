@@ -45,13 +45,8 @@ from nekopower.host.ledger import (
 from nekopower.host.reports import CHANNEL_TASK_AGENT
 from nekopower.host.runtimes import ACCOUNT_REFUSALS, RuntimeUnavailable, Said
 from nekopower.runtime_drivers import AccountRefused, accounts_of
-from .lifecycle import (
-    ActiveSetFence,
-    RefCountFence,
-)
 from .types import (
     logger,
-    _SHUT_DOWN_REASON,
     _QUIET_FAILURES,
     _USAGE_REASON,
     _WORK_REASON,
@@ -63,15 +58,10 @@ from .types import (
     _numbers,
     _reached,
     _ends_kept,
-    _Handed,
-    _Unsaid,
-    _Found,
-    _NonHumanNote,
-    _shows_work_taken,
     _shows_run_at_work,
     _ENDS_A_THOUGHT,
 )
-from .untold import Given, given_as, refusal_of, taken_up_to, wakes_taken_back
+from .untold import Given, given_as, refusal_of, taken_up_to, wakes_taken_back, what_became_of
 
 
 class RuntimeEventsMixin:
@@ -561,14 +551,13 @@ class RuntimeEventsMixin:
                             read_task.add_done_callback(self._space_read_tasks.discard)
             if session.control_calls:
                 self._finish_control_event(session, event)
-        if session.untaken_answer is not None and _shows_work_taken(event, session.sent):
-            session.untaken_answer = None
+        # What it says became of what the session was sent (``what_became_of``), before anything is awaited.
+        self._note_what_became(session, event)
         if kind == "taken":
             taken_num = _number(event.get("inputs"))
             if taken_num is not None:
                 if taken_num > session.taken:
                     session.taken = taken_num
-                session.carried = []
                 # Commit confirmed input taint synchronously before any await inside
                 # ``_on_taken`` so cancellation during shutdown cannot drop it.
                 self._mark_what_it_has(session, taken_num)
@@ -605,8 +594,6 @@ class RuntimeEventsMixin:
             if begun is not None:
                 session.turn_id = f"{session.commission_id}/{begun}"
         if at_work:
-            if kind in ("tool_start", "tool_update", "tool_end", "report", "ended"):
-                session.carried = []
             if session.session_id in self._copy_news and session.carries_on_for is None:
                 # News from copies held for it while it waited, or rested.
                 self._news_of_copies(session.session_id)
@@ -765,11 +752,9 @@ class RuntimeEventsMixin:
             await self._on_ended(session, event)
         elif kind == "error":
             await self._on_error(session, event, turned_away)
-            if turned_away is not None and turned_away.receipt is not None:
-                envelope = turned_away.receipt[1]
-                if envelope is not None and not envelope.retried and not self._closed:
-                    envelope.retried = True
-                    self._spawn(self._wake_closed_parent(session.commission_id, envelope))
+            if turned_away is not None and turned_away.receipt is not None and event.get("command") == "steer":
+                # The answer of another session is sent anew at once: whoever asked waits for it.
+                self._say_soon(session.commission_id)
         elif kind == "model_capability":
             await self._on_model_capability(session, event)
         elif kind == "compacted":
@@ -882,11 +867,32 @@ class RuntimeEventsMixin:
         given = refusal_of(session, event)
         if given is None:
             return None
-        if given.kept is not None:
-            session.refused.append(given)
+        for word in given.words:
+            word.back = True
         if given.receipt is not None:
-            self._settle_call_soon(given.receipt[0], "failed")
+            self._settle_call_soon(given.receipt, "failed")
         return given
+
+    def _note_what_became(self, session: _Session, event: dict[str, Any]) -> None:
+        """Note what an event of a session says became of what it was sent (``what_became_of``). Nothing is awaited."""
+        became = what_became_of(session, event)
+        instead = max((word.order for word in became.taken if word.kind == "redirect"), default=None)
+        self._settled(became.taken, "taken", session_id=session.session_id)
+        self._settled(became.acted, "acted", session_id=session.session_id)
+        if instead is not None:
+            # What the user said before that and it had not taken went with the turn that was stopped: this was
+            # said instead. What nobody said stays. (Known as the session takes it: one that is refused stops nothing.)
+            before = [word for word in self._untold.of(session.commission_id) if word.by_the_user and word.order < instead]
+            self._settled(before, "void", reason="the user had it do something else")
+        for word in became.back:
+            if word.given_to is session:
+                word.back = True
+        for word in became.loose:
+            if word.given_to is session and not word.back:
+                word.given_to = None
+        if self._settles and not self._closed:
+            # (As the host shuts down, ``_settle_at_close`` writes it.)
+            self._spawn(self._write_settled())
 
     def _mark_what_it_has(self, session: _Session, upto: int | None) -> None:
         """Note on a commission and its session that they hold what was read outside, where one of its texts up to a number brought that.
@@ -1070,7 +1076,6 @@ class RuntimeEventsMixin:
                 session.awaiting_prompt = True
                 session.question_id = question["id"]
                 session.run_ended = False
-                session.held_answer = None
                 if session.carries_on_for is not None and session.handing_back is None:
                     # A copy that was to hand its commission back asked the
                     # user instead: what it is to do next is the answer's to
@@ -1102,9 +1107,16 @@ class RuntimeEventsMixin:
             else []
         )
         sent_before = session.sent
+
+        def told_more() -> bool:
+            return session.sent != sent_before or self._more_to_say(session)
+
         pr_permit = session.pr_permit if event.get("create_pr") is True else None
         session.pr_permit = None
         await self._takes_its_question_back(session, status)
+        if target == "done" and told_more():
+            # It is not the last of it: what it is still to be told is said once this run is over, or was said just now.
+            return
         if target == "done" and await self._lands_first(
             session,
             text=text,
@@ -1125,7 +1137,8 @@ class RuntimeEventsMixin:
             suggested_delivery=event.get("delivery"),
             result_summary=self._summary(text),
             report_artifacts=report_artifacts,
-            unless=(lambda: session.sent != sent_before) if target == "done" else None,
+            unless=told_more if target == "done" else None,
+            hold=target == "done",
         )
 
     async def _takes_its_question_back(self, session: _Session, status: str) -> None:
@@ -1141,13 +1154,12 @@ class RuntimeEventsMixin:
         to work first, by which the question is gone from its card, and
         the report is then acted on as any.
 
-        Not where the user answered meanwhile and the answer is kept for
-        the end of this run (``held_answer``) or on its way
-        (``untaken_answer``): what the user said is not passed over. The
-        report is refused as before, and the answer is the session's
-        next work.
+        Not where the user answered meanwhile and the answer waits for
+        the end of this run, or is on its way: what the user said is not
+        passed over. The report is refused as before, and the answer is
+        the session's next work.
         """
-        if not session.awaiting_prompt or session.held_answer is not None or session.untaken_answer is not None:
+        if not session.awaiting_prompt or self._answer_waits(session.commission_id):
             return
         commission_id = session.commission_id
         # Before anything is awaited: an answer that comes in while the ledger is written is
@@ -1312,7 +1324,9 @@ class RuntimeEventsMixin:
         start a run that this then closes, and be lost with it. Whether
         the session took more than the run that ended (``inputs`` against
         ``sent``) is read first thing, before anything is awaited, and
-        from then until this returns ``_hand_to`` keeps back what waits.
+        from then until this returns what is said to it waits
+        (``_comes_along``), and so does what ``_hand_to`` hands over. It is
+        looked at once more then (``_say_soon``).
         """
         session.settling += 1
         try:
@@ -1331,8 +1345,6 @@ class RuntimeEventsMixin:
                 taken_up_to(session, upto)
                 if event.get("reason") == "completed":
                     await self._note_space_delivered(session, number=upto)
-
-            waited = self._waited_behind(session, event)
 
             async def told() -> None:
                 self._end_kept(session, event)
@@ -1361,68 +1373,31 @@ class RuntimeEventsMixin:
                 # can be written. Left to a later run, they would be told
                 # with that run's words, or of nothing.
                 await told()
-                await self._go_on_with(session, waited)
+                await self._put_back_dropped(session, event)
                 raise
             await told()
         finally:
             session.settling -= 1
+            if not session.settling and self._sessions.get(session.commission_id) is session:
+                # What was said meanwhile, or did not get through in the run that is over. Also where what its end
+                # means could not be made out: at work on record, it would stand still with nothing under way.
+                self._say_soon(session.commission_id)
 
-    @staticmethod
-    def _waited_behind(session: _Session, event: dict[str, Any]) -> list[tuple[Given, str | None]]:
-        """Return what waited in a session behind a turn that failed.
+    async def _put_back_dropped(self, session: _Session, event: dict[str, Any]) -> None:
+        """Have what wake requests brought, and a run that failed left with nobody, wait again where the session stays open all the same.
 
-        None where that turn was handed nothing (the runtime could not
-        ask whether it may go on, say): the next would come to the same.
+        The runtime let go of what waited behind that run. A session that is
+        closed over it gives them back as it goes (``_release``).
         """
-        upto = _number(event.get("inputs"))
-        if event.get("reason") != "error" or upto is None or not _numbers(event, "open_inputs"):
-            return []
-        return [(given, given.kept) for given in session.given[upto:] if given.kept is not None or given.wakes]
-
-    async def _go_on_with(self, session: _Session, waited: list[tuple[Given, str | None]]) -> None:
-        """Send on what waited behind a turn that failed, where what its end means could not be acted on.
-
-        The runtime leaves that to the host, which closes the session and
-        tells it with the next start. Here it did neither: the commission is
-        at work on record, in a session with nothing under way. What the
-        failed turn was handed is not sent again: refused once, it would be
-        again, and each time what follows is fewer.
-        """
-        commission_id = session.commission_id
-        runtime = self._runtime_of(session)
-        if (
-            self._closed or runtime is None or session.closing or self._sessions.get(commission_id) is not session
-            or session.handing_back is not None or session.handing_over is not None
-            or (session.stands is not None and session.stands.status in ENDED_STATUSES)
-        ):
+        reached = _number(event.get("given"))
+        if event.get("reason") != "error":
             return
-        wakes = [wake for given, _text in waited for wake in given.wakes]
-        for given, _text in waited:
-            given.wakes, given.kept = [], None
-        if wakes:
+        still_open, wakes = _numbers(event, "open_inputs"), []
+        for number, given in enumerate(session.given[:reached], 1):
+            if number not in still_open:
+                wakes, given.wakes = [*wakes, *given.wakes], []
+        if wakes and not self._closed:
             await self._put_back(wakes)
-        texts = [text for _given, text in waited if text is not None]
-        for text in texts:
-            # (Kept for the next start by now, where the failure could not be written.)
-            kept = self._carried.get(commission_id, [])
-            at = next((index for index, said in enumerate(kept) if said is text), None)
-            if at is not None:
-                self._carried[commission_id] = [*kept[:at], *kept[at + 1:]]
-        for index, text in enumerate(texts):
-            human = not isinstance(text, (_Unsaid, _Found, _NonHumanNote))
-            try:
-                sent = await self._send_text(runtime, session, "steer", text, human=human, keep=True)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - what the end could not be acted on for is what is raised
-                logger.warning("sending on what waited in session %s failed", session.session_id, exc_info=True)
-                sent = False
-            if not sent:
-                # (Under numbers of their own, in the order they were said.)
-                for left in texts[index:]:
-                    session.serial += 1
-                    session.refused.append(Given(session.serial, open=False, kept=left))
-                return
 
     def _end_kept(self, session: _Session, event: dict[str, Any]) -> None:
         """Keep what the senders of a run's notes are told of it, for a text that is said to be taken after it.
@@ -1503,34 +1478,14 @@ class RuntimeEventsMixin:
                     self._spawn(self._close_leader_later(session))
             return
         if reason == "closed":
-            # Put back unsent wake requests before claiming kept/unloaded
-            # answers so any answer arriving during `_put_back` is captured
-            # and handed to cold resume rather than dropped when the slot releases.
             handed = wakes_taken_back(session)
             if handed and not self._closed:
                 # (Shutting down, they stay as they are: on record as on
                 # their way, which the next process puts right.)
                 await self._put_back(handed)
-            # An answer kept for a run that never came is not lost with the
-            # session: it takes the commission up again from its transcript.
-            kept, session.held_answer = session.held_answer, None
-            # An answer submitted during idle waiting_user unload handoff is
-            # forwarded directly to cold resume once the slot is released.
-            unloaded, session.unloaded_answer = session.unloaded_answer, None
-            # An answer already sent but not taken: the refusal that would
-            # fail the commission now finds no session and is ignored, so
-            # without this it would stay working for nobody.
-            untaken, session.untaken_answer = session.untaken_answer, None
-            if not await self._release_and_handoff_closed_answer(
-                commission_id, kept=kept, unloaded=unloaded, untaken=untaken
-            ):
-                if (
-                    not self._closed
-                    and session.keep_notes
-                    and not session.unloaded_for_wait
-                    and self._notes.get(commission_id)
-                ):
-                    self._spawn(self._handoff_preserved_notes(commission_id))
+            # (An answer it had not taken, or that came as it was closed, takes
+            # the commission up again from its transcript: ``_release``.)
+            await self._release(commission_id)
             return
         commission = await self._looked(lambda: self._ledger.get(commission_id))
         if commission is None:
@@ -1544,30 +1499,6 @@ class RuntimeEventsMixin:
                 session.held_end = event
                 return
             session.held_end = None
-            if (
-                commission.status == "working"
-                and session.keep_notes
-                and self._notes.get(commission_id)
-                and not session.closing
-                and self._runtime_of(session) is not None
-            ):
-                # Pending post-answer notes are awaiting retry: drain them onto the
-                # live session before letting this run complete or close the session.
-                before_sent = session.sent
-                await self._drain_steered_notes(commission_id, session)
-                if session.sent > before_sent:
-                    session.held_end = event
-                    return
-                if self._notes.get(commission_id):
-                    try:
-                        await self._close_session(session)
-                    except Exception:  # noqa: BLE001 - retry task remains responsible for handoff
-                        logger.warning(
-                            "closing session %s with undelivered post-answer notes failed",
-                            commission_id,
-                            exc_info=True,
-                        )
-                    return
             if session.hand_back is not None and await self._hand_back_or_later(session, said=str(event.get("text") or "")):
                 # A copy that was told to write down what it found for the
                 # session itself did, and ended its run: handed back. So is
@@ -1577,9 +1508,8 @@ class RuntimeEventsMixin:
                 return
             if commission.status == "waiting_user" and session.awaiting_prompt:
                 # It asked for an answer and stopped; the session stays for the answer.
+                # (One that came before this is given to it now: ``_say_soon``.)
                 session.run_ended = True
-                if session.held_answer is not None:
-                    await self._deliver_answer(session, session.held_answer)
                 return
             if commission.status == "working" and session.wind_up_left is not None:
                 # It was told to hand over what it has, the user having
@@ -1616,7 +1546,7 @@ class RuntimeEventsMixin:
                 if await self._looked(lambda: self._ledger.select(parent_id=commission_id, statuses=_STILL_WORKING)):
                     # Task agents it started are still at work. Their results
                     # arrive as messages and start its next run; it is not done.
-                    session.idle = not (isinstance(inputs, int) and inputs < session.sent)
+                    session.idle = not (isinstance(inputs, int) and inputs < session.sent or self._more_to_say(session))
                     if not session.idle:
                         # Something was sent while the ledger was asked: a
                         # run is on its way. This end is kept for where that
@@ -1627,7 +1557,7 @@ class RuntimeEventsMixin:
                     # It asked to be woken (a time it set, word of a note it
                     # sent) and that is still to come: it is not done either.
                     return
-                if isinstance(inputs, int) and inputs < session.sent:
+                if isinstance(inputs, int) and inputs < session.sent or self._more_to_say(session):
                     # Something was said to the session while the ledger was
                     # asked (it may have been asked more than once): a run
                     # is under way again, and ended here it would be closed
@@ -1640,7 +1570,9 @@ class RuntimeEventsMixin:
                 artifacts = event.get("artifacts") or ()
 
                 def went_on() -> bool:
-                    return isinstance(inputs, int) and inputs < session.sent
+                    # (Or something is still to be said to it, turned away as the run went on or said as it
+                    # ended: sent once this was looked at, ``_say_soon``, it starts another run.)
+                    return isinstance(inputs, int) and inputs < session.sent or self._more_to_say(session)
 
                 if not went_on() and await self._lands_first(
                     session, text=text, reason="the run completed", run_over=True, artifacts=artifacts,
@@ -1701,15 +1633,10 @@ class RuntimeEventsMixin:
             inputs = event.get("inputs")
             # What it had begun to act on reached it, though no ``taken`` says so: said again, it might be done twice.
             worked_on = _numbers(event, "worked_on")
-            for given in (given_as(session, number) for number in worked_on):
-                if given is not None:
-                    given.kept = None
             if session.sent == 0 or (isinstance(inputs, int) and inputs == 0):
                 # Ended before its prompt was sent (the runtime process
                 # went away meanwhile), or before it was taken: what it was
-                # to send is kept, and again once the failure is written,
-                # for what came meanwhile.
-                self._keep_unsent(session)
+                # to say waits for the next start.
                 error = str(event.get("error") or "")
                 # Nothing of it was taken: it did not start, rather than stop. (Not so of a
                 # commission opened by an earlier start, which this one only went on with.)
@@ -1718,21 +1645,17 @@ class RuntimeEventsMixin:
                     commission_id, error or "the run failed", said=said, detail=error, free=session.free,
                     stuck_on=self._stuck_on_account(session, event),
                 )
-                self._keep_unsent(session)
             else:
                 # A run takes its prompt into the session's transcript before
                 # its first model request, and the next start goes on from
-                # that transcript: what was kept is there, and is not sent
-                # again; nor is what the commission is, if this run took that.
+                # that transcript: what the commission is is not said again
+                # if this run took that. (Of what was said to it, ``what_became_of`` tells the same.)
                 # (``inputs`` counts what the run was given. An agent may refuse
                 # what it is given, and act on none of it: then it is told again.
                 # A runtime that says nothing of what it was given is taken to
                 # have it.)
                 exited = event.get("error") == PROCESS_EXITED_ERROR
                 has_it = session.taken > 0 or bool(worked_on) or not (isinstance(inputs, int) or exited)
-                if has_it:
-                    session.carried = []
-                self._keep_untold(session)
                 if has_it and not exited:
                     try:
                         await self._note_opened(session)
@@ -1754,18 +1677,17 @@ class RuntimeEventsMixin:
                     stuck_on=self._stuck_on_account(session, event), at_work=True,
                 )
         await self._end_what_it_started(commission_id)
-        if reason == "error":
-            # What was said to it while its end was written and acted on.
-            self._keep_untold(session)
+        self._give_back_woken(commission_id)
         await self._close_session(session)
 
-    def _keep_untold(self, session: _Session) -> None:
-        """``_keep_unsent`` for a session that was at work: where something said to it did not get through, or waits yet."""
-        if (
-            session.carried or session.refused or self._notes.get(session.commission_id)
-            or any(given.kept is not None for given in session.given)
-        ):
-            self._keep_unsent(session)
+    def _more_to_say(self, session: _Session) -> bool:
+        """Whether something waits that a session can still be told; not one that hands over what it has, being allowed no more.
+
+        Not the answer to what it stands at: that is its next work, and nothing it is told in this one.
+        """
+        if session.wind_up_left is not None:
+            return False
+        return any(word.kind != "answer" or not session.awaiting_prompt for word in self._untold.sayable(session))
 
     @staticmethod
     def _stuck_on_account(session: _Session, event: dict[str, Any]) -> RuntimeUnavailable | None:
@@ -1969,9 +1891,7 @@ class RuntimeEventsMixin:
                 # was refused, so no run started: it is idle again, and an
                 # answer kept for the end of that run is handed over now.
                 session.run_ended = True
-                if session.held_answer is not None:
-                    answer, session.held_answer = session.held_answer, None
-                    await self._deliver_answer(session, answer)
+                self._say_soon(commission_id)
             return
         if command == "start":
             # The runtime reports a start it could not make here, not by
@@ -2000,17 +1920,16 @@ class RuntimeEventsMixin:
             await self._fail(
                 commission_id, f"the task agent could not be started: {message}", said="start", detail=stated, free=session.free
             )
-            self._keep_unsent(session)
+            self._give_back_woken(commission_id)
             await self._release(commission_id)
         elif command == "prompt":
-            session.untaken_answer = None
             # Refused, so it is not in the transcript: what the user said
-            # with it is kept, as when the start itself fails.
+            # with it waits, as when the start itself fails.
             # Counted back above: none taken means the work did not start.
             await self._fail(
                 commission_id, message, said="run" if session.sent else "start", detail=stated, free=session.free
             )
-            self._keep_unsent(session)
+            self._give_back_woken(commission_id)
             await self._close_session(session)
         elif command == "close":
             # The session is gone already, for instance with its runtime process.
@@ -2024,84 +1943,7 @@ class RuntimeEventsMixin:
                 # likewise (``_handed_over``).
                 await self._handed_over(session)
                 return
-            kept, session.held_answer = session.held_answer, None
-            unloaded, session.unloaded_answer = session.unloaded_answer, None
-            untaken, session.untaken_answer = session.untaken_answer, None
-            if not await self._release_and_handoff_closed_answer(
-                commission_id, kept=kept, unloaded=unloaded, untaken=untaken
-            ):
-                if (
-                    not self._closed
-                    and session.keep_notes
-                    and not session.unloaded_for_wait
-                    and self._notes.get(commission_id)
-                ):
-                    self._spawn(self._handoff_preserved_notes(commission_id))
-
-    def _claim_answering_closed(self, commission_id: str) -> Callable[[Any], None]:
-        """Claim ``commission_id`` in ``_answering_closed`` with a one-shot ref-counted release handle.
-
-        Uses ``RefCountFence`` on ``_answering_closed_refs`` with an ``on_zero``
-        discard from ``_answering_closed`` so an overlapping closed-answer handoff
-        (for example, a freshly opened session accepting ``held_answer`` and closing
-        before an earlier ``_answer_closed`` call unwinds ``_take_up_again``) neither
-        drops the accepted answer nor lets the earlier caller clear the active fence.
-        """
-        self._answering_closed.add(commission_id)
-        return RefCountFence(self._answering_closed_refs).acquire(
-            commission_id,
-            on_zero=lambda: self._answering_closed.discard(commission_id),
-        )
-
-    async def _release_and_handoff_closed_answer(
-        self,
-        commission_id: str,
-        *,
-        kept: str | None = None,
-        unloaded: tuple[Any, ...] | None = None,
-        untaken: str | None = None,
-    ) -> bool:
-        """Release a closing session slot and hand off any claimed answer with symmetric cleanup.
-
-        Guarantees ``commission_id`` is removed from ``_answering_closed`` even if
-        ``_release`` or ``_spawn`` raises or if the spawned handoff task is
-        cancelled before entering ``_answer_closed`` / ``_answer_untaken``.
-        """
-        claimed = (kept is not None or unloaded is not None or untaken is not None) and not self._closed
-        # Claimed synchronously before ``_release``, so an answer arriving
-        # before it is handed on is refused rather than taking its place.
-        release_claim = self._claim_answering_closed(commission_id) if claimed else None
-        handoff: asyncio.Task[Any] | None = None
-        try:
             await self._release(commission_id)
-            if release_claim is None:
-                return False
-            if kept is not None:
-                handoff = self._spawn(
-                    self._answer_closed(commission_id, kept, claimed=True, release_claim=release_claim)
-                )
-            elif unloaded is not None:
-                handoff = self._spawn(
-                    self._answer_closed(
-                        commission_id,
-                        unloaded[0],
-                        claimed=True,
-                        release_claim=release_claim,
-                        question_id=unloaded[1],
-                        selected=unloaded[2],
-                        replied_in_chat=unloaded[3],
-                    )
-                )
-            else:
-                handoff = self._spawn(
-                    self._answer_untaken(commission_id, str(untaken), release_claim=release_claim)
-                )
-            handoff.add_done_callback(release_claim)
-            return True
-        except BaseException:
-            if handoff is None and release_claim is not None:
-                release_claim()
-            raise
 
     async def _close_session(self, session: _Session) -> None:
         self._graceful_wind_up.pop(session.commission_id, None)
@@ -2262,7 +2104,7 @@ class RuntimeEventsMixin:
 
         What a wake request brought to a commission that could not start
         is pending again, for whatever its session is at next
-        (``_keep_unsent``), and with nothing under way there a commission
+        (``_give_back_woken``), and with nothing under way there a commission
         is filed for it (``_file_for_notes``). Whatever kept the first
         from starting keeps that one from it too, as a rule: filed at
         once, each would fail and have the next filed, with a request
@@ -2580,9 +2422,9 @@ class RuntimeEventsMixin:
         return True
 
     async def _tell_parent(
-        self, commission: Commission, status: str, text: str, *, child_tainted: bool = False, noted: bool = False
+        self, commission: Commission, status: str, text: str, *, child_tainted: bool = False
     ) -> None:
-        """Hand what a task agent came to on to the one that started it; ``noted`` where that is on record with that one already."""
+        """Hand what a task agent came to on to the one that started it."""
         from pathlib import Path
         import secrets
 
@@ -2667,26 +2509,18 @@ class RuntimeEventsMixin:
         waits = words.NOT_THE_USERS_ANSWER if asks is not None and asks.awaiting_prompt else ""
         if commission.source == "ask":
             # The answer of a copy of another session: named by that session,
-            # and handed on as no word of the user's, whichever way it goes
-            # (sent at once, kept for when the asker is started, or taking
-            # it up again). Carry taint directly on the envelope so queued or
-            # resumed answers never lose it under backlog.
+            # and handed on as no word of the user's, whichever way it goes. (With what
+            # is on record of it: that it brings what was read outside, and what it was answered from.)
             asked_name, asked_from_dialogue = await self._asked_source(commission)
-            answer_env = _Unsaid(
-                words.frame(
-                    words.ASK_ANSWER_FRAME.format(name=asked_name, status=status, nonce=nonce)
-                    + waits,
-                    await _format_child_body(words.ASK_ANSWER_NOTHING),
-                    nonce,
-                ),
-                parent_id,
+            kind, more = "asked", {"from_dialogue": True} if asked_from_dialogue else {}
+            message = words.frame(
+                words.ASK_ANSWER_FRAME.format(name=asked_name, status=status, nonce=nonce)
+                + waits,
+                await _format_child_body(words.ASK_ANSWER_NOTHING),
+                nonce,
             )
-            if child_tainted:
-                answer_env.tainted = True  # type: ignore[attr-defined]
-            if asked_from_dialogue:
-                answer_env.from_dialogue = True  # type: ignore[attr-defined]
-            message: str = answer_env
         else:
+            kind, more = "child", {}
             message = words.frame(
                 words.CHILD_RESULT_FRAME.format(name=commission.name or commission.id, status=status, nonce=nonce)
                 + waits,
@@ -2718,39 +2552,23 @@ class RuntimeEventsMixin:
                 # A landing is putting the parent down as done this moment: looked at again once
                 # that is written, as what the user says to it is (``tell``).
                 await self._landing_end_written(parent_id)
-                await self._tell_parent(commission, status, text, child_tainted=child_tainted, noted=noted)
-                return
-            if noted or commission.source == "ask":
-                break
-            # That takes a moment, in which the parent may be stopped: looked at once more after it.
-            await self._note_child_result(parent_id, commission, status, raw_text)
-            noted = True
-        propagate_direct = child_tainted and commission.source != "ask"
-        if isinstance(message, _Unsaid):
-            outbound: str = message
-        else:
-            outbound = self._TaintedNote(message) if propagate_direct else _NonHumanNote(message)
-        parent = self._sessions.get(parent_id)
-        if parent is None:
-            await self._wake_closed_parent(parent_id, outbound)
-            return
-        if not parent.ready:
-            # Its session is being started (taken up again by an earlier
-            # result, say): this one follows its first work, keeping its
-            # taint bound to the message until the runtime accepts delivery.
-            self._notes.setdefault(parent_id, []).append(outbound)
-            return
-        runtime = self._runtime_of(parent)
-        if runtime is None:
-            return
-        # Before the parent's next model request, so a parent that waits for
-        # its task agents sees the result as soon as it looks; an idle parent is
-        # started by it. Child results are never human user input (human=False).
-        if not await self._send_text(runtime, parent, "steer", outbound, human=False, keep=True):
-            await self._wake_closed_parent(parent_id, outbound)
+                continue
+            break
+        # (Not of an answer: that is no result of the parent's.)
+        noted = await self._child_result_noted(commission, status, raw_text) if commission.source != "ask" else None
+        # On record with what the pages show of it, and said before the parent's next model request, so that a
+        # parent that waits for its task agents sees the result as soon as it looks; an idle parent is started
+        # by it, and one whose idle session was closed is taken up again. Child results are never human input.
+        # (Asked again where it cannot be written this moment: held back, the result of one that is at work would be lost.)
+        word = await self._looked(
+            lambda: self._put_down(parent_id, kind, message, noted=noted, tainted=child_tainted, more=more),
+            what="to put down what a task agent handed back",
+        )
+        if word is not None:
+            await self._say(parent_id, reason="its idle session was closed; a result takes it up again")
 
-    async def _note_child_result(self, parent_id: str, child: Commission, status: str, text: str) -> None:
-        """Put what a task agent handed back on record with the one that started it, for the journal of that one's session."""
+    async def _child_result_noted(self, child: Commission, status: str, text: str) -> tuple[str, dict[str, Any]] | None:
+        """Return the event that shows, for the journal of the session of the one that started it, what a task agent handed back."""
         from nekopower.host.journal.entries import CHILD_RESULT, PREVIEW_UNITS
         from nekopower.host.journal.text import head
 
@@ -2759,120 +2577,16 @@ class RuntimeEventsMixin:
         try:
             # By the name its session goes by, as on the call that started it.
             kept = await self._ledger.get_session(child.session_id) if child.session_id else None
-            await self._ledger.append_event(parent_id, "notice", {
+            return "notice", {
                 "code": CHILD_RESULT, "level": "info" if done else "warn",
                 "params": {
                     "name": (kept.name if kept is not None else child.name) or child.id, "session_id": child.session_id or "",
                     "runtime": child.runtime or "", "status": "done" if done else status,
                 },
                 **({"detail": said} if said else {}),
-            })
+            }
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - it is for the pages; the result is handed on all the same
             logger.warning("noting what a task agent handed back failed", exc_info=True)
-
-    async def _wake_closed_parent(self, parent_id: str, message: str) -> bool:
-        """Take up again a working parent whose idle session was closed, a child's result its next work.
-
-        A parent that ended its run while its task agents worked is idle, and an
-        idle runtime closes idle sessions after a while. The result then
-        queues it to be started again where its transcript ends.
-        """
-        return await self._wake_working(
-            parent_id, message, reason="its idle session was closed; a result takes it up again", human=False
-        )
-
-    async def _wake_working(
-        self, parent_id: str, message: str, *, reason: str, handed: bool = False, human: bool = True
-    ) -> bool:
-        """Take up again a commission that is ``working`` with no session open in a runtime, ``message`` its next work.
-
-        Not one its leader is handing over (``_said_while_handed``), but
-        for what hands it over itself (``handed``): until it is the other
-        task agent's, whatever else would take it up would start it where
-        it was. What a wake brings then waits, as below; anything else
-        (what a task agent it started hands back, an answer sent anew) is
-        kept with what the user said meanwhile, and goes to the other
-        task agent after the leader's brief.
-
-        Such a commission waits for something: for task agents it started
-        (``_wake_closed_parent``), or, resting, for what it asked to be
-        woken for (``hand_over``). It is queued and started where its
-        transcript ends, as soon as a place and its session are free.
-        Returns whether the message is on its way to it: handed over, or
-        going along with the work it is about to be given.
-        """
-        def _propagate_found_taint() -> None:
-            if isinstance(message, _Found) and parent_id in self._tainted_commissions:
-                target_sid = self._session_of.get(parent_id)
-                if target_sid:
-                    self._mark_tainted(parent_id, session_id=target_sid)
-
-        if not human and not isinstance(message, (_Handed, _Unsaid, _Found, _NonHumanNote)):
-            message = _NonHumanNote(message)
-
-        if parent_id in self._said_while_handed and not handed:
-            if isinstance(message, _Handed):
-                return False
-            self._said_while_handed[parent_id].append(message)
-            _propagate_found_taint()
-            return True
-        while not self._closed:
-            current = self._sessions.get(parent_id)
-            starting = parent_id in self._taking_up and (current is None or not current.ready and not current.closing)
-            if parent_id in self._queue or parent_id in self._requeueing or starting:
-                # Already on its way back: this result goes along with it.
-                self._notes.setdefault(parent_id, []).append(message)
-                _propagate_found_taint()
-                return True
-            parent = await self._ledger.get(parent_id)
-            if parent is None or parent.route != "task_agent" or parent.status != "working":
-                return False
-            if not await self._know_session(parent_id):
-                return False
-            session = self._sessions.get(parent_id)
-            woken = isinstance(message, _Handed)
-            if woken and not self._is_switched_on():
-                # What a wake brings starts no work with NekoPower switched off
-                # (switched off while this was awaited): it waits (``hand_over``).
-                return False
-            closing_answer = isinstance(message, _Unsaid) and session is not None and session.closing
-            if session is not None and session.ready and not closing_answer and self._runtime_of(session) is not None:
-                if woken and (session.awaiting_prompt or (session.question is not None and not session.question.done())):
-                    # It came back while the ledger was read, and came to wait
-                    # for its user: what a wake brings waits until that is
-                    # settled, as it does in ``hand_over``, and does not set it
-                    # to work with its question open.
-                    return False
-                # It came back, and was given its work, while the ledger was read.
-                msg_human = human and not isinstance(message, (_Handed, _Unsaid, _Found, _NonHumanNote))
-                if await self._send_text(self._runtime_of(session), session, "steer", message, human=msg_human, keep=True):
-                    _propagate_found_taint()
-                    return True
-                # Its run or runtime changed during admission. Look up the owner again.
-                continue
-            break
-        else:
-            return False
-        if (session is not None and not closing_answer) or parent_id in self._queue or parent_id in self._requeueing:
-            # It is on its way back: this goes along with its work.
-            self._notes.setdefault(parent_id, []).append(message)
-            _propagate_found_taint()
-            return True
-        with ActiveSetFence(self._requeueing).hold(parent_id):
-            moved = await self._ledger.transition(parent_id, "queued", reason=reason)
-        if not moved.applied:
-            # Not queued after all (it was stopped meanwhile, say).
-            self._settle_hold_of(parent_id)
-            return False
-        if self._closed:
-            await self._ledger.transition(parent_id, "failed", reason=_SHUT_DOWN_REASON)
-            return False
-        self._resume[parent_id] = message
-        _propagate_found_taint()
-        if parent_id not in self._queue:
-            self._queue.append(parent_id)
-        if len(self._sessions) < self.limit:
-            self._spawn(self._start_next())
-        return True
+            return None

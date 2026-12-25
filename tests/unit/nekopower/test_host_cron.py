@@ -2020,7 +2020,7 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
     accurate, post-queue manual disables cancel runs, and deferred shutdown/close errors stay safe."""
     from nekopower.host.cron import _DispatchGuard
     from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
-    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime, to_be_said
 
     # 1. Hard start failure (no model) must NOT restore next_run_at or spin-create commissions (4730450047).
     wall = [1_760_300_000.0]
@@ -2086,28 +2086,28 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
         job_st = await host_steer.create_cron_job(
             name="SteerBoomOnce", schedule=str(due_st), prompt="run once", lanlan_name="Lan", recurring=False
         )
-        orig_send = host_steer.task_agents._send_text
+        orig_send = host_steer.task_agents._send
         steer_failed = [False]
 
-        async def boom_on_steer(runtime: Any, session: Any, command: str, text: str, **kw: Any) -> bool:
+        async def boom_on_steer(runtime: Any, session: Any, command: str, text: str, **kw: Any) -> None:
             if command == "prompt":
-                res = await orig_send(runtime, session, command, text, **kw)
-                # Enqueue a note that will be steered right after the opening prompt succeeds.
-                host_steer.task_agents._notes.setdefault(session.commission_id, []).append("late steer")
-                return res
+                await orig_send(runtime, session, command, text, **kw)
+                # Have something waiting that will be steered right after the opening prompt succeeds.
+                await to_be_said(host_steer, session.commission_id, "late steer")
+                return
             if command == "steer":
                 steer_failed[0] = True
                 raise RuntimeError("transient steer write error")
-            return await orig_send(runtime, session, command, text, **kw)
+            await orig_send(runtime, session, command, text, **kw)
 
-        host_steer.task_agents._send_text = boom_on_steer  # type: ignore[method-assign]
+        host_steer.task_agents._send = boom_on_steer  # type: ignore[method-assign]
         try:
             wall_st[0] = due_st + 1.0
             mono_st[0] += 31.0
             await host_steer.cron.tick()
             await host_steer.task_agents.settle()
         finally:
-            host_steer.task_agents._send_text = orig_send  # type: ignore[method-assign]
+            host_steer.task_agents._send = orig_send  # type: ignore[method-assign]
         assert steer_failed[0] is True
         j_st = await host_steer.ledger.cron_get(job_st.id)
         assert j_st is not None
@@ -2489,7 +2489,7 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
         host_def.task_agents._closed = True
         assert (
             host_def.task_agents._requeue_deferred(
-                c_def.id, sess_def.id, prompt=None, still_wanted=lambda: True, still_ready=lambda: False
+                c_def.id, sess_def.id, begun=False, still_wanted=lambda: True, still_ready=lambda: False
             )
             is False
         )

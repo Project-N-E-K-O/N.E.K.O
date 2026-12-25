@@ -12,7 +12,7 @@ from nekopower.host import call_audit
 from nekopower.host.permissions import DENIED_BY_SETTINGS
 from nekopower.host.task_agents import _Session
 from nekopower import TASK_CONTROL_TOOLS
-from tests.unit.nekopower.host_fakes import fake_model, make_host
+from tests.unit.nekopower.host_fakes import answered_by_another, fake_model, make_host
 
 
 @pytest_asyncio.fixture
@@ -159,11 +159,9 @@ async def test_no_release_to_reused_session_after_audit_write(env, monkeypatch):
 
 @pytest.mark.parametrize("fails_at", ["reservation", "permission", "capacity"])
 async def test_unavailable_answer_admission_preserves_ordinary_text(env, monkeypatch, fails_at):
-    from nekopower.host.task_agents import _Unsaid
-
     host, (source, sender), _ = env
     session = _Session(source.id, session_id=sender.id)
-    parts = ["other work", _Unsaid("answer fixture", source.id)]
+    parts = ["other work", answered_by_another(source.id, "answer fixture")]
 
     async def unavailable(*args, **kwargs):
         raise OSError("fixture")
@@ -182,12 +180,11 @@ async def test_unavailable_answer_admission_preserves_ordinary_text(env, monkeyp
 
 
 async def test_the_runtime_receiving_an_answer_starts_its_own_calls(env):
-    from nekopower.host.task_agents import _Unsaid
     from nekopower.host.task_agents.untold import Given
 
     host, (source, sender), _ = env
     session = _Session(source.id, session_id=sender.id)
-    parts = [_Unsaid("answer", source.id)]
+    parts = [answered_by_another(source.id, "answer")]
     async with call_audit.call(host.ledger, source.id, "session_action", "producer") as producer:
         async with host.task_agents._answer_delivery(session, parts) as render:
             said, receipt, _tainted = render(parts)
@@ -208,11 +205,9 @@ async def test_the_runtime_receiving_an_answer_starts_its_own_calls(env):
 
 @pytest.mark.parametrize("change", ["revoke", "different_recipient"])
 async def test_answer_rechecks_both_the_recipient_and_its_live_loan(env, change):
-    from nekopower.host.task_agents import _Unsaid
-
     host, (source, sender), (peer, _) = env
     session = _Session(source.id, session_id=sender.id)
-    parts = ["plain background", _Unsaid("private answer", peer.id if change == "different_recipient" else source.id)]
+    parts = ["plain background", answered_by_another(peer.id if change == "different_recipient" else source.id, "private answer")]
     async with host.task_agents._answer_delivery(session, parts) as render:
         if change == "revoke":
             await host.permission_store.set_mode("outside_read", "deny")
@@ -264,11 +259,10 @@ async def test_native_controls_reserve_and_settle_only_their_own_call(env, monke
 
 async def test_failed_send_restores_the_idle_run_before_writing_its_receipt(env, monkeypatch):
     from types import SimpleNamespace
-    from nekopower.host.task_agents import _Unsaid
 
     host, (source, sender), _ = env
     manager = host.task_agents
-    session = manager._sessions[source.id] = _Session(source.id, session_id=sender.id, run_ended=True)
+    session = manager._sessions[source.id] = _Session(source.id, session_id=sender.id, run_ended=True, ready=True)
     finish = call_audit.finish_call
     observed = []
 
@@ -282,19 +276,19 @@ async def test_failed_send_restores_the_idle_run_before_writing_its_receipt(env,
 
     monkeypatch.setattr(call_audit, "finish_call", observe)
     with pytest.raises(OSError, match="refused"):
-        await manager._send_text(SimpleNamespace(steer=refused), session, "steer", _Unsaid("answer", source.id))
+        session.runtime = SimpleNamespace(steer=refused)
+        await manager._send_word(session, manager._untold.add(answered_by_another(source.id, "answer")))
     assert observed == [True]
 
 
 async def test_a_blocked_refusal_write_does_not_hold_the_runtime_event_pump(env, monkeypatch):
-    from nekopower.host.task_agents import _Unsaid
     from nekopower.host.task_agents.untold import Given
 
     host, (source, sender), _ = env
     manager = host.task_agents
     session = manager._sessions[source.id] = _Session(source.id, session_id=sender.id)
     manager._held_by[sender.id] = source.id
-    parts = [_Unsaid("answer", source.id)]
+    parts = [answered_by_another(source.id, "answer")]
     async with manager._answer_delivery(session, parts) as render:
         said, receipt, _tainted = render(parts)
     assert said == "answer"
@@ -415,11 +409,9 @@ async def test_session_read_loan_survives_prompt_mode_changes_and_never_revives_
 
 async def test_unknown_answer_authority_is_not_reported_as_a_user_setting(env, monkeypatch):
     from nekopower.host.permissions import DENIED_NO_ANSWER, PermissionDecision
-    from nekopower.host.task_agents import _Unsaid
-
     host, (source, sender), _ = env
     session = _Session(source.id, session_id=sender.id)
-    parts = [_Unsaid("private", source.id)]
+    parts = [answered_by_another(source.id, "private")]
 
     async def unknown(*args, **kwargs):
         return PermissionDecision(False, DENIED_NO_ANSWER)

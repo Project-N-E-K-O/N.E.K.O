@@ -224,6 +224,10 @@ WAKE_STATUSES: tuple[str, ...] = ("pending", "fired", "void")
 # what others found (the brief of a leader, what a copy of its session did, a check that failed).
 TO_TELL_KINDS = frozenset({"said", "answer", "redirect", "note", "child", "asked", "host"})
 TO_TELL_BY_THE_USER = frozenset({"said", "answer", "redirect"})
+# What a commission may ask the user that is answered in words, which its task agent is told: a report
+# that needs an answer, and what is put with ``ask_user_question``. (Whatever else is asked is
+# answered with a choice, which goes to whoever asked.)
+QUESTIONS_ANSWERED_IN_WORDS = frozenset({"report", "questions"})
 # ``waiting`` until the task agent has it: ``taken`` into its conversation, ``acted`` on (it had begun
 # to, though nothing says that it took it), or ``void`` (nobody is told it any more). None of the last
 # three is ever left again.
@@ -779,7 +783,7 @@ class Commission:
             return None
         try:
             value = json.loads(self.pending_question)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         return value if isinstance(value, dict) else None
 

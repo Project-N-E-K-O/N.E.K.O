@@ -84,7 +84,6 @@ from .types import (
     _number,
     _reached,
     _ended_as,
-    _NonHumanNote,
     default_runtime_factory,
 )
 from .idle_compact import IdleCompactMixin
@@ -98,6 +97,7 @@ from .opening import OpeningMixin
 from .scheduling import SchedulingMixin
 from .runtime_events import RuntimeEventsMixin
 from .steering import SteeringMixin
+from .untold import Untold
 
 # Late-binding read point for symbols that tests rebind on
 # ``nekopower.host.task_agents`` via ``monkeypatch.setattr``. Do NOT
@@ -125,9 +125,6 @@ class TaskAgentManager(
     What it does about the git worktrees members of a project work in,
     and about a leader's team, is in ``tree_work.py`` (``TreeWork``).
     """
-
-    class _TaintedNote(_NonHumanNote):
-        """A queued parent-bound child result carrying external-content taint until delivery."""
 
     def __init__(
         self,
@@ -302,23 +299,16 @@ class TaskAgentManager(
         # waits for the one before it.
         self._held_by: dict[str, str] = {}
         self._unused_ask_copies: dict[str, Session] = {}
-        # Text passed on to a commission that has not started yet.
-        self._notes: dict[str, list[str]] = {}
-        # What a start given up for the quota was to send, kept for the
-        # next start; it comes before what that start is told, being older.
-        self._carried: dict[str, list[str]] = {}
-        # What a commission taken up again is told: an addition to a blocked or
-        # failed one, or the answer to one whose waiting session was closed.
-        self._resume: dict[str, str] = {}
+        # What is to be said to commissions and is not known to have reached them: the index of the rows
+        # of the ledger that wait (``untold.py``).
+        self._untold = Untold()
+        # What became of rows that wait to be written so (``_write_settled``): of each its state, why, and
+        # the session that has it.
+        self._settles: dict[int, tuple[str, str, str | None]] = {}
+        # Those queued that were begun before, and go on from where their transcript ends.
+        self._again: set[str] = set()
         # Commissions whose task agent is being started again right now.
         self._taking_up: set[str] = set()
-        # Commissions whose closed session an answer is taking up again right
-        # now; a second answer to the same question is refused meanwhile.
-        self._answering_closed: set[str] = set()
-        # Ref-count backing for ``_answering_closed`` so an overlapping closed-answer
-        # handoff from a freshly opened session neither drops its accepted answer nor
-        # loses its fence when an earlier ``_answer_closed`` invocation unwinds.
-        self._answering_closed_refs: dict[str, int] = {}
         # Being queued to be taken up again, while that status is written.
         self._requeueing: set[str] = set()
         # What is taking a commission up again, or queueing it, right now
@@ -580,12 +570,6 @@ class TaskAgentManager(
         self._init_tree_work()
         # (One manager of worktrees for the host: its locks are its own.)
         self.families._worktrees = self.worktrees
-        # What the user said to a commission while its leader was handing
-        # it over, by commission: from the leader's call until the
-        # commission is queued for the task agent it goes to, which is
-        # told it then, in the user's words (``_handed_over``). Kept
-        # apart from the leader's session, which is let go of in between.
-        self._said_while_handed: dict[str, list[str]] = {}
         # The projects whose task agents are being noted as ones that change
         # files or not, several together (task agents that just became its
         # members, and those they started): until all are, none that
@@ -1323,10 +1307,9 @@ class TaskAgentManager(
         commission_id: str,
         session_id: str,
         *,
-        prompt: str | None,
+        begun: bool,
         still_wanted: Callable[[], bool] | None,
         still_ready: Callable[[], bool] | None,
-        extra_carried: Sequence[str] = (),
         keep_session_open: bool = False,
     ) -> bool:
         """Return a temporarily paused cron commission to the front of the queue without cancelling it.
@@ -1344,10 +1327,8 @@ class TaskAgentManager(
             self._queued_wanted[commission_id] = still_wanted
         if still_ready is not None:
             self._queued_ready[commission_id] = still_ready
-        if prompt is not None:
-            self._resume[commission_id] = prompt
-        if extra_carried:
-            self._carried[commission_id] = [*extra_carried, *self._carried.get(commission_id, [])]
+        if begun:
+            self._again.add(commission_id)
         self._deferred_queued.add(commission_id)
         if commission_id not in self._queue:
             self._queue.appendleft(commission_id)
@@ -1959,7 +1940,7 @@ class TaskAgentManager(
 
         async def fail_queued() -> None:
             for commission_id in queued:
-                self._resume.pop(commission_id, None)
+                self._again.discard(commission_id)
                 # PR recovery can park a queued commission before this list is drained.
                 await self._ledger.transition(
                     commission_id, "failed", reason=_SHUT_DOWN_REASON, only_from=UNDER_WAY_STATUSES,
@@ -2131,6 +2112,7 @@ class TaskAgentManager(
             if session is None:
                 continue
             number = _number(event.get("inputs"))
+            self._note_what_became(session, event)
             if event.get("type") == "error":
                 # A text was refused: those sent after it move up by one,
                 # as where this is acted on as it comes (``_handle``), so

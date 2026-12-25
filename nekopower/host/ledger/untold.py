@@ -71,8 +71,13 @@ class UntoldMixin:
         noted: tuple[str, dict[str, Any]] | None = None,
         tainted: bool = False,
         more: dict[str, Any] | None = None,
+        has_it: str | None = None,
     ) -> ToTell | None:
         """Put on record what is to be said to a commission, with the event that shows it (``noted``: its type and payload).
+
+        ``has_it`` is the session that was told it some other way already
+        (the tool that asked was given the answer): only another one the
+        commission goes on in is to be told it (``to_tell_move``).
 
         None, with nothing written, for a commission that is done or
         stopped: nobody is there to be told, and it is not to come up
@@ -84,7 +89,8 @@ class UntoldMixin:
             if stands is None or stands["status"] in ("done", "cancelled"):
                 return None
             seq = self._event(conn, commission_id, *noted) if noted is not None else None
-            return self._to_tell(conn, commission_id, kind, text, event_seq=seq, tainted=tainted, more=more)
+            settled = {"state": "taken", "session_id": has_it, "settled_at": self._clock()} if has_it is not None else {}
+            return self._to_tell(conn, commission_id, kind, text, event_seq=seq, tainted=tainted, more=more, **settled)
 
         return await self.run(work)
 
@@ -96,6 +102,72 @@ class UntoldMixin:
                 "SELECT * FROM to_tell WHERE commission_id = ? AND state = 'waiting' ORDER BY id", (commission_id,)
             ).fetchall()
             return [item for item in map(_to_tell_row, rows) if item is not None]
+
+        return await self.run(work)
+
+    async def to_tell_answer(
+        self,
+        commission_id: str,
+        question_id: str,
+        text: str,
+        *,
+        noted: tuple[str, dict[str, Any]] | None = None,
+        more: dict[str, Any] | None = None,
+    ) -> ToTell | None:
+        """Put the user's answer to a question in the place kept for it since that was asked (``_transition``).
+
+        None, with nothing written, where the question was answered already
+        or is gone: it takes one answer.
+        """
+
+        def work(conn: sqlite3.Connection) -> ToTell | None:
+            place = conn.execute(
+                "SELECT id FROM to_tell WHERE commission_id = ? AND question_id = ? AND text IS NULL AND state = 'waiting'",
+                (commission_id, question_id),
+            ).fetchone()
+            if place is None:
+                return None
+            seq = self._event(conn, commission_id, *noted) if noted is not None else None
+            conn.execute(
+                "UPDATE to_tell SET text = ?, more = ?, event_seq = ? WHERE id = ?", (text, _dump(more or {}), seq, place["id"])
+            )
+            return _to_tell_row(conn.execute("SELECT * FROM to_tell WHERE id = ?", (place["id"],)).fetchone())
+
+        return await self.run(work)
+
+    async def to_tell_move(
+        self, commission_id: str, session_id: str, found: str, *, noted: tuple[str, dict[str, Any]] | None = None, tainted: bool = False,
+    ) -> list[ToTell]:
+        """Give a commission back to the session a copy of which it was carried on in, with what that one is to be told; returns that.
+
+        What came of it in the copy (``found``) first, then what the user and
+        others said to it, in the order it was said: the session heard none
+        of it, whatever the copy took. Each is a row of its own, since what is
+        said is known by its row and so by whom it was taken (``again_of``
+        names the one it says again). Not what a task agent of its handed
+        back and the copy took: that is in what the copy found.
+        """
+
+        def work(conn: sqlite3.Connection) -> list[ToTell]:
+            if noted is not None:
+                self._event(conn, commission_id, *noted)
+            self._write(conn, commission_id, {"session_id": session_id})
+            said = conn.execute(
+                "SELECT * FROM to_tell WHERE commission_id = ? AND COALESCE(text, '') != '' "
+                "AND (state = 'waiting' OR (state IN ('taken', 'acted') AND kind IN ('said', 'answer', 'redirect', 'note'))) "
+                "AND id NOT IN (SELECT again_of FROM to_tell WHERE commission_id = ? AND again_of IS NOT NULL) ORDER BY id",
+                (commission_id, commission_id),
+            ).fetchall()
+            self._settle_to_tell(
+                conn, "commission_id = ?", (commission_id,), state="void", reason="said to another session", now=self._clock(),
+            )
+            moved = [self._to_tell(conn, commission_id, "host", found, tainted=tainted)]
+            for row in map(_to_tell_row, said):
+                moved.append(self._to_tell(
+                    conn, commission_id, row.kind, row.text, tainted=row.tainted, more=row.more, question_id=row.question_id,
+                    again_of=row.id, event_seq=row.event_seq,
+                ))
+            return moved
 
         return await self.run(work)
 

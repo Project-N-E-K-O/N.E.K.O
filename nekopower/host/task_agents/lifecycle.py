@@ -48,9 +48,8 @@ Commission placement transitions in ``TaskAgentManager``::
     M3  in_slot             -> held_without_slot   runtime closed while ``waiting_user`` or waiting
                                                    on children; ``_held_by[sid]`` stays until
                                                    ``_settle_hold``
-    M4  held | ended        -> taking_up |         ``_take_up_again`` / ``_answer_closed`` /
-                               requeueing          ``_answer_untaken`` / ``_wake_working`` claiming
-                                                   a slot or requeueing to ``M1``/``M2``
+    M4  held | ended        -> taking_up |         ``_take_up_again`` / ``_queue_again`` (``_say``)
+                               requeueing          claiming a slot or requeueing to ``M1``/``M2``
     M5  in_slot             -> requeue_release     ``_release`` when ``cid in _queue`` or
                                                    ``cid in _requeueing``: clears ``SLOT_EPHEMERAL``
                                                    while preserving ``ROUND_EPHEMERAL`` for the next
@@ -83,10 +82,7 @@ Concurrency fence taxonomy (in-memory only; never persisted)
     ``_merging``, ``_telling_of_copies``, ``_copies_on_the_way``,
     ``_registering_forks``, ``_side_ask_dirs``, ``_staff_proposing``.
 * **Reference-counted fences** (``dict[K, int]``):
-  - Wrapped with ``RefCountFence``: ``_answering_closed_refs`` (maintains
-    ``_answering_closed`` via ``on_zero`` discard so overlapping closed-answer
-    handoffs never drop an accepted answer or lose their fence early),
-    ``_noting``, ``_handing_back_to`` (scoped carry-on / hand-back paths;
+  - Wrapped with ``RefCountFence``: ``_noting``, ``_handing_back_to`` (scoped carry-on / hand-back paths;
     ``_beside``'s cross-method hold stays manual), ``_taint_persisting``,
     ``_usage_writes_for``. Wrapped entries are always deleted when their count
     reaches zero (never left as ``0``).
@@ -262,7 +258,8 @@ class CleanupSpec:
 #
 # Attributes with side-effecting teardown stay explicit in the caller:
 # ``_sessions`` (needs session object), ``_search_rulings`` (``_drop_search_ruling``
-# releases permission grant), ``_notes`` (returns unconsumed wakes), ``_side_said``
+# releases permission grant), ``_untold`` (goes by the ledger: what waits outlasts a start that
+# failed, and is over only with the commission), ``_side_said``
 # (cleared on all ``ENDED_STATUSES``), ``_session_of`` (pruned only once unheld and
 # out of hand), and ``plugin_desk`` (``checks=False`` vs full ``forget``).
 COMMISSION_CLEANUP_SPECS: tuple[CleanupSpec, ...] = (

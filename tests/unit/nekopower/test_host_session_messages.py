@@ -45,6 +45,8 @@ from tests.unit.nekopower.host_fakes import (
     may_be_refused,
     scripted_runtime,
     scripts_by_commission,
+    to_be_said,
+    untold,
     wait_status,
     wait_until,
     wakes_it_took,
@@ -1004,15 +1006,15 @@ async def test_a_failed_start_is_noted_before_what_it_was_to_bring_is_put_back_t
     monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 3600.0)
     host, built = await _a_session_no_start_goes_through_in(hosts, tmp_path, [True])
     agents = host.task_agents
-    keep, noted = agents._keep_unsent, []
+    gives_back, noted = agents._give_back_woken, []
 
-    def looked_at_first(session: Any) -> None:
+    def looked_at_first(commission_id: str) -> None:
         # As ``_start`` puts back what a start that failed was to bring: is the failure on record by then?
-        if session.session_id == built.session_id:
+        if agents._session_of.get(commission_id) == built.session_id:
             noted.append(built.session_id in agents._starts_failed)
-        keep(session)
+        gives_back(commission_id)
 
-    agents._keep_unsent = looked_at_first
+    agents._give_back_woken = looked_at_first
     await _dispatch(host, "deploy the site")
     await wait_until(lambda: _filed_for_notes(host), what="a commission being filed for the note")
     [filed] = await _filed_for_notes(host)
@@ -2528,19 +2530,19 @@ async def test_a_resting_commission_that_cannot_be_taken_up_keeps_what_would_wak
     await host.wakes.close()
     [wake] = await host.ledger.wakes_pending(commission_id=receipt.commission_id)
     resting = await host.ledger.get(receipt.commission_id)
-    wake_working = host.task_agents._wake_working
+    woken = host.task_agents._woken
 
     async def cannot(*args: Any, **kwargs: Any) -> bool:
         return False
 
-    monkeypatch.setattr(host.task_agents, "_wake_working", cannot)
+    monkeypatch.setattr(host.task_agents, "_woken", cannot)
     handed = await host.task_agents.hand_over(resting.session_id, resting.id, [wake])
 
     # Put on record first, and taken off it again: it is pending as before.
     assert handed.outcome == "held"
     assert [item.id for item in await host.ledger.wakes_pending(commission_id=resting.id)] == [wake.id]
     # Once it can be taken up, it is woken with it.
-    monkeypatch.setattr(host.task_agents, "_wake_working", wake_working)
+    monkeypatch.setattr(host.task_agents, "_woken", woken)
     host.wakes._closed = False
     await _bring_forward(host, resting.id)
     assert (await wait_status(host, resting.id, "done")).result_summary == "deployed"
@@ -2552,18 +2554,18 @@ async def test_what_could_not_be_said_to_the_session_is_pending_again(hosts, tmp
     await _note(host.ledger, writer, building.session_id, "Skip the docs folder.")
     [wake] = await host.ledger.wakes_pending(session_id=building.session_id)
     session = host.task_agents._sessions[building.id]
-    send = host.task_agents._send_text
+    send = host.task_agents._send
 
     async def refused(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError("the session is closing")
 
-    monkeypatch.setattr(host.task_agents, "_send_text", refused)
+    monkeypatch.setattr(host.task_agents, "_send", refused)
     with pytest.raises(RuntimeError, match="the session is closing"):
         await host.task_agents.hand_over(building.session_id, None, [wake])
 
     assert wakes_on_the_way(session) == {} and await _delivered(host) == []
     assert [item.id for item in await host.ledger.wakes_pending(session_id=building.session_id)] == [wake.id]
-    monkeypatch.setattr(host.task_agents, "_send_text", send)
+    monkeypatch.setattr(host.task_agents, "_send", send)
     release.set()
     await wait_status(host, building.id, "done")
 
@@ -3641,8 +3643,6 @@ async def test_closing_does_not_wait_for_what_a_round_does_as_it_is_cut_off(ledg
 
 
 async def test_what_was_kept_for_a_commission_that_is_stopped_goes_back_to_wait(hosts, tmp_path):
-    from nekopower.host.task_agents import _Handed
-
     host, _llm, writer, building, release = await _a_run_under_way(hosts, tmp_path)
     await host.wakes.close()
     note, _refusal, _wait = await _note(host.ledger, writer, building.session_id, "Skip the docs folder.")
@@ -3650,7 +3650,7 @@ async def test_what_was_kept_for_a_commission_that_is_stopped_goes_back_to_wait(
     # As when it was to go along with work the commission was about to be given:
     # on record as handed over, its text kept here, nothing sent to any session.
     await host.ledger.wakes_fire([wake.id], into=building.id)
-    host.task_agents._notes.setdefault(building.id, []).append(_Handed("the framed note", [wake.id]))
+    host.task_agents._untold.woken(building.id, "the framed note", [wake.id])
 
     # The commission is stopped: what was kept for it is forgotten, and no session closes to give it back.
     await host.abort(building.id)
@@ -3667,15 +3667,13 @@ async def test_what_was_kept_for_a_commission_goes_with_a_stop_of_everything_thr
     hosts, tmp_path, monkeypatch
 ):
     from app.agent_server import nekopower_mount
-    from nekopower.host.task_agents import _Handed
-
     host, _llm, writer, building, release = await _a_run_under_way(hosts, tmp_path)
     monkeypatch.setattr("nekopower.host.mount.peek_host", lambda: host)
     await host.wakes.close()
     note, _refusal, _wait = await _note(host.ledger, writer, building.session_id, "Skip the docs folder.")
     [wake] = await host.ledger.wakes_pending(session_id=building.session_id)
     await host.ledger.wakes_fire([wake.id], into=building.id)
-    host.task_agents._notes.setdefault(building.id, []).append(_Handed("the framed note", [wake.id]))
+    host.task_agents._untold.woken(building.id, "the framed note", [wake.id])
 
     assert await nekopower_mount.stop_everything() == 1
     await wait_status(host, building.id, "cancelled")
@@ -4294,7 +4292,7 @@ async def test_a_hand_over_that_fails_at_the_ledger_says_nothing_and_says_it_onc
     with pytest.raises(OSError):
         await host.task_agents.hand_over(building.session_id, None, [wake])
     # Nothing was said to the session, and nothing is kept to be said: it is put on record first.
-    assert session.sent == 1 and host.task_agents._notes.get(building.id) is None
+    assert session.sent == 1 and untold(host, building.id) == []
 
     # Tried again, it is said once.
     assert (await host.task_agents.hand_over(building.session_id, None, [wake])).outcome == "handed"
@@ -4404,8 +4402,6 @@ async def test_a_row_of_a_query_is_made_from_one_look_at_its_commission(hosts, t
 
 
 async def test_what_goes_back_to_wait_is_not_kept_to_be_said_to_the_commission_it_was_kept_for(hosts, tmp_path):
-    from nekopower.host.task_agents import _Handed
-
     host, _llm, writer, building, release = await _a_run_under_way(hosts, tmp_path)
     await host.wakes.close()
     await _note(host.ledger, writer, building.session_id, "Skip the docs folder.")
@@ -4413,17 +4409,15 @@ async def test_what_goes_back_to_wait_is_not_kept_to_be_said_to_the_commission_i
     await host.ledger.wakes_fire([wake.id], into=building.id)
     # As a start that failed leaves it: kept for when the commission is taken up again,
     # next to what the user said.
-    host.task_agents._carried[building.id] = [_Handed("the framed note", [wake.id]), "and mind the tests"]
-    host.task_agents._resume[building.id] = _Handed("the framed note, as its next work", [wake.id])
+    host.task_agents._untold.woken(building.id, "the framed note", [wake.id])
+    await to_be_said(host, building.id, "and mind the tests")
 
     await host.task_agents._return_untaken(building.id, host.ledger.fired_mark())
 
     # The note goes to whatever its session is at next; taken up again, this commission
     # is told what the user said, and not the note a second time.
     assert [item.id for item in await host.ledger.wakes_pending(session_id=building.session_id)] == [wake.id]
-    assert host.task_agents._carried[building.id] == ["and mind the tests"]
-    assert building.id not in host.task_agents._resume
-    host.task_agents._carried.pop(building.id)
+    assert untold(host, building.id) == ["and mind the tests"]
     release.set()
     await wait_status(host, building.id, "done")
 
@@ -4623,22 +4617,20 @@ async def _pending_ids(host: Any, session_id: str) -> list[int]:
 
 
 async def test_what_a_wake_request_brought_is_not_kept_with_what_a_failed_start_keeps(hosts, tmp_path):
-    from nekopower.host.task_agents import _Handed
-
     host, _llm, writer, building, release = await _a_run_under_way(hosts, tmp_path)
     await host.wakes.close()
     await _note(host.ledger, writer, building.session_id, "Skip the docs folder.")
     [wake] = await host.ledger.wakes_pending(session_id=building.session_id)
     await host.ledger.wakes_fire([wake.id], into=building.id)
-    session = host.task_agents._sessions[building.id]
     # As a start that fails leaves it: what the user said, and what a wake request brought.
-    session.carried = ["and mind the tests", _Handed("the framed note", [wake.id])]
+    await to_be_said(host, building.id, "and mind the tests")
+    host.task_agents._untold.woken(building.id, "the framed note", [wake.id])
 
-    host.task_agents._keep_unsent(session)
+    host.task_agents._give_back_woken(building.id)
 
     # The user's words are kept for when the commission is taken up again; the note is not
     # (said then, it would be said twice): it waits again, for whatever its session is at next.
-    assert host.task_agents._carried.pop(building.id) == ["and mind the tests"]
+    assert untold(host, building.id) == ["and mind the tests"]
     await wait_until(lambda: _is(_pending_ids(host, building.session_id), [wake.id]), what="the note waiting again")
     release.set()
     await wait_status(host, building.id, "done")
@@ -5104,8 +5096,6 @@ async def test_a_run_that_is_over_tells_of_the_notes_it_took_though_another_run_
 
 
 async def test_what_is_put_back_for_a_commission_that_ended_is_what_it_was_handed_by_then(hosts, tmp_path, monkeypatch):
-    from nekopower.host.task_agents import _Handed
-
     host, _llm, writer, building, release = await _a_run_under_way(hosts, tmp_path)
     await host.wakes.close()
     await _note(host.ledger, writer, building.session_id, "Skip the docs folder.", limits=LOOSE)
@@ -5119,7 +5109,7 @@ async def test_what_is_put_back_for_a_commission_that_ended_is_what_it_was_hande
     monkeypatch.setattr(host.ledger, "_clock", lambda: clock() - 3600.0)
     # Taken up again since, and handed another note, which goes along with the work it is about to be given.
     await host.ledger.wakes_fire([since.id], into=building.id)
-    host.task_agents._notes[building.id] = [_Handed("the second note, framed", [since.id])]
+    host.task_agents._untold.woken(building.id, "the second note, framed", [since.id])
 
     # What it was handed before it ended is looked up only now (the ledger could not be read then).
     await host.task_agents._return_untaken(building.id, ended_at)
@@ -5127,7 +5117,8 @@ async def test_what_is_put_back_for_a_commission_that_ended_is_what_it_was_hande
     # That goes back to wait; what is the commission's since stays on its way to it, with its text.
     assert await _pending_ids(host, building.session_id) == [before.id]
     assert await _on_their_way(host) == [since.id]
-    assert [str(text) for text in host.task_agents._notes.pop(building.id)] == ["the second note, framed"]
+    assert untold(host, building.id) == ["the second note, framed"]
+    host.task_agents._untold.forget(building.id)
     release.set()
     await wait_status(host, building.id, "done")
 
@@ -5938,17 +5929,25 @@ async def test_a_turn_cut_off_while_its_senders_are_told_keeps_what_it_took(
     assert (await host.ledger.message_get(first.id)).notified_at is not None
 
 
-async def test_a_run_that_was_to_rest_does_so_after_all_when_what_was_said_meanwhile_is_refused(
+async def test_a_run_that_was_to_rest_does_so_after_all_when_what_was_said_meanwhile_is_refused_and_is_taken_up_with_that(
     hosts, tmp_path, monkeypatch
 ):
     monkeypatch.setattr("config.nekopower_settings.WAKE_MIN_DELAY_SECONDS", 3600.0)
     release, wait = _gate()
-    llm = ScriptedLLM([_wake(), [wait, say("Waiting."), finish()]])
+    llm = ScriptedLLM([_wake(), [wait, say("Waiting."), finish()], _report("ready", "deployed")])
     host = _host(hosts, tmp_path, llm)
     receipt = await _dispatch(host, "deploy the site")
     await wait_until(lambda: len(llm.requests) == 2, what="the run under way")
     agents = host.task_agents
     session = agents._sessions[receipt.commission_id]
+    rested: list[str] = []
+    rest = host.ledger.rest
+
+    async def comes_to_rest(commission_id: str) -> Any:
+        rested.append(commission_id)
+        return await rest(commission_id)
+
+    monkeypatch.setattr(host.ledger, "rest", comes_to_rest)
     pending, act = host.ledger.wakes_pending, agents._act_on_end
     ending: list[int] = []
     said: list[str] = []
@@ -5986,11 +5985,12 @@ async def test_a_run_that_was_to_rest_does_so_after_all_when_what_was_said_meanw
     monkeypatch.setattr(host.ledger, "wakes_pending", looked_at)
     release.set()
 
-    # No run came of what was said: the end of the one before stands, and the commission
-    # rests on what it set, its session let go; it does not stay at work with nobody at it.
-    await wait_until(lambda: _resting(host, receipt.commission_id), what="the commission coming to rest after all")
-    await _let_go(host)
-    assert len(said) == 1 and receipt.commission_id not in agents._sessions
+    # No run came of what was said, nor of saying it once more: the end of the one before stands, and
+    # the commission rests on what it set, its session let go; it does not stay at work with nobody at it.
+    done = await wait_status(host, receipt.commission_id, "done")
+    assert len(said) == 2 and rested == [receipt.commission_id]
+    # And what was said is not lost with that session: it takes the commission up again.
+    assert done.result_summary == "deployed" and "Add the changelog." in _said(llm.requests[2])[-1]
 
 
 async def test_a_lead_that_waits_for_its_task_agents_is_idle_after_all_when_what_was_said_meanwhile_is_refused(
@@ -6068,8 +6068,6 @@ def test_a_text_that_is_withdrawn_by_its_number_moves_the_later_ones_up():
 
 
 async def test_a_refusal_is_of_the_text_it_names_and_not_of_the_last_one_sent(hosts, tmp_path, monkeypatch):
-    from nekopower.host.task_agents import _Handed
-
     monkeypatch.setattr("config.nekopower_settings.WAKE_HELD_RETRY_SECONDS", 3600.0)
     host, _llm, writer, building, release = await _a_run_under_way(hosts, tmp_path)
     await host.wakes.close()
@@ -6087,8 +6085,8 @@ async def test_a_refusal_is_of_the_text_it_names_and_not_of_the_last_one_sent(ho
         serials.append(options.get("serial"))
 
     monkeypatch.setattr(session.runtime, "steer", on_its_way)
-    await agents._send_text(session.runtime, session, "steer", _Handed("the first", [first.id]))
-    await agents._send_text(session.runtime, session, "steer", _Handed("the second", [second.id]))
+    await agents._send(session.runtime, session, "steer", "the first", human=False, wakes=[first.id])
+    await agents._send(session.runtime, session, "steer", "the second", human=False, wakes=[second.id])
     assert wakes_on_the_way(session) == {sent + 1: [first.id], sent + 2: [second.id]} and len(set(serials)) == 2
 
     # The runtime refuses the first; the second was sent before that was heard of.
@@ -7435,8 +7433,6 @@ async def test_what_a_wake_brings_waits_for_a_session_that_came_back_to_wait_for
     # A resting commission is taken up again for what woke it, and while the ledger is read its
     # session comes back (taken up by something else) and comes to wait for the user: what the
     # wake brings is not steered in with the question open. It waits (``hand_over``).
-    from nekopower.host.task_agents import _Handed
-
     monkeypatch.setattr("config.nekopower_settings.WAKE_MIN_DELAY_SECONDS", 3600.0)
     release, wait = _gate()
     llm = ScriptedLLM([[wait, say("Working."), finish()]])
@@ -7445,18 +7441,13 @@ async def test_what_a_wake_brings_waits_for_a_session_that_came_back_to_wait_for
     await wait_until(lambda: len(llm.requests) == 1, what="the first request")
     manager = host.task_agents
     session = manager._sessions[receipt.commission_id]
-    know = manager._know_session
-
-    async def came_to_wait(commission_id: str) -> bool:
-        session.awaiting_prompt = True
-        return await know(commission_id)
-
-    monkeypatch.setattr(manager, "_know_session", came_to_wait)
+    session.awaiting_prompt = True
     sent = session.sent
-    assert await manager._wake_working(receipt.commission_id, _Handed("A wake you set is due.", [1]), reason="x") is False
+    assert await manager._woken(receipt.commission_id, "A wake you set is due.", [1]) is False
     assert session.sent == sent
     # What else wakes it (a result of a task agent it started, what the user said) is not held back.
-    assert await manager._wake_working(receipt.commission_id, "the result", reason="x") is True
+    await to_be_said(host, receipt.commission_id, "the result", kind="child")
+    assert await manager._say(receipt.commission_id) is True
     assert session.sent == sent + 1
     session.awaiting_prompt = False
     release.set()
@@ -7588,8 +7579,6 @@ async def test_what_a_wake_brings_takes_nothing_up_with_nekopower_switched_off_a
     # Switched off while the ledger was read on the way: what a wake brings waits; what else
     # takes a resting commission up again (what the user said, a result of a task agent) is not
     # held back by this.
-    from nekopower.host.task_agents import _Handed
-
     monkeypatch.setattr("config.nekopower_settings.WAKE_MIN_DELAY_SECONDS", 3600.0)
     on = [True]
     llm = ScriptedLLM([_wake(), [say("Waiting."), finish()], _report("ready", "deployed")])
@@ -7605,7 +7594,7 @@ async def test_what_a_wake_brings_takes_nothing_up_with_nekopower_switched_off_a
         return await know(commission_id)
 
     monkeypatch.setattr(manager, "_know_session", switched_off_meanwhile)
-    assert await manager._wake_working(receipt.commission_id, _Handed("A wake you set is due.", [1]), reason="x") is False
+    assert await manager._woken(receipt.commission_id, "A wake you set is due.", [1]) is False
     assert (await host.ledger.get(receipt.commission_id)).status == "working" and receipt.commission_id not in manager._queue
     runtime = manager._runtimes.builtin()
     prompt, prompted = runtime.prompt, []
@@ -7615,7 +7604,8 @@ async def test_what_a_wake_brings_takes_nothing_up_with_nekopower_switched_off_a
         return await prompt(session_id, text, **options)
 
     runtime.prompt = noting
-    assert await manager._wake_working(receipt.commission_id, "the user asked again", reason="x") is True
+    await to_be_said(host, receipt.commission_id, "the user asked again")
+    assert await manager._say(receipt.commission_id) is True
     # Started with the switch still off: it is held back only for what a wake brings.
     await wait_until(lambda: any("the user asked again" in text for text, _on in prompted), what="it being taken up again")
     assert [switch for text, switch in prompted if "the user asked again" in text] == [False]

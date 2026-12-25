@@ -12,22 +12,169 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""What is said to a task agent, from where the host says it will pass it on to where the agent has it.
+"""What is to be said to a task agent, from where the host says it will pass it on to where the agent has it.
+
+The ledger has it (``ToTell``, a row for each thing said, written before
+anyone is told that it will be passed on). ``Untold`` is the host's index of
+the rows that wait, and says of each where it is this moment: with nobody,
+or with a session that was sent it (``Word.given_to``) and did not say yet
+what became of it, or turned it away (``Word.back``). It can be thrown away
+and read again at any time (``TaskAgentManager._read_untold``): what a row
+says is in the ledger, and where it was goes with the session that had it.
 
 ``Given`` is one text a session was sent in its runtime, with all that goes
 with it until the runtime says what became of it. A session keeps them in the
 order they were sent (``_Session.given``), those its runtime refused taken out:
-the runtime numbers what it is given, and never counted those, so what it
-calls the n-th is the n-th here.
+the ``n``-th of them is the one the runtime calls its ``n``-th.
+
+Whether a session has what it was sent is told in one place,
+``what_became_of``, for every runtime.
 """
 
 from __future__ import annotations
 
+import bisect
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from nekopower.host.ledger import TO_TELL_BY_THE_USER, ToTell
+
 if TYPE_CHECKING:
     from nekopower.host import call_audit
+
+# How often a session is sent the same thing at the most. Turned away, it is sent once more before
+# the commission is done there; turned away again, it is not sent forever.
+SENT_AT_MOST = 2
+
+
+@dataclass(slots=True, eq=False)
+class Word:
+    """One thing to be said to a commission's task agent, and where it is this moment.
+
+    A row of ``to_tell`` (``id``), or, without one, what wake requests bring
+    (``wakes``): those are on record as handed to the commission themselves
+    (``wake_requests``), are made pending again where it does not take
+    them, and are not kept for it.
+    """
+
+    commission_id: str
+    # Who said it (``TO_TELL_KINDS``; ``woken`` for what wake requests bring).
+    kind: str
+    text: str
+    # Where it stands among what is said to the commission.
+    order: tuple[int, int]
+    id: int | None = None
+    wakes: tuple[int, ...] = ()
+    # It brings what was read outside.
+    tainted: bool = False
+    # Of an answer to a question another session asked: it was answered out of a dialogue's session.
+    from_dialogue: bool = False
+    # Of an answer: that it was given is on record as an event of the commission; and what of it only the tool
+    # that asked can read, should that take it after all.
+    noted: bool = False
+    raw: dict[str, Any] = field(default_factory=dict)
+    # A session has it.
+    said: bool = False
+    # What it says again, in another session.
+    again_of: int | None = None
+    # The session it is with: sent to it, or being opened with it. And whether that one turned it away,
+    # or failed over it.
+    given_to: Any = None
+    back: bool = False
+    # How often the session it was sent to last was sent it.
+    sent_to: Any = None
+    times: int = 0
+
+    @classmethod
+    def of(cls, row: ToTell) -> "Word":
+        """Return a row of the ledger as it is told."""
+        return cls(
+            row.commission_id, row.kind, row.text or "", (row.id, 0), id=row.id, tainted=row.tainted,
+            from_dialogue=bool(row.more.get("from_dialogue")), noted=row.event_seq is not None,
+            raw=row.more.get("raw") or {}, again_of=row.again_of,
+        )
+
+    @property
+    def by_the_user(self) -> bool:
+        """Whether the user said it: it is told as a person's words, and allows what only those do."""
+        return self.kind in TO_TELL_BY_THE_USER
+
+    @property
+    def of_the_work(self) -> bool:
+        """Whether it says what the commission is about: not what another session or a wake request brought, nor what the host passes on."""
+        return self.kind not in ("asked", "host", "woken")
+
+    def give_to(self, session: Any) -> None:
+        """It is with a session from here on: being sent to it, or to be said as it is opened."""
+        self.given_to, self.back = session, False
+
+    def sent(self, session: Any, *, taken_back: bool = False) -> None:
+        """It was sent to a session; ``taken_back``: that did not go through, and counts for nothing."""
+        if self.sent_to is not session:
+            self.sent_to, self.times = session, 0
+        self.times += -1 if taken_back else 1
+        if taken_back:
+            self.given_to = None
+
+
+class Untold:
+    """What commissions are still to be told, of each in the order it was said (see the module docstring)."""
+
+    def __init__(self) -> None:
+        self._words: dict[str, list[Word]] = {}
+        # Counts what wake requests brought: each stands behind what was there as it came.
+        self._woken = 0
+
+    def add(self, word: Word) -> Word:
+        """Put one among those of its commission, where it belongs; one that is there already stays as it is."""
+        words = self._words.setdefault(word.commission_id, [])
+        for known in words:
+            if known.id is not None and known.id == word.id:
+                return known
+        bisect.insort(words, word, key=lambda each: each.order)
+        return word
+
+    def woken(self, commission_id: str, text: str, wakes: Iterable[int]) -> Word:
+        """Put what wake requests bring behind all that waits for a commission."""
+        self._woken += 1
+        last = max((word.order[0] for word in self.of(commission_id)), default=0)
+        return self.add(Word(commission_id, "woken", text, (last, self._woken), wakes=tuple(wakes)))
+
+    def of(self, commission_id: str) -> tuple[Word, ...]:
+        """Return all a commission is not known to have, whoever has it this moment."""
+        return tuple(self._words.get(commission_id, ()))
+
+    def waiting(self, commission_id: str, session: Any = None) -> list[Word]:
+        """Return what waits to be said to a commission whose session is ``session`` (None: it has none).
+
+        What another session was sent waits: that one is gone, or is being let go of.
+        """
+        return [word for word in self.of(commission_id) if session is None or word.given_to is not session or word.back]
+
+    def sayable(self, session: Any) -> list[Word]:
+        """Return those of ``waiting`` this session can still be told (``SENT_AT_MOST``)."""
+        return [
+            word for word in self.waiting(session.commission_id, session)
+            if word.sent_to is not session or word.times < SENT_AT_MOST
+        ]
+
+    def holds(self, word: Word) -> bool:
+        """Whether something is still to be told."""
+        return any(known is word for known in self._words.get(word.commission_id, ()))
+
+    def drop(self, words: Iterable[Word]) -> None:
+        """Take out what is not to be told any more, or was told."""
+        for word in words:
+            left = [known for known in self._words.get(word.commission_id, ()) if known is not word]
+            if left:
+                self._words[word.commission_id] = left
+            else:
+                self._words.pop(word.commission_id, None)
+
+    def forget(self, commission_id: str) -> None:
+        """Take out all of a commission."""
+        self._words.pop(commission_id, None)
 
 
 @dataclass(slots=True, eq=False)
@@ -39,9 +186,8 @@ class Given:
     serial: int
     # Neither known to be taken nor refused: only such a one can still be refused.
     open: bool = True
-    # What is told again with the next start should the session not take it; None for what
-    # nothing else would tell again, or what is told by another way.
-    kept: str | None = None
+    # What it says of what was to be told; none for what is told by another way.
+    words: tuple[Word, ...] = ()
     # The wake requests whose text it brings, while the session is not known to have it, and,
     # once it is, those whose senders were not told yet that the turn is over (``_turn_over``).
     wakes: list[int] = field(default_factory=list)
@@ -50,8 +196,8 @@ class Given:
     # with the copy that did (``_tell_of_copies``): told again where the session does not take it.
     copies: list[str] = field(default_factory=list)
     handed_back: list[tuple[str, str]] = field(default_factory=list)
-    # The audit of an answer from another session, and for one sent by itself its envelope.
-    receipt: "tuple[call_audit.Call, Any] | None" = None
+    # The audit of an answer from another session.
+    receipt: "call_audit.Call | None" = None
     # It brings what was read outside: a session that has it is known as one that does.
     tainted: bool = False
     # It tells the task agent that its preset was changed (``_Session.started_as``).
@@ -121,3 +267,80 @@ def wakes_taken_back(session: Any) -> list[int]:
     for given in session.given:
         given.wakes = []
     return wakes
+
+
+@dataclass(slots=True)
+class Became:
+    """What became of what a session was sent, as an event of it says (``what_became_of``)."""
+
+    # In its conversation; or acted on, though nothing says that it is.
+    taken: list[Word] = field(default_factory=list)
+    acted: list[Word] = field(default_factory=list)
+    # With the agent as its turn failed, and not known to have got there.
+    back: list[Word] = field(default_factory=list)
+    # Never handed to the agent: it waited behind the turn that failed, or was stopped.
+    loose: list[Word] = field(default_factory=list)
+
+
+# What shows that the task agent is at the first thing it was given, though its runtime says so only later.
+_ACTS = frozenset({"tool_start", "tool_update", "tool_end", "report"})
+
+
+def what_became_of(session: Any, event: dict[str, Any]) -> Became:
+    """Return what an event of a session says became of what it was sent; nothing for one that says nothing of it.
+
+    The one place where that is told, for every runtime. A built-in session
+    says of each text that it took it, before its model is asked. A driver
+    says so once the agent answered the turn it was in, and with a turn that
+    failed, which texts were in it (``open_inputs``) and which of those the
+    agent had begun to act on (``worked_on``). An event that is not named
+    here says nothing: what a runtime tells of itself (``work``,
+    ``context``) is no sign that it took anything.
+
+    What was refused is told by ``refusal_of``. Nothing is changed here.
+    """
+    from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
+    became, kind, sent = Became(), event.get("type"), session.given
+    if not sent or session.handing_over is not None or event.get("redirected") is True:
+        # (Handed over, the commission is another session's: what this one still takes is not told to
+        # that one. And a run stopped for what the user said instead goes on with what waits there.)
+        return became
+
+    def words(*numbers: int) -> list[Word]:
+        found = (given_as(session, number) for number in numbers)
+        return [word for given in found if given is not None for word in given.words]
+
+    def named(name: str) -> list[int]:
+        listed = event.get(name)
+        return [each for each in (listed if isinstance(listed, list) else ()) if _whole(each) is not None]
+
+    if kind == "taken":
+        number = _whole(event.get("inputs"))
+        if number is not None:
+            # (And the first with it: it is at no later one without that.)
+            became.taken = words(*sorted({1, number}))
+    elif kind in _ACTS:
+        became.acted = words(1)
+    elif kind == "ended":
+        inputs, still_open = _whole(event.get("inputs")), named("open_inputs")
+        if event.get("reason") == "completed":
+            upto = len(sent) if inputs is None else min(inputs, len(sent))
+            became.taken = words(*(number for number in range(1, upto + 1) if number not in still_open))
+        elif event.get("reason") in ("error", "aborted"):
+            acted = named("worked_on")
+            became.acted = words(*acted)
+            if inputs is None and event.get("error") != PROCESS_EXITED_ERROR:
+                # It says nothing of what it was given: taken to have what it was given first.
+                became.taken = words(1)
+            reached = _whole(event.get("given"))
+            # (One with a higher number came once the run had ended, and is in a run of its own.)
+            for number in range(1, (len(sent) if reached is None else min(reached, len(sent))) + 1):
+                where = became.back if number in still_open else became.loose
+                where.extend(word for word in words(number) if word not in became.acted and word not in became.taken)
+    return became
+
+
+def _whole(value: Any) -> int | None:
+    """Return the whole number an event carries; None for anything else (a boolean is not one)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None

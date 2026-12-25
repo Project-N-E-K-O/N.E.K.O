@@ -1994,7 +1994,7 @@ class BillingUsageMixin:
         commission_id = session.commission_id
 
         def told_more() -> bool:
-            return isinstance(inputs, int) and session.sent > inputs
+            return isinstance(inputs, int) and session.sent > inputs or self._more_to_say(session)
 
         commission = await self._ledger.get(commission_id)
         active = commission is not None and commission.status in ("working", "waiting_user")
@@ -2004,7 +2004,7 @@ class BillingUsageMixin:
             # Before its run is stopped: what the run says as it stops
             # must not turn it into a stopped one.
             session.wound_up = True
-        if active and session.held_answer is None and session.untaken_answer is None:
+        if active and not self._answer_waits(commission_id):
             values = {"title": commission.title, "turns": turns}
             shown = REFUSED_STOPPED_FALLBACK_EN.format(**values)
             text = _texts(REFUSED_STOPPED_TEXT, commission.lang or "en").format(**values)

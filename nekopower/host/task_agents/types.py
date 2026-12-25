@@ -25,7 +25,7 @@ import contextlib
 import logging
 import re
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -412,15 +412,10 @@ class _Session:
     ask_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # True after a ``waiting`` report: the answer becomes the session's next work.
     awaiting_prompt: bool = False
-    # Whether the run that made that report has ended, and an answer that
-    # arrived before it did.
+    # Whether the run that made that report has ended: an answer that comes before it has waits for that.
     run_ended: bool = False
-    held_answer: str | None = None
-    # An answer sent as the session's next work that no event has yet shown
-    # it took. Should the session close first, it is taken up again with it.
-    untaken_answer: str | None = None
     # Set once the session has been given its first work. Until then, what is
-    # passed on to it waits in the notes, which go to it right after that work.
+    # passed on to it waits, and goes to it right after that work (``_say``).
     ready: bool = False
     closing: bool = False
     # A runtime was asked to open its session and took the request: from
@@ -445,21 +440,10 @@ class _Session:
     # Model requests already counted against the quota before they were
     # sent; that many usage reports are not counted again.
     prepaid_requests: int = 0
-    # Set when the session is closed before its work was given: what was
-    # passed on for that work is kept when the session is released.
-    keep_notes: bool = False
     # How often everything had been stopped when this place was taken
     # (``TaskAgentManager.forget_failed_starts``): a start of it that fails
     # after another stop is not noted as one that failed in its session.
     stops_seen: int = 0
-    # What the first message of this start says that came from the user:
-    # what an earlier failed start kept, the sentence it was given, what was
-    # passed on before it went out. Sending is not taking: it stays until the
-    # session took it, or acts on it, and is kept for the next start when
-    # this one fails before that. (Words alone show neither: see
-    # ``EndedEvent.worked_on``.)
-    # (What is said after that message: ``to_tell``.)
-    carried: list[str] = field(default_factory=list)
     # The texts sent to the session, in the order they were (``untold.py``), but for those
     # its runtime refused. A finished run that had taken fewer is followed by a run that
     # takes the rest; until that one ends, the earlier one's end is held here and decides
@@ -468,8 +452,6 @@ class _Session:
     held_end: dict[str, Any] | None = None
     # Counts what was sent to it, refused or not: every text goes under a number of its own.
     serial: int = 0
-    # Those its runtime refused that are said again with the next start (``_keep_unsent``).
-    refused: list[Given] = field(default_factory=list)
     # The word to wrap up, where the task agent that started it sent it that (``_graceful_wind_up``).
     wind_up_notice: Given | None = None
     # How runs ended that may still be said to have taken a text: which
@@ -564,10 +546,9 @@ class _Session:
     # Set when an idle waiting_user runtime is unloaded to free its slot; the
     # ledger stays in waiting_user and cold-resumes when the user answers.
     unloaded_for_wait: bool = False
-    # Question id captured while an idle waiting_user unload is in flight, plus
-    # any answer received during the handoff before ``closed`` releases the slot.
+    # Question id captured while an idle waiting_user unload is in flight: an answer to it is
+    # put on record, and takes the commission up once ``closed`` releases the slot.
     unloaded_question_id: str = ""
-    unloaded_answer: tuple[str, str | None, dict[str, list[str]] | None, bool] | None = None
     # Number of waking background jobs/monitors last reported by the runtime.
     waking_jobs: int = 0
 
@@ -690,81 +671,6 @@ def _reached(event: dict[str, Any]) -> int | None:
     return max([*_numbers(event, "open_inputs"), *_numbers(event, "worked_on")], default=None)
 
 
-def _said_instead(session: _Session, serial: int) -> None:
-    """Keep nothing of what the user said before a redirect (sent under ``serial``) to be told again.
-
-    What the session did not take of it went with the turn that was stopped:
-    the redirect was said instead. What nobody said stays. Called once the
-    session took the redirect: one that is refused stops nothing, and that
-    is told by an event, not by the call that sends it.
-    """
-
-    def stays(given: Given) -> bool:
-        return given.serial >= serial or isinstance(given.kept, (_Unsaid, _Found, _NonHumanNote))
-
-    for given in session.given:
-        if given.kept is not None and not stays(given):
-            given.kept = None
-    session.refused = [given for given in session.refused if stays(given)]
-
-
-class _Handed(str):
-    """A text that brings what wake requests were to hand over; ``wakes`` are their ids.
-
-    It goes the way every text for a commission goes (sent at once, kept
-    for when the commission is started, carried over a start that failed),
-    and where it is sent at last, the session is noted to have these
-    requests on their way (``_send_text``).
-    """
-
-    wakes: tuple[int, ...]
-
-    def __new__(cls, text: str, wakes: Iterable[int]) -> "_Handed":
-        made = super().__new__(cls, text)
-        made.wakes = tuple(wakes)
-        return made
-
-
-class _Redirect(str):
-    """What the user said to a session to have it leave what it is at (``redirect``), as it is kept to be told again."""
-
-
-class _Unsaid(str):
-    """A text nobody said: what a model wrote, which the host hands on (the answer of a copy of another session).
-
-    It goes the way every text for a commission goes, as a ``_Handed``
-    does, and wherever it is sent at last it is sent as no word of the
-    user's (``_send_text``): it carries nobody's permissions, and the run
-    it starts is not one the user spoke in.
-    """
-
-    def __new__(cls, text: str, recipient: str) -> "_Unsaid":
-        answer = super().__new__(cls, text)
-        answer.recipient = recipient
-        answer.retried = False
-        answer.from_dialogue = False
-        return answer
-
-
-class _Found(str):
-    """What a copy of a project's session wrote down for a commission it hands back (``_handed_back``).
-
-    A model wrote it, in that commission's own work: it is sent as no word
-    of the user's and is not read for what the user wants of the devices.
-    It is no answer from another session (``_Unsaid``): it goes the way any
-    text of the commission goes.
-    """
-
-
-class _NonHumanNote(str):
-    """A text sent to a session that did not come from a human user (child result, peer message, or system notice).
-
-    Preserves ``human=False`` provenance across queues, ``_resume``,
-    ``_said_while_handed``, and carried-over starts so automated inputs are
-    never misattributed as human speech after cold restarts.
-    """
-
-
 def preset_change_note(was: str, now: str, template: Any, *, in_dsh: bool) -> str:
     """Return what a session is told of a change of its preset, with the first message of the start after it.
 
@@ -832,23 +738,6 @@ def preset_keeps_off_in_dsh(preset: str, template: Any) -> str:
     if not kept_off:
         return ""
     return presets.PRESET_IN_DSH_KEEPS_OFF.format(what=" or ".join(kept_off), now=model_name(preset))
-
-
-def _shows_work_taken(event: dict[str, Any], sent: int) -> bool:
-    """Whether a session event shows the session took everything sent to it.
-
-    A refusal does not, nor does the session closing. The end of a run that
-    took fewer texts than were sent is an earlier run's end.
-    """
-    kind = event.get("type")
-    if kind == "error":
-        return False
-    if kind == "ended":
-        if event.get("reason") == "closed":
-            return False
-        inputs = event.get("inputs")
-        return not isinstance(inputs, int) or inputs >= sent
-    return True
 
 
 def _may_be_a_record(path: str) -> bool:

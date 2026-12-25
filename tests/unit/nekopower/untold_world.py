@@ -325,7 +325,19 @@ class World:
         return self._outside_session
 
     async def status(self, commission_id: str, *statuses: str) -> Any:
-        return await wait_status(self.host, commission_id, *statuses, timeout=30)
+        found = await wait_status(self.host, commission_id, *statuses, timeout=30)
+        if statuses == ("done",):
+            await self.read_anew()
+        return found
+
+    async def read_anew(self) -> None:
+        """What is still to be said is the same by the host's index and by the ledger that is of: thrown away and read again, it is as it was."""
+        agents = self.host.task_agents
+        await agents._write_settled()
+        for commission in await self.host.ledger.select():
+            kept = [(word.id, word.kind, word.text, word.tainted) for word in agents._untold.of(commission.id)]
+            rows = await self.host.ledger.to_tell_waiting(commission.id)
+            assert kept == [(row.id, row.kind, row.text, row.tainted) for row in rows], commission.status
 
     async def released(self) -> None:
         """Every session is gone from its runtime, and what its end left to be done is through."""
@@ -343,6 +355,7 @@ class World:
     async def failed(self, commission_id: str) -> None:
         await self.status(commission_id, "failed")
         await self.released()
+        await self.read_anew()
 
     async def goes_on(self, commission_id: str, text: str = "go on") -> None:
         """The user says more to one that is stuck, and it gets through this time."""

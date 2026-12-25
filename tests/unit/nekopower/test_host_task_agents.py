@@ -41,6 +41,8 @@ from tests.unit.nekopower.host_fakes import (
     outbox,
     scripted_runtime,
     scripts_by_commission,
+    to_be_said,
+    untold,
     wait_status,
     wait_until,
     was_sent,
@@ -713,7 +715,7 @@ async def test_a_place_freed_by_a_cancelled_start_goes_to_the_queue(hosts, tmp_p
     # run starts as shielded tasks, so this is a shutdown cancelling them).
     await host.task_agents._give_session(first)
     assert host.task_agents._take_place(first.id)
-    starting = asyncio.ensure_future(host.task_agents._start(first.id, prompt="the drive is E: now"))
+    starting = asyncio.ensure_future(host.task_agents._start(first.id, begun=True))
     await asyncio.wait_for(entered.wait(), 5)
     await host.task_agents.submit(second)
     assert host.task_agents.queued == [second.id]
@@ -1001,7 +1003,7 @@ async def test_an_answer_kept_for_a_wake_up_that_never_ran_survives_the_session_
     # end of that run; the runtime is exiting and the run never comes.
     session.run_ended = False
     assert await host.answer(receipt.commission_id, "the photos are in D:/Camera") is True
-    assert session.held_answer == "the photos are in D:/Camera"
+    assert untold(host, receipt.commission_id) == ["the photos are in D:/Camera"]
 
     await host.task_agents._builtin_runtime.close(receipt.commission_id)
 
@@ -1030,14 +1032,14 @@ async def test_an_answer_held_by_a_closing_session_survives_its_runtime_going_aw
     session = host.task_agents._sessions[receipt.commission_id]
     session.run_ended = False
     assert await host.answer(receipt.commission_id, "the photos are in D:/Camera") is True
-    assert session.held_answer == "the photos are in D:/Camera"
+    assert untold(host, receipt.commission_id) == ["the photos are in D:/Camera"]
     # The host asked for the close (a stop, say; an idle runtime closes with
     # an ordinary closed event instead) and the runtime process went away
     # before answering. Mark the host session as closing first (matching
     # _close_session), then drop the old session from the in-process runtime
     # without emitting its "closed" event so it is already gone when the host
     # sees PROCESS_EXITED_ERROR and cannot race with the resumed session
-    # spawned to deliver held_answer.
+    # started to be told the answer.
     session.closing = True
     runtime = host.task_agents._builtin_runtime
     runtime.core._sessions[receipt.commission_id]._emit_sink = lambda _event: None
@@ -1045,7 +1047,7 @@ async def test_an_answer_held_by_a_closing_session_survives_its_runtime_going_aw
     await host.task_agents.settle()
     assert receipt.commission_id not in runtime.core._sessions
     assert receipt.commission_id in host.task_agents._sessions
-    assert session.held_answer == "the photos are in D:/Camera"
+    assert untold(host, receipt.commission_id) == ["the photos are in D:/Camera"]
 
     await host.task_agents._handle(
         {"type": "ended", "session_id": receipt.commission_id, "reason": "error", "error": PROCESS_EXITED_ERROR}
@@ -1218,7 +1220,7 @@ async def test_a_second_answer_while_the_asking_run_winds_down_does_not_replace_
     second = await host.answer(receipt.commission_id, "or maybe in E:/Phone")
 
     assert (first, second) == (True, False)
-    assert session.held_answer == "the photos are in D:/Camera"
+    assert untold(host, receipt.commission_id) == ["the photos are in D:/Camera"]
     await host.task_agents._builtin_runtime.close(receipt.commission_id)
     done = await wait_status(host, receipt.commission_id, "done")
     assert done.result_summary == "sorted D:/Camera"
@@ -1361,7 +1363,7 @@ async def test_what_the_user_added_while_it_was_queued_stays_when_the_quota_is_u
     second = await _dispatch(host, "back up the notes")
     # Queued behind the first: what is passed on now (a child's report, a
     # note) waits for its start.
-    host.task_agents._notes.setdefault(second.commission_id, []).append("skip the drafts")
+    await to_be_said(host, second.commission_id, "skip the drafts")
     release.set()
     await wait_status(host, first.commission_id, "done")
 
@@ -1373,7 +1375,7 @@ async def test_what_the_user_added_while_it_was_queued_stays_when_the_quota_is_u
 
     # Kept for when it is taken up again, as when the quota ran out before
     # anything was started.
-    assert host.task_agents._carried.get(second.commission_id) == ["skip the drafts"]
+    assert untold(host, second.commission_id) == ["skip the drafts"]
 
 
 async def test_the_sentence_a_start_was_given_stays_when_the_quota_is_used_up(hosts, tmp_path):
@@ -1396,7 +1398,7 @@ async def test_the_sentence_a_start_was_given_stays_when_the_quota_is_used_up(ho
     await wait_status(host, commission.id, "failed")
     await wait_until(lambda: commission.id not in host.task_agents._sessions, what="the session being released")
     await host.task_agents.settle()
-    assert host.task_agents._carried.get(commission.id) == ["the photos are on drive E:"]
+    assert untold(host, commission.id) == ["the photos are on drive E:"]
 
     assert await host.task_agents.tell(commission.id, "try again") is True
     await wait_status(host, commission.id, "done", timeout=10)
@@ -1472,7 +1474,7 @@ async def test_a_closing_session_whose_runtime_went_away_is_released(hosts, tmp_
     first = await _dispatch(host, "sort the photos")
     await wait_status(host, first.commission_id, "failed")
     await wait_until(lambda: closes == [first.commission_id], what="the close being asked for")
-    host.task_agents._notes.setdefault(first.commission_id, []).append("skip the drafts")
+    await to_be_said(host, first.commission_id, "skip the drafts")
     # Gone from the runtime as with its process (the in-process runtime
     # stands in for it), without a word, and before the host hears of it:
     # the note takes the commission up again as soon as it does, and a
@@ -1489,7 +1491,7 @@ async def test_a_closing_session_whose_runtime_went_away_is_released(hosts, tmp_
     )
 
     assert first.commission_id not in host.task_agents._sessions
-    assert host.task_agents._notes.get(first.commission_id) == ["skip the drafts"]
+    assert untold(host, first.commission_id) == ["skip the drafts"]
     await host.task_agents.settle()
     assert await host.task_agents.tell(first.commission_id, "try again") is True
     answers.set()
@@ -1574,7 +1576,7 @@ async def test_what_a_quota_failure_kept_survives_a_start_that_cannot_open_its_s
 
     # Kept for the start after this one with what this one was given, in
     # the order they came.
-    assert host.task_agents._carried.get(commission.id) == ["the photos are on drive E:", "try again"]
+    assert untold(host, commission.id) == ["the photos are on drive E:", "try again"]
     runtime.start = start
     assert await host.task_agents.tell(commission.id, "once more") is True
     await wait_status(host, commission.id, "done", timeout=10)
@@ -1592,7 +1594,7 @@ async def _kept_after_a_quota_failure(host: Any) -> Any:
     assert await host.task_agents.tell(commission.id, "the photos are on drive E:") is False
     await wait_status(host, commission.id, "failed")
     await wait_until(lambda: commission.id not in host.task_agents._sessions, what="the session being released")
-    assert host.task_agents._carried.get(commission.id) == ["the photos are on drive E:"]
+    assert untold(host, commission.id) == ["the photos are on drive E:"]
     return commission
 
 
@@ -1627,7 +1629,7 @@ async def test_kept_text_survives_a_start_the_runtime_gives_up_after_the_prompt_
     await wait_until(lambda: commission.id not in host.task_agents._sessions, what="the session being released")
     runtime.prompt = prompt
 
-    assert host.task_agents._carried.get(commission.id) == ["the photos are on drive E:", "try again"]
+    assert untold(host, commission.id) == ["the photos are on drive E:", "try again"]
 
 
 
@@ -1650,7 +1652,7 @@ async def test_kept_text_reaches_the_model_once_after_a_run_that_failed_on_its_f
     await host.task_agents.tell(commission.id, "try again")
     await wait_status(host, commission.id, "failed")
     await wait_until(lambda: commission.id not in host.task_agents._sessions, what="the session being released")
-    assert commission.id not in host.task_agents._carried
+    assert untold(host, commission.id) == []
 
     await host.task_agents.tell(commission.id, "once more")
     await wait_until(lambda: len(llm.requests) == 2, what="the next run's model request")
@@ -1682,7 +1684,7 @@ async def test_kept_text_survives_the_runtime_going_away_before_the_prompt_was_s
     await wait_status(host, commission.id, "failed")
     await wait_until(lambda: commission.id not in host.task_agents._sessions, what="the session being released")
 
-    assert host.task_agents._carried.get(commission.id) == ["the photos are on drive E:", "try again"]
+    assert untold(host, commission.id) == ["the photos are on drive E:", "try again"]
     # Nothing of the work was taken: she is told it did not start, not that it stopped partway.
     assert (await host.ledger.get(commission.id)).status_reason == "the runtime process exited"
     report = (await outbox(host, "task_result"))[-1]
@@ -1716,7 +1718,7 @@ async def test_what_is_passed_on_while_a_run_that_ended_before_its_prompt_is_fai
     await wait_until(lambda: commission.id not in host.task_agents._sessions, what="the session being released")
     host.task_agents._fail = fail
 
-    assert host.task_agents._carried.get(commission.id) == [
+    assert untold(host, commission.id) == [
         "the photos are on drive E:",
         "try again",
         "and drive F: too",
@@ -1730,7 +1732,7 @@ async def test_what_a_failed_first_start_held_reaches_a_start_taken_up_while_the
     llm = ScriptedLLM([[say("done"), finish()]])
     host = _host(hosts, tmp_path, lambda spec: llm)
     commission = await _filed(host, "sort the photos")
-    host.task_agents._notes[commission.id] = ["the photos are on drive E:"]
+    await to_be_said(host, commission.id, "the photos are on drive E:")
     model_config = host.task_agents._model_config
     fail = host.task_agents._fail
 
@@ -1773,7 +1775,7 @@ async def test_the_sentence_of_a_start_that_fails_while_it_is_set_up_is_kept(hos
     await wait_until(lambda: commission.id not in host.task_agents._sessions, what="the session being released")
     host.task_agents._model_config = model_config
 
-    assert host.task_agents._carried.get(commission.id) == ["the photos are on drive E:", "try again"]
+    assert untold(host, commission.id) == ["the photos are on drive E:", "try again"]
 
 
 async def test_what_was_passed_on_while_a_start_was_set_up_is_kept_when_its_prompt_is_refused_later(hosts, tmp_path):
@@ -1842,7 +1844,7 @@ async def test_what_was_passed_on_while_a_start_was_set_up_is_kept_when_its_prom
     # The opening text is out of the count, and the note sent after it is the first now.
     [session] = sessions
     assert may_be_refused(session) == {serials["steer"]: 1} and session.sent == 1
-    assert host.task_agents._carried.get(commission.id) == [
+    assert untold(host, commission.id) == [
         "the photos are on drive E:",
         "try again",
         "and drive F: too",
@@ -1872,7 +1874,7 @@ async def test_kept_text_survives_a_prompt_the_runtime_refuses(hosts, tmp_path):
     await wait_until(lambda: commission.id not in host.task_agents._sessions, what="the session being released")
     runtime.prompt = prompt
 
-    assert host.task_agents._carried.get(commission.id) == ["the photos are on drive E:", "try again"]
+    assert untold(host, commission.id) == ["the photos are on drive E:", "try again"]
 
 
 async def test_a_start_that_fails_after_its_commission_was_stopped_keeps_nothing(hosts, tmp_path):
@@ -1899,7 +1901,7 @@ async def test_a_start_that_fails_after_its_commission_was_stopped_keeps_nothing
     await wait_until(lambda: commission.id not in host.task_agents._sessions, what="the session being released")
     runtime.start = start
 
-    assert commission.id not in host.task_agents._carried
+    assert untold(host, commission.id) == []
 
 
 async def test_kept_text_is_not_kept_again_once_the_session_was_at_work_on_it(hosts, tmp_path):
@@ -1920,7 +1922,7 @@ async def test_kept_text_is_not_kept_again_once_the_session_was_at_work_on_it(ho
     await wait_status(host, commission.id, "failed")
     await host.task_agents.settle()
 
-    assert "the photos are on drive E:" not in host.task_agents._carried.get(commission.id, [])
+    assert "the photos are on drive E:" not in untold(host, commission.id)
 
 
 async def test_what_is_passed_on_while_a_quota_failure_is_written_comes_before_the_next_sentence(hosts, tmp_path):
@@ -1934,7 +1936,7 @@ async def test_what_is_passed_on_while_a_quota_failure_is_written_comes_before_t
 
     async def fail_while_told(commission_id: str, reason: str, **said: Any) -> None:
         # The user adds something while the failure is being written.
-        host.task_agents._notes.setdefault(commission_id, []).append("and skip the drafts")
+        await to_be_said(host, commission_id, "and skip the drafts")
         await fail(commission_id, reason, **said)
 
     host.task_agents._fail = fail_while_told
@@ -1945,8 +1947,7 @@ async def test_what_is_passed_on_while_a_quota_failure_is_written_comes_before_t
     await wait_status(host, commission.id, "failed")
     await wait_until(lambda: commission.id not in host.task_agents._sessions, what="the session being released")
 
-    assert host.task_agents._carried.get(commission.id) == ["the photos are on drive E:", "and skip the drafts"]
-    assert not host.task_agents._notes.get(commission.id)
+    assert untold(host, commission.id) == ["the photos are on drive E:", "and skip the drafts"]
 
 
 async def test_an_untaken_answer_ends_as_failed_when_shutting_down_begins_while_it_goes_back(hosts, tmp_path):
@@ -1974,7 +1975,7 @@ async def test_an_untaken_answer_ends_as_failed_when_shutting_down_begins_while_
 
     async def transition_then_shut_down(commission_id: str, status: str, **fields: Any) -> Any:
         moved = await transition(commission_id, status, **fields)
-        if fields.get("reason") == "its session closed before it took the answer":
+        if status == "queued":
             # Shutting down begins while the status is being written.
             shutting.append(asyncio.ensure_future(host.task_agents.shutdown()))
             await asyncio.sleep(0)
@@ -1988,6 +1989,8 @@ async def test_an_untaken_answer_ends_as_failed_when_shutting_down_begins_while_
 
     ended = await wait_status(host, receipt.commission_id, "failed")
     assert ended.status_reason == "the host was shut down"
+    # And it is told the answer once it is taken up again.
+    assert [row.text for row in await host.ledger.to_tell_waiting(receipt.commission_id)] == ["the photos are in D:/Camera"]
 
 
 async def test_a_refused_wake_up_hands_over_the_kept_answer(hosts, tmp_path):
@@ -3089,18 +3092,18 @@ async def test_a_task_agent_that_cannot_be_stopped_does_not_keep_the_others_goin
     monkeypatch.setattr(host.task_agents, "_close_session", close_session)
     # The parent's own session (no runtime of its own here), whose closing fails as well.
     host.task_agents._sessions[parent.id] = _Session(parent.id)
-    host.task_agents._notes[parent.id] = ["also check the logs"]
+    assert not await host.task_agents.tell(parent.id, "also check the logs")
     order = [child.id for child in await host.ledger.select(parent_id=parent.id)]
     failing.update({order[0]: "the first one failed", order[1]: "the second one failed"})
 
-    # Two children fail: the third is stopped all the same, and so is the parent itself (what is
-    # kept for it is let go, its session is asked to close). The first failure is what is raised.
+    # Two children fail: the third is stopped all the same, and so is the parent itself (its session
+    # is asked to close). The first failure is what is raised.
     with pytest.raises(RuntimeError, match="the first one failed"):
         await host.task_agents.abort(parent.id)
 
     assert tried[1:] == order
     assert (await host.ledger.get(order[2])).status == "cancelled"
-    assert parent.id not in host.task_agents._notes
+    assert untold(host, parent.id) == []
     assert closed == [parent.id]
     # Only its own closing failing: that is raised.
     failing.clear()
@@ -3185,10 +3188,9 @@ async def test_a_stop_ends_the_commission_itself_though_what_it_started_cannot_b
     assert (await host.ledger.get(child.id)).status == "done"
     # What it started cannot be read: the commission itself is ended all the same, and that is raised.
     unreadable["value"] = True
-    host.task_agents._notes[parent.id] = ["also check the logs"]
     with pytest.raises(RuntimeError, match="the ledger cannot be read"):
         await host.task_agents.abort(parent.id)
-    assert parent.id not in host.task_agents._notes
+    assert untold(host, parent.id) == []
 
 
 async def test_parent_is_not_done_while_a_task_agent_it_started_still_works(hosts, tmp_path):
@@ -3303,10 +3305,11 @@ async def test_a_result_for_a_parent_back_at_work_while_it_was_looked_up_is_stee
     runtime.steer = record
 
     # As when the result found no session, and the parent came back while the ledger was read.
-    await host.task_agents._wake_closed_parent(receipt.commission_id, "[an earlier result]")
+    await to_be_said(host, receipt.commission_id, "[an earlier result]", kind="child")
+    assert await host.task_agents._say(receipt.commission_id)
 
     assert steered == ["[an earlier result]"]
-    assert host.task_agents._notes.get(receipt.commission_id) in (None, [])
+    await wait_until(lambda: untold(host, receipt.commission_id) == [], what="it being taken")
     release.set()
 
 
@@ -4267,8 +4270,6 @@ async def _fails_and_goes_on(host: Any, runtime: RecordingRuntime, commission_id
 
 
 async def test_what_a_run_refused_or_did_not_take_is_told_with_the_next_in_the_order_it_was_said(hosts, tmp_path):
-    from nekopower.host.task_agents import _NonHumanNote
-
     host, runtimes = _recording_host(hosts, tmp_path)
     commission, runtime = await _started(host, runtimes)
     for text in ("one", "two", "three"):
@@ -4281,11 +4282,9 @@ async def test_what_a_run_refused_or_did_not_take_is_told_with_the_next_in_the_o
     runtime.say(commission.id, "error", command="steer", message="busy", serial=runtime.serials[1])
     runtime.say(commission.id, "taken", inputs=2)
     await host.task_agents.settle()
-    session = host.task_agents._sessions[commission.id]
-    assert [given.kept for given in session.refused] == ["one"]
-    assert {number: (given.kept, type(given.kept)) for number, given in enumerate(session.given, 1) if given.kept} == {
-        3: ("three", str), 4: ("four", _NonHumanNote),
-    }
+    assert [(word.text, word.by_the_user, word.back) for word in host.task_agents._untold.of(commission.id)] == [
+        ("one", True, True), ("three", True, False), ("four", False, False),
+    ]
 
     said = await _fails_and_goes_on(host, runtime, commission.id, inputs=4)
 
@@ -4303,10 +4302,11 @@ async def test_what_comes_to_a_session_some_other_way_is_told_again_where_it_was
             "completed", "drafts listed",
         )
     elif by == "a note that waited":
-        agents._notes[commission.id] = ["drafts listed"]
-        assert await agents._drain_steered_notes(commission.id, agents._sessions[commission.id])
+        await to_be_said(agents, commission.id, "drafts listed")
+        assert await agents._say(commission.id)
     else:
-        assert await agents._wake_working(commission.id, "drafts listed", reason="a result")
+        await to_be_said(agents, commission.id, "drafts listed", kind="host")
+        assert await agents._say(commission.id, reason="a result")
     kind, _session, sent = runtime.sent[-1]
     assert kind == "steer" and "drafts listed" in sent
     runtime.say(commission.id, "taken", inputs=1)
@@ -4325,7 +4325,7 @@ async def test_what_waited_for_the_user_to_answer_first_is_told_with_the_next(ho
     # It waits for its user: what nobody said is no answer to that, and waits as well.
     session.awaiting_prompt = True
     assert await host.task_agents.tell(commission.id, "drafts listed", human=False)
-    assert host.task_agents._notes[commission.id] == ["drafts listed"] and len(runtime.sent) == 1
+    assert untold(host, commission.id) == ["drafts listed"] and len(runtime.sent) == 1
 
     said = await _fails_and_goes_on(host, runtime, commission.id, inputs=1)
 
@@ -4334,13 +4334,11 @@ async def test_what_waited_for_the_user_to_answer_first_is_told_with_the_next(ho
 
 @pytest.mark.parametrize("taken", [False, True])
 async def test_an_answer_that_was_refused_and_sent_anew_is_not_told_twice(hosts, tmp_path, taken):
-    from nekopower.host.task_agents import _Unsaid
-
     host, runtimes = _recording_host(hosts, tmp_path)
     commission, runtime = await _started(host, runtimes)
     runtime.say(commission.id, "taken", inputs=1)
-    answer = _Unsaid('[answer from "build"] It is under dist/.', commission.id)
-    assert await host.task_agents._wake_working(commission.id, answer, reason="an answer")
+    await to_be_said(host, commission.id, '[answer from "build"] It is under dist/.', kind="asked")
+    assert await host.task_agents._say(commission.id, reason="an answer")
     assert "It is under dist/." in runtime.sent[-1][2]
     runtime.say(commission.id, "error", command="steer", message="busy", serial=runtime.serials[-1])
     await wait_until(lambda: len(runtime.sent) == 3, what="the answer being sent anew")
@@ -4353,29 +4351,22 @@ async def test_an_answer_that_was_refused_and_sent_anew_is_not_told_twice(hosts,
     assert said.count("It is under dist/.") == (0 if taken else 1), said
 
 
-async def test_an_answer_sent_anew_as_the_failure_is_being_written_is_not_told_twice(hosts, tmp_path, monkeypatch):
-    from nekopower.host.task_agents import _Unsaid
-
+async def test_an_answer_refused_as_its_run_fails_is_told_once(hosts, tmp_path, monkeypatch):
     host, runtimes = _recording_host(hosts, tmp_path)
     agents = host.task_agents
     commission, runtime = await _started(host, runtimes)
     runtime.say(commission.id, "taken", inputs=1)
-    answer = _Unsaid('[answer from "build"] It is under dist/.', commission.id)
-    assert await agents._wake_working(commission.id, answer, reason="an answer")
-    kept, sends_anew, fail = asyncio.Event(), agents._wake_closed_parent, agents._fail
-
-    async def once_it_is_kept(parent_id: str, message: str) -> None:
-        await kept.wait()
-        await sends_anew(parent_id, message)
+    answer = '[answer from "build"] It is under dist/.'
+    await to_be_said(agents, commission.id, answer, kind="asked")
+    assert await agents._say(commission.id, reason="an answer")
+    fail = agents._fail
 
     async def slow(commission_id: str, reason: str, **how: Any) -> Any:
-        # What the session did not take is kept by now; its commission is still at work on record.
-        assert agents._carried == {commission_id: [answer]}
-        kept.set()
-        await wait_until(lambda: len(runtime.sent) == 3, what="the answer being sent anew")
+        # Its commission is still at work on record, and it would be sent anew: not into a session that failed.
+        assert untold(agents, commission_id) == [answer]
+        assert await agents._say(commission_id) and len(runtime.sent) == 2
         return await fail(commission_id, reason, **how)
 
-    monkeypatch.setattr(agents, "_wake_closed_parent", once_it_is_kept)
     monkeypatch.setattr(agents, "_fail", slow)
     runtime.say(commission.id, "error", command="steer", message="busy", serial=runtime.serials[-1])
 
@@ -4428,21 +4419,18 @@ async def test_what_is_said_as_the_failure_is_being_written_is_told_with_the_nex
     assert said.endswith("one\n\ngo on")
 
 
-@pytest.mark.parametrize("keep_notes", [False, True])
-async def test_what_was_said_to_a_commission_that_was_stopped_is_not_kept(hosts, tmp_path, keep_notes):
+async def test_what_was_said_to_a_commission_that_was_stopped_is_not_kept(hosts, tmp_path):
     host, runtimes = _recording_host(hosts, tmp_path)
     commission, runtime = await _started(host, runtimes)
     assert await host.task_agents.tell(commission.id, "one")
     session = host.task_agents._sessions[commission.id]
-    # (True where a note could not be sent to it before.)
-    session.keep_notes = keep_notes
 
     await host.abort(commission.id)
     # Its run answers the stop with an error, before the session is closed.
     assert session.closing
     await host.task_agents._act_on_end(session, {"type": "ended", "reason": "error", "error": "stopped", "inputs": 2})
 
-    assert ([given.kept for given in session.given if given.kept], host.task_agents._carried) == ([], {})
+    assert untold(host, commission.id) == [] and await host.ledger.to_tell_waiting(commission.id) == []
 
 
 @pytest.mark.parametrize("came_to", ["taken", "refused", "unknown"])
@@ -4608,7 +4596,7 @@ async def test_what_a_start_said_is_not_kept_once_it_was_taken_though_the_start_
     await agents.settle()
 
     # Its words are in the conversation; what came after them could not be sent.
-    assert agents._carried == {commission.id: ["use blue"]}
+    assert untold(agents, commission.id) == ["use blue"]
 
 
 @pytest.mark.parametrize("over", ["refused", "failed", "stopped"])
@@ -4616,8 +4604,6 @@ async def test_an_answer_that_waits_to_be_handed_over_is_kept_with_what_follows_
     hosts, tmp_path, monkeypatch, over
 ):
     """A session is set up with words, an answer and more words to pass on; as the user is asked about the answer, it is over."""
-    from nekopower.host.task_agents import _Unsaid
-
     host, runtimes = _recording_host(hosts, tmp_path)
     agents = host.task_agents
     prompt, check = RecordingRuntime.prompt, agents._permissions.check
@@ -4626,9 +4612,9 @@ async def test_an_answer_that_waits_to_be_handed_over_is_kept_with_what_follows_
     async def said_meanwhile(self: Any, session_id: str, text: str, **options: Any) -> None:
         await prompt(self, session_id, text, **options)
         if len(self.sent) == 1:
-            agents._notes[session_id] = [
-                "keep the logo", _Unsaid('[answer from "build"] It is under dist/.', session_id), "use blue",
-            ]
+            await to_be_said(agents, session_id, "keep the logo")
+            await to_be_said(agents, session_id, '[answer from "build"] It is under dist/.', kind="asked")
+            await to_be_said(agents, session_id, "use blue")
 
     async def the_user_takes_a_while(owner: str, category: str, **how: Any) -> Any:
         if getattr(how.get("scope"), "resource", None) == "receive_answer" and not asked.is_set():
@@ -4658,7 +4644,7 @@ async def test_an_answer_that_waits_to_be_handed_over_is_kept_with_what_follows_
     # Nothing is sent to a session that is gone.
     assert [said for _kind, _session, said in runtime.sent[1:]] == ["keep the logo"]
     if over == "stopped":
-        assert (agents._carried, agents._notes) == ({}, {})
+        assert untold(agents, commission.id) == []
         return
 
     assert await agents.tell(commission.id, "go on")
@@ -4676,18 +4662,14 @@ async def test_what_cannot_be_handed_over_as_a_session_is_set_up_waits_while_tha
 
     async def said_meanwhile(self: Any, session_id: str, text: str, **options: Any) -> None:
         await prompt(self, session_id, text, **options)
-        agents._notes[session_id] = ["one", "two"]
+        await to_be_said(agents, session_id, "one", "two")
         # It asks its user something before they go out.
-        monkeypatch.setattr(agents, "_send_text", cannot)
-        monkeypatch.setattr(agents, "_wake_working", cannot)
-
-    async def cannot(*_args: Any, **_more: Any) -> bool:
-        return False
+        agents._sessions[session_id].awaiting_prompt = True
 
     monkeypatch.setattr(RecordingRuntime, "prompt", said_meanwhile)
     commission = await _filed(host, "tidy the desktop")
     assert await agents.submit(commission)
-    assert (agents._notes, agents._carried) == ({commission.id: ["one", "two"]}, {})
+    assert untold(agents, commission.id) == ["one", "two"] and len(runtimes[0].sent) == 1
 
 
 @pytest.mark.parametrize("sends", [True, False], ids=["it-is-sent", "it-cannot-be-sent"])
@@ -4697,8 +4679,6 @@ async def test_what_waited_behind_a_failed_turn_goes_on_where_the_end_cannot_be_
     hosts, tmp_path, monkeypatch, handed, fails, sends
 ):
     """The ledger cannot be read, or the failure not written: the commission stays at work, and what waited is not left lying."""
-    from nekopower.host.task_agents import _Handed
-
     host, runtimes = _recording_host(hosts, tmp_path)
     commission, runtime = await _started(host, runtimes)
     agents = host.task_agents
@@ -4722,29 +4702,45 @@ async def test_what_waited_behind_a_failed_turn_goes_on_where_the_end_cannot_be_
     assert await agents.tell(commission.id, "three", human=False)
     # What a wake request brought is not kept by its text: the request waits again.
     session = agents._sessions[commission.id]
-    assert await agents._send_text(runtime, session, "steer", _Handed("the build is stale", [7]))
+    await agents._send(runtime, session, "steer", "the build is stale", human=False, wakes=[7])
     before = len(runtime.sent)
     monkeypatch.setattr(agents, fails, locked)
     monkeypatch.setattr(agents, "_put_back", noted)
     if not sends:
         monkeypatch.setattr(RecordingRuntime, "steer", goes_away)
+        monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01,))
     # "one" is what the agent was handed, and refused.
     runtime.say(
         commission.id, "ended", reason="error", error="the service is busy",
         inputs=2 if handed else 1, open_inputs=[2] if handed else [],
     )
     await wait_until(lambda: tried, what="the ledger being asked")
+    if not sends:
+        # (The ledger can be read again by the time it is taken up.)
+        await wait_until(lambda: len(runtime.sent) >= before + 2, what="what waited being sent on")
+        monkeypatch.setattr(agents, fails, acts)
+    await wait_until(lambda: len(runtime.sent) == before + 3, what="all that waited being said")
     await agents.settle()
     monkeypatch.setattr(agents, fails, acts)
-    assert (await host.ledger.get(commission.id)).status == "working" and not session.closing
-    # (Where it was handed none, the same would come of it again.)
-    again = [] if not handed else ["two", "three"] if sends else ["two"]
-    assert [said for _kind, _session, said in runtime.sent[before:]] == again and put_back == ([7] if handed else [])
+    assert (await host.ledger.get(commission.id)).status == "working" and session.closing is not sends
+    assert put_back == [7]
+    if not sends:
+        # What cannot be sent after a few tries takes the commission up again, in a session of its own.
+        ((kind, _session, said),) = runtime.sent[-1:]
+        assert (kind, runtime.closed) == ("prompt", [commission.id]) and said.endswith("\n\none\n\ntwo\n\nthree")
+        return
+    # All that the session did not take is sent there once more, in the order it was said.
+    again = ["one", "two", "three"]
+    assert [said for _kind, _session, said in runtime.sent[before:]] == again
+    # And no third time.
+    monkeypatch.setattr(agents, fails, locked)
+    runtime.say(commission.id, "ended", reason="error", error="the service is busy", inputs=8, open_inputs=[6, 7, 8])
+    await agents.settle()
+    monkeypatch.setattr(agents, fails, acts)
+    assert len(runtime.sent) == before + 3 and untold(host, commission.id) == again
 
-    for number in range(len(again)):
-        runtime.say(commission.id, "taken", inputs=6 + number)
-    said = await _fails_and_goes_on(host, runtime, commission.id, inputs=5 + len(again))
-    assert said.endswith("\n\n".join(["", "one", *(text for text in ("two", "three") if text not in again), "go on"]))
+    said = await _fails_and_goes_on(host, runtime, commission.id, inputs=8)
+    assert said.endswith("\n\none\n\ntwo\n\nthree\n\ngo on")
 
 
 async def test_what_was_said_while_a_session_was_set_up_is_kept_where_it_cannot_be_sent(hosts, tmp_path, monkeypatch):
@@ -4771,7 +4767,7 @@ async def test_what_was_said_while_a_session_was_set_up_is_kept_where_it_cannot_
     await wait_until(lambda: host.task_agents.running == [], what="the session being released")
 
     # The first went out and is not known to be taken, the second could not be sent, the third was not tried.
-    assert host.task_agents._carried == {commission.id: ["one", "two", "three"]}
+    assert untold(host, commission.id) == ["one", "two", "three"]
 
 
 async def _once(commission_id: str, ask: Any) -> str:
@@ -4910,7 +4906,7 @@ async def test_a_start_that_fails_once_its_work_went_through_is_said_to_have_sto
             raise RuntimeError("the runtime went away")
         await told(self, session_id, text, opening=opening, serial=serial)
         # Passed on while the work was on its way: sent after it.
-        host.task_agents._notes.setdefault(commission.id, []).append("the downloads too")
+        await to_be_said(host, commission.id, "the downloads too")
 
     async def steer(self: Any, session_id: str, text: str, *, serial: int | None = None) -> None:
         if refused == "steer":

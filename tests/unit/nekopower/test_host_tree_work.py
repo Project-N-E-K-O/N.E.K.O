@@ -3105,14 +3105,14 @@ async def _said_as_its_end_is_written(hosts: list[Any], tmp_path: Path, second: 
     """Two members, the second with its changes about to land, and a record of what is sent to which session."""
     host, trees, workdir, one, two, members = await _two_members(hosts, tmp_path, second=second)
     manager = host.task_agents
-    send_text = manager._send_text
+    send_text = manager._send
     sent: list[tuple[str, str]] = []
 
     async def recorded(runtime: Any, session: Any, command: str, text: Any, **kwargs: Any) -> Any:
         sent.append((session.commission_id, command))
         return await send_text(runtime, session, command, text, **kwargs)
 
-    manager._send_text = recorded
+    manager._send = recorded
     return host, trees, one, two, members, sent
 
 
@@ -3177,16 +3177,16 @@ async def test_nothing_is_said_to_a_commission_while_a_landing_writes_that_it_is
 async def _being_said_as_its_end_is_written(host: Any, trees: Any, two: Any) -> tuple[Any, asyncio.Event]:
     """Begin to say something to a commission whose changes are being merged; it is put on record once the event is set."""
     manager = host.task_agents
-    append = host.ledger.append_event
+    put_down = host.ledger.to_tell_add
     hold, writing = asyncio.Event(), asyncio.Event()
 
-    async def slow_to_write(commission_id: str, kind: str, payload: Any = None) -> int:
-        if commission_id == two.commission_id and kind == "told":
+    async def slow_to_write(commission_id: str, kind: str, text: str, **more: Any) -> Any:
+        if commission_id == two.commission_id and kind == "said":
             writing.set()
             await hold.wait()
-        return await append(commission_id, kind, payload)
+        return await put_down(commission_id, kind, text, **more)
 
-    host.ledger.append_event = slow_to_write
+    host.ledger.to_tell_add = slow_to_write
     trees.gate = asyncio.Event()
     host.release.set()
     await asyncio.wait_for(trees.merging.wait(), 15)
@@ -3777,7 +3777,7 @@ async def test_what_was_being_said_to_a_commission_as_its_changes_began_to_be_le
     )
     manager = host.task_agents
     await host.set_landing_settings(mode="ask")
-    append, update_tree, chosen = host.ledger.append_event, host.ledger.update_tree, manager.landing.get
+    put_down, update_tree, chosen = host.ledger.to_tell_add, host.ledger.update_tree, manager.landing.get
     waiting = _waiting_for_its_end(manager)
     hold, writing = asyncio.Event(), asyncio.Event()
 
@@ -3787,11 +3787,11 @@ async def test_what_was_being_said_to_a_commission_as_its_changes_began_to_be_le
         await go.wait()
         return await chosen()
 
-    async def slow_to_write(commission_id: str, kind: str, payload: Any = None) -> int:
-        if commission_id == two.commission_id and kind == "told" and not hold.is_set():
+    async def slow_to_write(commission_id: str, kind: str, text: str, **more: Any) -> Any:
+        if commission_id == two.commission_id and kind == "said" and not hold.is_set():
             writing.set()
             await hold.wait()
-        return await append(commission_id, kind, payload)
+        return await put_down(commission_id, kind, text, **more)
 
     async def as_it_is_left(tree_id: str, **values: Any) -> Any:
         if values.get("state") == "held" and not hold.is_set():
@@ -3803,7 +3803,7 @@ async def test_what_was_being_said_to_a_commission_as_its_changes_began_to_be_le
         return await update_tree(tree_id, **values)
 
     manager.landing.get = before_it_is_left
-    host.ledger.append_event = slow_to_write
+    host.ledger.to_tell_add = slow_to_write
     host.ledger.update_tree = as_it_is_left
     host.release.set()
     start.set()
@@ -3835,7 +3835,7 @@ async def test_what_is_said_to_a_commission_that_came_to_be_stuck_while_it_was_p
     )
     manager = host.task_agents
     await host.set_landing_settings(mode="ask")
-    append, chosen, wrap_up = host.ledger.append_event, manager.landing.get, manager._wrap_up_in_tree
+    put_down, chosen, wrap_up = host.ledger.to_tell_add, manager.landing.get, manager._wrap_up_in_tree
     hold, writing = asyncio.Event(), asyncio.Event()
     steered: list[bool] = []
 
@@ -3844,11 +3844,11 @@ async def test_what_is_said_to_a_commission_that_came_to_be_stuck_while_it_was_p
         await go.wait()
         return await chosen()
 
-    async def slow_to_write(commission_id: str, kind: str, payload: Any = None) -> int:
-        if commission_id == two.commission_id and kind == "told" and not hold.is_set():
+    async def slow_to_write(commission_id: str, kind: str, text: str, **more: Any) -> Any:
+        if commission_id == two.commission_id and kind == "said" and not hold.is_set():
             writing.set()
             await hold.wait()
-        return await append(commission_id, kind, payload)
+        return await put_down(commission_id, kind, text, **more)
 
     async def before_its_session_is_closed(commission_id: str) -> None:
         if commission_id == two.commission_id and not hold.is_set():
@@ -3862,7 +3862,7 @@ async def test_what_is_said_to_a_commission_that_came_to_be_stuck_while_it_was_p
         await wrap_up(commission_id)
 
     manager.landing.get = before_it_is_left
-    host.ledger.append_event = slow_to_write
+    host.ledger.to_tell_add = slow_to_write
     manager._wrap_up_in_tree = before_its_session_is_closed
     host.release.set()
     start.set()
@@ -3912,25 +3912,27 @@ async def test_what_is_said_to_a_commission_whose_session_began_to_close_as_it_w
     manager = host.task_agents
     await wait_until(lambda: len(members["broken links"].requests) >= 1, what="the second one being at work")
     live = manager._sessions[two.commission_id]
-    append = host.ledger.append_event
+    put_down = host.ledger.to_tell_add
 
-    async def as_it_begins_to_close(commission_id: str, kind: str, payload: Any = None) -> int:
-        if commission_id == two.commission_id and kind == "told":
+    async def as_it_begins_to_close(commission_id: str, kind: str, text: str, **more: Any) -> Any:
+        if commission_id == two.commission_id and kind == "said":
             # Its session is on its way out by the time this is on record (it is being closed to rest, say).
             live.closing = True
             del sent[:]
-        return await append(commission_id, kind, payload)
+        return await put_down(commission_id, kind, text, **more)
 
-    host.ledger.append_event = as_it_begins_to_close
+    host.ledger.to_tell_add = as_it_begins_to_close
     try:
-        assert await manager.tell(two.commission_id, "and the footer too") is False
+        # On record: it is said where the commission goes on.
+        assert await manager.tell(two.commission_id, "and the footer too") is True
         assert (two.commission_id, "steer") not in sent
     finally:
         live.closing = False
-        host.ledger.append_event = append
+        host.ledger.to_tell_add = put_down
     host.release.set()
     hold.set()
     await wait_status(host, two.commission_id, "done")
+    assert "and the footer too" in _said_to(members["broken links"])
 
 
 async def test_a_member_that_has_a_worktree_for_its_commission_is_no_longer_one_that_does_without(hosts, tmp_path):

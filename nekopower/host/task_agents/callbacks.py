@@ -178,7 +178,6 @@ class CallbacksMixin:
             return
         session.unloaded_for_wait = True
         session.unloaded_question_id = question_id
-        session.keep_notes = True
         try:
             await self._close_session(session)
         except asyncio.CancelledError:
@@ -190,20 +189,16 @@ class CallbacksMixin:
                 # and deliver any answer stashed during the failed close handoff.
                 session.unloaded_for_wait = False
                 session.unloaded_question_id = ""
-                session.keep_notes = False
-                stashed, session.unloaded_answer = session.unloaded_answer, None
-                if stashed is not None:
-                    ans_text, _qid, ans_selected, ans_in_chat = stashed
+                answered = next((word for word in self._untold.of(commission_id) if word.kind == "answer"), None)
+                if answered is not None:
+                    # The tool that asked takes it after all, as it reads one.
+                    self._settled([answered], "void", reason="given to the tool that asked")
                     if session.at_answer is not None:
                         session.at_answer()
                     session.question.set_result(
-                        {
-                            "text": ans_text,
-                            "choice": None,
-                            "selected": ans_selected,
-                            "replied_in_chat": ans_in_chat,
-                        }
+                        {"choice": None, **{key: answered.raw.get(key) for key in ("text", "selected", "replied_in_chat")}}
                     )
+                    await self._write_settled()
             else:
                 # Callback was already cancelled before close raised: retry close so
                 # the session releases its slot and hands off to cold resume.
@@ -231,8 +226,7 @@ class CallbacksMixin:
         if not self._closed and self._sessions.get(commission_id) is session and not session.closing:
             # Give up on the runtime handle and release the slot so cold resume
             # can take over if the user already answered or answers later.
-            unloaded, session.unloaded_answer = session.unloaded_answer, None
-            await self._release_and_handoff_closed_answer(commission_id, unloaded=unloaded)
+            await self._release(commission_id)
 
     async def _note_tool_answer(self, commission_id: str, question: dict[str, Any], answer: dict[str, Any]) -> None:
         """Put on record that the user answered what a tool asked (``tool_answered``), for the timeline.
@@ -880,7 +874,7 @@ class CallbacksMixin:
                 # The text goes back with the commission as it always did.
                 noted["said"] = shown
             try:
-                await self._ledger.append_event(session_id, "answered", noted)
+                await self._ledger.to_tell_add(session_id, "answer", said, noted=("answered", noted), has_it=live.session_id)
             except Exception:  # noqa: BLE001 - the answer is the tool's all the same
                 logger.warning("noting what the user answered a copy failed", exc_info=True)
         return answers

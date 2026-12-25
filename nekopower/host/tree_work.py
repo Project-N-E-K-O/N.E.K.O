@@ -1984,16 +1984,13 @@ class TreeWork:
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
         from config.prompts.prompts_nekopower_sessions import frame
-        from nekopower.host.task_agents import _Found
         from utils.tokenize import truncate_to_tokens
 
         nonce = secrets.token_hex(8)
-        text = _Found(
-            frame(
-                texts.TREE_CHECK_FAILED.format(nonce=nonce, round=row.checks, rounds=settings.INSPECTION_ROUNDS),
-                truncate_to_tokens(findings, settings.INSPECTION_FINDINGS_MAX_TOKENS) or "(nothing was said)",
-                nonce,
-            )
+        text = frame(
+            texts.TREE_CHECK_FAILED.format(nonce=nonce, round=row.checks, rounds=settings.INSPECTION_ROUNDS),
+            truncate_to_tokens(findings, settings.INSPECTION_FINDINGS_MAX_TOKENS) or "(nothing was said)",
+            nonce,
         )
         await self._say_to(commission_id, text, reason="an inspector found problems with what it changed", external=True)
 
@@ -2006,17 +2003,14 @@ class TreeWork:
         """
         if external:
             self._permissions.received_external_input(commission_id)
-        live = self._sessions.get(commission_id)
-        runtime = self._runtime_of(live) if live is not None else None
-        if live is not None and runtime is not None and live.ready and not live.closing:
-            try:
-                if await self._send_text(runtime, live, "steer", text):
-                    return True
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - taken up again instead
-                logger.warning("saying something to commission %s in its session failed", commission_id, exc_info=True)
-        return await self._wake_working(commission_id, text, reason=reason)
+        word = await self._put_down(commission_id, "host", text, tainted=commission_id in self._tainted_commissions)
+        if word is None:
+            return False
+        if await self._say(commission_id, reason=reason):
+            return True
+        # Over, or stuck: this is about work it is not at any more.
+        await self._not_told_after_all([word], "the commission is not at work")
+        return False
 
     def _writers_in(self, project: str | None) -> list[str]:
         """Return the sessions that change files in a project's directory and hold a place."""
@@ -2203,15 +2197,12 @@ class TreeWork:
         """Tell whoever is at work where something was just merged (``_landed_beside``) what it was; for their information only."""
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
-        from nekopower.host.task_agents import _Found
 
         files, more = files_of(result.files, settings.TREE_FILES_LISTED)
         session = await self._ledger.get_session(row.session_id) if row.session_id else None
-        said = _Found(
-            texts.TREE_LANDED_BESIDE.format(
-                name=session.name if session is not None else "another task agent",
-                files=files_text(files, more, settings.LANDED_NOTE_MAX_TOKENS),
-            )
+        said = texts.TREE_LANDED_BESIDE.format(
+            name=session.name if session is not None else "another task agent",
+            files=files_text(files, more, settings.LANDED_NOTE_MAX_TOKENS),
         )
         # (Of a member and the task agents it started, the member is told.)
         there = [name for name in self._writers_in(project) if self._writes_in[name][1] == name] if project else []
@@ -2221,8 +2212,8 @@ class TreeWork:
             if live is None or runtime is None:
                 continue
             try:
-                await self._send_text(runtime, live, "steer", said)
-                await self._note_tree_event(live.commission_id, "told_of_landing", {"tree": row.id, "text": str(said)})
+                await self._send(runtime, live, "steer", said, human=False)
+                await self._note_tree_event(live.commission_id, "told_of_landing", {"tree": row.id, "text": said})
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - for its information only
@@ -2232,7 +2223,6 @@ class TreeWork:
         """Act on what a merge came to: the commission is done, its task agent merges what clashed, or the user decides."""
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
-        from nekopower.host.task_agents import _Found
         from nekopower.host.worktrees import WorktreeError
 
         commission_id = commission.id
@@ -2363,12 +2353,10 @@ class TreeWork:
                 conflict_template = texts.TREE_UNRESOLVED_CONFLICTS
             else:
                 conflict_template = texts.TREE_CONFLICT
-            said = _Found(
-                conflict_template.format(
-                    files=names_text(result.conflicts, settings.TREE_FILES_LISTED, settings.LANDED_NOTE_MAX_TOKENS),
-                    round=row.rounds,
-                    rounds=settings.LANDING_CONFLICT_ROUNDS,
-                )
+            said = conflict_template.format(
+                files=names_text(result.conflicts, settings.TREE_FILES_LISTED, settings.LANDED_NOTE_MAX_TOKENS),
+                round=row.rounds,
+                rounds=settings.LANDING_CONFLICT_ROUNDS,
             )
             self._dones.pop(commission_id, None)
             if not await self._say_to(commission_id, said, reason="what it changed clashes with its project's directory"):
@@ -3017,8 +3005,6 @@ class TreeWork:
         self, tree_id: str, *, guard: PRRepairGuard, automatic_head: str = "",
     ) -> None:
         """Continue the original commission after verifying its pull request needs work."""
-        from nekopower.host.task_agents import _Found
-
         async def resume() -> bool:
             async with self._tree_in_hand(tree_id, (TREE_WAITING_FOR_PR,)) as row:
                 commission = await self._ledger.get(row.commission_id) if row.commission_id else None
@@ -3067,11 +3053,11 @@ class TreeWork:
                     raise ValueError("pr_review_feedback_unavailable" if feedback is None else "pr_repair_unavailable")
                 if automatic_head and len(self._sessions) >= self.limit:
                     raise ValueError("busy")
-                instruction = _Found(" ".join([
+                instruction = " ".join([
                     ("GitHub triggered this repair. " if automatic_head else "")
                     + f"Continue the work on pull request commit {head}.", *findings,
                     "Run the relevant tests and report when ready for the user's confirmation to push to the existing pull request.",
-                ]))
+                ])
                 # The user can take the permission back while GitHub is asked (``set_pr_auto_repair``):
                 # looked at again in the transaction that takes the worktree up.
                 active = await self._ledger.update_tree(
@@ -3091,7 +3077,7 @@ class TreeWork:
                         self._permissions.received_external_input(commission.id)
                     # If the host is busy, the next poll can verify GitHub again before starting.
                     resumed = await self.tell(
-                        commission.id, instruction, human=False, still_wanted=guard.wanted,
+                        commission.id, instruction, kind="host", still_wanted=guard.wanted,
                         allow_queue=not automatic_head,
                     )
             finally:
@@ -3217,7 +3203,6 @@ class TreeWork:
         """Act on what a merge the user asked for came to; returns what ``land_tree`` answers."""
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
-        from nekopower.host.task_agents import _Found
         from nekopower.host.worktrees import WorktreeError
 
         commission = await self._ledger.get(row.commission_id) if row.commission_id else None
@@ -3353,7 +3338,7 @@ class TreeWork:
                     conflict_template = texts.TREE_UNRESOLVED_CONFLICTS
                 else:
                     conflict_template = texts.TREE_CONFLICT
-                said = _Found(
+                said = (
                     texts.TREE_TRY_AGAIN
                     + "\n\n"
                     + conflict_template.format(
@@ -3364,9 +3349,12 @@ class TreeWork:
                 )
                 # (Out of hand from here: its commission goes on in it, ``_tree_to_work_in``.)
                 self._trees_in_hand.discard(tree_id)
-                if await self._take_up_again(commission.id, said):
+                word = await self._put_down(commission.id, "host", said)
+                if word is not None and await self._take_up_again(commission.id):
                     answer["resolving"] = True
                     return answer
+                if word is not None:
+                    await self._not_told_after_all([word], "it was not taken up again")
             if explicit_delivery:
                 # Prepare conflict markers and advance the worktree's start baseline to the
                 # explicit branch/PR target tip so the user can edit any third merged result
@@ -5016,7 +5004,7 @@ class TreeWork:
         """
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
-        from nekopower.host.task_agents import _STILL_WORKING, _Found
+        from nekopower.host.task_agents import _STILL_WORKING
         from utils.tokenize import truncate_to_tokens
 
         try:
@@ -5055,7 +5043,7 @@ class TreeWork:
                 texts.TEAM_STALLED_MEMBER.format(name=member.name or member.id[:8], outcome=member.status)
                 for member in members
             )
-            said = _Found(truncate_to_tokens(texts.TEAM_STALLED.format(members=listed), settings.TEAM_STALL_NOTE_MAX_TOKENS))
+            said = truncate_to_tokens(texts.TEAM_STALLED.format(members=listed), settings.TEAM_STALL_NOTE_MAX_TOKENS)
             self._stall_reminded.add(commission_id)
             if await self._say_to(commission_id, said, reason="every task agent it started is over"):
                 await self._note_tree_event(commission_id, "stall_reminded", {"members": len(members)})
