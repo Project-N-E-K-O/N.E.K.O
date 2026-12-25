@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import os
 import threading
 from pathlib import Path
@@ -342,6 +343,42 @@ async def test_queued_instructions_choose_the_opening_tools_and_click_target(
     assert ("opening_browser_context" in gateway.model_dump()) == (focus is not None)
     ending = note + "\n\nPlease continue." if retry else note
     assert next_model.requests[0][-1]["content"].endswith(ending)
+
+
+async def test_what_is_said_again_to_a_session_begun_anew_chooses_no_opening_tools(hosts, tmp_path, monkeypatch):
+    """Nor as it is said with the next start, the first having come to nothing: nobody asks for them now."""
+    from nekopower.builtin.provider import BuiltinToolProvider
+    from nekopower.host.paths import TRANSCRIPT_NAMES
+
+    llm = ScriptedLLM([_report("blocked", "waiting"), _report("blocked", "waiting"), _report("ready", "done")])
+    host = _host(hosts, tmp_path, llm, Installation(), default=RUNTIME_BUILTIN,
+                 builtins=BuiltinToolProvider(state=lambda group: (True, "")))
+    agents = host.task_agents
+    monkeypatch.setattr(agents, "_sees_images", AsyncMock(return_value=True))
+    commission_id = await _dispatch(host, "Summarize the report.")
+    await wait_status(host, commission_id, "blocked")
+    await wait_until(lambda: agents.running == [], what="the session being released")
+    assert await agents.tell(commission_id, "Open the browser.")
+    await wait_until(lambda: len(llm.requests) == 2, what="it being taken")
+    await wait_status(host, commission_id, "blocked")
+    await wait_until(lambda: agents.running == [], what="the session being released")
+    # What was said there is gone, being old.
+    session = await host.ledger.get_session((await host.ledger.get(commission_id)).session_id)
+    for name in TRANSCRIPT_NAMES:
+        (Path(session.session_dir) / name).unlink(missing_ok=True)
+    await host.ledger.mark_session_cleared(session.id)
+    with monkeypatch.context() as patched:
+        patched.setattr(agents, "_pay_first_request", AsyncMock(return_value=False))
+        await agents.tell(commission_id, "Please continue.")
+        await wait_status(host, commission_id, "failed")
+        await wait_until(lambda: agents.running == [], what="the session being released")
+    assert await agents.tell(commission_id, "Go on.")
+    await wait_status(host, commission_id, "done")
+    assert re.findall(r"Open the browser\.|Please continue\.|Go on\.", llm.requests[-1][-1]["content"]) == [
+        "Open the browser.", "Please continue.", "Go on.",
+    ]
+    names = {tool["function"]["name"] for tool in llm.overrides[-1]["tools"]}
+    assert names.intersection({"browser_click", "computer"}) == set()
 
 
 @pytest.mark.parametrize("backend", [RUNTIME_BUILTIN, RUNTIME_DSH])
@@ -809,6 +846,24 @@ async def test_a_commission_that_began_in_a_dsh_that_was_removed_starts_over_in_
     ]
     # Nothing of what was said is there: it is told the commission again, then what the user said.
     assert _told_anew(llm.requests[-1], commission_id, "sort the photos", "it is on drive D")
+
+
+async def test_the_built_in_runtime_that_takes_over_is_told_what_was_said_to_it_in_dsh(hosts, tmp_path):
+    llm = ScriptedLLM([_report("failed", "the folder is missing"), _report("failed", "it is locked"), _report("ready", "found it")])
+    host = _host(hosts, tmp_path, llm, Installation())
+    commission_id = await _dispatch(host, "sort the photos")
+    for said in ("it is on drive D", "unlock it first"):
+        await wait_status(host, commission_id, "failed")
+        await wait_until(lambda: host.task_agents.running == [], what="the session being released")
+        if said == "unlock it first":
+            await host.uninstall_dsh()
+        assert await host.tell(commission_id, said)
+    done = await wait_status(host, commission_id, "done")
+
+    assert done.runtime == RUNTIME_BUILTIN
+    # As it is opened there: in the order it was said, each once. (What this fake dsh was told is in its record too.)
+    heard = "\n".join(str(message.get("content")) for message in llm.requests[-1]).split(f"Commission {commission_id}")[-1]
+    assert re.findall("it is on drive D|unlock it first", heard) == ["it is on drive D", "unlock it first"]
 
 
 async def test_a_commission_dsh_will_not_take_up_again_starts_over_in_the_built_in_runtime_knowing_what_it_is(

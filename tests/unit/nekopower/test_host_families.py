@@ -2431,9 +2431,10 @@ async def test_what_a_leader_had_not_taken_as_it_hands_its_commission_over_waits
     )
     assert message is not None and refusal == "", refusal
     [wake] = await host.ledger.wakes_pending(session_id=leader.id)
-    # Handed to the leader's session with a text it has not been seen to take.
+    # Handed to the leader's session with a text it has not been seen to take: one after its opening, which it takes,
+    # and may say so only now (once that is in its record).
     await host.ledger.wakes_fire([wake.id], into=receipt.commission_id)
-    was_sent(session, handed={session.sent: [wake.id]})
+    was_sent(session, session.sent + 1, handed={session.sent + 1: [wake.id]})
     assert await host.ledger.wakes_pending(session_id=leader.id) == []
 
     release.set()

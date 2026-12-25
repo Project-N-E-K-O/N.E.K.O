@@ -79,10 +79,15 @@ class Word:
     # Of one given to a copy: what the user said is on record by this alone.
     only_here: bool = False
     raw: dict[str, Any] = field(default_factory=dict)
+    # And what was asked: ``question`` or ``questions``, as the commission asked it.
+    asked: dict[str, Any] = field(default_factory=dict)
+    # The session it goes to did not ask that: it is told what was asked.
+    asked_elsewhere: bool = False
     # A session has it.
     said: bool = False
-    # What it says again, in another session.
+    # What it says again, in another session. And whether the one it is about was told that already, and has it no more.
     again_of: int | None = None
+    heard: bool = False
     # The session it is with: sent to it, or being opened with it. And whether that one turned it away,
     # or failed over it.
     given_to: Any = None
@@ -99,13 +104,19 @@ class Word:
         return cls(
             row.commission_id, row.kind, row.text or "", (row.id, 0), id=row.id, tainted=row.tainted,
             from_dialogue=bool(row.more.get("from_dialogue")), noted=row.event_seq is not None, event_seq=row.event_seq,
-            raw=row.more.get("raw") or {}, again_of=row.again_of, refused=row.refused, question_id=row.question_id or "",
+            raw=row.more.get("raw") or {}, asked=row.more.get("asked") or {}, again_of=row.again_of, heard=row.more.get("heard") is True,
+            refused=row.refused, question_id=row.question_id or "",
         )
 
     @property
     def by_the_user(self) -> bool:
         """Whether the user said it: it is told as a person's words, and allows what only those do."""
         return self.kind in TO_TELL_BY_THE_USER
+
+    @property
+    def spoken_now(self) -> bool:
+        """Whether telling it is the user speaking: not where it only says again, to a session begun anew, what they said before."""
+        return self.by_the_user and not self.heard
 
     def answers(self, question_id: str | None) -> bool:
         """Whether it is the answer to this question; one to an earlier question, which its session did not get, is no answer to the next."""
@@ -182,6 +193,31 @@ class Untold:
                 self._words[word.commission_id] = left
             else:
                 self._words.pop(word.commission_id, None)
+
+    def stand_anew(self, commission_id: str, rows: Iterable[ToTell]) -> list[Word]:
+        """Have what is to be said to a commission stand as it was put down anew (``Ledger.to_tell_move`` with nothing said first); returns what a session had already, and is said again.
+
+        What waited is the same thing yet, for whoever has it in hand (it is
+        on its way to say it, or waits to see whether it is said).
+        """
+        rows, words = list(rows), self._words.setdefault(commission_id, [])
+        waited, again = {word.id: word for word in words if word.id is not None}, []
+        for word in words:
+            if word.id is None:
+                # Before the first that waits and came after it, as it was; and so behind what a session had taken by then,
+                # which was not among these any more as it came.
+                after = min((known for known in waited if known > word.order[0]), default=None)
+                before = (row.id for row in rows if after is None or (row.again_of or 0) < after)
+                word.order = (max(before, default=0), word.order[1])
+        for row in rows:
+            word = waited.get(row.again_of)
+            if word is None:
+                again.append(Word.of(row))
+            else:
+                word.id, word.order, word.again_of = row.id, (row.id, 0), row.again_of
+        words += again
+        words.sort(key=lambda each: each.order)
+        return again
 
     def forget(self, commission_id: str) -> None:
         """Take out all of a commission."""

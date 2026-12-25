@@ -649,7 +649,8 @@ async def test_what_the_user_answered_in_the_copy_goes_back_with_it(hosts, tmp_p
     release.set()
     await wait_status(host, second.id, "done")
     said = _said(scripts[RENAME].requests[3])[-1]
-    assert said.endswith("\n\nMonthly totals")
+    # (The session itself was not there as that was asked.)
+    assert said.endswith("\n\nYou asked: Which title?\nThe user answered: Monthly totals")
 
 
 async def test_a_copy_whose_close_cannot_be_asked_for_is_closed_by_the_host_without_more_requests(hosts, tmp_path, monkeypatch):
@@ -1078,7 +1079,9 @@ async def test_what_the_user_answered_to_the_question_tool_of_a_copy_goes_back_w
     await wait_until(lambda: _handed_back(host, second.id), what="the hand-back")
     release.set()
     await wait_status(host, second.id, "done")
-    assert _said(scripts[RENAME].requests[3])[-1].endswith("\n\nMonthly totals")
+    assert _said(scripts[RENAME].requests[3])[-1].endswith(
+        "\n\nYou asked: [title] Which title? (options: A; B)\nThe user answered: Monthly totals"
+    )
 
 
 async def test_a_copy_no_runtime_holds_any_more_is_handed_back_at_once(hosts, tmp_path, monkeypatch):

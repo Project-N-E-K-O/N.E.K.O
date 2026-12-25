@@ -289,6 +289,103 @@ async def test_a_session_is_not_told_again_what_it_took_before_there_was_a_copy(
     assert heard == [["found in a-copy", "keep the logo"], ["found in another-copy", "mind the margins"]]
 
 
+async def test_a_session_begun_anew_is_told_all_it_had_taken_and_what_waits(ledger):
+    commission = await _commission(ledger)
+    main = commission.session_id
+    await ledger.transition(commission.id, "working")
+    rows = [
+        await ledger.to_tell_add(commission.id, kind, text)
+        for kind, text in (("said", "one"), ("child", "two"), ("note", "three"), ("answer", "four"), ("said", "five"), ("said", "six"))
+    ]
+
+    async def anew(session: str = main) -> list[str] | None:
+        moved = await ledger.to_tell_move(commission.id, session, None, out_of=session, taken_too=True)
+        return None if moved is None else [row.text for row in moved]
+
+    # It had taken nothing: all stands as it is.
+    assert await anew() == [] and [row.id for row in await ledger.to_tell_waiting(commission.id)] == [row.id for row in rows]
+    taken, acted = ("taken", "", main), ("acted", "", main)
+    await ledger.to_tell_settle({rows[0].id: taken, rows[1].id: taken, rows[2].id: taken, rows[4].id: acted, rows[5].id: ("void", "", None)})
+    # (Of what a task agent handed back the words are not kept.)
+    assert await anew() == ["one", "three", "four", "five"] == [row.text for row in await ledger.to_tell_waiting(commission.id)]
+    # Not taken since, it is not there a second time; and taken, it is said once more.
+    assert await anew() == []
+    await ledger.to_tell_settle({row.id: taken for row in await ledger.to_tell_waiting(commission.id)})
+    assert await anew() == ["one", "three", "four", "five"]
+    # Those are on record as told before; what waited is not.
+    late = await ledger.to_tell_add(commission.id, "said", "seven")
+    assert [row.more.get("heard") is True for row in await ledger.to_tell_waiting(commission.id)] == [True] * 4 + [False]
+    await ledger.to_tell_settle({(await ledger.to_tell_waiting(commission.id))[0].id: taken})
+    assert (await anew())[-1] == "seven"
+    assert [(row.text, row.more.get("heard") is True) for row in await ledger.to_tell_waiting(commission.id)][-2:] == [("five", True), ("seven", False)]
+    assert late.id not in [row.id for row in await ledger.to_tell_waiting(commission.id)]
+    # It is in another session by now.
+    assert await anew("another") is None
+
+
+async def test_what_a_session_was_opened_with_is_not_there_once_it_was_begun_anew(ledger):
+    """Of every commission of it; and only of that session. A row from before that was counted is of the first time."""
+    one = await _commission(ledger)
+    session = one.session_id
+    two, _new = await ledger.create(lanlan_name="Lan", title="b", dispatch_text="b", source="dispatch", route="task_agent")
+    await ledger.update(two.id, session_id=session)
+
+    async def opened(commission_id: str, begun_anew: int) -> None:
+        await ledger.append_event(commission_id, "opened", {"session_id": session, **({"begun_anew": begun_anew} if begun_anew else {})})
+
+    async def there() -> tuple[bool, bool, str | None]:
+        return (
+            await ledger.opened_in(one.id, session, yet=True) is not None, await ledger.opened_in(two.id, session, yet=True) is not None,
+            await ledger.opened_last(session, yet=True),
+        )
+
+    await opened(one.id, 0)
+    assert await there() == (True, False, one.id)
+    await ledger.update_session(session, begun_anew=1)
+    assert await there() == (False, False, None)
+    # (That it was, once, is known yet.)
+    assert await ledger.opened_in(one.id, session) is not None and await ledger.opened_last(session) == one.id
+    await opened(two.id, 1)
+    assert await there() == (False, True, two.id)
+    await opened(one.id, 1)
+    assert await there() == (True, True, one.id)
+
+
+@pytest.mark.parametrize(("question", "asked"), [
+    ({"kind": "report", "question": "Which one?", "details": "A: red. B: blue."}, {"question": "Which one?", "details": "A: red. B: blue."}),
+    ({"kind": "report", "question": "Which one?", "details": None}, {"question": "Which one?"}),
+    ({"kind": "questions", "questions": [{"id": "colour", "question": "Which colour?", "options": [{"label": "Red"}]}], "detail": {"tool": "x"}},
+     {"questions": [{"id": "colour", "question": "Which colour?", "options": [{"label": "Red"}]}]}),
+])
+async def test_what_the_user_was_asked_is_kept_with_what_they_answered(ledger, question, asked):
+    """For a session that did not ask it, whatever else is on record with the answer."""
+    commission = await _commission(ledger)
+    await ledger.transition(commission.id, "working")
+    await ledger.transition(commission.id, "waiting_user", pending_question=json.dumps({**question, "id": "q1"}))
+    row = await ledger.to_tell_answer(commission.id, "q1", "red", more={"raw": {"shown": {"resumed": True}}})
+    assert row.more == {"asked": asked, "raw": {"shown": {"resumed": True}}}
+    await ledger.transition(commission.id, "working")
+    await ledger.to_tell_settle({row.id: ("taken", "", commission.session_id)})
+    (again,) = await ledger.to_tell_move(commission.id, commission.session_id, None, out_of=commission.session_id, taken_too=True)
+    assert (again.text, again.more["asked"], again.more["heard"]) == ("red", asked, True)
+
+
+@pytest.mark.parametrize("read_outside", [False, True])
+async def test_what_a_session_that_read_outside_asked_brings_that_along(ledger, read_outside):
+    """With the answer it is said to a session that read nothing: its own words may be what it read."""
+    commission = await _commission(ledger)
+    session = commission.session_id
+    await ledger.transition(commission.id, "working")
+    await ledger.update_session(session, space_tainted=int(read_outside))
+    await ledger.transition(commission.id, "waiting_user", pending_question=json.dumps({"kind": "report", "question": "Which one?", "id": "q1"}))
+    row = await ledger.to_tell_answer(commission.id, "q1", "red")
+    await ledger.transition(commission.id, "working")
+    await ledger.to_tell_settle({row.id: ("taken", "", session)})
+    await ledger.mark_session_cleared(session)
+    (again,) = await ledger.to_tell_move(commission.id, session, None, out_of=session, taken_too=True)
+    assert (row.tainted, again.tainted) == (read_outside, read_outside)
+
+
 async def test_when_the_user_said_something_is_when_they_did(ledger, monkeypatch):
     """Not when they were asked, nor when it went to another session."""
     now = [100.0]

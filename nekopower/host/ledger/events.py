@@ -49,6 +49,7 @@ from .schema import (
     _ENDED_MARKS,
     _MESSAGE_COLUMNS,
     _OPENED_IN,
+    _OPENED_YET,
     _WAKE_COLUMNS,
     _commission,
     _commission_archive,
@@ -1228,8 +1229,8 @@ class EventsMixin:
 
         return await self.run(work)
 
-    async def opened_last(self, session_id: str) -> str | None:
-        """Return the commission whose opening message a session took last; None when it took none.
+    async def opened_last(self, session_id: str, *, yet: bool = False) -> str | None:
+        """Return the commission whose opening message a session took last; None when it took none. ``yet``: of those it has yet, not begun anew since.
 
         A session is at one commission at a time, and which one is told by
         the opening message it took last. A commission that got stuck lets
@@ -1252,7 +1253,7 @@ class EventsMixin:
                 "WHERE (commissions.session_id IN (?, (SELECT forked_from FROM sessions WHERE id = ?)) "
                 # One a leader took and handed over is its member's by now.
                 "OR commissions.handed_by = ?) "
-                f"AND events.type = 'opened' AND {_OPENED_IN} = ? "
+                f"AND events.type = 'opened' AND {_OPENED_IN} = ? {f'AND {_OPENED_YET} ' if yet else ''}"
                 "ORDER BY events.rowid DESC LIMIT 1",
                 (session_id, session_id, session_id, session_id),
             ).fetchone()
@@ -1260,8 +1261,8 @@ class EventsMixin:
 
         return await self.run(work)
 
-    async def opened_in(self, commission_id: str, session_id: str) -> float | None:
-        """Return when a session first took the opening message of a commission; None when it never did.
+    async def opened_in(self, commission_id: str, session_id: str, *, yet: bool = False) -> float | None:
+        """Return when a session first took the opening message of a commission; None when it never did. ``yet``: and has it yet, not begun anew since.
 
         Like ``first_event_at(commission_id, "opened")``, for one session:
         a commission begun in a copy of a session and handed back to the
@@ -1271,7 +1272,7 @@ class EventsMixin:
         def work(conn: sqlite3.Connection) -> float | None:
             row = conn.execute(
                 "SELECT events.ts FROM events JOIN commissions ON commissions.id = events.commission_id "
-                f"WHERE events.commission_id = ? AND events.type = 'opened' AND {_OPENED_IN} = ? "
+                f"WHERE events.commission_id = ? AND events.type = 'opened' AND {_OPENED_IN} = ? {f'AND {_OPENED_YET} ' if yet else ''}"
                 "ORDER BY events.seq LIMIT 1",
                 (commission_id, session_id),
             ).fetchone()

@@ -25,7 +25,7 @@ import contextlib
 import logging
 import re
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -34,7 +34,7 @@ from nekopower.host.ledger import ACTIVE_STATUSES, HOST_SHUT_DOWN_REASON, Commis
 from nekopower.host.paths import ACP_SESSION_NAME, DSH_SESSION_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS
 from nekopower.runtime_drivers import BUILTIN_CAPABILITIES, legacy_transcript_reason, recorded_capabilities
-from .untold import Given
+from .untold import Given, Word
 
 if TYPE_CHECKING:
     from nekopower.host.task_agents.manager import TaskAgentManager
@@ -432,6 +432,8 @@ class _Session:
     # What was said in the session had been removed, being old, when this
     # start came to it (``_leave_cleared``).
     cleared_before: bool = False
+    # How often a runtime began it anew by now (``ledger.Session.begun_anew``).
+    begun_anew: int = 0
     # The runtime the session is in and its name (``runtimes.py``), from the
     # moment it is started there.
     runtime: Any = None
@@ -966,6 +968,56 @@ def answered_words(built: dict[str, Any], text: str, selected: Any) -> str:
     picked = [label for answer in built.get("answers") or () for label in answer.get("selected") or ()]
     said = text.strip()
     return "; ".join([*picked, *([said] if said else [])])
+
+
+def asked_in_words(asked: dict[str, Any]) -> str:
+    """Return what the user was asked (``Word.asked``) in words, within its cap: each question by the id an answer names it by, with what was offered."""
+    from config.nekopower_settings import TASK_AGENT_ASKED_BEFORE_MAX_TOKENS
+    from config.prompts import prompts_nekopower_brain as texts
+    from utils.tokenize import truncate_to_tokens
+
+    lines = [str(asked.get(name) or "").strip() for name in ("question", "details")]
+    for item in asked.get("questions") or ():
+        if not isinstance(item, dict) or not str(item.get("question") or "").strip():
+            continue
+        offered = [str(option.get("label") or "") if isinstance(option, dict) else str(option) for option in item.get("options") or ()]
+        line = texts.TASK_AGENT_ASKED_BEFORE.format(id=item.get("id") or "", question=str(item["question"]).strip())
+        lines.append(line + (texts.TASK_AGENT_ASKED_BEFORE_OPTIONS.format(options="; ".join(filter(None, offered))) if any(offered) else ""))
+    return truncate_to_tokens("\n".join(filter(None, lines)), TASK_AGENT_ASKED_BEFORE_MAX_TOKENS)
+
+
+def said_together(parts: Iterable["str | Word"]) -> str:
+    """Return the message that says these, in their order.
+
+    What is said again to a session begun anew (``Word.heard``) stands apart
+    in it: that it was said before, and may have been done, is said with it.
+    What the user answered comes with what they were asked, there and
+    wherever the session did not ask it (``Word.asked_elsewhere``).
+    """
+    import secrets
+    from itertools import groupby
+
+    from config.prompts import prompts_nekopower_brain as texts
+    from config.prompts.prompts_nekopower_sessions import frame
+
+    def told(part: "str | Word") -> str:
+        if not isinstance(part, Word) or part.kind != "answer" or not (part.heard or part.asked_elsewhere):
+            return part.text if isinstance(part, Word) else part
+        word = part
+        asked = asked_in_words(word.asked)
+        return (
+            texts.TASK_AGENT_ANSWERED_BEFORE.format(question=asked, answer=word.text)
+            if asked else texts.TASK_AGENT_ANSWERED_BEFORE_BARE.format(answer=word.text)
+        )
+
+    said: list[str] = []
+    for heard, together in groupby(parts, lambda part: isinstance(part, Word) and part.heard):
+        if heard:
+            nonce = secrets.token_hex(8)
+            said.append(frame(texts.TASK_AGENT_TOLD_BEFORE.format(nonce=nonce), "\n\n".join(map(told, together)), nonce))
+        else:
+            said += map(told, together)
+    return "\n\n".join(said)
 
 
 def _label_in_reply(label: str, lowered_reply: str) -> bool:

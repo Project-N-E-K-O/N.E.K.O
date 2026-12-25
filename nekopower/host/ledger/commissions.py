@@ -811,7 +811,13 @@ class CommissionsMixin:
         asks = (updated.question() or {}) if status == "waiting_user" and updated is not None else {}
         if asks.get("kind") in QUESTIONS_ANSWERED_IN_WORDS and asks.get("id"):
             # The answer has its place from here on: before all that is said while it is waited for.
-            self._to_tell(conn, commission_id, "answer", None, question_id=str(asks["id"]))
+            # (With what is asked: a session that comes to be told it later may have none of that. The task agent
+            # wrote it, with what its session holds in mind: where that was read outside, so may this be.)
+            self._to_tell(
+                conn, commission_id, "answer", None, question_id=str(asks["id"]),
+                more={"asked": {name: asks[name] for name in ("question", "details", "questions") if asks.get(name)}},
+                tainted=bool(updated.session_id) and self._session_is_tainted_conn(conn, str(updated.session_id)),
+            )
         reached = self._level_reached(conn, updated) if status == "done" and updated is not None else None
         return Transition(True, updated, current.status, level_up=reached)
 

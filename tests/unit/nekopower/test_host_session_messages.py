@@ -4732,7 +4732,7 @@ async def test_being_told_once_more_what_it_is_does_not_make_a_wake_the_users_wo
     await wait_until(lambda: _resting(host, watching.commission_id), what="the commission coming to rest")
     await _let_go(host)
 
-    async def at_another_since(session_id: str) -> str:
+    async def at_another_since(session_id: str, **_yet: Any) -> str:
         # As when its session took the message that opens another commission while this one rested.
         return "another commission"
 
