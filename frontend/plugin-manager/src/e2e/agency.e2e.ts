@@ -141,7 +141,8 @@ test('cut off from its service it says that it tries again, until something else
   await expect(page.getByText('把书房的箱子编上号')).toBeVisible()
   await expect(line).toHaveCount(0)
   put('retrying', 'c-off:3')
-  await expect(line).toHaveText('连不上，正在重试')
+  // Whose service it is: the name of its kind.
+  await expect(line).toHaveText('连不上 DeepSeek Harness 的服务，正在重试')
   put('brief', 'c-off:4', { from: 'user', human: true, text: '先编书架上的' })
   await expect(page.getByText('先编书架上的')).toBeVisible()
   await expect(line).toBeVisible()

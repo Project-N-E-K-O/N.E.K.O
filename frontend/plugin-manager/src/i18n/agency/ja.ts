@@ -67,7 +67,7 @@ const messages: AgencyMessages = {
     schedule: '時間どおりに起動',
     host: 'にゃんパワー',
     writing: '書いています',
-    retrying: '接続できないため、再試行しています',
+    retrying: '{kind} のサービスにつながらないため、再試行しています',
     toLatest: '最新へ',
     unreadable: 'ここは読み込めませんでした',
     readAgain: 'もう一度読む',

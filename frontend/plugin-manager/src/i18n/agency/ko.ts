@@ -67,7 +67,7 @@ const messages: AgencyMessages = {
     schedule: '정해진 시간에 깨움',
     host: '냥파워',
     writing: '쓰는 중',
-    retrying: '연결이 안 돼 다시 시도하는 중',
+    retrying: '{kind} 서비스에 연결이 안 돼 다시 시도하는 중',
     toLatest: '최신으로',
     unreadable: '이 부분을 읽지 못했어요',
     readAgain: '다시 읽기',
