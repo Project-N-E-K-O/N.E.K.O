@@ -402,6 +402,18 @@ describe('MarketHandoffDialog', () => {
     })
   })
 
+  it('explains a missing recorded version without offering a replacement', async () => {
+    vi.mocked(fetchBridge).mockImplementation(async () => Response.json({ installed: [{
+      plugin_id: 'neko_pawpilot', effective_source: 'market', effective_version: '3.0.0',
+      latest_install_source: { plugin_market_id: '58', version: '  ', channel: 'stable' },
+    }] }))
+    const { root } = mountDialog(request)
+    await flush()
+    expect(root.textContent).toContain('market.missingInstalledVersion')
+    expect(root.textContent).not.toContain('market.handoff.confirmDowngrade')
+    expect(vi.mocked(fetchBridge).mock.calls.some(([url]) => url === '/market/install')).toBe(false)
+  })
+
   it('requires renewed consent after another install changes the visible plan', async () => {
     const { root } = mountDialog(request)
     await flush()

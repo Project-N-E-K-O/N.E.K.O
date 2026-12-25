@@ -354,6 +354,9 @@ const handoffNotice = computed<{ type: 'info' | 'warning'; message: string } | n
     return { type: 'warning', message: t('market.usingBuiltin') }
   }
   if (action.kind === 'blocked') {
+    if (action.effectiveSource === 'market') {
+      return { type: 'warning', message: t('market.missingInstalledVersion') }
+    }
     const message = action.effectiveSource === 'imported'
       ? w('market.handoff.importedBlockedHint')
       : t('market.autoUpgradeBlocked')
@@ -479,13 +482,7 @@ async function openHandoffConfirm(request: HandoffLookup): Promise<void> {
     const resolvedPlugin = withHandoffRelease(plugin, matched)
     handoffTargetPlugin.value = resolvedPlugin
     handoffRelease.value = matched
-    const action = getMarketAction(resolvedPlugin)
-    if (action.effectiveSource === 'market' && !marketInstalled.getInstalledState(plugin)?.latest_install_source?.version) {
-      handoffError.value = w('market.handoff.installedLookupFailed')
-      retryRequest.value = request
-      return
-    }
-    handoffAction.value = action
+    handoffAction.value = getMarketAction(resolvedPlugin)
   } catch {
     if (seq === handoffRequestSeq) {
       retryRequest.value = request

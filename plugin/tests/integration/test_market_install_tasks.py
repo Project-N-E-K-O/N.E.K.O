@@ -206,6 +206,14 @@ async def test_install_progress_reuses_one_worker_and_protects_the_write(market)
     market.replace.assert_not_called()
 
 
+async def test_bridge_trims_version_before_lookup_and_recording(market):
+    task_id = await market.enqueue(version=" 2.0.0 ")
+    assert (await market.finish(task_id))["status"] == "completed"
+    assert [call.args[0].version for call in market.catalogue.await_args_list] == ["2.0.0", "2.0.0"]
+    detail = market.install.await_args.kwargs["install_source_override"]["market_detail"]
+    assert detail["version"] == "2.0.0"
+
+
 @pytest.mark.parametrize("outcome", ["cancel", "download_failure", "cancel_before_failure"])
 async def test_download_resolution_finishes_the_issuing_task_without_installing(market, outcome):
     started, resume = asyncio.Event(), asyncio.Event()

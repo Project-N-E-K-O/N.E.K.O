@@ -97,6 +97,9 @@ export function collectMarketUpdateTargets(
     const marketId = String(detail?.plugin_market_id || '').trim()
     // The compact latest-version endpoint only accepts numeric Market ids.
     if (!/^\d+$/.test(marketId)) continue
+    // The host compares the preview against the install record, not plugin.toml.
+    const currentVersion = detail?.version
+    if (typeof currentVersion !== 'string' || !currentVersion.trim()) continue
     const pluginId = String(plugin.id || '').trim()
     if (!pluginId || byPluginId.has(pluginId)) continue
     const channel = narrowMarketChannel(detail?.channel)
@@ -105,7 +108,7 @@ export function collectMarketUpdateTargets(
       marketId,
       name: String(plugin.name || pluginId),
       channel: channel === 'beta' ? 'beta' : 'stable',
-      currentVersion: String(detail?.version || plugin.version || ''),
+      currentVersion,
     })
   }
   return [...byPluginId.values()]

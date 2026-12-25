@@ -427,6 +427,7 @@ export default {
     installed: '설치됨',
     usingBuiltin: '내장 버전 사용 중',
     autoUpgradeBlocked: '자동 업그레이드 불가',
+    missingInstalledVersion: '설치 기록에 버전이 없습니다. 마켓에서 플러그인을 다시 설치하세요.',
     installing: '설치 중...',
     installSuccess: '설치 작업 생성: {name}',
     installFailed: '설치 실패',

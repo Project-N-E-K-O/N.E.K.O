@@ -85,7 +85,9 @@ export function normalizeEffectiveSource(
 // Market replacement checks the recorded release, which may differ from plugin.toml.
 export function installedMarketVersion(state: MarketInstalledState | null | undefined): string {
   const recorded = state?.latest_install_source?.version
-  if (recorded && normalizeEffectiveSource(state) === 'market') return recorded
+  if (normalizeEffectiveSource(state) === 'market') {
+    return typeof recorded === 'string' && recorded.trim() ? recorded : ''
+  }
   return String(state?.effective_version || recorded || state?.builtin_version || '')
 }
 
@@ -111,7 +113,11 @@ export function deriveMarketPluginAction(
       installed,
     }
   }
-  if (effectiveSource === 'imported' || (effectiveSource === 'unknown' && installed)) {
+  if (
+    effectiveSource === 'imported' ||
+    (effectiveSource === 'unknown' && installed) ||
+    (effectiveSource === 'market' && !currentVersion)
+  ) {
     return {
       kind: 'blocked',
       effectiveSource,
@@ -136,7 +142,6 @@ export function deriveMarketPluginAction(
   if (effectiveSource === 'market') {
     const canUpgrade =
       hasRelease &&
-      !!currentVersion &&
       !!targetVersion &&
       compareVersion(currentVersion, targetVersion) < 0
     return {

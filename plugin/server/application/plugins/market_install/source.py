@@ -105,6 +105,11 @@ class MarketInstallRequest(BaseModel):
         description="服务端内部传递的已确认 manual ownership/content 指纹",
     )
 
+    @field_validator("version")
+    @classmethod
+    def _normalize_version(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
+
     @field_validator("package_sha256", mode="before")
     @classmethod
     def _validate_package_sha256(cls, value: object) -> str:

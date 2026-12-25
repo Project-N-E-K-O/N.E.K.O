@@ -18,7 +18,7 @@ export interface InstalledPluginIdentityIndexes<T> {
 }
 
 export function extractRepoPluginId(githubRepo?: string): string | undefined {
-  const match = githubRepo?.match(/n\.e\.k\.o_plugin_([a-z_][a-z0-9_]*)/i)
+  const match = githubRepo?.trim().match(/(?:^|\/)n\.e\.k\.o_plugin_([a-z_][a-z0-9_]*)(?:\.git)?\/?$/i)
   return match?.[1]
 }
 

@@ -427,6 +427,7 @@ export default {
     installed: 'Instalado',
     usingBuiltin: 'Usando la versión integrada',
     autoUpgradeBlocked: 'No se puede actualizar automáticamente',
+    missingInstalledVersion: 'Falta la versión en el registro de instalación. Vuelve a instalar el complemento desde el mercado.',
     installing: 'Instalando...',
     installSuccess: 'Tarea de instalación creada: {name}',
     installFailed: 'Error de instalación',

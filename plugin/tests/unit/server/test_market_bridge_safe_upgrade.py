@@ -40,7 +40,7 @@ pytestmark = pytest.mark.plugin_unit
 DEMO_MANIFEST_V2 = '[plugin]\nid = "demo"\nversion = "2.0.0"\n'
 
 
-@pytest.mark.parametrize("version", ["", " 1.0", "1.0 ", "1..0", "/1.0", "a" * 65])
+@pytest.mark.parametrize("version", ["", "  ", "1. 0", "1..0", "/1.0", "a" * 65])
 async def test_invalid_versions_do_not_queue_a_market_install(version):
     payload = market_bridge.MarketInstallRequest(
         plugin_id="41", version=version, package_sha256="a" * 64,

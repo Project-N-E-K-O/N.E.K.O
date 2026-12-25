@@ -124,6 +124,13 @@ afterEach(() => {
 // ─── target collection ──────────────────────────────────────────────────────
 
 describe('collectMarketUpdateTargets', () => {
+  it('skips missing recorded versions even when the manifest has a version', () => {
+    expect(collectMarketUpdateTargets([
+      { ...plugin('alpha', marketSource('15', '')), version: '1.0.0' },
+      plugin('beta', marketSource('16', '   ')),
+    ])).toEqual([])
+  })
+
   it('keeps only market installs with a numeric Market id', () => {
     setPlugins([
       plugin('alpha', marketSource('15', '1.0.0')),

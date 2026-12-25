@@ -427,6 +427,7 @@ export default {
     installed: 'インストール済み',
     usingBuiltin: '内蔵版を使用中',
     autoUpgradeBlocked: '自動アップグレード不可',
+    missingInstalledVersion: 'インストール記録にバージョンがありません。マーケットからプラグインを再インストールしてください。',
     installing: 'インストール中...',
     installSuccess: 'インストールタスクを作成: {name}',
     installFailed: 'インストールに失敗しました',

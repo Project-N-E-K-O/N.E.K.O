@@ -427,6 +427,7 @@ export default {
     installed: 'Instalado',
     usingBuiltin: 'Usando versão integrada',
     autoUpgradeBlocked: 'Não é possível atualizar automaticamente',
+    missingInstalledVersion: 'O registro de instalação não contém a versão. Reinstale o plugin pelo mercado.',
     installing: 'Instalando...',
     installSuccess: 'Tarefa de instalação criada: {name}',
     installFailed: 'Falha na instalação',

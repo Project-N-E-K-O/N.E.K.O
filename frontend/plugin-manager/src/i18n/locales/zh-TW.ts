@@ -427,6 +427,7 @@ export default {
     installed: '已安裝',
     usingBuiltin: '使用內建版',
     autoUpgradeBlocked: '無法自動升級',
+    missingInstalledVersion: '安裝記錄缺少版本號，請從外掛市集重新安裝此外掛。',
     installing: '安裝中...',
     installSuccess: '安裝工作已建立: {name}',
     installFailed: '安裝失敗',

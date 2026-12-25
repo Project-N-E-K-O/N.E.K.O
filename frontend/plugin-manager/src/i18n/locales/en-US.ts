@@ -427,6 +427,7 @@ export default {
     installed: 'Installed',
     usingBuiltin: 'Using built-in version',
     autoUpgradeBlocked: 'Cannot upgrade automatically',
+    missingInstalledVersion: 'The installation record has no version. Reinstall the plugin from Market.',
     installing: 'Installing...',
     installSuccess: 'Installed: {name}',
     installFailed: 'Install failed',

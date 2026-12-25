@@ -427,6 +427,7 @@ export default {
     installed: 'Установлено',
     usingBuiltin: 'Используется встроенная версия',
     autoUpgradeBlocked: 'Автообновление недоступно',
+    missingInstalledVersion: 'В записи об установке нет версии. Переустановите плагин из Маркета.',
     installing: 'Установка...',
     installSuccess: 'Задача установки создана: {name}',
     installFailed: 'Ошибка установки',

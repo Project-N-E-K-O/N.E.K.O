@@ -189,6 +189,18 @@ afterEach(() => {
 })
 
 describe('market installed state across a page that is kept', () => {
+  it.each(['', '   ', undefined])('blocks an upgrade with recorded version %j despite a manifest version', async version => {
+    vi.mocked(fetchBridge).mockResolvedValue(response([{
+      ...installed, latest_install_source: { ...installed.latest_install_source, version },
+    }]))
+    const ui = mount()
+    await flush()
+    expect(ui.action()).toBe('true:blocked')
+    ui.root.querySelector<HTMLButtonElement>('[data-testid="market-action"]')!.click()
+    await flush()
+    expect(vi.mocked(fetchBridge).mock.calls.some(([url]) => url === '/market/install')).toBe(false)
+  })
+
   it.each(['stable', 'beta'] as const)('upgrades the installed manifest on %s even when its repository and slug differ', async channel => {
     userPref.channel = channel
     vi.mocked(fetchMarketCatalog).mockResolvedValue([{

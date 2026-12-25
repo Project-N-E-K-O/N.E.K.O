@@ -10,6 +10,21 @@ import {
 } from './marketPluginIdentity'
 
 describe('market plugin identity matching', () => {
+  it.each([
+    'owner/n.e.k.o_plugin_web-search',
+    'owner/prefix_n.e.k.o_plugin_web',
+    'n.e.k.o_plugin_web/other',
+  ])('never uses a partial repository ID from %s', github_repo => {
+    const plugin = { id: 42, github_repo, slug: 'web_search' }
+    expect(marketLocalIdentityKeys(plugin)).toEqual(['web_search'])
+    expect(resolveExpectedTomlId(plugin)).toBe('web_search')
+  })
+
+  it('allows a clone suffix and trailing slash on a complete repository name', () => {
+    expect(resolveExpectedTomlId({ github_repo: 'https://github.com/owner/N.E.K.O_plugin_web_search.git/' }))
+      .toBe('web_search')
+  })
+
   it('prefers the installed ID on replacement and preserves first-install hints', () => {
     const plugin = { slug: 'demo-slug', github_repo: 'owner/N.E.K.O_plugin_repo_id' }
     expect(resolveExpectedTomlId(plugin, 'local_id')).toBe('local_id')

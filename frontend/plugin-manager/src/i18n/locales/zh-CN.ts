@@ -427,6 +427,7 @@ export default {
     installed: '已安装',
     usingBuiltin: '使用内置版',
     autoUpgradeBlocked: '无法自动升级',
+    missingInstalledVersion: '安装记录缺少版本号，请从插件市场重新安装该插件。',
     installing: '安装中...',
     installSuccess: '安装完成: {name}',
     installFailed: '安装失败',
