@@ -39,6 +39,9 @@ import pytest
 from nekopower.dsh.forward import ModelForwarder
 from nekopower.runtime.model import usage_from_metadata
 from nekopower.runtime.protocol import ModelConfig
+# Autouse, but its conftest only reaches tests/unit/nekopower: a first round that takes over a
+# second on a loaded runner would answer "received", with no commission id, to the dispatches here.
+from tests.unit.nekopower.conftest import _generous_dispatch_first_round  # noqa: F401
 from utils.config_manager import ConfigManager, extract_billable_tokens
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
