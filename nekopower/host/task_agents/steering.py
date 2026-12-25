@@ -898,6 +898,15 @@ class SteeringMixin:
         return answered is not None and await self._answer_said(answered)
 
 
+    async def _still_at_work(self, commission_id: str) -> bool:
+        """Whether a commission is at work; one whose end is being written this moment, by how it stands once that is through."""
+        while not self._closed:
+            await self._landing_end_written(commission_id)
+            stands = await self._ledger.get(commission_id)
+            if commission_id not in self._landing_ends:
+                return not self._closed and stands is not None and stands.status == "working"
+        return False
+
     async def redirect(
         self,
         commission_id: str,
@@ -914,10 +923,7 @@ class SteeringMixin:
         runtime = self._runtime_of(session)
         if runtime is None:
             return False
-        commission = await self._ledger.get(commission_id)
-        if commission is None or commission.status != "working":
-            return False
-        if self._closed or self._sessions.get(commission_id) is not session or session.closing:
+        if not await self._still_at_work(commission_id) or self._sessions.get(commission_id) is not session or session.closing:
             return False
         # Before it is put on record: a refusal names the text by this (``error``), and another may be
         # on its way by then. (One that is not sent after all leaves its number unused.)
@@ -936,6 +942,10 @@ class SteeringMixin:
         if row is None:
             return False
         word = Word.of(row)
+        if commission_id in self._landing_ends and not await self._still_at_work(commission_id):
+            # Put down as done just as this was put on record.
+            await self._not_told_after_all([word], "the commission is not at work")
+            return False
         if self._closed or self._sessions.get(commission_id) is not session or session.closing:
             await self._not_told_after_all([word], "its session was gone")
             return False

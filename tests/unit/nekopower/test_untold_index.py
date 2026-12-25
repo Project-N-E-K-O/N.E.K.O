@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import re
 from pathlib import Path
@@ -23,6 +24,7 @@ from typing import Any, get_args
 
 import pytest
 
+import nekopower
 from nekopower.host.task_agents import _Session, untold
 from nekopower.host.task_agents.untold import SENT_AT_MOST, Given, Untold, Word, what_became_of
 from nekopower.runtime import protocol
@@ -142,6 +144,56 @@ def test_what_is_to_be_said_is_kept_nowhere_else():
     gone = ("_notes", "_carried", "_resume", "_answering_closed", "_answering_closed_refs", "_said_while_handed")
     source = "\n".join(path.read_text(encoding="utf-8") for path in Path(untold.__file__).parent.glob("*.py"))
     assert re.findall(rf"self\.({'|'.join(gone)})\b", source) == []
+
+
+def _calls(*names: str) -> set[tuple[str, str, str]]:
+    """Where these are called in all that runs in the host's process or beside it: the call, the file, and the function it is in."""
+    root, found = Path(nekopower.__file__).parent.parent, set()
+    for path in (path for part in ("nekopower", "app", "main_logic", "main_routers", "plugin") for path in (root / part).rglob("*.py")):
+        source = path.read_text(encoding="utf-8", errors="replace")
+        if not any(name in source for name in names):
+            continue
+        for function in ast.walk(ast.parse(source)):
+            if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                found |= {
+                    (node.func.attr, path.relative_to(root).as_posix(), function.name) for node in ast.walk(function)
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in names
+                }
+    return found
+
+
+def test_whatever_is_to_be_said_comes_in_by_one_of_these():
+    """Each sees to it that whoever says something is told that it is passed on only where it is, also as the commission is put down as done.
+
+    By how that ends, which it waits for (``_landing_end_written``). A new
+    one is to do so as well, and to be named here.
+    """
+    agents = "nekopower/host/task_agents"
+    assert _calls("to_tell_add") == {
+        ("to_tell_add", f"{agents}/steering.py", "_put_down"),
+        ("to_tell_add", f"{agents}/steering.py", "redirect"),
+        # (What the tool that asked has already.)
+        ("to_tell_add", f"{agents}/callbacks.py", "_cb_ask_user"),
+    }
+    assert _calls("_put_down") == {
+        ("_put_down", f"{agents}/steering.py", "tell"),
+        ("_put_down", f"{agents}/runtime_events.py", "_tell_parent"),
+        # What the host itself has to say of the worktree: nobody is told that it is passed on.
+        ("_put_down", "nekopower/host/tree_work.py", "_say_to"),
+        ("_put_down", "nekopower/host/tree_work.py", "_landed_at_the_users_word"),
+    }
+    # An answer takes the place its question made for it, which is gone once the commission waits no more: in one transaction.
+    assert _calls("to_tell_answer") == {("to_tell_answer", f"{agents}/steering.py", "_put_down_answer")}
+    assert _calls("to_tell_move") == {("to_tell_move", f"{agents}/steering.py", "_moved_to")}
+    waits = {function for _call, _file, function in _calls("_landing_end_written", "_still_at_work")}
+    assert {"tell", "_pass_on", "redirect", "_tell_parent"} <= waits
+    # Nor does anything write the table itself.
+    root = Path(nekopower.__file__).parent.parent
+    writes = {
+        path.relative_to(root).as_posix() for part in ("nekopower", "app", "main_logic", "main_routers", "plugin") for path in (root / part).rglob("*.py")
+        if re.search(r"(?:INTO|UPDATE|FROM) to_tell\b", path.read_text(encoding="utf-8", errors="replace"))
+    }
+    assert writes == {"nekopower/host/ledger/untold.py"}
 
 
 def test_the_host_never_looks_into_what_a_runtime_has_waiting():

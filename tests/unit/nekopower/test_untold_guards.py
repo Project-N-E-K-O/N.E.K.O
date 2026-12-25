@@ -360,9 +360,13 @@ async def test_each_of_what_it_reported_is_told_once_whoever_kept_it(world: Worl
 
 
 @runtimes()
-@pytest.mark.parametrize("when", ["as-its-end-is-looked-at", "as-it-is-written-down"])
+@pytest.mark.parametrize("when", ["as-its-end-is-looked-at", "as-it-is-written-down", "as-that-cannot-be-written"])
 async def test_what_is_said_as_it_is_put_down_as_done(world: World, when: str) -> None:
-    """Whoever said it is told that it is passed on, and then it is before the commission is done; or that it is not."""
+    """Whoever said it is told that it is passed on, and then it is before the commission is done; or that it is not.
+
+    Not that it is not where the commission is at work after all, its end
+    not to be written this moment; nor are they left waiting for that.
+    """
     agents, answers, held_up = world.host.task_agents, [], []
     ends, writes, waits = agents._act_on_end, agents._reporter.transition, agents._landing_end_written
 
@@ -376,9 +380,11 @@ async def test_what_is_said_as_it_is_put_down_as_done(world: World, when: str) -
         await ends(session, event)
 
     async def written(of: str, status: str, **values: Any) -> Any:
-        if when == "as-it-is-written-down" and status == "done" and not saying:
+        if when != "as-its-end-is-looked-at" and status == "done" and not saying:
             saying.append(asyncio.ensure_future(tell()))
             await wait_until(lambda: held_up, what="whoever says it being held up by that")
+            if when == "as-that-cannot-be-written":
+                raise OSError("the disk is full")
         return await writes(of, status, **values)
 
     async def waited(of: str) -> None:
@@ -394,7 +400,7 @@ async def test_what_is_said_as_it_is_put_down_as_done(world: World, when: str) -
     world.let_go()
     await world.status(commission_id, "done")
     await asyncio.gather(*saying)
-    assert answers == [when == "as-its-end-is-looked-at"]
+    assert answers == [when != "as-it-is-written-down"]
     assert told_in(world.heard(), A) == ([A] if answers[0] else [])
 
 
@@ -961,6 +967,52 @@ async def test_what_the_user_has_it_do_instead(world: World) -> None:
     as_said(world.heard(), C, FOUND, B)
     assert told_in(world.heard(), A) == []
     assert await _rows(world, commission_id, "kind", "state") == [("said", "void"), ("child", "taken"), ("redirect", "taken"), ("said", "taken")]
+
+
+@runtimes(BUILTIN)
+@pytest.mark.parametrize("when", ["said-then", "on-its-way", "not-written"])
+async def test_what_the_user_has_it_do_instead_as_it_is_put_down_as_done(world: World, when: str) -> None:
+    """Said as that is written, or being put on record just then: they are told that it does not. And that it does, where its end cannot be written."""
+    agents, ledger, held_up, on_record = world.host.task_agents, world.host.ledger, [], asyncio.Event()
+    writes, adds, waits, instead = agents._reporter.transition, ledger.to_tell_add, agents._landing_end_written, []
+
+    def redirects() -> None:
+        instead.append(asyncio.ensure_future(agents.redirect(commission_id, C)))
+
+    async def added(*args: Any, **more: Any) -> Any:
+        if when == "on-its-way":
+            await wait_until(lambda: agents._landing_ends, what="its end being written")
+        row = await adds(*args, **more)
+        on_record.set()
+        return row
+
+    async def waited(of: str) -> None:
+        if of in agents._landing_ends:
+            held_up.append(of)
+        await waits(of)
+
+    async def written(of: str, status: str, **values: Any) -> Any:
+        if status == "done" and not held_up:
+            if when != "on-its-way":
+                redirects()
+            await wait_until(lambda: held_up, what="it being held up by that")
+            if when == "not-written":
+                raise OSError("the disk is full")
+        return await writes(of, status, **values)
+
+    world.monkeypatch.setattr(ledger, "to_tell_add", added)
+    world.monkeypatch.setattr(agents, "_landing_end_written", waited)
+    world.monkeypatch.setattr(agents._reporter, "transition", written)
+    world.script(held())
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    if when == "on-its-way":
+        redirects()
+    world.let_go()
+    await world.status(commission_id, "done")
+    (heard,) = await asyncio.gather(*instead)
+    assert heard is (when == "not-written")
+    assert told_in(world.heard(), C) == ([C] if heard else [])
 
 
 # -- the ledger cannot be read as a turn ends ---------------------------------
