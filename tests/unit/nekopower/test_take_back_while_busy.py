@@ -367,9 +367,10 @@ async def test_what_is_said_as_its_session_is_set_up_is_taken_back_but_not_what_
     assert (await states(world, commission_id))[B] == TAKEN_BACK
 
 
+@pytest.mark.parametrize("written", [True, False], ids=["written", "not-written"])
 @runtimes(ACP)
-async def test_what_is_taken_back_as_a_session_is_begun_in_place_of_another_is_not_read_in_again(world: World) -> None:
-    """What waits is put down anew then, this as well where that is written first: it is not said all the same."""
+async def test_what_is_taken_back_as_a_session_is_begun_in_place_of_another_is_not_read_in_again(world: World, written: bool) -> None:
+    """What waits is put down anew then, this as well where that is written first: it is not said all the same. Where it cannot be written, it is, once."""
     agents, ledger = world.host.task_agents, world.host.ledger
     says, takes_back, anew = agents._say_anew, ledger.take_back_said, asyncio.Event()
     taking: list[Any] = []
@@ -392,6 +393,8 @@ async def test_what_is_taken_back_as_a_session_is_begun_in_place_of_another_is_n
 
     async def after_that(*args: Any) -> bool:
         await anew.wait()
+        if not written:
+            raise OSError("the disk is full")
         return await takes_back(*args)
 
     world.monkeypatch.setattr(agents, "_say_anew", wanted_back_meanwhile)
@@ -399,13 +402,21 @@ async def test_what_is_taken_back_as_a_session_is_begun_in_place_of_another_is_n
     before = len(world.heard())
     await world.begins_anew(commission_id)
     await world.goes_on(commission_id)
-    assert await taking[0]
-    as_said(world.heard()[before:], C, A, "go on")
-    assert told_in(world.heard(), B) == []
+    if written:
+        assert await taking[0]
+    else:
+        with pytest.raises(OSError):
+            await taking[0]
+    as_said(world.heard()[before:], C, A, "go on", *([] if written else [B]))
+    # (By the row it has now: no other says that it is still to be said.)
+    waiting = await _rows(world, commission_id, "text", "state")
+    assert [text for text, state in waiting if state == "waiting"] == []
+    assert told_in(world.heard(), B) == ([] if written else [B])
 
 
-async def test_what_is_taken_back_as_its_commission_goes_to_another_session_does_not_go_along(tmp_path, monkeypatch) -> None:
-    """What waits is put down anew for that one, this as well where that is written first: it is not said there."""
+@pytest.mark.parametrize("written", [True, False], ids=["written", "not-written"])
+async def test_what_is_taken_back_as_its_commission_goes_to_another_session_does_not_go_along(tmp_path, monkeypatch, written: bool) -> None:
+    """What waits is put down anew for that one, this as well where that is written first: it is not said there. Where it cannot be written, it is, in its place."""
     made = World(BUILTIN, tmp_path, monkeypatch)
     await made.open()
     try:
@@ -418,6 +429,8 @@ async def test_what_is_taken_back_as_its_commission_goes_to_another_session_does
 
         async def after_that(*args: Any) -> bool:
             await moved.wait()
+            if not written:
+                raise OSError("the disk is full")
             return await takes_back(*args)
 
         monkeypatch.setattr(ledger, "take_back_said", after_that)
@@ -425,14 +438,19 @@ async def test_what_is_taken_back_as_its_commission_goes_to_another_session_does
         await wait_until(lambda: agents._taking_back, what="it being taken back")
         session_id = (await ledger.get(commission_id)).session_id
         assert await agents._moved_to(commission_id, session_id, "what came of it there", out_of=session_id, tainted=False)
-        moved.set()
-        assert await taking
+        # (Also read anew meanwhile, by the row it has now.)
+        await agents._read_untold(commission_id)
         assert [word.text for word in agents._untold.of(commission_id)] == ["what came of it there", B]
+        moved.set()
+        if written:
+            assert await taking
+        else:
+            with pytest.raises(OSError):
+                await taking
         await made.read_anew()
         made.room()
         await made.status(commission_id, "done")
-        as_said(made.heard(), B)
-        assert told_in(made.heard(), A) == []
+        assert told_in(made.heard(), A, B) == ([B] if written else [A, B])
     finally:
         await made.aclose()
 

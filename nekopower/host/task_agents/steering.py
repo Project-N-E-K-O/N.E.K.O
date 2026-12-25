@@ -33,6 +33,7 @@ from nekopower.host.ledger import (
     QUESTIONS_ANSWERED_IN_WORDS,
     TO_TELL_BY_THE_USER,
     Commission,
+    ToTell,
 )
 from nekopower.host.runtimes import ACCOUNT_REFUSALS, RUNTIME_BUILTIN
 from .lifecycle import ActiveSetFence
@@ -185,7 +186,7 @@ class SteeringMixin:
         word = next((word for word in self._untold.of(commission_id) if word.kind == "said" and word.event_seq == seq), None)
         session = self._sessions.get(commission_id)
         # From here to where it is taken out nothing is awaited: a start takes all of them in one go.
-        if word is None or word.id in self._taking_back:
+        if word is None:
             return False
         if session is None:
             if commission_id not in self._queue:
@@ -196,7 +197,7 @@ class SteeringMixin:
         elif session.closing or word.given_to is not None:
             return False
         self._untold.drop([word])
-        self._taking_back[word.id] = commission_id if session is None and commission_id in self._again else ""
+        self._taking_back[word] = commission_id if session is None and commission_id in self._again else ""
         # Whoever asks may leave; the ledger writes it all the same, and what is on record then is what counts.
         return await asyncio.shield(self._spawn(self._take_back(word, seq)))
 
@@ -204,7 +205,7 @@ class SteeringMixin:
         """``take_back``, once the sentence is out of what is to be said."""
         commission_id, taken = word.commission_id, None
         try:
-            if self._taking_back[word.id]:
+            if self._taking_back[word]:
                 more = any(other.wakes for other in self._untold.of(commission_id))
                 taken, stands = await self._ledger.take_back_going_on(commission_id, seq, more=more)
                 if stands is not None:
@@ -212,7 +213,7 @@ class SteeringMixin:
             else:
                 taken = await self._ledger.take_back_said(commission_id, seq)
         finally:
-            del self._taking_back[word.id]
+            del self._taking_back[word]
             if taken is None:
                 # On record as still to be said: it is, where it stood, and by whoever the commission is with by now.
                 self._untold.add(word)
@@ -613,9 +614,8 @@ class SteeringMixin:
         if moved is None:
             return False
         self._untold.forget(commission_id)
-        for row in moved:
-            if row.again_of not in self._taking_back:
-                self._untold.add(Word.of(row))
+        for row in self._but_what_is_taken_back(commission_id, moved):
+            self._untold.add(Word.of(row))
         # That session's here too, now that the ledger has it so.
         self._session_of[commission_id] = session_id
         if tainted:
@@ -633,9 +633,26 @@ class SteeringMixin:
         if not await self._write_settled():
             raise RuntimeError("what became of what was said to it could not be put on record")
         rows = await self._ledger.to_tell_move(commission_id, session_id, None, out_of=session_id, taken_too=True)
-        # (Not what the user is taking back this moment, which waits in the ledger until that is written.)
-        rows = [row for row in rows or () if row.again_of not in self._taking_back]
+        rows = self._but_what_is_taken_back(commission_id, rows or ())
         return self._untold.stand_anew(commission_id, rows) if rows else []
+
+    def _being_taken_back(self, commission_id: str) -> dict[int | None, Word]:
+        """Return what the user is taking back of a commission this moment, by the event that shows it: that stays the same whatever row says it."""
+        return {word.event_seq: word for word in self._taking_back if word.commission_id == commission_id}
+
+    def _but_what_is_taken_back(self, commission_id: str, rows: Iterable[ToTell]) -> list[ToTell]:
+        """Return the rows that were just put down anew, less what the user is taking back this moment: it waits in the ledger until that is written.
+
+        It is known by its new row from here on: where that cannot be written, it is said, and that row is the one that says so.
+        """
+        left, taking_back = [], self._being_taken_back(commission_id)
+        for row in rows:
+            word = taking_back.get(row.event_seq)
+            if word is None:
+                left.append(row)
+            else:
+                word.id, word.order, word.again_of = row.id, (row.id, 0), row.again_of
+        return left
 
     async def _take_up_again(
         self,
@@ -1789,8 +1806,9 @@ class SteeringMixin:
         """Have the index hold all that waits to be said to a commission, by the ledger: another process may have left some."""
         await self._write_settled()
         rows = await self._looked(lambda: self._ledger.to_tell_waiting(commission_id), what="for what is to be said to a commission")
+        taking_back = self._being_taken_back(commission_id)
         for row in rows:
-            if row.text is not None and row.id not in self._settles and row.id not in self._taking_back:
+            if row.text is not None and row.id not in self._settles and row.event_seq not in taking_back:
                 self._untold.add(Word.of(row))
 
     def _settled(self, words: Iterable[Word], state: str, *, reason: str = "", session_id: str | None = None) -> None:

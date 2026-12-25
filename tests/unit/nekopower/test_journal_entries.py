@@ -283,6 +283,13 @@ def test_what_the_user_said_is_shown_as_not_heard_until_it_is_on_record_that_it_
     over = normalize(_facts(), rows)
     assert [(text, unheard) for text, unheard, _rev in shown(over)] == [(text, False) for text in ("make it blue", "keep the logo", "mind the margins")]
     assert [entry["text"] for entry in _by_type(over, "brief") if entry.get("unsaid")] == ["keep the logo"]
+    # Taken up again it is about to be heard, and is to be had back; not what the agent was handed, whatever came of that.
+    goes_on = ("status", {"from": "failed", "to": "queued", "reason": "again"})
+    again = normalize(_facts(), _rows(("turn_start", {}), *said, ("waits_no_more", {"of": [2, 4]}), ("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [3, 4]}), goes_on))
+    assert [(text, unheard) for text, unheard, _rev in shown(again)] == [("make it blue", False), ("keep the logo", True), ("mind the margins", False)]
+    # Of one that was done nothing is still to be said.
+    done = normalize(_facts(), _rows(("turn_start", {}), *said, ("status", {"from": "working", "to": "done", "reason": "ok"}), ("status", {"from": "done", "to": "queued", "reason": "again"})))
+    assert not any(unheard for _text, unheard, _rev in shown(done))
     # What was put on record before anybody kept that is shown as it was.
     assert shown(normalize(_facts(), _rows(("turn_start", {}), ("told", {"text": "make it blue"}))))[0][1] is False
 

@@ -238,6 +238,8 @@ class _Builder:
         # What the user said and it was not told as it ended (``status``), by the entry that shows it: marked so
         # until the commission goes on, which it is told it with. Of one that is done it stays so.
         self.unsaid: set[str] = set()
+        # What the user said and is still to be heard, by the ledger: shown so (``unheard``) while somebody is about to hear it.
+        self.waits: set[str] = set()
         # The question an answer is shown with, by what the answer's own entry would be called.
         self.answers: dict[str, dict[str, Any]] = {}
         # What the user redirected it with: it begins the next turn, and is shown from there on (its
@@ -451,18 +453,27 @@ class _Builder:
     def _on_told(self, row: Row, payload: Mapping[str, Any]) -> None:
         human = payload.get("human") is not False
         # ``unheard``: the task agent has none of it yet, and may never have, should the user take it back.
-        waits = {"unheard": True} if payload.get("_waits") is True else {}
-        self._brief(row, "user" if human else "host", human, str(payload.get("text") or ""), **waits)
+        entry = self._brief(row, "user" if human else "host", human, str(payload.get("text") or ""))
+        if payload.get("_waits") is True:
+            self.waits.add(entry["id"])
+            entry["unheard"] = True
 
     def _on_waits_no_more(self, row: Row, payload: Mapping[str, Any]) -> None:
         of = payload.get("of")
-        self._waits_no_more(row, {f"{self.facts.id}:{seq}" for seq in (of if isinstance(of, list) else ())})
+        self.waits -= {f"{self.facts.id}:{seq}" for seq in (of if isinstance(of, list) else ())}
+        self._show_what_waits(row, True)
 
-    def _waits_no_more(self, row: Row, ids: set[str] | None = None) -> None:
-        """What the user said is with the task agent, or given up; ``ids`` None: all of it."""
+    def _show_what_waits(self, row: Row, at_it: bool) -> None:
+        """Show of what the user said what is still to be heard, and of that nothing where nobody is about to hear it (not ``at_it``)."""
         for entry in self.entries:
-            if (ids is None or entry["id"] in ids) and entry.pop("unheard", None):
-                _bump(entry, row.rowid)
+            waits = at_it and entry["id"] in self.waits
+            if waits == ("unheard" in entry):
+                continue
+            if waits:
+                entry["unheard"] = True
+            else:
+                del entry["unheard"]
+            _bump(entry, row.rowid)
 
     def _on_taken_back(self, row: Row, payload: Mapping[str, Any]) -> None:
         if "text" in payload:
@@ -486,6 +497,7 @@ class _Builder:
 
     def _gone(self, row: Row, id_: str) -> None:
         """The user took back what they said: nothing of it is told. A page that has it in a turn is told that it is ``gone``; between turns it is not there."""
+        self.waits.discard(id_)
         entry = next((each for each in self.entries if each["id"] == id_), None)
         if entry is None:
             return
@@ -566,9 +578,10 @@ class _Builder:
 
     def _on_status(self, row: Row, payload: Mapping[str, Any]) -> None:
         self._stands(row, payload)
-        if payload.get("to") in _ENDED:
-            # Over, or stuck, nobody is about to hear it: what was not said is told by ``unsaid``.
-            self._waits_no_more(row)
+        if payload.get("to") in ("done", "cancelled"):
+            self.waits.clear()
+        # Over, or stuck, nobody is about to hear it: what was not said is told by ``unsaid``. Taken up again, it is.
+        self._show_what_waits(row, payload.get("to") not in _ENDED)
         untold = payload.get("_untold")
         unsaid = {f"{self.facts.id}:{seq}" for seq in untold} if isinstance(untold, list) else set()
         for changed in unsaid ^ self.unsaid:
