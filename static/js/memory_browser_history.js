@@ -53,7 +53,6 @@
     let jump = null;
     // 空字符串是没有日期的记录，null 表示还没有选中任何一组。
     let currentDay = null;
-    let spyHeld = false;
     let missedDay = '';
     // 翻到过的日子（换人才清）：小月历上的小点
     let visitedDays = new Set();
@@ -336,6 +335,8 @@
             scanning: false,
             error: false,
             wanted: '',
+            // 定位只暂停当前列表的滚动跟随，筛选后新列表从第一次滚动起就跟随。
+            spyHeld: false,
             controller: null,
             listEl: el('div', { className: 'history-col' }),
             statusEl: el('div', { className: 'history-status', 'aria-live': 'polite' }),
@@ -423,7 +424,7 @@
             if (target.wanted) {
                 // 补取失败，目录和声纹回到正文所在的日子，后续翻页不再追赶失败的目标。
                 target.wanted = '';
-                spyHeld = false;
+                target.spyHeld = false;
                 // 搜索结果可能暂时遮住按天阅读区，此时不能用隐藏章节的坐标。
                 currentDay = refs.dayScroll.clientHeight ? dayAtScrollPosition() : target.dayBeforeJump;
             }
@@ -931,7 +932,7 @@
             if (feed.pending.has(day)) {
                 feed.dayBeforeJump = dayAtScrollPosition();
                 feed.wanted = day;
-                spyHeld = true;
+                feed.spyHeld = true;
                 // 主动选日也可以重试，自动预取仍在失败时暂停。
                 readOn();
             }
@@ -943,7 +944,7 @@
         const scroller = refs.dayScroll;
         const gap = row ? Math.max(0, (scroller.clientHeight - row.offsetHeight) / 3) : 20;
         const top = scroller.scrollTop + (row || chapter).getBoundingClientRect().top - scroller.getBoundingClientRect().top - gap;
-        spyHeld = true;
+        feed.spyHeld = true;
         markCurrentDay(day);
         scroller.scrollTo({ top: top, behavior: smooth && !prefersReducedMotion() ? 'smooth' : 'instant' });
         if (!row) return;
@@ -964,7 +965,7 @@
     function onDayScroll() {
         if (!refs.dayScroll.clientHeight) return;
         feed.top = refs.dayScroll.scrollTop;
-        if (!spyHeld) {
+        if (!feed.spyHeld) {
             const day = dayAtScrollPosition();
             if (day !== null && day !== currentDay) markCurrentDay(day);
         }
@@ -1758,7 +1759,7 @@
         hits.addEventListener('scroll', moreHitsIfNear, { passive: true });
         // 目录点了滚过去的那一段路走完了，或者人自己动手滚了：目录重新跟着走
         ['scrollend', 'wheel', 'touchmove', 'keydown'].forEach(function (name) {
-            dayScroll.addEventListener(name, function () { spyHeld = false; }, { passive: true });
+            dayScroll.addEventListener(name, function () { feed.spyHeld = false; }, { passive: true });
         });
         new ResizeObserver(readOnIfNear).observe(dayScroll);
         // 竖排目录、窄屏横条与圆盘日期条之间切换时重新定位，普通重绘不打断手动翻阅。

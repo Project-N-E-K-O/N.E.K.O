@@ -16564,6 +16564,41 @@ def test_history_ignores_old_date_while_changing_speaker(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("control,label,first,second", [
+    ("role", "你", "2026-12-09", "2026-11-12"),
+    ("order", "最早在前", "2026-11-01", "2026-11-02"),
+])
+def test_history_replacing_pending_feed_tracks_first_scroll(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+    control: str, label: str, first: str, second: str,
+):
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    rows = _history_days(*[(f"2026-11-{day:02d}", 30) for day in range(1, 13)], ("2026-12-09", 10))
+    server = _serve_history(mock_page, {"测试猫娘": rows})
+    _open_history(mock_page, running_server)
+    expect(mock_page.locator(HISTORY_CHAPTERS)).to_have_count(10)
+    server["hold"] = lambda query: "cursor" in query
+    mock_page.locator(f"{HISTORY_DAYS}[data-day='2026-11-03']").click()
+    _wait_until(mock_page, lambda: server["held"])
+    server["hold"] = lambda query: False
+    _pick_history_option(mock_page, control, label)
+    expect(_current_day(mock_page)).to_have_attribute("data-day", first)
+    chapters = mock_page.locator(HISTORY_CHAPTERS)
+    expect(chapters.first).to_have_attribute("data-day", first)
+    expect(chapters.first.locator(".history-row")).to_have_count(5 if control == "role" else 30)
+    expect(chapters.nth(1)).to_have_attribute("data-day", second)
+
+    # Scroll without a wheel or key event that would release the previous feed's lock.
+    mock_page.evaluate("""() => {
+        window.addEventListener('neko:memory-orbit-day', event => { window.lastOrbitDay = event.detail; });
+    }""")
+    chapters.nth(1).evaluate("chapter => chapter.scrollIntoView({block: 'start', behavior: 'instant'})")
+    expect(_current_day(mock_page)).to_have_attribute("data-day", second)
+    assert mock_page.evaluate("window.lastOrbitDay.day") == second
+
+
+@pytest.mark.frontend
 def test_history_orbit_uses_undated_records_until_leaving_history(
     mock_page: Page, running_server: str, seed_memory_file: Path,
 ):
