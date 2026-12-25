@@ -889,11 +889,11 @@ button.cc-tag__main:focus-visible, .cc-tag__team:focus-visible, .cc-mark:focus-v
 .cc-gate {
   --cc-door: min(var(--cc-door-size), calc(var(--cc-room, 440px) * .4));
   position: absolute; right: var(--nk-s-4); bottom: calc(var(--nk-s-3) + var(--cc-gate-lift, 0px)); z-index: 9000;
-  display: flex; flex-direction: column; align-items: center; gap: var(--nk-s-1); pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; gap: var(--nk-s-2); pointer-events: none;
   opacity: 0; transition: opacity var(--nk-t-base) var(--nk-ease);
 }
 .cc-gate.on { opacity: 1; }
-.cc-gate__door { position: relative; display: block; width: var(--cc-door); height: var(--cc-door); transform: scale(.7); transition: transform var(--nk-t-slow) var(--nk-ease); }
+.cc-gate__door { position: relative; display: block; width: var(--cc-door); height: var(--cc-door); transform: scale(.7); transform-origin: 50% 75%; transition: transform var(--nk-t-slow) var(--nk-ease); }
 .cc-gate.on .cc-gate__door { transform: none; }
 .cc-gate.is-near .cc-gate__door { transform: scale(1.05); }
 .cc-gate.is-over .cc-gate__door { transform: scale(1.12); }

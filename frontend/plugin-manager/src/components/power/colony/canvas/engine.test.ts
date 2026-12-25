@@ -343,6 +343,35 @@ describe('the frame loop', () => {
     pointer('pointercancel', ...at(4))
   })
 
+  it('takes the small pad from under one that comes to the gate, and gives it back further away', () => {
+    const { engine, host, world, handFor, pick } = gated()
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path') as unknown as SVGPathElement
+    world.append(path)
+    host.padEl = key => (key === 'p' ? path : null)
+    host.relayout()
+    /** How wide the last ring of the path is: the small pad's. */
+    const wide = () => {
+      const xs = path.getAttribute('d')!.split('M').at(-1)!.match(/-?[\d.]+/g)!.map(Number).filter((_, i) => i % 2 === 0)
+      return Math.max(...xs) - Math.min(...xs)
+    }
+    // From the far side of the gate, a long way from its group: torn from its pad, with a small one of its own.
+    const at = (d: number) => handFor('a', MOUTH.x + MOUTH.rx * d, MOUTH.y)
+    pick('a', [300, 200])
+    pointer('pointermove', 320, 210)
+    pointer('pointermove', ...at(5))
+    run(90)
+    expect(engine.debug().cats.find(c => c.id === 'a')!.carry).toBe(true)
+    const whole = wide()
+    expect(whole).toBeGreaterThan(30)
+    pointer('pointermove', ...at(2.4))
+    run(90)
+    expect(wide()).toBeLessThan(4)
+    pointer('pointermove', ...at(5))
+    run(90)
+    expect(wide()).toBeCloseTo(whole, 0)
+    pointer('pointercancel', ...at(5))
+  })
+
   it('draws the one let go in the gate in before it asks, keeps it there, and lets it out again when it is not put away', () => {
     const { engine, said, handFor, pick, cat, els } = gated()
     const home = engine.debug().targets.a!

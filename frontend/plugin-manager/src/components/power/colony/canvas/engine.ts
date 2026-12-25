@@ -96,6 +96,8 @@ interface Rec {
   over: Mouth | null
   pull: number
   gate: Passage | null
+  /** How much of its small pad is left on the way to the gate (0 to 1). */
+  bare: number
   /** Leaves with its project, through the gate: where the mouth is. */
   into: Mouth | null
   /** Gathering, or walking back. `front`: back from the gate, and before it until it is home (the gate closes behind it). */
@@ -253,7 +255,7 @@ export class ColonyEngine {
         const el = this.host.catEl(c.id)
         rec = {
           id: c.id, group: c.group, el, wander: el?.querySelector<HTMLElement>('[data-wander]') ?? null, face: el?.querySelector<HTMLElement>('[data-face]') ?? null,
-          facts, lk: 1, slot: tw(c.x, c.y, c.x, c.y, 0, now, c.size, c.size), away: null, wan: null, hop: null, drag: null, over: null, pull: 0, gate: null, into: null, body: null,
+          facts, lk: 1, slot: tw(c.x, c.y, c.x, c.y, 0, now, c.size, c.size), away: null, wan: null, hop: null, drag: null, over: null, pull: 0, gate: null, bare: 1, into: null, body: null,
           hold: false, attached: true, carry: null, leaving: false, gone: false, sl: null, pos: null, anc: null, off: { x: 0, y: 0 },
           rnd: seeded(`${c.id}:life`), walkDir: 1, faceDir: 1, room: 0, tf: '', z: 0, walking: false, lifted: false,
         }
@@ -910,7 +912,7 @@ export class ColonyEngine {
         const i = Math.round((((Math.atan2(dy, dx) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI * 2)) * PAD_N) % PAD_N
         if (dd < 0.3 * b || pad.r[i]! >= dd + 0.1 * b) cr.closing = true
       }
-      cr.tgt.fill(cr.closing ? 1 : FEEL.CARRY_R * b)
+      cr.tgt.fill(cr.closing ? 1 : Math.max(1, FEEL.CARRY_R * b * rec.bare))
       const still = !integrate(cr.r, cr.v, cr.tgt, dt, reduced(), FEEL.SPRING_K, SPRING_C)
       if (cr.closing && still) { rec.carry = null; continue }
       alive = true
@@ -1150,6 +1152,8 @@ export class ColonyEngine {
       const mouth = rec.facts.partable ? this.host.gateMouth() : null
       const d = mouth ? Math.hypot((rec.drag.x - mouth.x) / mouth.rx, (rec.drag.y - mouth.y) / mouth.ry) : Infinity
       if (d > FEEL.GATE_OUT) wasOut = true
+      const [gone, whole] = FEEL.GATE_BARE
+      rec.bare = clamp((d - gone) / (whole - gone), 0, 1)
       const now: GateNear = wasOut && d <= (near === 'in' ? FEEL.GATE_OUT : FEEL.GATE_IN) ? 'in' : d <= FEEL.GATE_NEAR ? 'near' : 'far'
       rec.over = now === 'in' ? mouth : null
       if (now !== near) { near = now; this.host.gateAt(now) }
@@ -1185,6 +1189,7 @@ export class ColonyEngine {
       if (how === 'drop' && ev) carry(ev)
       const mouth = how === 'drop' && !rec.leaving ? rec.over : null
       rec.over = null
+      rec.bare = 1
       if (mouth && rec.pos) {
         // Let go in the gate's mouth: it is drawn in, and only then the user is asked. Held as it was until then.
         rec.gate = { phase: 'in', t0: now, x: rec.pos.x, y: rec.pos.y, size: rec.pos.size, mouth }
