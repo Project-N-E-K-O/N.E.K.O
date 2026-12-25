@@ -196,11 +196,12 @@ class SteeringMixin:
         waits = self._notes.get(commission_id, []) if commission_id in self._queue else []
         # (What is not the user's own is a kind of its own.)
         same = [at for at, note in enumerate(waits) if type(note) is str and note == text]
-        if not same:
-            return False
         # Said more than once in the same words, it is the one that as many of them come after as on record.
         later = sum(str(row.payload.get("text") or "") == text for row in rows[1:])
-        at = same[max(0, len(same) - 1 - later)]
+        if later >= len(same):
+            # Those that wait were all said after it: it went to an earlier run of it.
+            return False
+        at = same[len(same) - 1 - later]
         note = waits.pop(at)
         writing = asyncio.ensure_future(self._ledger.take_back_said(commission_id, seq))
 

@@ -860,6 +860,22 @@ async def test_a_word_that_could_not_be_put_on_record_as_taken_back_is_still_sai
         gate.set()
 
 
+async def test_a_word_said_to_an_earlier_run_is_not_taken_back_for_the_same_words_that_wait_now(agency, monkeypatch):
+    client, host, llm = agency
+    _sid, cid, gate = await _behind_another(client, host, llm, monkeypatch)
+    try:
+        # What that run was told is on record, and nothing of it waits any more.
+        await host.ledger.append_event(cid, "told", {"text": "the kitchen first"})
+        assert await host.tell(cid, "the kitchen first")
+        earlier, now = [event.seq for event in await host.ledger.events(cid) if event.type == "told"]
+        assert not await host.take_back(cid, earlier)
+        assert host.task_agents._notes[cid] == ["the kitchen first"]
+        assert await host.take_back(cid, now)
+        assert not host.task_agents._notes.get(cid)
+    finally:
+        gate.set()
+
+
 @pytest.mark.parametrize("on_record", [True, False])
 async def test_a_word_is_taken_back_as_it_is_on_record_though_who_asked_is_gone(agency, monkeypatch, on_record):
     client, host, llm = agency
