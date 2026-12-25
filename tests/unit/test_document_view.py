@@ -353,6 +353,13 @@ def test_a_table_that_is_text():
     # By how the lines come out, not by how often a sign stands in them.
     assert view.view_table('"公司, 地点";数量\n"店铺, 上海";2')["sheets"][0]["rows"] == [["公司, 地点", "数量"], ["店铺, 上海", {"text": "2", "number": True}]]
     assert view.view_table("名称;单价\n箱子;8,5\n胶带;12,0")["sheets"][0]["rows"][1] == ["箱子", "8,5"]
+    for text, first in (
+        ("Name;Preis, EUR;Notiz\nBox;8,5\nTape;12,0;neu", ["Name", "Preis, EUR", "Notiz"]), ("Name;Preis, EUR\nBox;8,5\nTape;12,0", ["Name", "Preis, EUR"]),
+        ("1,5;2,5;3,5\n4,5;5,5;6,5", ["1,5", "2,5", "3,5"]), ("a, b\tc\nd, e\tf", ["a, b", "c"]),
+        # There the other sign is in a value.
+        ("id,tags\n1,a;b\n2,c;d", ["id", "tags"]), ("one line; of words, that is all", ["one line", "of words, that is all"]),
+    ):
+        assert view.view_table(text)["sheets"][0]["rows"][0] == first
     assert view.view_table("a,b,c\n1,2\n3")["sheets"][0]["rows"][0] == ["a", "b", "c"]
     assert view.view_table("a,b\n" + "1,2\n" * 9_000)["sheets"][0]["rows"][0] == ["a", "b"]
     assert view.view_table("a,b\tc", tabs=True)["sheets"][0]["rows"] == [["a,b", "c"]]

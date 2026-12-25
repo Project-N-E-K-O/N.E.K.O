@@ -826,9 +826,15 @@ def _laid_out(value: Decimal, section: str) -> str | None:
 
 
 def _between(text: str) -> str:
-    """Return what stands between the values of a table written as text: what has its first lines come out alike, in the most columns."""
+    """Return what stands between the values of a table written as text.
 
-    def comes_out(sign: str) -> tuple[int, int]:
+    A semicolon or a tab that parts every one of its first lines is that: the
+    commas beside it are in the values, as where they stand for the point of
+    a number. Else it is what has those lines come out alike, in the most
+    columns.
+    """
+
+    def widths_by(sign: str) -> list[int]:
         widths: list[int] = []
         try:
             for row in csv.reader(io.StringIO(text[:16_384], newline=""), delimiter=sign):
@@ -840,11 +846,15 @@ def _between(text: str) -> str:
             # (Cut off in the middle of a value: what was read is what is gone by.)
             pass
         # (The last line may be cut off as well.)
-        whole = widths[:-1] if len(widths) > 1 and len(text) > 16_384 else widths
-        alike = len(set(whole)) == 1 and whole[0] > 1
-        return (whole[0] if alike else 0, widths[0] if widths else 0)
+        return widths[:-1] if len(widths) > 1 and len(text) > 16_384 else widths
 
-    return max((",", ";", "\t"), key=comes_out)
+    def comes_out(sign: str) -> tuple[int, int]:
+        found = widths[sign]
+        return (found[0] if len(set(found)) == 1 and found[0] > 1 else 0, found[0] if found else 0)
+
+    widths = {sign: widths_by(sign) for sign in (",", ";", "\t")}
+    parting = [sign for sign in (";", "\t") if widths[sign] and min(widths[sign]) > 1]
+    return max(parting or widths, key=comes_out)
 
 
 def view_table(text: str, *, tabs: bool = False) -> dict[str, Any]:
