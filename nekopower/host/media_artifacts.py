@@ -76,9 +76,17 @@ SUPPORTED_MEDIA_MIMES: frozenset[str] = frozenset(
 
 
 def artifact_id(index: int, entry: Mapping[str, Any]) -> str:
-    """Return the id a page asks for an artifact of a commission by: where it stands in the archive, and what it is."""
+    """Return the id a page asks for an artifact of a commission by: where it stands in the archive, and what it is.
+
+    Of a file that is no image, what it is called for what it is counts too:
+    the same bytes are read one way as ``.txt`` and another as ``.md``.
+    """
     raw_sha = str(entry.get("sha256") or "").strip().lower()
     suffix = raw_sha[:16] if len(raw_sha) >= 16 and all(ch in "0123456789abcdef" for ch in raw_sha[:16]) else "item"
+    if str(entry.get("mime") or "").strip().lower() not in SUPPORTED_MEDIA_MIMES:
+        kind = Path(str(entry.get("filename") or "")).suffix.lower()
+        if kind[1:].isascii() and kind[1:].isalnum():
+            suffix += kind
     return f"a{index}-{suffix}"
 _MIME_TO_PIL_FORMAT: dict[str, str] = {
     "image/png": "PNG",

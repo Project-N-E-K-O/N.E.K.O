@@ -147,6 +147,14 @@ def test_no_more_and_none_larger_than_that_is_collected(tmp_path):
     ("a.zip", packed({"b": "x"}), {"kind": "closed", "why": "kind"}),
     ("a.docx", LOCKED, {"kind": "closed", "why": "locked"}),
     ("a.docx", packed({"word/document.xml": "<w:document"}), {"kind": "closed", "why": "broken"}),
+    # It says of itself that it is written in what nothing is written in.
+    *(
+        (name, packed({part: '<?xml version="1.0" encoding="no-such-encoding"?><a/>', **more}), {"kind": "closed", "why": "broken"})
+        for name, part, more in (
+            ("a.docx", "word/document.xml", {}), ("a.xlsx", "xl/workbook.xml", {}),
+            ("a.pptx", "ppt/slides/slide1.xml", {"ppt/presentation.xml": "<a/>"}),
+        )
+    ),
 ])
 def test_what_is_shown_of_a_file(name, data, shows):
     kind = kind_of(name, data)
@@ -317,6 +325,35 @@ async def test_the_same_file_from_two_places_is_had_from_the_one_that_is_there(d
     assert (await desk.get(item, "view")).json()["kind"] == "document"
     assert (await desk.client.post(f"/console/commissions/{desk.at}/artifacts/{item}/open-folder")).status_code == 200
     assert desk.shown == [desk.work.resolve()]
+
+
+async def test_the_folder_is_that_of_the_one_that_is_shown(desk):
+    for folder in (desk.outputs, desk.work):
+        (folder / "a.docx").write_bytes(DOCX)
+    await desk.report(str(desk.work / "a.docx"), became="blocked")
+    await desk.host.ledger.transition(desk.at, "working")
+    await desk.report(str(desk.outputs / "a.docx"))
+    [item] = [each["artifact_id"] for each in await desk.listed()]
+    url = f"/console/commissions/{desk.at}/artifacts/{item}/open-folder"
+    # The last one is another file by now: the one before it is what is shown.
+    (desk.outputs / "a.docx").write_bytes(docx(p("another")))
+    assert (await desk.get(item, "view")).json()["kind"] == "document"
+    await desk.client.post(url)
+    (desk.work / "a.docx").write_bytes(docx(p("another")))
+    assert (await desk.get(item, "view")).json()["why"] == "changed"
+    await desk.client.post(url)
+    assert desk.shown == [desk.work.resolve(), desk.outputs.resolve()]
+
+
+async def test_the_same_bytes_under_another_kind_of_name_are_another_file(desk):
+    (desk.outputs / "a.txt").write_bytes(b"# x")
+    (desk.outputs / "a.md").write_bytes(b"# x")
+    await desk.report("a.txt", became="blocked")
+    [text] = [each["artifact_id"] for each in await desk.listed()]
+    await desk.host.ledger.transition(desk.at, "working")
+    await desk.report("a.md")
+    [drawn] = [each["artifact_id"] for each in await desk.listed()]
+    assert [(await desk.get(item, "view")).json()["kind"] for item in (text, drawn)] == ["text", "markdown"]
 
 
 async def test_of_two_places_the_one_it_was_handed_over_from_last_is_shown(desk):

@@ -160,10 +160,26 @@ def test_a_few_bytes_are_not_drawn_out_to_any_length():
                 assert len(block["marker"]) < 40
     [first, _second] = view.view_docx(numbered("1", "decimal", "%1" * 100_000))["blocks"]
     assert len(first["marker"]) <= 64
+    # Levels no list has, and lists by the thousand that all go by the same ones.
+    levels = "".join(f'<w:lvl w:ilvl="{at}"/>' for at in range(-1, 300))
+    nums = "".join(f'<w:num w:numId="{at}"><w:abstractNumId w:val="0"/></w:num>' for at in range(300))
+    own = '<w:num w:numId="own"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="7"/></w:lvlOverride><w:lvlOverride w:ilvl="99"><w:startOverride w:val="7"/></w:lvlOverride></w:num>'
+    numbering = f'<w:numbering {W}><w:abstractNum w:abstractNumId="0">{levels}</w:abstractNum>{nums}{own}</w:numbering>'
+    lists = view._word_lists(zipfile.ZipFile(io.BytesIO(docx("", numbering=numbering))))
+    assert len({id(each) for number, each in lists.items() if number != "own"}) == 1
+    assert [sorted(lists[number]) for number in ("0", "own")] == [list(range(9))] * 2
+    assert (lists["0"][0].start, lists["own"][0].start) == (1, 7)
     # Styles that go on and on: a paragraph does not go through all of them.
     chain = "".join(f'<w:style w:styleId="s{at}"><w:name w:val="n{at}"/><w:basedOn w:val="s{at + 1}"/></w:style>' for at in range(300))
     styles = view._word_styles(zipfile.ZipFile(io.BytesIO(docx("", styles=f"<w:styles {W}>{chain}</w:styles>"))))
     assert len(list(view._style_line(styles, "s0"))) == 20
+
+
+def test_a_long_first_line_of_a_sheet_is_shown_as_far_as_there_is_room(monkeypatch):
+    monkeypatch.setattr(view, "_Room", functools.partial(view._Room, chars=5))
+    row = "<row>" + "".join(f'<c r="{column}1" t="inlineStr"><is><t>abc</t></is></c>' for column in "ABC") + "</row>"
+    [sheet] = view.view_xlsx(xlsx({"a": f"<sheetData>{row}{row}</sheetData>"}))["sheets"]
+    assert (sheet["rows"], sheet["truncated"]) == ([["abc", "ab"]], True)
 
 
 def test_cells_with_nothing_in_them_take_room_too(monkeypatch):
@@ -223,7 +239,7 @@ FORMS = {
     ("-5", "#,##0.00;(#,##0.00)"): "(5.00)", ("-5", "0.0"): "-5.0", ("0", '0;-0;"-"'): "-", ("1234567", "#,##0,"): "1,235",
     ("1280.5", '"¥"#,##0.0"元"'): "¥1,280.5元", ("99", "[$¥-804]#,##0"): "¥99", ("3.10", "0.##"): "3.1", ("3", "0.##"): "3",
     ("0.5", "#.00"): ".50", ("2", "[Red]0"): "2", ("12", "_(* #,##0_)"): "12", ("12000", "0.00E+00"): "1.20E+04", ("12345.6789", "0.00000E+00"): "1.23457E+04", ("0.00099996", "0.0E-0"): "1.0E-3", ("0", "0.0E+0"): "0.0E+0", ("-12000", "0E+00"): "-1E+04",
-    ("1234567890.1", "General"): "1234567890", ("1234567890.1", ""): "1234567890", ("100.50", ""): "100.5", ("99999999999.5", ""): "100000000000", ("-20.0000000001", ""): "-20",
+    ("1234567890.1", "General"): "1234567890", ("1234567890.1", ""): "1234567890", ("100.50", ""): "100.5", ("-1e300", "0.00"): "-1e300", ("-0.75", "# ?/?"): "-0.75", ("-1e300", "0;(0)"): "-1e300", ("99999999999.5", ""): "100000000000", ("-20.0000000001", ""): "-20",
     ("0.30000000000000004", ""): "0.3", ("46014", "General"): "46014", ("1e-9", "General"): "1e-9", ("12345678901234567890", ""): "12345678901234567890",
     ("0.75", "# ?/?"): "0.75", ("not one", "0"): "not one", ("NaN", "0"): "NaN", ("1e400", "0.00"): "1e400",
     # days and times

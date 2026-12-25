@@ -36,6 +36,7 @@ MAX_VIEW_TABLE_COLUMNS = 40
 MAX_VIEW_SHEETS = 12
 # What the programs themselves allow. A file that says more was made to be too much: a few bytes of it would be drawn out
 # to any length, before what is shown is counted.
+_LEVELS = 9
 _MOST_LIST_START = 32_767
 _MOST_LEVEL_TEXT = 64
 _MOST_STYLE_DEPTH = 20
@@ -298,16 +299,22 @@ def _word_lists(archive: zipfile.ZipFile) -> dict[str, dict[int, _Level]]:
 
     kinds = {
         kind.attrib.get(_W + "abstractNumId", ""): {
-            at: level_of(level) for level in kind.findall(_W + "lvl") if (at := _whole(level.attrib.get(_W + "ilvl"))) is not None
+            at: level_of(level)
+            for level in kind.findall(_W + "lvl")
+            if (at := _whole(level.attrib.get(_W + "ilvl"))) is not None and 0 <= at < _LEVELS
         }
         for kind in root.findall(_W + "abstractNum")
     }
     lists: dict[str, dict[int, _Level]] = {}
     for num in root.findall(_W + "num"):
-        levels = dict(kinds.get(_value(num, "abstractNumId") or "", {}))
-        for override in num.findall(_W + "lvlOverride"):
+        levels = kinds.get(_value(num, "abstractNumId") or "", {})
+        overrides = num.findall(_W + "lvlOverride")
+        if overrides:
+            # Its own from here on: others go by the same ones.
+            levels = dict(levels)
+        for override in overrides:
             at, start = _whole(override.attrib.get(_W + "ilvl")), _whole(_value(override, "startOverride"))
-            if at is None:
+            if at is None or not 0 <= at < _LEVELS:
                 continue
             own = override.find(_W + "lvl")
             if own is not None:
@@ -335,7 +342,7 @@ def _word_paragraph(
     level = _whole(_value(numbered, "ilvl"))
     if level is None:
         level = next((style.level for style in line if style.level is not None), 0)
-    level = min(max(level, 0), 8)
+    level = min(max(level, 0), _LEVELS - 1)
     runs = _word_runs(paragraph, styles)
     # ("0" takes a paragraph out of the list its style puts it in. One with nothing in it counts too.)
     marker = lists.marker(num_id, level) if num_id and num_id != "0" else ""
@@ -378,7 +385,7 @@ def _heading_level(properties: ET.Element | None, line: list[_Style]) -> int:
 def _word_runs(paragraph: ET.Element, styles: dict[str, _Style]) -> list[dict[str, Any]]:
     """Return the text of a paragraph in pieces that look alike, without that of its text boxes."""
     around = _style_look(styles, _value(paragraph.find(_W + "pPr"), "pStyle") or "")
-    runs: list[dict[str, Any]] = []
+    pieces: list[tuple[bool, bool, list[str]]] = []
     stack = [(child, False, False) for child in reversed(paragraph)]
     while stack:
         node, bold, italic = stack.pop()
@@ -405,12 +412,14 @@ def _word_runs(paragraph: ET.Element, styles: dict[str, _Style]) -> list[dict[st
         elif node.tag == _W + "noBreakHyphen":
             text = "-"
         if text:
-            if runs and (runs[-1].get("bold", False), runs[-1].get("italic", False)) == (bold, italic):
-                runs[-1]["text"] += text
-            else:
-                runs.append({"text": text, **({"bold": True} if bold else {}), **({"italic": True} if italic else {})})
+            if not pieces or pieces[-1][:2] != (bold, italic):
+                pieces.append((bold, italic, []))
+            pieces[-1][2].append(text)
         stack.extend((child, bold, italic) for child in reversed(node))
-    return runs
+    return [
+        {"text": "".join(said), **({"bold": True} if bold else {}), **({"italic": True} if italic else {})}
+        for bold, italic, said in pieces
+    ]
 
 
 def _is_on(look: ET.Element | None, tag: str) -> bool | None:
@@ -575,10 +584,13 @@ def _sheet_rows(
             cells[shown_at] = cell
         if not cells:
             continue
-        if len(rows) >= MAX_VIEW_TABLE_ROWS or room.over:
+        if len(rows) >= MAX_VIEW_TABLE_ROWS:
             over = True
             break
         rows.append([cells.get(column, "") for column in range(max(cells) + 1)])
+        if room.over:
+            # The room ran out in this one: what of it had room is shown.
+            break
     return {"rows": rows, "truncated": over or room.over}
 
 
@@ -651,10 +663,12 @@ def number_text(raw: str, form: str, *, since_1904: bool = False) -> str:
     if signs:
         return _moment(value, first, signs, since_1904) or _plain_number(value, raw)
     if value < 0 and len(sections) > 1 and sections[1].strip():
-        return _laid_out(-value, sections[1], raw)
-    if value == 0 and len(sections) > 2:
-        return _laid_out(value, sections[2], raw)
-    return ("-" if value < 0 else "") + _laid_out(abs(value), first, raw)
+        sign, laid = "", _laid_out(-value, sections[1])
+    elif value == 0 and len(sections) > 2:
+        sign, laid = "", _laid_out(value, sections[2])
+    else:
+        sign, laid = "-" if value < 0 else "", _laid_out(abs(value), first)
+    return _plain_number(value, raw) if laid is None else sign + laid
 
 
 def _sections_of(form: str) -> list[str]:
@@ -736,16 +750,16 @@ def _power_of_ten(value: Decimal, section: str, places: int) -> str:
     return f"{first:f}E{before}{abs(power):0{max(figures.count('0'), 1)}d}"
 
 
-def _laid_out(value: Decimal, section: str, raw: str) -> str:
-    """Return a number, which is not below 0, laid out as one section of a format has it."""
+def _laid_out(value: Decimal, section: str) -> str | None:
+    """Return a number, which is not below 0, laid out as one section of a format has it, or None where that is not done here."""
     before, after, pattern, percent = "", "", "", 0
     for quoted, escaped, symbol, _bracket, power, char in _FORMAT_PIECE_RE.findall(section):
         if power:
             places = len(pattern.partition(".")[2])
-            return (before + _power_of_ten(value, section, places)).strip() if places <= 20 else raw
+            return (before + _power_of_ten(value, section, places)).strip() if places <= 20 else None
         if char == "/":
             # A fraction.
-            return _plain_number(value, raw)
+            return None
         if char and char in "0#?.,":
             pattern += char
             continue
@@ -766,7 +780,7 @@ def _laid_out(value: Decimal, section: str, raw: str) -> str:
         text = f"{value.quantize(Decimal(1).scaleb(-len(places)), rounding=ROUND_HALF_UP):f}"
     except InvalidOperation:
         # Larger than is reckoned with here.
-        return raw
+        return None
     number, _, rest = text.partition(".")
     while rest and places[len(rest) - 1] != "0" and rest.endswith("0"):
         rest = rest[:-1]

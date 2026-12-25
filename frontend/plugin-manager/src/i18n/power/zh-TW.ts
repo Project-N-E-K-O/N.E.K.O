@@ -1090,7 +1090,7 @@ const messages: PowerMessages = {
       artifacts: {
         empty: '這條委託沒有儲存圖片或媒體產物。',
         missing: '本機檔案已不存在（可能已過 30 天保留期或被移動）。',
-        nonPreviewable: '這種檔案不在這裡顯示，請到事務所的對話裡點開看。',
+        nonPreviewable: '這裡只顯示圖片，其他檔案在事務所的對話裡。',
       },
     },
   },

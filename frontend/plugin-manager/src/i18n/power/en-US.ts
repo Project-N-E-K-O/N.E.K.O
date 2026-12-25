@@ -1097,7 +1097,7 @@ const messages = {
       artifacts: {
         empty: 'No media or file artifacts were saved for this task.',
         missing: 'Local file is no longer available (it may have expired after 30 days or been moved).',
-        nonPreviewable: 'This file is not shown here. Open it from the conversation in the Agency.',
+        nonPreviewable: 'Only images are shown here. Other files are with the conversation in the Agency.',
       },
     },
   },

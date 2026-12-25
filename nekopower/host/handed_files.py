@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import logging
 import os
 import re
 from collections.abc import Iterable, Mapping
@@ -56,6 +57,8 @@ from nekopower.host.media_artifacts import (
     sniff_image_mime,
     stage_artifact_bytes,
 )
+
+logger = logging.getLogger(__name__)
 
 PDF_MIME = "application/pdf"
 _OFFICE = {
@@ -196,15 +199,15 @@ def collect_handed_files(
         if key in seen:
             continue
         seen.add(key)
-        head = _head_of(found)
-        if sniff_image_mime(head):
-            continue
         if len(taken) >= max_count:
             refused.append((raw, "max_count_exceeded"))
             continue
+        # (Also what tells a picture is read this way only: what lies there may be another thing by now, one that never answers.)
         data, why = read_regular_file_bounded(found, max_bytes=max_bytes)
         if data is None:
             refused.append((raw, why or "unreadable"))
+            continue
+        if sniff_image_mime(data):
             continue
         kind = kind_of(found.name, data)
         if kind is None:
@@ -227,15 +230,6 @@ def collect_handed_files(
             path = kept
         taken.append(HandedFile(str(path), kind[1], found.name, len(data), digest))
     return taken, refused
-
-
-def _head_of(path: Path) -> bytes:
-    """Return the first bytes of a file, none of one that cannot be read; what it is read as in earnest is checked then."""
-    try:
-        with path.open("rb") as file:
-            return file.read(16)
-    except OSError:
-        return b""
 
 
 async def acollect_handed_files(**given: Any) -> tuple[list[HandedFile], list[tuple[str, str]]]:
@@ -300,7 +294,6 @@ def view_of(name: str, data: bytes, kind: str) -> dict[str, Any]:
     import zlib
 
     from utils import document_view
-    from utils.document_parser import DocumentParseError
 
     try:
         if kind == "table":
@@ -310,5 +303,8 @@ def view_of(name: str, data: bytes, kind: str) -> dict[str, Any]:
         if kind == "xlsx":
             return {"kind": "sheets", **document_view.view_xlsx(data)}
         return {"kind": "slides", **document_view.view_pptx(data)}
-    except (DocumentParseError, zipfile.BadZipFile, zlib.error, RecursionError):
+    except (ValueError, LookupError, ArithmeticError, RuntimeError, OSError, EOFError, zipfile.BadZipFile, zlib.error) as exc:
+        # ``DocumentParseError`` is a ValueError. The others are what the XML and ZIP readers have for a file that says of
+        # itself what is not so: an encoding there is none of, a way of packing nobody knows.
+        logger.info("a file that was handed over cannot be read out (exc_type=%s)", type(exc).__name__)
         return {"kind": "closed", "why": "broken"}

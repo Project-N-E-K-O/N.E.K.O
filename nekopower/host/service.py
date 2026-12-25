@@ -2270,15 +2270,29 @@ class NekoPowerHost:
         return {"kind": "closed", "why": why} if why else None
 
     async def commission_artifact_folder(self, commission_id: str, artifact_id: str) -> Path | None:
-        """Return the directory something a commission handed over lies in, or None where it is not there any more."""
+        """Return the directory something a commission handed over lies in, or None where it is not there any more.
+
+        Of several places, the one that what is shown of it comes from; of a
+        file that was changed everywhere, the last one.
+        """
         from nekopower.host import handed_files
+        from nekopower.host.media_artifacts import aread_validated_media_artifact
 
         matched, roots = await self._artifact_candidates(commission_id, artifact_id)
+        changed: Path | None = None
         for entry in matched:
             folder = await asyncio.to_thread(handed_files.folder_of, entry, roots)
-            if folder is not None:
+            if folder is None:
+                continue
+            if handed_files.is_file_entry(entry):
+                read = await asyncio.to_thread(handed_files.read_handed_file, entry, allowed_roots=roots)
+                stands = not isinstance(read, str)
+            else:
+                stands = await aread_validated_media_artifact(entry, allowed_roots=roots) is not None
+            if stands:
                 return folder
-        return None
+            changed = changed or folder
+        return changed
 
     async def mcp_tools(self) -> dict[str, Any]:
         """Return the MCP tools there are by server, with how each server is set, for a page that shows them.
