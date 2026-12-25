@@ -471,6 +471,30 @@ describe('the frame loop', () => {
     expect(cat('a')).toMatchObject({ body: false, attached: true })
   })
 
+  it('does not take one for hanging in its mouth by being picked up beside it, before the hand took it out and back in', () => {
+    const { host, said, cat, pick } = gated()
+    // It stands above the gate, clear of it; held, it hangs a third of its size below the hand, and that is in the mouth.
+    const drop = cat('a').size * 0.35
+    const here = { x: cat('a').x, y: cat('a').y + drop, rx: 60, ry: drop / 1.5 }
+    host.gateMouth = () => ({ ...here })
+    const at = [cat('a').x, cat('a').y] as const
+    pick('a', at)
+    pointer('pointermove', at[0] + 6, at[1] + 3)
+    run(2)
+    expect(said.near).toEqual(['near'])
+    pointer('pointerup', at[0] + 6, at[1] + 3)
+    run(60)
+    expect(said.parted).toEqual([])
+    // Taken out and brought back by the hand, it goes in.
+    pick('b', [300, 200])
+    pointer('pointermove', at[0] + here.rx * 1.5, at[1])
+    pointer('pointermove', ...at)
+    expect(said.near.at(-1)).toBe('in')
+    pointer('pointerup', ...at)
+    run(60)
+    expect(said.parted).toEqual(['b'])
+  })
+
   it('takes one that is flung into the mouth with the very first move', () => {
     const { said, handFor, pick } = gated()
     pick('a', [300, 200])
