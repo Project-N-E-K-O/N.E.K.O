@@ -1928,6 +1928,47 @@ async def test_an_old_stretch_the_model_cannot_read_does_not_keep_her_new_lines_
     assert set(w.lines(w.own_pass)) >= set(range(1, 9))
 
 
+def test_only_an_answer_lost_to_storage_starts_a_pause():
+    from sqlalchemy.exc import OperationalError
+
+    from app.memory_server import extraction_handoff as handoff
+    from app.memory_server.signal_extraction import _could_not_save
+    from memory.facts import FactExtractionFailed
+    from memory.long_term_sync import FactEvidenceUnavailable
+    from memory.timeindex import TimeIndexUnavailableError
+    from utils.cloudsave_runtime import MaintenanceModeError
+
+    lost = [
+        OSError("disk full"), OperationalError("insert", {}, Exception("disk full")),
+        RuntimeError("Refusing to overwrite unreadable facts file"), TimeIndexUnavailableError("closed"),
+        MaintenanceModeError("sync", operation="save", target="facts"), handoff.ExtractionStorageDeferred("full"),
+    ]
+    others = [
+        FactExtractionFailed("model"), FactEvidenceUnavailable("evidence"), handoff.ExtractionDeferred("version"),
+        handoff.ExtractionOwnerChanged("replaced"), TypeError("bug"),
+    ]
+    assert [_could_not_save(error) for error in lost] == [True] * len(lost)
+    assert [_could_not_save(error) for error in others] == [False] * len(others)
+
+
+def test_a_facts_file_that_cannot_be_read_is_an_unsaved_answer(tmp_path):
+    """What the store itself raises when the file is in use after the model has answered."""
+    from unittest.mock import patch as patched
+
+    from app.memory_server.signal_extraction import _could_not_save
+    from memory.facts import FactStore
+
+    config = SimpleNamespace(memory_dir=str(tmp_path), load_root_state=lambda: {"mode": "normal"})
+    with patched("memory.facts.get_config_manager", return_value=config):
+        store = FactStore()
+    (tmp_path / "Neko").mkdir()
+    (tmp_path / "Neko" / "facts.json").write_text("[", encoding="utf-8")
+    store._facts["Neko"] = [{"id": "f", "text": "likes tea"}]
+    with pytest.raises(RuntimeError, match="unreadable facts file") as refused:
+        store.save_facts("Neko")
+    assert _could_not_save(refused.value)
+
+
 @pytest.mark.asyncio
 async def test_votes_that_cannot_be_saved_do_not_hold_up_a_new_conversation(talk, runtime, monkeypatch):
     w = talk
@@ -1941,6 +1982,10 @@ async def test_votes_that_cannot_be_saved_do_not_hold_up_a_new_conversation(talk
     commit.return_value = True
     await w.say(.3)
     assert w.lines(w.user_pass) == [0]
+    # The new facts wait unjudged with the old ones: judging would take those along.
+    assert w.user_pass.await_args.kwargs["judge"] is False
+    await w.say(2)
+    assert w.user_pass.await_args.kwargs["judge"] is True
 
 
 @pytest.mark.asyncio

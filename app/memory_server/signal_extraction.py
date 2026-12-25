@@ -474,16 +474,21 @@ def _pause(state: dict, work: str) -> None:
 
 
 def _could_not_save(error: Exception) -> bool:
-    """Not a failure of the model, which has limits of its own, nor a synced version that arrived."""
+    """Whether what the model answered is lost to storage.
+
+    Not a failure of the model, which has limits of its own, nor a synced version that arrived:
+    the next round sees that before it asks.
+    """
     from sqlalchemy.exc import SQLAlchemyError
 
-    from memory.timeindex import CharacterEngineAdmissionError, TimeIndexUnavailableError
-    from utils.cloudsave_runtime import MaintenanceModeError
+    from .extraction_handoff import ExtractionDeferred, ExtractionStorageDeferred
 
-    from .extraction_handoff import ExtractionStorageDeferred
-
-    return isinstance(error, (OSError, MaintenanceModeError, SQLAlchemyError, ExtractionStorageDeferred,
-                              TimeIndexUnavailableError, CharacterEngineAdmissionError))
+    if isinstance(error, (FactExtractionFailed, FactEvidenceUnavailable)):
+        return False
+    if isinstance(error, ExtractionDeferred):
+        return isinstance(error, ExtractionStorageDeferred)
+    # The stores raise a RuntimeError for a file they cannot read or refuse to overwrite.
+    return isinstance(error, (OSError, SQLAlchemyError, RuntimeError))
 
 
 async def _judge_pending(name: str) -> None:
@@ -1220,7 +1225,8 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                     return
 
                 try:
-                    judge = await asyncio.to_thread(_organizes, name)
+                    # Judging takes every fact still waiting, also those whose votes are paused.
+                    judge = not _is_paused(state, 'judge') and await asyncio.to_thread(_organizes, name)
                     if handoff is not None:
                         await handoff.check_current()
                     batch_subjects = {}
