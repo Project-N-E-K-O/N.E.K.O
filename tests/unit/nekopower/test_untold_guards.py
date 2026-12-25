@@ -109,7 +109,7 @@ async def test_what_is_said_as_its_session_is_set_up(world: World, comes_up: boo
     world.monkeypatch.setattr(agents, "_pay_first_request", slowly)
     # (What the user hands a session itself is answered once it is under way: not waited for here.)
     handing_over = asyncio.ensure_future(world.dispatch())
-    await asyncio.wait_for(reached.wait(), 20)
+    await wait_until(reached.is_set, what="its first message being about to go out")
     (commission_id,) = agents.running
     await add(world, commission_id, A, B)
     go_on.set()
@@ -250,6 +250,38 @@ async def test_what_is_said_as_it_reports_that_it_is_done_is_in_what_the_user_is
     as_said(world.heard(), A)
     (told,) = [row.payload["text"] for row in await outbox(world.host, "task_result")]
     assert told_in([told], FIXED, BLUE) == [FIXED, BLUE]
+
+
+@runtimes(BUILTIN)
+async def test_what_somebody_else_said_meanwhile_was_passed_on(world: World) -> None:
+    """It got stuck as something was said to it, and was taken up again with that for the next thing said: whoever said the first is not told otherwise."""
+    agents, ledger = world.host.task_agents, world.host.ledger
+    puts_down, looks, others = ledger.to_tell_add, agents._can_be_taken_up, []
+
+    async def once_it_is_stuck(of: str, kind: str, text: str, **more: Any) -> Any:
+        if text == A:
+            world.let_go()
+            await wait_status(world.host, of, "failed", timeout=30)
+            await world.released()
+        return await puts_down(of, kind, text, **more)
+
+    async def as_another_comes_by(*args: Any) -> bool:
+        if not others:
+            others.append(B)
+            world.script(held())
+            await add(world, commission_id, B)
+            await world.at_turn(2)
+        return await looks(*args)
+
+    world.monkeypatch.setattr(ledger, "to_tell_add", once_it_is_stuck)
+    world.monkeypatch.setattr(agents, "_can_be_taken_up", as_another_comes_by)
+    world.script(held("fails"))
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    assert await world.host.tell(commission_id, A)
+    world.let_go()
+    await world.status(commission_id, "done")
+    as_said(world.heard(), A, B)
 
 
 @runtimes()

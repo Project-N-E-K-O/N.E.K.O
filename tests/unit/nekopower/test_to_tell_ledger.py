@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -106,6 +107,37 @@ async def test_what_was_said_waits_through_the_end_of_the_process(tmp_path):
         await again.close()
 
 
+@pytest.mark.parametrize("taken_too", [False, True], ids=["handed-over", "back-from-a-copy"])
+async def test_a_commission_goes_to_another_session_with_what_that_one_is_to_be_told(ledger, taken_too):
+    commission = await _commission(ledger)
+    was_in = commission.session_id
+    await ledger.transition(commission.id, "working")
+    says = [("said", "use blue"), ("child", "the drafts are listed"), ("note", "mind the margins"), ("child", "the logo is found"), ("said", "keep the logo")]
+    rows = [await ledger.to_tell_add(commission.id, kind, text, tainted=kind == "child") for kind, text in says]
+    await ledger.to_tell_settle({rows[0].id: ("taken", "", was_in), rows[1].id: ("taken", "", was_in)})
+    other, _new = await ledger.create(lanlan_name="Lan", title="b", dispatch_text="b", source="dispatch", route="task_agent")
+    other, _session = await ledger.give_session(other.id, kind="single", name="b", duty="b")
+
+    async def moves(to: str, first: str) -> list[tuple[str, str, bool]]:
+        moved = await ledger.to_tell_move(commission.id, to, first, noted=("moved", {"to": to}), taken_too=taken_too, handed_by=was_in)
+        assert [(row.id, row.text) for row in moved] == [(row.id, row.text) for row in await ledger.to_tell_waiting(commission.id)]
+        return [(row.kind, row.text, row.tainted) for row in moved]
+
+    left = [("note", "mind the margins", False), ("child", "the logo is found", True), ("said", "keep the logo", False)]
+    heard = [("said", "use blue", False)] if taken_too else []
+    assert await moves(other.session_id, "it is about the shop") == [("host", "it is about the shop", False), *heard, *left]
+    stands = await ledger.get(commission.id)
+    assert (stands.session_id, stands.handed_by) == (other.session_id, was_in)
+    # It goes on to the next with nothing in it twice, though each is said there by a second row of its own.
+    assert await moves(was_in, "it is about the site") == [
+        ("host", "it is about the site", False), ("host", "it is about the shop", False), *heard, *left,
+    ]
+    # What a task agent of its handed back is in the one row that is to be said, and no more in those it takes the place of.
+    assert _rows(ledger.path, "text", "state").count(("the logo is found", "waiting")) == 1
+    assert "the logo is found" not in [text for text, state in _rows(ledger.path, "text", "state") if state != "waiting"]
+    assert [item.type for item in await ledger.events(commission.id)].count("moved") == 2
+
+
 async def _ledger_of_24(path: Path) -> dict[str, Any]:
     """Leave a ledger as version 24 kept it, with commissions something was said to; returns them by name.
 
@@ -120,6 +152,9 @@ async def _ledger_of_24(path: Path) -> dict[str, Any]:
     await ledger.append_event(stuck.id, "told", {"text": "the build is stale", "human": False})
     await ledger.append_event(stuck.id, "answered", {"text": "the second one"})
     await ledger.append_event(stuck.id, "told", {"text": "  "})
+    await ledger.append_event(stuck.id, "ended", {"reason": "error"})
+    # Said once that was over: nothing took it.
+    await ledger.append_event(stuck.id, "told", {"text": "the key is in the vault"})
     await ledger.transition(stuck.id, "blocked", reason="it needs a key")
     # Never had a place: its session heard nothing.
     waiting = made["waiting"] = await _commission(ledger, "waiting")
@@ -129,6 +164,11 @@ async def _ledger_of_24(path: Path) -> dict[str, Any]:
     await ledger.append_event(moved.id, "opened", {"session_id": "the-copy"})
     await ledger.append_event(moved.id, "told", {"text": "keep the logo"})
     await ledger.transition(moved.id, "failed", reason="out of quota")
+    # Stands at a question it put to the user.
+    asking = made["asking"] = await _commission(ledger, "asking")
+    await ledger.append_event(asking.id, "opened", {"session_id": asking.session_id})
+    await ledger.transition(asking.id, "working")
+    await ledger.transition(asking.id, "waiting_user", pending_question=json.dumps({"kind": "report", "question": "Which colour?", "id": "q1"}))
     over = made["over"] = await _commission(ledger, "over")
     await ledger.append_event(over.id, "told", {"text": "thanks"})
     await ledger.transition(over.id, "working")
@@ -146,6 +186,7 @@ _FILLED = [
     ("stuck", "said", "use blue", "taken"),
     ("stuck", "note", "the build is stale", "taken"),
     ("stuck", "answer", "the second one", "taken"),
+    ("stuck", "said", "the key is in the vault", "waiting"),
     ("waiting", "said", "in the attic folder", "waiting"),
     ("moved", "said", "keep the logo", "waiting"),
 ]
@@ -175,6 +216,13 @@ async def test_what_was_said_in_an_earlier_ledger_is_given_its_rows(tmp_path):
         # One that was queued as that build ended is failed by this one, and is told it once it is taken up again.
         assert (await ledger.get(made["waiting"].id)).status == "failed"
         assert [item.text for item in await ledger.to_tell_waiting(made["waiting"].id)] == ["in the attic folder"]
+        # So is one that stood at a question as that build ended: nothing is left that an answer would go to, and
+        # what the user says to it is told it as it is taken up again.
+        assert (await ledger.get(made["asking"].id)).status == "failed"
+        assert await ledger.to_tell_waiting(made["asking"].id) == []
+        assert await ledger.to_tell_add(made["asking"].id, "said", "green") is not None
+        assert [item.text for item in await ledger.to_tell_waiting(made["asking"].id)] == ["green"]
+        await ledger.to_tell_settle({(await ledger.to_tell_waiting(made["asking"].id))[0].id: ("void", "", None)})
     finally:
         await ledger.close()
 
@@ -182,7 +230,7 @@ async def test_what_was_said_in_an_earlier_ledger_is_given_its_rows(tmp_path):
     again = Ledger(path)
     await again.open()
     await again.close()
-    assert _filled(path, made) == _FILLED
+    assert _filled(path, made) == [*_FILLED, ("asking", "said", "green", "void")]
 
 
 async def test_an_upgrade_that_is_cut_off_is_made_again(tmp_path, monkeypatch):
@@ -225,10 +273,10 @@ async def test_a_ledger_that_went_back_to_the_earlier_build_is_given_what_was_sa
     # The earlier build knows nothing of the table, leaves it as it is and writes its own version.
     conn = sqlite3.connect(path)
     conn.execute("PRAGMA user_version=24")
-    for seq, text in ((90, "said to the earlier build"),):
+    for seq, kind, text in ((90, "told", "said to the earlier build"), (91, "ended", ""), (92, "told", "and after that")):
         conn.execute(
-            "INSERT INTO events (commission_id, seq, ts, type, payload) VALUES (?, ?, 5.0, 'told', ?)",
-            (made["stuck"].id, seq, f'{{"text": "{text}"}}'),
+            "INSERT INTO events (commission_id, seq, ts, type, payload) VALUES (?, ?, 5.0, ?, ?)",
+            (made["stuck"].id, seq, kind, json.dumps({"text": text})),
         )
     conn.execute("UPDATE commissions SET status = 'done' WHERE id = ?", (made["waiting"].id,))
     conn.commit()
@@ -238,11 +286,12 @@ async def test_a_ledger_that_went_back_to_the_earlier_build_is_given_what_was_sa
     await again.open()
     await again.close()
     assert _filled(path, made) == [
-        *_FILLED[:3],
+        *_FILLED[:4],
         # That build was not told of it: it waits yet.
         ("stuck", "said", "one more thing", "waiting"),
         ("stuck", "said", "said to the earlier build", "taken"),
+        ("stuck", "said", "and after that", "waiting"),
         # Over by then.
         ("waiting", "said", "in the attic folder", "void"),
-        _FILLED[4],
+        _FILLED[5],
     ]

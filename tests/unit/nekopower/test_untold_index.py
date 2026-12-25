@@ -16,12 +16,16 @@
 
 from __future__ import annotations
 
-from typing import Any
+import dataclasses
+import re
+from pathlib import Path
+from typing import Any, get_args
 
 import pytest
 
-from nekopower.host.task_agents import _Session
+from nekopower.host.task_agents import _Session, untold
 from nekopower.host.task_agents.untold import SENT_AT_MOST, Given, Untold, Word, what_became_of
+from nekopower.runtime import protocol
 from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
 
 
@@ -93,8 +97,9 @@ def _given() -> _Session:
         # At the first thing it was given, though its runtime says so only later.
         ({"type": "tool_start"}, [], [ONE], [], []),
         ({"type": "report", "status": "progress"}, [], [ONE], [], []),
-        ({"type": "ended", "reason": "completed", "inputs": 2}, [ONE, TWO], [], [], []),
-        ({"type": "ended", "reason": "completed", "inputs": 2, "open_inputs": [2]}, [ONE], [], [], []),
+        # What a run that went well took was said before. What it never looked at is in one that follows.
+        ({"type": "ended", "reason": "completed", "inputs": 2}, [], [], [], []),
+        ({"type": "ended", "reason": "completed", "inputs": 2, "open_inputs": [2]}, [], [], [], []),
         # What it was handed and did not answer; and what waited behind that.
         ({"type": "ended", "reason": "error", "inputs": 2, "open_inputs": [1, 2]}, [], [], [ONE, TWO], [THREE]),
         ({"type": "ended", "reason": "error", "inputs": 2, "open_inputs": [1, 2], "worked_on": [1]}, [], [ONE], [TWO], [THREE]),
@@ -107,8 +112,7 @@ def _given() -> _Session:
         # Stopped for what the user said instead: what waits there goes on.
         ({"type": "ended", "reason": "aborted", "redirected": True, "inputs": 1}, [], [], [], []),
         ({"type": "ended", "reason": "closed"}, [], [], [], []),
-        # What it says, and what its runtime tells of itself, is no sign that it took anything.
-        *(({"type": kind}, [], [], [], []) for kind in ("text", "thinking", "usage", "work", "context", "started", "something new")),
+        ({"type": "something new"}, [], [], [], []),
     ],
 )
 def test_what_an_event_says_became_of_what_was_sent(event: dict[str, Any], taken: Any, acted: Any, back: Any, loose: Any):
@@ -117,9 +121,32 @@ def test_what_an_event_says_became_of_what_was_sent(event: dict[str, Any], taken
     assert (became.taken, became.acted, became.back, became.loose) == (taken, acted, back, loose)
 
 
+def test_only_these_events_say_anything_of_what_was_sent():
+    """Of all there are: one that is new is to be thought about, and says nothing until then. (What was refused is told by ``refusal_of``.)"""
+    kinds = {
+        get_args(model.model_fields["type"].annotation)[0]
+        for name, model in vars(protocol).items() if name.endswith("Event") and "type" in getattr(model, "model_fields", {})
+    }
+    assert {"text", "thinking", "usage", "work", "context", "started", "error"} < kinds
+
+    def says(kind: str) -> bool:
+        became = what_became_of(_given(), {"type": kind, "inputs": 1, "given": 3, "reason": "error", "error": "it broke"})
+        return any((became.taken, became.acted, became.back, became.loose))
+
+    assert {kind for kind in kinds if says(kind)} == {"taken", "tool_start", "tool_update", "tool_end", "report", "ended"}
+
+
+def test_what_is_to_be_said_is_kept_nowhere_else():
+    """Neither with a text on its way, which names the rows it brings, nor in any of the places there were for it."""
+    assert not [each.name for each in dataclasses.fields(Given) if each.type in ("str", "str | None")]
+    gone = ("_notes", "_carried", "_resume", "_answering_closed", "_answering_closed_refs", "_said_while_handed")
+    source = "\n".join(path.read_text(encoding="utf-8") for path in Path(untold.__file__).parent.glob("*.py"))
+    assert re.findall(rf"self\.({'|'.join(gone)})\b", source) == []
+
+
 def test_what_a_session_still_takes_once_it_handed_the_commission_over_is_not_told_to_the_other_one():
     session = _given()
-    session.handing_over = ("s2", "worker", ONE, "general", False, False)
+    session.handing_over = ("s2", "worker", "fix the footer", "general", False, False)
 
     became = what_became_of(session, {"type": "taken", "inputs": 1})
 

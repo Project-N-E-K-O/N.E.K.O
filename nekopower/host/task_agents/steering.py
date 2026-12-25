@@ -297,11 +297,13 @@ class SteeringMixin:
                 # (Where it was done, or stopped, this moment, nobody is told it.)
                 return word.said or self._untold.holds(word)
             commission = await self._ledger.get(commission_id)
-            if commission is None or commission.status not in ("blocked", "failed"):
-                await self._not_told_after_all([word], "it could not be passed on")
-                return False
-            if not await self._can_be_taken_up(commission, still_wanted):
-                await self._not_told_after_all([word], "it is not taken up again")
+            stuck = commission is not None and commission.status in ("blocked", "failed")
+            up_again = stuck and await self._can_be_taken_up(commission, still_wanted)
+            if word.said or word.given_to is not None:
+                # Whoever came by meanwhile said it. (Nothing is awaited between this look and its being given up below.)
+                return True
+            if not up_again:
+                await self._not_told_after_all([word], "it is not taken up again" if stuck else "it could not be passed on")
                 return False
             called_off = self._called_off(commission_id)
             if called_off is None:
@@ -1705,6 +1707,15 @@ class SteeringMixin:
         Nothing that is on record is lost for not getting through this
         moment: it is tried again (``_say_at_last``), and that is no failure
         of whoever said it.
+
+        Any number of these may be under way for a commission at once, and
+        none sends what another does, or before what comes earlier: which is
+        next is looked at anew for each thing sent, with nothing awaited from
+        that look until it is marked as with the session (``Word.give_to``) and
+        handed to its runtime, which takes texts in the order they are handed to
+        it. One that cannot be sent waits again, first in line, and this sends
+        nothing after it. So the order is that of the rows, but for one that is
+        turned away after a later one got through: it comes after that then.
         """
         try:
             return await self._say_what_waits(commission_id, reason)
