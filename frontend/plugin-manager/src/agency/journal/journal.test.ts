@@ -41,6 +41,10 @@ describe('a turn', () => {
     // What the user adds meanwhile, or the house says, is nothing it did.
     const meanwhile = [head, told, tries, put('brief', { from: 'user', human: true, text: '先做客厅' }), put('notice', { code: 'child_result', level: 'info' })]
     expect(shown(meanwhile).retrying).toBe(true)
+    // Nor is that a call from before gives something, or ends: that needs no service.
+    const ran = (more = {}) => ({ ...put('tool', { call_id: 'a', state: 'running', ended_at: null, tool_kind: 'shell', subject: 'x', result: '', result_size: 0, ...more }), id: 'x:ran', cursor: tries.cursor - .5 }) as JournalEntry
+    expect(shown([head, told, ran(), tries], [{ id: 'x:ran', type: 'tool', text: '3 箱', from: 0, at: 9 }]).retrying).toBe(true)
+    expect(shown([head, told, ran({ state: 'ok', ended_at: 9 }), tries]).retrying).toBe(true)
     // It got through: the first piece of what it says, before that is an entry; or a step.
     expect(shown(meanwhile, [{ id: 'next', type: 'reply', text: '好', from: 0, at: 9 }]).retrying).toBe(false)
     const reply = put('reply', { text: '好' })
