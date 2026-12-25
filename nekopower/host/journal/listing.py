@@ -37,39 +37,56 @@ from typing import Any
 # told by ``unlanded`` (``board.STATES``).
 _STATE: dict[str, str] = {"landing": "working", "resolving": "working", "held": "idle", "unlanded": "idle"}
 _UNLANDED: frozenset[str] = frozenset({"held", "unlanded"})
+# A git worktree that is still there for the user to see to: also one that waits for its pull request, and one they
+# keep. Of several the first of these is told (as ``board.tree_of`` has it).
+_TREE_LEFT: tuple[str, ...] = ("held", "unlanded", "pr_open", "kept")
 _ROW_STATES: frozenset[str] = frozenset({"waiting_user", "working", "compacting", "idle", "asleep"})
 
 
 def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[str, Any]]:
-    """Of each session: where it was copied from, how new it is, how many it started are at work, how many ask."""
+    """Of each session: where it was copied from, how new it is, how many it started are at work, how many ask, how its worktree stands."""
     from nekopower.host.ledger import SESSION_ROWS_PREFIX
+    from nekopower.host.outside_records import OUTSIDE_PREFIX
 
     found: dict[str, dict[str, Any]] = {}
     for start in range(0, len(session_ids), 200):
         some = session_ids[start : start + 200]
         holes = ", ".join("?" for _ in some)
         for row in conn.execute(
-            "SELECT s.id, s.parent_id, s.forked_from, s.read_cursor, "
+            "SELECT s.id, s.kind, s.project, s.parent_id, s.forked_from, s.read_cursor, s.account, "
             "COALESCE(NULLIF(s.runtime, ''), NULLIF(s.wanted_runtime, '')) AS runtime, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions c JOIN events e ON e.commission_id = c.id "
             " WHERE c.session_id = s.id) AS own, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = ? || s.id) AS itself, "
+            "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = ? || s.id) AS outside, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions c JOIN commissions k ON k.parent_id = c.id "
             " JOIN events e ON e.commission_id = k.id WHERE c.session_id = s.id AND e.type = 'status') AS started, "
             "(SELECT COUNT(*) FROM commissions c JOIN commissions k ON k.parent_id = c.id "
             " WHERE c.session_id = s.id AND k.status IN ('queued', 'working', 'waiting_user')) AS running, "
             "(SELECT COUNT(*) FROM commissions c WHERE c.session_id = s.id AND c.status = 'waiting_user') AS asking "
             f"FROM sessions s WHERE s.id IN ({holes})",
-            [SESSION_ROWS_PREFIX, *some],
+            [SESSION_ROWS_PREFIX, OUTSIDE_PREFIX, *some],
         ):
             found[str(row["id"])] = {
+                "outside": row["kind"] == "outside",
+                "project": row["project"],
                 "runtime": row["runtime"],
+                "account": row["account"],
                 "parent_id": row["parent_id"],
                 "forked_from": row["forked_from"],
-                "rev": max(int(row["own"] or 0), int(row["itself"] or 0), int(row["started"] or 0)),
+                "rev": max(int(row["own"] or 0), int(row["itself"] or 0), int(row["outside"] or 0), int(row["started"] or 0)),
                 "subagents_running": int(row["running"] or 0),
                 "asks_behind": max(0, int(row["asking"] or 0) - 1),
+                "tree": None,
             }
+        # (Not of its card: only one on the board has a worktree on it.)
+        for row in conn.execute(
+            f"SELECT session_id, state FROM worktrees WHERE state IN ({', '.join('?' for _ in _TREE_LEFT)}) AND session_id IN ({holes})",
+            [*_TREE_LEFT, *some],
+        ):
+            marks = found.get(str(row["session_id"]))
+            if marks is not None and (marks["tree"] is None or _TREE_LEFT.index(row["state"]) < _TREE_LEFT.index(marks["tree"])):
+                marks["tree"] = row["state"]
     return found
 
 
@@ -103,12 +120,17 @@ def _row(card: dict[str, Any], project: str | None, marks: dict[str, Any], stand
         "rev": marks.get("rev", 0),
         "name": card.get("name") or "",
         "runtime": card.get("runtime") or marks.get("runtime") or "builtin",
+        # The account it works with there; None in a runtime that is given none, and until it is known which.
+        "account": marks.get("account") or None,
         "preset": card.get("preset") or "",
         "avatar": card.get("avatar") or card.get("preset") or "general",
         "label": card.get("label") or "",
         "title": card.get("title") or "",
         "leader": bool(card.get("leader")),
-        "project": project,
+        # (One of another program is a member of none, and is shown with the project whose folder it is in.)
+        "project": marks.get("project") if marks.get("outside") else project,
+        # It goes on in a session the user has in another program: that program has it as well.
+        "outside": bool(marks.get("outside")),
         "parent_id": marks.get("parent_id"),
         "forked_from": marks.get("forked_from"),
         "lanlan_name": card.get("lanlan_name"),
@@ -117,6 +139,7 @@ def _row(card: dict[str, Any], project: str | None, marks: dict[str, Any], stand
         "unread": bool(standing.get("unread")),
         "last_failed": bool(standing.get("last_failed")),
         "unlanded": state in _UNLANDED,
+        "tree": marks.get("tree"),
         "archived": archived,
         "last_active_at": card.get("last_active_at") or 0,
         "doing": card.get("doing") or standing.get("said") or "",
@@ -150,6 +173,9 @@ async def _rows_of(
     for card, project in cards:
         card = dict(card)
         card["_commission"] = await _commission_of(host, card["id"], card.get("commission"))
+        mark = marks.get(card["id"])
+        if mark is not None:
+            mark["account"] = await host.accounts.named(mark["runtime"], mark["account"])
         rows.append(_row(card, project, marks.get(card["id"], {}), standing.get(card["id"], {}), archived=archived))
     return rows
 

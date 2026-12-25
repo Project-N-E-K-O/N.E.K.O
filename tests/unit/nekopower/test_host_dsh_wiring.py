@@ -957,7 +957,7 @@ async def test_a_task_agent_started_by_another_runs_where_that_one_runs(
     monkeypatch.setattr(host.ledger, "get", get)
     model = ModelConfig(**await model_with_an_address())
 
-    child, kept = SimpleNamespace(parent_id="the-parent"), SimpleNamespace(wanted_runtime="")
+    child, kept = SimpleNamespace(parent_id="the-parent"), SimpleNamespace(wanted_runtime="", kind="child")
     where = await host.task_agents._destination_of(child, kept, SimpleNamespace(runtime=""), None)
     name, _runtime, note = await host.task_agents._choose_runtime(model, where)
 

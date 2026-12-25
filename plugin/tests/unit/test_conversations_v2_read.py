@@ -12,6 +12,8 @@ from plugin.message_plane.rpc_server import MessagePlaneRpcServer
 from plugin.message_plane.stores import build_default_store_registry
 from plugin.sdk.shared.core.bus_context import SdkBusContext
 
+from tests.support.loop_waits import wait_until
+
 
 def test_plane_filters_before_window_and_reads_stable_id():
     stores = build_default_store_registry(maxlen=100, frames_maxlen=2)
@@ -244,9 +246,7 @@ def test_slow_message_plane_reads_leave_executor_room_for_control_requests():
         ctx = SimpleNamespace(plugin_id="legacy", _plugin_comm_queue=queue.Queue())
         reads = [asyncio.create_task(client._request("probe", {}, 3)) for _ in range(5)]
         try:
-            async with asyncio.timeout(2):
-                while not entered.is_set():
-                    await asyncio.sleep(0.005)
+            await wait_until(entered.is_set, 2)
             await asyncio.sleep(0.01)
             await asyncio.wait_for(
                 PluginContext._send_rpc_request(ctx, {"type": "CONTROL"}, timeout=0.5),

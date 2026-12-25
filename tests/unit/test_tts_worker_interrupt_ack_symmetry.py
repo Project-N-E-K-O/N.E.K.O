@@ -70,6 +70,8 @@ from main_logic.tts_client.workers import (
     vllm_omni as vllm_omni_mod,
 )
 
+from tests.support.loop_waits import WaitBudget
+
 pytestmark = pytest.mark.unit
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -82,12 +84,11 @@ _HANG_TIMEOUT = 5.0
 
 def _wait_for_item(q: queue.Queue, predicate, timeout: float = _HANG_TIMEOUT):
     """Consume queue items until ``predicate(item)`` is true, returning ``(match, seen)``."""
-    deadline = time.monotonic() + timeout
+    budget = WaitBudget(timeout)
     seen = []
-    while time.monotonic() < deadline:
-        remaining = max(0.01, deadline - time.monotonic())
+    while not budget.spent():
         try:
-            item = q.get(timeout=min(remaining, 0.1))
+            item = q.get(timeout=0.1)
         except queue.Empty:
             continue
         seen.append(item)
@@ -227,8 +228,8 @@ class _SlowCloseWebSocket(_MinimalWebSocket):
     async def close(self):
         self.close_calls += 1
         self.close_entered.set()
-        deadline = time.monotonic() + _HANG_TIMEOUT
-        while not self.allow_close.is_set() and time.monotonic() < deadline:
+        budget = WaitBudget(_HANG_TIMEOUT)
+        while not self.allow_close.is_set() and not budget.spent():
             await asyncio.sleep(0.005)
         self.closed.set()
 
@@ -1256,8 +1257,8 @@ def test_step_protocol_candidate_handshake_interrupt_acks_before_blocking_close(
                 and getattr(getattr(awaitable, "cr_code", None), "co_name", "") == "wait_conn"
             ):
                 injected_candidate_failure = True
-                deadline = time.monotonic() + _HANG_TIMEOUT
-                while not interrupt_queued.is_set() and time.monotonic() < deadline:
+                budget = WaitBudget(_HANG_TIMEOUT)
+                while not interrupt_queued.is_set() and not budget.spent():
                     await asyncio.sleep(0.005)
                 awaitable.close()
                 if handshake_outcome == "timeout":
@@ -1714,8 +1715,8 @@ def test_infra_sentence_worker_active_interrupt_acks_before_blocking_cancel_clea
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
                 cleanup_entered.set()
-                deadline = time.monotonic() + _HANG_TIMEOUT
-                while not allow_cleanup.is_set() and time.monotonic() < deadline:
+                budget = WaitBudget(_HANG_TIMEOUT)
+                while not allow_cleanup.is_set() and not budget.spent():
                     await asyncio.sleep(0.005)
                 # Stale writes through queue_proxy during cancellation teardown must be dropped.
                 queue_proxy.put(b"stale-during-cancel")

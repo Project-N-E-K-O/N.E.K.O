@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import asyncio
 import os
 import sys
@@ -10,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from typing import Any
 
 from nekopower.acp import catalog
 from nekopower.acp.catalog import CATALOG, KINDS, Detect, Kind, Requires, Verified, command_for, find, new_enough, version_of
@@ -20,8 +22,8 @@ from nekopower.runtime_drivers import RUNTIME_DSH, UNKNOWN_CAPABILITIES, recorde
 
 
 def test_the_first_batch_is_in_the_catalog_as_the_owner_settled() -> None:
-    assert [kind.id for kind in CATALOG] == ["codex", "claude-code", "opencode"]
-    for kind in CATALOG:
+    assert [kind.id for kind in CATALOG[:3]] == ["codex", "claude-code", "opencode"]
+    for kind in CATALOG[:3]:
         # Tried on a real computer: none asks before every tool, and none asks about nothing.
         assert kind.verified and kind.asks_before == "writes_and_commands"
         assert kind.install_help.startswith("https://")
@@ -37,7 +39,7 @@ def test_opencode_is_started_with_settings_that_make_it_ask() -> None:
     from fnmatch import fnmatchcase
 
     from config.prompts.prompts_nekopower_dsh import HOST_SERVICE
-    from nekopower.acp.driver import OFFERED_TOOLS
+    from nekopower.acp.driver import OWN_TOOLS
 
     cautious = KINDS["opencode"].cautious
     # Over what the user has there: their own keys stay, and ours are not theirs to loosen.
@@ -65,7 +67,7 @@ def test_opencode_is_started_with_settings_that_make_it_ask() -> None:
         assert rule(rules, "read", "src/a.py") == "allow" and rule(rules, "read", "app/.env") == "ask"
         # The host's own tools, and no other of a service named like it.
         assert {action for action in (item["action"] for item in rules) if action.startswith(HOST_SERVICE)} == {
-            f"{HOST_SERVICE}_{tool}" for tool in OFFERED_TOOLS
+            f"{HOST_SERVICE}_{tool}" for tool in OWN_TOOLS
         }
     assert settings["default_agent"] == "build"
     # Those that write titles and summaries are not given tools by it.
@@ -113,38 +115,26 @@ def test_a_session_kept_by_a_kind_is_known_by_its_note(tmp_path: Path) -> None:
     assert has(tmp_path)
 
 
-def test_a_kind_no_one_tried_on_a_real_computer_is_registered_only_by_the_switch(monkeypatch) -> None:
-    from nekopower.acp.provider import UNVERIFIED_VARIABLE
-
-    here = Verified(catalog.this_platform(), "1", "2026-12-23")
-    tried = tuple(replace(kind, verified=() if kind.id == "opencode" else (here,)) for kind in CATALOG)
-    monkeypatch.setattr(catalog, "CATALOG", tried)
-    monkeypatch.delenv(UNVERIFIED_VARIABLE, raising=False)
-    assert [driver.name for driver in shipped_drivers()] == [RUNTIME_DSH, "codex", "claude-code"]
-    # Known by name all the same, for a session on record that ran in one.
-    assert recorded_capabilities("opencode") is not UNKNOWN_CAPABILITIES
-    monkeypatch.setenv(UNVERIFIED_VARIABLE, "1")
+def test_every_kind_is_registered_and_says_where_it_was_tried(monkeypatch) -> None:
+    """Also those no one tried on a computer of this system (owner, 2026-12-24): the user tells of what goes wrong."""
+    monkeypatch.setattr(catalog.sys, "platform", "linux")
     drivers = shipped_drivers()
-    assert [driver.name for driver in drivers] == [RUNTIME_DSH, "codex", "claude-code", "opencode"]
-    assert [driver.display for driver in drivers[1:]] == ["Codex", "Claude Code", "OpenCode"]
+    assert [driver.name for driver in drivers] == [RUNTIME_DSH, *(kind.id for kind in CATALOG)]
+    assert [driver.display for driver in drivers[1:4]] == ["Codex", "Claude Code", "OpenCode"]
+    assert not any(kind.verified_here for kind in CATALOG)
+    # And a page is told that none was tried here, so that it does not promise what they ask about.
+    assert not any(capabilities_of(kind).tried for kind in CATALOG)
+    monkeypatch.setattr(catalog.sys, "platform", "win32")
+    assert [kind.id for kind in CATALOG if capabilities_of(kind).tried] == ["codex", "claude-code", "opencode"]
 
 
-@pytest.mark.parametrize(("system", "registered"), [
-    ("win32", ["codex", "claude-code", "opencode"]), ("darwin", ["codex"]), ("linux", []),
-])
-def test_a_kind_is_registered_only_on_a_system_it_was_tried_on(monkeypatch, system: str, registered: list[str]) -> None:
-    """What it asks about can hang on the system: tried on one, it is not known for another."""
-    from nekopower.acp.provider import UNVERIFIED_VARIABLE, catalog_drivers
+def test_qwen_code_trusts_no_folder_whatever_its_settings_say(tmp_path: Path) -> None:
+    from nekopower.acp.provider import qwen_settings
 
-    windows, macos = Verified("windows", "1", "2026-12-23"), Verified("macos", "1", "2026-12-24")
-    monkeypatch.setattr(catalog, "CATALOG", tuple(
-        replace(kind, verified=(windows, macos) if kind.id == "codex" else (windows,)) for kind in CATALOG
-    ))
-    monkeypatch.setattr(catalog.sys, "platform", system)
-    monkeypatch.delenv(UNVERIFIED_VARIABLE, raising=False)
-    assert [driver.name for driver in catalog_drivers()] == registered
-    monkeypatch.setenv(UNVERIFIED_VARIABLE, "1")
-    assert [driver.name for driver in catalog_drivers()] == ["codex", "claude-code", "opencode"]
+    given = qwen_settings(tmp_path / "state")
+    settings = json.loads(Path(given["QWEN_CODE_SYSTEM_DEFAULTS_PATH"]).read_text(encoding="utf-8"))
+    assert settings["security"]["folderTrust"]["enabled"] is True
+    assert not Path(given["QWEN_CODE_TRUSTED_FOLDERS_PATH"]).exists()
 
 
 @pytest.mark.parametrize(
@@ -288,6 +278,32 @@ def test_a_kind_is_not_used_on_a_node_that_is_too_old_or_does_not_say(tmp_path: 
     with pytest.raises(AcpUnavailable, match=why):
         find(kind, search=[str(tmp_path / "bin")])
     assert find(replace(kind, needs_node=""), search=[str(tmp_path / "bin")]).version == "fake-agent 1.4.2"
+
+
+@pytest.mark.parametrize(("change", "node", "problem"), [
+    ({}, "v22.1.0", None),
+    ({"detect": Detect(names=("nowhere-agent",))}, "", ("runtime_not_installed", "nowhere-agent", None, "1.4.0")),
+    ({"min_version": "2.0.0"}, "", ("runtime_too_old", "fake-agent", "1.4.2", "2.0.0")),
+    ({"needs_node": "22.0.0"}, "v18.20.0", ("runtime_node_too_old", "node", "18.20.0", "22.0.0")),
+    ({"needs_node": "22.0.0"}, "", ("runtime_node_too_old", "node", None, "22.0.0")),
+    # One it drives: named itself, as it is what the user has to see to.
+    ({"requires": Requires(detect=Detect(names=("nowhere-cli",)), min_version="9.0.0", variable="FAKE_CLI")}, "",
+     ("runtime_not_installed", "nowhere-cli", None, "9.0.0")),
+])
+def test_what_is_the_matter_with_a_program_is_told_by_a_code(tmp_path: Path, monkeypatch, change, node: str, problem) -> None:
+    """A page has words of its own for it, in the user's language; the sentence in English is kept beside it."""
+    _program(tmp_path / "bin", "fake-agent", "fake-agent 1.4.2")
+    monkeypatch.setattr(catalog, "command_for", lambda path, environment=None: ("node", path))
+    monkeypatch.setattr(catalog, "ask_version", lambda command, *args, **kwargs: node if len(command) == 1 else "fake-agent 1.4.2")
+    kind = replace(Kind(id="fake", display="Fake", detect=Detect(names=("fake-agent",)), min_version="1.4.0"), **change)
+    driver = AcpKindDriver(kind, search=[str(tmp_path / "bin")])
+    told = driver.fitness()
+    assert told["min_version"] == kind.min_version
+    if problem is None:
+        assert told["problem"] is None and told["version"] == "fake-agent 1.4.2" and driver.installed()
+        return
+    assert told["version"] is None and not driver.installed() and str(driver.unfit())
+    assert tuple(told["problem"][name] for name in ("code", "program", "have", "need")) == problem
 
 
 def test_a_program_is_asked_its_version_with_nobodys_secrets(tmp_path: Path, monkeypatch) -> None:
@@ -445,18 +461,16 @@ def test_the_bridge_handles_only_so_many_messages_at_once(monkeypatch) -> None:
     assert most[0] == 2 and running[0] == 0
 
 
-async def test_with_the_switch_the_kinds_are_listed_by_the_names_a_page_shows(tmp_path: Path, monkeypatch) -> None:
-    from nekopower.acp.provider import UNVERIFIED_VARIABLE
+async def test_the_kinds_are_listed_by_the_names_a_page_shows(tmp_path: Path) -> None:
     from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
 
-    monkeypatch.setenv(UNVERIFIED_VARIABLE, "1")
     host = make_host(tmp_path, decision_llm=FakeDecisionLLM(), plugins_enabled=lambda: False)
     try:
         listed = (await host.runtimes())["runtimes"]
         assert [(item["name"], item.get("display")) for item in listed] == [
-            ("builtin", None), (RUNTIME_DSH, "DeepSeek Harness"), ("codex", "Codex"), ("claude-code", "Claude Code"), ("opencode", "OpenCode"),
+            ("builtin", None), (RUNTIME_DSH, "DeepSeek Harness"), *((kind.id, kind.display) for kind in CATALOG),
         ]
-        assert listed[2]["capabilities"]["usage"] == "none" and listed[2]["capabilities"]["gateway"] is False
+        assert listed[2]["capabilities"]["usage"] == "context" and listed[2]["capabilities"]["gateway"] is False
         assert (await host.set_default_runtime("codex"))["default"] == "codex"
     finally:
         await host.shutdown()
@@ -574,3 +588,47 @@ def test_the_bound_on_comparing_holds_for_all_the_files_of_a_call(monkeypatch) -
     files = updates.files_of({"content": [{**block, "path": f"f{index}.txt"} for index in range(4)]})
     # Five lines each: the first two are compared, the rest are told without their lines.
     assert [item["patch"] is not None for item in files] == [True, True, False, False]
+
+
+def test_the_command_line_inside_of_a_desktop_app_is_found_where_there_is_no_other(tmp_path: Path, monkeypatch) -> None:
+    app = tmp_path / "App" / "App.exe"
+    script = tmp_path / "App" / "resources" / "cli.cjs"
+    kind = replace(
+        KINDS["zcode"], min_version="0.16.0",
+        detect=Detect(names=("no-such-program",), apps=((str(app), "resources/cli.cjs"),)),
+    )
+    asked: list[tuple[tuple[str, ...], str]] = []
+
+    def says(command, _args, environment=None):
+        asked.append((tuple(command), (environment or {}).get("ELECTRON_RUN_AS_NODE", "")))
+        return "0.16.2"
+
+    monkeypatch.setattr(catalog, "ask_version", says)
+    app.parent.mkdir()
+    app.write_bytes(b"")
+    # The app without its command line in it is of no use.
+    with pytest.raises(AcpUnavailable):
+        find(kind)
+    script.parent.mkdir()
+    script.write_text("", encoding="utf-8")
+    found = find(kind)
+    assert (found.command, found.env, found.version) == ((str(app), str(script)), {"ELECTRON_RUN_AS_NODE": "1"}, "0.16.2")
+    # Without that variable the app itself would open, a window and all.
+    assert asked == [((str(app), str(script)), "1")]
+    # An installation of one's own is only what is in it.
+    with pytest.raises(AcpUnavailable):
+        find(kind, search=[str(tmp_path)])
+
+
+@pytest.mark.parametrize("kind", ["qoder", "qoder-cn"])
+def test_one_that_is_only_where_its_installer_puts_it_is_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    detect = next(each for each in CATALOG if each.id == kind).detect
+    folder = tmp_path / (".qoder" if kind == "qoder" else ".qoder-cn") / "bin"
+    folder.mkdir(parents=True)
+    program = folder / (detect.names[0] + (".exe" if os.name == "nt" else ""))
+    program.write_bytes(b"")
+    program.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    found = catalog._which(detect, None, {"PATH": str(tmp_path)})
+    assert found is not None and Path(found).parent == folder

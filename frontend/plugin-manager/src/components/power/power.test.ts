@@ -7,16 +7,14 @@ import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
 import settings from '@/i18n/settings-console/en-US'
 import { announcePowerFlipped, powerEnabled } from '@/composables/usePowerState'
-import type { PermissionsView, RuntimesView, RuntimeView } from '@/api/console'
+import type { PermissionsView } from '@/api/console'
 import { describeConsoleError, formatBytes, joinIdle, splitIdle } from './powerFormat'
 import BuiltinTab from './BuiltinTab.vue'
 import PermissionsTab from './PermissionsTab.vue'
 import PlacesTab from './PlacesTab.vue'
-import RuntimeTab from './RuntimeTab.vue'
 import WindowTab from './WindowTab.vue'
 
 const api = vi.hoisted(() => ({
-  getRuntime: vi.fn(), setDefaultRuntime: vi.fn(), installDsh: vi.fn(), uninstallDsh: vi.fn(),
   getPermissions: vi.fn(), setPermission: vi.fn(), getWindow: vi.fn(), setWindow: vi.fn(),
   getPlaces: vi.fn(), openPlace: vi.fn(),
   getStorage: vi.fn(), setStorageSettings: vi.fn(), cleanWorkDirs: vi.fn(), cleanWorktrees: vi.fn(),
@@ -28,30 +26,6 @@ vi.mock('@/api/console', () => api)
 
 const refusal = (code: string) => Object.assign(new Error(code), { code, response: { status: 409 } })
 
-const can = {
-  owns_transcript: false, per_session_model: true, native_tools: false, counts_requests: true, redirect: true, ephemeral_ask: true,
-  steer_mid_turn: true, host_compacts: true, images: true, resume: true, usage: 'full', asks_before: 'every_tool', model_route: 'host',
-} as const
-function choices(chosen: string, installed: Record<string, boolean> = {}): RuntimesView {
-  return {
-    default: chosen,
-    runtimes: ['builtin', 'dsh', 'third'].map(name => ({
-      name, ...(name === 'dsh' ? { display: 'DeepSeek Harness' } : {}), installed: installed[name] ?? name === 'builtin', default: name === chosen, capabilities: can, last_error: null, sessions: 0,
-      installing: false, install_error: null,
-    })),
-  }
-}
-function runtime(dsh: Partial<RuntimeView['dsh']> = {}, chosen = 'builtin'): RuntimeView {
-  return {
-    dsh: {
-      version: '0.2.1rc2', supported: true, installed: false, downloading: false, download_bytes: 83860784,
-      downloaded_bytes: null, last_error: null, last_error_code: null, preference: chosen, sessions: 0, ...dsh,
-    },
-    plugins: [],
-    ...choices(chosen, { dsh: dsh.installed ?? false }),
-  }
-}
-const choice = (name: string) => document.querySelector(`[data-testid="runtime-default"] input[value="${name}"]`) as HTMLInputElement
 function permissions(version = 3, mode: PermissionsView['categories'][number]['mode'] = 'auto'): PermissionsView {
   return {
     version, unreadable: false, modes: ['auto', 'first_ask', 'always_ask', 'allow', 'deny'],
@@ -126,149 +100,6 @@ describe('what the pages share', () => {
     expect(describeConsoleError(failed(undefined, 502), t, te)).toBe('power.errors.agent_unreachable')
     expect(describeConsoleError(failed(undefined), t, te)).toBe('power.errors.agent_unreachable')
     api.consoleErrorCode = (error: unknown) => (error as { code?: string })?.code ?? null
-  })
-})
-
-describe('the runtime tab', () => {
-  it('starts the download and keeps asking how far it is until it is over', async () => {
-    vi.useFakeTimers()
-    api.getRuntime.mockResolvedValueOnce(runtime())
-    api.installDsh.mockResolvedValue(runtime({ downloading: true, downloaded_bytes: 0 }))
-    await mount(RuntimeTab)
-    expect(byTest('dsh-state')?.textContent).toContain(words.runtime.dsh.notInstalled)
-
-    api.getRuntime.mockResolvedValueOnce(runtime({ downloading: true, downloaded_bytes: 41930392 }))
-    api.getRuntime.mockResolvedValueOnce(runtime({ installed: true, path: 'D:/data/dsh' }))
-    await click(byTest('dsh-install'))
-    expect(api.installDsh).toHaveBeenCalledTimes(1)
-    expect(byTest('dsh-progress')).toBeTruthy()
-
-    await vi.advanceTimersByTimeAsync(1000)
-    await flush()
-    expect(byTest('dsh-progress')?.textContent).toContain('40.0 MB / 80.0 MB')
-    await vi.advanceTimersByTimeAsync(1000)
-    await flush()
-    expect(byTest('dsh-state')?.textContent).toContain(words.runtime.dsh.installed)
-    expect(byTest('dsh-progress')).toBeNull()
-    // Installed: nothing asks any more.
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(api.getRuntime).toHaveBeenCalledTimes(3)
-  })
-
-  it('says in the user\'s words why a download failed, with what was reported below', async () => {
-    api.getRuntime.mockResolvedValue(runtime({ last_error: 'dsh could not be downloaded (pypi: ConnectTimeout)', last_error_code: 'dsh_download' }))
-    await mount(RuntimeTab)
-    const shown = byTest('dsh-error')?.textContent ?? ''
-    expect(shown).toContain(words.errors.dsh_download)
-    expect(shown).toContain('ConnectTimeout')
-    expect(byTest('dsh-install')?.textContent).toContain(words.runtime.dsh.retry)
-  })
-
-  it('offers every runtime there is by its name, and says what choosing one that is not there comes to', async () => {
-    api.getRuntime.mockResolvedValue({ ...runtime({ installed: true }), ...choices('builtin', { dsh: true }) })
-    await mount(RuntimeTab)
-    const offered = [...document.querySelectorAll('[data-testid="runtime-default"] .choice')].map(item => item.textContent)
-    expect(offered).toEqual([
-      words.runtime.choose.builtin + words.runtime.choose.builtinHint,
-      'DeepSeek Harness' + words.runtime.choose.optionalHint,
-      'third' + words.runtime.choose.missingHint,
-    ])
-    expect(choice('builtin').checked).toBe(true)
-
-    api.setDefaultRuntime.mockResolvedValueOnce(choices('third', { dsh: true }))
-    await click(choice('third'))
-    expect(api.setDefaultRuntime).toHaveBeenCalledWith('third')
-    expect(choice('third').checked).toBe(true)
-    // What the change does not speak of is as it was.
-    expect(byTest('dsh-state')?.textContent).toContain(words.runtime.dsh.installed)
-  })
-
-  it('says of a runtime what it does without asking first, by what it can do and not by its name', async () => {
-    const listed = choices('builtin', { dsh: true, third: true })
-    const [, dsh, third] = listed.runtimes
-    third!.capabilities = { ...can, asks_before: 'writes_and_commands' }
-    api.getRuntime.mockResolvedValue({ ...runtime({ installed: true }), ...listed })
-    await mount(RuntimeTab)
-    const heeds = () => [...document.querySelectorAll('[data-testid="runtime-default"] .choice')].map(item => item.querySelector('.heed')?.textContent ?? '')
-    expect(heeds()).toEqual(['', '', words.runtime.choose.readsUnasked])
-
-    cleanup?.()
-    dsh!.capabilities = { ...can, asks_before: 'none' }
-    await mount(RuntimeTab)
-    expect(heeds()).toEqual(['', words.runtime.choose.asksNothing, words.runtime.choose.readsUnasked])
-  })
-
-  it('goes on asking about a download after a change of the runtime was not taken, and shows a change that was', async () => {
-    vi.useFakeTimers()
-    api.getRuntime.mockResolvedValueOnce(runtime({ downloading: true, downloaded_bytes: 1000 }))
-    await mount(RuntimeTab)
-
-    // Not taken (the connection dropped): the download is still asked about.
-    api.setDefaultRuntime.mockRejectedValueOnce(refusal('agent_unreachable'))
-    api.getRuntime.mockResolvedValueOnce(runtime({ downloading: true, downloaded_bytes: 41930392 }))
-    await click(choice('dsh'))
-    expect(document.body.textContent).toContain(words.errors.agent_unreachable)
-    await vi.advanceTimersByTimeAsync(1000)
-    await flush()
-    expect(byTest('dsh-progress')?.textContent).toContain('40.0 MB / 80.0 MB')
-    // Why it was not taken is still said after the download was asked about again.
-    expect(document.body.textContent).toContain(words.errors.agent_unreachable)
-
-    // Taken: what it answers is shown, and what was asked for before it came back is not shown over it.
-    let late!: (value: unknown) => void
-    api.getRuntime.mockReturnValueOnce(new Promise(resolve => { late = resolve }))
-    await vi.advanceTimersByTimeAsync(1000)
-    api.setDefaultRuntime.mockResolvedValueOnce(choices('dsh'))
-    await click(choice('dsh'))
-    late(runtime({ downloading: true, downloaded_bytes: 1000 }))
-    await flush()
-    expect(choice('dsh').checked).toBe(true)
-    expect(byTest('dsh-progress')?.textContent).toContain('40.0 MB / 80.0 MB')
-    // The change says nothing of the download, which is asked about until it is over.
-    api.getRuntime.mockResolvedValueOnce(runtime({ installed: true }, 'dsh'))
-    await vi.advanceTimersByTimeAsync(1000)
-    await flush()
-    expect(byTest('dsh-state')?.textContent).toContain(words.runtime.dsh.installed)
-    // Nothing asks any more: the answer that came late did not start the asking again.
-    const asked = api.getRuntime.mock.calls.length
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(api.getRuntime).toHaveBeenCalledTimes(asked)
-  })
-
-  it('says nothing of a reading that failed after a change was taken', async () => {
-    vi.useFakeTimers()
-    api.getRuntime.mockResolvedValueOnce(runtime({ downloading: true, downloaded_bytes: 1000 }))
-    await mount(RuntimeTab)
-    let fail!: (reason: unknown) => void
-    api.getRuntime.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject }))
-    await vi.advanceTimersByTimeAsync(1000)
-    api.setDefaultRuntime.mockResolvedValueOnce(choices('dsh'))
-    await click(choice('dsh'))
-    fail(refusal('agent_unreachable'))
-    await flush()
-    expect(document.body.textContent).not.toContain(words.errors.agent_unreachable)
-    api.getRuntime.mockResolvedValueOnce(runtime({ installed: true }, 'dsh'))
-    await vi.advanceTimersByTimeAsync(1000)
-    await flush()
-    const asked = api.getRuntime.mock.calls.length
-    await vi.advanceTimersByTimeAsync(10000)
-    expect(api.getRuntime).toHaveBeenCalledTimes(asked)
-  })
-
-  it('does not offer to remove dsh while a task runs in it, and passes on what else goes', async () => {
-    api.getRuntime.mockResolvedValue(runtime({ installed: true, sessions: 1 }))
-    await mount(RuntimeTab)
-    expect((byTest('dsh-uninstall') as HTMLButtonElement).disabled).toBe(true)
-    cleanup?.()
-
-    api.getRuntime.mockResolvedValue(runtime({ installed: true }))
-    api.uninstallDsh.mockResolvedValue(runtime())
-    await mount(RuntimeTab)
-    await click(byTest('dsh-uninstall'))
-    await click(byTest('dsh-purge')?.querySelector('input') ?? byTest('dsh-purge'))
-    await click(byTest('dsh-uninstall-confirm'))
-    expect(api.uninstallDsh).toHaveBeenCalledWith(true)
-    expect(byTest('dsh-state')?.textContent).toContain(words.runtime.dsh.notInstalled)
   })
 })
 

@@ -98,8 +98,14 @@ LIVE_SESSION_STATUSES: frozenset[str] = frozenset({"idle", "running", "waiting",
 # from another session by copying what was said in it (``forked_from``).
 # "dialogue": a 1-per-session messenger task agent bound to a conversation
 # channel (main dialogue, future messaging channels) via ``channel_bindings``.
+# "outside": one the user began in another program and goes on with here
+# (design ``08``). It is the user's own: a page shows it as any task agent's,
+# and nobody but the user says anything in it. So no work is given to it, no
+# other session reads it or writes to it, it joins no project, and it is not
+# reviewed.
 SESSION_KIND_DIALOGUE = "dialogue"
-SESSION_KINDS: tuple[str, ...] = ("project", "line", "single", "child", "fork", SESSION_KIND_DIALOGUE)
+SESSION_KIND_OUTSIDE = "outside"
+SESSION_KINDS: tuple[str, ...] = ("project", "line", "single", "child", "fork", SESSION_KIND_DIALOGUE, SESSION_KIND_OUTSIDE)
 # The kinds of session whose preset can be changed after they are made
 # (``Ledger.change_preset``): the ones that last and do work of their own.
 # Not a project's leader (whether a session leads or works is not a matter
@@ -115,9 +121,10 @@ PRESET_CHANGERS: tuple[str, ...] = ("user", "session", "host")
 # project, or a dialogue session bound to a channel. Not a task agent another one
 # started (it is over with its part), not a copy (it is the session it was copied
 # from, once more).
-AGENT_KINDS: tuple[str, ...] = ("project", "line", "single", SESSION_KIND_DIALOGUE)
+AGENT_KINDS: tuple[str, ...] = ("project", "line", "single", SESSION_KIND_DIALOGUE, SESSION_KIND_OUTSIDE)
 # Those of them that are shelved for having been out of use for long: a leader
-# and a dialogue session are not.
+# and a dialogue session are not, nor is one of another program, which is there
+# to be gone on with for as long as that program has it.
 # Any of ``AGENT_KINDS`` is dismissed and recalled, a leader as well: its
 # project is then without one until the user recalls it or has another made.
 SHELVED_KINDS: frozenset[str] = frozenset({"line", "single"})
@@ -132,18 +139,20 @@ SHELVED: tuple[str, ...] = ("", "idle", "dismissed")
 AGENT_EVENT_KINDS: tuple[str, ...] = ("duty_changed", "dismissed", "recalled", "model_set", "merged", "level_up", "renamed")
 # Rows of ``events`` that only the journal of a session reads (``nekopower.host.journal``):
 # where a turn and a reply begin, a thought, a question as it is put, a runtime's plan and
-# notices, and that a session changed. Whatever else reads the events of a commission
-# reads them without these (``Ledger.events``, ``_read_latest_tool_calls_conn``), and is
-# handed what it was handed before they were written.
+# notices, and that a session changed; and one that is asked for by name: how much work the
+# commission took so far (``work``), as a runtime tells that says nothing of its requests.
+# Whatever else reads the events of a commission reads them without these (``Ledger.events``,
+# ``_read_latest_tool_calls_conn``), and is handed what it was handed before they were written.
 JOURNAL_ONLY_EVENT_TYPES: tuple[str, ...] = (
     "turn_start", "reply_start", "thinking", "thinking_end", "asked", "plan", "notice", "session_changed",
-    "moved_to_session",
+    "moved_to_session", "work",
 )
 # What only the journal reads of a row others read as well (of a call: what it was on, how its output
 # ends, what of it is kept whole, how much came before a piece). Left out by ``Ledger.events`` likewise.
 JOURNAL_ONLY_PAYLOAD_KEYS: frozenset[str] = frozenset({"_tail", "_full", "_subject", "_detail", "_steps", "_after"})
 # What the rows of a session itself are put under, in place of a commission (``events.commission_id``):
-# that it changed (``session_changed``), and a summary of it made while no commission was under way.
+# that it changed (``session_changed``), a summary of it made while no commission was under way, and
+# how full its context is, as a runtime tells that says nothing of its requests (``context``).
 # No commission has such an id, so nothing that reads by commission comes upon them.
 SESSION_ROWS_PREFIX = "session:"
 # The columns of a session that a page shows of it, one way or another: a change of one of them
@@ -152,6 +161,7 @@ SHOWN_SESSION_COLUMNS: frozenset[str] = frozenset(
     {
         "name", "status", "kind", "project", "workdir", "runtime", "wanted_runtime", "title", "duty", "summary",
         "preset", "model_slot", "model_name", "model_ident", "model_set", "compacted_at", "seat",
+        "account", "partners",
     }
 )
 # The kinds her commissions of a project are worked on in, one after the other.
@@ -168,6 +178,7 @@ PRESET_OF_KIND: dict[str, str] = {
     "child": "worker",
     "fork": "shadow",
     SESSION_KIND_DIALOGUE: "messenger",
+    SESSION_KIND_OUTSIDE: "general",
 }
 # Who wrote a line of a session's card: whoever made the session, the review
 # of a commission worked on in it, the session itself (in a report), or the
@@ -240,8 +251,13 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # 21: a session may be asked to run in one runtime by name; nobody asked that of
 # one of an earlier ledger. 22: a session has how far the user read its journal
 # (``read_cursor``), and a commission may be filed by the user in the agency
-# (source ``console``); nothing of an earlier ledger is rewritten for either.)
-_SCHEMA_VERSION = 22
+# (source ``console``); nothing of an earlier ledger is rewritten for either.
+# 23: a session has the account it works with in a runtime that is given some
+# (``account``), and the other runtimes its task agent may have work done in
+# (``partners``); one of an earlier ledger has neither. 24: the sessions the user has in
+# other programs are listed (``outside_sessions``, ``nekopower.host.outside_records``), and what
+# was read of them is in ``events`` under ``outside:``; nothing of an earlier ledger is rewritten.)
+_SCHEMA_VERSION = 24
 # The first version in which an inbound external message carries its own dispatch
 # state: the messages of a ledger of an earlier one are given theirs from
 # ``dispatch_pending`` and the approval records.
@@ -379,7 +395,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     model_set TEXT NOT NULL DEFAULT '',
     adhoc INTEGER NOT NULL DEFAULT 0,
     wanted_runtime TEXT NOT NULL DEFAULT '',
-    read_cursor INTEGER NOT NULL DEFAULT 0
+    read_cursor INTEGER NOT NULL DEFAULT 0,
+    account TEXT NOT NULL DEFAULT '',
+    partners TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sessions_by_name ON sessions (lanlan_name, name);
 CREATE INDEX IF NOT EXISTS sessions_by_project ON sessions (lanlan_name, project, kind);
@@ -929,6 +947,12 @@ class Session:
     # How far the user read the session's journal: the ``rowid`` of the latest row of
     # ``events`` an entry they saw is as new as. 0 for nothing read.
     read_cursor: int = 0
+    # The account it works with where its runtime is given some, by its id: the one it was
+    # opened with, or before that the one whoever made it named. "" where nobody named one
+    # and it was not opened yet, and for a runtime that is given none.
+    account: str = ""
+    # The other runtimes its task agent may have work done in, as JSON (``partners.py``).
+    partners: str = ""
 
     @property
     def tokens(self) -> int:
@@ -1052,6 +1076,8 @@ _ADDED_SESSION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("adhoc", "INTEGER NOT NULL DEFAULT 0"),
     ("wanted_runtime", "TEXT NOT NULL DEFAULT ''"),
     ("read_cursor", "INTEGER NOT NULL DEFAULT 0"),
+    ("account", "TEXT NOT NULL DEFAULT ''"),
+    ("partners", "TEXT NOT NULL DEFAULT ''"),
 )
 # The columns that say which model a session's task agent is sent to, other than whether it goes free.
 _MODEL_TEXT_COLUMNS: tuple[str, ...] = ("model_slot", "model_name", "model_ident", "model_fallback", "model_tier")
@@ -1718,6 +1744,8 @@ TREE_STATES_LEFT: frozenset[str] = frozenset({"held", "unlanded", "kept"})
 TREE_STATES_WAITING: frozenset[str] = frozenset({"held", "unlanded"})
 # Why a move is refused for that.
 WAITS_IN_TREE_REFUSAL = "its changes wait in a worktree for the user"
+# Why a move meant for one run of a commission is refused once that is not its run (``Ledger.transition``'s ``only_run``).
+ANOTHER_RUN_REFUSAL = "another run of it than the one that was meant"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1965,6 +1993,26 @@ class SchemaLifecycleMixin:
                 # The loop is closed: nobody is there to be told.
                 pass
 
+    def subscribe_moves(self, listener: Callable[[str, Session, Session], None]) -> None:
+        """Call ``listener(commission_id, was, now)`` on the event loop once a commission is on record as another session's.
+
+        ``was`` and ``now`` are the two sessions as they stood then. However it
+        came about (a copy that handed it back, a member merged into another),
+        once for each move, in their order; told as ``subscribe_rows`` tells:
+        after the transaction, before whoever wrote it goes on, and also where
+        they were cancelled meanwhile. What it raises is logged and dropped.
+        (Of ``run`` only: nothing written with ``run_sync`` moves one.)
+        """
+        self._moves_listeners.append(listener)
+
+    def _tell_moved(self, moved: list[tuple[str, Session, Session]]) -> None:
+        for listener in list(self._moves_listeners):
+            for commission_id, was, now in moved:
+                try:
+                    listener(commission_id, was, now)
+                except Exception:  # noqa: BLE001 - a listener must not undo or block a stored move
+                    logger.exception("a listener for moved commissions failed")
+
     def subscribe_notes(self, listener: Callable[[], None]) -> None:
         """Call ``listener()`` on the event loop whenever a note of one session for another is on record, or a time a commission set.
 
@@ -2007,8 +2055,11 @@ class SchemaLifecycleMixin:
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             from nekopower.host.channel_adapter import EXTERNAL_CHANNEL_SCHEMA
             from nekopower.host.governance_schema import GOVERNANCE_SCHEMA
+            from nekopower.host.outside_records import OUTSIDE_SCHEMA
 
-            conn.executescript(_ledger_facade._SCHEMA + _ledger_facade.call_audit.SCHEMA + EXTERNAL_CHANNEL_SCHEMA + GOVERNANCE_SCHEMA)
+            conn.executescript(
+                _ledger_facade._SCHEMA + _ledger_facade.call_audit.SCHEMA + EXTERNAL_CHANNEL_SCHEMA + GOVERNANCE_SCHEMA + OUTSIDE_SCHEMA
+            )
             self._add_columns(conn)
             # Not in the script above: in a ledger of an earlier build the
             # column is only there once it was added.
@@ -2097,6 +2148,7 @@ class SchemaLifecycleMixin:
                              ("cron_jobs", (("revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("schedule_revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("claim_token", "TEXT"))),
+                             ("outside_sessions", (("card_title", "TEXT NOT NULL DEFAULT ''"), ("times", "TEXT NOT NULL DEFAULT '{}'"))),
                              ("channel_policies", (("expand_cross_group", "INTEGER NOT NULL DEFAULT 0"),)),
                              ("channel_messages", (("chat_type", "TEXT NOT NULL DEFAULT 'group'"),
                                                    ("lanlan_name", "TEXT NOT NULL DEFAULT ''"),
@@ -2467,14 +2519,23 @@ class SchemaLifecycleMixin:
                 raise RuntimeError("the ledger is closed")
             conn.execute("BEGIN IMMEDIATE")
             self._wrote_events = False
+            self._moved = []
             try:
                 result = work(conn)
                 conn.execute("COMMIT")
             except BaseException:
                 self._wrote_events = False
+                self._moved = []
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 raise
+            if self._moved:
+                moved, self._moved = self._moved, []
+                try:
+                    loop.call_soon_threadsafe(self._tell_moved, moved)
+                except RuntimeError:
+                    # The loop is closed: nobody is there to be told.
+                    pass
             if self._wrote_events:
                 self._wrote_events = False
                 self._tell_rows_written()
@@ -2483,6 +2544,35 @@ class SchemaLifecycleMixin:
             return result
 
         return await loop.run_in_executor(executor, call)
+
+    async def read(self, work: Callable[[sqlite3.Connection], T]) -> T:
+        """Run ``work(connection)`` on a worker thread, over a connection of its own that only reads.
+
+        For what takes long to add up: the ledger's thread, which every
+        write waits for, goes on meanwhile. ``work`` sees the ledger as it
+        was at one moment. No more than two at a time, and the others
+        wait: the threads are those the rest of the host uses as well.
+        """
+        await self.open()
+        path = self._where()
+
+        def call() -> T:
+            conn = _ledger_facade.sqlite3.connect(
+                str(path), timeout=_ledger_facade._BUSY_TIMEOUT_SECONDS, isolation_level=None
+            )
+            try:
+                conn.row_factory = _ledger_facade.sqlite3.Row
+                conn.execute("PRAGMA query_only=ON")
+                conn.execute("BEGIN")
+                return work(conn)
+            finally:
+                conn.close()
+
+        from utils.asyncio_executor import to_thread_through_cancellation
+
+        async with self._reading:
+            # (Given up on, the thread reads on: its place is taken until it is done.)
+            return await to_thread_through_cancellation(call)
 
     def run_sync(self, work: Callable[[sqlite3.Connection], T]) -> T:
         """Synchronously run ``work(connection)`` on the ledger thread inside one transaction."""

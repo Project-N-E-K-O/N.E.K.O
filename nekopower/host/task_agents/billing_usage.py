@@ -1881,8 +1881,11 @@ class BillingUsageMixin:
         or "messages", "used": seconds or messages, "more": as many again}``,
         or ``{"standing": True}`` before a commission's opening is sent and
         before the first turn of a session it is gone on with: one the user
-        allowed no more is stopped there, and not given a fresh allowance by
-        being opened again or taken up in a session begun anew.
+        allowed no more is stopped there. The answer to that says what the
+        commission took so far (``took``, ``_work_so_far``), so that being
+        opened again, or taken up in a session begun anew, gives it no fresh
+        allowance; and what the user set the two limits to (``limits``),
+        where they did.
         ``{"refused_turns": n, "inputs": the last text it was given}`` asks
         for nothing: it is told that the task agent ended so many turns in a
         row because something was not allowed (``_stuck_over_refusals``).
@@ -1905,12 +1908,14 @@ class BillingUsageMixin:
             return None
         if not await self._hydrate_wind_up_left(commission_id, session):
             return None
+        standing = work.get("standing") is True
         if session.wind_up_left is not None:
             # More was refused: as for each request asked about, so for an opening sent again.
-            return await self._wind_up_step(session, work=True)
-        if work.get("standing") is True:
+            answer = await self._wind_up_step(session, work=True)
+            return {**answer, **await self._work_so_far(commission_id)} if standing and answer and "notice" in answer else answer
+        if standing:
             # Opened, or gone on with in a session begun anew: nothing was refused of it.
-            return {"allow": True}
+            return {"allow": True, **await self._work_so_far(commission_id)}
         turns = work.get("refused_turns")
         if isinstance(turns, int) and not isinstance(turns, bool) and turns > 0:
             return await self._stuck_over_refusals(session, turns, work.get("inputs"))
@@ -1949,6 +1954,27 @@ class BillingUsageMixin:
         if not self._is_live_session(commission_id, session):
             return {"stop": True}
         return {"notice": TASK_AGENT_WORK_WIND_UP}
+
+    async def _work_so_far(self, commission_id: str) -> dict[str, Any]:
+        """Return what a runtime that measures the work of a commission goes on from: ``took`` and ``limits``, each where there is any.
+
+        ``took`` is the commission's latest ``work`` row: what its runtime
+        said last that it took in all, in whichever session. A ledger that
+        cannot be read raises: nothing is sent then (``AcpRuntime._standing``).
+        """
+        took = await self._ledger.last_event_of(commission_id, "work")
+        limits = await self._work_limits()
+        return {**({"took": took} if took else {}), **({"limits": limits} if limits else {})}
+
+    async def _work_limits(self) -> dict[str, int]:
+        """Return the limits of time and messages the user set, by name; what is not among them is the default."""
+        if self.work_limits_of is None:
+            return {}
+        try:
+            return await self.work_limits_of()
+        except Exception:  # noqa: BLE001 - the defaults hold, as with nothing set
+            logger.warning("reading the limits of time and messages the user set failed", exc_info=True)
+            return {}
 
     async def _stuck_over_refusals(self, session: _Session, turns: int, inputs: Any) -> dict[str, Any]:
         """Put a commission down as stuck whose task agent ended ``turns`` turns in a row over something not allowed.

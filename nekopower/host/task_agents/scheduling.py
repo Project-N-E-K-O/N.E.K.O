@@ -41,6 +41,7 @@ from nekopower.host import call_audit
 from nekopower.host.ledger import (
     ACTIVE_STATUSES,
     ENDED_STATUSES,
+    SESSION_KIND_OUTSIDE,
     Commission,
     Session,
 )
@@ -50,6 +51,7 @@ from nekopower.host.permissions import (
     SessionActionScope,
 )
 from nekopower.host.runtimes import (
+    ACCOUNT_REFUSALS,
     RUNTIME_BUILTIN,
     RUNTIME_REFUSALS,
     Destination,
@@ -57,6 +59,7 @@ from nekopower.host.runtimes import (
     unfit_for,
 )
 from nekopower.host.tree_work import PullRequestUnderReview
+from nekopower.runtime_drivers import AccountRefused, accounts_of
 from .lifecycle import (
     ActiveSetFence,
     CleanupScope,
@@ -80,7 +83,7 @@ from .types import (
     _LeaderAsk,
     _Session,
     _carried_on,
-    _withdraw,
+    _not_sent,
     _Handed,
     _Unsaid,
     _Found,
@@ -729,7 +732,7 @@ class SchedulingMixin:
                 raise
             except Exception:  # noqa: BLE001 - not told: held to the rule
                 changes = True
-        if changes and await self._works_in_tree(member):
+        if changes and ((kept is not member and kept.seat == "tree") or await self._works_in_tree(member)):
             # It changes files in a git worktree of its own, and so does a task agent it
             # started: neither waits for whoever works in the project's directory, nor is
             # waited for there. (Known of where it works, not guessed: taken off at work too.)
@@ -948,9 +951,12 @@ class SchedulingMixin:
             # A preset without memory is told nothing that was noted before:
             # it works with what it is handed. The user's rules it is told
             # like any other; they are no memory, and it may run commands.
-            brief, loaded_space_fp = await self._space_brief_with_fingerprint(
-                commission, receiving, rules_only=not template.remembers
-            )
+            brief: str | None = ""
+            loaded_space_fp = None
+            if not spec.resume_only:
+                brief, loaded_space_fp = await self._space_brief_with_fingerprint(
+                    commission, receiving, rules_only=not template.remembers
+                )
             if self._closed or self._sessions.get(commission_id) is not session:
                 if outcome is not None and (self._closed or unwanted()):
                     outcome[:] = ["unwanted"]
@@ -984,7 +990,12 @@ class SchedulingMixin:
                 else:
                     self._discard(commission_id)
                 return False
-            if brief is None:
+            if spec.resume_only:
+                # One the user began in another program is told what the user says, and no word of the host's: not the
+                # user's rules for the task agents here either.
+                brief_loaded = False
+                spec = spec.model_copy(update={"space_brief_tokens": 0})
+            elif brief is None:
                 brief_loaded = False
                 loaded_space_fp = None
                 spec = spec.model_copy(update={"workspace_brief_unavailable": True, "space_brief_tokens": 0})
@@ -1018,7 +1029,7 @@ class SchedulingMixin:
                 # taken in before ``start`` returns. Marked ahead of that, or it counts
                 # as the first provider output, and as the end of the commission.
                 session.refused_runtime = driver.name
-                if where.by == "asked":
+                if where.by == "asked" or (where.by == "owner" and account):
                     refusal = session.start_refusal = asyncio.get_running_loop().create_future()
             await runtime.start(spec)
             if driver is not None and not driver.opened(runtime, session.session_id):
@@ -1119,6 +1130,12 @@ class SchedulingMixin:
             # What the session may do and is told of its role. One whose
             # preset cannot be used fails here, with the reason.
             template = await self._template_of(kept)
+            chosen = await self._chosen(commission.id) if commission.parent_id is not None else {}
+            session.asked_in, session.started_by = chosen.get("partner") is True, kept.parent_id or ""
+            if session.asked_in and chosen.get("seat") != "tree":
+                # Asked in to read, where whoever asked works itself: held to that whatever
+                # the user's own template of its preset allows (``partner_work.py``).
+                template = template.that_reads()
             # What this start opens it as is the preset read here, whatever it is changed to
             # while the start is under way: the runtime is told (``head_of``), and puts the head
             # of its requests together anew where the one it kept was made for another. Where
@@ -1230,8 +1247,13 @@ class SchedulingMixin:
             # whether the runtime counts the requests of a preset that may make only so
             # many, and takes the model of one that has its own.
             where = await self._destination_of(commission, kept, template, begun_in)
+            outside = kept.kind == SESSION_KIND_OUTSIDE
+            if outside and self.outside_ready is not None:
+                # What was said there meanwhile comes before what is done in it now.
+                await self.outside_ready(kept.id)
             capabilities = self._runtimes.capabilities(where.name)
-            if where.by == "owner":
+            # A partner is asked in for what it is: the model its preset or its starter has is none of its (``partner_work.py``).
+            if where.by == "owner" or session.asked_in or outside:
                 if not choice.agent and not capabilities.per_session_model:
                     # It goes on where it was begun, with the model that runtime has.
                     choice = await self.role_models.agent()
@@ -1240,7 +1262,7 @@ class SchedulingMixin:
                         raise RuntimeError("no model is configured for task agents")
                     # On record as what it is sent to, for whoever reads it.
                     await self._keep_model(kept, choice, True)
-            else:
+            if where.by != "owner" and not outside:
                 unfit = unfit_for(capabilities, template, own_model=not choice.agent)
                 if unfit is not None and where.by != "asked":
                     # Nobody meant that runtime for it, and it belongs in the built-in one.
@@ -1269,6 +1291,7 @@ class SchedulingMixin:
             # Uninstall/replace must see this commission before pre-compaction or gateway setup yields.
             session.runtime, session.runtime_name = runtime, runtime_name
             driver = self._runtimes.driver_for(runtime_name)
+            account = await self._account_for(kept, runtime_name, begun_in)
             if self._on_own_account(runtime_name):
                 # It works on the user's own account there, and not with the model above:
                 # nothing it does goes against the free daily quota.
@@ -1439,13 +1462,17 @@ class SchedulingMixin:
             # Only whose it is on record must not be written over: ``note_project`` below.)
             # A blocked or failed commission must be working again before its
             # opening brief can reserve a call against the new run.
+            partners = await self._partners_for(commission, kept, template, opened=opened)
+
             async def spec_for(name: str) -> Any:
                 # A runtime its sessions cannot be handed the gateway in is not handed it,
                 # nor told of it: the built-in one that takes over from such a runtime is.
                 return await self._spec(
                     commission, kept, model, workdir=workdir, session_dir=session_path,
                     gateway=gateway_spec if self._runtimes.capabilities(name).gateway else None,
-                    template=template, head_of=now_as,
+                    template=template, head_of=now_as, account=account if name == runtime_name else "",
+                    partners=tuple(partner.runtime for partner in self._partners_in(partners, name)) if self._by_tool(name) else (),
+                    starts_task_agents=not self._by_tool(name),
                 )
 
             spec = await spec_for(runtime_name)
@@ -1474,6 +1501,7 @@ class SchedulingMixin:
             await self._ledger.update_session(
                 session.session_id,
                 runtime=runtime_name,
+                account=account,
                 # (Where the session works, not the worktree this commission has.)
                 workdir=home,
                 session_dir=session_path,
@@ -1518,9 +1546,15 @@ class SchedulingMixin:
                 # The runtime was made ready and still opened no session. It
                 # says why in an event, which came or is on its way.
                 if refusal is not None:
-                    # It was asked for by name: nothing else takes its place.
-                    raise RuntimeUnavailable(
-                        where.name, await self._said_of_refused_start(where.name, refusal), "runtime_not_started"
+                    refused = await self._said_of_refused_start(where.name, refusal)
+                    code = getattr(refused, "code", None)
+                    if where.by == "asked" or code in ACCOUNT_REFUSALS:
+                        # It was asked for by name, or holds what was said and lacks only the
+                        # account to go on with it: nothing else takes its place.
+                        raise RuntimeUnavailable(where.name, refused, code or "runtime_not_started")
+                    await self._ledger.append_event(
+                        commission.id, "runtime_fallback",
+                        {"wanted": where.name, "runtime": self._runtimes.fallback_name, "reason": str(refused)},
                     )
                 # The reason is recorded there (``_on_error``). The runtime
                 # does not hold the commission, so the built-in one takes it
@@ -1532,9 +1566,12 @@ class SchedulingMixin:
                 session.runtime, session.runtime_name = runtime, runtime_name
                 session.free, session.fallback_free = model_keys
                 await self._ledger.update(commission.id, runtime=runtime_name)
-                await self._ledger.update_session(session.session_id, runtime=runtime_name)
+                account = ""
+                await self._ledger.update_session(session.session_id, runtime=runtime_name, account="")
                 if gateway_spec is not None and spec.gateway is None:
                     spec = await spec_for(runtime_name)
+                elif spec.account:
+                    spec = spec.model_copy(update={"account": ""})
                 if not await open_if_authorized(runtime, spec):
                     return False
             if driver is not None and begun_in == runtime_name and not (
@@ -1649,15 +1686,23 @@ class SchedulingMixin:
             )
             back_at_it = await worded(cleared=False, back=True) if opened and not at_it else onward
 
+            theirs = await self._outside_of(kept) is not None
+
             def first_message(runtime_name: str) -> tuple[list[str], bool]:
                 here = begun_in == runtime_name
                 opens = opens_in(runtime_name)
+                if theirs:
+                    # A session the user began in another program: it is told what the user says, and no word of the host's.
+                    words = [commission.user_text or commission.dispatch_text] if opens else []
+                    return [*words, *carried, *([prompt] if prompt is not None else []), *notes], opens
                 # Which runtime it is decides the wording, as it decides
                 # whether it is said: a commission that follows another up
                 # in a session that began in dsh and is taken by the
                 # built-in runtime finds nothing "above", and is told what
                 # came of the other instead.
                 said = anew if not here else back_at_it if opened else onward
+                asks_in = self._partners_said(partners, runtime_name)
+                session.partners_told = tuple(item.runtime for item in self._partners_in(partners, runtime_name))
                 parts = [
                     *preset_notes(
                         told_as, now_as, template,
@@ -1667,6 +1712,7 @@ class SchedulingMixin:
                         above=here and not session.cleared_before, opens=opens,
                     ),
                     *(took_over if opens else []),
+                    *([asks_in] if opens and asks_in else []),
                     *([said] if opens else []), *carried,
                     *([prompt] if prompt is not None else []),
                 ]
@@ -1825,17 +1871,26 @@ class SchedulingMixin:
                 break
             session.ready = True
             # What was passed on while the session was being set up. Like the
-            # prompt, it is the user's until the run is seen at work.
-            for note in self._notes.pop(commission.id, []):
-                session.carried.append(note)
+            # prompt, it is the user's until the session took it.
+            notes = self._notes.pop(commission.id, [])
+            for index, note in enumerate(notes):
                 note_human = not isinstance(note, (_Handed, _Unsaid, _Found, _NonHumanNote, self._TaintedNote))
-                if not await self._send_text(runtime, session, "steer", note, human=note_human):
-                    await self._wake_working(
+                try:
+                    if not await self._send_text(
+                        runtime, session, "steer", note, human=note_human, keep=True
+                    ) and not await self._wake_working(
                         commission.id,
                         note,
                         reason="its idle session was closed; a queued note takes it up again",
                         human=note_human,
-                    )
+                    ):
+                        # Its session is over, or waits for the user: so does what follows.
+                        self._keep_rest(session, notes[index:])
+                        break
+                except Exception:
+                    # Kept with those that went out before it (``_keep_unsent``), after them.
+                    self._notes[commission.id] = [*notes[index:], *self._notes.get(commission.id, [])]
+                    raise
             return True
         except asyncio.CancelledError:
             if outcome is not None and outcome != ["prompted"] and (self._closed or unwanted()):
@@ -1923,6 +1978,35 @@ class SchedulingMixin:
         self._runtimes.refused(runtime_name, reason)
         return reason
 
+    async def _account_for(self, kept: Session, runtime_name: str, begun_in: str | None) -> str:
+        """Return the account a session works with in a runtime, by its id; "" for a runtime that is given none.
+
+        The one it worked with, or was made for; for any other the one used
+        last there. It does not go over to another by itself: raises
+        ``RuntimeUnavailable`` (``account_gone``) where the one it is to
+        work with was removed.
+        """
+        driver = self._runtimes.driver_for(runtime_name)
+        accounts = accounts_of(driver) if driver is not None else None
+        if accounts is None:
+            return ""
+        # (An account is one of the runtime it was kept with: another has none of that id.)
+        wanted = kept.account if runtime_name == (kept.runtime or kept.wanted_runtime) else ""
+        if not wanted and begun_in == runtime_name:
+            # Begun there before accounts were kept.
+            return "own"
+        try:
+            if not wanted:
+                return await accounts.default(runtime_name)
+            await accounts.account(runtime_name, wanted)
+        except AccountRefused as exc:
+            if exc.code == "no_account":
+                raise RuntimeUnavailable(
+                    runtime_name, "the account it works with was removed", "account_gone", {"account": wanted},
+                ) from exc
+            raise RuntimeUnavailable(runtime_name, "the accounts registered for it cannot be read") from exc
+        return wanted
+
     async def _model_of(self, config: dict[str, Any], *, resolve_fallback: bool = True) -> Any:
         """Return the ``ModelConfig`` a session is opened with, from the model as it is configured.
 
@@ -1982,7 +2066,8 @@ class SchedulingMixin:
 
     async def _spec(
         self, commission: Commission, kept: Session, model: Any, *, workdir: str, session_dir: str, gateway: Any,
-        idle_compaction: bool = False, template: Any = None, head_of: str = "",
+        idle_compaction: bool = False, template: Any = None, head_of: str = "", account: str = "",
+        partners: tuple[str, ...] = (), starts_task_agents: bool = True,
     ) -> Any:
         """Return what a runtime is given to open a session with, for the commission that is worked on in it.
 
@@ -1994,6 +2079,10 @@ class SchedulingMixin:
         where the system prompt and the tool definitions the runtime kept
         were put together for another, it puts them together anew. Left
         out for a copy, which is opened with what it was copied with.
+
+        ``partners`` are those it asks in with tools of the host's
+        (``partner_work.py``); ``starts_task_agents`` whether its runtime
+        gives it the tool that starts task agents.
 
         ``kept`` is the session as the ledger has it. One that was made
         from another by copying what was said in it is opened without the
@@ -2026,6 +2115,12 @@ class SchedulingMixin:
         if template is None:
             template = await self._template_of(kept)
         withheld.update(template.withheld())
+        theirs = await self._outside_of(kept)
+        if theirs is not None:
+            from nekopower.acp.driver import OFFERED_TOOLS
+
+            # A session of the user's own in another program: it gets none of the host's tools.
+            withheld.update(OFFERED_TOOLS)
         task_board_path: str | None = None
         task_owner: str | None = None
         if commission.parent_id is not None:
@@ -2069,7 +2164,8 @@ class SchedulingMixin:
         if template.max_requests is not None:
             most.append(template.max_requests)
         limits = RuntimeLimits(max_turns=min(most)) if most else RuntimeLimits()
-        roster = await self._roster(commission, kept, template)
+        # (A runtime whose sessions are not given the tool for it is not told what to start with it.)
+        roster = await self._roster(commission, kept, template) if starts_task_agents else ()
         instructions = self._base_instructions(
             commission, with_gateway=gateway is not None, template=template, roster=roster
         )
@@ -2084,9 +2180,12 @@ class SchedulingMixin:
             session_id=kept.id,
             workdir=workdir,
             session_dir=session_dir,
+            account=account,
+            resume_only=theirs.foreign_id if theirs is not None else "",
+            partners=list(partners) if theirs is None else [],
             model=model,
-            instructions=instructions,
-            instructions_encoded=bool(instructions),
+            instructions=instructions if theirs is None else None,
+            instructions_encoded=bool(instructions) and theirs is None,
             idle_compaction=idle_compaction,
             head_of="" if kept.kind == "fork" else head_of,
             top_level=commission.parent_id is None,
@@ -2100,7 +2199,20 @@ class SchedulingMixin:
             task_owner=task_owner,
             space_root=space_root,
             cache_supported=cache_supported,
+            commission_id=commission.id,
         )
+
+    async def _outside_of(self, kept: Session) -> Any:
+        """Return the session of another program this one goes on in (``outside_records.Outside``), or None."""
+        if kept.kind != SESSION_KIND_OUTSIDE:
+            return None
+        from nekopower.host.outside_records import OutsideRecords
+
+        theirs = await OutsideRecords(self._ledger).get(kept.id)
+        if theirs is None:
+            # Never as if it were one of the host's own: that would begin another in its place.
+            raise RuntimeUnavailable(kept.wanted_runtime or "", "nothing is on record of the session it goes on in", "outside_gone")
+        return theirs
 
     async def _leader_has_active_team(self, commission_id: str, leader_board_path: str) -> bool:
         """Return whether any active child task agent (including resumable ``blocked`` children) shares ``leader_board_path``."""
@@ -2390,6 +2502,7 @@ class SchedulingMixin:
         opening: bool = False,
         wakes: Iterable[int] | None = None,
         human: bool | None = None,
+        keep: bool = False,
     ) -> bool:
         """Send and count the text; return False when an answer needs routing to the current run.
 
@@ -2411,9 +2524,30 @@ class SchedulingMixin:
         other for the user's. The runtime is told only where it is not: a note
         carries nobody's permissions, and the run it starts is not one
         the user spoke in.
+
+        ``keep`` says that the text is told with the next start where the
+        run fails before the session took it (``_keep_unsent``): for one
+        that nothing else would tell again. (What wake requests brought is
+        put back by itself.)
         """
         if human is None:
             human = not isinstance(text, (_Handed, _Unsaid, _Found, _NonHumanNote))
+        kept = None if not keep or isinstance(text, _Handed) else text
+        return await self._send_kept(runtime, session, command, text, kept, opening=opening, wakes=wakes, human=human)
+
+    async def _send_kept(
+        self,
+        runtime: Any,
+        session: _Session,
+        command: str,
+        text: str,
+        kept: str | None,
+        *,
+        opening: bool,
+        wakes: Iterable[int] | None,
+        human: bool,
+    ) -> bool:
+        """``_send_text``, with ``kept`` for what is told again should this not get through (None: nothing)."""
         if isinstance(text, _Unsaid):
             live = self._permissions.current_run(session.commission_id)
             async with self._answer_delivery(session, [text]) as render:
@@ -2421,7 +2555,8 @@ class SchedulingMixin:
                     live() and self._sessions.get(session.commission_id) is session and not session.closing
                     and (session.stands is None or session.stands.status not in ENDED_STATUSES)
                 ):
-                    return await self._send_text(runtime, session, command, render([text], steer=command == "steer"), opening=opening, wakes=wakes, human=False)
+                    said = render([text], steer=command == "steer")
+                    return await self._send_kept(runtime, session, command, said, kept, opening=opening, wakes=wakes, human=False)
             return False
         said = {} if human else {"human": False}
         riding = list(wakes if wakes is not None else getattr(text, "wakes", ()))
@@ -2430,6 +2565,11 @@ class SchedulingMixin:
         session.serial += 1
         serial = session.serial
         session.numbered[serial] = number
+        if kept is not None:
+            if isinstance(kept, _Unsaid):
+                # An answer that was refused is sent anew by itself: it is told again for this time alone.
+                session.refused_to_tell = [said for said in session.refused_to_tell if said[1] is not kept]
+            session.to_tell[number] = (serial, kept)
         if riding:
             session.handed[number] = riding
         if isinstance(text, self._TaintedNote):
@@ -2453,7 +2593,7 @@ class SchedulingMixin:
             failed = session.answer_receipts.pop(failed_num, None)
             if failed_num is not None:
                 self._withdraw_pending_space(session.commission_id, failed_num)
-            _withdraw(session, serial)
+            _not_sent(session, serial)
             if opening:
                 session.opening_sent = False
             if woke:
@@ -2463,11 +2603,21 @@ class SchedulingMixin:
             raise
         return True
 
-    def _keep_unsent(self, session: _Session) -> None:
-        """Keep what the user said that a failed start did not get into the session, for the next start.
+    def _keep_rest(self, session: _Session, rest: list[str]) -> None:
+        """Keep what a start could not pass on to its session, the first of it having been turned away."""
+        commission_id = session.commission_id
+        if self._sessions.get(commission_id) is session and not session.closing:
+            # Open yet, at a question of its own: it waits there, as what comes to such a one does (``tell``).
+            self._notes[commission_id] = [*rest, *self._notes.get(commission_id, [])]
+        elif session.stands is None or session.stands.status not in ("done", "cancelled"):
+            self._keep_for_next(commission_id, rest)
 
-        What this start was to send, then what was passed on since, in the
-        order it came: the next start sends it ahead of what it is given.
+    def _keep_unsent(self, session: _Session) -> None:
+        """Keep what was said and did not get into the session before it failed, for the next start.
+
+        What this start was to send, then what was said to the session
+        since and it did not take, then what still waited, in the order it
+        came: the next start sends it ahead of what it is given.
         Called once the failure is written, so what came meanwhile is kept too.
         A session closed by a stop keeps nothing: its commission is over.
 
@@ -2479,20 +2629,31 @@ class SchedulingMixin:
         that is another commission's by then.
         """
         commission_id = session.commission_id
+        told = [text for _serial, text in sorted([*session.refused_to_tell, *session.to_tell.values()], key=lambda said: said[0])]
+        session.to_tell, session.refused_to_tell = {}, []
         if session.closing and not session.keep_notes:
             session.carried = []
             return
         session.keep_notes = True
-        unsent = [*session.carried, *self._notes.pop(commission_id, [])]
+        # What waits for one that is on its way back already goes with that, after the words that took it up.
+        waits = [] if commission_id in self._queue or commission_id in self._requeueing else self._notes.pop(commission_id, [])
+        unsent = [*session.carried, *told, *waits]
         session.carried = []
+        self._keep_for_next(commission_id, unsent)
+
+    def _keep_for_next(self, commission_id: str, unsent: list[str]) -> None:
+        """Keep texts for the next start of a commission, after those kept before (``_keep_unsent``)."""
         kept = [text for text in unsent if not isinstance(text, _Handed)]
         if len(kept) != len(unsent) and not self._closed:
             # Looked up in the ledger, and not put back from what the text
             # names: one that was put back already (the session refused it)
             # may be on its way to another commission by now.
             self._spawn(self._return_untaken(commission_id, self._ledger.fired_mark()))
+        # An answer that was refused may have been kept already, and was sent anew since.
+        before = self._carried.get(commission_id, [])
+        kept = [text for text in kept if not (isinstance(text, _Unsaid) and any(text is said for said in before))]
         if kept:
-            self._carried[commission_id] = [*self._carried.get(commission_id, []), *kept]
+            self._carried[commission_id] = [*before, *kept]
 
     def _cancel_control_calls(self, commission_id: str) -> None:
         session = self._sessions.get(commission_id)
@@ -2659,6 +2820,10 @@ class SchedulingMixin:
                 # The checks it did not take up are for nobody now. (One blocked or failed may be
                 # taken up again when the user says more: its checks are kept for that.)
                 desk.forget(commission.id)
+            # Over with what came from outside sent to its session, and no word yet of whether it took
+            # that (some say so only as the turn ends, and report that they are done in the midst of it):
+            # it may be in its conversation, which other work goes on in.
+            self._commit_pending_input_taint(commission.id, None)
             cleanup_commission_state(self, commission.id, CleanupScope.COMMISSION_TERMINAL)
             self._prune_terminal_session_of(commission.id, commission.session_id)
         if (

@@ -2283,6 +2283,11 @@ are carried out is in hand from the next reply on, since the calls after it
 in the same reply were written before the group could be read. A client that
 names no reply has a group in hand as soon as it is handed over."""
 
+GATEWAY_CALL_ID_META_KEY = "nekopower/toolCall"
+"""Where a task agent's runtime names the tool call a ``tools/call`` carries
+out, under its ``_meta``: what the call starts goes on record with it. A
+client that names none starts it all the same."""
+
 GATEWAY_TOOL_GROUP_MAX_TOKENS = 2000
 """Token budget for loading one built-in tool group through ``capability_search``."""
 
@@ -2826,6 +2831,10 @@ once it is done. For a kind whose catalog record gives no number of its own
 (``Kind.tool_call_seconds``): agents give such a call up after a minute or
 so, and the answer has to be in before."""
 
+ACP_SAID_BEFORE_ERROR_MAX_TOKENS = 200
+"""Token budget for what an agent said of a turn that failed, where the error
+it answered with says nothing itself: it goes with the reason on record."""
+
 ACP_WORK_LIMIT_SECONDS = 4 * 3600
 """How long one commission may be at work in an agent that does not report
 what its model requests used, before the user is asked whether it is to go
@@ -2840,6 +2849,17 @@ ACP_WORK_LIMIT_MESSAGES = 60
 before the user is asked whether it is to go on; see the limit above. 0 sets
 no limit."""
 
+ACP_WORK_LIMIT_SECONDS_BOUNDS = (30 * 60, 40 * 3600)
+"""The least and the most the user can set the first of the two limits to."""
+
+ACP_WORK_LIMIT_MESSAGES_BOUNDS = (10, 600)
+"""The same of the second."""
+
+PARTNER_NOTE_MAX_TOKENS = 160
+"""How much of the line the user wrote of a partner is told to the task
+agent that may ask it in (``nekopower/host/partners.py``); the page takes at
+most 120 characters."""
+
 ACP_WORK_WIND_UP_SECONDS = 600.0
 """How long a commission the user allowed no more has to hand over what it
 has, in the one turn it is given for that, before it is stopped."""
@@ -2849,6 +2869,19 @@ ACP_REFUSED_TURNS_LIMIT = 3
 asked for was not allowed its commission is put down as stuck, and the user
 told so. After each one before that it is told to go on without it
 (``ACP_NOT_ALLOWED_GO_ON``). Counted anew from whatever the host sends it."""
+
+# The sessions the user has in other programs (docs/design/nekopower-agency/08-outside-sessions.md).
+# How long the list of them is taken as it is, in seconds, before looking at it asks the programs anew.
+OUTSIDE_LIST_SECONDS = 600.0
+# How many days back it goes, and how many it asks one account of one program for, unless the user asks for more.
+OUTSIDE_LIST_DAYS = 30
+OUTSIDE_LIST_MAX = 500
+# How often one that a page shows is looked at for something new, in seconds.
+OUTSIDE_FOLLOW_SECONDS = 5.0
+# The most rows of one session that are kept: the latest of a longer one.
+OUTSIDE_ROWS_MAX = 20_000
+# For how many days what was read of one is kept after it was last looked at.
+OUTSIDE_KEPT_DAYS = 30
 
 # ---------------------------------------------------------------------------
 # Task-agent media artifacts (inline delivery & image-gen plugin contract)

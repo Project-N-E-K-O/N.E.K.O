@@ -5,7 +5,7 @@ with the standard library only, and is switched by its environment to take
 the shapes the agents of the catalog take (design ``02``, section 12):
 
 * ``FAKE_ACP_HOME`` (required): where it keeps what it was asked
-  (``fake-record.jsonl``) and the sessions it has (``fake-sessions.json``),
+  (``fake-record.jsonl``) and the sessions it has (``fake-sessions``),
   so that another process can take them up.
 * ``FAKE_ACP_VERSION``: the protocol version it answers with (default 1).
 * ``FAKE_ACP_SESSIONS``: the session capabilities it declares, of
@@ -22,6 +22,10 @@ the shapes the agents of the catalog take (design ``02``, section 12):
 * ``FAKE_ACP_MODES``: the modes it has, the one it starts in first.
 * ``FAKE_ACP_REFUSED_ENDS=1``: it ends its turn as ``cancelled`` once a call is refused.
 * ``FAKE_ACP_AUTH=required``: every ``session/new`` fails as not signed in.
+* ``FAKE_ACP_ACCOUNT``: a directory it keeps a sign-in in: ``who.json`` is
+  what it answers when asked who is signed in (nobody, without that file),
+  ``quota.json`` what is left. Without the variable it knows neither question.
+  With ``late`` there, it answers that it does not know who is signed in, and tells it a moment later.
 * ``FAKE_ACP_STEPS``: the steps (a JSON list, as below) of a prompt that has none.
 * ``FAKE_ACP_ECHO_SECONDS``: how long a prompt without steps takes.
 * ``FAKE_ACP_FAIL_FIRST=1``: the first prompt without steps it is sent
@@ -30,6 +34,9 @@ the shapes the agents of the catalog take (design ``02``, section 12):
 * ``FAKE_ACP_CANCEL_ERROR=1``: a turn it is told to stop ends in an error, not ``cancelled``.
 * ``FAKE_ACP_BEGINS_WITH=<file>``: a turn begins once that file is there (a minute at most); one
   stopped before that is answered ``cancelled`` like any other.
+* ``FAKE_ACP_REFUSES=<words>``: the first prompt with these words is answered with an error, without a
+  word of it; with ``FAKE_ACP_REFUSES_ONCE_IN=<file>`` once that file is there (a minute at most), and
+  with ``FAKE_ACP_REFUSES_SAYING=<text>`` it says that as a reply first, as Codex and Claude Code do.
 * ``FAKE_ACP_EXIT_SECONDS``: how long it takes to exit once its input ends.
 * ``FAKE_ACP_CLOSE_FAILS=1``: ``session/close`` fails, and the session stays.
 * ``FAKE_ACP_CLOSE_SECONDS``: how long ``session/close`` takes to answer; the session stays till then.
@@ -58,6 +65,9 @@ with ``!`` is a step, carried out in order::
     !until <file>            wait until that file is there (a minute at most); a cancel ends it
     !stop                    it ends the turn as ``cancelled``, though nobody told it to
     !fail <message>          the prompt fails with that message
+    !write <name> <text>     it writes a file in the directory its session works in, asking first (a call of kind ``edit``)
+    !error <json>            it fails with that error: ``{"code", "message", "data"}``
+    !quota <json>            it tells what is left of its account's quota, unasked
     !crash                   the process exits at once
 
 A prompt without steps is answered with ``echo: <the prompt>``.
@@ -65,6 +75,7 @@ A prompt without steps is answered with ``echo: <the prompt>``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -74,12 +85,14 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 HOME = Path(os.environ["FAKE_ACP_HOME"])
 RECORD = HOME / "fake-record.jsonl"
-KNOWN = HOME / "fake-sessions.json"
+# A file for each: several of these may be up at once, and each writes only what it has itself.
+KNOWN = HOME / "fake-sessions"
 
 _write_lock = threading.Lock()
 _record_lock = threading.Lock()
@@ -90,8 +103,32 @@ _sessions: dict[str, dict[str, Any]] = {}
 _DEFAULT_OPTIONS = "allow_once=fake-yes,allow_always=fake-forever,reject_once=fake-no,reject_always=fake-never"
 
 
+@contextlib.contextmanager
+def _alone() -> Iterator[None]:
+    """Hold the record against the other processes that note in it: on Windows two that append at once write over each other.
+
+    The system lets go of it for one that is killed meanwhile.
+    """
+    with RECORD.with_suffix(".lock").open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            while True:
+                handle.seek(0)
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.002)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def record(kind: str, **fields: Any) -> None:
-    with _record_lock:
+    with _record_lock, _alone():
         with RECORD.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps({"kind": kind, "pid": os.getpid(), **fields}, ensure_ascii=False) + "\n")
 
@@ -119,20 +156,22 @@ def update(session_id: str, body: dict[str, Any]) -> None:
 
 
 def known_sessions() -> dict[str, Any]:
-    try:
-        return json.loads(KNOWN.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    known: dict[str, Any] = {}
+    for file in sorted(KNOWN.glob("*.json")):
+        try:
+            known[file.stem] = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+    return known
 
 
 def remember(session_id: str, cwd: str, said: list[str] | None = None) -> None:
-    sessions = known_sessions()
-    entry = sessions.get(session_id) or {"said": []}
+    entry = known_sessions().get(session_id) or {"said": []}
     entry["cwd"] = cwd
     if said:
         entry["said"] = [*entry.get("said", []), *said]
-    sessions[session_id] = entry
-    KNOWN.write_text(json.dumps(sessions), encoding="utf-8")
+    KNOWN.mkdir(exist_ok=True)
+    (KNOWN / f"{session_id}.json").write_text(json.dumps(entry), encoding="utf-8")
 
 
 def options() -> list[dict[str, Any]]:
@@ -153,10 +192,11 @@ def modes() -> list[str]:
 
 
 class RpcError(Exception):
-    def __init__(self, code: int, message: str) -> None:
+    def __init__(self, code: int, message: str, data: Any = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.data = data
 
 
 class Service:
@@ -248,6 +288,16 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
     cancel.clear()
     steps = [line[1:].strip() for line in text.splitlines() if line.startswith("!")]
     steps = steps or json.loads(os.environ.get("FAKE_ACP_STEPS") or "[]")
+    refuses, refused = os.environ.get("FAKE_ACP_REFUSES"), HOME / "fake-refused"
+    if refuses and refuses in text and not refused.exists():
+        refused.touch()
+        once_in, deadline = os.environ.get("FAKE_ACP_REFUSES_ONCE_IN"), time.monotonic() + 60
+        while once_in and not Path(once_in).exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        saying = os.environ.get("FAKE_ACP_REFUSES_SAYING")
+        if saying:
+            update(session_id, {"sessionUpdate": "agent_message_chunk", "messageId": uuid.uuid4().hex, "content": {"type": "text", "text": saying}})
+        raise RpcError(-32603, "Internal error: the service is busy")
     begins_with = os.environ.get("FAKE_ACP_BEGINS_WITH")
     deadline = time.monotonic() + 60
     while begins_with and not Path(begins_with).exists() and time.monotonic() < deadline:
@@ -331,7 +381,8 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
             tool, _, raw = rest.partition(" ")
             arguments = json.loads(raw or "{}")
             call_id = f"call-{session_id[:4]}-{number}"
-            update(session_id, {"sessionUpdate": "tool_call", "toolCallId": call_id, "title": f"host: {tool}", "kind": "other", "status": "in_progress"})
+            update(session_id, {"sessionUpdate": "tool_call", "toolCallId": call_id, "title": f"host: {tool}", "name": f"mcp__host__{tool}",
+                                "kind": "other", "rawInput": arguments, "status": "in_progress"})
             service = session["services"].get("host")
             try:
                 if service is None:
@@ -357,6 +408,22 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
                 record("host-call", session=session_id, tool=tool, failed=bool(result.get("isError")), text=body)
 
             threading.Thread(target=call_in_background, daemon=True).start()
+        elif verb == "write":
+            name, _, text_of_file = rest.partition(" ")
+            path = Path(session["cwd"]) / name
+            call = {"toolCallId": f"call-{session_id[:4]}-{number}", "title": f"Write {name}", "kind": "edit", "status": "pending",
+                    "locations": [{"path": str(path)}], "rawInput": {"file_path": str(path), "content": text_of_file}}
+            update(session_id, {"sessionUpdate": "tool_call", **call})
+            outcome = asked(session_id, call)
+            record("write", session=session_id, path=str(path), outcome=outcome)
+            if outcome == "allow_once":
+                path.write_text(text_of_file, encoding="utf-8")
+            update(session_id, {"sessionUpdate": "tool_call_update", "toolCallId": call["toolCallId"],
+                                "status": "completed" if outcome == "allow_once" else "failed", "content": []})
+        elif verb == "error":
+            raise RpcError(**json.loads(rest))
+        elif verb == "quota":
+            send({"jsonrpc": "2.0", "method": "quota/status_update", "params": json.loads(rest)})
         elif verb == "plan":
             update(session_id, {"sessionUpdate": "plan", "entries": json.loads(rest)})
         elif verb == "mode":
@@ -387,7 +454,8 @@ def handle(message: dict[str, Any]) -> None:
     try:
         result = dispatch(method, params)
     except RpcError as exc:
-        send({"jsonrpc": "2.0", "id": request_id, "error": {"code": exc.code, "message": exc.message}})
+        data = {} if exc.data is None else {"data": exc.data}
+        send({"jsonrpc": "2.0", "id": request_id, "error": {"code": exc.code, "message": exc.message, **data}})
         return
     except Exception as exc:  # noqa: BLE001 - a bug in the fake is shown to the test
         send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32603, "message": f"fake acp: {type(exc).__name__}: {exc}"}})
@@ -421,6 +489,18 @@ def dispatch(method: str, params: dict[str, Any]) -> dict[str, Any]:
             },
             "authMethods": [{"id": "fake-login", "name": "Sign in"}],
         }
+    if method in ("auth/status", "quota/status") and os.environ.get("FAKE_ACP_ACCOUNT"):
+        record(method)
+        name, nothing = ("who.json", {"state": "unauthenticated"}) if method == "auth/status" else ("quota.json", {"pools": []})
+        try:
+            answer = json.loads((Path(os.environ["FAKE_ACP_ACCOUNT"]) / name).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            answer = nothing
+        if method == "auth/status" and (Path(os.environ["FAKE_ACP_ACCOUNT"]) / "late").exists():
+            for said in ({"state": "unknown"}, answer):
+                threading.Timer(0.1, send, [{"jsonrpc": "2.0", "method": "auth/status_update", "params": said}]).start()
+            return {"state": "unknown"}
+        return answer
     if method in ("session/new", "session/resume", "session/load"):
         cwd = params["cwd"]
         if not os.path.isabs(cwd):

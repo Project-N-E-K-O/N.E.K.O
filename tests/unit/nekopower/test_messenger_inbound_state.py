@@ -403,7 +403,7 @@ async def test_ledger_v20_derives_inbound_state_from_the_legacy_columns(tmp_path
     await reopened.open()
     try:
         version = await reopened.run(lambda c: c.execute("PRAGMA user_version").fetchone()[0])
-        assert version == 22
+        assert version == 24
         s_plain = await message_state(reopened, plain)
         assert s_plain["status"] == "pending" and s_plain["next_attempt_at"] == _START
         s_parked = await message_state(reopened, parked)
@@ -1650,7 +1650,7 @@ async def test_a_ledger_of_this_version_without_the_marker_column_is_given_it_on
     conn = sqlite3.connect(str(paths.ledger_db()))
     try:
         conn.execute("ALTER TABLE channel_messages DROP COLUMN prompt_taken_session")
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 22
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 24
         conn.commit()
     finally:
         conn.close()
@@ -1658,7 +1658,7 @@ async def test_a_ledger_of_this_version_without_the_marker_column_is_given_it_on
     reopened = Ledger(paths.ledger_db, clock=lambda: _START)
     await reopened.open()
     try:
-        assert await reopened.run(lambda c: c.execute("PRAGMA user_version").fetchone()[0]) == 22
+        assert await reopened.run(lambda c: c.execute("PRAGMA user_version").fetchone()[0]) == 24
         state = await message_state(reopened, row_id)
         assert state["prompt_taken_session"] == "" and state["status"] == "pending"
     finally:

@@ -31,7 +31,7 @@ from fastapi import FastAPI, HTTPException
 from starlette.requests import Request
 
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say, usage
 from tests.unit.nekopower.host_fakes import make_host, scripted_runtime, wait_status, wait_until
 from tests.unit.nekopower.test_host_dsh_wiring import Installation
 
@@ -210,6 +210,117 @@ async def test_a_stop_that_names_a_run_stops_that_one_and_no_later(agency):
     assert (await client.post("/console/commissions/nobody/stop", headers=HEADERS)).status_code == 404
 
 
+async def _taken_up_anew(host: Any, commission_id: str) -> None:
+    """End the run of a commission under way and begin another, on record; what works on it goes on."""
+    for status in ("failed", "working"):
+        assert (await host.ledger.transition(commission_id, status, reason="test")).applied
+
+
+def _closed_task_agents(host: Any, monkeypatch: Any) -> list[str]:
+    closed: list[str] = []
+    abort = host.task_agents.abort
+
+    async def noted(commission_id: str) -> Any:
+        closed.append(commission_id)
+        return await abort(commission_id)
+
+    monkeypatch.setattr(host.task_agents, "abort", noted)
+    return closed
+
+
+async def test_a_stop_that_names_a_run_leaves_the_one_that_began_while_it_was_on_its_way(agency, monkeypatch):
+    client, host, llm = agency
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    llm.turns.extend([[held, say("ok"), finish()]])
+    sid = await _session(client)
+    cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "one"}, headers=HEADERS)).json()["commission_id"]
+    await wait_status(host, cid, "working")
+    run = await host.run_of(cid)
+    closed = _closed_task_agents(host, monkeypatch)
+    get, raced = host.brain._ledger.get, False
+
+    async def get_then_taken_up_anew(commission_id: str) -> Any:
+        # The last thing the stop reads before it is written.
+        nonlocal raced
+        found = await get(commission_id)
+        if not raced:
+            raced = True
+            await _taken_up_anew(host, cid)
+        return found
+
+    monkeypatch.setattr(host.brain._ledger, "get", get_then_taken_up_anew)
+    try:
+        late = await client.post(f"/console/commissions/{cid}/stop", json={"run": run}, headers=HEADERS)
+        assert raced and late.status_code == 409 and late.json()["detail"]["code"] == "not_taken"
+        assert ((await get(cid)).status, closed) == ("working", [])
+        again = await client.post(f"/console/commissions/{cid}/stop", json={"run": await host.run_of(cid)}, headers=HEADERS)
+    finally:
+        gate.set()
+    assert again.status_code == 200 and (await get(cid)).status == "cancelled" and closed == [cid]
+
+
+async def test_an_answer_with_then_stop_leaves_the_run_that_began_since_it_was_taken(agency, monkeypatch):
+    client, host, llm = agency
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    asks = call("ask_user_question", {"questions": [{"id": "q1", "question": "Go on?", "options": [{"label": "yes"}, {"label": "no"}]}]})
+    llm.turns.extend([[asks, finish("tool_calls")], [held, say("ok"), finish()]])
+    sid = await _session(client)
+    cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "tidy"}, headers=HEADERS)).json()["commission_id"]
+    asking = await wait_status(host, cid, "waiting_user")
+    closed = _closed_task_agents(host, monkeypatch)
+    answer = host.answer
+
+    async def then_taken_up_anew(*args: Any, **kwargs: Any) -> bool:
+        taken = await answer(*args, **kwargs)
+        await wait_status(host, cid, "working")
+        await _taken_up_anew(host, cid)
+        return taken
+
+    monkeypatch.setattr(host, "answer", then_taken_up_anew)
+    try:
+        answered = await client.post(
+            f"/console/commissions/{cid}/answer",
+            json={"text": "no", "question_id": asking.question()["id"], "then_stop": True},
+            headers=HEADERS,
+        )
+        # The answer is in, and the page is told that nothing was stopped.
+        assert answered.status_code == 200 and answered.json() == {"success": True, "stopped": False, "status": "working", "code": "not_taken"}
+        assert ((await host.ledger.get(cid)).status, closed) == ("working", [])
+    finally:
+        gate.set()
+
+
+async def test_an_answer_with_then_stop_says_how_it_stands_where_it_came_to_its_end_by_itself(agency, monkeypatch):
+    client, host, llm = agency
+    asks = call("ask_user_question", {"questions": [{"id": "q1", "question": "Go on?", "options": [{"label": "yes"}, {"label": "no"}]}]})
+    llm.turns.extend([[asks, finish("tool_calls")], [say("all done"), finish()]])
+    sid = await _session(client)
+    cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "tidy"}, headers=HEADERS)).json()["commission_id"]
+    asking = await wait_status(host, cid, "waiting_user")
+    answer = host.answer
+
+    async def then_over(*args: Any, **kwargs: Any) -> bool:
+        taken = await answer(*args, **kwargs)
+        await wait_status(host, cid, "done")
+        return taken
+
+    monkeypatch.setattr(host, "answer", then_over)
+    answered = await client.post(
+        f"/console/commissions/{cid}/answer",
+        json={"text": "yes", "question_id": asking.question()["id"], "then_stop": True},
+        headers=HEADERS,
+    )
+    assert answered.status_code == 200 and answered.json() == {"success": True, "stopped": False, "status": "done"}
+
+
 # ---------------------------------------------------------------------------
 # The plugin server passes the stream on (``plugin/server/routes/console_proxy.py``)
 # ---------------------------------------------------------------------------
@@ -351,7 +462,7 @@ async def test_a_stop_whose_cancel_the_plugin_server_did_not_take_is_not_said_to
         await wait_status(host, cid, "working")
         working.append(cid)
 
-    async def not_taken(commission_id: str, *, reason: str, notify: bool) -> Any:
+    async def not_taken(commission_id: str, *, reason: str, notify: bool, run: int | None) -> Any:
         moved = await host.ledger.transition(commission_id, "cancelled", reason=reason)
         return moved.commission, True, _CancelNotTaken("the plugin server did not take the cancel of every run")
 
@@ -444,3 +555,50 @@ def test_the_plugin_server_serves_the_stream_with_what_passes_it_on():
 
     (route,) = [each for each in console_proxy.router.routes if getattr(each, "path", "").endswith("/stream")]
     assert route.endpoint is console_proxy.stream_console and "GET" in route.methods
+
+
+async def test_what_was_used_is_read_through_the_routes(tmp_path):
+    # More than what every conversation begins with takes: while the session is open, what is left of it is the conversation.
+    llm = ScriptedLLM([[say("On it."), usage(50_000), finish()]])
+    host = make_host(
+        tmp_path, None, task_agent_model=a_model, runtime_factory=scripted_runtime(lambda spec: llm),
+        dsh=Installation(installed=False),
+    )
+    asked: list[Any] = []
+
+    async def get_host() -> Any:
+        return host
+
+    async def free_quota(metered: bool | None) -> dict[str, Any]:
+        asked.append(metered)
+        return {"limited": True, "used": 3, "limit": 300, "exceeded": False}
+
+    app = FastAPI()
+    app.include_router(build_console_router(get_host, lambda: TOKEN, free_quota=free_quota))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent.test") as client:
+        sid = await _session(client)
+        handed = await client.post(f"/console/sessions/{sid}/commissions", json={"text": "sort it"}, headers=HEADERS)
+        cid = handed.json()["commission_id"]
+        await wait_until(lambda: llm.closed_streams == 1, what="the request being answered")
+        await host.task_agents.settle()
+
+        async def read(path: str, status: int = 200) -> dict[str, Any]:
+            answered = await client.get(f"/console/{path}", headers=HEADERS)
+            assert answered.status_code == status, answered.text
+            return answered.json()
+
+        meter = await read(f"sessions/{sid}/meter")
+        assert meter["success"] and meter["kind"] == "builtin" and meter["allowance"]["commission"]["id"] == cid
+        # The model is not the free one: its quota is nobody's to show, and is not asked for.
+        assert meter["allowance"]["daily"] is None and asked == []
+        assert (await read(f"sessions/{sid}/meter/context"))["parts"]["messages"] > 0
+        week = await read("usage")
+        assert len(week["days"]) == 7 and week["total"]["requests"] == 1
+        assert week["daily"]["parts"] == [{"of": "requests", "used": 3, "limit": 300}] and asked == [None]
+        [request] = (await read(f"usage/requests?session={sid}"))["requests"]
+        assert request["commission"]["id"] == cid
+        assert (await read("sessions/nobody/meter", 404))["detail"]["code"] == "no_session"
+        assert (await read("sessions/nobody/meter/context", 404))["detail"]["code"] == "no_session"
+        for wrong in ("usage?days=0", "usage?days=31", "usage/requests?days=0", "usage/requests?before=0", "usage/requests?limit=201"):
+            await read(wrong, 400)
+    await host.shutdown()

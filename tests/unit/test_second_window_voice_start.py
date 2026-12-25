@@ -17,6 +17,7 @@ from main_logic.core import client_bootstrap, lifecycle
 from main_logic.core.client_bootstrap import ClientBootstrapCoordinator, duplex_selected
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_routers import terminal_control
+from tests.support.loop_waits import wait_until
 from tests.unit.session_handoff_harness import ConnectedSocket, ProviderClient, drain_manager, make_full_manager
 from tests.unit.test_websocket_binary_audio import _install_protocol_endpoint
 
@@ -70,9 +71,7 @@ class Window(ConnectedSocket):
 
 
 async def until(predicate):
-    async with asyncio.timeout(3):
-        while not predicate():
-            await asyncio.sleep(0.005)
+    await wait_until(predicate, 3)
 
 
 @pytest.fixture

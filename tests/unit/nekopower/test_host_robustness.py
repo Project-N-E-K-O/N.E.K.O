@@ -38,6 +38,7 @@ from nekopower.host.permissions import (
     PermissionStore,
 )
 from nekopower.host.reports import KIND_TASK_RESULT, Reporter
+from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.host_fakes import make_host, no_model
 
 
@@ -58,9 +59,9 @@ async def _file(ledger: Ledger, **values: Any) -> Any:
 
 
 async def _wait_for(predicate: Any, timeout: float = 3.0) -> None:
-    deadline = time.monotonic() + timeout
+    budget = WaitBudget(timeout)
     while not predicate():
-        if time.monotonic() > deadline:
+        if budget.spent():
             raise AssertionError("condition not reached in time")
         await asyncio.sleep(0.01)
 

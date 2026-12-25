@@ -22,6 +22,7 @@ Method-only mixin: every instance attribute is initialized in
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 import os
 import uuid
@@ -32,7 +33,7 @@ from nekopower.host.ledger import (
     ENDED_STATUSES,
     Commission,
 )
-from nekopower.host.runtimes import RUNTIME_BUILTIN
+from nekopower.host.runtimes import ACCOUNT_REFUSALS, RUNTIME_BUILTIN
 from .lifecycle import ActiveSetFence
 from .types import (
     logger,
@@ -43,7 +44,8 @@ from .types import (
     _STOPPABLE_CHILD_STATUSES,
     _Session,
     _carried_on,
-    _withdraw,
+    _not_sent,
+    _Redirect,
     _Handed,
     _Unsaid,
     _Found,
@@ -171,6 +173,8 @@ class SteeringMixin:
             return
         if session.question is not None and not session.question.done():
             session.question.cancel()
+        # What it did not take goes with it, whatever its run says as it stops.
+        session.to_tell, session.refused_to_tell = {}, []
         # Closing stops the run, kills its background jobs and frees the place.
         await self._close_session(session)
 
@@ -390,29 +394,52 @@ class SteeringMixin:
                 # Still the commission's, and on its way out meanwhile (closed to rest, say): what
                 # is steered in now is lost with it.
                 return False
-            await self._send_text(self._runtime_of(session), session, "steer", outbound, human=human)
+            await self._send_text(self._runtime_of(session), session, "steer", outbound, human=human, keep=True)
             return True
         return False
 
     async def stuck_on_runtime(self, commission: Commission) -> dict[str, Any] | None:
-        """Return ``{"wanted", "reason"}`` of a commission the built-in runtime can take over, None for any other.
+        """Return ``{"wanted", "reason", "code"}`` of a commission that is stuck on the runtime it is to run in, None for any other.
 
         One that could not start in the runtime it was asked to run in
-        (``Ledger.stuck_on_runtime``), in a session in which nothing was said.
-        Once another commission is or was at work there, the session stays
-        where that is: said more to, this one goes on there as well.
+        (``Ledger.stuck_on_runtime``), in a session in which nothing was said:
+        the built-in runtime can take it over (``give_to_builtin``). Once
+        another commission is or was at work there, the session stays
+        where that is: said more to, this one goes on there as well. Or one
+        that is stuck on the account its session works with
+        (``ACCOUNT_REFUSALS``), whatever was said there: it goes on once the
+        user has seen to that, and ``builtin`` says whether the built-in runtime
+        can take it over all the same. (Also while its session is still being let
+        go of: that is over a moment after it is stuck, and nobody is told of it.)
         """
+        stuck = await self._ledger.stuck_on_runtime(commission.id)
+        if stuck is None:
+            return None
+        if stuck["code"] in ACCOUNT_REFUSALS:
+            return {**stuck, "builtin": await self._fit_for_builtin(commission)}
         if self._in_use(str(commission.session_id), except_hold_of=commission.id):
             return None
-        stuck = await self._ledger.stuck_on_runtime(commission.id)
-        kept = await self._ledger.get_session(commission.session_id) if stuck is not None else None
-        if stuck is None or kept is None:
-            return None
+        return None if await self._holds_something(commission) else stuck
+
+    async def _fit_for_builtin(self, commission: Commission) -> bool:
+        """Whether the built-in runtime can go on with a stuck commission in its session: nothing was said there that it cannot read."""
+        return not (
+            await self._holds_something(commission)
+            or not await self._ledger.goes_on_in(commission.session_id)
+            or await self._ledger.awaits_project_pr(commission.id)
+        )
+
+    async def _holds_something(self, commission: Commission) -> bool:
+        """Whether something was said in the session a commission is worked on in, in whichever runtime (or it is gone)."""
+        kept = await self._ledger.get_session(commission.session_id)
+        if kept is None or await self._outside_of(kept) is not None:
+            # What the user began in another program is there, whether or not it could be taken up here.
+            return True
 
         def owner() -> str | None:
             return self._runtimes.session_owner(kept, self._session_dir_of(kept), _task_agents_facade._begun_in)
 
-        return stuck if await asyncio.to_thread(owner) is None else None
+        return await asyncio.to_thread(owner) is not None
 
     async def give_to_builtin(self, commission_id: str) -> bool:
         """Have the built-in runtime take a commission that is stuck on the one it was asked to run in, as the user says.
@@ -432,11 +459,7 @@ class SteeringMixin:
         if commission is None or commission.route != "task_agent":
             raise LookupError(commission_id)
         stuck = await self.stuck_on_runtime(commission)
-        if (
-            stuck is None
-            or not await self._ledger.goes_on_in(commission.session_id)
-            or await self._ledger.awaits_project_pr(commission_id)
-        ):
+        if stuck is None or not await self._fit_for_builtin(commission):
             return False
         if self._in_use(str(commission.session_id), except_hold_of=commission_id) or not (
             await self._ledger.give_to_runtime(commission_id, RUNTIME_BUILTIN)
@@ -494,6 +517,7 @@ class SteeringMixin:
         # What was said to it before it was moved: not what was said to a
         # taking up that was called off after (it is said again, if at all).
         said_there = await self._told_in_copy(commission.id, before=moved_at)
+        self._leave_out_what_is_told(commission.id, said_there)
         nonce = secrets.token_hex(8)
         found = _Found(
             frame(
@@ -507,6 +531,32 @@ class SteeringMixin:
             )
         )
         return [found, *said_there]
+
+    def _leave_out_what_is_told(self, commission_id: str, told: list[str]) -> None:
+        """Take out of what is kept for a commission's next start what ``told`` says anyway, one for one.
+
+        What was said to it in a copy is read from the ledger: kept as not
+        taken there as well, it would be said twice. What ``told`` has no
+        word of stays: what a task agent it started came to, and what was
+        said since it left the copy (for a taking up that failed), also
+        where that is the same words once more. Its old session may be on
+        its way out yet, and keep what it did not take only then.
+        """
+        left = collections.Counter(str(text) for text in told)
+
+        def stays(text: str) -> bool:
+            if left[str(text)] <= 0:
+                return True
+            left[str(text)] -= 1
+            return False
+
+        kept = [text for text in self._carried.pop(commission_id, []) if stays(text)]
+        if kept:
+            self._carried[commission_id] = kept
+        session = self._sessions.get(commission_id)
+        if session is not None:
+            session.refused_to_tell = [said for said in session.refused_to_tell if stays(said[1])]
+            session.to_tell = {number: said for number, said in session.to_tell.items() if stays(said[1])}
 
     async def _last_back_from_copy(self, commission_id: str, main: str) -> tuple[str, int] | None:
         """Return the copy a commission was last moved out of to the session itself (``back_from_copy``), and that event's number; None for none."""
@@ -954,6 +1004,7 @@ class SteeringMixin:
         session.sent += 1
         number = session.sent
         session.numbered[serial] = number
+        session.to_tell[number] = (serial, _Redirect(text))
         session.idle = False
         try:
             await runtime.redirect(
@@ -965,10 +1016,10 @@ class SteeringMixin:
             )
             return True
         except asyncio.CancelledError:
-            _withdraw(session, serial)
+            _not_sent(session, serial)
             raise
         except Exception:  # noqa: BLE001 - withdraw unsent input so earlier run ends are not stalled
-            _withdraw(session, serial)
+            _not_sent(session, serial)
             logger.warning("soft redirect for commission %s failed", commission_id, exc_info=True)
             return False
 
@@ -1299,6 +1350,7 @@ class SteeringMixin:
                         self._note_quota(False, now=checked_at)
                     else:
                         self._note_quota(False)
+            self._note_request_of_session(session_id, {**usage_ev, "ephemeral": True})
 
         ask_id = uuid.uuid4().hex
         side_ask_root = await asyncio.to_thread(self._paths.side_ask_temp_dir)
@@ -1411,6 +1463,10 @@ class SteeringMixin:
                         "context_tokens": 0,
                         "summary": is_summary,
                         "fallback": is_fallback,
+                        # Only shown (``host/usage_board.py``).
+                        "duration_ms": _ev_get(event, "duration_ms", None),
+                        "first_output_ms": _ev_get(event, "first_output_ms", None),
+                        "model": _ev_get(event, "model", None),
                     }
                     tracker_model = (
                         side_ask_fallback_model if is_fallback and side_ask_fallback_model else side_ask_primary_model
@@ -1667,7 +1723,7 @@ class SteeringMixin:
         for idx, note in enumerate(notes):
             note_human = not isinstance(note, (_Handed, _Unsaid, _Found, _NonHumanNote, self._TaintedNote))
             try:
-                sent = await self._send_text(runtime, session, "steer", note, human=note_human)
+                sent = await self._send_text(runtime, session, "steer", note, human=note_human, keep=True)
             except asyncio.CancelledError:
                 self._notes[commission_id] = [*notes[idx:], *self._notes.get(commission_id, [])]
                 session.keep_notes = True
@@ -1697,6 +1753,11 @@ class SteeringMixin:
     async def _handoff_preserved_notes(self, commission_id: str) -> None:
         """Hand off notes preserved across a session close/failure without silent drop."""
         if self._closed:
+            return
+        session = self._sessions.get(commission_id)
+        starting = commission_id in self._taking_up and (session is None or not session.ready and not session.closing)
+        if commission_id in self._queue or commission_id in self._requeueing or starting:
+            # On its way back: they go along with its work, in the order they were said.
             return
         notes = self._notes.get(commission_id)
         if not notes:

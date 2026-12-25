@@ -1,12 +1,16 @@
 <template>
-  <!-- The conversation and, beside it, the place kept for what came of the work (the overview, a later step): `data-overview`
-       is `off` until there is something to show there, `side` on a wide window, `over` where it lies over the talk. -->
-  <div class="session" data-overview="off" data-testid="agency-session">
+  <!-- The conversation and, beside it, what came of the work: `data-overview` is `off` where there is nothing to show or it
+       was put away, `side` on a wide window, `over` where it lies over the talk. -->
+  <div class="session" :class="{ 'is-dragging': dragging }" :data-overview="place" :style="{ '--overview-w': panel ? PANEL_W : `${overview.width.value}px`, '--dock-h': `${dockHeight}px` }" data-testid="agency-session">
     <div class="session__talk">
-      <TalkStream v-if="journal && row" :journal="journal" :row="row" @back="back" />
+      <p v-if="theirs && !shown" class="session__gone" role="status" data-testid="outside-reading">
+        <template v-if="unread"><span>{{ t('outside.talk.unread', { why: whyOf(unread) }) }}</span><button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" @click="read"><span>{{ t('outside.talk.again') }}</span></button></template>
+        <template v-else><i class="nk-star" />{{ t('outside.talk.reading', { kind: kindName }) }}</template>
+      </p>
+      <TalkStream v-else-if="journal && row" :key="store.again" ref="talk" :journal="journal" :row="row" @back="back" />
       <p v-else-if="absent" class="session__gone">{{ absent }}</p>
       <div v-else />
-      <div v-if="row" class="session__dock">
+      <div v-if="row" ref="dock" class="session__dock">
         <div class="session__col">
           <div v-if="aside" class="aside nk-surface-enter" role="status" data-testid="aside">
             <p class="aside__asked">{{ aside.question }}</p>
@@ -18,37 +22,59 @@
           <div ref="shell" class="session__shell">
             <AskCard v-if="question" :key="commission" :row="row" :ask="question" :commission="commission" :quiet="quiet" :stopping="hold.stopping" :answer="answer" @stop="stop" />
             <p v-else-if="elsewhere" class="session__elsewhere" role="status" data-testid="ask-elsewhere">{{ elsewhere }}</p>
+            <p v-else-if="shut" class="session__elsewhere" role="status" data-testid="outside-shut">{{ shut }}</p>
             <div v-else-if="row.archived" class="session__elsewhere" data-testid="archived-note">
               <span>{{ t('composer.archived') }}</span>
               <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" :disabled="recalling" @click="recall"><span>{{ t('composer.recall') }}</span></button>
             </div>
             <!-- Kept while a question stands in its place: what was typed stays typed. -->
             <ComposerBox
-              v-show="!question && !elsewhere && !row.archived" ref="composer" v-model="draft" :name="row.name" :busy="busy" :abilities="abilities" :stoppable="stoppable" :stopping="hold.stopping"
+              v-show="!question && !elsewhere && !row.archived && !shut" ref="composer" v-model="draft" :name="row.name" :busy="busy" :abilities="abilities" :stoppable="stoppable" :stopping="hold.stopping" :hint="theirs ? t('outside.talk.placeholder', { kind: kindName }) : undefined"
               @send="send" @stop="stop" @typed="typedAt = Date.now()"
             />
           </div>
           <p v-if="wrong" class="session__draft is-bad" role="status">{{ wrong }}</p>
           <p v-if="(question || elsewhere) && draft.trim()" class="session__draft" data-testid="draft-kept"><NekoIcon :icon="iconEdit" :size="14" /><span>{{ t('composer.kept') }}<em>{{ t('composer.quoted', { text: draft.trim() }) }}</em></span></p>
-          <UnderBar v-else-if="!wrong && !question && !elsewhere" :row="row" :abilities="abilities" />
+          <UnderBar v-else-if="!wrong && !question && !elsewhere" :row="row" :abilities="abilities">
+            <SmallNumbers :session="session" :meter="meter" @usage="toUsage" />
+          </UnderBar>
           <div v-else-if="!wrong" class="session__under" />
         </div>
       </div>
     </div>
+    <Transition name="overview">
+      <div v-if="row && place !== 'off'" class="session__overview">
+        <!-- Its edge can be moved, as that of the list on the left. -->
+        <div
+          v-if="place === 'side' && !panel" class="session__edge" role="separator" aria-orientation="vertical" tabindex="0" :aria-label="t('board.overview.resize')"
+          :aria-valuenow="overview.width.value" :aria-valuemin="OVERVIEW.narrowest" :aria-valuemax="OVERVIEW.widest"
+          @pointerdown="grab" @keydown.left.prevent="overview.setWidth(overview.width.value + 12)" @keydown.right.prevent="overview.setWidth(overview.width.value - 12)" @dblclick="overview.setWidth(OVERVIEW.usual)"
+        />
+        <OverviewBar v-model:panel="panel" :row="row" :task="task" :meter="meter" :fresh="fresh" @go="go" @usage="toUsage" @leave="overview.leave" @show="show" />
+      </div>
+    </Transition>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, provide, ref, shallowReactive, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, provide, ref, shallowReactive, watch, watchEffect } from 'vue'
+import { useElementSize } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { iconEdit, iconX } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
-import { answerCommission, recallFamiliar, stopCommission } from '@/api/console'
+import { answerCommission, consoleErrorCode, recallFamiliar, stopCommission } from '@/api/console'
 import type { BoardAsk } from '@/api/console'
 import { answerBody, describeAnswerError } from '@/components/power/ask'
 import type { GivenAnswer } from '@/components/power/ask'
 import { describeConsoleError } from '@/components/power/powerFormat'
+import { useMeter } from './board/meter'
+import { OVERVIEW, PANEL, looked, opened, useOverview } from './board/overview'
+import OverviewBar from './board/OverviewBar.vue'
+import SmallNumbers from './board/SmallNumbers.vue'
+import { useMade } from './board/made'
+import { readTask, taskOf } from './board/task'
+import type { Place } from './board/task'
 import AskCard from './components/AskCard.vue'
 import ComposerBox from './components/ComposerBox.vue'
 import ProseText from './components/ProseText'
@@ -57,6 +83,10 @@ import UnderBar from './components/UnderBar.vue'
 import { glideOf } from './glide'
 import type { Glide } from './glide'
 import { SESSION } from './here'
+import { kindOf } from './kinds'
+import { sessionOf, useOutsideStore } from './outside/store'
+import type { Refusal } from './outside/store'
+import { useOutsideWords } from './outside/words'
 import { useAgencyStore } from './store'
 import type { Say } from './store'
 import { useWords } from './words'
@@ -67,22 +97,49 @@ const { t: tt, te } = useI18n()
 const store = useAgencyStore()
 const router = useRouter()
 // The one it was opened with: while it fades out, the next one's is in the store already.
-const journal = store.journal
-const session = journal?.session ?? ''
+const first = store.journal
+const session = first?.session ?? ''
+/** Written anew by its own program while it is shown, it is another one. */
+const journal = computed(() => (store.journal?.session === session ? store.journal : first))
 provide(SESSION, session)
-const row = computed(() => store.rowOf(session))
-const describe = (failure: unknown) => describeConsoleError(failure, tt, te)
+
+// -- one of another program, also once the user said something to it here -----------------------------
+const others = useOutsideStore()
+const mine = computed(() => store.rowOf(session))
+const theirs = computed(() => (!mine.value || mine.value.outside ? others.rowOf(session) : null))
+const kindName = computed(() => kindOf(theirs.value?.runtime ?? '').full ?? '')
+/** Something of it can be shown: what was read before, at least, while its program is asked; of one that is among the familiars there is something. */
+const wasRead = ref(false)
+const shown = computed(() => wasRead.value || Boolean(mine.value) || Boolean(journal.value?.turns.value.length)
+  // What the user said here and could not be sent is wanted back, whether or not anything of it could be read.
+  || store.sent.some((item) => item.session === session))
+const unread = computed(() => others.unread.get(session) ?? null)
+const whyOf = ({ code, detail }: Refusal) => [t(has(`outside.why.${code}`) ? `outside.why.${code}` : 'outside.why.failed'), detail].filter(Boolean).join('：')
+async function read() {
+  const went = await others.open(session)
+  // What was read of it before is there also where its program does not answer now.
+  await store.readOn(session)
+  wasRead.value = went || Boolean(journal.value?.turns.value.length)
+}
+/** Nothing can be said in it. What is in hand in it is seen through all the same: it can be stopped, and told more. */
+const shut = computed(() => (!theirs.value || stoppable.value ? '' : theirs.value.only_read ? t('outside.talk.onlyRead') : theirs.value.missing ? t('outside.talk.gone', { kind: kindName.value }) : ''))
+watch(() => Boolean(theirs.value || mine.value?.outside), (is) => { if (is) void read() }, { immediate: true })
+
+const row = computed(() => mine.value ?? (theirs.value ? sessionOf(theirs.value, t('outside.untitled')) : null))
+const notTakenUp = useOutsideWords()
+const describe = (failure: unknown) => notTakenUp(consoleErrorCode(failure)) || describeConsoleError(failure, tt, te)
 // Not among those at work: it may have been put away. Only when it is not there either is it gone.
 const missing = computed(() => store.loaded && !store.failure && !row.value)
 const sought = ref(false)
 watch(missing, async (now) => {
   sought.value = false
   if (!now) return
+  if (await others.seek(session)) return
   await store.loadArchived()
   sought.value = true
 }, { immediate: true })
-const unread = computed(() => store.failure ?? store.shelfFailure)
-const absent = computed(() => (row.value ? '' : unread.value ? describe(unread.value) : missing.value && sought.value ? t('turn.gone') : ''))
+const unlisted = computed(() => store.failure ?? store.shelfFailure)
+const absent = computed(() => (row.value ? '' : unlisted.value ? describe(unlisted.value) : missing.value && sought.value ? t('turn.gone') : ''))
 const abilities = computed(() => store.abilitiesOf(row.value?.runtime ?? 'builtin'))
 const IN_HAND = new Set(['queued', 'working', 'waiting_user', 'resting'])
 const busy = computed(() => IN_HAND.has(row.value?.commission?.status ?? ''))
@@ -199,6 +256,49 @@ async function back(id: number) {
   composer.value?.focus()
 }
 
+// -- what came of the work, and how much it took ----------------------------------------------------
+const meter = useMeter(session, () => journal.value, () => row.value)
+const overview = useOverview()
+const panel = ref<'task' | 'changes' | 'made' | null>(null)
+const PANEL_W = `clamp(${PANEL.narrowest}px, 100% - ${PANEL.talk}px, ${PANEL.widest}px)`
+/** Nothing was asked of it yet: there is nothing to show beside the conversation either. */
+const place = computed(() => (row.value?.commission && !row.value.archived ? overview.place.value : 'off'))
+const made = useMade(() => row.value, () => place.value !== 'off')
+const task = computed(() => (journal.value && commission.value ? taskOf(journal.value, commission.value, made.value) : null))
+watchEffect(() => { if (journal.value && commission.value && place.value !== 'off') readTask(journal.value, commission.value) })
+/** What it handed over and the user has not seen: begun with how far they had read when they first came here, before being here moves that. */
+watch(row, (now) => { if (now && !looked.has(session)) looked.set(session, now.read_cursor) }, { immediate: true, flush: 'sync' })
+const fresh = computed(() => (task.value?.madeAt ?? 0) > (looked.get(session) ?? Infinity))
+watchEffect(() => { if (fresh.value && place.value !== 'off' && (panel.value ? panel.value === 'made' : opened.made)) looked.set(session, task.value!.madeAt) })
+const toUsage = () => void router.push({ name: 'AgencyUsage' })
+const go = (to: string) => void router.push({ name: 'AgencySession', params: { session: to } })
+/** What a step of it did is shown where it was done. What lies over the conversation makes room for that. */
+const talk = ref<InstanceType<typeof TalkStream> | null>(null)
+function show(where: Place) {
+  overview.leave()
+  void talk.value?.show(where)
+}
+const dock = ref<HTMLElement | null>(null)
+const { height: dockHeight } = useElementSize(dock, undefined, { box: 'border-box' })
+const dragging = ref(false)
+function grab(event: PointerEvent) {
+  if (event.button !== 0) return
+  const edge = event.currentTarget as HTMLElement
+  const from = event.clientX + overview.width.value
+  dragging.value = true
+  edge.setPointerCapture(event.pointerId)
+  const move = (at: PointerEvent) => overview.setWidth(from - at.clientX)
+  const drop = () => {
+    dragging.value = false
+    edge.removeEventListener('pointermove', move)
+    edge.removeEventListener('pointerup', drop)
+    edge.removeEventListener('pointercancel', drop)
+  }
+  edge.addEventListener('pointermove', move)
+  edge.addEventListener('pointerup', drop)
+  edge.addEventListener('pointercancel', drop)
+}
+
 // -- stop, and call back ---------------------------------------------------------------------------
 async function stop() {
   const held = hold.value
@@ -239,11 +339,25 @@ async function recall() {
 </script>
 
 <style scoped>
-.session { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; }
+.session { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; }
+.session[data-overview="side"] { grid-template-columns: minmax(0, 1fr) var(--overview-w); }
+.session.is-dragging { cursor: col-resize; user-select: none; }
+.session__overview { position: relative; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; }
+/* No room beside the conversation: it lies over its right edge, on glass of its own. The input and what is under it stay free. */
+.session[data-overview="over"] .session__overview { position: absolute; inset: 0 0 var(--dock-h) auto; z-index: 4; width: min(var(--overview-w), 100% - 48px); padding: 12px 0 0 16px; border-radius: var(--nk-r-card) 0 0 var(--nk-r-card); background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-2), 0 0 0 .75px var(--nk-card-edge); }
+.session__edge { position: absolute; left: -8px; top: 0; bottom: 0; z-index: 5; width: 8px; cursor: col-resize; touch-action: none; outline: none; }
+.session__edge::after { content: ""; position: absolute; inset: 0 3px; border-radius: 2px; background: var(--nk-line-strong); opacity: 0; transition: opacity var(--nk-t-base) var(--nk-ease); }
+.session__edge:is(:hover, :focus-visible)::after, .session.is-dragging .session__edge::after { opacity: .5; }
+.overview-enter-active { transition: opacity var(--nk-t-base) var(--nk-ease), translate var(--nk-t-base) var(--nk-ease); }
+.overview-leave-active { transition: opacity calc(var(--nk-t-base) * .4) var(--nk-ease); }
+.overview-enter-from { opacity: 0; translate: var(--nk-side-shift) 0; }
+.overview-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .overview-enter-active, .overview-leave-active, .session__edge::after { transition: none; } }
 .session__talk { display: grid; grid-template-rows: minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; }
 .session__dock { padding: 4px 0 12px; }
 .session__col { width: min(720px, 100% - 48px); margin-inline: auto; }
-.session__gone { align-self: center; justify-self: center; margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.session__gone { display: flex; align-items: center; gap: 12px; align-self: center; justify-self: center; max-width: 640px; margin: 0; overflow-wrap: anywhere; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.session__gone .nk-star { width: 10px; height: 10px; color: var(--nk-primary); }
 .session__elsewhere { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 54px; margin: 0; padding: 10px 18px; border: var(--nk-stroke) solid var(--nk-line); border-radius: var(--nk-r-card); background: var(--nk-surface-solid); color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .session__draft { display: flex; align-items: center; gap: 8px; height: 34px; margin: 6px 0 0; padding: 0 12px; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .session__draft span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

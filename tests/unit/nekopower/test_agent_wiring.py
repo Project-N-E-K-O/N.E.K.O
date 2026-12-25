@@ -24,6 +24,7 @@ desktop or a browser either.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -970,6 +971,35 @@ async def test_asking_for_the_tasks_builds_nothing_without_a_record_or_with_neko
     monkeypatch.setattr(wiring.shared.Modules, "analyzer_enabled", False)
     assert (await wiring.routes.list_tasks())["tasks"] == []
     assert wiring.host_mount.peek_host() is None
+
+
+@pytest.mark.parametrize("remote", [False, True])
+async def test_the_tasks_of_a_page_on_another_computer_have_nothing_of_what_the_user_has_in_other_programs(wiring, tmp_path, monkeypatch, remote):
+    from nekopower.host.ledger import Ledger
+
+    mine = await _left_by_an_earlier_process(tmp_path)
+    earlier = Ledger(tmp_path / "nekopower" / "ledger.db")
+    session = await earlier.create_session(name="Fix the shop", lanlan_name="Lan", kind="outside")
+    theirs, _ = await earlier.create(
+        lanlan_name="Lan", route="task_agent", source="console", title="plum", dispatch_text="plum", session_id=session.id,
+    )
+    await earlier.transition(theirs.id, "working")
+    # One that is stuck is kept as it is; what was at work is over with the process.
+    await earlier.transition(theirs.id, "blocked", reason="which plum?")
+    await earlier.close()
+    monkeypatch.setattr(wiring.mount_module, "is_remote_backend_deployment", lambda: remote)
+
+    host = await wiring.mount_module.ready_host()
+    hud = wiring.mount_module.hud
+    assert {task["id"] for task in hud.all()} == ({mine.id} if remote else {mine.id, theirs.id})
+    # Nor is it told of as it changes.
+    await host.ledger.transition(theirs.id, "cancelled")
+    if wiring.mount_module._updates is not None:
+        # (Empty, it may still be at the last one.)
+        await asyncio.wait_for(wiring.mount_module._updates.join(), 10)
+    assert (hud.get(theirs.id) is None) is remote
+    assert any(task["id"] == theirs.id for task in wiring.updates()) is not remote
+    assert "plum" not in str(wiring.events) or not remote
 
 
 async def test_a_restore_that_failed_is_tried_again(wiring, tmp_path, monkeypatch):
@@ -3364,3 +3394,31 @@ async def test_reading_who_works_on_a_task_fails_and_what_was_left_is_taken_in_a
     assert wiring.mount_module._familiar_unread == set()
     assert wiring.updates(rows[0].id)[-1]["familiar"]["preset"] == "scout"
     assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"
+
+
+async def test_the_quota_of_today_is_read_for_the_console_one_at_a_time(monkeypatch):
+    from app.agent_server import api_runtime
+    from utils import config_manager
+
+    lock, go_on, at_it, most = threading.Lock(), threading.Event(), 0, 0
+
+    def status(*, metered: bool | None) -> dict[str, Any]:
+        nonlocal at_it, most
+        with lock:
+            at_it += 1
+            most = max(most, at_it)
+        go_on.wait(5)
+        with lock:
+            at_it -= 1
+        return {"limited": False, "metered": metered}
+
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda: SimpleNamespace(get_agent_quota_status=status))
+    reading = [asyncio.create_task(api_runtime._console_free_quota(True)) for _ in range(5)]
+    await wait_until(lambda: at_it == 1, what="the first being read")
+    # Given up on, its thread reads on: nobody takes its place before that is done.
+    reading[0].cancel()
+    await asyncio.sleep(0.05)
+    go_on.set()
+    given_up, *told = await asyncio.gather(*reading, return_exceptions=True)
+    assert isinstance(given_up, asyncio.CancelledError)
+    assert most == 1 and told == [{"limited": False, "metered": True}] * 4

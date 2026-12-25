@@ -1260,6 +1260,16 @@ class SpaceKeeper:
             events = await self._events(commission_id)
             if any(event.type == "review" for event in events):
                 return "already"
+            if await self._ledger.run(lambda conn: conn.execute(
+                "SELECT 1 FROM sessions WHERE id = ? AND kind = 'outside'", (commission.session_id,)
+            ).fetchone()) is not None:
+                # What the user does in a session of another program is theirs: no model is asked about it,
+                # and nothing of it is kept for the task agents to go by.
+
+                async def theirs() -> dict[str, Any]:
+                    return {"status": "skipped", "reason": "outside"}
+
+                return await self._conclude(commission, theirs)
             # The task agents it started are part of it: what they did
             # counts as its work and is told in its review.
             children = {
@@ -2712,10 +2722,6 @@ class SpaceKeeper:
             return _NOT_REMOVED, 0
         copies_freed = 0
         try:
-            if self._written_out is not None:
-                # Held: nothing more is handed over for it. What was handed over before is
-                # written first, and does not bring back what is removed below.
-                await self._written_out()
             current = await self._ledger.get_session(session_id)
             if current is None or current.status == "cleared" or current.last_active_at > until:
                 return _NOTHING, 0
@@ -2733,6 +2739,12 @@ class SpaceKeeper:
             if not copies_ok:
                 return _NOT_REMOVED, copies_freed
             directory = Path(await asyncio.to_thread(self._session_dir_of, current))
+            if self._written_out is not None:
+                # Held: nothing more is handed over for it. What was handed over before is
+                # written first, and does not bring back what is removed below. After the look at
+                # its commissions: one that became another session's before it takes its long texts
+                # along on that same thread, and they are not removed here on their way.
+                await self._written_out()
             use_direct_bytes = (
                 measure_fn is not None
                 and self._clean_session is SpaceKeeper._clean_session

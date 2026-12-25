@@ -10,7 +10,7 @@ import type { ComputedRef, Ref, ShallowRef } from 'vue'
 import { getChanges, getJournal, getOutline } from './client'
 import { turnView } from './turns'
 import type { Draft, TurnView } from './turns'
-import type { BriefEntry, DeltaEvent, JournalChanges, JournalEntry, JournalOutline, JournalPage, TurnOutline } from './types'
+import type { BriefEntry, Counted, DeltaEvent, JournalChanges, JournalEntry, JournalOutline, JournalPage, TurnOutline } from './types'
 
 export interface TurnHold {
   id: string
@@ -69,15 +69,26 @@ function lengthOf(entry: JournalEntry): number {
  * (`offset`), and there is one way in for each (`place`, `putOutline`, `flush`). What was missed is not guessed
  * at: the host is asked what changed since the newest that was read.
  *
- * `heard`: something was read, or the user's own words came in.
+ * `heard`: something was read, or the user's own words came in. `anew`: its own program wrote it anew from the beginning
+ * (one the user has in another program, went back in there, say). What is here is of before, and is closed; another is to be opened.
  */
-export function openJournal(session: string, heard: () => void = () => {}): Journal {
+export function openJournal(session: string, heard: () => void = () => {}, anew: () => void = () => {}): Journal {
   const holds = shallowReactive(new Map<string, Held>())
   const ready = ref(false)
   const failed = shallowRef<unknown>(null)
-  const loading = new Set<string>()
+  const loading = new Map<string, Promise<void>>()
   let waiting: DeltaEvent[] = []
   let closed = false
+  let epoch: number | null = null
+  /** Whether an answer goes with what is here: with one of a later writing nothing here does. Asked of every one, however it came to be asked for. */
+  function goesOn({ epoch: now = 0 }: Counted): boolean {
+    if (closed) return false
+    epoch ??= now
+    if (now === epoch) return true
+    closed = true
+    anew()
+    return false
+  }
   /** What was read of the session, in order; what lies between two stretches was not. What is pushed is not counted in: it is read again at worst. */
   const read = shallowRef<Stretch[]>([])
   function cover(from: number, to: number) {
@@ -207,7 +218,7 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
   let known = 0
   async function begin() {
     const [outline, page] = await Promise.all([getOutline(session), getJournal(session)])
-    if (closed) return
+    if (!goesOn(outline) || !goesOn(page)) return
     known = newest(page.entries)
     putOutline(outline)
     putPage(page)
@@ -216,11 +227,12 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
   /** What changed since then: all of it, or nothing. The table of contents is read first, so that nothing it tells of is missing. */
   async function follow() {
     const outline = await getOutline(session)
+    if (!goesOn(outline)) return
     const from = known
     const changed: JournalEntry[] = []
     for (let since: number | null = from; since !== null;) {
       const more: JournalChanges = await getChanges(session, since)
-      if (closed) return
+      if (!goesOn(more)) return
       changed.push(...more.entries)
       since = more.next !== null && more.next > since ? more.next : null
     }
@@ -249,30 +261,37 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
       return false
     }
   }
-  async function ensure(turn: string) {
-    const mine = holds.get(turn)
-    const outline = mine?.outline.value
-    if (!mine || !outline || mine.loaded.value || loading.has(turn)) return
-    loading.add(turn)
-    mine.failed.value = false
-    try {
-      // To its beginning, however long it is.
-      let before: number | null = outline.last + 1
-      while (before !== null && before > outline.first && !mine.loaded.value) {
-        const page: JournalPage = await getJournal(session, before)
-        if (closed) return
-        putPage(page, before)
-        before = page.before !== null && page.before < before ? page.before : null
+  /** Have all of a turn; done once it is here, whoever asked for it first. */
+  function ensure(turn: string): Promise<void> {
+    const going = loading.get(turn)
+    if (going) return going
+    const reading = fill(turn).finally(() => loading.delete(turn))
+    loading.set(turn, reading)
+    return reading
+  }
+  async function fill(turn: string) {
+    // Again where more of it became known on the way.
+    for (;;) {
+      const mine = holds.get(turn)
+      const outline = mine?.outline.value
+      if (closed || !mine || !outline || mine.loaded.value) return
+      mine.failed.value = false
+      try {
+        // To its beginning, however long it is.
+        let before: number | null = outline.last + 1
+        while (before !== null && before > outline.first && !mine.loaded.value) {
+          const page: JournalPage = await getJournal(session, before)
+          if (!goesOn(page)) return
+          putPage(page, before)
+          before = page.before !== null && page.before < before ? page.before : null
+        }
+        if (!mine.loaded.value) mine.checked.value = outline
+        mine.drawn.value = true
+      } catch {
+        mine.failed.value = true
+        return
       }
-      if (!mine.loaded.value) mine.checked.value = outline
-      mine.drawn.value = true
-    } catch {
-      mine.failed.value = true
-    } finally {
-      loading.delete(turn)
     }
-    // More of it became known on the way.
-    if (!closed && !mine.failed.value && !mine.loaded.value) await ensure(turn)
   }
   return {
     session, turns, ready, failed, load, ensure, put, add,

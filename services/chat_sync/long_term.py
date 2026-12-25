@@ -27,7 +27,9 @@ class LongTermMemorySync:
         pending = local['pending'] if local else None
         path = f'/v1/chat-sync/characters/{domain.character_uid}/long-term-memory'
         unsupported = False
-        if pending:
+        # The inbox can wait for the user for days; until it is applied, sending the
+        # whole document again only earns the same conflict.
+        if pending and not await commit(self.adapter.upload_superseded, binding, epoch):
             # The server writes only onto the revision this snapshot was merged with.
             body = canonical(mutation({'operationId': pending['operationId'], 'baseRevision': pending['baseRevision'],
                                        'document': pending['document']}))

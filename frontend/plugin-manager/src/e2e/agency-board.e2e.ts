@@ -1,0 +1,154 @@
+/** What the agency shows of how far a familiar is and how much it uses, against the same stand-in for the host as `agency.e2e.ts`. */
+import { expect, test, type Page } from '@playwright/test'
+import { createMock } from '../../scripts/agency-mock.mjs'
+
+let mock: ReturnType<typeof createMock>
+let origin: string
+test.beforeEach(async () => {
+  mock = createMock({ scene: 'board' })
+  origin = `http://127.0.0.1:${await mock.listen(0)}`
+})
+test.afterEach(async () => { await mock.close() })
+async function open(page: Page, path: string, locale = 'zh-CN') {
+  await page.addInitScript((words) => { localStorage.setItem('locale', words); localStorage.setItem('neko-dark-mode', 'false') }, locale)
+  await page.goto(`${origin}/ui/agency${path}`)
+}
+const session = '/s/s-xiaodi'
+
+test('of the three cards over the small numbers one is open at a time, and Escape puts it away', async ({ page }) => {
+  await open(page, session)
+  await page.getByTestId('number-context').focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('context-card')).toBeVisible()
+  await page.getByTestId('number-speed').focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('speed-card')).toBeVisible()
+  await expect(page.getByTestId('context-card')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('speed-card')).toHaveCount(0)
+  await expect(page.getByTestId('number-speed')).toBeFocused()
+})
+
+test('a kind that says only how much it remembers has that number, and what it does not say is not put as nothing', async ({ page }) => {
+  mock.state.sessions.find(({ id }) => id === 's-xiaodi')!.runtime = 'codex'
+  await open(page, session)
+  await expect(page.getByTestId('number-context')).toHaveText('34%')
+  await expect(page.getByTestId('number-speed')).toHaveText('—')
+  await expect(page.getByTestId('number-allowance')).toHaveText('—')
+  await page.getByTestId('number-context').click()
+  const card = page.getByTestId('context-card')
+  await expect(card).toContainText('8.7 万 / 25.8 万')
+  // One bar, without the parts it does not tell.
+  await expect(card.locator('.nk-gauge')).toBeVisible()
+  await expect(card.locator('.parts')).toHaveCount(0)
+  await page.getByTestId('number-speed').click()
+  await expect(page.getByTestId('speed-card')).toContainText('这种使魔不报这个数')
+})
+
+test('a step of the plan leads to where in the conversation it was done', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page, session)
+  await page.getByTestId('board-task').locator('.bcard__head').click()
+  await page.locator('.tstep', { hasText: '加进总表' }).first().click()
+  const line = page.locator('.stream__inner [data-entry]:focus-within')
+  await expect(line).toBeInViewport()
+  await expect(line).toContainText('总表')
+})
+
+test('what came of the work is a line each, which opens where it is and leads on to all of it', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page, session)
+  const line = page.getByTestId('board-changes').locator('.quiet__head')
+  await expect(line).toHaveAttribute('aria-expanded', 'false')
+  // Nothing in it wants the user: no color.
+  await expect(page.getByTestId('overview').locator('[data-tone]')).toHaveCount(0)
+  await line.click()
+  await expect(page.getByTestId('board-changes').getByText('tools/export.py')).toBeVisible()
+  // Opened, it is a card, and says in its head what was added and taken away in all.
+  await expect(line).toContainText('+10')
+  await line.click()
+  await expect(page.getByTestId('board-changes').getByText('tools/export.py')).toHaveCount(0)
+  await line.click()
+  await page.getByTestId('board-changes-all').click()
+  await page.getByTestId('overview-back').click()
+  await expect(line).toHaveAttribute('aria-expanded', 'true')
+})
+
+test('what was handed over since the user last read there is marked until it is opened', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const row = mock.state.sessions.find(({ id }) => id === 's-xiaodi')!
+  Object.assign(row, { unread: true, read_cursor: 0 })
+  await open(page, session)
+  const said = page.getByTestId('board-made').locator('.quiet__said')
+  await expect(said).toHaveAttribute('data-tone', 'new')
+  // To have read the conversation to its end is not to have looked at that.
+  await expect.poll(() => row.read_cursor).toBe(row.cursor)
+  await expect(said).toHaveAttribute('data-tone', 'new')
+  // Nor to have gone elsewhere and come back.
+  await page.locator('[data-session="s-zhencha"]').click()
+  await expect(said).toHaveText('2 件')
+  await page.goBack()
+  await expect(said).toHaveText('1 件')
+  await expect(said).toHaveAttribute('data-tone', 'new')
+  await page.getByTestId('board-made').locator('.quiet__head').click()
+  await expect(said).not.toHaveAttribute('data-tone')
+  await page.reload()
+  await expect(said).toBeVisible()
+  await expect(said).not.toHaveAttribute('data-tone')
+})
+
+test('the star stands on the edge of the list, wide or narrow, and does not keep the edge from being moved', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page, session)
+  const off = () => page.evaluate(() => {
+    const star = document.querySelector('.agency__star')!.getBoundingClientRect()
+    return Math.abs(star.x + star.width / 2 - document.querySelector('.rail')!.getBoundingClientRect().right)
+  })
+  await expect(page.locator('.agency__star')).toBeVisible()
+  await expect(page.locator('.rail')).toBeVisible()
+  await expect.poll(off).toBeLessThanOrEqual(1)
+  await page.mouse.move(300, 450)
+  await page.mouse.down()
+  await page.mouse.move(340, 450, { steps: 4 })
+  await page.mouse.up()
+  await expect.poll(() => page.locator('.rail').evaluate((el) => el.clientWidth)).toBe(340)
+  await expect.poll(off).toBeLessThanOrEqual(1)
+  await page.setViewportSize({ width: 1000, height: 900 })
+  await expect(page.locator('.rail--strip')).toBeVisible()
+  await expect.poll(off).toBeLessThanOrEqual(1)
+})
+
+test('narrow, the overview lies over the conversation, but not over the input nor the numbers under it', async ({ page }) => {
+  await page.setViewportSize({ width: 1240, height: 900 })
+  await open(page, session)
+  await page.getByTestId('overview-toggle').click()
+  await expect(page.getByTestId('board-task')).toBeVisible()
+  for (const id of ['composer-send', 'number-allowance']) {
+    // Whatever lies on top of its middle belongs to it.
+    await expect.poll(() => page.getByTestId(id).evaluate((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+    }), id).toBe(true)
+  }
+})
+
+test('the usage page answers one question, and what is behind it is one step on and back', async ({ page }) => {
+  await open(page, session)
+  await page.getByTestId('agency-usage-entry').click()
+  await expect(page.getByTestId('usage-pill')).toBeVisible()
+  await page.getByTestId('usage-more').click()
+  await expect(page.locator('.kcard').first()).toBeVisible()
+  // By the name it goes by, never by the one the code has for it.
+  await expect(page.locator('.kcard[data-kind="codex"] h4')).toHaveText('Codex')
+  await page.goBack()
+  await expect(page.getByTestId('hour-grid')).toBeVisible()
+})
+
+for (const locale of ['ja', 'pt']) {
+  test(`${locale}: the three ways at the foot of the list stand side by side, whole`, async ({ page }) => {
+    await open(page, '/usage', locale)
+    await expect(page.getByTestId('usage-pill')).toBeVisible()
+    const labels = await page.locator('.rail__link > span').evaluateAll((all) => all.map((el) => ({ cut: el.scrollWidth > el.clientWidth + 1, lines: Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)) })))
+    expect(labels).toEqual(Array(3).fill({ cut: false, lines: 1 }))
+  })
+}

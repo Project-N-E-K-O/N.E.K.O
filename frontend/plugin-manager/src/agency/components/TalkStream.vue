@@ -1,7 +1,8 @@
 <template>
   <div class="stream">
     <div ref="scroller" class="stream__scroll" :class="{ 'is-behind': behind }" tabindex="-1" data-testid="talk" @scroll.passive="onScroll" @wheel.passive="leave" @keydown="leave">
-      <div ref="inner" class="stream__inner" :class="{ 'is-drawn': drawn }">
+      <!-- What the user said themselves, and that nothing can be read, wait for nothing. -->
+      <div ref="inner" class="stream__inner" :class="{ 'is-drawn': drawn || unreadable || waiting.length }">
         <div class="stream__col" :style="{ height: `${total}px` }">
           <div class="stream__turns" :style="{ transform: `translateY(${offset}px)` }">
             <div v-for="item in items" :key="String(item.key)" :ref="measure" :data-index="item.index">
@@ -12,6 +13,10 @@
             </div>
           </div>
         </div>
+        <p v-if="unreadable" class="stream__empty stream__empty--bad" role="status">
+          {{ describe(journal.failed.value) }}
+          <button type="button" class="textlink" @click="journal.load()">{{ t('turn.readAgain') }}</button>
+        </p>
         <!-- What was said and is not among the entries yet. -->
         <div v-if="waiting.length" class="stream__sent">
           <BriefBubble v-for="item in waiting" :key="item.id" :from="t('turn.you')" time="" :text="item.text" :state="item.state === 'failed' ? 'failed' : null" fresh>
@@ -22,13 +27,9 @@
             </span>
           </BriefBubble>
         </div>
-        <p v-if="ready && !turns.length && !waiting.length" class="stream__empty">{{ t('turn.nothingYet', { name: row.name }) }}</p>
+        <p v-if="ready && !turns.length && !waiting.length" class="stream__empty">{{ row.preset ? t('turn.nothingYet', { name: row.name }) : t('outside.talk.empty') }}</p>
       </div>
     </div>
-    <p v-if="journal.failed.value && !ready" class="stream__empty stream__empty--bad" role="status">
-      {{ describe(journal.failed.value) }}
-      <button type="button" class="textlink" @click="journal.load()">{{ t('turn.readAgain') }}</button>
-    </p>
     <Transition name="latest">
       <button v-if="behind" type="button" class="nk-btn nk-btn--secondary nk-btn--sm stream__latest" data-testid="to-latest" @click="toLatest">
         <NekoIcon :icon="iconArrowDown" class="stream__down" /><span>{{ t('turn.toLatest') }}</span>
@@ -54,6 +55,7 @@ import type { SessionRow } from '../journal/types'
 import { useAgencyStore } from '../store'
 import { provideChosen } from '../useChosen'
 import { useWords } from '../words'
+import { motionSuppressed } from '@/motion/runtime'
 
 /**
  * The conversation. Only the turns near the screen are drawn. At the end it goes along with what
@@ -65,13 +67,14 @@ const emit = defineEmits<{ back: [id: number] }>()
 const { t } = useWords()
 const { t: tt, te } = useI18n()
 const store = useAgencyStore()
-provideChosen()
+const chosen = provideChosen()
 const describe = (failure: unknown) => describeConsoleError(failure, tt, te)
 
 const scroller = ref<HTMLElement | null>(null)
 const inner = ref<HTMLElement | null>(null)
 const turns = computed(() => props.journal.turns.value)
 const ready = computed(() => props.journal.ready.value)
+const unreadable = computed(() => Boolean(props.journal.failed.value) && !ready.value)
 /** The last turn: a line may stand after it that belongs to none. */
 const latest = computed(() => turns.value.filter((turn) => !isBetween(turn.id)).pop())
 const waiting = computed(() => store.sent.filter((item) => item.session === props.journal.session))
@@ -201,11 +204,13 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', look)
 })
 // Shown once it stands at its end: not at the top first and jumping down.
-watch(ready, async (now) => {
-  if (!now) return
+// Read before it is mounted, as it is where the page before fades out first, it waits for that.
+watch([ready, scroller], async ([now, there]) => {
+  if (!now || !there || drawn.value) return
   await nextTick()
   stick()
   if (!scroller.value) return
+  cancelAnimationFrame(frame)
   frame = requestAnimationFrame(() => { stick(); drawn.value = true; look() })
 }, { immediate: true })
 watch(() => waiting.value.length, (now, before) => {
@@ -233,7 +238,37 @@ watch([() => latest.value?.id ?? '', () => {
   const last = view?.pieces.filter((piece) => piece.kind === 'reply').pop()
   return view?.end && last?.kind === 'reply' ? last.text : ''
 }], ([of, text]) => { if (drawn.value && (text || of !== aloud.value.of)) aloud.value = { of, text } })
-defineExpose({ toLatest })
+/** For how long a place that was gone to is kept in sight while what is around it is still being drawn. */
+const FINDING_MS = 500
+/** To something that was done, wherever it is: its turn is drawn, the process it is in opens, and it stands a third of the way down. */
+async function show({ turn, entry }: { turn: string; entry: string }) {
+  const index = turns.value.findIndex((each) => each.id === turn)
+  if (index < 0) return
+  follow.value = false
+  await props.journal.ensure(turn)
+  const within = turns.value[index]?.view.value.pieces.find((piece) => piece.kind === 'process' && piece.steps.some((step) => step.id === entry))
+  if (within) for (const id of [within.id, `${within.id}:all`]) chosen.set(id, true)
+  virtual.value.scrollToIndex(index, { align: 'start' })
+  const until = performance.now() + FINDING_MS
+  let found: HTMLElement | null = null
+  let going = true
+  const mine = () => { going = false }
+  const el = scroller.value
+  el?.addEventListener('wheel', mine, { passive: true, once: true })
+  while (going && el && performance.now() < until) {
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    const here = el.querySelector<HTMLElement>(`[data-entry="${CSS.escape(entry)}"]`)
+    if (!here) continue
+    if (!found) {
+      if (!motionSuppressed()) here.animate([{ backgroundColor: 'var(--nk-primary-soft)' }, { backgroundColor: 'var(--nk-primary-soft)', offset: .6 }, { backgroundColor: 'transparent' }], 1800)
+      here.querySelector<HTMLElement>('.step__line')?.focus({ preventScroll: true })
+    }
+    found = here
+    el.scrollTop += here.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientHeight / 3
+  }
+  el?.removeEventListener('wheel', mine)
+}
+defineExpose({ toLatest, show })
 </script>
 
 <style scoped>
@@ -256,7 +291,7 @@ defineExpose({ toLatest })
 .stream__sent { display: grid; row-gap: 12px; padding-bottom: 20px; }
 .stream__lost { display: flex; gap: 12px; color: var(--nk-danger); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .stream__empty { padding: 24vh 0 0; text-align: center; color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
-.stream__empty--bad { position: absolute; inset: 0 0 auto; }
+.stream__empty--bad { padding-bottom: 24px; }
 .stream__latest { position: absolute; right: max(24px, calc((100% - 720px) / 2)); bottom: 10px; z-index: 2; background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-1); }
 .stream__down { width: 14px; height: 14px; stroke-width: 2; }
 .stream__aloud { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

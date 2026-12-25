@@ -36,7 +36,7 @@ from nekopower.host.ledger import (
     UNDER_WAY_STATUSES,
     WakeRequest,
 )
-from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
+from nekopower.host.paths import ACP_SESSION_NAME, DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision
 from .types import (
     _NOT_HANDED_OVER,
@@ -60,6 +60,8 @@ from .types import (
     _ends_kept,
     _ended_as,
     _not_refused,
+    _Redirect,
+    _said_instead,
     _Handed,
     _has_second_name,
     _in_builtin,
@@ -306,8 +308,11 @@ class MessagingMixin:
         number = _number(event.get("inputs"))
         if number is None:
             return
-        # Taken, so it is not refused any more.
+        # Taken, so it is not refused any more, nor told again.
         _not_refused(session, number)
+        said = session.to_tell.pop(number, None)
+        if said is not None and isinstance(said[1], _Redirect):
+            _said_instead(session, said[0])
         # And its session starts again: what waits for it is filed for without a pause.
         self._starts_failed.pop(session.session_id, None)
         if session.started_as is not None and number >= session.started_as_with:
@@ -1139,7 +1144,8 @@ class MessagingMixin:
         """Return the one session a task agent means by a name or an id; raises with what to do otherwise."""
         from config.prompts.prompts_nekopower_sessions import MESSAGE_REFUSALS
 
-        found = await self._ledger.sessions_named(name)
+        # (One the user has in another program is the user's own: a task agent does not know of it.)
+        found = [item for item in await self._ledger.sessions_named(name) if item.kind != "outside"]
         if not found:
             raise RuntimeError(MESSAGE_REFUSALS["unknown"].format(name=name))
         if len(found) > 1:
@@ -2259,7 +2265,9 @@ class MessagingMixin:
         )
         from config.nekopower_settings import SESSION_RECORD_ALIAS_SCAN_ENTRIES, SESSION_RECORD_JOURNAL_SCAN_ENTRIES
         from nekopower.runtime.permissions import is_inside
+        from nekopower.runtime.precompact import PRECOMPACT_FILE
         from nekopower.runtime.snapshot import SYSTEM_FILE
+        from nekopower.runtime.transcript_io import TRANSCRIPT_PARTIAL_FILE
 
         own = self._session_of.get(commission_id)
         caller_comm: Commission | None = None
@@ -2288,7 +2296,10 @@ class MessagingMixin:
             places.extend(await self._tree_places(but=own))
         if not places:
             return None
-        kept_files = (*TRANSCRIPT_NAMES, SYSTEM_FILE, DSH_SESSION_NAME)
+        # (The same as a search of a directory further up leaves out: ``runtime.session_space.RECORD_FILES``.)
+        kept_files = (
+            *TRANSCRIPT_NAMES, TRANSCRIPT_PARTIAL_FILE, PRECOMPACT_FILE, SYSTEM_FILE, DSH_SESSION_NAME, ACP_SESSION_NAME,
+        )
         from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
 
         # How many entries of the sessions' journals one look goes through, all of them together:

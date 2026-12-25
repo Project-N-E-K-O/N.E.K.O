@@ -152,6 +152,26 @@ describe('an open journal', () => {
     expect(skeleton.loaded).toBe(false)
   })
 
+  it('takes in nothing of a later writing, and says so once, whatever was asked for', async () => {
+    for (const ask of ['load', 'ensure'] as const) {
+      const anew = vi.fn()
+      const journal = openJournal('s', undefined, anew)
+      await journal.load()
+      const before = journal.turns.value.map((turn) => turn.entries.value.length)
+      const [outline, page, changes] = [getOutline, getJournal, getChanges].map((each) => vi.mocked(each).getMockImplementation()!)
+      for (const [each, real] of [[getOutline, outline], [getJournal, page], [getChanges, changes]] as const) {
+        vi.mocked(each as typeof getJournal).mockImplementation(async (...given) => ({ ...(await (real as typeof getJournal)(...given)), epoch: 1 }))
+      }
+      await (ask === 'load' ? journal.load() : journal.ensure('t1'))
+      await journal.load()
+      expect(anew).toHaveBeenCalledTimes(1)
+      expect(journal.turns.value.map((turn) => turn.entries.value.length)).toEqual(before)
+      vi.mocked(getOutline).mockImplementation(outline as typeof getOutline)
+      vi.mocked(getJournal).mockImplementation(page as typeof getJournal)
+      vi.mocked(getChanges).mockImplementation(changes as typeof getChanges)
+    }
+  })
+
   it('reads a turn where it stands, without what lies between', async () => {
     const journal = openJournal('s')
     await journal.load()
@@ -503,6 +523,25 @@ describe('an open journal', () => {
     expect(vi.mocked(getChanges).mock.calls.map(([, since]) => since)).toEqual([9, 201, 9, 201])
     expect([textOf(journal, 3), textOf(journal, 9)]).toMatchObject([{ text: 'changed' }, { text: 'changed' }])
     expect(holdOf(journal, 't1').loaded.value).toBe(true)
+  })
+
+  it('has whoever asks for a turn that is being read wait until it is here', async () => {
+    host([[1, 1, 9, null]])
+    const journal = openJournal('s')
+    await journal.load()
+    const slow = holdBack()
+    const first = journal.ensure('t1')
+    await vi.advanceTimersByTimeAsync(0)
+    let here = false
+    const second = journal.ensure('t1').then(() => { here = holdOf(journal, 't1').loaded.value })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(here).toBe(false)
+    for (let at = 0; at < 4; at += 1) {
+      slow[at]?.()
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    await Promise.all([first, second])
+    expect(here).toBe(true)
   })
 
   it('is not taken back by a page that was on its way when something was missed', async () => {

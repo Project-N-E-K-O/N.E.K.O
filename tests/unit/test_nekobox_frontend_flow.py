@@ -24,6 +24,7 @@ from tests.nekobox.frontend.headless import (
     HeadlessFrontend,
     jpeg_data_url,
 )
+from tests.support.loop_waits import WaitBudget
 
 CHARACTER = "Nana"
 
@@ -217,9 +218,9 @@ async def test_sending_without_an_open_page_is_refused():
 
 
 async def _until(condition, *, seconds: float = 5.0) -> None:
-    deadline = asyncio.get_running_loop().time() + seconds
+    budget = WaitBudget(seconds)
     while not condition():
-        assert asyncio.get_running_loop().time() < deadline, "condition not met in time"
+        assert not budget.spent(), "condition not met in time"
         await asyncio.sleep(0.01)
 
 

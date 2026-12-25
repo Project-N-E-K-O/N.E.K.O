@@ -11,3 +11,8 @@ export function spriteOf(avatar: string, preset: string, pose: Pose): string {
   const role = professionOf(avatar) ?? professionOf(preset) ?? 'general'
   return byName.get(`${role}-${pose}`) ?? byName.get(`general-${pose}`) ?? ''
 }
+
+// The plain one again, three times as large, for where one stands on its own.
+const stages = import.meta.glob<string>('@neko-stage-familiars/*.webp', { eager: true, query: '?url&no-inline', import: 'default' })
+const large = new Map(Object.entries(stages).map(([path, url]) => [path.slice(path.lastIndexOf('/') + 1, -'.webp'.length), url]))
+export const figureOf = (pose: Pose): string => large.get(`general-${pose}`) ?? large.get('general-idle') ?? ''

@@ -131,6 +131,7 @@ from .schema import (  # noqa: F401
     SESSION_STATUSES,
     LIVE_SESSION_STATUSES,
     SESSION_KIND_DIALOGUE,
+    SESSION_KIND_OUTSIDE,
     SESSION_KINDS,
     PRESET_CHANGED_KINDS,
     PRESET_CHANGERS,
@@ -232,6 +233,7 @@ from .schema import (  # noqa: F401
     TREE_STATES_LEFT,
     TREE_STATES_WAITING,
     WAITS_IN_TREE_REFUSAL,
+    ANOTHER_RUN_REFUSAL,
     Tree,
     _TREE_COLUMNS,
     _TREE_UPDATABLE,
@@ -310,6 +312,10 @@ class Ledger(SchemaLifecycleMixin, CommissionsMixin, SessionsMixin, EventsMixin)
         # transaction under way on the ledger's thread wrote one.
         self._rows_listeners: list[tuple[Callable[[], None], asyncio.AbstractEventLoop]] = []
         self._wrote_events = False
+        # Told that a commission is another session's from here on (``subscribe_moves``), and those
+        # the transaction under way on the ledger's thread moved.
+        self._moves_listeners: list[Callable[[str, Session, Session], None]] = []
+        self._moved: list[tuple[str, Session, Session]] = []
         # Counts the times wake requests were put on record as handed over
         # (``fired_order``): what was handed over earlier and what later is
         # told by it, and not by the clock of the computer, which is set
@@ -324,6 +330,8 @@ class Ledger(SchemaLifecycleMixin, CommissionsMixin, SessionsMixin, EventsMixin)
         self._executor: ThreadPoolExecutor | None = None
         self._conn: sqlite3.Connection | None = None
         self._open_lock = asyncio.Lock()
+        # Of what is only read beside the ledger's thread (``read``): how much of it at a time.
+        self._reading = asyncio.Semaphore(2)
         self._closed = False
         # Latest committed cron claim state per job_id: (claim_token, schedule_revision, expires_at, enabled).
         self._cron_claims: dict[str, tuple[str | None, int, float | None, bool, int, int]] = {}

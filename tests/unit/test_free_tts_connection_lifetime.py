@@ -19,6 +19,8 @@ from websockets.frames import Close
 from main_logic.tts_client._infra import TTS_SHUTDOWN_SENTINEL
 from main_logic.tts_client.workers import _step_protocol
 
+from tests.support.loop_waits import WaitBudget
+
 
 _LANLAN_APP_TTS_URL = "wss://www.lanlan.app/tts"
 _OPENING = "This opening chunk is long enough for language detection."
@@ -154,8 +156,8 @@ def _errors(responses):
 
 def _observe(observations, key, predicate, timeout=2.0):
     def check():
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline and not predicate():
+        budget = WaitBudget(timeout)
+        while not budget.spent() and not predicate():
             time.sleep(0.005)
         observations[key] = predicate()
 

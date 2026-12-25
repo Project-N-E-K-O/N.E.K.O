@@ -284,9 +284,14 @@ test('while a lot is written, the bar can be dragged up without being pulled bac
     await scroller(page).evaluate((el) => {
       const back = ((window as unknown as { back: number[] }).back = [] as number[])
       let least = Infinity
+      let last = el.scrollTop
       const look = () => {
-        if (el.scrollTop > least + 50) back.push(Math.round(el.scrollTop - least))
-        if (el.scrollHeight - el.clientHeight - el.scrollTop > 60) least = Math.min(least, el.scrollTop)
+        const top = el.scrollTop
+        if (top > least + 50) back.push(Math.round(top - least))
+        // It has left the end only as it goes up. A lot written between two frames also puts the end far away, until the
+        // conversation goes along with it: that is not being pulled back.
+        if (top < last && el.scrollHeight - el.clientHeight - top > 60) least = Math.min(least, top)
+        last = top
       }
       el.addEventListener('scroll', look, { capture: true })
       const frame = () => {
@@ -544,7 +549,7 @@ test('of a kind of which it is not known what it can do, nothing is offered and 
   await expect(page.getByTestId('under-kind')).toBeVisible()
   await expect(page.getByTestId('under-permission')).toHaveCount(0)
   await page.unroute('**/console/runtimes')
-  await expect(page.getByTestId('under-permission')).toContainText('改东西前先问', { timeout: 8_000 })
+  await expect(page.getByTestId('under-permission')).toContainText('每一步都先问', { timeout: 8_000 })
 })
 
 test('narrow, the rest of a large group is a press away as well', async ({ page }) => {

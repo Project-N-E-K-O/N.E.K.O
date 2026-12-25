@@ -8,6 +8,8 @@ import pytest
 
 from plugin.server.monitoring import metrics as module
 
+from tests.support.loop_waits import WaitBudget
+
 
 class _FakePsProcess:
     instances: list["_FakePsProcess"] = []
@@ -379,9 +381,9 @@ async def test_round_pid_samples_isolated_across_stop_start_and_direct_calls(
         assert await asyncio.to_thread(new_round_done.wait, 5)
 
         # Wait briefly for the tick commit to publish live plugin IDs.
-        deadline = asyncio.get_running_loop().time() + 5.0
+        budget = WaitBudget(5.0)
         by_id: dict[str, dict[str, object]] = {}
-        while asyncio.get_running_loop().time() < deadline:
+        while not budget.spent():
             by_id = {row["plugin_id"]: row for row in collector.get_current_metrics()}
             if {"new_alpha", "new_beta"}.issubset(by_id):
                 break

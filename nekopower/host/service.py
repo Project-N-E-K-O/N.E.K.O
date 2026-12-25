@@ -57,7 +57,7 @@ import contextlib
 import json
 import logging
 import os
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal
@@ -76,6 +76,8 @@ from nekopower.host.channel_consolidation import ChannelConsolidator
 from nekopower.host.cron import CronScheduler
 from nekopower.host.decision import ConfiguredDecisionLLM, DecisionLLM, DecisionModel, LexicalDecisionModel
 from nekopower.host.disk_space import DiskGate, DiskShortage
+from nekopower.host.familiar_accounts import FamiliarAccounts
+from nekopower.host.outside import OutsideSessions
 from nekopower.host.governance import GovernanceEngine, approval_id_from_task_id, is_approval_task_id
 from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
 from nekopower.host.shared_artifacts import SharedArtifactStore
@@ -122,6 +124,7 @@ from nekopower.host.storage import StorageManager
 from nekopower.host.task_brain import ProgressListener, QueryAnswer, Receipt, TaskBrain, TurnCheck
 from nekopower.host.tree_work import PRRepairGuard
 from nekopower.host.usage_limit import UsageLimitStore
+from nekopower.host.work_limit import WorkLimitStore, view as work_limit_view
 from nekopower.host.wakes import SessionWakes
 
 logger = logging.getLogger(__name__)
@@ -228,7 +231,9 @@ class NekoPowerHost:
         # The runtimes there may be beside the built-in one, by name, and the one new work goes to.
         self._runtime_drivers = {
             driver.name: driver
-            for driver in runtime_drivers.shipped_drivers(dsh, dsh_runtime_factory, dsh_root=self.paths.dsh)
+            for driver in runtime_drivers.shipped_drivers(
+                dsh, dsh_runtime_factory, dsh_root=self.paths.dsh, accounts_root=self.paths.familiar_accounts,
+            )
         }
         self.runtime_settings = RuntimeSettingsStore(self.paths.runtimes_json)
         # The dsh console owns its plugin commands and still addresses the
@@ -324,6 +329,21 @@ class NekoPowerHost:
         # asked, where the user set a number of their own (``usage_limit.py``).
         self.usage_limit_store = UsageLimitStore(self.paths.usage_limit_json)
         self.task_agents.usage_limit_of = self.usage_limit_store.get
+        self.work_limit_store = WorkLimitStore(self.paths.work_limit_json)
+        self.task_agents.work_limits_of = self.work_limit_store.get
+        # The sessions the user has in other programs (``outside.py``).
+        # The names that sessions of other programs are being given just now, each with whose it is (``rename``).
+        self._names_wanted: set[tuple[str, str]] = set()
+        self.outside = OutsideSessions(
+            self.ledger, self._runtime_drivers, state_dir=self.paths.familiar_accounts, projects=self._project_folders,
+            followed=lambda: self._journal_hub.followed if self._journal_hub is not None else frozenset(),
+            working=self._at_work_in,
+        )
+        self.task_agents.outside_ready = self.outside.ready
+        self.accounts = FamiliarAccounts(
+            self.ledger, self._runtime_drivers, rows=self._rows_by_id, instance=self.task_agents.runtime_instance,
+            let_go_of_outside=self.outside.let_go,
+        )
         self.space.set_workdir_guard(
             self.task_agents.is_workdir_clearing,
             self.task_agents.wait_workdir_clear,
@@ -423,9 +443,13 @@ class NekoPowerHost:
         self._journal: Any = None
         self._journal_hub: Any = None
         self._journal_hub_lock = asyncio.Lock()
+        # The whole of its long texts goes with a commission that becomes another session's: they are
+        # read, and cleaned, with the session it is in.
+        self.ledger.subscribe_moves(self._move_journal_texts)
         # A plugin's request for confirmation is put to the user by the
         # gateway, through the same waiting the task agents' own questions use.
         self.gateway.set_ask_user(self.task_agents.ask_user)
+        self.gateway.hand_to_partner = self.task_agents.hand_to_partner
         if decision is None:
             decision = LexicalDecisionModel(self._decision_llm)
         self.decision = decision
@@ -800,9 +824,11 @@ class NekoPowerHost:
 
     # -- what the commission board uses -----------------------------------
 
-    async def abort(self, commission_id: str, *, reason: str = "stopped", all_told: bool = False) -> Commission | None:
+    async def abort(
+        self, commission_id: str, *, reason: str = "stopped", all_told: bool = False, run: int | None = None
+    ) -> Commission | None:
         self._first_use()
-        return await self.brain.abort(commission_id, reason=reason, all_told=all_told)
+        return await self.brain.abort(commission_id, reason=reason, all_told=all_told, run=run)
 
     async def tell(self, commission_id: str, text: str, **seen: Any) -> bool:
         """Pass a sentence of the user's on; ``seen_question`` as ``SteeringMixin.tell`` takes it."""
@@ -1013,17 +1039,20 @@ class NekoPowerHost:
         return str(name) if name else None
 
     async def board(
-        self, project: str | None = None, lanlan_name: str | None = None, known_revision: str | None = None
+        self, project: str | None = None, lanlan_name: str | None = None, known_revision: str | None = None,
+        *, outside: bool = True,
     ) -> dict[str, Any]:
         """Return the sessions by project, one card each; see ``nekopower/host/board.py``.
 
-        ``project`` leaves one project's, ``lanlan_name`` one character's.
+        ``project`` leaves one project's, ``lanlan_name`` one character's;
+        without ``outside``, none is on it that the user goes on with from
+        another program.
         With ``known_revision``, the revision a board had that the caller
         still holds, ``{"revision", "unchanged": True}`` comes back while
         nothing on it changed. Reads only: no model and no runtime is
         asked, and nothing is started.
         """
-        return await self._board.view(project, lanlan_name, known_revision)
+        return await self._board.view(project, lanlan_name, known_revision, outside=outside)
 
     # -- the journals of the sessions (``nekopower.host.journal``) ----------
 
@@ -1078,9 +1107,19 @@ class NekoPowerHost:
             return False
         return self._task_agents_enabled is None or bool(self._task_agents_enabled())
 
+    def _move_journal_texts(self, commission_id: str, was: Any, now: Any) -> None:
+        tasks = self.task_agents
+        tasks.journal_texts.move(commission_id, lambda: (tasks.session_dir_of(was), tasks.session_dir_of(now)))
+
     async def _close_journal_texts(self) -> None:
         # After the task agents: what their last events keep whole is handed over before this.
         self.task_agents.journal_texts.close()
+
+    async def _rows_by_id(self, session_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        from nekopower.host.journal import listing
+
+        self._first_use()
+        return await listing.rows(self, session_ids)
 
     async def sessions_listing(self, *, archived: bool = False, before: int | None = None) -> dict[str, Any]:
         """Return a page of the rows of the sessions (``journal.listing.listing``). Reads only."""
@@ -1093,7 +1132,22 @@ class NekoPowerHost:
         """Put on record that the user read a session's journal as far as ``cursor``; False for a session not on record."""
         return await self.ledger.set_read_cursor(session_id, cursor)
 
-    async def commission_in_session(self, session_id: str, text: str) -> str:
+    async def _project_folders(self) -> dict[str, str]:
+        """Return which project each folder a project works in is."""
+        projects = await self.space.list_projects(include_archived=False)
+        return {str(project.workdir): project.name for project in projects if getattr(project, "workdir", None)}
+
+    async def _at_work_in(self, runtime: str) -> bool:
+        """Whether some session that runs in a runtime has something under way."""
+        return await self.ledger.run(lambda conn: conn.execute(
+            "SELECT 1 FROM sessions s JOIN commissions c ON c.session_id = s.id "
+            "WHERE COALESCE(NULLIF(s.runtime, ''), s.wanted_runtime) = ? AND c.status IN ('queued', 'working', 'waiting_user') LIMIT 1",
+            (runtime,),
+        ).fetchone() is not None)
+
+    async def commission_in_session(
+        self, session_id: str, text: str, *, character: Callable[[], Awaitable[str | None]] | None = None,
+    ) -> str:
         """File what the user said in the agency as a commission of one session, and start it. Returns its id.
 
         Raises ``LookupError`` for a session that is not on record, and
@@ -1108,10 +1162,28 @@ class NekoPowerHost:
         ``no_room`` where a disk it is to work on is too full (it is on
         record as failed, and she is not told: the user is, by this). No
         model is asked: its title is the beginning of what was said.
+
+        One the user began in another program becomes a session of the host's
+        own with this (``OutsideSessions.before_work``, with the codes it
+        refuses it with), ``character``'s.
         """
         self._first_use()
         if not self._agency_takes_work():
             raise ValueError("switched_off")
+
+        # Seen to before anything becomes of a session of another program: what is not taken leaves it as it was.
+        from config.nekopower_settings import AGENCY_COMMISSION_TEXT_MAX_TOKENS
+        from utils.tokenize import acount_tokens
+
+        if await acount_tokens(text) > AGENCY_COMMISSION_TEXT_MAX_TOKENS:
+            raise ValueError("too_long")
+        if await self.ledger.under_way_in([session_id]):
+            raise ValueError("session_busy")
+
+        async def whose() -> str | None:
+            return await character() if character is not None else None
+
+        await self.outside.before_work(session_id, whose)
         short_of_room = False
 
         async def room_to_work(commission: Any) -> bool:
@@ -1596,6 +1668,8 @@ class NekoPowerHost:
         project: str | None = None,
         days: float | None = None,
         limit: int | None = None,
+        *,
+        outside: bool = True,
     ) -> dict[str, Any]:
         """Return the commissions for a page that lists them, the newest first: ``{"commissions", "more"}``.
 
@@ -1608,7 +1682,9 @@ class NekoPowerHost:
         given, never more than ``CONSOLE_COMMISSIONS_MAX_ROWS``), besides
         those under way, which are all listed; ``more`` says some were left
         out, or that so many were looked through for a project that the
-        look stopped (``CONSOLE_COMMISSIONS_SCAN_ROWS``). A status
+        look stopped (``CONSOLE_COMMISSIONS_SCAN_ROWS``). Without
+        ``outside``, none is among them that was done in a session of
+        another program. A status
         is the one a commission is shown with: one that rests is among
         those that rest and not among those at work. Each is ``{"id",
         "title", "status", "reason", "result", "source", "route",
@@ -1655,13 +1731,14 @@ class NekoPowerHost:
         # are wanted only when nothing is left to look at; kept to a project, they are looked
         # through first and cut afterwards: one of a project with hundreds of another's filed
         # after it is found all the same.
-        looked_at_here = project is not None
+        looked_at_here = project is not None or not outside
         reach = settings.CONSOLE_COMMISSIONS_SCAN_ROWS if looked_at_here else rows + 1 + len(under_way)
         read = await self.ledger.select(limit=reach, **criteria)
         # Read a moment apart: of one that is in both, what the later read says holds, so one
         # that was answered or ended between the two is not listed as it stood before.
         latest = {item.id: item for item in [*under_way, *read]}
-        ordered = sorted((item for item in latest.values() if kept(item)), key=lambda item: item.created_at, reverse=True)
+        left_off = frozenset() if outside else await self.outside.records.elsewhere(latest)
+        ordered = sorted((item for item in latest.values() if item.id not in left_off and kept(item)), key=lambda item: item.created_at, reverse=True)
         # Those under way are all listed, however many and however old: one that waits for the
         # user is answered from this list. The limit is for those that are over. One more of
         # them than asked for was read: what is left over says there is more. So does a look
@@ -2176,6 +2253,22 @@ class NekoPowerHost:
         await self.usage_limit_store.put(tokens)
         return await self.usage_limit()
 
+    async def work_limits(self) -> dict[str, Any]:
+        """Return how long one commission may work and how many messages it may be sent in a runtime that reports no tokens.
+
+        ``{"seconds": {"value", "set", "default", "min", "max"}, "messages": ...}``, as ``usage_limit`` says it.
+        """
+        return work_limit_view(await self.work_limit_store.get())
+
+    async def set_work_limits(self, changes: dict[str, int | None]) -> dict[str, Any]:
+        """Set either limit or both, by name; None goes back to the default. Returns ``work_limits``.
+
+        Holds for commissions that begin after it. Raises ``ValueError``
+        for a number out of bounds and ``OSError`` as ``set_usage_limit`` does.
+        """
+        await self.work_limit_store.put(changes)
+        return await self.work_limits()
+
     async def archive_project(self, project: str) -> dict[str, Any]:
         """Put a project away into the archive, as the user asks; returns it as a page shows it.
 
@@ -2249,6 +2342,11 @@ class NekoPowerHost:
         "default", "capabilities", "last_error", "sessions"}`` each: what it
         can do (``RuntimeCapabilities.to_json``), why it could not be used
         the last time it was to be, and how many sessions are in it now.
+        Then ``version``, ``min_version`` and ``problem`` (what is the matter
+        with its program, by a code; None where it can be used), and
+        ``accounts``, what there is of those registered for it (None for a
+        runtime that is given none). No agent is started to say so; a
+        program that was not looked for in a while is asked its version.
         """
         default = await self.default_runtime()
         names = self.task_agents.runtime_names()
@@ -2257,11 +2355,20 @@ class NekoPowerHost:
     async def _runtime_view(self, name: str, default: str) -> dict[str, Any]:
         driver = self._runtime_drivers.get(name)
         display = getattr(driver, "display", None)
+        installed = driver is None or await asyncio.to_thread(driver.installed)
+        fitness = getattr(driver, "fitness", None)
+        if fitness is not None:
+            fit = await asyncio.to_thread(fitness)
+        else:
+            missing = {"code": "runtime_not_installed", "program": name, "have": None, "need": None}
+            fit = {"version": None, "min_version": None, "problem": None if installed else missing}
         return {
             "name": name,
             # What a page calls a runtime of another maker; one that has none goes by its name.
             **({"display": display} if isinstance(display, str) and display else {}),
-            "installed": driver is None or await asyncio.to_thread(driver.installed),
+            "installed": installed,
+            **fit,
+            "accounts": await self.accounts.summary(name),
             "default": name == default,
             "capabilities": self.task_agents.runtime_capabilities(name).to_json(),
             "last_error": self.task_agents.last_error_of(name),
@@ -2270,7 +2377,12 @@ class NekoPowerHost:
 
     async def runtime_status(self, name: str) -> dict[str, Any]:
         """Return an optional runtime as ``runtimes`` lists it, with what its installation says of itself (``installation``)."""
-        installation = await self._runtime_driver(name).status()
+        driver = self._runtime_driver(name)
+        installation = await driver.status()
+        accounts = runtime_drivers.accounts_of(driver)
+        if accounts is not None:
+            # How the user signs in to the program they installed, in a terminal of their own.
+            installation = {**installation, "sign_in": await accounts.own_sign_in(name)}
         return {**(await self._runtime_view(name, await self.default_runtime())), "installation": installation}
 
     async def install_runtime(self, name: str, on_progress: Any = None) -> dict[str, Any]:
@@ -2478,6 +2590,8 @@ class NekoPowerHost:
         workdir: str | None = None,
         rules: str = "",
         runtime: str = "",
+        account: str = "",
+        partners: Any = None,
     ) -> dict[str, Any]:
         """Make a task agent for something lasting, as the user asks: a new project and its first session.
 
@@ -2495,7 +2609,10 @@ class NekoPowerHost:
         written as the project's rules when there are some; ``runtime`` is
         the runtime it runs in from its first commission on, and nowhere
         else, over what its preset names; named none, it goes where new
-        work goes. Nothing is started: it has no commission until one is
+        work goes. ``account`` is the one of that runtime's it works with
+        from then on; named none, the one used last there when it begins.
+        ``partners`` are those it may ask in (``set_partners``).
+        Nothing is started: it has no commission until one is
         filed under the project.
 
         Returns ``{"project": ..., "session_id": ...}``. Raises
@@ -2503,7 +2620,8 @@ class NekoPowerHost:
         of a directory, or the name commissions without a project are filed
         under), ``name_taken`` (a project of the name is there, archived
         ones included), ``bad_preset``, one of the directory's, or why that
-        runtime cannot take it (``runtimes.RUNTIME_REFUSALS``).
+        runtime cannot take it (``runtimes.RUNTIME_REFUSALS``); and
+        ``AccountRefused`` (``no_account``) for an account it does not have.
         """
         from nekopower.host.paths import safe_segment
         from nekopower.host.space import normalize_name
@@ -2525,6 +2643,9 @@ class NekoPowerHost:
         refused = await self.task_agents.runtime_refusal(runtime, preset=preset) if runtime else None
         if refused is not None:
             raise ValueError(refused)
+        if account:
+            await self.accounts.check_named(runtime, account)
+        registered = await self._partners_given(partners, runtime)
         wanted = await self._working_directory(workdir) if workdir else None
         # One at a time: of two asked for at once under one name, the second finds the name taken.
         # The same lock as changing where a project works: the record of the project and its
@@ -2545,7 +2666,7 @@ class NekoPowerHost:
                 # emptied by the user: it is nobody's, and the first review fills it in.
                 "title": title, "title_by": "user" if title.strip() else None,
                 "duty": duty, "duty_by": "user" if duty.strip() else None,
-                "wanted_runtime": runtime,
+                "wanted_runtime": runtime, "account": account, "partners": registered,
             }
             # (The preset of a project's leader: a task agent the user makes with it is one.)
             if preset == PRESET_OF_KIND["project"]:
@@ -2560,8 +2681,99 @@ class NekoPowerHost:
         await self.task_agents.settle_model(session)
         return {"project": project.to_json(), "session_id": session.id}
 
+    async def _partners_given(self, partners: Any, runtime: str) -> str:
+        """Return the partners a page gives for a session in a runtime ("" for where new work goes), as its row keeps them."""
+        from nekopower.host.partners import given, write
+
+        if not partners:
+            return ""
+        # (Where no runtime is named, its own kind is not known before it starts: seen to then, ``_partners_in``.)
+        always = self._always_asked_in(runtime) if runtime else []
+        return write(given(partners, known=self.task_agents.runtime_names(), always=always))
+
+    def _always_asked_in(self, runtime: str) -> list[str]:
+        """Return the kinds a session of a runtime starts without any being registered: its own, where it has the host's tools for it."""
+        return [runtime] if self.task_agents.runtime_capabilities(runtime).gateway else []
+
+    async def partners_of(self, session_id: str) -> dict[str, Any]:
+        """Return the partners of a session as a page shows them; raises ``LookupError`` for no such session.
+
+        ``{"partners": [{"runtime", "display", "note", "available",
+        "code"}], "always", "may_have", "why_not", "applies"}``: ``code`` is
+        why one cannot be had now (``runtimes.RUNTIME_REFUSALS``),
+        ``always`` whom it may ask in without any being registered,
+        ``applies`` from when on a change holds.
+        """
+        from nekopower.host.partners import read
+        from nekopower.host.runtimes import RUNTIME_REFUSALS
+
+        kept = await self.ledger.get_session(session_id)
+        if kept is None or kept.status == "cleared":
+            raise LookupError(session_id)
+        always = self._always_asked_in(await self.task_agents.runtime_meant(kept) or await self.default_runtime())
+        shown = []
+        for partner in read(kept.partners):
+            if partner.runtime in always:
+                continue
+            driver = self._runtime_drivers.get(partner.runtime)
+            code = await self.task_agents.partner_refusal(partner.runtime, kept.project)
+            assert code is None or code in RUNTIME_REFUSALS
+            shown.append({
+                "runtime": partner.runtime, "display": getattr(driver, "display", None) or partner.runtime,
+                "note": partner.note, "available": code is None, "code": code,
+            })
+        why_not = None
+        if not self.task_agents.may_have_partners(kept):
+            why_not = "partners_child"
+        elif await self.ledger.shelved(kept):
+            why_not = "partners_archived"
+        return {
+            "partners": shown,
+            "always": always,
+            "may_have": why_not is None, "why_not": why_not,
+            # Every commission opens its session anew, with the tools and the message that go with the partners it has then.
+            "applies": "next_commission",
+        }
+
+    async def set_partners(self, session_id: str, partners: Any) -> dict[str, Any]:
+        """Register whom a session may ask in, all of them at once; holds from its next commission on. Returns ``partners_of``.
+
+        Raises ``LookupError`` for no such session and ``PartnersRefused``
+        for what cannot be registered.
+        """
+        from nekopower.host.partners import given, write
+
+        wanted = given(partners if partners is not None else [], **await self._partners_may_be(session_id))
+        await self.ledger.update_session(session_id, partners=write(wanted))
+        return await self.partners_of(session_id)
+
+    async def change_partners(self, session_id: str, wanted: Any) -> dict[str, Any]:
+        """Change some of whom a session may ask in, and leave the others as they are by then; as ``set_partners`` otherwise.
+
+        A page that is open beside another one knows of no change made there:
+        with the whole list it would undo it, and let one be asked in again
+        that the user had just taken away.
+        """
+        from nekopower.host.partners import changed, changes
+
+        read = changes(wanted, **await self._partners_may_be(session_id))
+        await self.ledger.rewrite_session(session_id, "partners", lambda kept: changed(kept, read))
+        return await self.partners_of(session_id)
+
+    async def _partners_may_be(self, session_id: str) -> dict[str, Any]:
+        """Return which runtimes a session's partners may be of (``known``, ``always``); raises as ``set_partners`` does where it may have none."""
+        from nekopower.host.partners import PartnersRefused
+
+        now = await self.partners_of(session_id)
+        if now["why_not"] is not None:
+            raise PartnersRefused(now["why_not"])
+        kept = await self.ledger.get_session(session_id)
+        own = await self.task_agents.runtime_meant(kept) if kept is not None else ""
+        return {"known": self.task_agents.runtime_names(), "always": self._always_asked_in(own) if own else []}
+
     async def open_member(
-        self, lanlan_name: str, project: str, *, preset: str = WORKING_PRESET, title: str = "", duty: str = ""
+        self, lanlan_name: str, project: str, *, preset: str = WORKING_PRESET, title: str = "", duty: str = "",
+        runtime: str = "", account: str = "",
     ) -> dict[str, Any]:
         """Add a task agent to a project that is there, as the user asks: a member that does work of the project.
 
@@ -2573,15 +2785,17 @@ class NekoPowerHost:
         that works in the project's directory, has a git worktree made
         for each of its commissions where one can be made, so that the
         two do not wait for each other (``seat``): told by the host
-        here, and not for whoever calls this to work out. Nothing is
+        here, and not for whoever calls this to work out. ``runtime`` and
+        ``account`` are as for ``open_session``. Nothing is
         started: it takes commissions that name it, or that its leader
         hands it.
 
         Returns ``{"session_id", "seat"}``. Raises ``ValueError`` with a
-        code (``no_character``, ``bad_preset``, and ``too_many_members``
+        code (``no_character``, ``bad_preset``, ``too_many_members``
         for a project that has as many members that take work as it may,
-        ``PROJECT_MEMBERS_MAX``) and ``LookupError`` for a project that
-        is not there (or is archived).
+        ``PROJECT_MEMBERS_MAX``, or why that runtime cannot take it;
+        ``AccountRefused`` as for ``open_session``) and ``LookupError``
+        for a project that is not there (or is archived).
         """
         if not isinstance(lanlan_name, str) or not lanlan_name.strip():
             raise ValueError("no_character")
@@ -2589,6 +2803,11 @@ class NekoPowerHost:
             item["valid"] and item["name"] == preset for item in await self.templates(project)
         ):
             raise ValueError("bad_preset")
+        refused = await self.task_agents.runtime_refusal(runtime, preset=preset, project=project) if runtime else None
+        if refused is not None:
+            raise ValueError(refused)
+        if account:
+            await self.accounts.check_named(runtime, account)
         from nekopower.host.templates import model_name
 
         async with self._project_lock:
@@ -2619,6 +2838,7 @@ class NekoPowerHost:
                 seat=seat,
                 title=title, title_by="user" if title.strip() else None,
                 duty=duty, duty_by="user" if duty.strip() else None,
+                wanted_runtime=runtime, account=account,
             )
         await self.task_agents.settle_model(session)
         return {"session_id": session.id, "seat": session.seat}
@@ -2692,8 +2912,38 @@ class NekoPowerHost:
         }
 
     async def rename(self, session_id: str, name: str) -> dict[str, Any]:
-        """Rename a familiar, updating both its agent record and current session name."""
+        """Rename a familiar, updating both its agent record and current session name.
+
+        One that goes on with a session of another program is renamed as that
+        is, there too where it can be; raises ``OutsideRefused`` where its
+        program does not do it.
+        """
         self._first_use()
+        if await self.outside.records.get(session_id) is not None:
+            clean = " ".join(str(name or "").split())
+            if not clean or len(clean) > 64:
+                raise ValueError("bad_name")
+            before = await self.ledger.get_session(session_id)
+            if before is None:
+                raise LookupError(session_id)
+            # Looked at first: nothing is changed there for a name it cannot have here. (And kept for it until it has
+            # it: its program may have to be started for that, and another may be given the same name meanwhile.)
+            wanted = (before.lanlan_name, clean)
+            if wanted in self._names_wanted:
+                raise ValueError("name_taken")
+            self._names_wanted.add(wanted)
+            try:
+                if await self.outside.records.name_taken(session_id, clean):
+                    raise ValueError("name_taken")
+                await self.outside.rename(session_id, clean)
+            finally:
+                self._names_wanted.discard(wanted)
+            now = await self.ledger.get_session(session_id) or before
+            return {"session_id": now.id, "agent_id": now.agent_id, "name": now.name, "changed": now.name != before.name}
+        if self._names_wanted:
+            mine = await self.ledger.get_session(session_id)
+            if mine is not None and (mine.lanlan_name, " ".join(str(name or "").split())) in self._names_wanted:
+                raise ValueError("name_taken")
         async with self._project_lock:
             session, agent, changed = await self.ledger.rename_agent(session_id, name, by="user")
         if session is None or agent is None:
@@ -2789,10 +3039,12 @@ class NekoPowerHost:
                 raise ValueError("not_recallable")
             leads = kept.kind == "project"
             is_dialogue = kept.kind == "dialogue"
+            is_outside = kept.kind == "outside"
             if (leads and project is not None and project != kept.project) or (
-                is_dialogue and project is not None
+                (is_dialogue or is_outside) and project is not None
             ):
-                # A leader leads its own project and a dialogue agent stays on its own channel.
+                # A leader leads its own project, a dialogue agent stays on its own channel, and one of
+                # another program is where the user works on it there.
                 raise ValueError("not_recallable")
             if not await self.ledger.shelved(kept):
                 # It takes work as it stands: nothing to recall, wherever it was to go.
@@ -2849,7 +3101,8 @@ class NekoPowerHost:
             # ago, a new one: nothing of that is cached with the model's provider any more, and
             # reading it all again costs more than it is worth by then.
             lifetime = SESSION_SINGLE_LIFETIME_DAYS * 86400.0
-            anew = moving or self.ledger._clock() - kept.last_active_at >= lifetime
+            # (One of another program is that one session, and what was said in it is with that program.)
+            anew = not is_outside and (moving or self.ledger._clock() - kept.last_active_at >= lifetime)
             if anew and not moving and kept.workdir:
                 # Where its files are by now. The data folder may have been moved by hand since
                 # the session it had was kept, and that one is found again by the place its
@@ -2893,6 +3146,7 @@ class NekoPowerHost:
         loose: bool = False,
         limit: int | None = None,
         offset: int = 0,
+        outside: bool = True,
     ) -> dict[str, Any]:
         """Return the shelved task agents: those that take no work until the user recalls them (``recall``).
 
@@ -2909,8 +3163,9 @@ class NekoPowerHost:
         ``done`` (how many commissions it has done) and
         ``last_active_at``. ``limit`` of them from ``offset`` on
         (``LIBRARY_PAGE_ROWS`` when not said, ``LIBRARY_PAGE_MAX_ROWS``
-        at most); ``total`` counts all of them. Read from the ledger
-        and the template files: no model is asked.
+        at most); ``total`` counts all of them. Without ``outside``,
+        neither has those the user went on with from another program.
+        Read from the ledger and the template files: no model is asked.
         """
         from config.nekopower_settings import LIBRARY_PAGE_MAX_ROWS, LIBRARY_PAGE_ROWS
         from nekopower.host.templates import SHADOW
@@ -2918,7 +3173,7 @@ class NekoPowerHost:
         self._first_use()
         page = LIBRARY_PAGE_ROWS if limit is None else max(1, min(int(limit), LIBRARY_PAGE_MAX_ROWS))
         rows, total = await self.ledger.library(
-            lanlan_name=lanlan_name, project=project, loose=loose, limit=page, offset=max(int(offset), 0)
+            lanlan_name=lanlan_name, project=project, loose=loose, limit=page, offset=max(int(offset), 0), outside=outside,
         )
         wanted = {row.session.project if row.session.project != DEFAULT_PROJECT else None for row in rows}
 
@@ -3772,9 +4027,11 @@ class NekoPowerHost:
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),
             ("journal push", self._close_journal_hub),
+            ("sessions of other programs", self.outside.close),
             # What is being added to dsh is stopped and undone before dsh itself goes.
             ("plugins of dsh", self._dsh_driver.close_plugins),
             ("task_agents", self.task_agents.shutdown),
+            ("accounts of the runtimes", self.accounts.close),
             ("journal full texts", self._close_journal_texts),
             ("built-in tools", self._release_builtins),
             ("gateway", self.gateway.stop),
