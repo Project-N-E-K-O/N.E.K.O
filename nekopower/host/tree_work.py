@@ -1715,8 +1715,8 @@ class TreeWork:
                 delivery=event.get("delivery") or (kept or {}).get("delivery") or done.delivery,
                 sent=session.sent,
                 artifacts=handed_over or (() if told_since else done.artifacts),
-                # Keep the requested destination, but bind automatic publication to a fresh ready report.
-                pr_repository=done.pr_repository,
+                # (Not that a pull request was asked for: that is on record with the worktree, by the last report there
+                # was (``_note_pr_asked``), and what was allowed then is not for what was done since.)
                 reported=kept,
             )
             self._replace_done(session.commission_id, done)
@@ -1902,9 +1902,8 @@ class TreeWork:
         if self._stale(commission.id, done):
             return await self._at_work_again(row)
         if permitted is None:
-            # Asked for before the last run, which did not ask again: what was allowed then is not for what this one
-            # did, and the user is asked. (By a pull request or not at all, ``_note_pr_asked``: nobody chose otherwise.)
-            row = await self._ledger.update_tree(row.id, pr_optional=0) or row
+            # Nobody allowed it by now: the user is asked. (By a pull request or not at all, as ``_note_pr_asked`` has it.)
+            row = await self._ledger.update_tree(row.id, still={"pr_optional": 1}, pr_optional=0, pr_asked=1) or row
             return await self._not_landed(row, commission, done, REASON_PR_APPROVAL)
         if not permitted():
             return await self._not_landed(row, commission, done, REASON_FAILED, detail="PR permission expired")

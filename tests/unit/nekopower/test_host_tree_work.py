@@ -1789,7 +1789,7 @@ async def test_a_later_run_of_what_is_being_landed_is_told_with_what_the_host_ke
     assert (manager._dones.pop("c1").text, manager._reported.pop("c1")["summary"]) == ("last", "second")
 
 
-async def test_pr_report_keeps_its_target_but_cannot_publish_work_from_a_later_run(hosts, tmp_path, monkeypatch):
+async def test_a_pull_request_nobody_allows_any_more_is_left_for_the_user(hosts, tmp_path, monkeypatch):
     from nekopower.host.tree_work import REASON_PR_APPROVAL, _Done
 
     host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
@@ -1804,7 +1804,8 @@ async def test_pr_report_keeps_its_target_but_cannot_publish_work_from_a_later_r
     assert manager._run_over_in_tree(session, {"text": "done with the added work"})
     latest = manager._dones["c1"]
     assert latest is not first
-    assert latest.pr_repository == first.pr_repository and latest.pr_permit is None
+    # What was allowed was for what was done then. (That it is to be by one is on record with the worktree.)
+    assert (latest.pr_repository, latest.pr_permit) == ("", None)
     assert latest.run_over.is_set() and session.idle
 
     async def retain(row, commission, done, reason):
@@ -1812,11 +1813,13 @@ async def test_pr_report_keeps_its_target_but_cannot_publish_work_from_a_later_r
         return "retained"
 
     monkeypatch.setattr(manager, "_not_landed", retain)
-    row = types.SimpleNamespace(id="t1")
+    latest.pr_repository, row = first.pr_repository, types.SimpleNamespace(id="t1")
     assert await manager._land_as_task_pr(row, None, types.SimpleNamespace(id="c1"), latest) == "retained"
 
 
-@pytest.mark.parametrize("ends", ["its-words", "it-fails", "found-wanting", "another-report"])
+@pytest.mark.parametrize("ends", [
+    "its-words", "it-fails", "found-wanting", "another-report", "another-report-kept-back", "asks-again-after-that",
+])
 async def test_what_a_pull_request_was_asked_for_is_landed_by_one_or_as_the_user_says(hosts, tmp_path, monkeypatch, ends: str):
     """However it ends after the report that asked; only another report that asks for none has it landed as ever."""
     from nekopower.host.tree_work import CHECK_FAILED, CHECK_PASSED
@@ -1828,7 +1831,11 @@ async def test_what_a_pull_request_was_asked_for_is_landed_by_one_or_as_the_user
     then = {
         "its-words": [[say("and in blue"), finish()]], "found-wanting": [[say("seen to"), finish()]],
         "it-fails": [[fails], [say("and in blue"), finish()]], "another-report": [_report("and in blue")],
+        # More is said as it reports that, too, and it ends with no report at all.
+        "another-report-kept-back": [_report("and in blue"), [say("tidied"), finish()]],
+        "asks-again-after-that": [_report("and in blue"), asks, [say("tidied"), finish()]],
     }[ends]
+    more = {"another-report-kept-back": 2, "asks-again-after-that": 3, "found-wanting": 0}.get(ends, 1)
     host, trees, workdir, _one, two, members = await _two_members(hosts, tmp_path, [_write("links.txt", "repaired")])
     agents, ledger, target = host.task_agents, host.ledger, "github.com/example/project"
     acts, said = agents._on_report, []
@@ -1840,9 +1847,14 @@ async def test_what_a_pull_request_was_asked_for_is_landed_by_one_or_as_the_user
         await ledger.update_tree(agents._tree_of[commission_id], pr_repository=target, pr_remote="origin", pr_base_branch="main", pr_optional=1)
 
     async def told_first(session: Any, event: dict[str, Any]) -> None:
-        if ends != "found-wanting" and not said and event.get("create_pr"):
-            said.append("make it blue")
-            assert await host.tell(session.commission_id, said[0])
+        if session.commission_id == two.commission_id and event.get("status") == "ready" and len(said) < more:
+            said.append("more")
+            if len(said) == 1 and more > 1:
+                # (Taken for done by then, and about to be landed.)
+                await acts(session, event)
+                assert await host.tell(session.commission_id, "and more")
+                return
+            assert await host.tell(session.commission_id, "and more")
         await acts(session, event)
 
     async def looked_at(_row: Any, _commission: Any) -> tuple[str, str]:
@@ -1859,7 +1871,7 @@ async def test_what_a_pull_request_was_asked_for_is_landed_by_one_or_as_the_user
     if ends == "it-fails":
         await wait_status(host, two.commission_id, "failed")
         assert await host.tell(two.commission_id, "go on")
-    if ends == "another-report":
+    if ends.startswith("another-report"):
         await wait_status(host, two.commission_id, "done")
         assert len(trees.merged) == 1 and (workdir / "links.txt").exists()
         return
