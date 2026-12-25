@@ -446,6 +446,12 @@
 .pose-success .body-motion {
   animation: finish 1.9s ease-out 1;
 }
+/* One that stands there so breathes once it is done being happy. */
+.pose-success.is-standing .body-motion {
+  animation:
+    finish 1.9s ease-out 1,
+    breathe 4.6s ease-in-out 1.9s infinite;
+}
 .pose-success .paper {
   animation: paper-seal 1.9s ease-out 1;
 }
