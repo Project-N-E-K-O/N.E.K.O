@@ -327,6 +327,9 @@ def test_what_was_said_before_stands_apart_from_what_is_said_now():
     (mark,) = set(re.findall(r"^=+ [0-9a-f]{16} =+$", rest, re.M))
     intro, before, now = rest.split(f"{mark}\n" if f"{mark}\n" in rest else mark, 2)
     assert work == "the work" and "said then and not now" in intro and mark.strip("= ") in intro
+    # What it cannot tell to be done it neither does again nor leaves unsaid; by no tool's name, which some have not.
+    assert "ask the user, or say in your report what you did not do again and why" in " ".join(intro.split())
+    assert "ask_user_question" not in intro
     assert now.strip() == "fix the typo too"
     assert before == "".join(f"    {line}\n" for line in [
         "mail the draft", "to Tom", "", "You asked: Delete the old one?", "The user answered: no, leave it", "",

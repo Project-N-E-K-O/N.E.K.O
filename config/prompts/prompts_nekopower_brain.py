@@ -2877,7 +2877,9 @@ TASK_AGENT_TOLD_BEFORE = (
     "first, every line of it indented. It still counts, but it was said then and not now, and some "
     "of it may have been done already. See how things stand before you act on it, and do not repeat "
     "what has an effect outside your files (a message sent, something bought, published or "
-    "deleted) unless you see that it was not done."
+    "deleted) unless you see that it was not done. Where you cannot tell, neither repeat it on a "
+    "guess nor pass over it as done: ask the user, or say in your report what you did not do again "
+    "and why."
 )
 # An answer among those, with what was asked. Rendered with str.format (question, answer).
 TASK_AGENT_ANSWERED_BEFORE = "You asked: {question}\nThe user answered: {answer}"
