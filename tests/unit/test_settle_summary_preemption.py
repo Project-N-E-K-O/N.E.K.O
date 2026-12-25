@@ -1741,11 +1741,48 @@ async def test_with_strong_memory_what_cannot_be_saved_is_not_asked_for_every_ro
         assert await rounds(10.5) == 5
     else:
         assert await rounds(10, 10.5, 11) == 4
-    assert "unsaved_answer" not in w.signals._signal_check_state[w.name]
+    assert not [key for key in w.signals._signal_check_state[w.name] if key.startswith("unsaved")]
 
 
 @pytest.mark.asyncio
-async def test_a_first_window_that_cannot_be_saved_does_not_slide_past_its_messages(backlog, monkeypatch):
+async def test_her_own_facts_wait_longer_each_time_while_the_users_are_saved(backlog, monkeypatch):
+    """The user keeps talking: path A saves every round and is not held up, path B never can."""
+    from datetime import datetime
+
+    w = backlog
+    clock = SimpleNamespace(minute=0)
+    monkeypatch.setattr(w.signals, "_monotonic", lambda: clock.minute * 60)
+    monkeypatch.setattr(w.signals, "_signal_check_should_run", lambda *_: True)
+    monkeypatch.setattr(w.signals, "EVIDENCE_AI_AWARE_EVERY_N_A_TICKS", 1)
+    w.rows.clear()
+    began = datetime.now()
+    w.signals._signal_check_state[w.name] = {
+        "turns_since": 2, "last_check_ts": began.isoformat(), "last_b_check_ts": began}
+    w.own_pass.side_effect = OSError("disk full")
+
+    async def rounds(*minutes):
+        for clock.minute in minutes:
+            # Two messages of one clock step would count as one position.
+            while (said := datetime.now()) <= (w.rows[-1][0] if w.rows else began):
+                await asyncio.sleep(0)
+            w.rows.append((said, "s", json.dumps(
+                {"type": "human", "data": {"content": f"line {len(w.rows)}"}})))
+            await w.tick()
+        return w.own_pass.await_count
+
+    assert await rounds(*[0] * 10) == 1
+    assert await rounds(1.5) == 2 and await rounds(3) == 2
+    assert await rounds(4) == 3 and await rounds(7.5) == 3 and await rounds(8.5) == 4
+    assert w.user_pass.await_count == 15
+    # Once they can be saved, path B still reads everything from where it stopped.
+    w.own_pass.reset_mock(side_effect=True)
+    await rounds(*range(20, 30))
+    assert set(w.lines(w.own_pass)) == set(range(25))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unsaved", ["facts", "votes"])
+async def test_a_first_window_that_cannot_be_saved_does_not_slide_past_its_messages(backlog, monkeypatch, unsaved):
     from datetime import datetime, timedelta
 
     from app.memory_server import gates
@@ -1757,12 +1794,18 @@ async def test_a_first_window_that_cannot_be_saved_does_not_slide_past_its_messa
     said = datetime.now() - timedelta(minutes=2)
     w.rows[:] = [(said, *row[1:]) for row in w.rows[:2]]
     w.signals._signal_check_state[w.name] = {"turns_since": 1, "last_check_ts": None}
-    w.user_pass.side_effect = OSError("disk full")
+    commit = AsyncMock(return_value=True)
+    monkeypatch.setattr(w.signals, "_commit_fact_judgments", commit)
+    if unsaved == "facts":
+        w.user_pass.side_effect = OSError("disk full")
+    else:
+        commit.return_value = False
     await w.tick()
     # However long the pause, the next try starts where this one did.
     kept = datetime.fromisoformat(w.signals._signal_check_state[w.name]["last_check_ts"])
     assert kept < said
     w.user_pass.reset_mock(side_effect=True)
+    commit.return_value = True
     clock.minute = 2
     await w.tick()
     assert w.lines(w.user_pass) == [0]

@@ -457,17 +457,22 @@ _UNSAVED_LONGEST_PAUSE = 15 * 60
 _monotonic = time.monotonic
 
 
-def _waits_after_unsaved_answer(name: str) -> bool:
+def _waits_after_unsaved_answer(name: str, path: str = 'a') -> bool:
     """Whether to leave the model alone for now.
 
     The model answers before anything is saved, and what was not saved is asked for
     again. A full disk can stay full for days and must not cost those calls every round.
+
+    Path B waits by itself: its failures must not hold up A, nor A's successes hide them.
     """
-    _pause, retry_at = _signal_check_state.get(name, {}).get('unsaved_answer', (0, 0))
+    _pause, retry_at = _signal_check_state.get(name, {}).get(f'unsaved_{path}', (0, 0))
     return _monotonic() < retry_at
 
 
-def _note_unsaved_answer(name: str, error: Exception | None = None) -> None:
+def _note_unsaved_answer(
+    name: str, error: Exception | None = None, *, path: str = 'a', start: datetime | None = None,
+) -> None:
+    """``start`` is where the window began. One without a cursor yet would slide past its messages meanwhile."""
     from .extraction_handoff import ExtractionDeferred, ExtractionStorageDeferred
 
     if isinstance(error, ExtractionDeferred) and not isinstance(error, ExtractionStorageDeferred):
@@ -475,12 +480,14 @@ def _note_unsaved_answer(name: str, error: Exception | None = None) -> None:
     state = _signal_check_state.get(name)
     if state is None:
         return  # Replaced by another character meanwhile.
-    pause = min(2 * state.get('unsaved_answer', (0, 0))[0], _UNSAVED_LONGEST_PAUSE) or _UNSAVED_PAUSE
-    state['unsaved_answer'] = (pause, _monotonic() + pause)
+    pause = min(2 * state.get(f'unsaved_{path}', (0, 0))[0], _UNSAVED_LONGEST_PAUSE) or _UNSAVED_PAUSE
+    state[f'unsaved_{path}'] = (pause, _monotonic() + pause)
+    if start is not None and not state.get('last_check_ts'):
+        state['last_check_ts'] = start.isoformat()
 
 
-def _note_saved_answer(name: str) -> None:
-    _signal_check_state.get(name, {}).pop('unsaved_answer', None)
+def _note_saved_answer(name: str, path: str = 'a') -> None:
+    _signal_check_state.get(name, {}).pop(f'unsaved_{path}', None)
 
 
 async def _judge_pending(name: str) -> None:
@@ -900,7 +907,7 @@ async def _run_path_b(name: str, state: dict) -> None:
                 f"{last_fetched_ts.isoformat(timespec='seconds')})"
             )
         return
-    _note_saved_answer(name)
+    _note_saved_answer(name, 'b')
     if handoff is not None:
         await handoff.schedule()
     if persisted:
@@ -920,6 +927,8 @@ async def _run_path_b(name: str, state: dict) -> None:
 
 async def _read_path_b_to_the_end(name: str, state: dict, *, one_page: bool = False) -> None:
     """Run path B until it is level with ``last_a_msg_ts`` or stops moving (a failure keeps its cursor)."""
+    if _waits_after_unsaved_answer(name, 'b'):
+        return
     try:
         while True:
             before = state.get('last_b_check_ts')
@@ -931,7 +940,7 @@ async def _read_path_b_to_the_end(name: str, state: dict, *, one_page: bool = Fa
         # warn only. B retries when b_tick_counter next reaches N;
         # last_b_check_ts advances its cursor only on success,
         # so failures retry the same window next time.
-        _note_unsaved_answer(name, e)
+        _note_unsaved_answer(name, e, path='b')
         logger.warning(
             f"[PathB] {name}: AI-aware Stage-1 失败 (skip 本轮，下次 B trigger 重试): {e}"
         )
@@ -1262,7 +1271,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                     await handoff.check_current()
                 elif not dispatch_ok:
                     # Stale identity, partial dispatch or storage failure: keep the window.
-                    _note_unsaved_answer(name)
+                    _note_unsaved_answer(name, start=start_time)
                     logger.warning(
                         f"[SignalLoop] {name}: dispatch 有失败，保留 cursor 下轮重试"
                     )
@@ -1288,11 +1297,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                     # wait days for the user's answer. Nothing was kept, so read again from here.
                     _hold_window(name, start_time, processed_turns)
                 if asked:
-                    _note_unsaved_answer(name, e)
-                    # A first window has no cursor yet and would slide past its messages meanwhile.
-                    state = _signal_check_state.get(name, {})
-                    if state and not state.get('last_check_ts'):
-                        state['last_check_ts'] = start_time.isoformat()
+                    _note_unsaved_answer(name, e, start=start_time)
                 logger.debug(f"[SignalLoop] {name}: 处理失败: {e}")
 
         if catgirl_names:
