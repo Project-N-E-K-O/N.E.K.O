@@ -82,6 +82,15 @@ export function normalizeEffectiveSource(
   return 'unknown'
 }
 
+// Market replacement checks the recorded release, which may differ from plugin.toml.
+export function installedMarketVersion(state: MarketInstalledState | null | undefined): string {
+  const recorded = state?.latest_install_source?.version
+  if (normalizeEffectiveSource(state) === 'market') {
+    return typeof recorded === 'string' && recorded.trim() ? recorded : ''
+  }
+  return String(state?.effective_version || recorded || state?.builtin_version || '')
+}
+
 export function deriveMarketPluginAction(
   state: MarketInstalledState | null | undefined,
   catalogVersion: string,
@@ -89,12 +98,7 @@ export function deriveMarketPluginAction(
   unresolvedLocalConflict = false
 ): MarketPluginAction {
   const effectiveSource = normalizeEffectiveSource(state)
-  const currentVersion = String(
-    state?.effective_version ||
-      state?.latest_install_source?.version ||
-      state?.builtin_version ||
-      ''
-  )
+  const currentVersion = installedMarketVersion(state)
   // The local bridge may only know the lock version. The catalog card is the
   // authoritative latest release when it is available.
   const targetVersion = String(catalogVersion || state?.latest_market_version || '')
@@ -109,7 +113,11 @@ export function deriveMarketPluginAction(
       installed,
     }
   }
-  if (effectiveSource === 'imported' || (effectiveSource === 'unknown' && installed)) {
+  if (
+    effectiveSource === 'imported' ||
+    (effectiveSource === 'unknown' && installed) ||
+    (effectiveSource === 'market' && !currentVersion)
+  ) {
     return {
       kind: 'blocked',
       effectiveSource,
@@ -134,7 +142,6 @@ export function deriveMarketPluginAction(
   if (effectiveSource === 'market') {
     const canUpgrade =
       hasRelease &&
-      !!currentVersion &&
       !!targetVersion &&
       compareVersion(currentVersion, targetVersion) < 0
     return {

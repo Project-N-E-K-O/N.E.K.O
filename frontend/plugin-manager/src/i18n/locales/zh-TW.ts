@@ -427,6 +427,7 @@ export default {
     installed: '已安裝',
     usingBuiltin: '使用內建版',
     autoUpgradeBlocked: '無法自動升級',
+    missingInstalledVersion: '安裝記錄缺少版本號，無法自動升級。如需重新安裝，請先備份重要資料，在「已安裝」中開啟外掛詳細資訊並解除安裝，再從外掛市集安裝。',
     installing: '安裝中...',
     installSuccess: '安裝工作已建立: {name}',
     installFailed: '安裝失敗',
@@ -557,7 +558,10 @@ export default {
     unsafeProfilePath: '記錄的套件 Profile 路徑不安全。',
     packageIdentityMismatch: '套件身分與目標外掛不一致。',
     confirmationChanged: '確認後外掛或套件已變更，請檢查新計畫後再試。',
-    confirmationRequired: '安裝前請確認目前的升級計畫。'
+    confirmationRequired: '安裝前請確認目前的升級計畫。',
+    handoff: {
+      queued: '收到新的外掛請求，處理完目前的工作後將顯示確認視窗。',
+    }
   },
   pluginUpdates: {
     button: '檢查更新',
@@ -569,7 +573,7 @@ export default {
     close: '關閉',
     dragHint: '拖曳可移動',
     allUpToDate: '所有外掛皆為最新版本',
-    checkIncomplete: '部分外掛無法檢查最新版本，詳見「伺服器日誌」。',
+    checkIncomplete: '部分外掛未能完成更新檢查。請查看外掛安裝記錄或伺服器日誌。',
     update: '更新',
     updating: '更新中…',
     updateAll: '全部更新',

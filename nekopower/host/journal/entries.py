@@ -235,6 +235,11 @@ class _Builder:
         # Taken up again after it ended, with no turn since: ending again before it gets to work is
         # a turn of its own.
         self.reopened = False
+        # What the user said and it was not told as it ended (``status``), by the entry that shows it: marked so
+        # until the commission goes on, which it is told it with. Of one that is done it stays so.
+        self.unsaid: set[str] = set()
+        # The question an answer is shown with, by what the answer's own entry would be called.
+        self.answers: dict[str, dict[str, Any]] = {}
         # What the user redirected it with: it begins the next turn, and is shown from there on (its
         # runtime may still refuse it, ``_on_error``: what was shown could not be taken back).
         self.redirects: list[Row] = []
@@ -267,6 +272,8 @@ class _Builder:
         if name:
             values["name"] = name
         entry = self._entry("brief", row, id_=id_, **values)
+        if entry["id"] in self.unsaid:
+            entry["unsaid"] = True
         if self.turn is None:
             self.waiting.append(entry)
         return entry
@@ -456,9 +463,12 @@ class _Builder:
     def _on_redirected(self, row: Row, payload: Mapping[str, Any]) -> None:
         self.redirects.append(row)
 
-    def _answered_one(self) -> dict[str, Any] | None:
-        """The question an answer that comes now is the answer to: the one asked, or the one just left."""
+    def _answered_one(self, question_id: str = "") -> dict[str, Any] | None:
+        """The question an answer that comes now is the answer to: the one asked, or the one just left; where the answer names another, that one."""
         ask = self.open_ask or self.answering
+        if question_id and (ask is None or ask["question_id"] not in ("", question_id)):
+            # One asked before, whose answer is put on record late: what is asked now waits on.
+            return next((each for each in self.entries if each["type"] == "ask" and each["question_id"] == question_id), None)
         self.open_ask = self.answering = None
         return ask
 
@@ -466,11 +476,15 @@ class _Builder:
         # What the user said, where the row keeps it apart from what its runtime was given (an answer
         # taken up after its session closed is given as the runtime reads answers).
         said = str(payload.get("said") or payload.get("text") or "")
-        ask = self._answered_one()
+        ask = self._answered_one(str(payload.get("_question") or ""))
         if ask is not None:
-            ask["state"] = "answered"
-            ask["answer"] = said
-            _bump(ask, row.rowid)
+            self.answers[f"{self.facts.id}:{row.seq}"] = ask
+            # (Else shown with its question already, as the tool that asked was given it (``tool_answered``): it was
+            # not told after all, and is told the session as the user's words.)
+            if ask.get("answer") is None:
+                ask["state"] = "answered"
+                ask["answer"] = said
+                _bump(ask, row.rowid)
             return
         if payload.get("asked_by_tool") is True:
             # What a copy was answered, put on record to go back with the commission: the question
@@ -513,6 +527,23 @@ class _Builder:
         )
 
     def _on_status(self, row: Row, payload: Mapping[str, Any]) -> None:
+        self._stands(row, payload)
+        untold = payload.get("_untold")
+        unsaid = {f"{self.facts.id}:{seq}" for seq in untold} if isinstance(untold, list) else set()
+        for changed in unsaid ^ self.unsaid:
+            entry = self.answers.get(changed) or next(
+                (each for each in self.entries if each["type"] == "brief" and each["id"] == changed), None
+            )
+            if entry is None:
+                continue
+            if changed in unsaid:
+                entry["unsaid"] = True
+            else:
+                entry.pop("unsaid", None)
+            _bump(entry, row.rowid)
+        self.unsaid = unsaid
+
+    def _stands(self, row: Row, payload: Mapping[str, Any]) -> None:
         became = str(payload.get("to") or "")
         if payload.get("from") == "waiting_user" and became != "waiting_user":
             self.left_waiting = row.rowid

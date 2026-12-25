@@ -1195,25 +1195,6 @@ class EventsMixin:
         """Append one event to a commission and return its sequence number."""
         return await self.run(lambda conn: self._event(conn, commission_id, kind, payload or {}))
 
-    async def take_back_said(self, commission_id: str, seq: int) -> bool:
-        """Put on record that the user took back what they said to a commission in one row (``told``); False where it is none.
-
-        That row is of another type from then on: whoever reads what was
-        said to a commission does not come upon it any more. A row of its
-        own says so, for the journal, which is as new as its latest row.
-        """
-
-        def work(conn: sqlite3.Connection) -> bool:
-            taken = conn.execute(
-                "UPDATE events SET type = 'taken_back' WHERE commission_id = ? AND seq = ? AND type = 'told'",
-                (commission_id, seq),
-            ).rowcount
-            if taken:
-                self._event(conn, commission_id, "taken_back", {"of": seq})
-            return bool(taken)
-
-        return await self.run(work)
-
     async def append_events(self, commission_id: str, items: list[tuple[str, dict[str, Any]]]) -> None:
         """Append several events in one transaction."""
         if not items:

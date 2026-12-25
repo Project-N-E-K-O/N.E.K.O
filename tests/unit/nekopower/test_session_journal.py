@@ -33,7 +33,7 @@ import pytest
 from nekopower.host.ledger import JOURNAL_ONLY_EVENT_TYPES
 from nekopower.host.runtimes import RUNTIME_BUILTIN
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say, think, usage
-from tests.unit.nekopower.host_fakes import wait_status, wait_until
+from tests.unit.nekopower.host_fakes import untold, wait_status, wait_until
 from tests.unit.nekopower.test_host_dsh_wiring import Installation, _dispatch, _host, _report, hosts  # noqa: F401
 
 FIXTURES = Path(__file__).resolve().parents[3] / "frontend" / "plugin-manager" / "src" / "agency" / "fixtures"
@@ -1020,7 +1020,8 @@ async def test_an_answer_to_a_question_whose_session_closed_meanwhile_is_shown_a
     sid = (await host.open_session("Lan", "Moving"))["session_id"]
     taken: list[str] = []
 
-    async def taken_up(commission_id: str, text: str, **kwargs: Any) -> bool:
+    async def taken_up(commission_id: str, **kwargs: Any) -> bool:
+        [text] = untold(host, commission_id)
         taken.append(text)
         return True
 
@@ -1064,13 +1065,13 @@ async def test_a_thought_cut_short_by_a_request_tried_again_is_not_run_on_into_t
     assert [entry["text"] for entry in entries if entry["type"] == "thinking"] == ["FIRST attempt half", "SECOND attempt whole."]
 
 
-async def test_a_redirect_its_runtime_refuses_is_not_in_the_journal_as_said_to_it(hosts, tmp_path):
+async def test_a_redirect_its_runtime_refuses_is_in_the_journal_once_it_is_said_to_it_after_all(hosts, tmp_path):
     gate = asyncio.Event()
 
     async def held() -> None:
         await gate.wait()
 
-    host = _builtin(hosts, tmp_path, ScriptedLLM([[say("Sorting."), held, *_report("ready", "sorted")]]))
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[say("Sorting."), held, *_report("ready", "sorted")], _report("ready", "sorted otherwise")]))
     sid = (await host.open_session("Lan", "Moving"))["session_id"]
     cid = await host.commission_in_session(sid, "sort the list")
     await wait_status(host, cid, "working")
@@ -1093,9 +1094,10 @@ async def test_a_redirect_its_runtime_refuses_is_not_in_the_journal_as_said_to_i
     assert isinstance(of["redirected"], int) and of["redirected"] == of["error"]
     gate.set()
     await _over(host, cid)
+    # Said before the commission is done, as more of its work: a turn of its own, begun with that.
     entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
-    assert [entry["end"] for entry in entries if entry["type"] == "turn"] == ["done"]
-    assert [entry["text"] for entry in entries if entry["type"] == "brief"] == ["sort the list"]
+    assert [entry["end"] for entry in entries if entry["type"] == "turn"] == ["done", "done"]
+    assert [entry["text"] for entry in entries if entry["type"] == "brief"] == ["sort the list", "do it otherwise"]
     assert [entry["code"] for entry in entries if entry["type"] == "notice"] == ["runtime_error"]
 
 
@@ -1328,7 +1330,7 @@ async def test_what_the_user_picked_for_a_copys_question_is_shown_as_the_options
     monkeypatch.setattr(manager, "_at_work_in", lambda session_id: session_id)
     monkeypatch.setattr(manager, "_ask", answered)
     # A copy, which hands what the user answered back with its commission.
-    manager._sessions[copy.id] = SimpleNamespace(carries_on_for="the commission it is a copy for")
+    manager._sessions[copy.id] = SimpleNamespace(carries_on_for="the commission it is a copy for", session_id=copy.id, handed=[])
     try:
         await manager._cb_ask_user(copy.id, {"questions": questions})
     finally:

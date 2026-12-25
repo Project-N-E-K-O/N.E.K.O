@@ -88,8 +88,9 @@ const updateLog = {
  */
 export function collectMarketUpdateTargets(
   plugins: readonly Pick<PluginMeta, 'id' | 'name' | 'version' | 'install_source'>[],
-): MarketUpdateTarget[] {
+): { targets: MarketUpdateTarget[]; missingVersions: number } {
   const byPluginId = new Map<string, MarketUpdateTarget>()
+  const missingVersions = new Set<string>()
   for (const plugin of plugins) {
     const source = plugin.install_source
     if (source?.source !== 'market') continue
@@ -99,16 +100,23 @@ export function collectMarketUpdateTargets(
     if (!/^\d+$/.test(marketId)) continue
     const pluginId = String(plugin.id || '').trim()
     if (!pluginId || byPluginId.has(pluginId)) continue
+    // The host compares the preview against the install record, not plugin.toml.
+    const currentVersion = detail?.version
+    if (typeof currentVersion !== 'string' || !currentVersion.trim()) {
+      missingVersions.add(pluginId)
+      continue
+    }
+    missingVersions.delete(pluginId)
     const channel = narrowMarketChannel(detail?.channel)
     byPluginId.set(pluginId, {
       pluginId,
       marketId,
       name: String(plugin.name || pluginId),
       channel: channel === 'beta' ? 'beta' : 'stable',
-      currentVersion: String(detail?.version || plugin.version || ''),
+      currentVersion,
     })
   }
-  return [...byPluginId.values()]
+  return { targets: [...byPluginId.values()], missingVersions: missingVersions.size }
 }
 
 /** Highest non-withdrawn release that can actually be installed. */
@@ -210,7 +218,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
         return
       }
 
-      const targets = collectMarketUpdateTargets(pluginStore.pluginSummaries)
+      const { targets, missingVersions } = collectMarketUpdateTargets(pluginStore.pluginSummaries)
       updateLog.info('check start', {
         force: options.force === true,
         targets: targets.map((t) => `${t.pluginId}@${t.currentVersion}/${t.channel}`),
@@ -218,7 +226,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
 
       if (targets.length === 0) {
         candidates.value = []
-        unresolved.value = 0
+        unresolved.value = missingVersions
         checkFailed.value = false
         return
       }
@@ -237,7 +245,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
       }
 
       const next: MarketUpdateCandidate[] = []
-      let unresolvedCount = 0
+      let unresolvedCount = missingVersions
       // Carry a previous failure / manual verdict forward. Re-checking after a
       // failed upgrade must not silently clear the reason it failed, and a
       // builtin override must not look auto-upgradable again on the next boot.
@@ -341,7 +349,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
    *  the upgrade fetches and submits the release from `candidate.channel`, so a
    *  plugin that switched channel would be pulled back onto the old one. */
   function installedVersionNow(candidate: MarketUpdateCandidate): string | null {
-    const target = collectMarketUpdateTargets(usePluginStore().pluginSummaries)
+    const target = collectMarketUpdateTargets(usePluginStore().pluginSummaries).targets
       .find((entry) => entry.pluginId === candidate.pluginId)
     if (!target || target.marketId !== candidate.marketId || target.channel !== candidate.channel) {
       return null

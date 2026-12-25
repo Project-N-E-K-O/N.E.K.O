@@ -52,7 +52,9 @@ devices ahead), ``FAKE_DSH_NO_RESUME=1`` (it cannot resume sessions),
 session), ``FAKE_DSH_CLOSE=slow`` (it takes half a second to answer),
 ``FAKE_DSH_NEW=crash`` (the process exits when asked for a new session),
 ``FAKE_DSH_RESUME=broken`` (resuming a session fails inside it),
-``FAKE_DSH_EXIT_DELAY=<seconds>`` (it takes that long to exit once its input ends).
+``FAKE_DSH_EXIT_DELAY=<seconds>`` (it takes that long to exit once its input ends),
+``FAKE_DSH_TURNS=<file>`` (a JSON list of lists of steps, one for each prompt that has
+none, taken from the file as they are used; a test may write it anew as it goes).
 """
 
 from __future__ import annotations
@@ -266,11 +268,23 @@ def asked(session_id: str, call_id: str) -> str:
     return "rejected" if decided.get("optionId") == "reject-once" else "cancelled"
 
 
+def next_turn() -> list[str]:
+    """The steps of the next turn a test scripted (``FAKE_DSH_TURNS``); none where it scripted no more."""
+    if not os.environ.get("FAKE_DSH_TURNS"):
+        return []
+    with _record_lock:
+        script = Path(os.environ["FAKE_DSH_TURNS"])
+        turns = json.loads(script.read_text(encoding="utf-8")) if script.exists() else []
+        if turns:
+            script.write_text(json.dumps(turns[1:]), encoding="utf-8")
+    return turns[0] if turns else []
+
+
 def run_prompt(config: Config, session_id: str, session: dict[str, Any], text: str) -> dict[str, Any]:
     cancel: threading.Event = session["cancel"]
     cancel.clear()
     fails_stopped = False
-    steps = [line[1:].strip() for line in text.splitlines() if line.startswith("!")]
+    steps = [line[1:].strip() for line in text.splitlines() if line.startswith("!")] or next_turn()
     if not steps:
         update(session_id, {"sessionUpdate": "agent_message_chunk", "messageId": uuid.uuid4().hex, "content": {"type": "text", "text": f"echo: {text}"}})
     for number, step in enumerate(steps):
@@ -369,6 +383,8 @@ def handle(config: Config, message: dict[str, Any]) -> None:
     try:
         result = dispatch(config, method, params)
     except RpcError as exc:
+        if method == "session/prompt":
+            record("prompt-failed", session=params.get("sessionId"))
         error: dict[str, Any] = {"code": exc.code, "message": exc.message}
         if exc.details is not None:
             error["data"] = {"details": exc.details}

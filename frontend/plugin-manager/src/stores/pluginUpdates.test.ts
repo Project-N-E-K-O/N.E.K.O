@@ -124,6 +124,13 @@ afterEach(() => {
 // ─── target collection ──────────────────────────────────────────────────────
 
 describe('collectMarketUpdateTargets', () => {
+  it('skips missing recorded versions even when the manifest has a version', () => {
+    expect(collectMarketUpdateTargets([
+      { ...plugin('alpha', marketSource('15', '')), version: '1.0.0' },
+      plugin('beta', marketSource('16', '   ')),
+    ])).toEqual({ targets: [], missingVersions: 2 })
+  })
+
   it('keeps only market installs with a numeric Market id', () => {
     setPlugins([
       plugin('alpha', marketSource('15', '1.0.0')),
@@ -138,7 +145,9 @@ describe('collectMarketUpdateTargets', () => {
     ])
     setPlugins(mocks.pluginStore.pluginSummaries as PluginMeta[])
 
-    expect(collectMarketUpdateTargets(mocks.pluginStore.pluginSummaries as PluginMeta[])).toEqual([
+    const { targets, missingVersions } = collectMarketUpdateTargets(mocks.pluginStore.pluginSummaries as PluginMeta[])
+    expect(missingVersions).toBe(0)
+    expect(targets).toEqual([
       {
         pluginId: 'alpha',
         marketId: '15',
@@ -151,10 +160,12 @@ describe('collectMarketUpdateTargets', () => {
 
   it('treats a non-stable/beta channel as stable and drops duplicates', () => {
     setPlugins([
+      plugin('alpha', marketSource('15', '')),
       plugin('alpha', marketSource('15', '1.0.0', 'nightly')),
       plugin('alpha', marketSource('15', '1.0.0', 'beta')),
     ])
-    const targets = collectMarketUpdateTargets(mocks.pluginStore.pluginSummaries as PluginMeta[])
+    const { targets, missingVersions } = collectMarketUpdateTargets(mocks.pluginStore.pluginSummaries as PluginMeta[])
+    expect(missingVersions).toBe(0)
     expect(targets).toHaveLength(1)
     expect(targets[0]!.channel).toBe('stable')
   })
@@ -163,6 +174,37 @@ describe('collectMarketUpdateTargets', () => {
 // ─── check ──────────────────────────────────────────────────────────────────
 
 describe('plugin updates store — check', () => {
+  it('reports an incomplete check without a lookup when the only Market record has no version', async () => {
+    setPlugins([plugin('alpha', marketSource('15', '  '))])
+    const store = usePluginUpdatesStore()
+    await store.check()
+
+    expect(store.unresolved).toBe(1)
+    expect(store.checkFailed).toBe(false)
+    expect(store.candidates).toEqual([])
+    expect(fetchMarketLatestVersions).not.toHaveBeenCalled()
+  })
+
+  it('adds missing local versions to missing Market results once per plugin', async () => {
+    setPlugins([
+      plugin('alpha', marketSource('15', '1.0.0')),
+      plugin('beta', marketSource('18', '1.0.0')),
+      plugin('gamma', marketSource('23', '')),
+      plugin('gamma', marketSource('23', '')),
+    ])
+    vi.mocked(fetchMarketLatestVersions).mockResolvedValue(latestRows([[15, '1.1.0']]))
+    const store = usePluginUpdatesStore()
+    await store.check()
+
+    expect(store.candidates.map((candidate) => candidate.pluginId)).toEqual(['alpha'])
+    expect(store.unresolved).toBe(2)
+
+    setPlugins([plugin('alpha', marketSource('15', '1.1.0'))])
+    await store.check({ force: true })
+    expect(store.unresolved).toBe(0)
+    expect(store.candidates).toEqual([])
+  })
+
   it('lists only plugins whose latest release is strictly newer', async () => {
     setPlugins([
       plugin('alpha', marketSource('15', '1.0.0')),

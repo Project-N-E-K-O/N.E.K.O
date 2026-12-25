@@ -848,7 +848,9 @@ async def _fetch_market_release(payload: MarketInstallRequest) -> dict[str, Any]
     market_id = str(payload.plugin_id or "").strip()
     version = str(payload.version or "").strip()
     channel = str(payload.channel or "").strip() or None
-    params = {"include_yanked": "false"}
+    # The public list supports both channels, unlike the desktop stable resolver.
+    # Older Markets ignore version. Always match the returned rows locally too.
+    params = {"include_yanked": "false", "version": version}
     if channel is not None:
         params["channel"] = channel
     httpx = await _mb.ensure_httpx()

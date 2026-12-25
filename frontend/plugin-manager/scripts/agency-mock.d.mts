@@ -12,6 +12,10 @@ export interface AgencyMock {
     cursor: number
     listeners: Set<{ response: ServerResponse; sessions: string[]; visible: boolean }>
     calls: { method: string; path: string; body: Loose }[]
+    /** What there is to see of a file that was handed over, by its id; the PDFs' own bytes; whose directories were asked for. */
+    files: Map<string, Loose>
+    pdf: string | Uint8Array
+    folders: string[]
     kinds?: Loose
   }
   server: Server

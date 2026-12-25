@@ -82,12 +82,25 @@ class MarketInstallQueue:
             self.workers.pop(task_id, None)
 
     async def enqueue(
-        self, payload: MarketInstallRequest, *, expected_current_version: str | None = None,
+        self, payload: MarketInstallRequest, *, preview: bool = False,
     ) -> str:
-        task_payload, preview_fingerprint = await self._check_request(payload, expected_current_version)
+        task_payload, base_fingerprint = await self._check_request(payload, payload.expected_current_version)
+        # Confirmations may yield to another submission. Reserve without another await.
         self.cleanup()
+        market_plugin_id = str(payload.plugin_id).strip()
+        for existing in self.tasks.values():
+            if existing.get("_market_plugin_id") != market_plugin_id:
+                continue
+            if existing["status"] in {"completed", "failed", "canceled"}:
+                continue
+            # Returning the existing task ID would grant cancellation control.
+            raise MarketQueueError(
+                status_code=409,
+                detail={"code": "market_install_conflict", "message": "Conflicting Market install request"},
+            )
         task_id = secrets.token_urlsafe(16)
         self.tasks[task_id] = {
+            "_market_plugin_id": market_plugin_id,
             "task_id": task_id,
             "status": "pending",
             "stage": "pending",
@@ -103,8 +116,9 @@ class MarketInstallQueue:
             "rollback": None,
             "cancel_requested": False,
         }
-        if preview_fingerprint is not None:
-            self.tasks[task_id]["_upgrade_base_fingerprint"] = preview_fingerprint
+        if base_fingerprint is not None:
+            self.tasks[task_id]["_upgrade_base_fingerprint"] = base_fingerprint
+            self.tasks[task_id]["_requires_upgrade_preview"] = preview
         worker = None
         try:
             worker = self.execute(task_id, task_payload)
@@ -166,11 +180,29 @@ class MarketInstallQueue:
         # Replacement requires one exact active user candidate. A manual
         # candidate is accepted only with confirmation bound to its current
         # ownership and replaceable content snapshot.
-        preview_fingerprint = None
+        base_fingerprint = None
         if payload.mode in ("upgrade", "reinstall"):
             mgr = self.get_source_manager()
             expected_plugin_id = payload.expected_plugin_toml_id or payload.plugin_id or ""
             entry = _find_active_user_entry(mgr, expected_plugin_id) if mgr is not None else None
+            supplied_token = (payload.confirmation_token or "").strip()
+            if supplied_token and (entry is None or not is_manual_takeover_entry(entry)):
+                raise MarketQueueError(
+                    status_code=409,
+                    detail={"code": "manual_takeover_plan_changed", "message": "Plugin ownership changed"},
+                )
+            if expected_current_version is not None:
+                recorded_version = getattr(getattr(entry, "source_detail", None), "version", None)
+                if (
+                    getattr(entry, "channel", None) != "market"
+                    or recorded_version != expected_current_version
+                    or not expected_current_version.strip()
+                ):
+                    raise MarketQueueError(
+                        status_code=409,
+                        detail={"code": "plugin_upgrade_plan_changed", "message": "The installed version changed"},
+                    )
+                base_fingerprint = _market_entry_fingerprint(entry)
             if entry is None:
                 raise MarketQueueError(
                     status_code=400,
@@ -183,8 +215,7 @@ class MarketInstallQueue:
                     },
                 )
             if is_manual_takeover_entry(entry):
-                supplied_token = (payload.confirmation_token or "").strip()
-                if expected_current_version is not None or not supplied_token:
+                if not supplied_token:
                     raise MarketQueueError(
                         status_code=409,
                         detail={
@@ -192,10 +223,14 @@ class MarketInstallQueue:
                             "message": "confirm ownership transfer before replacing the manual plugin",
                         },
                     )
+                # Bind the worker to the same ownership snapshot as the confirmation.
+                base_fingerprint = _market_entry_fingerprint(entry)
                 rebuilt = await self.confirm_manual(payload)
-                if not secrets.compare_digest(
-                    supplied_token,
-                    rebuilt.confirmation_token,
+                current = _find_active_user_entry(mgr, expected_plugin_id)
+                if (
+                    current is None
+                    or _market_entry_fingerprint(current) != base_fingerprint
+                    or not secrets.compare_digest(supplied_token, rebuilt.confirmation_token)
                 ):
                     raise MarketQueueError(
                         status_code=409,
@@ -217,15 +252,7 @@ class MarketInstallQueue:
                         "message": "only Market or confirmed manual plugins can be replaced",
                     },
                 )
-            if expected_current_version is not None:
-                recorded_version = getattr(entry.source_detail, "version", "")
-                if recorded_version != expected_current_version or not recorded_version.strip():
-                    raise MarketQueueError(
-                        status_code=409,
-                        detail={"code": "plugin_upgrade_plan_changed", "message": "The installed version changed"},
-                    )
-                preview_fingerprint = _market_entry_fingerprint(entry)
-        return task_payload, preview_fingerprint
+        return task_payload, base_fingerprint
 
     def status(self, task_id: str) -> dict[str, Any]:
         self.cleanup()

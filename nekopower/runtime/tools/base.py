@@ -453,6 +453,8 @@ class ToolContext:
     goals: "GoalState"
     # Called with the report payload once the host accepted it.
     emit_report: Callable[[dict[str, Any]], None]
+    # Up to which of the texts it was given the session knows of, for a report to say of itself (``given``).
+    knows: Callable[[], int] | None = None
     top_level: bool = True
     file_state: FileStateTracker = field(default_factory=FileStateTracker)
     session_dir: Path | None = None

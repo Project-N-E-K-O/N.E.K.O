@@ -593,7 +593,7 @@ async def test_what_was_merged_is_told_where_it_went(at: Desk, monkeypatch) -> N
     async def noted(*_args: Any) -> None:
         return None
 
-    monkeypatch.setattr(manager, "_send_text", send)
+    monkeypatch.setattr(manager, "_send", send)
     monkeypatch.setattr(manager, "_note_tree_event", noted)
     monkeypatch.setattr(manager, "_runtime_of", lambda _live: object())
     monkeypatch.setattr(manager, "_run_under_way", lambda name: SimpleNamespace(session_id=name, commission_id=name))
@@ -619,20 +619,21 @@ async def test_a_result_is_not_sent_to_one_that_is_stopped_as_it_is_put_on_recor
         parent_id=parent, name="agent-1",
     )
     sent: list[Any] = []
-    note, notes = manager._note_child_result, []
+    put_down, notes = ledger.to_tell_add, []
 
-    async def slow(*args: Any) -> None:
-        notes.append(args)
-        await note(*args)
+    async def slow(*args: Any, **more: Any) -> Any:
+        notes.append(more["noted"])
+        row = await put_down(*args, **more)
         if stopped:
             await at.json("POST", f"/commissions/{parent}/stop")
+        return row
 
     async def send(*args: Any, **_more: Any) -> bool:
         sent.append(args)
         return True
 
-    monkeypatch.setattr(manager, "_note_child_result", slow)
-    monkeypatch.setattr(manager, "_send_text", send)
+    monkeypatch.setattr(ledger, "to_tell_add", slow)
+    monkeypatch.setattr(manager, "_send", send)
     await manager._tell_parent(child, "completed", "found it")
     assert len(notes) == 1 and len(sent) == (0 if stopped else 1)
     if not stopped:

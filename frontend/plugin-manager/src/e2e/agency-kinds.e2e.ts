@@ -160,3 +160,32 @@ test('a key that no longer holds is changed, and the kind can come again', async
   await expect(page.locator('.alist__row[data-account="acc_key"]')).toHaveAttribute('data-state', 'unknown')
   await expect(page.getByTestId('bring-signin')).toHaveCount(0)
 })
+
+test('in the list those asleep and at work move a little and nobody else; the large one moves in layers; with reduced motion none does', async ({ page }) => {
+  const rows = mock.state.sessions.filter((row) => !row.archived)
+  Object.assign(rows[0]!, { state: 'asleep', ask: null, unread: false, last_failed: false, subagents_running: 0 })
+  Object.assign(rows[1]!, { state: 'working', ask: null, unread: false, last_failed: false })
+  Object.assign(rows[2]!, { state: 'idle', ask: null, unread: false, last_failed: false, unlanded: false, subagents_running: 0 })
+  await page.goto(`${origin}/ui/agency`)
+  /** Whose head moves, by how it stands. */
+  const moving = () => page.locator('.rail [data-session] .nk-fam').evaluateAll((heads) => heads.map((head) => [head.className.match(/is-(\w+)/)?.[1], head.querySelector('img')!.getAnimations().length]))
+  await expect(page.locator('.rail .nk-fam.is-sleeping').first()).toBeVisible()
+  const heads = await moving()
+  for (const [pose, count] of heads) expect([pose, count]).toEqual([pose, pose === 'sleeping' || pose === 'working' ? 1 : 0])
+  expect(new Set(heads.map(([pose]) => pose))).toEqual(new Set([...heads.map(([pose]) => pose), 'sleeping', 'working', 'idle']))
+
+  await page.goto(`${origin}/ui/agency/summon`)
+  // The heads to choose from stand still.
+  expect(await page.locator('.tile .nk-fam img').evaluateAll((all) => all.reduce((sum, one) => sum + one.getAnimations().length, 0))).toBe(0)
+  await page.locator('.tile:has(.khead--away)').first().click()
+  const large = page.locator('.figure__rig .sprite[data-state="sleeping"]')
+  await expect(large).toBeVisible()
+  const running = () => large.evaluate((el) => el.getAnimations({ subtree: true }).filter((each) => each.playState === 'running').length)
+  // Its body, its bubble and three z.
+  expect(await running()).toBe(5)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect.poll(running).toBe(0)
+  await page.goto(`${origin}/ui/agency`)
+  await expect(page.locator('.rail .nk-fam.is-sleeping').first()).toBeVisible()
+  for (const [, count] of await moving()) expect(count).toBe(0)
+})
