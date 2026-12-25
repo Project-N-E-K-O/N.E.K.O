@@ -814,14 +814,20 @@
         const transfer = pendingTransfer;
         pendingTransfer = null;
         if (!transfer || transfer.destination !== groupSnapshot) return;
+        // The saved skin may differ from the initial preview, but it must
+        // belong to this transfer, not an existing skin of the destination.
+        const choice = currentChoice();
+        const owned = ownedGroup();
         if (transfer.name !== name || transfer.uid !== uid || transfer.type !== family()
-            || transfer.key !== currentChoice()?.key || groupSnapshot.key !== groupKey(name)) {
+            || groupSnapshot.key !== groupKey(name) || !owned || choice?.group !== owned
+            || !transfer.keys.includes(choice.key)) {
             loadGroups();
             return;
         }
         try {
+            owned.last = choice.key;
             writeGroups(groupSnapshot, groups);
-            if (transfer.source && transfer.keys.every(key => ownedGroup()?.keys.includes(key))) {
+            if (transfer.source && transfer.keys.every(key => owned.keys.includes(key))) {
                 writeGroups(transfer.source, transfer.remaining);
             }
         } catch (error) {
@@ -855,7 +861,7 @@
             destination.entries = mergeInto(entries, owned, keys);
             if (!await window.previewWardrobeCharacter(name, true, uid || null)) return;
             pendingTransfer = {
-                name, uid: uid || null, type: choice.type, key: choice.key, keys, destination,
+                name, uid: uid || null, type: choice.type, keys, destination,
                 // A second link must never flush the first link's unconfirmed preview.
                 source: name !== target && !choice.group.card && pendingTransfer?.destination !== source
                     ? { key: source.key, raw: source.raw } : null,

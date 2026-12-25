@@ -330,17 +330,18 @@ test('MMD preview and its timer never write to a different host model', () => {
     assert.deepEqual(writes, ['warning','clear',1]);
 });
 
-test('transfer preserves the source until a confirmed matching link and successful reload ends link mode', async () => {
+async function stageCollectionLink() {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/wardrobe.js'), 'utf8');
-    const group = {name:'skin',keys:['skin']};
-    const prior = JSON.stringify([{name:'custom', keys:['skin']}]);
+    const group = {name:'skin',keys:['skin','alternate']};
+    const prior = JSON.stringify([{name:'B', card:'B', keys:['original']}, {name:'custom', keys:['skin']}]);
     const data = new Map([['A',JSON.stringify([group])],['B',prior]]);
     const ctx = {target:'A', switching:false, panel:{}, family:()=> 'live2d', groups:[group], roster:{B:{}},
-        currentChoice:()=>({key:'skin'}), groupKey:name=>name, cardUid:()=> 'uid-b',
+        selected:'skin', currentChoice:()=>({key:ctx.selected, group:ctx.activeGroup}),
+        groupKey:name=>name, cardUid:()=> 'uid-b',
         groupSnapshot:{key:'A', raw:data.get('A')}, localStorage:{getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)},
         window:{previewWardrobeCharacter:async()=>true}, groupWriteFailed:e=>{throw e;},
         readGroups:key=>({key, raw:data.get(key), entries:JSON.parse(data.get(key) || '[]')}),
-        loadGroups(snapshot){ ctx.groupSnapshot = snapshot; ctx.groups = snapshot.entries; },
+        loadGroups(snapshot = ctx.readGroups(ctx.target)){ ctx.groupSnapshot = snapshot; ctx.groups = snapshot.entries; },
         initGroups(){}, catalog(){}, ownedGroup:()=>ctx.groups.find(g=>g.card===ctx.target), view(){}, sync(){}};
     vm.runInNewContext('let pendingTransfer = null;' +
         src.slice(src.indexOf('function writeGroups('),src.indexOf('function groupWriteFailed('))
@@ -351,6 +352,31 @@ test('transfer preserves the source until a confirmed matching link and successf
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
     assert.equal(data.get('B'),prior);
     assert.equal(ctx.ownedGroup().card,'B');
+    return { ctx, data, prior, group };
+}
+
+test('saving a different skin in a linked collection commits the whole collection', async () => {
+    const { ctx, data, prior } = await stageCollectionLink();
+    ctx.selected = 'alternate';
+    ctx.persistGroups();
+    assert.equal(data.get('B'),prior);
+    ctx.window.commitWardrobeTransfer('B','uid-b');
+    const [saved] = JSON.parse(data.get('B'));
+    assert.deepEqual(saved.keys, ['original','skin','alternate']);
+    assert.equal(saved.last, 'alternate');
+    assert.equal(data.get('A'), '[]');
+});
+
+test('saving a pre-existing destination skin does not consume an unrelated source collection', async () => {
+    const { ctx, data, prior, group } = await stageCollectionLink();
+    ctx.selected = 'original';
+    ctx.window.commitWardrobeTransfer('B','uid-b');
+    assert.equal(data.get('B'),prior);
+    assert.deepEqual(JSON.parse(data.get('A')), [group]);
+});
+
+test('transfer preserves the source until a confirmed matching link and successful reload ends link mode', async () => {
+    const { ctx, data, prior, group } = await stageCollectionLink();
     assert.equal(ctx.persistGroups(),true);
     assert.equal(data.get('B'),prior);
     Object.assign(ctx, {modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
