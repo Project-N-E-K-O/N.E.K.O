@@ -34,6 +34,16 @@ describe('the familiars of the agency', () => {
     for (const pose of ['sleeping', 'working', 'idle']) expect(head(pose, false)).not.toMatch(/is-/)
   })
 
+  it('has no two of a long list move in step', () => {
+    const list = { render: () => Array.from({ length: 24 }, () => h(FamiliarBadge, { avatar: 'worker', preset: 'worker', runtime: 'builtin', pose: 'working', moves: true })) }
+    const at = Array.from(mount(list, {}).querySelectorAll<HTMLElement>('.nk-fam'), (one) => Number(one.style.getPropertyValue('--at')))
+    expect(at).toHaveLength(24)
+    expect(at.every((one) => one >= 0 && one < 1)).toBe(true)
+    // Nor nearly so: the nearest two are a fiftieth of a turn apart.
+    const turn = [...at].sort((a, b) => a - b)
+    expect(Math.min(...turn.slice(1).map((one, index) => one - turn[index]!))).toBeGreaterThan(0.02)
+  })
+
   it('shows its picture until all the layers are read, then the layers, and the picture again for a pose that is not read yet', async () => {
     let read: () => void = () => {}
     pictures(() => new Promise((resolve) => { const before = read; read = () => { before(); resolve() } }))

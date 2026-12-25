@@ -31,13 +31,14 @@ const props = withDefaults(defineProps<{
 }>(), { mark: null, size: null, moves: false })
 const picture = computed(() => spriteOf(props.avatar, props.preset, props.pose))
 // Each starts at a moment of its own: a dozen in one list never go in step.
-const at = `${(-(Array.from(useId()).reduce((sum, char) => sum + char.charCodeAt(0), 0) * 1.37) % 4.8).toFixed(2)}s`
+const at = ((Number(/\d+$/.exec(useId())?.[0] ?? 0) * 0.618) % 1).toFixed(3)
 </script>
 
 <style scoped>
-.is-sleeping > .nk-fam__plate > img, .is-working > .nk-fam__plate > img { transform-origin: 50% 84%; animation: head-sleep 4.8s ease-in-out var(--at) infinite; }
-.is-working > .nk-fam__plate > img { animation-name: head-work; animation-duration: 2.6s; }
-@keyframes head-sleep { 0%, 100% { transform: scale(1.022, .955); } 42%, 50% { transform: scale(.988, 1.045); } }
-@keyframes head-work { 0%, 100% { transform: none; } 30% { transform: rotate(-2.4deg); } 65% { transform: translateY(2.5%) scaleY(.97); } }
+.is-sleeping > .nk-fam__plate > img, .is-working > .nk-fam__plate > img { transform-origin: 50% 84%; animation: head-sleep 4.6s ease-in-out calc(var(--at) * -4.6s) infinite; }
+.is-working > .nk-fam__plate > img { animation: head-work 2.4s ease-in-out calc(var(--at) * -2.4s) infinite; }
+/* Seen without being looked for, at the size it has here: the top of a head goes 3 to 4 pixels up and down asleep, and 2 to 3 at work. */
+@keyframes head-sleep { 0%, 100% { transform: translateY(.9%) scale(1.04, .945); } 44%, 54% { transform: translateY(-1.2%) scale(.985, 1.05); } }
+@keyframes head-work { 0%, 100% { transform: rotate(-2.9deg); } 25%, 75% { transform: translateY(-2.6%); } 50% { transform: rotate(2.9deg); } }
 @media (prefers-reduced-motion: reduce) { .nk-fam__plate > img { animation: none !important; } }
 </style>
