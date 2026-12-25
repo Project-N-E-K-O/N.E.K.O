@@ -843,6 +843,9 @@ async def test_judgment_rechecks_original_window_under_settlement(judgment, monk
         w.runtime.writer.check()
         await w.native.close()
         w.store._facts.clear()
+        # By the time it is asked for again, the pause after the failed save is over.
+        paused = w.signal._signal_check_state.get(NAME, {}).pop('pauses', {})
+        assert ('judge' in paused) == (path == 'a' and when_waiting == 'marker')
         await w.signal._judge_pending(NAME)
         assert _judgment_state(w) == (True, 1.5, 1.5, 2)
         assert w.owed.exists()

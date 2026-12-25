@@ -1744,10 +1744,10 @@ async def test_with_strong_memory_what_cannot_be_saved_is_not_asked_for_every_ro
     assert await w.unread_since() is None and await w.own_lines_owed() is None
     # The next trouble, long after this one, starts with the short pause again.
     state = w.signals._signal_check_state[w.name]
-    (work, (longest, _over)), = state["pauses"].items()
     clock.minute = 60
-    w.signals._pause(state, work)
-    assert longest > state["pauses"][work][0] == 60
+    for work, (longest, _over) in list(state["pauses"].items()):
+        w.signals._pause(state, work)
+        assert longest > state["pauses"][work][0] == 60
 
 
 @pytest.mark.asyncio
@@ -1986,6 +1986,65 @@ async def test_votes_that_cannot_be_saved_do_not_hold_up_a_new_conversation(talk
     assert w.user_pass.await_args.kwargs["judge"] is False
     await w.say(2)
     assert w.user_pass.await_args.kwargs["judge"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_place_that_cannot_be_saved_does_not_send_the_page_every_round(talk, runtime, monkeypatch):
+    """The answers are saved but ``cursors.json`` is in use, and every round starts from what is in it."""
+    w = talk
+    await w.say(0)
+    w.user_pass.reset_mock()
+    await w.kept.put_off(w.name, w.rows[0][0])
+
+    def in_use(*_args):
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(runtime.cursor_store, "update_cursors", in_use)
+        await w.silence(*[0] * 30)
+        assert w.user_pass.await_count == 1
+        await w.silence(1.5, 2)
+        assert w.user_pass.await_count == 2
+    await w.silence(10, 11)
+    assert w.user_pass.await_count == 3
+    assert await w.unread_since() is None
+
+
+@pytest.mark.asyncio
+async def test_a_paused_window_holds_up_neither_her_old_lines_nor_the_waiting_votes(talk, runtime, monkeypatch):
+    from datetime import timedelta
+
+    w = talk
+    monkeypatch.setattr(w.signals, "_judge_pending", w.judge_pending)
+    pending = runtime.fact_store.adetect_pending_signals = AsyncMock(return_value=([{"source_fact_id": "f"}], ["f"]))
+    monkeypatch.setattr(w.signals, "_commit_fact_judgments", AsyncMock(return_value=True))
+    old = w.began - timedelta(days=3)
+    w.rows.append((old, "s", json.dumps({"type": "human", "data": {"content": "line 0"}})))
+    await w.kept.read_up_to(w.name, old, more=False, seen=None, own=(old - timedelta(minutes=1), old))
+    w.user_pass.side_effect = OSError("disk full")
+    await w.say(0)
+    assert w.user_pass.await_count == 1 and pending.await_count == w.own_pass.await_count == 0
+    await w.silence(.5)
+    assert w.user_pass.await_count == 1 and pending.await_count == 1 and w.lines(w.own_pass) == [0]
+    assert await w.own_lines_owed() is None and await w.unread_since() <= w.rows[1][0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [False, OSError("disk full")])
+async def test_votes_that_fail_with_their_window_are_not_asked_for_again_at_once(talk, runtime, monkeypatch, refused):
+    """The facts are saved, so the messages count as read and only the votes are left to ask for."""
+    w = talk
+    monkeypatch.setattr(w.signals, "_judge_pending", w.judge_pending)
+    pending = runtime.fact_store.adetect_pending_signals = AsyncMock(return_value=([{"source_fact_id": "f"}], ["f"]))
+    commit = AsyncMock(return_value=False) if refused is False else AsyncMock(side_effect=refused)
+    monkeypatch.setattr(w.signals, "_commit_fact_judgments", commit)
+    w.user_pass.return_value = ([], [{"source_fact_id": "f"}], ["f"])
+    await w.say(0)
+    monkeypatch.setattr(w.signals, "_unread_messages", AsyncMock(return_value=[]))
+    await w.silence(.3, .6)
+    pending.assert_not_awaited()
+    await w.silence(1.1)
+    assert pending.await_count == 1
 
 
 @pytest.mark.asyncio

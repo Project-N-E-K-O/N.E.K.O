@@ -945,6 +945,16 @@ async def _read_path_b_to_the_end(name: str, state: dict, *, one_page: bool = Fa
         return not _could_not_save(e)
 
 
+async def _read_owed_path_b(name: str, state: dict) -> None:
+    """The stretch left from before. It lies behind A already and needs nothing of A's round."""
+    if state.get('b_owed') is None or _is_paused(state, 'own'):
+        return
+    if not await _read_path_b_to_the_end(name, state['b_owed']):
+        _pause(state, 'own')
+    if not _path_b_is_behind(state['b_owed']):
+        state.pop('b_owed', None)
+
+
 async def _run_path_b_after_a(name: str, rows: list, *, more: bool, extracted: bool) -> None:
     """Run path B behind the page path A just finished, when it is B's turn.
 
@@ -957,11 +967,7 @@ async def _run_path_b_after_a(name: str, rows: list, *, more: bool, extracted: b
     state = _signal_check_state.setdefault(
         name, {'turns_since': 0, 'last_check_ts': None},
     )
-    if state.get('b_owed') is not None and not _is_paused(state, 'own'):
-        if not await _read_path_b_to_the_end(name, state['b_owed']):
-            _pause(state, 'own')
-        if not _path_b_is_behind(state['b_owed']):
-            state.pop('b_owed', None)
+    await _read_owed_path_b(name, state)
 
     follows = more or state.get('b_follows_backlog', False)
     if not (extracted or follows):
@@ -1130,6 +1136,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
         async def _signal_check_one(name: str):
             if not review.is_character_periodic_write_admitted(name):
                 return None
+            state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
             result = await _run_signal_check_with_character_locale(
                 name,
                 _signal_check_one_with_locale,
@@ -1137,6 +1144,9 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
             try:
                 await _store_unread_window(name)
             except Exception as e:
+                if _could_not_save(e) and not _is_paused(state, 'user'):
+                    # The next round starts again from what is on disk, with what was read just now.
+                    _pause(state, 'user')
                 logger.debug(f"[SignalLoop] {name}: 保存未读起点失败，下轮重试: {e}")
             return result
 
@@ -1145,10 +1155,12 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
             mutually independent (per-char event_log lock / files); the outer gather runs
             them in parallel. A failure doesn't block other characters."""
             from .extraction_handoff import ExtractionDeferred, ExtractionOwnerChanged, begin_extraction
-            start_time, processed_turns, asked = None, 0, False
+            start_time, processed_turns, asked = None, 0, None
             state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
 
             def _keep_unsaved_window():
+                if asked == 'judge':
+                    _pause(state, 'judge')
                 _pause(state, 'user')
                 if _signal_check_state.get(name) is state:
                     _hold_window(name, start_time, processed_turns)
@@ -1222,6 +1234,9 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                     await _run_path_b_after_a(name, rows, more=more, extracted=False)
                     return
                 if _is_paused(state, 'user'):
+                    # Neither of these waits for this window to be read.
+                    await _judge_pending(name)
+                    await _read_owed_path_b(name, state)
                     return
 
                 try:
@@ -1230,7 +1245,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                     if handoff is not None:
                         await handoff.check_current()
                     batch_subjects = {}
-                    asked = True
+                    asked = 'user'
                     persisted, signals, batch_fact_ids = await store.aextract_facts_and_detect_signals(
                         name, messages,
                         **({'handoff': handoff, 'batch_subjects': batch_subjects} if handoff else {}),
@@ -1275,6 +1290,8 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
 
                 if handoff is not None:
                     await handoff.check_current()
+                if batch_fact_ids:
+                    asked = 'judge'
                 dispatch_ok = await _commit_fact_judgments(name, signals, batch_fact_ids, handoff=handoff)
                 # Share extraction progress even when judging must be retried.
                 if handoff is not None:
@@ -1304,7 +1321,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                 _signal_check_mark_done(
                     name, read_end, processed_turns=processed_turns, more=more,
                 )
-                asked = False
+                asked = None
 
                 await _run_path_b_after_a(name, rows, more=more, extracted=True)
             except Exception as e:
