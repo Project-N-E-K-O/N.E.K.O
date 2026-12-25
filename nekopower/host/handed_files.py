@@ -246,10 +246,14 @@ def file_stands(entry: Mapping[str, Any], allowed_roots: Iterable[str | os.PathL
         return False
 
 
-def folder_of(entry: Mapping[str, Any], allowed_roots: Iterable[str | os.PathLike[str]]) -> Path | None:
-    """Return the directory a file that was handed over lies in, or None where it is not there any more."""
+def folder_of(entry: Mapping[str, Any], allowed_roots: Iterable[str | os.PathLike[str]]) -> tuple[Path | None, bool]:
+    """Return the directory something that was handed over lies in, None where it is not there any more, and whether it is still what it was."""
     found = is_path_within_approved_roots(str(entry.get("path") or ""), allowed_roots)
-    return None if found is None else found.parent
+    if found is None:
+        return None, False
+    data, _why = read_regular_file_bounded(found, max_bytes=TASK_AGENT_HANDED_FILE_MAX_BYTES)
+    digest = str(entry.get("sha256") or "").strip().lower()
+    return found.parent, data is not None and hashlib.sha256(data).hexdigest() == digest
 
 
 def read_handed_file(
@@ -280,7 +284,8 @@ def view_of(name: str, data: bytes, kind: str) -> dict[str, Any]:
     ``blocks``, ``sheets`` has ``sheets``, ``slides`` has ``slides``
     (``utils.document_view``); ``markdown`` and ``text`` have ``text``.
     ``closed`` has ``why``: ``kind`` (it is not one that is shown), ``locked``
-    (there is a password on it) or ``broken``.
+    (there is a password on it), ``large`` (it unpacks to more than is read)
+    or ``broken``.
     """
     if kind == "pdf":
         return {"kind": "pdf"}
@@ -307,4 +312,4 @@ def view_of(name: str, data: bytes, kind: str) -> dict[str, Any]:
         # ``DocumentParseError`` is a ValueError. The others are what the XML and ZIP readers have for a file that says of
         # itself what is not so: an encoding there is none of, a way of packing nobody knows.
         logger.info("a file that was handed over cannot be read out (exc_type=%s)", type(exc).__name__)
-        return {"kind": "closed", "why": "broken"}
+        return {"kind": "closed", "why": "large" if getattr(exc, "code", "") == "xml_member_too_large" else "broken"}

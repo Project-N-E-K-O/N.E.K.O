@@ -20,7 +20,8 @@
       </div>
       <!-- Another sheet begins at its own beginning. -->
       <div :key="sheet" class="fview__text" :class="{ 'is-sheet': view.kind === 'sheets' }" tabindex="0" data-page-scroll>
-        <p v-if="empty" class="fview__note">{{ t(view.kind === 'sheets' ? 'board.file.emptySheet' : 'board.file.empty') }}</p>
+        <p v-if="large" class="fview__note">{{ t('board.file.why.large') }}</p>
+        <p v-else-if="empty" class="fview__note">{{ t(view.kind === 'sheets' ? 'board.file.emptySheet' : 'board.file.empty') }}</p>
         <FileTable v-else-if="view.kind === 'sheets'" sheet :rows="view.sheets[sheet]!.rows" />
         <FileDocument v-else-if="view.kind === 'document'" :blocks="view.blocks" />
         <ol v-else-if="view.kind === 'slides'" class="fview__slides">
@@ -69,6 +70,8 @@ async function read() {
   }
 }
 void read()
+/** One sheet of it is too large; the others may be seen. */
+const large = computed(() => view.value?.kind === 'sheets' && Boolean(view.value.sheets[sheet.value]?.large))
 const empty = computed(() => {
   const now = view.value
   if (now?.kind === 'sheets') return !now.sheets[sheet.value]?.rows.length
@@ -79,7 +82,7 @@ const empty = computed(() => {
 /** There is more of what is shown than is shown. (That sheets are left out is said on the last of them.) */
 const cut = computed(() => {
   const now = view.value
-  if (now?.kind === 'sheets') return Boolean(now.sheets[sheet.value]?.truncated || (now.truncated && sheet.value === now.sheets.length - 1))
+  if (now?.kind === 'sheets') return !large.value && Boolean(now.sheets[sheet.value]?.truncated || (now.truncated && sheet.value === now.sheets.length - 1))
   return Boolean(now && 'truncated' in now && now.truncated)
 })
 </script>

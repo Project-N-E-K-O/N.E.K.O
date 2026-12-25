@@ -363,6 +363,7 @@ const messages: AgencyMessages = {
       why: {
         kind: '이런 종류의 파일은 여기서 볼 수 없어요',
         locked: '암호가 걸려 있어 여기서 열 수 없어요',
+        large: '너무 커서 여기서 볼 수 없어요',
         broken: '파일을 읽을 수 없어요. 손상되었을 수 있어요',
         changed: '그 뒤에 바뀌어서 건네준 그 파일이 아니에요',
         gone: '파일이 원래 자리에 없어요',

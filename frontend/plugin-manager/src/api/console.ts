@@ -1187,7 +1187,8 @@ export type HandedBlock =
   | { type: 'heading' | 'item'; level: number; marker?: string; runs: HandedRun[] }
   | { type: 'paragraph'; marker?: string; runs: HandedRun[] }
   | { type: 'table'; rows: HandedCell[][] }
-export interface HandedSheet { name: string; rows: HandedCell[][]; truncated: boolean }
+/** `large`: more than is read, so none of it is here. */
+export interface HandedSheet { name: string; rows: HandedCell[][]; truncated: boolean; large?: boolean }
 /** What there is to see of a file that was handed over (`nekopower/host/handed_files.py`, `view_of`). A PDF and a picture are fetched as they are. */
 export type HandedFileView =
   | { kind: 'pdf' }
@@ -1197,7 +1198,7 @@ export type HandedFileView =
   | { kind: 'slides'; slides: { number: number; lines: string[] }[]; truncated: boolean }
   | { kind: 'markdown'; text: string; truncated: boolean }
   | { kind: 'text'; text: string; truncated: boolean }
-  | { kind: 'closed'; why: 'kind' | 'locked' | 'broken' | 'changed' | 'gone' }
+  | { kind: 'closed'; why: 'kind' | 'locked' | 'large' | 'broken' | 'changed' | 'gone' }
 
 export const getCommissionDetail = (commissionId: string) =>
   get<CommissionDetail>(`/console/commissions/${encodeURIComponent(commissionId)}`)

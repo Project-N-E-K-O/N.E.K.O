@@ -61,7 +61,8 @@ def office_type_of(data: bytes) -> str | None:
                 if part in names:
                     parser._reject_macro_members(archive, part.partition("/")[0] + "/")
                     return kind
-    except (DocumentParseError, zipfile.BadZipFile, OSError, ValueError):
+    except (DocumentParseError, zipfile.BadZipFile, OSError, ValueError, RuntimeError):
+        # (Packed for a version of ZIP that is not read here: NotImplementedError, a RuntimeError.)
         return None
     return None
 
@@ -507,7 +508,8 @@ def view_xlsx(data: bytes) -> dict[str, Any]:
     A sheet has its ``name``, its ``rows`` and whether there is more of it
     (``truncated``). A cell is the text it reads as, or ``{"text", "number",
     "bold"}`` where it is a number or is written in bold. What a formula came
-    to is what was saved with it.
+    to is what was saved with it. A sheet that is too large to be read has no
+    rows and ``large``; where all of them are, that is raised.
     """
     with _opened(data, "xlsx") as archive:
         book = _read(archive, "xl/workbook.xml")
@@ -516,10 +518,18 @@ def view_xlsx(data: bytes) -> dict[str, Any]:
         words = _shared_words(archive)
         looks = _cell_looks(archive)
         sheets = parser._read_xlsx_sheets(archive)
-        shown = [
-            {"name": sheet["name"], **_sheet_rows(archive, sheet["path"], words, looks, since_1904)}
-            for sheet in sheets[:MAX_VIEW_SHEETS]
-        ]
+        shown = []
+        for sheet in sheets[:MAX_VIEW_SHEETS]:
+            try:
+                rows = _sheet_rows(archive, sheet["path"], words, looks, since_1904)
+            except DocumentParseError as exc:
+                if exc.code != "xml_member_too_large":
+                    raise
+                # The others can be seen all the same.
+                rows = {"rows": [], "truncated": True, "large": True}
+            shown.append({"name": sheet["name"], **rows})
+        if shown and all(sheet.get("large") for sheet in shown):
+            raise DocumentParseError("xml_member_too_large")
         return {"sheets": shown, "truncated": len(sheets) > MAX_VIEW_SHEETS}
 
 
@@ -573,15 +583,15 @@ def _sheet_rows(
             told = parser._xlsx_cell_column_index(element.attrib.get("r", ""))
             at = at + 1 if told is None else told
             shown_at = places[at] if at < len(places) else MAX_VIEW_TABLE_COLUMNS
-            if shown_at is None or (shown_at >= MAX_VIEW_TABLE_COLUMNS and over):
-                continue
-            cell = _cell_of(element, words, looks, since_1904, room)
-            if cell == "":
+            if shown_at is None:
                 continue
             if shown_at >= MAX_VIEW_TABLE_COLUMNS:
-                over = True
+                # Not shown, only looked at for whether there is something: it takes no room from what is.
+                over = over or _cell_of(element, words, looks, since_1904, _Room(chars=1)) != ""
                 continue
-            cells[shown_at] = cell
+            cell = _cell_of(element, words, looks, since_1904, room)
+            if cell != "":
+                cells[shown_at] = cell
         if not cells:
             continue
         if len(rows) >= MAX_VIEW_TABLE_ROWS:
@@ -659,15 +669,22 @@ def number_text(raw: str, form: str, *, since_1904: bool = False) -> str:
     first = sections[0]
     if not first.strip() or "general" in first.lower() or "@" in first:
         return _plain_number(value, raw)
+    if any(re.match(r"\[[<>=]", piece[3]) for section in sections for piece in _FORMAT_PIECE_RE.findall(section)):
+        # Which section is meant goes by conditions of its own.
+        return _plain_number(value, raw)
     signs = _signs_of(first)
     if signs:
         return _moment(value, first, signs, since_1904) or _plain_number(value, raw)
-    if value < 0 and len(sections) > 1 and sections[1].strip():
-        sign, laid = "", _laid_out(-value, sections[1])
-    elif value == 0 and len(sections) > 2:
-        sign, laid = "", _laid_out(value, sections[2])
-    else:
-        sign, laid = "-" if value < 0 else "", _laid_out(abs(value), first)
+    try:
+        if value < 0 and len(sections) > 1 and sections[1].strip():
+            sign, laid = "", _laid_out(-value, sections[1])
+        elif value == 0 and len(sections) > 2:
+            sign, laid = "", _laid_out(value, sections[2])
+        else:
+            sign, laid = "-" if value < 0 else "", _laid_out(abs(value), first)
+    except InvalidOperation:
+        # More places than are reckoned with here: all there are of it, rather than fewer than were asked for.
+        return raw
     return _plain_number(value, raw) if laid is None else sign + laid
 
 
@@ -751,7 +768,10 @@ def _power_of_ten(value: Decimal, section: str, places: int) -> str:
 
 
 def _laid_out(value: Decimal, section: str) -> str | None:
-    """Return a number, which is not below 0, laid out as one section of a format has it, or None where that is not done here."""
+    """Return a number, which is not below 0, laid out as one section of a format has it, or None where that is not done here.
+
+    Not done are fractions, and figures with words between them (``0000-00-00``).
+    """
     before, after, pattern, percent = "", "", "", 0
     for quoted, escaped, symbol, _bracket, power, char in _FORMAT_PIECE_RE.findall(section):
         if power:
@@ -761,6 +781,8 @@ def _laid_out(value: Decimal, section: str) -> str | None:
             # A fraction.
             return None
         if char and char in "0#?.,":
+            if after:
+                return None
             pattern += char
             continue
         percent += char == "%"
@@ -776,16 +798,12 @@ def _laid_out(value: Decimal, section: str) -> str | None:
     stripped = whole.rstrip(",")
     value /= Decimal(1000) ** (len(whole) - len(stripped) + places.count(","))
     places = places.replace(",", "")
-    try:
-        text = f"{value.quantize(Decimal(1).scaleb(-len(places)), rounding=ROUND_HALF_UP):f}"
-    except InvalidOperation:
-        # Larger than is reckoned with here.
-        return None
+    text = f"{value.quantize(Decimal(1).scaleb(-len(places)), rounding=ROUND_HALF_UP):f}"
     number, _, rest = text.partition(".")
     while rest and places[len(rest) - 1] != "0" and rest.endswith("0"):
         rest = rest[:-1]
     number = number.zfill(stripped.count("0"))
-    if number == "0" and "0" not in stripped and rest:
+    if number == "0" and "0" not in stripped:
         number = ""
     if "," in stripped:
         number = re.sub(r"(?<=\d)(?=(\d{3})+$)", ",", number)

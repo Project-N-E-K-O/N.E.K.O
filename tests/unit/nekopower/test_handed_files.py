@@ -161,6 +161,15 @@ def test_what_is_shown_of_a_file(name, data, shows):
     assert kind is not None and view_of(name, data, kind[0]) == shows
 
 
+def test_a_file_that_unpacks_to_too_much_is_said_to_be_large_and_not_broken(monkeypatch):
+    from utils import document_parser
+
+    monkeypatch.setattr(document_parser, "MAX_XML_MEMBER_BYTES", 5_000)
+    for name, data in (("a.docx", docx(p("x") * 200)), ("a.xlsx", xlsx({"a": "<sheetData>" + "<row/>" * 2_000 + "</sheetData>"}))):
+        kind = kind_of(name, data)
+        assert kind is not None and view_of(name, data, kind[0]) == {"kind": "closed", "why": "large"}
+
+
 def test_of_a_long_text_the_beginning_is_shown(monkeypatch):
     monkeypatch.setattr(handed_files, "TASK_AGENT_HANDED_FILE_VIEW_MAX_CHARS", 3)
     assert view_of("a.txt", b"12345", "text") == {"kind": "text", "text": "123", "truncated": True}
@@ -172,18 +181,18 @@ def test_a_file_that_is_another_one_by_now_is_not_given_for_the_one_that_was(tmp
     [file], _ = collect_handed_files(explicit_paths=["a.txt"], allowed_roots=[tmp_path])
     entry = file.to_dict()
     assert read_handed_file(entry, allowed_roots=[tmp_path]) == (b"one", "text")
-    assert handed_files.file_stands(entry, [tmp_path]) and handed_files.folder_of(entry, [tmp_path]) == tmp_path.resolve()
+    assert handed_files.file_stands(entry, [tmp_path]) and handed_files.folder_of(entry, [tmp_path]) == (tmp_path.resolve(), True)
     for now in (b"two", b"longer", b""):
         kept.write_bytes(now)
         assert read_handed_file(entry, allowed_roots=[tmp_path]) == "changed"
-    assert not handed_files.file_stands(entry, [tmp_path])
+    assert not handed_files.file_stands(entry, [tmp_path]) and handed_files.folder_of(entry, [tmp_path]) == (tmp_path.resolve(), False)
     kept.write_bytes(b"one")
     # What is on record is not taken at its word: where it lies is looked at again.
     assert read_handed_file(entry, allowed_roots=[tmp_path / "elsewhere"]) == "gone"
-    assert handed_files.folder_of(entry, [tmp_path / "elsewhere"]) is None
+    assert handed_files.folder_of(entry, [tmp_path / "elsewhere"]) == (None, False)
     kept.unlink()
     assert read_handed_file(entry, allowed_roots=[tmp_path]) == "gone"
-    assert handed_files.folder_of(entry, [tmp_path]) is None and not handed_files.file_stands(entry, [tmp_path])
+    assert handed_files.folder_of(entry, [tmp_path]) == (None, False) and not handed_files.file_stands(entry, [tmp_path])
 
 
 # -- from the report to the page -----------------------------------------------------------------------

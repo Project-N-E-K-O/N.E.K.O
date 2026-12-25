@@ -239,7 +239,13 @@ FORMS = {
     ("-5", "#,##0.00;(#,##0.00)"): "(5.00)", ("-5", "0.0"): "-5.0", ("0", '0;-0;"-"'): "-", ("1234567", "#,##0,"): "1,235",
     ("1280.5", '"¥"#,##0.0"元"'): "¥1,280.5元", ("99", "[$¥-804]#,##0"): "¥99", ("3.10", "0.##"): "3.1", ("3", "0.##"): "3",
     ("0.5", "#.00"): ".50", ("2", "[Red]0"): "2", ("12", "_(* #,##0_)"): "12", ("12000", "0.00E+00"): "1.20E+04", ("12345.6789", "0.00000E+00"): "1.23457E+04", ("0.00099996", "0.0E-0"): "1.0E-3", ("0", "0.0E+0"): "0.0E+0", ("-12000", "0E+00"): "-1E+04",
-    ("1234567890.1", "General"): "1234567890", ("1234567890.1", ""): "1234567890", ("100.50", ""): "100.5", ("-1e300", "0.00"): "-1e300", ("-0.75", "# ?/?"): "-0.75", ("-1e300", "0;(0)"): "-1e300", ("99999999999.5", ""): "100000000000", ("-20.0000000001", ""): "-20",
+    ("1234567890.1", "General"): "1234567890", ("1234567890.1", ""): "1234567890", ("100.50", ""): "100.5", ("-1e300", "0.00"): "-1e300", ("-0.75", "# ?/?"): "-0.75", ("-1e300", "0;(0)"): "-1e300",
+    # The money formats Excel has of its own, in full.
+    ("0", '_(* #,##0.00_);_(* \\(#,##0.00\\);_(* "-"??_);_(@_)'): "-", ("0", '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)'): "$-",
+    ("-5", '_(* #,##0.00_);_(* \\(#,##0.00\\);_(* "-"??_);_(@_)'): "(5.00)", ("0", "#,###"): "", ("0", "#,##0"): "0",
+    # Words between the figures, and sections that go by conditions: not laid out here, and not told wrong.
+    ("12345", '0\\.0,"万"'): "12345", ("20261218", "0000-00-00"): "20261218", ("123456789", "000-00-0000"): "123456789",
+    ("5", '[>=10000]0.0,"k";0'): "5", ("-5", "[Red][<0]0.0;0"): "-5", ("123456789.123", "0." + "0" * 20): "123456789.123", ("99999999999.5", ""): "100000000000", ("-20.0000000001", ""): "-20",
     ("0.30000000000000004", ""): "0.3", ("46014", "General"): "46014", ("1e-9", "General"): "1e-9", ("12345678901234567890", ""): "12345678901234567890",
     ("0.75", "# ?/?"): "0.75", ("not one", "0"): "not one", ("NaN", "0"): "NaN", ("1e400", "0.00"): "1e400",
     # days and times
@@ -289,6 +295,27 @@ def test_a_sheet_that_hides_the_same_columns_over_and_over_is_told_as_quickly():
     assert view._places([(1, 2), (2, 3), (5, 5)])[:8] == [0, None, None, None, 1, None, 2, 3]
 
 
+def test_what_stands_beyond_the_last_column_takes_no_room_from_what_is_shown(monkeypatch):
+    monkeypatch.setattr(view, "_Room", functools.partial(view._Room, chars=8))
+
+    def cell(at: str, text: str) -> str:
+        return f'<c r="{at}" t="inlineStr"><is><t>{text}</t></is></c>'
+
+    rows = f"<row>{cell('A1', 'abc')}{cell('AO1', 'x' * 50)}{cell('AP1', 'y')}</row><row>{cell('A2', 'tail')}</row>"
+    [sheet] = view.view_xlsx(xlsx({"a": f"<sheetData>{rows}</sheetData>"}))["sheets"]
+    assert (sheet["rows"], sheet["truncated"]) == ([["abc"], ["tail"]], True)
+
+
+def test_a_sheet_that_is_too_large_does_not_take_the_others_with_it(monkeypatch):
+    small, big = '<sheetData><row><c r="A1"><v>1</v></c></row></sheetData>', "<sheetData>" + "<row/>" * 2_000 + "</sheetData>"
+    monkeypatch.setattr(view.parser, "MAX_XML_MEMBER_BYTES", 5_000)
+    found = view.view_xlsx(xlsx({"big": big, "small": small}))
+    assert [(sheet["name"], sheet.get("large", False), len(sheet["rows"])) for sheet in found["sheets"]] == [("big", True, 0), ("small", False, 1)]
+    with pytest.raises(DocumentParseError) as refused:
+        view.view_xlsx(xlsx({"big": big}))
+    assert refused.value.code == "xml_member_too_large"
+
+
 def test_a_sheet_with_more_than_is_shown_says_so():
     many = "<sheetData>" + "".join(f'<row><c r="A{at}"><v>{at}</v></c></row>' for at in range(1, view.MAX_VIEW_TABLE_ROWS + 2)) + "</sheetData>"
     wide = '<sheetData><row><c r="A1"><v>1</v></c><c r="ZZ1"><v>2</v></c></row></sheetData>'
@@ -330,6 +357,10 @@ def test_what_an_office_file_is_goes_by_what_is_in_it():
     assert view.office_type_of(packed({"ppt/presentation.xml": "<a/>"})) == "pptx"
     for other in (b"", b"PK\x03\x04", packed({"notes.txt": "x"}), packed({"word/document.xml": "<a/>", "word/vbaProject.bin": b"x"}), b"MZ" + docx(p("x"))):
         assert view.office_type_of(other) is None
+    # One entry says that it takes a ZIP reader of a version there is none of.
+    later = bytearray(docx(p("x")))
+    later[later.index(b"PK\x01\x02") + 6] = 99
+    assert view.office_type_of(bytes(later)) is None
     bare = io.BytesIO()
     with zipfile.ZipFile(bare, "w") as archive:
         archive.writestr("word/document.xml", "<a/>")

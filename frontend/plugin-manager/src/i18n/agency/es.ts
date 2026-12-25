@@ -365,6 +365,7 @@ const messages: AgencyMessages = {
       why: {
         kind: 'Este tipo de archivo no se puede ver aquí',
         locked: 'El archivo tiene contraseña y no se puede abrir aquí',
+        large: 'Es demasiado grande para verlo aquí',
         broken: 'El archivo no se puede leer; puede que esté dañado',
         changed: 'El archivo ha cambiado desde entonces y ya no es el que se entregó',
         gone: 'El archivo ya no está donde estaba',

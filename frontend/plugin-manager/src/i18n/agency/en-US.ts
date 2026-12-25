@@ -371,6 +371,7 @@ const messages = {
       why: {
         kind: 'This kind of file cannot be shown here',
         locked: 'The file has a password and cannot be opened here',
+        large: 'It is too large to be shown here',
         broken: 'The file cannot be read. It may be damaged',
         changed: 'The file has been changed since and is no longer the one handed over then',
         gone: 'The file is no longer where it was',

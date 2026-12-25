@@ -2276,19 +2276,11 @@ class NekoPowerHost:
         file that was changed everywhere, the last one.
         """
         from nekopower.host import handed_files
-        from nekopower.host.media_artifacts import aread_validated_media_artifact
 
         matched, roots = await self._artifact_candidates(commission_id, artifact_id)
         changed: Path | None = None
         for entry in matched:
-            folder = await asyncio.to_thread(handed_files.folder_of, entry, roots)
-            if folder is None:
-                continue
-            if handed_files.is_file_entry(entry):
-                read = await asyncio.to_thread(handed_files.read_handed_file, entry, allowed_roots=roots)
-                stands = not isinstance(read, str)
-            else:
-                stands = await aread_validated_media_artifact(entry, allowed_roots=roots) is not None
+            folder, stands = await asyncio.to_thread(handed_files.folder_of, entry, roots)
             if stands:
                 return folder
             changed = changed or folder

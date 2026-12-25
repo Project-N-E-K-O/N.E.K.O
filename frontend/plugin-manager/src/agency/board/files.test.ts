@@ -92,6 +92,14 @@ describe('a file that was handed over, beside the talk', () => {
     }
   })
 
+  it('says of a sheet that is too large only that, and shows the others', async () => {
+    const host = await open('a.xlsx', { kind: 'sheets', truncated: false, sheets: [{ name: 'Big', truncated: true, large: true, rows: [] }, { name: 'Small', truncated: false, rows: [['y']] }] })
+    expect(texts(host, '.fview__note')).toEqual([words.why.large])
+    host.querySelectorAll<HTMLElement>('[data-testid="file-sheets"] button')[1]!.click()
+    await nextTick()
+    expect(texts(host, 'td')).toEqual(['y'])
+  })
+
   it('of one sheet has nothing to choose', async () => {
     expect((await open('a.csv', { kind: 'sheets', truncated: false, sheets: [{ name: '', truncated: false, rows: [['a']] }] })).querySelector('[data-testid="file-sheets"]')).toBeNull()
   })
@@ -120,7 +128,7 @@ describe('a file that was handed over, beside the talk', () => {
     expect(texts(await open('a', view), '.fview__note')[0]).toBe(words.empty)
   })
 
-  it.each(['kind', 'locked', 'broken', 'changed', 'gone'] as const)('says why there is nothing to see: %s', async (why) => {
+  it.each(['kind', 'locked', 'large', 'broken', 'changed', 'gone'] as const)('says why there is nothing to see: %s', async (why) => {
     const said = (await open('a.zip', { kind: 'closed', why })).querySelector('[data-testid="file-closed"]')!
     expect(said.querySelector('p')!.textContent).toBe(words.why[why])
     // What can be done about it stands with it, unless the file is not there.

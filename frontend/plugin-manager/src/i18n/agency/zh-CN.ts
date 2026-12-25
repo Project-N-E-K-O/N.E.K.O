@@ -363,6 +363,7 @@ const messages: AgencyMessages = {
       why: {
         kind: '这种文件在这里看不了',
         locked: '文件有密码，在这里打不开',
+        large: '太大了，在这里看不了',
         broken: '文件读不出来，可能坏了',
         changed: '文件后来又改过，不再是当时交的那一份',
         gone: '文件已经不在原来的地方了',
