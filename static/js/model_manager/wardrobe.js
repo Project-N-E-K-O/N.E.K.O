@@ -1044,10 +1044,30 @@
             || choice.owner !== target || choice.type !== family() || choice.key !== currentChoice()?.key) return;
         const keys = choice.group.card ? [choice.key] : [...choice.group.keys];
         const uid = cardUid(name);
+        if (pendingTransfer && name === target && pendingTransfer.type === choice.type) {
+            // Reconfirming the same link must not replace the source snapshot,
+            // original ownership or retry state with the staged destination.
+            const owned = ownedGroup();
+            if (!owned || pendingTransfer.name !== name || pendingTransfer.uid !== (uid || null) ||
+                pendingTransfer.destination !== groupSnapshot || groupSnapshot.key !== groupKey(name) ||
+                choice.group !== currentChoice()?.group || !groups.includes(choice.group)) return;
+            // Only a newly linked local group adds skins. Choosing an existing
+            // destination skin must still allow Save to cancel the original move.
+            if (!choice.group.card) {
+                pendingTransfer.keys = [...new Set([...pendingTransfer.keys, ...keys])];
+                mergeKeys(owned, keys);
+            }
+            owned.last = choice.key;
+            activeGroup = owned;
+            window.hasUnsavedChanges = true;
+            view('looks');
+            sync();
+            return;
+        }
         switching = true;
         panel.inert = true;
         try {
-            if (pendingTransfer && (name !== target || pendingTransfer.type !== choice.type)) {
+            if (pendingTransfer) {
                 const previous = pendingTransfer;
                 if (!await window.confirmWardrobeDiscard() || previous !== pendingTransfer ||
                     window.wardrobeSaving?.() || choice.owner !== target || choice.type !== family() ||

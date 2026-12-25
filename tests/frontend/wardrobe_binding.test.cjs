@@ -578,6 +578,78 @@ test('confirmed save in another family leaves the source intact and releases lin
     assert.deepEqual(JSON.parse(data.get('A')),[group]);
 });
 
+for (const type of ['live2d','live3d','pngtuber']) {
+    test('confirming the same target again retains the original source for ' + type, async () => {
+        const {ctx,data,prior,group} = await stageCollectionLink([],false,type);
+        const draft = ctx.groupSnapshot;
+        const choice = {key:'skin',owner:'B',type,group:ctx.ownedGroup()};
+        await ctx.linkCard('B',choice);
+        await ctx.linkCard('B',choice);
+        assert.equal(data.get('B'),prior);
+        assert.deepEqual(JSON.parse(data.get('A')),[group]);
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+        assert.deepEqual(JSON.parse(data.get('A')),[]);
+        assert.deepEqual(JSON.parse(data.get('B'))[0].keys,['original','skin','alternate']);
+        assert.equal(ctx.groupSnapshot,draft);
+    });
+}
+
+test('same-target relink merges another local group without losing the source cleanup or retry baseline', async () => {
+    const other = {name:'extra',keys:['more','second']};
+    const {ctx,data,group} = await stageCollectionLink([other]);
+    const independent = {name:'untouched',keys:['kept']};
+    data.set('A',JSON.stringify([group,independent]));
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    ctx.activeGroup = ctx.groups.find(g=>g.name==='extra');
+    ctx.selected = 'more';
+    await ctx.linkCard('B',{key:'more',owner:'B',type:'live2d',group:ctx.activeGroup});
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.deepEqual(JSON.parse(data.get('A')),[independent]);
+    const saved = JSON.parse(data.get('B'));
+    assert.equal(saved.length,1);
+    assert.deepEqual(saved[0].keys,['original','skin','alternate','more','second']);
+    assert.equal(saved[0].last,'more');
+});
+
+test('same-target reconfirmation cannot adopt a replacement UID or bypass reassignment conflicts', async () => {
+    const {ctx,data,group} = await stageCollectionLink();
+    const choice = {key:'skin',owner:'B',type:'live2d',group:ctx.ownedGroup()};
+    ctx.cardUid = ()=>'new-uid';
+    await ctx.linkCard('B',choice);
+    assert.equal(ctx.window.commitWardrobeTransfer('B','new-uid'),false);
+    ctx.cardUid = ()=>'uid-b';
+    const changed = JSON.stringify([{name:'other',keys:['skin']}]);
+    data.set('B',changed);
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    await ctx.linkCard('B',choice);
+    const result = {};
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),false);
+    assert.equal(result.conflict,true);
+    assert.deepEqual(JSON.parse(data.get('A')),[group]);
+    assert.equal(data.get('B'),changed);
+});
+
+test('reconfirming a staged skin keeps independent edits when saving the original destination skin', async () => {
+    const {ctx,data,group} = await stageCollectionLink();
+    ctx.commitChoice({key:'added'}, {owner:'B',family:'live2d',mode:'skin',group:ctx.ownedGroup()});
+    ctx.commitChoice({key:'independent',text:'C'}, {owner:'B',family:'live2d',mode:'manage'});
+    ctx.activeGroup = ctx.ownedGroup();
+    await ctx.linkCard('B',{key:'skin',owner:'B',type:'live2d',group:ctx.activeGroup});
+    ctx.selected = 'original';
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.deepEqual(JSON.parse(data.get('A')),[group]);
+    assert.deepEqual(JSON.parse(data.get('B')).map(g=>g.keys),[['original','added'],['skin'],['independent']]);
+});
+
+test('reconfirming an original destination skin does not consume the source or publish its skins', async () => {
+    const {ctx,data,group,prior} = await stageCollectionLink();
+    ctx.selected = 'original';
+    await ctx.linkCard('B',{key:'original',owner:'B',type:'live2d',group:ctx.ownedGroup()});
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.deepEqual(JSON.parse(data.get('A')),[group]);
+    assert.equal(data.get('B'),prior);
+});
+
 test('cancelling a second link leaves independent edits in the first draft', async () => {
     const {ctx,data,prior} = await stageCollectionLink();
     ctx.commitChoice({key:'extra',text:'extra'}, {owner:'B',family:'live2d',mode:'manage'});
