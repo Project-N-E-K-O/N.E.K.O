@@ -2197,17 +2197,21 @@ class NekoPowerHost:
             return None
         archive = await self.ledger.get_commission_archive(commission_id)
         entries = await self._commission_artifact_entries(commission_id, archive)
-        matched = [entry for idx, entry in enumerate(entries) if self._artifact_id_for(idx, entry) == artifact_id]
+        allowed_roots = await self._commission_artifact_roots(commission)
+
+        async def first_there(candidates: list[dict[str, Any]]) -> tuple[bytes, str, str] | None:
+            for entry in candidates:
+                loaded = await aread_validated_media_artifact(entry, allowed_roots=allowed_roots)
+                if loaded is not None and loaded[1].mime in SUPPORTED_MEDIA_MIMES:
+                    data, artifact = loaded
+                    return data, artifact.mime, artifact.filename
+            return None
+
+        last = [entry for idx, entry in enumerate(entries) if self._artifact_id_for(idx, entry) == artifact_id]
         # The journal shows it with the end it came with, whatever was handed over since. The same picture
-        # may have been handed over twice from two places: whichever is there still will do.
-        matched += await self._handed_over_before(commission_id, artifact_id)
-        allowed_roots = await self._commission_artifact_roots(commission) if matched else []
-        for entry in matched:
-            loaded = await aread_validated_media_artifact(entry, allowed_roots=allowed_roots)
-            if loaded is not None and loaded[1].mime in SUPPORTED_MEDIA_MIMES:
-                data, artifact = loaded
-                return data, artifact.mime, artifact.filename
-        return None
+        # may have been handed over twice from two places: whichever is there still will do. Every end there
+        # was is gone through for that, so only where the last one does not have it.
+        return await first_there(last) or await first_there(await self._handed_over_before(commission_id, artifact_id))
 
     async def mcp_tools(self) -> dict[str, Any]:
         """Return the MCP tools there are by server, with how each server is set, for a page that shows them.

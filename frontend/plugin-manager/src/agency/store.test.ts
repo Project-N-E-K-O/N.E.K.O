@@ -528,8 +528,15 @@ describe('what the user said', () => {
       // The host has said so: that is not looked up.
       expect(getOutline).not.toHaveBeenCalled()
       expect(store.drafts.a).toBeUndefined()
-      // Gone from here because another familiar has it now.
+      // Gone from here, and who has it now cannot be read.
       vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 50 })
+      vi.mocked(getSessions).mockRejectedValueOnce(new Error('busy'))
+      vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
+      await expect(store.takeBackWaiting('a', given)).rejects.toBe(lost)
+      expect(store.drafts.a).toBeUndefined()
+      // Gone from here because another familiar has it now.
+      pushed.item({ session: 'a', entry: { ...given, rev: 60 } })
+      vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 70 })
       vi.mocked(getSessions).mockResolvedValue(list(row('a', { rev: 41 }), { ...inHand('c-q'), id: 'b' }))
       vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
       await expect(store.takeBackWaiting('a', given)).rejects.toBe(lost)
