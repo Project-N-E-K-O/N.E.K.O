@@ -51,7 +51,8 @@
     let dayRole = 'all';
     let feed = null;
     let jump = null;
-    let currentDay = '';
+    // 空字符串是没有日期的记录，null 表示还没有选中任何一组。
+    let currentDay = null;
     let spyHeld = false;
     let missedDay = '';
     // 翻到过的日子（换人才清）：小月历上的小点
@@ -460,7 +461,7 @@
         stopFeed();
         feed = newFeed('');
         missedDay = '';
-        currentDay = '';
+        currentDay = null;
         if (!keepShown && refs) refs.dayScroll.replaceChildren(feed.listEl, feed.statusEl);
         paintDays();
         readOnIfNear();
@@ -496,7 +497,7 @@
         jump = null;
         if (!rows.length) {
             missedDay = day;
-            currentDay = '';
+            currentDay = null;
             paintDays();
             return;
         }
@@ -842,7 +843,7 @@
         list.replaceChildren(...nodes);
         if (list.scrollTop !== top) list.scrollTop = top;
         if (list.scrollLeft !== left) list.scrollLeft = left;
-        const day = currentDay || (feed.days.size ? days[0] : '');
+        const day = currentDay ?? (feed.days.size ? days[0] : null);
         markCurrentDay(day, { reveal: follow || day !== currentDay });
         if (!holder) return;
         const again = nodes.find(function (node) { return node.getAttribute('data-toc') === holder.getAttribute('data-toc'); });
@@ -878,18 +879,19 @@
 
     // 仅传日期和记录标识，不复制消息正文。
     function syncOrbitDay() {
-        const day = activeTab === 'history' ? currentDay : '';
-        const rows = day && feed && feed.days.get(day);
+        const inHistory = activeTab === 'history';
+        const day = inHistory ? (currentDay ?? '') : '';
+        const rows = inHistory && feed && feed.days.get(currentDay);
         window.dispatchEvent(new CustomEvent('neko:memory-orbit-day', {
-            detail: { day, ids: rows ? rows.map(entry => entry.id) : [] },
+            detail: { inHistory, day, ids: rows ? rows.map(entry => entry.id) : [] },
         }));
     }
 
     function markCurrentDay(day, { reveal = true } = {}) {
-        currentDay = missedDay ? '' : day;
+        currentDay = missedDay ? null : day;
         let current = null;
         refs.toc.querySelectorAll('.history-day').forEach(function (node) {
-            const on = !missedDay && node.dataset.day === currentDay && (Boolean(currentDay) || feed.days.has(''));
+            const on = node.dataset.day === currentDay;
             if (on) node.setAttribute('aria-current', 'true');
             else node.removeAttribute('aria-current');
             if (on) current = node;

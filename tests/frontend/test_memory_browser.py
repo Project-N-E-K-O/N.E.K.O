@@ -16228,21 +16228,30 @@ def test_recent_open_memo_resumes_after_line_edit_on_entering_orbit(
 
 @pytest.mark.frontend
 @pytest.mark.parametrize("key", ["Control+Enter", "Escape"])
+@pytest.mark.parametrize("start", ["dark", "narrow"])
 def test_recent_orbit_keeps_line_focus_when_a_memo_is_also_open(
-    mock_page: Page, running_server: str, seed_memory_file: Path, key: str,
+    mock_page: Page, running_server: str, seed_memory_file: Path, key: str, start: str,
 ):
-    mock_page.set_viewport_size({"width": 1280, "height": 720})
-    _use_classic_layout(mock_page)
+    wide = {"width": 1280, "height": 720}
+    mock_page.set_viewport_size(wide if start == "dark" else {"width": 1000, "height": 720})
+    if start == "dark":
+        _use_classic_layout(mock_page)
     _open_recent_talk(mock_page, running_server, seed_memory_file)
     memo = _edit_memo(mock_page)
     memo.fill("备忘录草稿")
     bubble = mock_page.locator(RECENT_LINES).nth(2).locator(".chat-bubble")
     original = bubble.inner_text()
-    bubble.dblclick()
+    if start == "narrow":
+        bubble.press("Enter")
+    else:
+        bubble.dblclick()
     line = mock_page.locator(".chat-bubble-inline-input")
     line.fill("修改后的一句")
 
-    mock_page.evaluate("document.documentElement.removeAttribute('data-theme')")
+    if start == "narrow":
+        mock_page.set_viewport_size(wide)
+    else:
+        mock_page.evaluate("document.documentElement.removeAttribute('data-theme')")
     expect(mock_page.locator(".recent-orbit-switch")).to_be_visible()
     expect(line).to_be_focused()
     mock_page.keyboard.press(key)
@@ -16453,6 +16462,37 @@ def test_history_keeps_manual_scroll_on_recent_sync(
         }""")
     expect(current).to_have_attribute("data-day", "2026-11-28")
     assert toc.evaluate(position) == pytest.approx(before, abs=1)
+
+
+@pytest.mark.frontend
+def test_history_orbit_uses_undated_records_until_leaving_history(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
+    mock_page.emulate_media(reduced_motion="reduce")
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    rows = [_history_row(1, "user", "", "没有日期的记录"), *_history_days(("2026-12-10", 3), start=2)]
+    _serve_history(mock_page, {"测试猫娘": rows})
+    mock_page.add_init_script("""window.addEventListener('neko:memory-orbit-day', event => {
+        window.lastOrbitDay = event.detail;
+    });""")
+    _open_history(mock_page, running_server)
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-12-10")
+    mock_page.locator(f'{HISTORY_DAYS}[data-day=""]').click()
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "")
+    undated = {"inHistory": True, "day": "", "ids": [1]}
+    assert mock_page.evaluate("window.lastOrbitDay") == undated
+
+    wave = mock_page.locator(".memory-wave")
+    expect(wave).to_be_visible()
+    snapshot = wave.evaluate_handle("el => new Promise(resolve => requestAnimationFrame(() => resolve(el.toDataURL())))")
+    mock_page.locator("#memory-tab-recent").click()
+    assert mock_page.evaluate("window.lastOrbitDay") == {"inHistory": False, "day": "", "ids": []}
+    mock_page.wait_for_function("image => document.querySelector('.memory-wave').toDataURL() !== image", arg=snapshot)
+    mock_page.locator("#memory-tab-history").click()
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "")
+    assert mock_page.evaluate("window.lastOrbitDay") == undated
+    mock_page.wait_for_function("image => document.querySelector('.memory-wave').toDataURL() === image", arg=snapshot)
 
 
 @pytest.mark.frontend

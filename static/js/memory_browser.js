@@ -6192,8 +6192,8 @@
             if (!historySamples) shape(recentSamples);
         }
         window.addEventListener('neko:memory-orbit-day', event => {
-            const { day, ids } = event.detail;
-            historySamples = day ? ids.map(id => hash(String(id), hash(day))) : null;
+            const { inHistory, day, ids } = event.detail;
+            historySamples = inHistory ? ids.map(id => hash(String(id), hash(day))) : null;
             shape(historySamples || recentSamples);
         });
         function shape(samples) {
