@@ -23,11 +23,10 @@ contribute methods only.
 from __future__ import annotations
 
 import asyncio
-import collections
 import os
 import sqlite3
 import threading
-from collections import deque
+from collections import Counter, deque
 from collections.abc import (
     Awaitable,
     Callable,
@@ -312,7 +311,7 @@ class TaskAgentManager(
         # the ledger has it (``commissions.reported``): told with how the commission ends (``_end``).
         self._reported: dict[str, dict[str, Any]] = {}
         # How many results of task agents it started a commission is still to be told that could not be put on record yet.
-        self._results_to_come: collections.Counter[str] = collections.Counter()
+        self._results_to_come: Counter[str] = Counter()
         # And how often a row was turned away in all, where it does not say so yet.
         self._refusals: dict[int, int] = {}
         # Those queued that were begun before, and go on from where their transcript ends.
