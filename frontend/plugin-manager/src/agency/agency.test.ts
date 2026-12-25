@@ -949,14 +949,16 @@ describe('what a familiar writes', () => {
 
 describe('its window', () => {
   it('only comes to the front when it is there and nobody in particular was asked for', () => {
-    const there = { closed: false, focus: vi.fn() }
+    const there = { closed: false, focus: vi.fn(), postMessage: vi.fn() }
     const open = vi.spyOn(window, 'open').mockReturnValue(there as unknown as Window)
     openAgency()
     openAgency()
     expect(open).toHaveBeenCalledTimes(1)
     expect(there.focus).toHaveBeenCalledTimes(2)
+    // Minimized, that does not bring it back: it is told to ask the shell for that itself, as the windows of the main page are.
     openAgency('s-xiaodi')
     expect(open).toHaveBeenCalledTimes(2)
+    expect(there.postMessage.mock.calls).toEqual(Array(3).fill([{ type: 'neko:restore-window-if-minimized' }, window.location.origin]))
     there.closed = true
     openAgency()
     expect(open).toHaveBeenCalledTimes(3)

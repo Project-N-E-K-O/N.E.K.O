@@ -1323,6 +1323,23 @@ test('a picture that was handed over stands by itself, and opens beside the conv
   await expect(page.getByTestId('overview-back')).toBeFocused()
 })
 
+test('minimized, it has the shell bring it back when another window asks for it, and nobody else', async ({ page }) => {
+  await page.addInitScript(() => {
+    const back: number[] = []
+    Object.assign(window, { back, nekoWindowControl: { restoreIfMinimized: () => { back.push(1) } } })
+  })
+  await open(page)
+  const told = (data: unknown, from?: string) => page.evaluate(async ([data, from]) => {
+    window.dispatchEvent(new MessageEvent('message', { data, origin: (from as string | undefined) ?? window.location.origin }))
+    await new Promise(requestAnimationFrame)
+    return (window as unknown as { back: number[] }).back.length
+  }, [data, from])
+  expect(await told({ type: 'neko:restore-window-if-minimized' }, 'http://elsewhere.test')).toBe(0)
+  expect(await told({ type: 'something-else' })).toBe(0)
+  expect(await told(null)).toBe(0)
+  expect(await told({ type: 'neko:restore-window-if-minimized' })).toBe(1)
+})
+
 test('what went to another familiar leaves the conversation it was in, without loading it anew', async ({ page }) => {
   await open(page)
   begins('c-q/1', mock.state.cursor + 1)
