@@ -442,21 +442,26 @@ export const useAgencyStore = defineStore('agency', () => {
         // Down as stopped, though something of it is still to be closed: nobody goes on with it. Where not even that was written, it goes on.
         if (standsAs(failure) === 'cancelled') back()
       // The answer was lost: it was taken back where it is gone.
-      } else if (!refused(failure) && await isGone(session, words)) return back()
+      } else if (!refused(failure)) {
+        const gone = await isGone(session, words)
+        // Where it may be with somebody else as well, that is said; but it stands nowhere any more, and is not to be lost.
+        if (gone !== false) back()
+        if (gone) return
+      }
       throw failure
     }
     // It is pushed that they are gone, where anything is.
     if (!live.value) await readOn(session)
   }
-  /** Read anew, nothing of it is in what is shown any more; nor did it go to another conversation, where it goes on. */
-  async function isGone(session: string, words: readonly BriefEntry[]): Promise<boolean> {
+  /** Read anew, nothing of it is in what is shown any more; nor did it go to another conversation, where it goes on. Null: whether it did cannot be told. */
+  async function isGone(session: string, words: readonly BriefEntry[]): Promise<boolean | null> {
     const at = journal.value
     if (at?.session !== session) return false
-    // The list as well: where it went may not have been pushed yet. Where that cannot be told, nor can this.
+    // The list as well: where it went may not have been pushed yet.
     const [, listed] = await Promise.all([readOn(session), loadSessions()])
-    if (!listed || [...rows.values()].some((row) => row.id !== session && row.commission?.id === words[0]?.commission)) return false
+    if ([...rows.values()].some((row) => row.id !== session && row.commission?.id === words[0]?.commission)) return false
     const there = new Set(at.said().map((each) => each.id))
-    return !words.some((each) => there.has(each.id))
+    return words.some((each) => there.has(each.id)) ? false : listed || null
   }
   /** `run`: the one that began with what is taken back, where its reply told. Gone on with elsewhere since, it is another one. */
   async function callOff(session: string, commission: string, run?: number | null) {

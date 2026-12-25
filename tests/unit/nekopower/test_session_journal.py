@@ -177,9 +177,12 @@ async def test_what_was_handed_over_with_each_end_can_be_had_as_long_as_its_file
         assert (await host.commission_artifact_content(commission.id, shown[0]["id"]))[2] == "again.png"
     (outputs / "again.png").unlink()
     assert (await host.commission_artifact_content(commission.id, shown[0]["id"]))[2] == "map.png"
+    # And the list says what the link in it comes to.
+    assert [item["exists"] for item in (await host.commission_artifacts(commission.id))["items"]] == [True]
     # Another picture where the first one was: that is not what was handed over then.
     Image.new("RGB", (8, 8), "green").save(outputs / "map.png")
     assert await host.commission_artifact_content(commission.id, shown[0]["id"]) is None
+    assert [item["exists"] for item in (await host.commission_artifacts(commission.id))["items"]] == [False]
 
 
 async def test_the_rows_of_the_sessions_have_the_fields_of_the_fixture_and_say_how_new_they_are(hosts, tmp_path):

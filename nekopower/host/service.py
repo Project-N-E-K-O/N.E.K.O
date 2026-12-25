@@ -1855,6 +1855,27 @@ class NekoPowerHost:
 
         return await self.ledger.run(work)
 
+    async def _artifact_there(
+        self, commission_id: str, artifact_id: str, last: dict[str, Any] | None, allowed_roots: list[Path]
+    ) -> tuple[bytes, Any] | None:
+        """Read what a commission handed over by that id from the first place it is still at; None where it is nowhere.
+
+        ``last`` is what it handed over by that id at its last end, if anything. The journal shows a picture
+        with the end it came with, and the same one may have been handed over twice from two places: every
+        end there was is gone through for that, so only where the last one does not have it.
+        """
+        from nekopower.host.media_artifacts import SUPPORTED_MEDIA_MIMES, aread_validated_media_artifact
+
+        async def first(candidates: list[dict[str, Any]]) -> tuple[bytes, Any] | None:
+            for entry in candidates:
+                loaded = await aread_validated_media_artifact(entry, allowed_roots=allowed_roots)
+                if loaded is not None and loaded[1].mime in SUPPORTED_MEDIA_MIMES:
+                    return loaded
+            return None
+
+        found = await first([last] if last is not None else [])
+        return found or await first(await self._handed_over_before(commission_id, artifact_id))
+
     def _commission_artifact_roots_sync(self, commission: Commission, session: Any | None) -> list[Path]:
         """Build explicit approved filesystem roots for reading a commission's media artifacts."""
         roots: list[Path] = []
@@ -2153,8 +2174,6 @@ class NekoPowerHost:
         """Return validated media artifact metadata list for ``commission_id`` with explicit ``allowed_roots``."""
         from urllib.parse import quote
 
-        from nekopower.host.media_artifacts import aread_validated_media_artifact
-
         commission = await self.ledger.get(commission_id)
         if commission is None:
             return None
@@ -2166,8 +2185,7 @@ class NekoPowerHost:
         items: list[dict[str, Any]] = []
         for idx, entry in enumerate(entries):
             artifact_id = self._artifact_id_for(idx, entry)
-            loaded = await aread_validated_media_artifact(entry, allowed_roots=allowed_roots)
-            exists = loaded is not None
+            exists = await self._artifact_there(commission_id, artifact_id, entry, allowed_roots) is not None
             items.append(
                 {
                     "artifact_id": artifact_id,
@@ -2190,28 +2208,17 @@ class NekoPowerHost:
         self, commission_id: str, artifact_id: str
     ) -> tuple[bytes, str, str] | None:
         """Read and re-validate one media artifact's bytes strictly inside explicit ``allowed_roots``."""
-        from nekopower.host.media_artifacts import SUPPORTED_MEDIA_MIMES, aread_validated_media_artifact
-
         commission = await self.ledger.get(commission_id)
         if commission is None:
             return None
         archive = await self.ledger.get_commission_archive(commission_id)
         entries = await self._commission_artifact_entries(commission_id, archive)
-        allowed_roots = await self._commission_artifact_roots(commission)
-
-        async def first_there(candidates: list[dict[str, Any]]) -> tuple[bytes, str, str] | None:
-            for entry in candidates:
-                loaded = await aread_validated_media_artifact(entry, allowed_roots=allowed_roots)
-                if loaded is not None and loaded[1].mime in SUPPORTED_MEDIA_MIMES:
-                    data, artifact = loaded
-                    return data, artifact.mime, artifact.filename
+        last = next((entry for idx, entry in enumerate(entries) if self._artifact_id_for(idx, entry) == artifact_id), None)
+        found = await self._artifact_there(commission_id, artifact_id, last, await self._commission_artifact_roots(commission))
+        if found is None:
             return None
-
-        last = [entry for idx, entry in enumerate(entries) if self._artifact_id_for(idx, entry) == artifact_id]
-        # The journal shows it with the end it came with, whatever was handed over since. The same picture
-        # may have been handed over twice from two places: whichever is there still will do. Every end there
-        # was is gone through for that, so only where the last one does not have it.
-        return await first_there(last) or await first_there(await self._handed_over_before(commission_id, artifact_id))
+        data, artifact = found
+        return data, artifact.mime, artifact.filename
 
     async def mcp_tools(self) -> dict[str, Any]:
         """Return the MCP tools there are by server, with how each server is set, for a page that shows them.

@@ -528,19 +528,22 @@ describe('what the user said', () => {
       // The host has said so: that is not looked up.
       expect(getOutline).not.toHaveBeenCalled()
       expect(store.drafts.a).toBeUndefined()
-      // Gone from here, and who has it now cannot be read.
-      vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 50 })
-      vi.mocked(getSessions).mockRejectedValueOnce(new Error('busy'))
-      vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
-      await expect(store.takeBackWaiting('a', given)).rejects.toBe(lost)
-      expect(store.drafts.a).toBeUndefined()
       // Gone from here because another familiar has it now.
-      pushed.item({ session: 'a', entry: { ...given, rev: 60 } })
-      vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 70 })
+      vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 50 })
       vi.mocked(getSessions).mockResolvedValue(list(row('a', { rev: 41 }), { ...inHand('c-q'), id: 'b' }))
       vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
       await expect(store.takeBackWaiting('a', given)).rejects.toBe(lost)
       expect(store.drafts.a).toBeUndefined()
+    })
+    it('from the queue, it is not lost where it is gone, and who may have it now cannot be read: that is said as well', async () => {
+      const given: BriefEntry = { ...brief(30, '再称一遍'), id: 'c-q:30', turn: null, commission: 'c-q', given: true }
+      pushed.sessions({ sessions: [inHand('c-q')] })
+      pushed.item({ session: 'a', entry: given })
+      vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 50 })
+      vi.mocked(getSessions).mockRejectedValueOnce(new Error('busy'))
+      vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
+      await expect(store.takeBackWaiting('a', given)).rejects.toBe(lost)
+      expect(store.drafts.a).toBe('再称一遍')
     })
     it('from the queue, it is back in the input where nobody could say, and it is gone', async () => {
       const waits = (cursor: number, text: string, more: Partial<BriefEntry> = {}): BriefEntry => ({ ...brief(cursor, text), id: `c-q:${cursor}`, turn: null, commission: 'c-q', ...more })
