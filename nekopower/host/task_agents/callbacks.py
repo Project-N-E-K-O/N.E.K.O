@@ -113,6 +113,8 @@ class CallbacksMixin:
                 if session.question_id == question["id"]:
                     # (Not what a report asked meanwhile, should there be one.)
                     session.question_id = ""
+                # (Before anything else here may fail: that call's end says what became of it either way.)
+                session.handed += [(call_id, word) for word in given]
                 # Back to working only from waiting: a commission stopped,
                 # unloaded for idle wait, or failed stays as it is.
                 if not session.unloaded_for_wait:
@@ -121,7 +123,6 @@ class CallbacksMixin:
                             commission_id, "working", reason="the user answered", only_from=("waiting_user",)
                         )
                     )
-                session.handed += [(call_id, word) for word in given]
 
     def _schedule_wait_unload(self, commission_id: str, session: _Session, question_id: str) -> None:
         """Schedule unloading an idle waiting_user runtime session after AFK timeout (MULTI-09)."""

@@ -500,6 +500,28 @@ async def test_an_answer_the_tool_that_asked_was_given_is_not_said_again(world: 
 
 
 @runtimes(BUILTIN)
+async def test_an_answer_that_did_not_get_back_to_the_tool_that_asked_is_said(world: World) -> None:
+    """The commission could not be put down as at work again: the call comes to nothing."""
+    moves, failed = world.host.ledger.transition, []
+
+    async def not_once(of: str, status: str, **values: Any) -> Any:
+        if status == "working" and values.get("reason") == "the user answered" and not failed:
+            failed.append(1)
+            await moves(of, status, **values)
+            raise OSError("the disk is full")
+        return await moves(of, status, **values)
+
+    world.script("asks_with_a_tool")
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "waiting_user")
+    world.monkeypatch.setattr(world.host.ledger, "transition", not_once)
+    assert await world.host.answer(commission_id, A)
+    await world.status(commission_id, "done")
+    assert failed
+    as_said(world.heard(), A)
+
+
+@runtimes(BUILTIN)
 async def test_an_answer_the_tool_that_asked_could_do_nothing_with_is_said(world: World) -> None:
     """Its call comes to nothing though it was given the answer; and the next question's answer is that one's alone."""
     from nekopower.runtime.tools import host_tools
