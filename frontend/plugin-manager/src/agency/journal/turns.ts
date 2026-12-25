@@ -34,7 +34,7 @@ export interface TurnView {
   /** What it was told before it began. */
   briefs: BriefEntry[]
   pieces: TurnPiece[]
-  /** It cannot reach its service just now, and tries again by itself. */
+  /** A request to its service did not go through, whyever, and it tries again by itself. */
   retrying: boolean
   files: FileChange[]
   artifacts: Artifact[]

@@ -17,6 +17,8 @@ export interface TurnHold {
   outline: ShallowRef<TurnOutline | null>
   entries: ShallowRef<JournalEntry[]>
   drafts: ShallowRef<Draft[]>
+  /** When something of a reply or a thought was heard last: an entry says when it began, and one still being written is on record only once it is whole. */
+  lastWord: Ref<number>
   /** Everything it holds has been read, as far as its line in the table of contents tells. */
   loaded: ComputedRef<boolean>
   failed: Ref<boolean>
@@ -105,6 +107,7 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
     const outline = shallowRef<TurnOutline | null>(null)
     const entries = shallowRef<JournalEntry[]>([])
     const drafts = shallowRef<Draft[]>([])
+    const lastWord = ref(0)
     const checked = shallowRef<TurnOutline | null>(null)
     const drawn = ref(looked && ready.value)
     const loaded = computed(() => {
@@ -115,7 +118,7 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
       return read.value.some((each) => each.from <= told.first && each.to >= told.last) && newest(entries.value) >= told.rev
     })
     const made: Held = {
-      id, outline, entries, drafts, loaded, checked, drawn, failed: ref(false),
+      id, outline, entries, drafts, lastWord, loaded, checked, drawn, failed: ref(false),
       view: computed(() => turnView(id, entries.value, drafts.value, outline.value, drawn.value || loaded.value)),
       first: () => outline.value?.first ?? entries.value[0]?.cursor ?? Number.MAX_SAFE_INTEGER,
     }
@@ -150,7 +153,9 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
     }
   }
   function put(entry: JournalEntry) {
-    hold(homeOf(entry), true)
+    const mine = hold(homeOf(entry), true)
+    // More of a reply is on record now. When that was the entry does not say, and the words themselves may have been missed.
+    if (entry.type === 'reply') mine.lastWord.value = Date.now() / 1000
     place(entry)
     if (entry.type === 'brief' && entry.from === 'user') heard()
   }
@@ -196,6 +201,7 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
       const told = mine.outline.value
       if ((head && head.rev >= (told?.rev ?? 0) ? head : told)?.ended_at) continue
       const drafts = [...mine.drafts.value]
+      if (list.some((delta) => delta.type !== 'tool')) mine.lastWord.value = Date.now() / 1000
       for (const delta of list) {
         const at = drafts.map((draft) => draft.id).lastIndexOf(delta.entry)
         const had = drafts[at]
