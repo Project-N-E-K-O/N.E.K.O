@@ -474,6 +474,8 @@ async def test_what_it_reported_done_is_told_with_its_end_in_another_session(wor
         # The user is told of it with that it was not finished, should they leave it at that; and is once.
         (row,) = await outbox(world.host, "task_result")
         assert row.payload["summary"].startswith(FIXED) and row.payload["summary"] != FIXED and row.payload["ui_notice"]["prefix_text"] == FIXED
+        # (Cut to its length there. Whole, it is with the commission.)
+        assert (await world.host.ledger.get_commission_archive(commission_id)).full_result == FIXED
         await world.went_away(cleanly=True)
         await world.open()
         assert len(await outbox(world.host, "task_result")) == 1

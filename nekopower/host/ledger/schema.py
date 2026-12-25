@@ -2464,7 +2464,9 @@ class SchemaLifecycleMixin:
                 self._outbox_insert(conn, commission.id, report[0], report[1])
                 kept = kept_of(commission.reported)
                 if kept is not None:
-                    # Said by that.
+                    # Said by that, as far as there is room; whole, it is kept as what came of the commission.
+                    if whole := after(kept, "")["text"]:
+                        self._save_archive_full_result_conn(conn, commission.id, full_result=whole)
                     self._write(conn, commission.id, {"reported": files_of(kept)})
 
             for item in map(_commission, conn.execute("SELECT * FROM commissions WHERE status = 'failed' AND reported <> ''").fetchall()):
