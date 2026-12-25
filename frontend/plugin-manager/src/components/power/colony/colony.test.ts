@@ -1573,30 +1573,32 @@ describe('the colony on the home page', () => {
     await vi.waitFor(() => expect(byTest('colony-gate')?.classList.contains('on')).toBe(false), { timeout: 4000 })
   })
 
-  it.each(['done', 'refused'] as const)('leaves the next question alone when the project that was called off turns out %s', { timeout: 15_000 }, async (outcome) => {
+  it.each(['done', 'refused'] as const)('takes nothing back when the dialog is closed after the yes: %s, and it is seen what came of it', async (outcome) => {
     sized()
-    const two = board()
-    two.projects!.push({ name: 'Notes', description: '', workdir: 'D:/notes', archived: false, done_today: 0, members: [card({ id: 'notes', name: 'Notes' })] })
-    api.getBoard.mockResolvedValue(two)
     await mount(FamiliarColony)
     await engineThere()
-    const asks = (name: string) => vi.waitFor(() => expect(document.body.textContent).toContain(words.colony.partTitle.replace('{project}', name)), { timeout: 2000 })
     ;(await toGate('lead'))()
-    await asks('Blog')
+    await vi.waitFor(() => expect(byTest('colony-part-confirm')).toBeTruthy(), { timeout: 2000 })
     let settle: () => void = () => {}
     api.archiveProject.mockImplementationOnce(() => new Promise((resolve, reject) => { settle = () => (outcome === 'done' ? resolve({ project: {} }) : reject({ code: 'project_busy', response: { status: 409 } })) }))
     byTest('colony-part-confirm')!.click()
     await flush()
-    // Called off while it is on its way, and another put into the gate.
     ;(byTest('colony-part-confirm')!.previousElementSibling as HTMLButtonElement).click()
-    await vi.waitFor(() => expect(byTest('colony-gate')?.classList.contains('on')).toBe(false), { timeout: 2000 })
-    ;(await toGate('notes'))()
-    await asks('Notes')
+    await flush()
+    // On its way: still in the gate, out of reach of the keys as well.
+    expect(cat('lead')!.classList.contains('is-inside')).toBe(true)
+    expect(cat('lead')!.hasAttribute('inert')).toBe(true)
+    if (outcome === 'done') api.getBoard.mockResolvedValue(board({ revision: 'r2', projects: [] }))
     settle()
     await flush()
-    expect(document.body.textContent).toContain(words.colony.partTitle.replace('{project}', 'Notes'))
-    expect(cat('notes')!.classList.contains('is-inside')).toBe(true)
-    expect(byTest('colony-part-error')).toBeNull()
+    if (outcome === 'done') {
+      expect(tagOf('project:Blog')).toBeNull()
+      // Read anew as a whole, not as what changed since a board that still had it.
+      expect(api.getBoard).toHaveBeenLastCalledWith('')
+    } else {
+      expect(byTest('colony-ask-notice')?.textContent).toContain(words.errors.project_busy)
+      await vi.waitFor(() => expect(cat('lead')!.hasAttribute('inert')).toBe(false), { timeout: 2000 })
+    }
   })
 
   it('lets the familiars of the last project there is go through the gate before it says nobody is there', async () => {

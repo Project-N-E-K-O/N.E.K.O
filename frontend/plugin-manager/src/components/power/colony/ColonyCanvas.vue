@@ -28,7 +28,7 @@
         v-for="cat in catList" :key="cat.id" :ref="el => keep(catEls, cat.id, el)"
         class="cc-cat" :class="[`cc-cat--${cat.look}`, { 'is-held': heldId === cat.id, 'is-leaving': cat.leaving, 'is-passing': gateWho === cat.id, 'is-inside': insideId === cat.id }]"
         :data-cat="cat.id" :data-look="cat.look" :data-group="cat.land" role="button" :tabindex="cat.leaving ? -1 : 0"
-        :aria-label="label(cat)" :aria-disabled="cat.leaving || undefined"
+        :aria-label="label(cat)" :aria-disabled="cat.leaving || undefined" :inert="gateWho === cat.id || undefined"
         @pointerdown="cat.leaving || engine?.catDown(cat.id, $event)" @pointerenter="hover(cat.id)" @pointerleave="hover(null)"
         @click="clicked(cat, $event)" @keydown="keyed(cat, $event)"
       >
@@ -74,14 +74,14 @@
       </div>
       <!-- The others that wait for the user: a mark at the shoulder, pressed to show what it asks. -->
       <button
-        v-for="mark in marks" :key="`mark:${mark.id}`" :ref="el => keepHang(mark.id, 'mark', el)" type="button" class="cc-mark" :class="{ 'is-inside': gateWho === mark.id }" data-hang="mark"
+        v-for="mark in marks" :key="`mark:${mark.id}`" :ref="el => keepHang(mark.id, 'mark', el)" type="button" class="cc-mark" :class="{ 'is-inside': gateWho === mark.id }" :inert="gateWho === mark.id || undefined" data-hang="mark"
         :data-ask-label="mark.id" :aria-label="t('power.colony.askLabel', { name: mark.name })" :title="t('power.colony.markTip')"
         :style="{ '--cc-mark': `${mark.size}px` }" @pointerdown.stop @click.stop="markPressed(mark)"
       >?</button>
       <!-- What one said a moment ago, above its head. -->
       <span v-for="said in saids" :key="`said:${said.id}`" :ref="el => keepHang(said.id, 'said', el)" class="cc-said" :class="{ 'is-inside': gateWho === said.id }" data-hang="said" :data-said="said.id">{{ said.text }}</span>
       <div
-        v-if="asker" ref="bubbleFrame" class="cc-ask" :class="{ 'is-inside': gateWho === asker.id }" :data-ask-of="asker.id" :data-side="bubbleSide" :style="{ '--cc-tail-y': `${tailY}px`, '--cc-tail-x': `${tailX}px` }"
+        v-if="asker" ref="bubbleFrame" class="cc-ask" :class="{ 'is-inside': gateWho === asker.id }" :inert="gateWho === asker.id || undefined" :data-ask-of="asker.id" :data-side="bubbleSide" :style="{ '--cc-tail-y': `${tailY}px`, '--cc-tail-x': `${tailX}px` }"
       >
         <ColonyAsk
           :ask="asker.ask!" :name="asker.name" :project="askerProject" :busy="answering?.[asker.commission ?? ''] ?? ''" :error="failed?.[asker.commission ?? ''] ?? ''"

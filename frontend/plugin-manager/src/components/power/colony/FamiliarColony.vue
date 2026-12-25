@@ -463,9 +463,14 @@ function answerAbove(id: string, given: GivenAnswer) {
   if (commission?.status === 'waiting_user') void answerOne({ id: commission.id, ask: commission.ask }, given)
 }
 
-/** The dialog was closed. It says so of itself as well, once it has faded out after a yes: then it is not a no. */
+/**
+ * The dialog was closed. It says so of itself as well, once it has faded out after a yes: then it is not a no. Nor is it one
+ * while the yes is on its way: closing takes nothing back, and the familiar stays in the gate until it is known what came of it.
+ */
 function keepIt() {
-  if (parting.value) parting.value = atGate.value = ''
+  if (!parting.value) return
+  if (busy.value !== 'part') atGate.value = ''
+  parting.value = ''
 }
 
 /** Put the project away into the archive: its familiars leave the colony with it. */
@@ -479,13 +484,18 @@ async function part() {
     await archiveProject(project)
     away = true
   } catch (failure) {
-    // Said only while it is still asked about: it may have been called off meanwhile, and another be asked about.
+    // Said in the dialog, or above the colony where that was closed meanwhile: then the familiar comes out as well.
     if (parting.value === project) actionError.value = describe(failure)
+    else {
+      said.value = describe(failure)
+      atGate.value = ''
+    }
   }
   busy.value = ''
   if (away) {
     // Put away: it goes at once, however long the board takes to be read again, and the gate is free for the next.
-    if (board.value) board.value = { ...board.value, projects: board.value.projects?.filter(each => each.name !== project) }
+    // (With no revision: what it is read as next is taken whole, also where the same project came back meanwhile.)
+    if (board.value) board.value = { ...board.value, revision: '', projects: board.value.projects?.filter(each => each.name !== project) }
     if (parting.value === project) parting.value = ''
     await nextTick()
     if (atGate.value === project) atGate.value = ''
