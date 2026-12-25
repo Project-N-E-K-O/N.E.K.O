@@ -73,6 +73,7 @@ const messages = {
     schedule: 'On schedule',
     host: 'NekoPower',
     writing: 'Writing',
+    retrying: 'Can’t reach the {kind} service, trying again',
     toLatest: 'To the latest',
     unreadable: 'This part could not be read.',
     readAgain: 'Try again',

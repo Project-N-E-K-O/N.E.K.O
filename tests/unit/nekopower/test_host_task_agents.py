@@ -1088,10 +1088,13 @@ async def test_an_answer_sent_to_a_session_that_closes_before_taking_it_takes_it
     assert again.payload["resumed"] is True
 
 
-@pytest.mark.parametrize("said", [{"type": "context", "used": 9000, "window": 200_000}, {"type": "work", "seconds": 3.0, "messages": 1}], ids=["context", "work"])
+@pytest.mark.parametrize(
+    "said", [{"type": "context", "used": 9000, "window": 200_000}, {"type": "work", "seconds": 3.0, "messages": 1}, {"type": "retrying"}],
+    ids=["context", "work", "retrying"],
+)
 @pytest.mark.parametrize("closes", [False, True], ids=["as-its-status-is-written", "as-the-session-closes"])
 async def test_how_a_session_stands_is_no_sign_that_it_took_the_answer(hosts, tmp_path, said, closes):
-    """Told how full its context is, or how much work it took, just then: the answer is sent all the same, or told again."""
+    """Told how full its context is, how much work it took, or that it cannot reach its service, just then: the answer is sent all the same, or told again."""
     llm = ScriptedLLM(
         [
             _report("waiting", "Which folder holds the photos?"),
@@ -1133,8 +1136,9 @@ async def test_how_a_session_stands_is_no_sign_that_it_took_the_answer(hosts, tm
     assert done.result_summary == "sorted D:/Camera"
     assert json.dumps(llm.requests[1], ensure_ascii=False).count("the photos are in D:/Camera") == 1
     # Kept as it was told, without what the host notes on an event for itself.
-    of = receipt.commission_id if said["type"] == "work" else f"session:{done.session_id}"
-    assert await host.ledger.last_event_of(of, said["type"]) == {key: value for key, value in said.items() if key != "type"}
+    of = f"session:{done.session_id}" if said["type"] == "context" else receipt.commission_id
+    kept = await host.ledger.run(lambda conn: conn.execute("SELECT payload FROM events WHERE commission_id = ? AND type = ?", (of, said["type"])).fetchall())
+    assert [json.loads(row[0] or "{}") for row in kept] == [{key: value for key, value in said.items() if key != "type"}]
 
 
 async def test_an_answer_whose_session_closes_while_its_status_is_written_takes_it_up_again(hosts, tmp_path):

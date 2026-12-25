@@ -75,6 +75,39 @@ class SessionIdentity:
         )
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class SessionOwner:
+    """The session some deferred work belongs to, even one its start has yet to install.
+
+    A start connects the model and the speech worker side by side, so work that
+    begins during it can precede ``manager.session``. That start installing its
+    own connection is not a replacement; that start being revoked or superseded is.
+    """
+
+    session: object | None
+    start: StartOperation | None
+
+    @classmethod
+    def capture(cls, manager) -> SessionOwner:
+        session = getattr(manager, "session", None)
+        start = getattr(manager, "_start_operation", None) if session is None else None
+        if start is not None and (not start.valid or start.finished.is_set()):
+            start = None  # Speech without a session outlives the last start.
+        return cls(session, start)
+
+    def is_current(self, manager) -> bool:
+        start = self.start
+        if start is not None and (not start.valid or manager._start_operation is not start):
+            return False
+        session = getattr(manager, "session", None)
+        if session is self.session:
+            return True
+        if start is None:
+            return False
+        record = manager._connection_record(session)
+        return record is not None and not record.retired and record.operation is start
+
+
 @dataclass(frozen=True, slots=True)
 class VoiceHandoff:
     """One window's accepted microphone start, before local capture commits."""
