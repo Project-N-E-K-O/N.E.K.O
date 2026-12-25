@@ -544,7 +544,10 @@ describe('what the user said', () => {
         pushed.sessions({ sessions: [inHand('c-q')] })
         for (const entry of [given, word]) pushed.item({ session: 'a', entry })
       })
-      afterEach(() => { for (const ask of [getCommissionDetail, getCommissionEvents]) vi.mocked(ask).mockReset() })
+      afterEach(() => {
+        for (const ask of [getCommissionDetail, getCommissionEvents]) vi.mocked(ask).mockReset()
+        vi.unstubAllGlobals()
+      })
       const all = '再称一遍\n先称厨房'
       for (const shown of Object.keys(shows) as (keyof typeof shows)[]) {
         it.each<[string, BriefEntry, unknown, [string | null, number[]?], string | undefined, 'quiet' | 'told']>([
@@ -760,6 +763,42 @@ describe('what the user said', () => {
         expect(takeBackCommission).toHaveBeenCalledTimes(1)
         expect(store.drafts.a).toBe('先称厨房')
         vi.mocked(takeBackCommission).mockReset().mockResolvedValue({})
+      })
+      it('nor where the page was left while that was read, and come back to', async () => {
+        onRecord('queued', [30])
+        const [read, anew] = [later<Awaited<ReturnType<typeof getOutline>>>(), later<Awaited<ReturnType<typeof getOutline>>>()]
+        vi.mocked(getOutline).mockReturnValueOnce(read.answer)
+        await store.takeBackWaiting('a', word)
+        store.show('b')
+        read.give({ turns: [], between: [given], cursor: 50 })
+        await settle()
+        vi.mocked(getOutline).mockReturnValueOnce(anew.answer)
+        store.show('a')
+        expect(store.taking.has('a')).toBe(true)
+        anew.give({ turns: [], between: [given], cursor: 50 })
+        await settle()
+        expect(store.taking.has('a')).toBe(false)
+      })
+      it('back in the input, it is there after the page was loaded anew also where there is room to keep it only once', async () => {
+        const long = { ...word, text: '称'.repeat(400) }
+        pushed.item({ session: 'a', entry: { ...long, rev: 60 } })
+        // As much as one of them, and a little.
+        const kept = new Map<string, string>()
+        vi.stubGlobal('sessionStorage', {
+          getItem: (key: string) => kept.get(key) ?? null,
+          setItem: (key: string, what: string) => {
+            if ([...kept].reduce((sum, [each, had]) => sum + (each === key ? 0 : had.length), what.length) > 700) throw new Error('QuotaExceededError')
+            kept.set(key, what)
+          },
+        })
+        unread()
+        await taken(long, offline)
+        onRecord('queued', [30])
+        await wait()
+        store.stop()
+        setActivePinia(createPinia())
+        store = useAgencyStore()
+        expect(store.drafts.a).toBe(long.text)
       })
       it('where the host says how it stands, that is not looked up', async () => {
         vi.mocked(takeBackCommission).mockResolvedValueOnce({ stopped: false })

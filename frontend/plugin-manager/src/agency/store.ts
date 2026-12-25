@@ -96,14 +96,17 @@ export const useAgencyStore = defineStore('agency', () => {
   const holding = new Map<string, ReturnType<typeof setTimeout>>()
   /** What was typed for each and not sent. Kept by the window, which may be sent to another familiar's address from outside. */
   const drafts = reactive(draftsKept())
-  watch(drafts, () => keep(DRAFTS_KEY, Object.fromEntries(Object.entries(drafts).filter(([, text]) => text))))
   const sent = ref<Sent[]>([])
   const aside = ref<Aside | null>(null)
   /** Something the user took back that could not be stopped: whoever shows what is in hand says so. */
   const unstopped = shallowRef<{ commission: string; run: number | null; failure: unknown } | null>(null)
   /** What waits for its turn and is wanted back, by its entry. The words are kept as what was typed is: they may be nowhere else. */
   const takings = shallowReactive(new Map<string, Taking>(takingKept()))
-  watch(() => [...takings.values()], (all) => keep(TAKING_KEY, all.filter((each) => each.state !== 'back').map(({ id, session, commission, given, text }) => ({ id, session, commission, given, text }))))
+  watch([() => [...takings.values()], drafts], ([all]) => {
+    // Those first: going back into the input they make room there for the same words, which there may be only once.
+    keep(TAKING_KEY, all.filter((each) => each.state !== 'back').map(({ id, session, commission, given, text }) => ({ id, session, commission, given, text })))
+    keep(DRAFTS_KEY, Object.fromEntries(Object.entries(drafts).filter(([, text]) => text)))
+  })
   /** The sessions in which something is being taken back just now. */
   const taking = computed(() => new Set([...takings.values()].filter((each) => each.state !== 'unsure').map((each) => each.session)))
   /** What became of a question, as it was pushed: the last one of each session. */
@@ -349,7 +352,8 @@ export const useAgencyStore = defineStore('agency', () => {
   async function read(at: Journal): Promise<boolean> {
     const back = [...takings.values()].filter((each) => each.session === at.session && each.state === 'back')
     const done = await at.load()
-    if (done) for (const each of back) if (takings.get(each.id) === each) takings.delete(each.id)
+    // (One that was closed meanwhile has read nothing.)
+    if (done && journal.value === at) for (const each of back) if (takings.get(each.id) === each) takings.delete(each.id)
     return done
   }
   /** There is more to read of a session, if it is the one that is shown. */
