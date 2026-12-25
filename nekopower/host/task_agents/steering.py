@@ -192,8 +192,10 @@ class SteeringMixin:
             if commission_id not in self._queue:
                 return False
         elif session.ready:
-            # (Whoever asks may leave, here as well.)
-            return await asyncio.shield(self._spawn(self._withdraw(session, word)))
+            if word not in self._untold.waiting(commission_id, session) or word in self._untold.sayable(session):
+                # (Whoever asks may leave, here as well.)
+                return await asyncio.shield(self._spawn(self._withdraw(session, word)))
+            # (Turned away for good, it is with nobody: this session is not sent it any more, and nothing waits for it.)
         elif session.closing or word.given_to is not None:
             return False
         self._untold.drop([word])

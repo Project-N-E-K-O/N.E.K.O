@@ -28,7 +28,7 @@ from typing import Any
 import pytest
 
 from nekopower.host.task_agents import _Session
-from nekopower.host.task_agents.untold import Given, Word, given_as, withdrawn
+from nekopower.host.task_agents.untold import SENT_AT_MOST, Given, Word, given_as, withdrawn
 from tests.unit.nekopower.host_fakes import outbox, wait_until
 from tests.unit.nekopower.test_untold_guards import (  # noqa: F401 - the fixture is used by its name
     A,
@@ -344,6 +344,8 @@ async def test_what_went_with_what_the_user_had_it_do_instead_is_not_to_be_had_b
     commission_id = await busy(world, A, then=(held(),))
     assert await world.host.task_agents.redirect(commission_id, C)
     assert not await take_back(world, commission_id, A)
+    # Nor is the user told that it is going to be heard.
+    assert await world.host.ledger.unheard(commission_id) == []
     await world.at_turn(2)
     world.let_go()
     await world.status(commission_id, "done")
@@ -362,6 +364,28 @@ async def test_what_brings_something_besides_is_not_asked_back(world: World) -> 
     world.let_go()
     await world.status(commission_id, "done")
     as_said(world.heard(), A)
+
+
+@runtimes()
+async def test_what_a_runtime_turned_away_for_good_is_taken_back_with_nobody_asked(world: World) -> None:
+    """It is with the host alone, and would not be said here any more."""
+    commission_id = await busy(world, B)
+    refused = world.refuses_next()
+    await add(world, commission_id, A)
+    await wait_until(refused, what="it being turned away")
+    agents = world.host.task_agents
+    word = next(word for word in agents._untold.of(commission_id) if word.text == A)
+    await wait_until(lambda: word.back, what="that being known")
+    asked: list[Any] = []
+    world.monkeypatch.setattr(agents._runtime_of(session(world)), "withdraw", lambda *args: asked.append(args))
+    # Once more it is sent before the commission is done there, and until then it is not to be had back.
+    assert not await take_back(world, commission_id, A)
+    word.times = SENT_AT_MOST
+    assert await take_back(world, commission_id, A) and asked == []
+    world.let_go()
+    await world.status(commission_id, "done")
+    assert told_in(world.heard(), A, B) == [B] and (await states(world, commission_id))[A] == TAKEN_BACK
+    assert await world.unsaid(commission_id) == []
 
 
 async def test_a_runtime_that_cannot_give_anything_back_is_not_asked(tmp_path, monkeypatch) -> None:

@@ -103,7 +103,11 @@ class UntoldMixin:
         return await self.run(work)
 
     async def unheard(self, commission_id: str) -> list[int]:
-        """Return the rows (``told``) of what the user said to a commission under way that its task agent neither has nor was handed."""
+        """Return the rows (``told``) of what the user said to a commission under way that its task agent is still to hear: it neither has them nor was handed them.
+
+        Nor what the user said before they had it do something else, which
+        goes with what it was at as soon as it hears of that.
+        """
 
         def work(conn: sqlite3.Connection) -> list[int]:
             stands = conn.execute("SELECT status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
@@ -113,7 +117,9 @@ class UntoldMixin:
             return [
                 int(row["event_seq"]) for row in conn.execute(
                     "SELECT event_seq FROM to_tell WHERE commission_id = ? AND state = 'waiting' AND kind = 'said' AND event_seq IS NOT NULL "
-                    f"AND COALESCE(text, '') != '' AND NOT {_WAITS_NO_MORE.format(seq='to_tell.event_seq')} ORDER BY id",
+                    f"AND COALESCE(text, '') != '' AND NOT {_WAITS_NO_MORE.format(seq='to_tell.event_seq')} AND NOT EXISTS ("
+                    "SELECT 1 FROM to_tell AS instead WHERE instead.commission_id = to_tell.commission_id AND instead.kind = 'redirect' "
+                    "AND instead.state = 'waiting' AND instead.id > to_tell.id) ORDER BY id",
                     (commission_id, commission_id),
                 )
             ]
