@@ -1843,22 +1843,43 @@ class NekoPowerHost:
             return [dict(item) for item in archive.artifacts if isinstance(item, dict)]
         return await self.ledger.get_commission_outbox_artifacts(commission_id)
 
-    async def _handed_over_before(self, commission_id: str, artifact_id: str) -> list[dict[str, Any]]:
-        """Return what a commission handed over by that id with any of its ends, as it was put on record then, the latest first."""
+    async def _handed_over_before(self, commission_id: str) -> dict[str, list[dict[str, Any]]]:
+        """Return what a commission handed over with all of its ends, by id, as it was put on record then: the latest first, each place once."""
 
-        def work(conn: Any) -> list[dict[str, Any]]:
-            found = []
-            for (made,) in conn.execute(
-                "SELECT json_extract(payload, '$._made') FROM events WHERE commission_id = ? AND type = 'status' "
-                "AND json_valid(payload) AND json_extract(payload, '$._made') IS NOT NULL ORDER BY seq DESC",
-                (commission_id,),
-            ):
+        def work(conn: Any) -> list[str]:
+            return [
+                made
+                for (made,) in conn.execute(
+                    "SELECT json_extract(payload, '$._made') FROM events WHERE commission_id = ? AND type = 'status' "
+                    "AND json_valid(payload) AND json_extract(payload, '$._made') IS NOT NULL ORDER BY seq DESC",
+                    (commission_id,),
+                )
+            ]
+
+        def by_id(ends: list[str]) -> dict[str, list[dict[str, Any]]]:
+            found: dict[str, dict[tuple[Any, Any], dict[str, Any]]] = {}
+            for made in ends:
                 for at, item in enumerate(json.loads(made)):
-                    if isinstance(item, dict) and self._artifact_id_for(at, item) == artifact_id:
-                        found.append(item)
-            return found
+                    if isinstance(item, dict):
+                        found.setdefault(self._artifact_id_for(at, item), {}).setdefault((item.get("path"), item.get("sha256")), item)
+            return {artifact_id: list(places.values()) for artifact_id, places in found.items()}
 
-        return await self.ledger.run(work)
+        # Neither the ledger nor the loop waits while a long history is taken apart.
+        return await asyncio.to_thread(by_id, await self.ledger.run(work))
+
+    async def _artifact_stands(self, entry: dict[str, Any], allowed_roots: list[Path]) -> bool:
+        """Return whether something a commission handed over can still be had from where it was put.
+
+        An image is read for that. A file may be large, and this is asked for
+        time and again: of one, only whether it is there, and as large as it was.
+        """
+        from nekopower.host import handed_files
+        from nekopower.host.media_artifacts import SUPPORTED_MEDIA_MIMES, aread_validated_media_artifact
+
+        if handed_files.is_file_entry(entry):
+            return await asyncio.to_thread(handed_files.file_stands, entry, allowed_roots)
+        loaded = await aread_validated_media_artifact(entry, allowed_roots=allowed_roots)
+        return loaded is not None and loaded[1].mime in SUPPORTED_MEDIA_MIMES
 
     def _commission_artifact_roots_sync(self, commission: Commission, session: Any | None) -> list[Path]:
         """Build explicit approved filesystem roots for reading a commission's media artifacts."""
@@ -2162,15 +2183,10 @@ class NekoPowerHost:
         return {"available": False, "content": "", "truncated": False, "approved_at": None}
 
     async def commission_artifacts(self, commission_id: str) -> dict[str, Any] | None:
-        """Return what ``commission_id`` handed over last, and whether each of it can still be had.
-
-        An image is read for that. A file may be large, and this is asked for
-        time and again: of one, only whether it is there, and as large as it was.
-        """
+        """Return what ``commission_id`` handed over last, and whether each of it can still be had, from there or where an end before left it."""
         from urllib.parse import quote
 
         from nekopower.host import handed_files
-        from nekopower.host.media_artifacts import aread_validated_media_artifact
 
         commission = await self.ledger.get(commission_id)
         if commission is None:
@@ -2181,12 +2197,18 @@ class NekoPowerHost:
             return {"items": []}
         allowed_roots = await self._commission_artifact_roots(commission)
         items: list[dict[str, Any]] = []
+        before: dict[str, list[dict[str, Any]]] | None = None
         for idx, entry in enumerate(entries):
             artifact_id = self._artifact_id_for(idx, entry)
-            if handed_files.is_file_entry(entry):
-                exists = await asyncio.to_thread(handed_files.file_stands, entry, allowed_roots)
-            else:
-                exists = await aread_validated_media_artifact(entry, allowed_roots=allowed_roots) is not None
+            exists = await self._artifact_stands(entry, allowed_roots)
+            if not exists:
+                # Asked for once, for all of them.
+                if before is None:
+                    before = await self._handed_over_before(commission_id)
+                for earlier in before.get(artifact_id, []):
+                    if await self._artifact_stands(earlier, allowed_roots):
+                        exists = True
+                        break
             items.append(
                 {
                     "artifact_id": artifact_id,
@@ -2208,25 +2230,29 @@ class NekoPowerHost:
 
     async def _artifact_candidates(
         self, commission_id: str, artifact_id: str
-    ) -> tuple[list[dict[str, Any]], list[Path]]:
-        """Return what a commission handed over by that id, the latest first, and the directories it may be read from.
+    ) -> AsyncIterator[tuple[dict[str, Any], list[Path]]]:
+        """Go through what a commission handed over by that id, the latest first, each with the directories it may be read from.
 
         The journal shows a thing with the end it came with, whatever was
         handed over since. The same one may have been handed over twice, from
-        two places: whichever is there still will do.
+        two places: whichever is there still will do. The ends before the last
+        are looked up only once whoever goes through them gets there.
         """
         commission = await self.ledger.get(commission_id)
         if commission is None:
-            return [], []
+            return
         archive = await self.ledger.get_commission_archive(commission_id)
         entries = await self._commission_artifact_entries(commission_id, archive)
-        matched = [entry for at, entry in enumerate(entries) if self._artifact_id_for(at, entry) == artifact_id]
-        matched += await self._handed_over_before(commission_id, artifact_id)
-        # The last of them is on record twice, and one file may have been handed over time and again: it is looked at once.
-        each: dict[tuple[Any, Any], dict[str, Any]] = {}
-        for entry in matched:
-            each.setdefault((entry.get("path"), entry.get("sha256")), entry)
-        return list(each.values()), await self._commission_artifact_roots(commission) if each else []
+        roots = await self._commission_artifact_roots(commission)
+        # The last of them is on record twice: it is looked at once.
+        seen: set[tuple[Any, Any]] = set()
+        for at, entry in enumerate(entries):
+            if self._artifact_id_for(at, entry) == artifact_id:
+                seen.add((entry.get("path"), entry.get("sha256")))
+                yield entry, roots
+        for entry in (await self._handed_over_before(commission_id)).get(artifact_id, []):
+            if (entry.get("path"), entry.get("sha256")) not in seen:
+                yield entry, roots
 
     async def commission_artifact_content(
         self, commission_id: str, artifact_id: str
@@ -2238,8 +2264,7 @@ class NekoPowerHost:
         from nekopower.host import handed_files
         from nekopower.host.media_artifacts import SUPPORTED_MEDIA_MIMES, aread_validated_media_artifact
 
-        matched, roots = await self._artifact_candidates(commission_id, artifact_id)
-        for entry in matched:
+        async for entry, roots in self._artifact_candidates(commission_id, artifact_id):
             if handed_files.is_file_entry(entry):
                 if entry.get("mime") != handed_files.PDF_MIME:
                     continue
@@ -2263,20 +2288,19 @@ class NekoPowerHost:
         from nekopower.host import handed_files
         from nekopower.host.media_artifacts import aread_validated_media_artifact
 
-        def look(entry: dict[str, Any]) -> dict[str, Any] | str:
+        def look(entry: dict[str, Any], roots: list[Path]) -> dict[str, Any] | str:
             read = handed_files.read_handed_file(entry, allowed_roots=roots)
             return read if isinstance(read, str) else handed_files.view_of(str(entry.get("filename") or ""), *read)
 
-        matched, roots = await self._artifact_candidates(commission_id, artifact_id)
         whys: set[str] = set()
-        for entry in matched:
+        async for entry, roots in self._artifact_candidates(commission_id, artifact_id):
             if not handed_files.is_file_entry(entry):
                 # An image is asked for this way where it could not be fetched as one.
                 if await aread_validated_media_artifact(entry, allowed_roots=roots) is not None:
                     return {"kind": "picture"}
                 whys.add("gone")
                 continue
-            found = await asyncio.to_thread(look, entry)
+            found = await asyncio.to_thread(look, entry, roots)
             if not isinstance(found, str):
                 return found
             whys.add(found)
@@ -2290,9 +2314,8 @@ class NekoPowerHost:
         """
         from nekopower.host import handed_files
 
-        matched, roots = await self._artifact_candidates(commission_id, artifact_id)
         changed: Path | None = None
-        for entry in matched:
+        async for entry, roots in self._artifact_candidates(commission_id, artifact_id):
             folder, stands = await asyncio.to_thread(handed_files.folder_of, entry, roots)
             if stands:
                 return folder

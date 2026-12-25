@@ -821,7 +821,17 @@ async def test_a_word_to_one_that_waits_is_taken_back_and_its_task_agent_never_h
     hub = await host.journal_hub()
     page = await hub.connect([sid], None)
     take = lambda entry: client.post(f"/console/commissions/{cid}/take-back", json={"entry": entry}, headers=HEADERS)  # noqa: E731
+
+    async def on_record(entry: dict[str, Any]) -> bool:
+        # As a page asks that lost the answer: for the one row, wherever the commission is by then.
+        seq = int(entry["id"].rpartition(":")[2])
+        params = {"after": seq - 1, "limit": 1}
+        found = (await client.get(f"/console/commissions/{cid}/events", params=params, headers=HEADERS)).json()["items"]
+        return bool(found) and found[0]["seq"] == seq
+
+    assert await on_record(said[0])
     assert (await take(said[0]["id"])).status_code == 200
+    assert [await on_record(entry) for entry in said] == [False, True, True]
     await wait_until(lambda: [note for note in list(page.queue._queue) if note.event == "removed"], what="the page being told")
     # Once is all there is to take back; nor is anything else a word of the user's.
     for entry in (said[0]["id"], given["id"], f"{cid}:999"):
@@ -840,6 +850,9 @@ async def test_a_word_to_one_that_waits_is_taken_back_and_its_task_agent_never_h
     # It has begun: what it was told is not to be had back.
     late = await take(said[1]["id"])
     assert late.status_code == 409 and late.json()["detail"]["code"] == "begun"
+    # Which is said of both, and only what is on record tells them apart: also once it went to another session.
+    await host.ledger.update(cid, session_id=await _session(client, "Elsewhere"))
+    assert [await on_record(entry) for entry in said] == [False, True, True]
 
 
 async def test_a_word_that_could_not_be_put_on_record_as_taken_back_is_still_said(agency, monkeypatch):
@@ -1160,6 +1173,10 @@ async def test_a_commission_taken_back_before_it_began_is_stopped_and_gone_from_
         taken = await client.post(f"/console/commissions/{cid}/take-back", json={"run": run}, headers=HEADERS)
         assert taken.status_code == 200 and taken.json()["stopped"] is True
         assert (await host.ledger.get(cid)).status == "cancelled" and cid not in host.task_agents._queue
+        # Asked once more, by a page that lost the answer: the same; and it is on record as that.
+        again = await client.post(f"/console/commissions/{cid}/take-back", json={"run": run}, headers=HEADERS)
+        assert again.status_code == 200 and again.json()["stopped"] is True
+        assert (await client.get(f"/console/commissions/{cid}", headers=HEADERS)).json()["status"] == "cancelled"
         outline = (await client.get(f"/console/sessions/{sid}/journal/outline", headers=HEADERS)).json()
         assert outline["turns"] == [] and outline["between"] == []
         assert (await client.post("/console/commissions/nobody/take-back", headers=HEADERS)).status_code == 404

@@ -764,6 +764,17 @@ describe('an open journal', () => {
       expect(await journal.load()).toBe(true)
       expect(ids(journal)).toEqual(['t1', 't3'])
     })
+    it('does not come back with a word that was said in it and not drawn yet', async () => {
+      told([1, 2], 60)
+      const journal = openJournal('s')
+      await journal.load()
+      journal.add({ session: 's', entry: 't2:9', type: 'reply', turn: 't2', commission: 'c', offset: 0, text: '还有' })
+      vi.mocked(getChanges).mockResolvedValue({ entries: [], next: null })
+      vi.mocked(getOutline).mockResolvedValueOnce({ turns: [outline(1, 10, 12)], between: [], cursor: 70 })
+      await journal.load()
+      await vi.advanceTimersByTimeAsync(80)
+      expect(ids(journal)).toEqual(['t1'])
+    })
     it('does not come back with an answer from before: a page, a table of contents, or what was pushed again', async () => {
       told([1, 2, 3, 4], 60)
       const journal = openJournal('s')

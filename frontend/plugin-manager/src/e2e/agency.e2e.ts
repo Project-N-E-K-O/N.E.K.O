@@ -1310,6 +1310,25 @@ test('what waits in the queue says so under itself, and goes back into the input
   await expect(scroller(page).getByText('把厨房再称一遍')).toHaveCount(1)
 })
 
+test('a double click takes back the one word it is on, and not what is under the pointer once that is gone', async ({ page }) => {
+  await open(page)
+  queue('先称米和面')
+  const waits = page.getByTestId('brief-queued')
+  await expect(waits).toHaveCount(2)
+  await waits.nth(1).getByRole('button').click()
+  await expect(waits).toHaveCount(1)
+  // What stood above it has moved, often right under the pointer. It is put there, wherever that came to be.
+  await expect(waits.getByRole('button')).toBeEnabled()
+  await waits.getByRole('button').hover()
+  const again = page.waitForRequest((request) => request.url().endsWith('/take-back'), { timeout: 600 }).then(() => true, () => false)
+  await page.mouse.down({ clickCount: 2 })
+  await page.mouse.up({ clickCount: 2 })
+  expect(await again).toBe(false)
+  await expect(field(page)).toHaveValue('先称米和面')
+  await expect(waits).toHaveCount(1)
+  expect(mock.state.calls.filter((call) => call.path.endsWith('/take-back')).map((call) => call.body)).toEqual([{ entry: 'c-q:3' }])
+})
+
 /** Started, and nothing is heard of its familiar yet: no turn of it, and it is in no queue. */
 function start(from: 'user' | 'character', text: string) {
   const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
@@ -1410,9 +1429,12 @@ for (const [run, told] of [[12, true], [9, false]] as const) {
     // Heard of so late that it is at its second run by then.
     stands({ state: 'working', commission: { ...row.commission, id: 'c-late', status: 'working', run: 12 } })
     await expect(page.getByTestId('composer-stop')).toBeEnabled()
+    const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/take-back'))
     answer()
-    await expect.poll(() => asked).toEqual([{ run }])
-    await page.evaluate(() => new Promise(requestAnimationFrame))
+    await failed
+    expect(asked).toEqual([{ run }])
+    // The page has it by then, and has drawn what comes of it.
+    await page.evaluate(() => new Promise((done) => setTimeout(() => requestAnimationFrame(done), 50)))
     await expect(page.locator('.session__draft.is-bad')).toHaveCount(told ? 1 : 0)
   })
 }
