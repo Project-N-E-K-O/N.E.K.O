@@ -155,6 +155,8 @@ async def test_a_session_begun_before_accounts_were_kept_stays_with_the_users_ow
     await host.accounts.of("fake").note_quota("fake", "own", {"pools": [{"poolId": "p", "state": "available"}]})
     left = await host.accounts.left("fake", "own")
     assert left["id"] == "own" and [pool["id"] for pool in left["quota"]["pools"]] == ["p"]
+    # A page has it with how the session stands.
+    assert (await _json(client.get(f"/console/sessions/{session_id}/meter")))["allowance"] == {"commission": None, "own": left, "daily": None}
 
 
 async def test_a_member_is_made_in_a_runtime_and_with_an_account_as_the_user_says(at) -> None:
