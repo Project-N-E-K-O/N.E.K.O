@@ -47,7 +47,7 @@ describe('in the midst of a step', () => {
     const [long, done] = [step(START + 10), step(START + 20, START + 400)]
     expect(after(START + 400, LONG_STEP - 1, [long, done])).toBeNull()
     expect(after(START + 400, LONG_STEP, [long, done])).toEqual({ kind: 'step', minutes: 9 })
-    expect(after(START + 60, LONG_STEP, [long, step(START + 60)])).toEqual({ kind: 'step', minutes: 3 })
+    expect(after(START + 200, LONG_STEP, [long, step(START + 200)])).toEqual({ kind: 'step', minutes: 3 })
   })
   it('the time a question about it was open is not counted, nor that of one before it', () => {
     // Asked for twenty minutes; it went on with the answer.
@@ -55,7 +55,7 @@ describe('in the midst of a step', () => {
     expect(after(START, LONG_STEP, waited)).toEqual({ kind: 'step', minutes: 3 })
     const before = [put('ask', START - 5, { state: 'answered' }), step(START + 60)]
     expect(after(START + 60, LONG_STEP, before)).toEqual({ kind: 'step', minutes: 3 })
-    // That something else of its session changed meanwhile did not begin the step anew.
-    expect(stillOf([step(START)], { since: START + 300, now: START + 600 })).toEqual({ kind: 'step', minutes: 10 })
+    // That something else of its session changed meanwhile did not begin the step anew, whatever was asked before it.
+    expect(stillOf([put('ask', START - 5, { state: 'answered' }), step(START)], { since: START + 300, now: START + 600 })).toEqual({ kind: 'step', minutes: 10 })
   })
 })

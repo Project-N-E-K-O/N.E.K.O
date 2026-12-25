@@ -178,12 +178,12 @@ test('at work, and nothing is heard of it: how long is said, also before it bega
   await expect(page.locator('.stream__inner.is-drawn')).toBeVisible()
   await page.clock.runFor(12_000)
   await expect(line).toHaveText('已经 2 分钟没有动静')
-  // It asks: it is the user's turn then, for as long as they like. Nor is one that waits for its turn, or is done, at work.
-  for (const [state, status] of [['waiting_user', 'waiting_user'], ['idle', 'queued'], ['idle', 'done']] as const) {
-    stands(state, status, 600)
+  // It asks: it is the user's turn then, for as long as they like. Nor is one at work that waits for its turn, or is done, let go of or not yet.
+  for (const [state, status] of [['waiting_user', 'waiting_user'], ['idle', 'queued'], ['working', 'done'], ['idle', 'done']] as const) {
+    stands(state, status, 240)
     await expect(line).toHaveCount(0)
-    stands('working', 'working', 600)
-    await expect(line).toHaveText(/^已经 1\d 分钟没有动静$/)
+    stands('working', 'working', 240)
+    await expect(line).toHaveText('已经 4 分钟没有动静')
   }
   // The first sign of it: the turn begins, and says from now on itself how long nothing is heard.
   const of = { turn: 'c-still/1', commission: 'c-still' }

@@ -233,7 +233,7 @@ def is_retrying(update: Mapping[str, Any], flag: tuple[str, ...]) -> bool:
     told: Any = update.get("_meta")
     for key in flag:
         told = told.get(key) if isinstance(told, Mapping) else None
-    return bool(flag) and (told is True or (isinstance(told, Mapping) and bool(told)))
+    return bool(flag and told)
 
 
 def mode_of(update: Mapping[str, Any]) -> str | None:
