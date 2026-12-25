@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fixture from './fixtures/sessions.json'
-import { askEphemeralCommission, takeBackCommission, tellCommission } from '@/api/console'
+import { askEphemeralCommission, getCommissionDetail, getCommissionEvents, takeBackCommission, tellCommission } from '@/api/console'
 import { getChanges, getJournal, getKinds, getOutline, getSessions, openStream, startCommission } from './journal/client'
 import type { StreamHandlers } from './journal/client'
 import type { BriefEntry, SessionList, SessionRow } from './journal/types'
@@ -19,6 +19,7 @@ vi.mock('./journal/client', () => ({
 vi.mock('./outside/client', () => ({ getOutside: vi.fn(), getOutsideSession: vi.fn(), openOutside: vi.fn(), deleteOutside: vi.fn() }))
 vi.mock('@/api/console', () => ({
   consoleErrorCode: (reason: { response?: { data?: { detail?: { code?: string } } } }) => reason.response?.data?.detail?.code ?? null,
+  getCommissionDetail: vi.fn(), getCommissionEvents: vi.fn(),
   takeBackCommission: vi.fn(async () => ({})), tellCommission: vi.fn(async () => ({})), redirectCommission: vi.fn(async () => ({})), askEphemeralCommission: vi.fn(async () => ({})) }))
 
 const row = (id: string, more: Partial<SessionRow> = {}): SessionRow => ({ ...(fixture.sessions[0] as unknown as SessionRow), id, state: 'idle', ask: null, cursor: 5, read_cursor: 5, rev: more.cursor ?? 5, ...more })
@@ -507,108 +508,103 @@ describe('what the user said', () => {
       expect(vi.mocked(takeBackCommission).mock.calls).toEqual([['c1', { run: 7 }]])
       expect(store.sent.map((each) => [each.text, each.state])).toEqual([['先排书房', 'failed']])
     })
-    it('from the queue, it is not back in the input where it may go on, or was done by then', async () => {
+    describe('from the queue', () => {
       const waits = (cursor: number, text: string, more: Partial<BriefEntry> = {}): BriefEntry => ({ ...brief(cursor, text), id: `c-q:${cursor}`, turn: null, commission: 'c-q', ...more })
       const [given, word] = [waits(30, '再称一遍', { given: true }), waits(32, '先称厨房')]
-      pushed.sessions({ sessions: [inHand('c-q')] })
-      for (const entry of [given, word]) pushed.item({ session: 'a', entry })
-      vi.mocked(takeBackCommission).mockResolvedValueOnce({ stopped: false })
-      await store.takeBackWaiting('a', given)
-      expect(store.drafts.a).toBeUndefined()
-      // Nobody can say, and it stands there still.
-      vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [given, word], cursor: 40 })
-      vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
-      await expect(store.takeBackWaiting('a', given)).rejects.toBe(lost)
-      expect(store.drafts.a).toBeUndefined()
-      // Nor can that be read: it stands there for the user all the same, to be taken back once more.
-      vi.mocked(getOutline).mockRejectedValueOnce(new Error('busy'))
-      vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
-      await expect(store.takeBackWaiting('a', given)).rejects.toBe(lost)
-      expect(store.drafts.a).toBeUndefined()
-      // Not stopped, and not even down as that: it goes on.
-      const kept = { response: { status: 500, data: { detail: { code: 'stop_unclosed', status: 'queued' } } } }
-      vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 0 }).mockClear()
-      vi.mocked(takeBackCommission).mockRejectedValueOnce(kept)
-      await expect(store.takeBackWaiting('a', given)).rejects.toBe(kept)
-      // The host has said so: that is not looked up.
-      expect(getOutline).not.toHaveBeenCalled()
-      expect(store.drafts.a).toBeUndefined()
-      // Gone from here because another familiar has it now: since just now, a list that was asked for beside the journal would not have it yet.
-      const slow = later<Awaited<ReturnType<typeof getOutline>>>()
-      vi.mocked(getOutline).mockReturnValueOnce(slow.answer)
-      vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
-      const taken = store.takeBackWaiting('a', given)
-      await settle()
-      vi.mocked(getSessions).mockResolvedValue(list(row('a', { rev: 41 }), { ...inHand('c-q'), id: 'b' }))
-      slow.give({ turns: [], between: [], cursor: 50 })
-      await expect(taken).rejects.toBe(lost)
-      expect(store.drafts.a).toBeUndefined()
-    })
-    it.each([
-      ['who may have it now cannot be read', true, () => Promise.reject(new Error('busy'))],
-      ['another one has the commission it was said to, with it or without', false, async () => list(row('a', { rev: 41 }), { ...inHand('c-q'), id: 'b' })],
-      ['it was called off with the one its familiar was merged into', true, async () => {
-        const at = inHand('c-q')
-        return { ...list({ ...at, id: 'b', commission: { ...at.commission!, status: 'cancelled' } }), cursor: 60 }
-      }],
-      ['its familiar was merged into one that is at something else', true, async () => ({ ...list({ ...inHand('c-z'), id: 'b' }), cursor: 60 })],
-    ])('from the queue, it is not lost where it is gone, and %s: that is said as well', async (_why, given, sessions) => {
-      const word: BriefEntry = { ...brief(30, '再称一遍'), id: 'c-q:30', turn: null, commission: 'c-q', given }
-      pushed.sessions({ sessions: [inHand('c-q')] })
-      pushed.item({ session: 'a', entry: word })
-      vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 50 })
-      vi.mocked(getSessions).mockImplementationOnce(sessions)
-      vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
-      await expect(store.takeBackWaiting('a', word)).rejects.toBe(lost)
-      expect(store.drafts.a).toBe('再称一遍')
-    })
-    it('from the queue, it is not lost where the user looks at another one by the time nobody can say', async () => {
-      const word: BriefEntry = { ...brief(30, '再称一遍'), id: 'c-q:30', turn: null, commission: 'c-q', given: true }
-      pushed.item({ session: 'a', entry: word })
-      const reply = later<{ stopped: boolean }>()
-      vi.mocked(takeBackCommission).mockReturnValueOnce(reply.answer)
-      const taken = store.takeBackWaiting('a', word)
-      store.show('b')
-      reply.fail(lost)
-      await expect(taken).rejects.toBe(lost)
-      expect(store.drafts.a).toBe('再称一遍')
-    })
-    it('from the queue, where all of it was written anew meanwhile, by what it says now', async () => {
-      const word: BriefEntry = { ...brief(30, '再称一遍'), id: 'c-q:30', turn: null, commission: 'c-q', given: true }
-      const written = (epoch: number, between: BriefEntry[]) => {
-        vi.mocked(getOutline).mockResolvedValue({ turns: [], between, cursor: 50, epoch })
-        vi.mocked(getJournal).mockResolvedValue({ entries: [], before: null, epoch })
-        vi.mocked(getChanges).mockResolvedValue({ entries: [], next: null, epoch })
+      const no = (code: string, status = 409) => ({ response: { status, data: { detail: { code } } } })
+      const offline = new Error('Network Error')
+      /** What the host has on record: how the commission stands (null: it was cleared away), and the rows of what was said to it. */
+      function onRecord(status: string | null, rows: number[] = []) {
+        const asked = <T>(answer: T) => async () => { if (status === null) throw no('no_commission', 404); return answer as never }
+        vi.mocked(getCommissionDetail).mockImplementation(asked({ id: 'c-q', status }))
+        // Something else is on record of it after that.
+        vi.mocked(getCommissionEvents).mockImplementation((_id, { after = 0 } = {}) => asked({ items: [...rows, 40].filter((seq) => seq > after).slice(0, 1).map((seq) => ({ seq })) })())
       }
-      vi.mocked(takeBackCommission).mockRejectedValueOnce(lost).mockRejectedValueOnce(lost).mockRejectedValueOnce(lost)
-      pushed.item({ session: 'a', entry: word })
-      written(1, [word])
-      await expect(store.takeBackWaiting('a', word)).rejects.toBe(lost)
-      expect(store.drafts.a).toBeUndefined()
-      // While the list was read, that is.
-      written(1, [])
-      vi.mocked(getSessions).mockImplementationOnce(async () => { written(2, [word]); await store.readOn('a'); return list(row('a'), row('b')) })
-      await expect(store.takeBackWaiting('a', word)).rejects.toBe(lost)
-      expect(store.drafts.a).toBeUndefined()
-      written(3, [])
-      await store.takeBackWaiting('a', word)
-      expect(store.drafts.a).toBe('再称一遍')
-    })
-    it('from the queue, it is back in the input where nobody could say, and it is gone', async () => {
-      const waits = (cursor: number, text: string, more: Partial<BriefEntry> = {}): BriefEntry => ({ ...brief(cursor, text), id: `c-q:${cursor}`, turn: null, commission: 'c-q', ...more })
-      const [given, word] = [waits(30, '再称一遍', { given: true }), waits(32, '先称厨房')]
-      pushed.sessions({ sessions: [inHand('c-q')] })
-      for (const entry of [given, word]) pushed.item({ session: 'a', entry })
-      vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 50 })
-      vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
-      await store.takeBackWaiting('a', given)
-      expect(store.drafts.a).toBe('再称一遍\n先称厨房')
-      // Down as stopped, and not all of it closed: nobody goes on with it.
-      store.drafts.a = ''
-      pushed.item({ session: 'a', entry: { ...given, rev: 60 } })
-      vi.mocked(takeBackCommission).mockRejectedValueOnce({ response: { status: 500, data: { detail: { code: 'stop_unclosed', status: 'cancelled' } } } })
-      await expect(store.takeBackWaiting('a', given)).rejects.toBeTruthy()
-      expect(store.drafts.a).toBe('再称一遍')
+      const unread = () => { for (const ask of [getCommissionDetail, getCommissionEvents]) vi.mocked(ask).mockRejectedValue(offline) }
+      /** What the page has come to show by the time the request fails. None of it tells what became of the words. */
+      const shows = {
+        'it here still': () => {},
+        'it nowhere, and its commission with another familiar': () => {
+          vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 50 })
+          pushed.sessions({ sessions: [row('a', { rev: 41 }), { ...inHand('c-q'), id: 'b', rev: 41 }] })
+          pushed.removed({ session: 'a' })
+        },
+        'it nowhere, and nothing of its commission': () => {
+          vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 50 })
+          pushed.sessions({ sessions: [], gone: ['a'] })
+          pushed.removed({ session: 'a' })
+        },
+        'another session': () => store.show('b'),
+      }
+      const taken = (what: BriefEntry, failure: unknown, shown: keyof typeof shows = 'it here still') => {
+        vi.mocked(takeBackCommission).mockImplementationOnce(async () => { shows[shown](); await settle(); throw failure })
+        return store.takeBackWaiting('a', what).then(() => 'quiet', (told) => { expect(told).toBe(failure); return 'told' })
+      }
+      beforeEach(() => {
+        pushed.sessions({ sessions: [inHand('c-q')] })
+        for (const entry of [given, word]) pushed.item({ session: 'a', entry })
+      })
+      afterEach(() => { for (const ask of [getCommissionDetail, getCommissionEvents]) vi.mocked(ask).mockReset() })
+      const all = '再称一遍\n先称厨房'
+      for (const shown of Object.keys(shows) as (keyof typeof shows)[]) {
+        it.each<[string, BriefEntry, unknown, [string | null, number[]?], string | undefined, 'quiet' | 'told']>([
+          // The host took it back, and the answer to that was lost.
+          ['all of it was stopped', given, lost, ['cancelled'], all, 'quiet'],
+          ['a word was taken back, and the rest goes on', word, offline, ['queued', [30]], '先称厨房', 'quiet'],
+          ['a word was taken back, and the rest was done since', word, offline, ['done', [30]], '先称厨房', 'quiet'],
+          // It was not: the request never came, or the host failed at it.
+          ['it waits still', given, offline, ['queued', [30, 32]], undefined, 'told'],
+          ['it has begun', given, lost, ['working', [30, 32]], undefined, 'told'],
+          ['it is done', given, lost, ['done', [30, 32]], undefined, 'told'],
+          ['a word waits still, or was heard', word, offline, ['working', [30, 32]], undefined, 'told'],
+          ['a word goes with one that is in no session while the user is asked who is to do it', word, lost, ['waiting_user', [30, 32]], undefined, 'told'],
+          ['a word was said to one that was stopped meanwhile', word, lost, ['cancelled', [30, 32]], '先称厨房', 'quiet'],
+          ['the host failed at it', word, { response: { status: 500 } }, ['queued', [30, 32]], undefined, 'told'],
+          // The host said that there is nothing to take back.
+          ['a word was heard', word, no('begun'), ['working', [30, 32]], undefined, 'told'],
+          ['a word was taken back before, and nobody could say so then', word, no('begun'), ['queued', [30]], '先称厨房', 'quiet'],
+          ['it is at another run of it', given, no('not_taken'), ['working', [30, 32]], undefined, 'told'],
+          ['it was cleared away', given, no('no_commission', 404), [null], all, 'quiet'],
+          ['a word was cleared away with it', word, no('begun'), [null], '先称厨房', 'quiet'],
+        ])(`by what is on record, where the page shows ${shown}: %s`, async (_what, what, failure, record, back, end) => {
+          onRecord(...record)
+          expect(await taken(what, failure, shown)).toBe(end)
+          expect(store.drafts.a).toBe(back)
+        })
+      }
+      it('where that cannot be read, it stays where it stands; where it does not, it is not lost, and that nobody could say is told', async () => {
+        unread()
+        for (const [shown, back] of [['it here still', undefined], ['it nowhere, and its commission with another familiar', '先称厨房']] as const) {
+          expect(await taken(word, offline, shown)).toBe('told')
+          expect(store.drafts.a).toBe(back)
+        }
+        store.drafts.a = ''
+        pushed.item({ session: 'a', entry: { ...word, rev: 60 } })
+        expect(await taken(word, offline, 'another session')).toBe('told')
+        expect(store.drafts.a).toBe('先称厨房')
+        // The host did answer: it was heard, as far as anybody can say.
+        store.drafts.a = ''
+        expect(await taken(word, no('begun'))).toBe('told')
+        expect(store.drafts.a).toBe('')
+      })
+      it('taken back once more where it stood still, it is back once', async () => {
+        unread()
+        await taken(word, offline)
+        onRecord('queued', [30])
+        expect(await taken(word, no('begun'))).toBe('quiet')
+        expect(store.drafts.a).toBe('先称厨房')
+      })
+      it('where the host says how it stands, that is not looked up', async () => {
+        vi.mocked(takeBackCommission).mockResolvedValueOnce({ stopped: false })
+        await store.takeBackWaiting('a', given)
+        expect(store.drafts.a).toBeUndefined()
+        // Not stopped, and not even down as that: it goes on. Down as stopped, and not all of it closed: nobody goes on with it.
+        for (const [status, back] of [['queued', undefined], ['cancelled', all]] as const) {
+          expect(await taken(given, { response: { status: 500, data: { detail: { code: 'stop_unclosed', status } } } })).toBe('told')
+          expect(store.drafts.a).toBe(back)
+        }
+        expect(getCommissionDetail).not.toHaveBeenCalled()
+      })
     })
     it('from the queue: a word of it alone, or with what it was given all that was said to it; and stays where it is refused', async () => {
       const waits = (cursor: number, text: string, more: Partial<BriefEntry> = {}): BriefEntry => ({ ...brief(cursor, text), id: `c-q:${cursor}`, turn: null, commission: 'c-q', ...more })

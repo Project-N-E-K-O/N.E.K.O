@@ -13,7 +13,7 @@ import type { Journal } from './journal/journal'
 import type { AskEvent, BriefEntry, KindAbilities, SessionRow } from './journal/types'
 import { useOutsideStore } from './outside/store'
 import { HOLD_MS } from './sessions/groups'
-import { askEphemeralCommission, consoleErrorCode, redirectCommission, takeBackCommission, tellCommission } from '@/api/console'
+import { askEphemeralCommission, consoleErrorCode, getCommissionDetail, getCommissionEvents, redirectCommission, takeBackCommission, tellCommission } from '@/api/console'
 
 const POLL_MS = 3000
 const DRAFTS_KEY = 'neko-agency-drafts'
@@ -313,13 +313,10 @@ export const useAgencyStore = defineStore('agency', () => {
       void readOn(session)
     })
   }
-  /** There is more to read of a session, if it is the one that is shown. Whether it was read. */
-  async function readOn(session: string): Promise<boolean> {
+  /** There is more to read of a session, if it is the one that is shown. */
+  async function readOn(session: string) {
     const at = journal.value
-    if (at?.session !== session) return false
-    const read = await at.load()
-    if (!read && journal.value === at) poll()
-    return read
+    if (at?.session === session && !(await at.load()) && journal.value === at) poll()
   }
   /** Show one session (null: none), and listen to what happens in it. */
   function show(session: string | null) {
@@ -441,41 +438,41 @@ export const useAgencyStore = defineStore('agency', () => {
       // Over before that came, it was done: there is nothing to say again.
       if (stopped !== false) back()
     } catch (failure) {
-      if (consoleErrorCode(failure) === 'stop_unclosed') {
+      const code = consoleErrorCode(failure)
+      if (code === 'stop_unclosed') {
         // Down as stopped, though something of it is still to be closed: nobody goes on with it. Where not even that was written, it goes on.
         if (standsAs(failure) === 'cancelled') back()
-      // The answer was lost: it was taken back where it is gone.
-      } else if (!refused(failure)) {
-        const gone = await isGone(session, words)
-        // Where it may be with somebody else as well, that is said; but it stands nowhere any more, and is not to be lost.
-        if (gone !== false) back()
-        if (gone) return
+        throw failure
       }
-      throw failure
+      const lost = !refused(failure)
+      // That there is nothing to take back is said as well where that was done before, and the answer to that was lost.
+      if (!lost && code !== 'begun' && code !== 'no_commission') throw failure
+      const gone = await isTakenBack(commission, entry)
+      // Where nobody can say, what stands here still can be taken back once more; given back as well, there would be one more of it each
+      // time. What does not is not to be lost, and that it may go on is said.
+      const stands = journal.value?.session === session && journal.value.said().some((each) => each.id === entry.id)
+      if (gone || (gone === null && lost && !stands)) back()
+      if (!gone) throw failure
     }
     // It is pushed that they are gone, where anything is.
     if (!live.value) await readOn(session)
   }
-  /** Read anew, nothing of it is in what is shown any more; nor did it go to another familiar, that goes on with it. Null: whether it did cannot be told. */
-  async function isGone(session: string, words: readonly BriefEntry[]): Promise<boolean | null> {
-    const at = journal.value
-    // Nobody looks at it any more: it is not read then.
-    if (at?.session !== session) return null
-    const read = await readOn(session)
-    // It was written anew meanwhile, and what was here is of before: that tells nothing.
-    if (journal.value !== at) return isGone(session, words)
-    const there = new Set(at.said().map((each) => each.id))
-    // Also where it could not be read: it stands there for the user, who can take it back once more. Given back as well, there would be one more of it each time.
-    if (words.some((each) => there.has(each.id))) return false
-    // Where it went may not have been pushed yet. After that, not beside it: a list from before it went would not say so.
-    const listed = await loadSessions()
-    if (journal.value !== at && journal.value?.session === session) return isGone(session, words)
-    // Called off, a row has it still, as the last it had: nobody goes on with it.
-    const elsewhere = [...rows.values()].some((row) => row.id !== session && row.commission?.id === words[0]?.commission && row.commission?.status !== 'cancelled')
-    // Whoever goes on with a commission goes on with what that was given; a word to it may have been taken back before it went.
-    if (elsewhere && words.some((each) => each.given)) return false
-    // One that is listed no more may have been merged into another, that has all that waited for it.
-    return (read && listed && !elsewhere && rows.has(session)) || null
+  /**
+   * Whether nobody goes on with what was to be taken back, by what is on record of its commission. What is shown does not tell:
+   * a commission goes from one session to another, and no two things are read at the same moment. Null: that cannot be told.
+   */
+  async function isTakenBack(commission: string, entry: BriefEntry): Promise<boolean | null> {
+    try {
+      const { status } = await getCommissionDetail(commission)
+      // What it was given is taken back by stopping it, and of one that is stopped nobody hears a word.
+      if (status === 'cancelled' || entry.given) return status === 'cancelled'
+      const seq = Number(entry.id.slice(entry.id.lastIndexOf(':') + 1))
+      // The row of a word that was taken back is not among them any more.
+      const { items } = await getCommissionEvents(commission, { after: seq - 1, limit: 1 })
+      return items[0]?.seq !== seq
+    } catch (failure) {
+      return consoleErrorCode(failure) === 'no_commission' ? true : null
+    }
   }
   /** `run`: the one that began with what is taken back, where its reply told. Gone on with elsewhere since, it is another one. */
   async function callOff(session: string, commission: string, run?: number | null) {
