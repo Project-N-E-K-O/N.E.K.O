@@ -1541,6 +1541,7 @@ body.memory-browser-page .editor[data-orbit-scroll] :is(
         }
         & #memory-recent-toast-slot, & #memory-profile-toast-slot {
             inset-inline: 0;
+            inset-block: auto calc(100% + var(--nk-s-2));
         }
         & .memory-her-id {
             position: absolute;
@@ -1862,11 +1863,15 @@ body.memory-browser-page .editor[data-orbit-scroll] :is(
         /* 三个详情页共用环内的矩形阅读区。圆角外保留页签、日历等弹层的溢出空间。 */
         & .imprint-her > :is(.imprint-her-card, .imprint-her-stage) { display: none; }
         & .memory-orbit-companion { display: block; }
+        & #memory-panel-imprint > .memory-stage-note,
         & .editor > .memory-tab-panel:not(#memory-panel-imprint, [hidden]) {
             position: absolute;
             inset: 50% auto auto var(--center);
             translate: -50% -50%;
             width: calc(var(--disc) * .74);
+        }
+        & #memory-panel-imprint > .memory-stage-note { margin: 0; }
+        & .editor > .memory-tab-panel:not(#memory-panel-imprint, [hidden]) {
             height: var(--orbit-panel-height);
             padding: 0;
             overflow: visible;
@@ -2007,10 +2012,10 @@ body.memory-browser-page .editor[data-orbit-scroll] :is(
         @container orbit-dates (min-width: 590px) {
             & .history-toc { --date-slots: 7; }
         }
+        & .history-toc > * { scroll-snap-align: start; }
         & .history-toc > :is(.history-day, .history-month) {
             flex: 0 0 calc((100% + var(--nk-s-2)) / var(--date-slots) - var(--nk-s-2));
             box-sizing: border-box;
-            scroll-snap-align: start;
         }
         & .history-toc > .history-day { min-width: 0; }
         & .history-shell .history-month {

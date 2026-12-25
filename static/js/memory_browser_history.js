@@ -870,6 +870,8 @@
             'data-day': day,
             'aria-label': dayLabel(day) + (rows ? ' · ' + htr('lineCount', '{{count}} 句', { count: rows.length }) : ''),
             onClick: function () {
+                // 更换筛选条件后，首批数据到达前仍展示旧目录，不能用它改变新列表的选中日。
+                if (!feed.days.has(day) && !feed.pending.has(day)) return;
                 stopJump();
                 missedDay = '';
                 // 先选中点到的日期，避免补取记录时重绘目录误选第一天并切换声纹。

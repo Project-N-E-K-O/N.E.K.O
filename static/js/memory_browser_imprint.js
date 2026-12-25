@@ -2941,6 +2941,13 @@
                 askButton('secondary', tr('memory.actionEditGuess', '不太对，改一下'), 'ask:edit', function () {
                     askState.editingKey = item.key;
                     repaint('ask:' + item.key + ':edit');
+                    // 圆盘内只滚动题目区，保留输入焦点，同时露出保存和取消。
+                    const stage = document.querySelector('#memory-panel-profile .profile-stage');
+                    const actions = stage?.querySelector('.profile-ask-acts');
+                    if (actions && stage.scrollHeight > stage.clientHeight) {
+                        const below = actions.getBoundingClientRect().bottom - stage.getBoundingClientRect().bottom;
+                        if (below > 0) stage.scrollTop += Math.ceil(below);
+                    }
                 }),
                 forget,
             ];
