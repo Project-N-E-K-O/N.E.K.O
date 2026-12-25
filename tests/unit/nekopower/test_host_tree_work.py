@@ -1766,9 +1766,22 @@ async def test_a_later_run_of_what_is_being_landed_is_told_with_what_it_handed_o
     host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
     manager = host.task_agents
     manager._dones["c1"] = _Done(text="first", reason="", delivery="silent", sent=1, artifacts=("a.png",))
-    assert manager._run_over_in_tree(SimpleNamespace(commission_id="c1", sent=2, idle=False), ended)
+    assert manager._run_over_in_tree(SimpleNamespace(commission_id="c1", sent=2, idle=False, reported=None), ended)
     done = manager._dones.pop("c1")
     assert (done.text, done.artifacts, done.delivery) == told and done.run_over.is_set()
+
+
+async def test_a_later_run_of_what_is_being_landed_is_told_with_what_the_host_kept_back_of_it(hosts, tmp_path):
+    from nekopower.host.tree_work import _Done
+
+    host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
+    manager = host.task_agents
+    manager._dones["c1"] = _Done(text="first", reason="", delivery=None, sent=1, artifacts=("a.png",))
+    kept = {"status": "ready", "summary": "second", "details": None, "delivery": "passive", "artifacts": ["b.png"]}
+    session = types.SimpleNamespace(commission_id="c1", sent=3, idle=False, reported=kept)
+    assert manager._run_over_in_tree(session, {"text": "and that too"})
+    done = manager._dones.pop("c1")
+    assert (done.text, done.artifacts, done.delivery, session.reported) == ("second\n\nand that too", ("b.png",), "passive", None)
 
 
 async def test_pr_report_keeps_its_target_but_cannot_publish_work_from_a_later_run(hosts, tmp_path, monkeypatch):
@@ -1781,7 +1794,7 @@ async def test_pr_report_keeps_its_target_but_cannot_publish_work_from_a_later_r
         pr_repository="github.com/example/project", pr_permit=lambda: True,
     )
     manager._dones["c1"] = first
-    session = types.SimpleNamespace(commission_id="c1", sent=2, idle=False)
+    session = types.SimpleNamespace(commission_id="c1", sent=2, idle=False, reported=None)
 
     assert manager._run_over_in_tree(session, {"text": "done with the added work"})
     latest = manager._dones["c1"]

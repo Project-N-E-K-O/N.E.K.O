@@ -283,8 +283,9 @@ async def test_a_second_report_in_the_same_words_does_not_take_the_place_of_the_
 
 
 @runtimes(BUILTIN, DSH, ACP)
-async def test_what_is_said_as_it_reports_that_it_is_done_is_in_what_the_user_is_told(world: World) -> None:
-    """In its runtime by then, and not looked at by the agent: told once, of all of it."""
+@pytest.mark.parametrize("reports", [True, False], ids=["a-report", "its-last-words"])
+async def test_what_is_said_as_it_reports_that_it_is_done_is_in_what_the_user_is_told(world: World, reports: bool) -> None:
+    """In its runtime by then, and not looked at by the agent: told once, of all of it, whichever way it ends that."""
     agents = world.host.task_agents
     acts, said = agents._on_report, []
 
@@ -295,12 +296,12 @@ async def test_what_is_said_as_it_reports_that_it_is_done_is_in_what_the_user_is
         await acts(session, event)
 
     world.monkeypatch.setattr(agents, "_on_report", told_first)
-    world.script(Turn("reports", says=FIXED), Turn("reports", says=BLUE))
+    world.script(Turn("reports", says=FIXED), Turn("reports", says=BLUE) if reports else "works")
     commission_id = await world.dispatch()
     await world.status(commission_id, "done")
     as_said(world.heard(), A)
     (told,) = [row.payload["text"] for row in await outbox(world.host, "task_result")]
-    assert told_in([told], FIXED, BLUE) == [FIXED, BLUE]
+    assert told_in([told], FIXED, BLUE) == [FIXED, *([BLUE] if reports else [])]
 
 
 @runtimes(BUILTIN)
