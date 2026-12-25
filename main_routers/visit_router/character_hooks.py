@@ -28,6 +28,7 @@ hook is then a no-op, so it never resolves a relative or foreign directory.
 from __future__ import annotations
 
 from pathlib import Path, PurePath
+from collections.abc import Iterable
 from typing import Any
 
 from main_logic.visit import char_lifecycle, local_chars
@@ -122,6 +123,23 @@ character); only deleting one of the two characters clears it."""
 async def name_blocked(config_manager: Any, name: str) -> bool:
     """Whether ``name`` may not be taken yet by a new character (see :func:`name_block_reason`)."""
     return await name_block_reason(config_manager, name) is not None
+
+async def ambiguous_other_name(config_manager: Any, name: str, names: Iterable[str]) -> str:
+    """Pick the other name of a permanently ambiguous rename to show the user.
+
+    Chained markers may carry retired intermediate names, so prefer another
+    name that currently exists in the character config; fall back to the
+    alphabetically first other name when none is configured.
+    """
+    try:
+        characters = await config_manager.aload_characters()
+        configured = set((characters.get("猫娘") or {}) if isinstance(characters, dict) else {})
+    except Exception:  # noqa: BLE001 - a naming hint must not turn the refusal into a 500
+        configured = set()
+    others = sorted(other for other in set(names) if other != name)
+    if not others:
+        return name
+    return next((other for other in others if other in configured), others[0])
 
 
 async def name_block_reason(config_manager: Any, name: str) -> tuple[str, frozenset[str]] | None:

@@ -677,6 +677,35 @@ async def rotate_roster_marker(config_dir: str | Path, slot_key: str, queue_key:
     return await asyncio.to_thread(_rotate_marker_sync, path, slot_key, queue_key, expected)
 
 
+def _park_marker_sync(path: Path, slot_key: str, queue_key: str, expected: Any) -> bool:
+    with path_lock(path):
+        data = _read_top_level_sync_unlocked(path)
+        if expected is None or data.get(slot_key) != expected:
+            return False
+        queue = data.get(queue_key)
+        if queue is None:
+            queue = []
+        elif not isinstance(queue, list):
+            raise RosterCorruptError(f"{path.name}: {queue_key!r} is not a list")
+        del data[slot_key]
+        data[queue_key] = [*queue, copy.deepcopy(expected)]
+        atomic_write_json(path, data)
+        return True
+
+
+async def park_roster_marker(config_dir: str | Path, slot_key: str, queue_key: str, expected: Any) -> bool:
+    """Move the slot ``slot_key`` (while it equals ``expected``) to the end of ``queue_key``; True if moved.
+
+    Unlike :func:`rotate_roster_marker`, this leaves the slot empty even when
+    the queue is empty, so an unresolved marker can step aside for an
+    unrelated transaction. One write; an unreadable roster raises
+    :class:`RosterCorruptError`.
+    """
+    return await asyncio.to_thread(
+        _park_marker_sync, Path(config_dir) / VISIT_PEERS_FILENAME, slot_key, queue_key, expected,
+    )
+
+
 def _prune_marker_items_sync(path: Path, key: str, keep: Callable[[Any], bool]) -> list[Any]:
     with path_lock(path):
         data = _read_top_level_sync_unlocked(path)

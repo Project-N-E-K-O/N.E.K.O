@@ -237,14 +237,27 @@ async def test_an_earlier_marker_is_reconciled_before_the_next_rename(tmp_path):
     assert await _state_char(tmp_path, vid(1)) == "A2"
 
 
-async def test_an_unresolvable_earlier_marker_refuses_the_rename(tmp_path):
+async def test_an_unresolvable_earlier_marker_of_another_character_steps_aside(tmp_path):
     await _visit_data(tmp_path)
     stale = {"old": "A", "new": "A2"}
     await set_roster_marker(tmp_path, "pending_rename", stale)
-    # Both names exist: direction is ambiguous; retain the old marker and reject this rename (overwriting the old marker mutation must fail).
-    with pytest.raises(lc.RenamePendingElsewhere):
-        await lc.begin_rename(tmp_path, "B", "B2", CHAR_UID_B, names={"A", "A2", "B"}, uid_of=None)
-    assert _peers(tmp_path)["pending_rename"] == stale
+    # Both names exist, so the old marker can never settle; an unrelated B -> B2 must still go through, parking the
+    # stale marker at the queue tail instead of rejecting every rename (overwriting or dropping the stale marker must fail).
+    marker = await lc.begin_rename(tmp_path, "B", "B2", CHAR_UID_B, names={"A", "A2", "B"}, uid_of=None)
+    assert marker == {"old": "B", "new": "B2", "uid": CHAR_UID_B}
+    data = _peers(tmp_path)
+    assert data["pending_rename"] == marker
+    assert data["pending_rename_queue"] == [stale]
+
+
+async def test_renaming_a_character_in_a_permanently_ambiguous_marker_reports_its_names(tmp_path):
+    await _data_under_both_names(tmp_path)
+    # Another character reused old A, so uid A's A -> A2 can never settle; renaming the holder of A must say which
+    # two characters to choose between rather than asking to retry later (classifying it as busy must fail).
+    with pytest.raises(lc.RenamePendingElsewhere) as caught:
+        await lc.begin_rename(tmp_path, "A", "A3", CHAR_UID_B, names={"A", "A2", "A3", "B"},
+                               uid_of={"A": CHAR_UID_B, "A2": CHAR_UID_A, "A3": "e" * 32, "B": CHAR_UID_B})
+    assert caught.value.ambiguous == frozenset({"A", "A2"})
 
 
 # ── Deletion retirement ──────────────────────────────────────────────────────────
@@ -1220,9 +1233,10 @@ async def test_renaming_the_fresh_holder_stays_refused_when_the_handing_rename_i
               "handed_over": ["A"], "chained": ["C"]}
     await set_roster_marker(tmp_path, "pending_rename", handed)
     uid_of = {"A": CHAR_UID_B, "B": "e" * 32, "C": CHAR_UID_A}
-    # Rename would migrate uid A's entries under A too: still reject it (deletion remains allowed).
-    with pytest.raises(lc.RenamePendingElsewhere):
+    # Rename would migrate uid A's entries under A too: still reject it (deletion remains allowed), naming the ambiguous pair.
+    with pytest.raises(lc.RenamePendingElsewhere) as caught:
         await lc.begin_rename(tmp_path, "A", "D", CHAR_UID_B, names=set(uid_of), uid_of=uid_of)
+    assert caught.value.ambiguous == frozenset({"A", "B", "C"})
     assert _peers(tmp_path)["pending_rename"] == handed
 
 

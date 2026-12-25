@@ -640,7 +640,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                     // A local rename changes portable identity display, not its UID.
                     if (window.nekoCharacterProfileSync) await window.nekoCharacterProfileSync.afterSave(normalizedNewName);
                 } else {
-                    const errMsg = result.error || (window.t ? window.t('character.renameFailed') : '重命名失败');
+                    const errMsg = characterApiErrorMessage(result, window.t ? window.t('character.renameFailed') : '重命名失败');
                     if (typeof showAlert === 'function') {
                         await showAlert(errMsg);
                     } else {
@@ -3054,14 +3054,14 @@ async function saveCatgirlFromPanel(form, originalName, isNew, options = {}) {
             if (temporary && !earlierSaveUncertain && response.status === 400 && errorJson?.success === false) {
                 temporary.saveUnconfirmed = false;
             }
-            const errorMessage = errorJson?.error || errorText;
+            const errorMessage = characterApiErrorMessage(errorJson, errorText);
             tellProblem(window.t ? window.t('character.saveFailedWithError', { error: errorMessage }) : '保存失败: ' + errorMessage);
             return false;
         }
 
         const result = await response.json();
         if (result?.success === false || (temporary && result?.success !== true)) {
-            const reason = result?.error;
+            const reason = result?.success === false ? characterApiErrorMessage(result, '') : '';
             tellProblem(reason
                 ? (window.t ? window.t('character.saveFailedWithError', { error: reason }) : '保存失败: ' + reason)
                 : (window.t ? window.t('character.saveFailed') : '保存失败'));

@@ -806,7 +806,8 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
                 form._autoCreated = receipt;
             } else {
                 const errData = await tmpResp.json().catch(() => ({}));
-                showMessage((window.t ? window.t('character.tempSaveFailed', { error: errData.error || '' }) : '临时保存失败: ' + (errData.error || '')), 'error');
+                const reason = characterApiErrorMessage(errData, errData.error || '');
+                showMessage((window.t ? window.t('character.tempSaveFailed', { error: reason }) : '临时保存失败: ' + reason), 'error');
                 return;
             }
         } catch (e) {
@@ -1345,7 +1346,7 @@ async function handleImportCharacterCard(event) {
         const response = await _charTransferMutationFetch('/api/characters/import-card', { method: 'POST', body: formData });
         if (!response.ok) {
             const errorData = await response.json().catch(() => ({ error: '导入失败' }));
-            throw new Error(errorData.error || `HTTP ${response.status}`);
+            throw new Error(characterApiErrorMessage(errorData, `HTTP ${response.status}`));
         }
         // 刷新角色卡列表（含 sidecar / 卡面 / 视图重新渲染）
         if (typeof loadCharacterCards === 'function') {
@@ -1720,7 +1721,7 @@ async function handleMoliliArchiveImport(file) {
                 });
                 created = await createResponse.json().catch(() => ({}));
                 if (!createResponse.ok || !created.success) {
-                    throw new Error(created.error || `HTTP ${createResponse.status}`);
+                    throw new Error(characterApiErrorMessage(created, `HTTP ${createResponse.status}`));
                 }
             } finally {
                 cardNotice.dismiss();

@@ -307,6 +307,9 @@ EXTERNAL_ROUTE_ACTIVE = "EXTERNAL_ROUTE_ACTIVE"
 VISIT_DATA_BUSY = "VISIT_DATA_BUSY"
 """``error_code`` (409) while the visit data of an earlier rename / delete is not settled, or is unreadable."""
 
+VISIT_DATA_AMBIGUOUS = "VISIT_DATA_AMBIGUOUS"
+"""``error_code`` (409) while a permanently ambiguous rename holds the name (delete one of the two characters)."""
+
 
 def _acquire_character_mutation_barriers(*names: str, owner_id: str) -> list[TakeoverLease]:
     """Acquire explicit CHARACTER_MUTATION TakeoverLease barriers for each unique non-empty name."""
@@ -1699,8 +1702,17 @@ async def _rename_catgirl_serialized(old_name: str, new_name: str, *, sync_commi
             )
         except Exception as exc:
             logger.warning("改名前写串门迁移标记失败，已阻止改名: %s -> %s: %r", old_name, new_name, exc)
-            return JSONResponse({'success': False, 'error_code': VISIT_DATA_BUSY,
-                                 'error': '串门数据正在整理或无法读取，请稍后再修改名称'}, status_code=409)
+            ambiguous = getattr(exc, "ambiguous", None) or frozenset()
+            if ambiguous:
+                if old_name in ambiguous:
+                    name = old_name
+                elif new_name in ambiguous:
+                    name = new_name
+                else:
+                    # The marker belongs to this character under a third name; start from a name in the marker, preferring a configured character
+                    name = await visit_hooks.ambiguous_other_name(_config_manager, "", ambiguous)
+                return await _visit_name_ambiguous_refusal(_config_manager, name, ambiguous)
+            return _visit_busy_refusal()
         visit_settled = True
         settle_cancelled = False
         try:
@@ -1735,14 +1747,63 @@ _chat_sync_host.install_rename_transaction(
 )
 
 
-async def _visit_name_refusal(config_manager, name: str, label: str):
-    """409 while ``name`` is held by a pending retirement or rename of the visit data (design OD-13)."""
+def _visit_busy_refusal():
+    """409 ``VISIT_DATA_BUSY`` while visit data of an earlier rename / delete can still settle."""
+    message = (
+        "Visit data under this name is still being sorted out (a character with this name was just "
+        "deleted or renamed). Please try again later."
+    )
+    return JSONResponse(
+        {
+            'success': False,
+            'error_code': VISIT_DATA_BUSY,
+            'error': message,
+            'message': message,
+            'message_key': 'character.visitDataBusy',
+            'message_params': {},
+        },
+        status_code=409,
+    )
+
+async def _visit_name_ambiguous_refusal(config_manager, name: str, names):
+    """409 ``VISIT_DATA_AMBIGUOUS`` naming the two characters whose rename cannot be settled."""
     from main_routers.visit_router import character_hooks as visit_hooks
 
-    if not await visit_hooks.name_blocked(config_manager, name):
+    other = await visit_hooks.ambiguous_other_name(config_manager, name, names)
+    message = (
+        f'An unfinished rename between "{name}" and "{other}" left their visit data impossible to '
+        "separate automatically. Delete one of the two characters, then try again."
+    )
+    return JSONResponse(
+        {
+            'success': False,
+            'error_code': VISIT_DATA_AMBIGUOUS,
+            'error': message,
+            'message': message,
+            'message_key': 'character.visitDataAmbiguous',
+            'message_params': {'first': name, 'second': other},
+        },
+        status_code=409,
+    )
+
+async def _visit_name_refusal(config_manager, name: str, _label: str = ""):
+    """409 while ``name`` is held by a pending retirement or rename of the visit data (design OD-13).
+
+    A rename that can never be settled answers ``VISIT_DATA_AMBIGUOUS`` with
+    the two character names so the user knows to delete one of them; a
+    pending retirement or reconcilable rename answers ``VISIT_DATA_BUSY``.
+    The frontend translates ``message_key`` / ``message_params``; the English
+    ``error`` / ``message`` are fallbacks.
+    """
+    from main_routers.visit_router import character_hooks as visit_hooks
+
+    blocked = await visit_hooks.name_block_reason(config_manager, name)
+    if blocked is None:
         return None
-    return JSONResponse({'success': False, 'error_code': VISIT_DATA_BUSY,
-                         'error': f'这个名字的串门数据还在整理（同名角色刚被删除或改名），请稍后再使用这个{label}'}, status_code=409)
+    reason, names = blocked
+    if reason == visit_hooks.NAME_AMBIGUOUS:
+        return await _visit_name_ambiguous_refusal(config_manager, name, names)
+    return _visit_busy_refusal()
 
 
 async def _rename_catgirl_transaction(
@@ -3237,8 +3298,7 @@ async def _delete_catgirl_by_name_serialized(
             )
         except Exception as exc:
             logger.warning("删除前写串门退役标记失败，已阻止删除: %s: %r", name, exc)
-            return JSONResponse({'success': False, 'error_code': VISIT_DATA_BUSY,
-                                 'error': '串门数据正在整理或无法读取，请稍后再删除'}, status_code=409)
+            return _visit_busy_refusal()
         visit_settled = True
         settle_cancelled = False
         try:

@@ -1040,7 +1040,7 @@ async function scanCharaFile(filePath, itemId, itemTitle) {
                     loadCharacterCards();
                 }, 500);
             } else {
-                const errorMsg = `角色卡 ${charaName} 已存在或添加失败: ${addResult.error}`;
+                const errorMsg = `角色卡 ${charaName} 已存在或添加失败: ${characterApiErrorMessage(addResult, '')}`;
                 console.log(errorMsg);
                 showMessage(errorMsg, 'warning');
             }
