@@ -65,10 +65,6 @@ from .types import (
 from .untold import Given, given_as, refusal_of, taken_up_to, wakes_taken_back, what_became_of
 
 
-# What shows that a session goes on after a question it had stood at.
-_GOES_ON = frozenset({"tool_start", "tool_end", "text", "usage", "report"})
-
-
 class RuntimeEventsMixin:
     # -- events -----------------------------------------------------------
 
@@ -902,12 +898,13 @@ class RuntimeEventsMixin:
     def _note_what_became(self, session: _Session, event: dict[str, Any]) -> None:
         """Note what an event of a session says became of what it was sent (``what_became_of``). Nothing is awaited."""
         became = what_became_of(session, event)
-        # (What a side question used is told under the session's name, and is not of its run.)
-        goes_on = event.get("type") in _GOES_ON or event.get("type") == "ended" and event.get("reason") == "completed"
-        if goes_on and event.get("ephemeral") is not True:
-            # Its run stood still at the question until the tool that asked had the answer.
-            handed = [word for word in self._untold.of(session.commission_id) if word.handed and word.given_to is session]
-            self._settled(handed, "taken", session_id=session.session_id)
+        if became.answered:
+            session.handed = [(call_id, word) for call_id, word in session.handed if word not in became.answered]
+            if session.carries_on_for is None:
+                self._settled(became.answered, "taken", session_id=session.session_id)
+            else:
+                # (What the user said there is told to the session it goes back to as it was said, ``_cb_ask_user``.)
+                self._settled(became.answered, "void", reason="given to the tool that asked")
         instead = max((word.order for word in became.taken if word.kind == "redirect"), default=None)
         self._settled(became.taken, "taken", session_id=session.session_id)
         self._settled(became.acted, "acted", session_id=session.session_id)

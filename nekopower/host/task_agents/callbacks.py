@@ -65,14 +65,16 @@ class CallbacksMixin:
 
     async def _ask(
         self, commission_id: str, question: dict[str, Any], *, at_answer: Callable[[], None] | None = None,
-        direct: _Session | None = None, allow_unload: bool = False,
+        direct: _Session | None = None, allow_unload: bool = False, call_id: str = "",
     ) -> dict[str, Any]:
         """Put a question to the user and wait for the answer.
 
         The commission is ``waiting_user`` meanwhile and ``working`` again
         afterwards. ``at_answer`` is done the moment the answer to this
         question is in (``answer``), with nothing awaited before: this
-        gets to go on only a while later.
+        gets to go on only a while later. ``call_id`` is the number of the
+        call of the tool that asks, which has the answer once that is over
+        (``_Session.handed``); until then it is still to be said.
         """
         session = direct or self._sessions.get(commission_id)
         if session is None:
@@ -103,16 +105,7 @@ class CallbacksMixin:
                 await self._reporter.question(moved.commission, question)
                 answer = await future
                 await self._note_tool_answer(commission_id, question, answer)
-                # Whoever asked has it now. (Of a copy, what the user said there is told to the session it goes
-                # back to as it was said, ``_cb_ask_user``.)
-                has_it = [word for word in self._untold.of(commission_id) if word.kind == "answer" and word.given_to is session]
-                if session.carries_on_for is None:
-                    # Settled once the session goes on with it (``_note_what_became``): a host that is gone before
-                    # that leaves it to be said.
-                    given = has_it
-                else:
-                    self._settled(has_it, "void", reason="given to the tool that asked")
-                    await self._write_settled()
+                given = [word for word in self._untold.of(commission_id) if word.kind == "answer" and word.given_to is session]
                 return answer
             finally:
                 self._cancel_wait_unload(commission_id)
@@ -128,9 +121,7 @@ class CallbacksMixin:
                             commission_id, "working", reason="the user answered", only_from=("waiting_user",)
                         )
                     )
-                # (Nothing is awaited from here to where the tool has it.)
-                for word in given:
-                    word.handed = True
+                session.handed += [(call_id, word) for word in given]
 
     def _schedule_wait_unload(self, commission_id: str, session: _Session, question_id: str) -> None:
         """Schedule unloading an idle waiting_user runtime session after AFK timeout (MULTI-09)."""
@@ -869,6 +860,7 @@ class CallbacksMixin:
             session_id,
             {"kind": "questions", "questions": questions},
             allow_unload=(active_jobs <= 0),
+            call_id=str(payload.get("tool_call_id") or ""),
         )
         text = str(answer.get("text") or "")
         answers = build_answers(questions, text, answer.get("selected"))
@@ -1041,6 +1033,7 @@ class CallbacksMixin:
                 "questions": questions,
                 "output_hint": plan_output_hint,
             },
+            call_id=str(payload.get("tool_call_id") or ""),
         )
         text = str(answer.get("text") or "").strip()
         choice = str(answer.get("choice") or "").strip().lower()

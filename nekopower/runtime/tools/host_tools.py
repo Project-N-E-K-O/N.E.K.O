@@ -230,7 +230,8 @@ def build_host_tools(
             active_jobs = len(ctx.jobs.running()) + (
                 len(ctx.monitors.active_monitors()) if ctx.monitors is not None else 0
             )
-            ask_payload: dict[str, Any] = {"questions": questions}
+            # (By the number of this call its end tells that it has the answer.)
+            ask_payload: dict[str, Any] = {"questions": questions, "tool_call_id": call.id}
             if active_jobs > 0:
                 ask_payload["active_jobs"] = active_jobs
             reply = await ask_host("ask_user", ask_payload, call)

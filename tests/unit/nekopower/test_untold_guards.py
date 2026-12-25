@@ -536,12 +536,6 @@ async def test_an_answer_the_tool_that_asked_never_got_is_said(world: World, gon
     assert await world.host.answer(commission_id, A)
     if gone != "the-host":
         await wait_until(on_its_way.is_set, what="the answer being on its way back")
-        # A side question of the user's says nothing of the run that waits.
-        (session,) = agents._sessions.values()
-        for word in agents._untold.of(commission_id):
-            word.handed = True
-        agents._note_what_became(session, {"type": "usage", "ephemeral": True})
-        assert [word.text for word in agents._untold.of(commission_id)] != []
     await world.went_away(cleanly=False)
     await world.open()
     await world.status(commission_id, "failed")

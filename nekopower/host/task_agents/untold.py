@@ -73,8 +73,6 @@ class Word:
     # Of an answer: that it was given is on record as an event of the commission; and what of it only the tool
     # that asked can read, should that take it after all.
     noted: bool = False
-    # Of an answer: the tool that asked was given it, and nothing says yet that the session has that.
-    handed: bool = False
     raw: dict[str, Any] = field(default_factory=dict)
     # A session has it.
     said: bool = False
@@ -284,6 +282,8 @@ class Became:
     back: list[Word] = field(default_factory=list)
     # Never handed to the agent: it waited behind the turn that failed, or was stopped.
     loose: list[Word] = field(default_factory=list)
+    # Answers that the tool which asked has.
+    answered: list[Word] = field(default_factory=list)
 
 
 # What shows that the task agent is at the first thing it was given, though its runtime says so only later.
@@ -303,11 +303,17 @@ def what_became_of(session: Any, event: dict[str, Any]) -> Became:
     here: what a runtime tells of itself (``work``, ``context``) is no sign
     that it took anything.
 
+    An answer that is given to the tool which asked, and not as a text, is
+    with the session once that very call is over and went well: what else
+    the session does meanwhile (another call, a side question) is no sign of it.
+
     What was refused is told by ``refusal_of``. Nothing is changed here.
     """
     from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
 
     became, kind, sent = Became(), event.get("type"), session.given
+    if kind == "tool_end" and event.get("is_error") is not True:
+        became.answered = [word for call_id, word in session.handed if call_id and call_id == event.get("tool_call_id")]
     if not sent or session.handing_over is not None or event.get("redirected") is True:
         # (Handed over, the commission is another session's: what this one still takes is not told to
         # that one. And a run stopped for what the user said instead goes on with what waits there.)

@@ -146,6 +146,30 @@ def test_what_is_to_be_said_is_kept_nowhere_else():
     assert re.findall(rf"self\.({'|'.join(gone)})\b", source) == []
 
 
+def test_the_tool_that_asked_has_the_answer_once_that_very_call_is_over_and_by_nothing_else():
+    """Of each kind of event there is, by its name, and of what the host puts down of its own beside them: a new one says nothing."""
+    session, answer = _given(), _word(9, "green", "answer")
+    session.handed = [("call-1", answer)]
+    kinds = {
+        get_args(model.model_fields["type"].annotation)[0]
+        for name, model in vars(protocol).items() if name.endswith("Event") and "type" in getattr(model, "model_fields", {})
+    }
+    assert {"usage", "work", "context", "retrying", "text", "tool_start", "tool_update", "ended", "taken"} < kinds
+
+    def has_it(event: dict[str, Any]) -> bool:
+        return what_became_of(session, event).answered == [answer]
+
+    said = {"tool_call_id": "call-1", "tool_name": "ask_user_question", "is_error": False, "inputs": 1, "given": 3, "reason": "completed"}
+    assert {kind for kind in {*kinds, "turn_start", "something new"} if has_it({**said, "type": kind})} == {"tool_end"}
+    # Not another call that was made beside it, nor one that came to nothing, nor what a side question used.
+    assert not has_it({**said, "type": "tool_end", "tool_call_id": "call-2"})
+    assert not has_it({**said, "type": "tool_end", "is_error": True})
+    assert not has_it({**said, "type": "usage", "ephemeral": True})
+    # Nor is it known of a call whose number nobody gave.
+    session.handed = [("", answer)]
+    assert not has_it({"type": "tool_end"})
+
+
 def _calls(*names: str) -> set[tuple[str, str, str]]:
     """Where these are called in all that runs in the host's process or beside it: the call, the file, and the function it is in."""
     root, found = Path(nekopower.__file__).parent.parent, set()
