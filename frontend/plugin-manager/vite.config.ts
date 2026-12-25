@@ -294,13 +294,16 @@ export default defineConfig({
           : 'assets/[name]-[hash][extname]',
         codeSplitting: {
           groups: [
-            // Keep the router's dependency closure stable as optional dialogs
-            // change shared chunks, so it stays outside the bootstrap budget.
-            { name: 'vue-router', test: /[\\/]node_modules[\\/]vue-router[\\/]/ },
-            // Separate the handoff and its shared dependencies from bootstrap.
+            // Both libraries load at startup. Keep their shared dependencies
+            // together and independently cacheable from the application code.
+            {
+              name: 'shell-vendor',
+              test: /[\\/]node_modules[\\/](?:vue-router|element-plus[\\/]es[\\/]components[\\/]message)[\\/]/,
+            },
             { name: 'locale-base', test: /[\\/]i18n[\\/]index\.ts$/ },
-            { name: 'el-message', test: /[\\/]element-plus[\\/]es[\\/]components[\\/]message[\\/]/ },
-            { name: 'market-handoff', test: /[\\/](App\.vue|(useMarketHandoff|marketHandoff)\.ts)$/ },
+            // The routes and App's optional dialogs share most preload URLs.
+            // Emit one Vite dependency map while keeping the dialogs lazy.
+            { name: 'app-shell', test: /[\\/]src[\\/](?:App\.vue|router[\\/]index\.ts)$/ },
             // The same for the look of the buttons: nearly every page has one, and which of the first
             // two stylesheets it lands in would change with who else shares it.
             { name: 'el-button', test: /[\\/]element-plus[\\/](?:theme-chalk[\\/](?:src[\\/])?el-button\.css|es[\\/]components[\\/]button[\\/]style)/ },
