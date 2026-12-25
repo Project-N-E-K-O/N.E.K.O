@@ -27,6 +27,8 @@ the shapes the agents of the catalog take (design ``02``, section 12):
   ``quota.json`` what is left. Without the variable it knows neither question.
   With ``late`` there, it answers that it does not know who is signed in, and tells it a moment later.
 * ``FAKE_ACP_STEPS``: the steps (a JSON list, as below) of a prompt that has none.
+* ``FAKE_ACP_TURNS=<file>``: a JSON list of such lists, one for each prompt that has none, taken from
+  the file as they are used; a test may write it anew as it goes. With none left, ``FAKE_ACP_STEPS``.
 * ``FAKE_ACP_ECHO_SECONDS``: how long a prompt without steps takes.
 * ``FAKE_ACP_FAIL_FIRST=1``: the first prompt without steps it is sent
   (in its home, whatever process) says a word, then fails.
@@ -61,6 +63,9 @@ with ``!`` is a step, carried out in order::
     !plan <json entries>     a plan
     !mode <id>               it changed its mode by itself
     !usage <used> <size>     how full its context is
+    !offline <times>         it cannot reach its service and tries again that often, saying so each time as Codex does
+    !offline-between <times>  the same as OpenCode does: which try comes next, gone again as it makes that one
+    !gives-up                it says so of an error it does not try again after
     !sleep <seconds>         wait; a cancel ends it
     !until <file>            wait until that file is there (a minute at most); a cancel ends it
     !stop                    it ends the turn as ``cancelled``, though nobody told it to
@@ -283,11 +288,23 @@ def asked(session_id: str, call: dict[str, Any]) -> str:
     return "cancelled"
 
 
+def next_turn() -> list[str]:
+    """The steps of the next turn a test scripted (``FAKE_ACP_TURNS``); none where it scripted no more."""
+    if not os.environ.get("FAKE_ACP_TURNS"):
+        return []
+    with _record_lock, _alone():
+        script = Path(os.environ["FAKE_ACP_TURNS"])
+        turns = json.loads(script.read_text(encoding="utf-8")) if script.exists() else []
+        if turns:
+            script.write_text(json.dumps(turns[1:]), encoding="utf-8")
+    return turns[0] if turns else []
+
+
 def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str, Any]:
     cancel: threading.Event = session["cancel"]
     cancel.clear()
     steps = [line[1:].strip() for line in text.splitlines() if line.startswith("!")]
-    steps = steps or json.loads(os.environ.get("FAKE_ACP_STEPS") or "[]")
+    steps = steps or next_turn() or json.loads(os.environ.get("FAKE_ACP_STEPS") or "[]")
     refuses, refused = os.environ.get("FAKE_ACP_REFUSES"), HOME / "fake-refused"
     if refuses and refuses in text and not refused.exists():
         refused.touch()
@@ -431,6 +448,16 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
         elif verb == "usage":
             used, _, size = rest.partition(" ")
             update(session_id, {"sessionUpdate": "usage_update", "used": int(used), "size": int(size)})
+        elif verb == "offline":
+            for tried in range(1, int(rest) + 1):
+                update(session_id, _codex_error(f"Reconnecting... {tried}/{rest}", will_retry=True))
+        elif verb == "gives-up":
+            update(session_id, _codex_error("exceeded retry limit", will_retry=False))
+        elif verb == "offline-between":
+            for tried in range(1, int(rest) + 1):
+                update(session_id, _opencode_retry(tried))
+                # As it makes that try, and whatever comes of it.
+                update(session_id, _opencode_retry(None))
         elif verb == "sleep":
             cancel.wait(float(rest or "1"))
         elif verb == "until":
@@ -447,6 +474,21 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
     return {"stopReason": "cancelled" if stopped or cancel.is_set() or session["closed"] else "end_turn"}
 
 
+def _codex_error(message: str, *, will_retry: bool) -> dict[str, Any]:
+    """An error of its service, as Codex's adapter tells it (codex-acp 2.17.0, 2026-12-24)."""
+    return {"sessionUpdate": "session_info_update", "_meta": {"codex": {"error": {
+        "message": message, "additionalDetails": "the service cannot be reached", "misalignment": None, "turnId": "turn-1",
+        "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}}, "willRetry": will_retry,
+    }}}}
+
+
+def _opencode_retry(attempt: int | None) -> dict[str, Any]:
+    """Which try comes next, or that none is waited for, as OpenCode tells it (2.6.7, 2026-12-25)."""
+    return {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": None if attempt is None else {
+        "attempt": attempt, "error": {"type": "provider.transport", "message": "the service cannot be reached"}, "nextRetryAt": "2026-12-25T00:00:00.000Z",
+    }}}
+
+
 def handle(message: dict[str, Any]) -> None:
     method = message["method"]
     params = message.get("params") or {}
@@ -454,6 +496,8 @@ def handle(message: dict[str, Any]) -> None:
     try:
         result = dispatch(method, params)
     except RpcError as exc:
+        if method == "session/prompt":
+            record("prompt-failed", session=params.get("sessionId"))
         data = {} if exc.data is None else {"data": exc.data}
         send({"jsonrpc": "2.0", "id": request_id, "error": {"code": exc.code, "message": exc.message, **data}})
         return

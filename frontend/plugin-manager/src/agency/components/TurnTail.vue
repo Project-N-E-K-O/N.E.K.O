@@ -1,6 +1,6 @@
 <template>
   <div v-if="view.files.length || view.artifacts.length || trouble" class="tail">
-    <ul v-if="files.length || view.artifacts.length" class="tail__files" data-testid="turn-files">
+    <ul v-if="files.length" class="tail__files" data-testid="turn-files">
       <li v-for="file in files" :key="file.path">
         <NekoIcon :icon="iconFile" class="tail__icon" /><span class="tail__path">{{ file.path }}</span>
         <span class="tail__count">
@@ -10,12 +10,8 @@
         </span>
       </li>
       <li v-if="view.files.length > SHOWN && !all"><button type="button" class="textlink" @click="all = true">{{ n('tail.moreFiles', view.files.length - SHOWN) }}</button></li>
-      <li v-for="item in view.artifacts" :key="item.id" class="tail__made">
-        <a v-if="isPicture(item.mime) && !unseen.has(item.id)" class="tail__picture" :href="urlOf(item.id)" target="_blank" rel="noopener noreferrer" @click="handleExternalLinkClick($event, urlOf(item.id))"><img :src="urlOf(item.id)" :alt="item.name" loading="lazy" @error="unseen.add(item.id)"></a>
-        <template v-else><NekoIcon :icon="iconGift" class="tail__icon" /><span class="tail__path">{{ item.name }}</span></template>
-        <span class="tail__count">{{ formatBytes(item.bytes) }}</span>
-      </li>
     </ul>
+    <MadeList v-if="view.artifacts.length" look="talk" :commission="view.commission ?? ''" :made="view.artifacts" data-testid="turn-made" @open="(at, file) => look?.({ commission: view.commission ?? '', made: view.artifacts, at, file })" />
     <!-- What went wrong, why, and what can be done about it. -->
     <div v-if="trouble" class="trouble" :data-trouble="trouble.kind" data-testid="turn-trouble">
       <strong><span v-if="trouble.kind !== 'stopped'" class="nk-fam__mark nk-fam__mark--bad trouble__mark" aria-hidden="true"><NekoIcon :icon="iconExclaim" class="nk-icon--bold" /></span>{{ trouble.what }}</strong>
@@ -33,15 +29,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, inject, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { iconExclaim, iconFile, iconGift } from 'virtual:neko-icons'
+import { iconExclaim, iconFile } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
-import { getCommissionArtifactContentUrl } from '@/api/console'
-import { describeConsoleError, formatBytes } from '@/components/power/powerFormat'
-import { handleExternalLinkClick } from '@/utils/openExternal'
+import { describeConsoleError } from '@/components/power/powerFormat'
 import SaidText from './SaidText.vue'
+import MadeList from '../board/MadeList.vue'
+import { VIEW } from '../here'
 import { useBuiltin } from '../journal/client'
 import type { TurnView } from '../journal/turns'
 import type { SessionRow } from '../journal/types'
@@ -64,13 +60,8 @@ const router = useRouter()
 const notTakenUp = useOutsideWords()
 const SHOWN = 6
 const all = ref(false)
-/** Pictures that cannot be fetched any more: a line like any other file. */
-const unseen = reactive(new Set<string>())
+const look = inject(VIEW, null)
 const files = computed(() => (all.value ? props.view.files : props.view.files.slice(0, SHOWN)))
-const urlOf = (id: string) => getCommissionArtifactContentUrl(props.view.commission ?? '', id)
-/** What the host gives out of what was handed over: these four, and nothing else. */
-const PICTURES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
-const isPicture = (mime: string) => PICTURES.has(mime.split(';', 1)[0]!.trim().toLowerCase())
 
 const stuck = computed(() => {
   const commission = props.row.commission
@@ -86,7 +77,7 @@ interface Trouble { kind: string; what: string; why: string; how: string; acts: 
  */
 const stopped = computed(() => {
   const from = stuck.value ?? (props.view.end === 'blocked' ? props.view : null)
-  const stop = accountStop(from?.code)
+  const stop = accountStop(from?.code, props.row.account)
   return from && stop ? { stop, kind: stuck.value?.wanted ?? props.row.runtime, account: from.account ?? null, back: from.resets_at ?? null } : null
 })
 /** When it stopped, not when it began: it may well have been told in between that there was something left. */
@@ -105,7 +96,7 @@ function ofAccount(): Trouble | null {
   const house = stop === 'gone' && stuck.value?.builtin ? [{ id: 'house' as const, word: t('trouble.useHouse') }] : []
   return {
     kind: 'account', what: t(`kinds.stuck.${stop}.what`), why: [which, back].filter(Boolean).join(' · '), how: t(`kinds.stuck.${stop}.how`),
-    acts: stop === 'login' ? [{ id: 'signin', word: t('kinds.stuck.signin'), main: true }, ...carry]
+    acts: stop === 'login' || stop === 'key' ? [{ id: 'signin', word: t(stop === 'key' ? 'kinds.page.menu.key' : 'kinds.stuck.signin'), main: true }, ...carry]
       : stop === 'either' ? [...carry.map((one) => ({ ...one, main: true })), { id: 'signin', word: t('kinds.stuck.signin') }] : [...carry, ...another, ...house],
   }
 }
@@ -133,8 +124,8 @@ let pressed = false
 /** Its program is asked first, which uses nothing up: the user may have signed in meanwhile, or there may be something left again before its time. */
 async function stillStopped(): Promise<string> {
   const { stop, kind, account, back } = stopped.value!
-  // Nobody can say: it is tried, and says so again.
-  if (stop === 'either') return ''
+  // Nobody can say (a key is not seen to be good before it is worked with): it is tried, and says so again.
+  if (stop === 'either' || stop === 'key') return ''
   const read = account ? await checkAccount(kind, account.id).then((answer) => answer.account, () => null) : null
   if (stop === 'login') return read && read.state !== 'ok' && read.state !== 'unknown' ? t('kinds.stuck.notSignedIn') : ''
   const spent = read && spentUntil(read)
@@ -184,7 +175,6 @@ async function act(what: Trouble['acts'][number]['id']) {
 .tail__icon { width: 14px; height: 14px; color: var(--nk-ink-3); }
 .tail__path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink); font: 400 12.5px/1.5 var(--nk-font-mono); letter-spacing: 0; }
 .tail__count { display: inline-flex; flex: none; gap: 6px; font: var(--nk-type-value); font-size: var(--nk-fs-xs); letter-spacing: 0; color: var(--nk-ink-3); }
-.tail__made img { display: block; max-width: 240px; max-height: 160px; border-radius: var(--nk-r-ctl); box-shadow: 0 0 0 .75px var(--nk-card-edge); }
 .plus { color: var(--nk-ok); }
 .minus { color: var(--nk-danger); }
 .textlink { padding: 0; border: 0; background: none; cursor: pointer; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }

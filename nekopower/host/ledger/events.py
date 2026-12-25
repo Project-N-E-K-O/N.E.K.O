@@ -49,6 +49,7 @@ from .schema import (
     _ENDED_MARKS,
     _MESSAGE_COLUMNS,
     _OPENED_IN,
+    _OPENED_YET,
     _WAKE_COLUMNS,
     _commission,
     _commission_archive,
@@ -1228,8 +1229,8 @@ class EventsMixin:
 
         return await self.run(work)
 
-    async def opened_last(self, session_id: str) -> str | None:
-        """Return the commission whose opening message a session took last; None when it took none.
+    async def opened_last(self, session_id: str, *, yet: bool = False) -> str | None:
+        """Return the commission whose opening message a session took last; None when it took none. ``yet``: of those it has yet, not begun anew since.
 
         A session is at one commission at a time, and which one is told by
         the opening message it took last. A commission that got stuck lets
@@ -1252,7 +1253,7 @@ class EventsMixin:
                 "WHERE (commissions.session_id IN (?, (SELECT forked_from FROM sessions WHERE id = ?)) "
                 # One a leader took and handed over is its member's by now.
                 "OR commissions.handed_by = ?) "
-                f"AND events.type = 'opened' AND {_OPENED_IN} = ? "
+                f"AND events.type = 'opened' AND {_OPENED_IN} = ? {f'AND {_OPENED_YET} ' if yet else ''}"
                 "ORDER BY events.rowid DESC LIMIT 1",
                 (session_id, session_id, session_id, session_id),
             ).fetchone()
@@ -1260,8 +1261,8 @@ class EventsMixin:
 
         return await self.run(work)
 
-    async def opened_in(self, commission_id: str, session_id: str) -> float | None:
-        """Return when a session first took the opening message of a commission; None when it never did.
+    async def opened_in(self, commission_id: str, session_id: str, *, yet: bool = False) -> float | None:
+        """Return when a session first took the opening message of a commission; None when it never did. ``yet``: and has it yet, not begun anew since.
 
         Like ``first_event_at(commission_id, "opened")``, for one session:
         a commission begun in a copy of a session and handed back to the
@@ -1271,7 +1272,7 @@ class EventsMixin:
         def work(conn: sqlite3.Connection) -> float | None:
             row = conn.execute(
                 "SELECT events.ts FROM events JOIN commissions ON commissions.id = events.commission_id "
-                f"WHERE events.commission_id = ? AND events.type = 'opened' AND {_OPENED_IN} = ? "
+                f"WHERE events.commission_id = ? AND events.type = 'opened' AND {_OPENED_IN} = ? {f'AND {_OPENED_YET} ' if yet else ''}"
                 "ORDER BY events.seq LIMIT 1",
                 (commission_id, session_id),
             ).fetchone()
@@ -1959,18 +1960,34 @@ class EventsMixin:
     # -- outbox -----------------------------------------------------------
 
     def _outbox_insert(
-        self, conn: sqlite3.Connection, commission_id: str | None, kind: str, payload: dict[str, Any]
+        self, conn: sqlite3.Connection, commission_id: str | None, kind: str, payload: dict[str, Any], held: float = 0.0
     ) -> int:
         now = self._clock()
         cursor = conn.execute(
             "INSERT INTO outbox (commission_id, kind, payload, created_at, next_attempt_at) VALUES (?, ?, ?, ?, ?)",
-            (commission_id, kind, _dump(payload), now, now),
+            (commission_id, kind, _dump(payload), now, now + held),
         )
         return int(cursor.lastrowid or 0)
 
-    async def outbox_add(self, commission_id: str | None, kind: str, payload: dict[str, Any]) -> int:
-        """Store a report for the main server; it is sent afterwards."""
-        return await self.run(lambda conn: self._outbox_insert(conn, commission_id, kind, payload))
+    async def outbox_add(self, commission_id: str | None, kind: str, payload: dict[str, Any], *, held: float = 0.0) -> int:
+        """Store a report for the main server; it is sent afterwards, no sooner than in ``held`` seconds."""
+        return await self.run(lambda conn: self._outbox_insert(conn, commission_id, kind, payload, held))
+
+    async def outbox_let_go(self, session_ids: Iterable[str]) -> int:
+        """Make the questions these sessions ask that are held (``outbox_add``) due now; returns how many.
+
+        One that was tried and could not be delivered waits as it did.
+        """
+        wanted = list(session_ids)
+        now = self._clock()
+        return await self.run(
+            lambda conn: conn.execute(
+                "UPDATE outbox SET next_attempt_at = ? WHERE kind = 'question' AND sent_at IS NULL AND attempts = 0 "
+                "AND next_attempt_at > ? AND commission_id IN "
+                f"(SELECT id FROM commissions WHERE session_id IN ({', '.join('?' for _ in wanted)}))",
+                (now, now, *wanted),
+            ).rowcount
+        )
 
     @staticmethod
     def _outbox_item(row: sqlite3.Row) -> OutboxItem:

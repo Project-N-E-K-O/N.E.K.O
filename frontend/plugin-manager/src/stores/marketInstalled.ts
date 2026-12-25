@@ -2,9 +2,11 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { fetchBridge } from '@/api/marketBridge'
+import { waitForSharedRequest } from '@/utils/waitForSharedRequest'
 import { usePluginStore } from '@/stores/plugin'
 import {
   fetchInstalledProjection,
+  installedMarketVersion,
   type MarketInstalledState,
 } from '@/utils/marketPluginInstallState'
 import {
@@ -55,24 +57,24 @@ export const useMarketInstalledStore = defineStore('marketInstalled', () => {
     return undefined
   }
 
-  function ensureFresh(options: { force?: boolean } = {}): Promise<InstalledMarketEntry[] | null> {
-    if (pending?.epoch === epoch) return pending.promise
+  function ensureFresh(options: { force?: boolean; signal?: AbortSignal } = {}): Promise<InstalledMarketEntry[] | null> {
+    if (options.signal?.aborted) return Promise.resolve(null)
+    const wait = (request: Promise<InstalledMarketEntry[] | null>) =>
+      waitForSharedRequest(request, options.signal).catch(() => null)
+    if (pending?.epoch === epoch) return wait(pending.promise)
     if (loaded.value && !stale.value && !options.force) return Promise.resolve(entries.value)
 
     const requestEpoch = epoch
     loading.value = true
     stale.value = true
-    const promise = fetchInstalledProjection(() => fetchBridge('/market/installed'))
+    const promise = fetchInstalledProjection(() => fetchBridge('/market/installed',
+      { signal: AbortSignal.timeout(8000) }))
       .then((installed) => {
         if (requestEpoch !== epoch || installed === null) return null
         const next = installed.map((item): InstalledMarketEntry => ({
           ...item,
           market_id: item.latest_install_source?.plugin_market_id,
-          installed_version:
-            item.effective_version ||
-            item.latest_install_source?.version ||
-            item.builtin_version ||
-            '',
+          installed_version: installedMarketVersion(item),
           channel: item.latest_install_source?.channel,
           package_url: item.latest_install_source?.package_url,
         }))
@@ -88,7 +90,7 @@ export const useMarketInstalledStore = defineStore('marketInstalled', () => {
         }
       })
     pending = { epoch: requestEpoch, promise }
-    return promise
+    return wait(promise)
   }
 
   return { entries, loaded, stale, loading, getInstalledState, ensureFresh }

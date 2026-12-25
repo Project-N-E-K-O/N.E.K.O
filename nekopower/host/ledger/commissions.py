@@ -33,7 +33,9 @@ from .schema import (
     ANOTHER_RUN_REFUSAL,
     COMMISSION_OVER_REASON,
     ENDED_STATUSES,
+    FINAL_STATUSES,
     PRESET_OF_KIND,
+    QUESTIONS_ANSWERED_IN_WORDS,
     SESSION_KIND_DIALOGUE,
     SOURCES,
     STATUSES,
@@ -404,6 +406,7 @@ class CommissionsMixin:
             origin_trust_tier="T0",
             pr_delivery_requested=0,
             pr_auto_allowed=0,
+            reported="",
             usage_refused=0,
             **{name: 0 for name in _USAGE_COLUMNS},
         )
@@ -603,7 +606,7 @@ class CommissionsMixin:
         if not workdir:
             return False
         trees = conn.execute(
-            "SELECT workdir FROM worktrees WHERE commission_id = ? AND pr_repository <> '' "
+            "SELECT workdir FROM worktrees WHERE commission_id = ? AND pr_repository <> '' AND pr_optional = 0 "
             "AND state IN (?, ?)",
             (commission_id, "landing", TREE_WAITING_FOR_PR),
         )
@@ -642,6 +645,7 @@ class CommissionsMixin:
         reviewed_pr_tree: str | None = None,
         waiting_for_project_pr: bool = False,
         only_run: int | None = None,
+        made: list[dict[str, Any]] | None = None,
     ) -> Transition:
         if status not in STATUSES:
             raise ValueError(f"unknown status {status!r}")
@@ -724,6 +728,9 @@ class CommissionsMixin:
         if changes.get("session_id") and current.session_id and changes["session_id"] != current.session_id:
             self._moved_to_session(conn, commission_id, current.session_id, str(changes["session_id"]))
         moved: dict[str, Any] = {"from": current.status, "to": status, "reason": reason}
+        if made:
+            # What it handed over with this end, as its archive has it: that keeps only what it handed over last.
+            moved["_made"] = [dict(item) for item in made if isinstance(item, dict)]
         # The question it waits on: the one given with the move, or else the
         # one it has (written before, with ``update``).
         asked = changes["pending_question"] if "pending_question" in changes else current.pending_question
@@ -732,6 +739,12 @@ class CommissionsMixin:
             # question only while it waits, and a replay shows it after.
             # Never what it would do or with what (``question_text``).
             moved["question"], moved["question_kind"] = _ledger_facade.question_text(asked)
+        if status in ENDED_STATUSES and status != "cancelled":
+            # What the user said, was told would be passed on, and the task agent is not known to have:
+            # which rows show it, for a page to mark. With the move, so that no end is without it.
+            unsaid = [self._shown_by(conn, row) for row in self._unsaid(conn, commission_id, "waiting")]
+            if unsaid:
+                moved["_untold"] = unsaid
         self._event(conn, commission_id, "status", moved)
         if status == "waiting_user" and asked:
             # The question as the journal shows it, as it is put: what it is about, and its id. The
@@ -759,6 +772,10 @@ class CommissionsMixin:
             # it is: the session may have taken it, and say so in a moment.
             # Where it did not, it is dropped as it would be made pending
             # again: ``_unfire``.)
+        if status in FINAL_STATUSES:
+            # What was said to it and it is not known to have is for nobody now. (Of one that is
+            # stuck it stays: it is told once the user takes it up again.)
+            self._settle_to_tell(conn, "commission_id = ?", (commission_id,), state="void", reason=COMMISSION_OVER_REASON, now=now)
         session_id = changes.get("session_id", current.session_id)
         if session_id:
             # A session is as old as the last change of any commission in it,
@@ -786,7 +803,21 @@ class CommissionsMixin:
                 "DELETE FROM outbox WHERE commission_id = ? AND kind = 'question' AND sent_at IS NULL",
                 (commission_id,),
             )
+            # Nor has the answer to it a place any more among what is said to the task agent.
+            self._settle_to_tell(
+                conn, "commission_id = ? AND text IS NULL", (commission_id,), state="void", reason="its question is gone", now=now,
+            )
         updated = _commission(conn.execute("SELECT * FROM commissions WHERE id = ?", (commission_id,)).fetchone())
+        asks = (updated.question() or {}) if status == "waiting_user" and updated is not None else {}
+        if asks.get("kind") in QUESTIONS_ANSWERED_IN_WORDS and asks.get("id"):
+            # The answer has its place from here on: before all that is said while it is waited for.
+            # (With what is asked: a session that comes to be told it later may have none of that. The task agent
+            # wrote it, with what its session holds in mind: where that was read outside, so may this be.)
+            self._to_tell(
+                conn, commission_id, "answer", None, question_id=str(asks["id"]),
+                more={"asked": {name: asks[name] for name in ("question", "details", "questions") if asks.get(name)}},
+                tainted=bool(updated.session_id) and self._session_is_tainted_conn(conn, str(updated.session_id)),
+            )
         reached = self._level_reached(conn, updated) if status == "done" and updated is not None else None
         return Transition(True, updated, current.status, level_up=reached)
 
@@ -894,7 +925,9 @@ class CommissionsMixin:
 
         ``archive_full_result`` and ``archive_artifacts``, when given, are
         written into ``commission_archives`` in the same transaction as an
-        accepted move and skipped if the move is refused.
+        accepted move and skipped if the move is refused. The latter are
+        kept with the move as well: the journal shows them with that end,
+        and they can be had after another end handed over something else.
         """
         reports = [(kind, dict(payload)) for kind, payload in outbox]
         sources = None if only_from is None else frozenset(only_from)
@@ -903,6 +936,7 @@ class CommissionsMixin:
             moved = self._transition(
                 conn, commission_id, status, reason, values, sources,
                 unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree, only_run=only_run,
+                made=archive_artifacts,
             )
             if not moved.applied:
                 return moved

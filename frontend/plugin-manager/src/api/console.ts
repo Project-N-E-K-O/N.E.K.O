@@ -758,9 +758,13 @@ export interface CommissionAnswer {
   then_stop?: boolean
 }
 export const answerCommission = (commissionId: string, answer: CommissionAnswer) =>
-  send<{ success: boolean; note_taken?: boolean | null; stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/answer`, answer)
-export const stopCommission = (commissionId: string) =>
-  send<{ status: string }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/stop`)
+  send<{ success: boolean; note_taken?: boolean | null; stopped?: boolean; status?: string; code?: string }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/answer`, answer)
+/** `run`: which run of it is meant, where that is known. Then no later one is stopped, and it fails unless all that worked on it took the stop. */
+export const stopCommission = (commissionId: string, run?: number | null) =>
+  send<{ status: string; stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/stop`, run == null ? undefined : { run })
+/** Have back what was said to it: one sentence (`entry`, of its journal) as long as it waits for its turn; without, all of it, which stops it as above. */
+export const takeBackCommission = (commissionId: string, what: { entry: string } | { run?: number | null }) =>
+  send<{ stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/take-back`, 'entry' in what || what.run != null ? what : undefined)
 
 // -- more familiars for a project that is there -------------------------------------
 
@@ -1175,6 +1179,27 @@ export interface CommissionArtifactsView {
   items: CommissionArtifactItem[]
 }
 
+/** A piece of a paragraph that looks alike. */
+export interface HandedRun { text: string; bold?: boolean; italic?: boolean }
+/** One cell of a table: its text, or that with how it is written. */
+export type HandedCell = string | { text: string; number?: boolean; bold?: boolean; span?: number }
+export type HandedBlock =
+  | { type: 'heading' | 'item'; level: number; marker?: string; runs: HandedRun[] }
+  | { type: 'paragraph'; marker?: string; runs: HandedRun[] }
+  | { type: 'table'; rows: HandedCell[][] }
+/** `large`: more than is read, so none of it is here. */
+export interface HandedSheet { name: string; rows: HandedCell[][]; truncated: boolean; large?: boolean }
+/** What there is to see of a file that was handed over (`nekopower/host/handed_files.py`, `view_of`). A PDF and a picture are fetched as they are. */
+export type HandedFileView =
+  | { kind: 'pdf' }
+  | { kind: 'picture' }
+  | { kind: 'document'; blocks: HandedBlock[]; truncated: boolean }
+  | { kind: 'sheets'; sheets: HandedSheet[]; truncated: boolean }
+  | { kind: 'slides'; slides: { number: number; lines: string[] }[]; truncated: boolean }
+  | { kind: 'markdown'; text: string; truncated: boolean }
+  | { kind: 'text'; text: string; truncated: boolean }
+  | { kind: 'closed'; why: 'kind' | 'locked' | 'large' | 'broken' | 'changed' | 'gone' }
+
 export const getCommissionDetail = (commissionId: string) =>
   get<CommissionDetail>(`/console/commissions/${encodeURIComponent(commissionId)}`)
 
@@ -1208,6 +1233,13 @@ export const getCommissionArtifacts = (commissionId: string) =>
 
 export const getCommissionArtifactContentUrl = (commissionId: string, artifactId: string) =>
   `${API_BASE_URL}/console/commissions/${encodeURIComponent(commissionId)}/artifacts/${encodeURIComponent(artifactId)}/content`
+
+export const getCommissionArtifactView = (commissionId: string, artifactId: string) =>
+  get<HandedFileView>(`/console/commissions/${encodeURIComponent(commissionId)}/artifacts/${encodeURIComponent(artifactId)}/view`)
+
+/** Shows the directory it lies in, on the machine the host runs on. */
+export const openCommissionArtifactFolder = (commissionId: string, artifactId: string) =>
+  send<{ success: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/artifacts/${encodeURIComponent(artifactId)}/open-folder`)
 
 // -- the model each kind of familiar is sent to ----------------------------------------
 

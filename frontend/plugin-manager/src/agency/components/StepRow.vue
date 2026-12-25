@@ -1,11 +1,10 @@
 <template>
   <li class="step" :class="[`step--${tone}`, { 'is-open': open }]" :data-step="entry.type" :data-entry="entry.id" :data-kind="entry.type === 'tool' ? entry.tool_kind : undefined" :data-state="state">
     <component
-      :is="opens ? 'button' : 'div'" class="step__line" :type="opens ? 'button' : undefined" :aria-expanded="opens && !child ? open : undefined"
+      :is="opens ? 'button' : 'div'" v-if="!child" class="step__line" :type="opens ? 'button' : undefined" :aria-expanded="opens ? open : undefined"
       @click="opens && press()"
     >
-      <FamiliarBadge v-if="child" size="sm" :avatar="child.avatar" :preset="child.preset" :runtime="child.runtime" :pose="childPose" class="step__cat" />
-      <NekoIcon v-else :icon="icon" class="step__icon" />
+      <NekoIcon :icon="icon" class="step__icon" />
       <span class="step__verb">{{ verb }}</span>
       <span v-if="subject" class="step__what" :class="{ 'is-code': code }">{{ subject }}</span>
       <span class="step__end">
@@ -16,6 +15,16 @@
     <FoldBox v-if="opens && !child" :open="open">
       <div class="step__more"><slot><StepDetail :entry="entry" /></slot></div>
     </FoldBox>
+    <!-- Whom it sent out: each a way to that one. -->
+    <component
+      :is="one.session_id ? 'button' : 'div'" v-for="(one, at) in sent" :key="one.session_id || at" class="step__line" :class="{ 'step__line--one': !child }" :type="one.session_id ? 'button' : undefined" data-testid="step-sent"
+      @click="one.session_id && router.push({ name: 'AgencySession', params: { session: one.session_id } })"
+    >
+      <FamiliarBadge size="sm" :avatar="one.avatar" :preset="one.preset" :runtime="one.runtime" :pose="poseOf(one)" class="step__cat" />
+      <span class="step__verb">{{ child ? t('step.sentTo', { name: one.name }) : one.name }}</span>
+      <span v-if="child && subject" class="step__what">{{ subject }}</span>
+      <span class="step__end" :class="{ 'is-asking': one.state === 'waiting_user' }"><span>{{ t(`childStates.${one.state}`) }}</span></span>
+    </component>
   </li>
 </template>
 
@@ -33,7 +42,7 @@ import StepDetail from './StepDetail.vue'
 import { useDetail } from '../detail'
 import { clockWords, spanWords } from '../format'
 import type { StepEntry } from '../journal/turns'
-import type { ToolKind } from '../journal/types'
+import type { StartedFamiliar, ToolKind } from '../journal/types'
 import { useNow } from '../useNow'
 import { useChosen } from '../useChosen'
 import { useWords } from '../words'
@@ -58,15 +67,17 @@ const icon = computed(() => {
   if (entry.type === 'ask') return iconQuestion
   return entry.type === 'notice' ? iconWarning : iconBulb
 })
-const child = computed(() => (props.entry.type === 'tool' ? props.entry.child ?? null : null))
-const childPose = computed(() => {
-  const at = child.value?.state
+/** The familiars it sent out: of a team all of them. */
+const sent = computed(() => (props.entry.type !== 'tool' ? [] : props.entry.children?.length ? props.entry.children : props.entry.child ? [props.entry.child] : []))
+/** The one, where it is one: then it is what the line is about. Of several there is a line for each below that of the step. */
+const child = computed(() => (sent.value.length === 1 ? sent.value[0]! : null))
+function poseOf({ state: at }: StartedFamiliar) {
   if (at === 'waiting_user') return 'waiting'
   if (at === 'working' || at === 'compacting') return 'working'
   if (at === 'done') return 'success'
   if (at === 'failed') return 'unlanded'
   return at === 'asleep' ? 'sleeping' : 'idle'
-})
+}
 /** `running`, `ok`, `failed`, `denied`, `interrupted`; or how a question stands. */
 const state = computed(() => {
   const entry = props.entry
@@ -78,13 +89,14 @@ const state = computed(() => {
 const tone = computed(() => (state.value === 'failed' || state.value === 'denied' ? 'bad' : state.value === 'running' ? 'run' : state.value === 'waiting' ? 'wait' : 'plain'))
 const verb = computed(() => {
   const entry = props.entry
-  if (child.value) return t('step.sentTo', { name: child.value.name })
   if (entry.type === 'thinking') return t(entry.ended_at === null ? 'step.thinking' : 'step.thought')
   if (entry.type === 'plan') return t('step.planned')
   if (entry.type === 'report') return t('step.reported')
   if (entry.type === 'ask') return t(entry.state === 'open' ? 'step.waitsForYou' : 'step.asked')
   if (entry.type === 'notice') return entry.code.startsWith('outside_') ? t(`outside.notice.${entry.code.slice('outside_'.length)}`) : has(`notice.${entry.code}`) ? t(`notice.${entry.code}`, entry.params) : t('notice.other')
   if (entry.state === 'denied') return t('step.denied')
+  // A command that failed was run all the same; of a file that could not be changed it is not to be said that it was.
+  if (entry.state === 'failed' && has(`step.didNot.${entry.tool_kind}`)) return t(`step.didNot.${entry.tool_kind}`)
   return t(`step.${entry.state === 'running' ? 'doing' : 'did'}.${entry.tool_kind}`)
 })
 const subject = computed(() => {
@@ -114,7 +126,7 @@ const ends = computed(() => {
   }
   if (entry.type !== 'tool' && entry.type !== 'thinking') return words
   if (entry.type === 'tool') {
-    if (child.value) return [t(`childStates.${child.value.state}`)]
+    if (sent.value.length) return [n('board.overview.count', sent.value.length)]
     if (entry.state === 'interrupted') words.push(t('step.interrupted'))
     if (entry.tool_kind === 'read' && entry.count) words.push(n('step.lines', entry.count))
     if (entry.tool_kind === 'search' && typeof entry.count === 'number') words.push(n('step.found', entry.count))
@@ -129,7 +141,6 @@ const ends = computed(() => {
 
 const opens = computed(() => {
   const entry = props.entry
-  if (child.value) return true
   if (detail.value === 'brief') return false
   if (entry.type === 'thinking') return Boolean(entry.text.trim())
   if (entry.type === 'tool') return Boolean(entry.args.trim() || entry.result.trim() || entry.files?.some((file) => file.patch) || entry.links?.length)
@@ -139,10 +150,7 @@ const opens = computed(() => {
 // What went wrong is shown without being asked for; the user's own hand counts from then on.
 const chosen = useChosen(() => props.entry.id)
 const open = computed(() => opens.value && (chosen.value ?? (props.entry.type === 'thinking' ? detail.value === 'full' : props.entry.type === 'tool' && props.entry.state === 'failed')))
-function press() {
-  if (child.value) void router.push({ name: 'AgencySession', params: { session: child.value.session_id } })
-  else chosen.value = !open.value
-}
+const press = () => { chosen.value = !open.value }
 </script>
 
 <style scoped>
@@ -160,12 +168,14 @@ button.step__line:hover { background: var(--nk-primary-soft); }
 .step__cat { margin: 2px -3px 2px -10px; }
 /* The mark of its kind hangs below the head: the line is as high as both. */
 .step__line:has(> .step__cat > .nk-ktag) { min-height: 40px; }
+/* One of several, under the step that sent them: its head stands where the words above it begin. */
+.step__line--one { padding-inline-start: 39px; }
 .step__end { display: inline-flex; flex: none; align-items: center; gap: 10px; margin-inline-start: auto; padding-inline: 6px 0; font: var(--nk-type-value); font-size: var(--nk-fs-xs); letter-spacing: 0; font-variant-numeric: tabular-nums; color: var(--nk-ink-3); }
 .plus { color: var(--nk-ok); }
 .minus { color: var(--nk-danger); }
 .pm { display: inline-flex; gap: 5px; }
 .step--run .step__verb { color: var(--nk-primary-ink); }
-.step--wait :is(.step__verb, .step__end) { color: var(--nk-warn); }
+.step--wait :is(.step__verb, .step__end), .step__end.is-asking { color: var(--nk-warn); }
 .step--bad :is(.step__verb, .step__icon) { color: var(--nk-danger); }
 .step__more { padding: 4px 0 8px 29px; }
 </style>

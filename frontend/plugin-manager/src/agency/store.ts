@@ -10,10 +10,10 @@ import { getKinds, getSessions, markRead, openStream, startCommission } from './
 import type { Line } from './journal/client'
 import { openJournal } from './journal/journal'
 import type { Journal } from './journal/journal'
-import type { AskEvent, KindAbilities, SessionRow } from './journal/types'
+import type { AskEvent, BriefEntry, KindAbilities, SessionRow } from './journal/types'
 import { useOutsideStore } from './outside/store'
 import { HOLD_MS } from './sessions/groups'
-import { askEphemeralCommission, consoleErrorCode, redirectCommission, tellCommission } from '@/api/console'
+import { askEphemeralCommission, consoleErrorCode, redirectCommission, takeBackCommission, tellCommission } from '@/api/console'
 
 const POLL_MS = 3000
 const DRAFTS_KEY = 'neko-agency-drafts'
@@ -36,8 +36,20 @@ const HOUSE: KindAbilities = {
 /** Something to do that another is to take over; `kind`: what the one before was. `spent`: the sign-in it used up, until `at` where that is known, as was found out at `since`. */
 export interface Handing { session: string; kind: string; text: string; workdir: string; spent: { id: string; at: number | null; since: number } | null }
 export type Say = 'tell' | 'redirect' | 'aside'
-/** Something the user said that is not among the entries yet. */
-export interface Sent { id: number; session: string; text: string; how: Say | 'start'; state: 'going' | 'there' | 'failed'; after: number; failure?: unknown }
+/**
+ * Something the user said that is not among the entries yet. `back`: they took it back while nobody could tell whether the host
+ * has it. It is not shown any more; where it turns out that it has, that is stopped. `commission`: what was made of it.
+ */
+export interface Sent { id: number; session: string; text: string; how: Say | 'start'; state: 'going' | 'there' | 'failed' | 'back'; at: number; after: number; commission?: string; run?: number | null; failure?: unknown }
+/** The host said no: none of it is under way. Anything else that goes wrong may have gone wrong on the way back. */
+const refused = (failure: unknown) => {
+  const status = (failure as { response?: { status?: number } } | undefined)?.response?.status ?? 0
+  return status >= 400 && status < 500
+}
+/** How the host says a commission stands, with why it could not be stopped. */
+const standsAs = (failure: unknown) => (failure as { response?: { data?: { detail?: { status?: string } } } } | undefined)?.response?.data?.detail?.status
+/** Something to do of which it is not known whether the host has it. */
+const isOpen = (each: Sent) => each.state !== 'failed' || (each.how === 'start' && !refused(each.failure))
 /** A question asked beside the work: it and its answer are not kept. */
 export interface Aside { id: number; session: string; question: string; answer: string; state: 'asking' | 'answered' | 'failed'; failure?: unknown }
 
@@ -69,6 +81,8 @@ export const useAgencyStore = defineStore('agency', () => {
   })
   const sent = ref<Sent[]>([])
   const aside = ref<Aside | null>(null)
+  /** Something the user took back that could not be stopped: whoever shows what is in hand says so. */
+  const unstopped = shallowRef<{ commission: string; run: number | null; failure: unknown } | null>(null)
   /** What became of a question, as it was pushed: the last one of each session. */
   const settled = shallowReactive(new Map<string, AskEvent>())
 
@@ -175,6 +189,8 @@ export const useAgencyStore = defineStore('agency', () => {
   let polling: ReturnType<typeof setTimeout> | null = null
   /** No connection for longer than a moment. */
   let lost = false
+  /** What the host was told of whether this window is on the screen: then she leaves a question to the user, who reads it here. */
+  let visible = false
 
   /**
    * Everything anew: after something was missed, while nothing is pushed, and until it could be read.
@@ -195,10 +211,25 @@ export const useAgencyStore = defineStore('agency', () => {
       else void catchUp(true)
     }, POLL_MS)
   }
-  function connect() {
-    line?.close()
-    line = openStream(journal.value?.session ?? null, {
+  /** The connection there was before the last, for as long as that one does not stand: a word is told as it is said, and never again. */
+  let before: Line | null = null
+  function closeBefore() {
+    before?.close()
+    before = null
+  }
+  /** `on`: the same is listened to as before, and nothing of it is to be missed. */
+  function connect(on = false) {
+    const from = line?.last() || (listedTo ? String(listedTo) : '')
+    if (!on) closeBefore()
+    // One that does not stand yet has nothing that would be missed.
+    if (on && !before) before = line
+    else line?.close()
+    visible = !document.hidden
+    const mine: Line = openStream(journal.value?.session ?? null, {
       open: () => {
+        // The one before may be taken up again meanwhile.
+        if (line !== mine) return
+        closeBefore()
         if (patience) clearTimeout(patience)
         patience = null
         live.value = true
@@ -233,12 +264,15 @@ export const useAgencyStore = defineStore('agency', () => {
         if ('listed' in event) outside.changed()
         else void readOn(event.session)
       },
+      removed: (event) => void readOn(event.session),
       ask: (event) => {
         if (event.state === 'open') settled.delete(event.session)
         else settled.set(event.session, event)
       },
-    }, line?.last() || (listedTo ? String(listedTo) : ''))
+    }, from, visible)
+    line = mine
   }
+  const looked = () => { if (line && journal.value && visible === document.hidden) connect(true) }
 
   /** Accounts are looked after in the console as well: back from there, it may be another number. */
   const back = () => void loadKinds()
@@ -246,6 +280,7 @@ export const useAgencyStore = defineStore('agency', () => {
     if (started) return
     started = true
     window.addEventListener('focus', back)
+    document.addEventListener('visibilitychange', looked)
     // The list first: the connection goes on from where it ends, and the journal is read after that. Nothing falls between.
     const [list, kinds] = await Promise.all([loadSessions(), loadKinds()])
     if (!started || line) return
@@ -256,6 +291,8 @@ export const useAgencyStore = defineStore('agency', () => {
   function stop() {
     started = false
     window.removeEventListener('focus', back)
+    document.removeEventListener('visibilitychange', looked)
+    closeBefore()
     line?.close()
     line = null
     if (polling) clearTimeout(polling)
@@ -299,16 +336,20 @@ export const useAgencyStore = defineStore('agency', () => {
   /** What the user said is written down now, however that came to be known: the copy shown meanwhile goes. */
   function reconcile() {
     const at = journal.value
-    const open = sent.value.filter((each) => each.session === at?.session && each.state !== 'failed')
+    const open = sent.value.filter((each) => each.session === at?.session && isOpen(each))
     if (!at || !open.length) return
     const said = at.said()
     const known = new Set<number>()
     for (const mine of open) {
-      const found = said.find((brief) => brief.cursor > mine.after && brief.text.trim() === mine.text.trim())
+      const same = (each: { text: string }) => each.text.trim() === mine.text.trim()
+      // Said again in the same words since, what turns up is that: this went nowhere, or its own reply still tells what it became.
+      if ((mine.state === 'back' || mine.state === 'failed') && open.some((other) => other.id > mine.id && same(other))) continue
+      const found = said.find((brief) => same(brief) && (mine.commission ? brief.commission === mine.commission : brief.cursor > mine.after))
       if (found) {
         known.add(mine.id)
+        if (mine.state === 'back' && found.commission) void callOff(mine.session, found.commission)
         // Said twice in the same words: each has an entry of its own.
-        for (const other of open) if (other.id > mine.id && other.text.trim() === mine.text.trim()) other.after = Math.max(other.after, found.cursor)
+        for (const other of open) if (other !== mine && same(other)) other.after = Math.max(other.after, found.cursor)
         // Taken by the host, and more than a page has happened since: it stands further up.
       } else if (mine.state === 'there' && at.since() > mine.after) known.add(mine.id)
     }
@@ -335,13 +376,22 @@ export const useAgencyStore = defineStore('agency', () => {
       }
       return
     }
+    // Of what was taken back and never heard of again, in the same words: taken for this, this would be stopped. In other words
+    // it is still to be stopped, should it turn up.
+    sent.value = sent.value.filter((each) => each.state !== 'back' || each.session !== session || !each.failure || each.text.trim() !== text.trim())
     // The journal may not be read yet: then the list knows how far the session has come.
-    const mine: Sent = { id: ++count, session, text, how, state: 'going', after: Math.max(journal.value?.last.value ?? 0, row?.cursor ?? 0) }
+    const mine: Sent = { id: ++count, session, text, how, state: 'going', at: Date.now() / 1000, after: Math.max(journal.value?.last.value ?? 0, row?.cursor ?? 0) }
     sent.value.push(mine)
     const now = () => sent.value.find((each) => each.id === mine.id)
     try {
-      if (how === 'start') await startCommission(session, text)
-      else if (!commission) throw new Error('nothing in hand')
+      if (how === 'start') {
+        const { commission_id: made, run } = await startCommission(session, text)
+        const shown = now()
+        if (shown?.state === 'back') {
+          forget(mine.id)
+          void callOff(session, made, run)
+        } else if (shown) Object.assign(shown, { commission: made, run })
+      } else if (!commission) throw new Error('nothing in hand')
       else if (how === 'redirect') await redirectCommission(commission, text)
       // From the input, which gives way to a question: none was seen.
       else await tellCommission(commission, text, { question_id: null })
@@ -351,17 +401,76 @@ export const useAgencyStore = defineStore('agency', () => {
       if (!live.value) void catchUp()
     } catch (reason) {
       const shown = now()
-      if (shown) Object.assign(shown, { state: 'failed', failure: reason })
-      // Written down already, it was let go of here. The host says itself that it went nowhere all the same.
-      else if (consoleErrorCode(reason) === 'not_taken') sent.value.push({ ...mine, state: 'failed', failure: reason })
+      if (shown?.state === 'back') {
+        if (refused(reason)) forget(mine.id)
+        else shown.failure = reason
+      } else if (shown) Object.assign(shown, { state: 'failed', failure: reason })
+      // Written down already, it was let go of here. The host says itself that it went nowhere all the same, and why.
+      else if (mine.state !== 'back' && refused(reason)) sent.value.push({ ...mine, state: 'failed', failure: reason })
     }
   }
-  /** Back into the input, where the user sees to whom it goes now: something else may be in hand than when it was said. */
+  /**
+   * Back into the input, where the user sees to whom it goes now: something else may be in hand than when it was said. Nobody is
+   * to go on with it: what the host made of it is stopped, as soon as it is known that it made anything of it.
+   */
   function takeBack(id: number) {
     const mine = sent.value.find((each) => each.id === id)
     if (!mine) return
-    forget(id)
-    drafts[mine.session] = [drafts[mine.session], mine.text].filter(Boolean).join('\n')
+    draft(mine.session, mine.text)
+    const { commission, run } = mine
+    if (mine.how === 'start' && isOpen(mine) && !commission) mine.state = 'back'
+    else forget(id)
+    if (commission) void callOff(mine.session, commission, run)
+  }
+  const draft = (session: string, text: string) => { drafts[session] = [drafts[session], text].filter(Boolean).join('\n') }
+  /**
+   * The same of what waits for its turn. All that was said to the commission where it is what that was given: it is stopped then,
+   * and nobody hears the rest either. Fails where its familiar may have it by now: then it stays where it is.
+   */
+  async function takeBackWaiting(session: string, entry: BriefEntry) {
+    const commission = entry.commission
+    if (!commission) return
+    const words = entry.given ? journal.value?.said().filter((each) => each.commission === commission && each.turn === null) ?? [entry] : [entry]
+    const held = rows.get(session)?.commission
+    const back = () => draft(session, words.map((each) => each.text).join('\n'))
+    try {
+      const { stopped } = await takeBackCommission(commission, entry.given ? { run: held?.id === commission ? held.run : null } : { entry: entry.id })
+      // Over before that came, it was done: there is nothing to say again.
+      if (stopped !== false) back()
+    } catch (failure) {
+      if (consoleErrorCode(failure) === 'stop_unclosed') {
+        // Down as stopped, though something of it is still to be closed: nobody goes on with it. Where not even that was written, it goes on.
+        if (standsAs(failure) === 'cancelled') back()
+      // The answer was lost: it was taken back where it is gone.
+      } else if (!refused(failure) && await isGone(session, words)) return back()
+      throw failure
+    }
+    // It is pushed that they are gone, where anything is.
+    if (!live.value) await readOn(session)
+  }
+  /** Read anew, nothing of it is in what is shown any more; nor did it go to another conversation, where it goes on. */
+  async function isGone(session: string, words: readonly BriefEntry[]): Promise<boolean> {
+    const at = journal.value
+    if (at?.session !== session) return false
+    await readOn(session)
+    if ([...rows.values()].some((row) => row.id !== session && row.commission?.id === words[0]?.commission)) return false
+    const there = new Set(at.said().map((each) => each.id))
+    return !words.some((each) => there.has(each.id))
+  }
+  /** `run`: the one that began with what is taken back, where its reply told. Gone on with elsewhere since, it is another one. */
+  async function callOff(session: string, commission: string, run?: number | null) {
+    const held = () => rows.get(session)?.commission
+    let of = run ?? null
+    try {
+      // Else the list says which run of it that is, and may not have it yet.
+      if (of === null && held()?.id !== commission) await loadSessions()
+      if (of === null && held()?.id === commission) of = held()?.run ?? null
+      await takeBackCommission(commission, { run: of })
+      if (!live.value) void catchUp()
+    } catch (failure) {
+      // Over, and taken up again since: that was somebody else.
+      if (consoleErrorCode(failure) !== 'not_taken') unstopped.value = { commission, run: of, failure }
+    }
   }
   const forget = (id: number) => { sent.value = sent.value.filter((each) => each.id !== id) }
 
@@ -381,7 +490,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
 
   return {
-    rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, settled, abilitiesOf, several, handing, handingOver,
-    again, readOn, start, stop, show, loadSessions, loadKinds, say, takeBack, forget, seen,
+    rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, unstopped, settled, abilitiesOf, several, handing, handingOver,
+    again, readOn, start, stop, show, loadSessions, loadKinds, say, takeBack, takeBackWaiting, forget, seen,
   }
 })

@@ -108,6 +108,14 @@ def test_what_a_kind_can_do_is_known_from_its_record_and_registered_under_its_na
     assert recorded_capabilities("no-such-runtime") is UNKNOWN_CAPABILITIES
 
 
+def test_only_the_kinds_that_were_seen_to_say_so_are_told_to_try_again_by_themselves() -> None:
+    # Codex on 2026-12-24 and OpenCode on 2026-12-25, on a real computer. Claude Code was seen to say nothing of it;
+    # of the others nobody has seen whether they say so, and how.
+    assert {kind.id: kind.says_retrying for kind in CATALOG if kind.says_retrying} == {
+        "codex": ("codex", "error", "willRetry"), "opencode": ("opencode/retry",),
+    }
+
+
 def test_a_session_kept_by_a_kind_is_known_by_its_note(tmp_path: Path) -> None:
     has = recorded_capabilities("codex").has_transcript
     assert has is not None and not has(tmp_path)

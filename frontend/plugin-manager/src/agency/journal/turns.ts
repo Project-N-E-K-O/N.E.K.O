@@ -34,6 +34,8 @@ export interface TurnView {
   /** What it was told before it began. */
   briefs: BriefEntry[]
   pieces: TurnPiece[]
+  /** A request to its service did not go through, whyever, and it tries again by itself. */
+  retrying: boolean
   files: FileChange[]
   artifacts: Artifact[]
   /** False: only its line in the table of contents is known yet. */
@@ -82,6 +84,14 @@ export function filesOf(entries: readonly JournalEntry[]): FileChange[] {
   return [...byPath.values()]
 }
 
+/**
+ * What it began last itself, whatever it was told meanwhile, and whatever a notice says: one of its own (that it tries another way,
+ * say) no more tells that it got through to its service than one of the house. By where it begins, not by how new it is: a call from
+ * before that gives more, or ends, goes on without that service.
+ */
+const NOT_ITS_OWN = new Set<JournalEntry['type']>(['turn', 'brief', 'notice'])
+const lastOwn = (entries: readonly JournalEntry[]) => entries.filter((entry) => !NOT_ITS_OWN.has(entry.type)).pop()
+
 /** Put the entries of one turn (oldest first) and what is being written together as they are drawn. */
 export function turnView(id: string, entries: readonly JournalEntry[], drafts: readonly Draft[], outline: TurnOutline | null, loaded: boolean): TurnView {
   const head = entries.find((entry): entry is TurnEntry => entry.type === 'turn') ?? null
@@ -106,7 +116,7 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
   const written = new Map<string, Draft[]>()
   for (const draft of drafts) written.set(draft.id, [...(written.get(draft.id) ?? []), draft])
   for (const entry of entries) {
-    if (entry.type === 'turn') continue
+    if (entry.type === 'turn' || entry.type === 'retrying') continue
     if (entry.type === 'brief') {
       if (!began) briefs.push(entry)
       else {
@@ -137,6 +147,8 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
       pieces.push({ kind: 'line', id: entry.id, entry })
     }
   }
+  // Nothing of its own came after, written down or on the way: it is still at that.
+  const retrying = lastOwn(entries)?.type === 'retrying' && !written.size
   // What is being written and has no entry yet comes last.
   for (const all of written.values()) {
     const draft = all[0]!
@@ -168,6 +180,7 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
     resets_at: head?.resets_at ?? null,
     briefs: briefs.length || loaded || !outline ? briefs : [briefFrom(outline)],
     pieces,
+    retrying: retrying && end === null,
     files: filesOf(entries),
     artifacts: reports.flatMap((report) => report.artifacts),
     loaded,
@@ -207,7 +220,7 @@ function briefFrom(outline: TurnOutline): BriefEntry {
 export interface Counted { kind: CountedKind; count: number }
 /** How many kinds are named before the rest is "and more". */
 const NAMED = 3
-/** Of a file read twice, one file was read; of a command run twice, two were run. */
+/** Of a file read twice, one file was read; of a command run twice, two were run; of a team, all were sent. */
 const BY_SUBJECT = new Set<CountedKind>(['read', 'edit', 'write'])
 
 export function countSteps(steps: readonly StepEntry[]): Counted[] {
@@ -218,12 +231,13 @@ export function countSteps(steps: readonly StepEntry[]): Counted[] {
       : entry.type === 'tool' ? entry.tool_kind
         : entry.type === 'plan' ? 'todo'
           : entry.type === 'ask' ? 'ask' : null
-    if (!kind) continue
+    // A file that could not be changed was not.
+    if (!kind || (entry.type === 'tool' && (kind === 'edit' || kind === 'write') && (entry.state === 'failed' || entry.state === 'denied'))) continue
     if (BY_SUBJECT.has(kind) && entry.type === 'tool') {
       const seen = subjects.get(kind) ?? new Set<string>()
       subjects.set(kind, seen.add(entry.subject || entry.id))
       count.set(kind, seen.size)
-    } else count.set(kind, (count.get(kind) ?? 0) + 1)
+    } else count.set(kind, (count.get(kind) ?? 0) + (kind === 'agent' && entry.type === 'tool' ? Math.max(1, entry.children?.length ?? 0) : 1))
   }
   return [...count].map(([kind, number]) => ({ kind, count: number }))
 }

@@ -45,6 +45,7 @@ from typing import Any
 
 from nekopower.host.journal import kinds
 from nekopower.host.journal.text import head, tail, units
+from nekopower.host.media_artifacts import artifact_id
 
 # How much of a text an entry carries, in UTF-16 code units.
 PREVIEW_UNITS = 4000
@@ -219,6 +220,8 @@ class _Builder:
         # A question the commission stopped waiting on, whose answer is written after that (a report's).
         self.answering: dict[str, Any] | None = None
         self.left_waiting = 0
+        # The row by which the commission last ended.
+        self.over = 0
         self.first: Row | None = None
         # A session of another program was given nothing by the host: each of its turns says what the user said.
         self.briefed = facts.source == "outside"
@@ -232,6 +235,11 @@ class _Builder:
         # Taken up again after it ended, with no turn since: ending again before it gets to work is
         # a turn of its own.
         self.reopened = False
+        # What the user said and it was not told as it ended (``status``), by the entry that shows it: marked so
+        # until the commission goes on, which it is told it with. Of one that is done it stays so.
+        self.unsaid: set[str] = set()
+        # The question an answer is shown with, by what the answer's own entry would be called.
+        self.answers: dict[str, dict[str, Any]] = {}
         # What the user redirected it with: it begins the next turn, and is shown from there on (its
         # runtime may still refuse it, ``_on_error``: what was shown could not be taken back).
         self.redirects: list[Row] = []
@@ -240,6 +248,8 @@ class _Builder:
         self.unclaimed: dict[str, list[tuple[Row, Mapping[str, Any]]]] = {}
         # Of what a turn begins with, which comes first, by the entry's id: they may be at one row.
         self.ranks: dict[str, int] = {}
+        # The last row that was read.
+        self.latest = 0
 
     # -- making entries --------------------------------------------------
 
@@ -257,20 +267,27 @@ class _Builder:
         self.entries.append(entry)
         return entry
 
-    def _brief(self, row: Row, who: str, human: bool, text: str, *, name: str = "") -> dict[str, Any]:
-        values: dict[str, Any] = {"from": who, "human": human, "text": text}
+    def _brief(self, row: Row, who: str, human: bool, text: str, *, name: str = "", id_: str | None = None, **more: Any) -> dict[str, Any]:
+        values: dict[str, Any] = {"from": who, "human": human, "text": text, **more}
         if name:
             values["name"] = name
-        entry = self._entry("brief", row, **values)
+        entry = self._entry("brief", row, id_=id_, **values)
+        if entry["id"] in self.unsaid:
+            entry["unsaid"] = True
         if self.turn is None:
             self.waiting.append(entry)
         return entry
 
     def _given(self, row: Row) -> dict[str, Any]:
-        """The brief that tells what the commission was given, made at ``row``. Once."""
+        """The brief that tells what the commission was given, made at ``row``. Once.
+
+        By the row it was filed with, whichever row it is made at: it is the
+        same one while it waits for its turn and in the turn it begins.
+        """
         self.briefed = True
         who, human = _FROM_SOURCE.get(self.facts.source, ("host", False))
-        return self._brief(row, who, human, self.facts.given, name=self.facts.filed_by)
+        filed = f"{self.facts.id}:{(self.first or row).seq}"
+        return self._brief(row, who, human, self.facts.given, name=self.facts.filed_by, id_=filed, given=True)
 
     def _open_turn(self, row: Row) -> dict[str, Any]:
         if self.turn is not None:
@@ -387,6 +404,7 @@ class _Builder:
     # -- reading rows ----------------------------------------------------
 
     def take(self, row: Row) -> None:
+        self.latest = row.rowid
         if self.first is None:
             self.first = row
         handler = getattr(self, f"_on_{row.type}", None)
@@ -434,12 +452,23 @@ class _Builder:
         human = payload.get("human") is not False
         self._brief(row, "user" if human else "host", human, str(payload.get("text") or ""))
 
+    def _on_taken_back(self, row: Row, payload: Mapping[str, Any]) -> None:
+        # (What was said and taken back is no ``told`` any more: there is nothing of it to begin with.)
+        never = self.unstarted
+        if payload.get("all") is not True or self.turn is not None or never is None or never is not self.last_turn:
+            return
+        # The user took it back before it began: nothing of it is told.
+        self.entries = [entry for entry in self.entries if entry["turn"] not in (None, never["id"])]
+
     def _on_redirected(self, row: Row, payload: Mapping[str, Any]) -> None:
         self.redirects.append(row)
 
-    def _answered_one(self) -> dict[str, Any] | None:
-        """The question an answer that comes now is the answer to: the one asked, or the one just left."""
+    def _answered_one(self, question_id: str = "") -> dict[str, Any] | None:
+        """The question an answer that comes now is the answer to: the one asked, or the one just left; where the answer names another, that one."""
         ask = self.open_ask or self.answering
+        if question_id and (ask is None or ask["question_id"] not in ("", question_id)):
+            # One asked before, whose answer is put on record late: what is asked now waits on.
+            return next((each for each in self.entries if each["type"] == "ask" and each["question_id"] == question_id), None)
         self.open_ask = self.answering = None
         return ask
 
@@ -447,11 +476,15 @@ class _Builder:
         # What the user said, where the row keeps it apart from what its runtime was given (an answer
         # taken up after its session closed is given as the runtime reads answers).
         said = str(payload.get("said") or payload.get("text") or "")
-        ask = self._answered_one()
+        ask = self._answered_one(str(payload.get("_question") or ""))
         if ask is not None:
-            ask["state"] = "answered"
-            ask["answer"] = said
-            _bump(ask, row.rowid)
+            self.answers[f"{self.facts.id}:{row.seq}"] = ask
+            # (Else shown with its question already, as the tool that asked was given it (``tool_answered``): it was
+            # not told after all, and is told the session as the user's words.)
+            if ask.get("answer") is None:
+                ask["state"] = "answered"
+                ask["answer"] = said
+                _bump(ask, row.rowid)
             return
         if payload.get("asked_by_tool") is True:
             # What a copy was answered, put on record to go back with the commission: the question
@@ -494,6 +527,23 @@ class _Builder:
         )
 
     def _on_status(self, row: Row, payload: Mapping[str, Any]) -> None:
+        self._stands(row, payload)
+        untold = payload.get("_untold")
+        unsaid = {f"{self.facts.id}:{seq}" for seq in untold} if isinstance(untold, list) else set()
+        for changed in unsaid ^ self.unsaid:
+            entry = self.answers.get(changed) or next(
+                (each for each in self.entries if each["type"] == "brief" and each["id"] == changed), None
+            )
+            if entry is None:
+                continue
+            if changed in unsaid:
+                entry["unsaid"] = True
+            else:
+                entry.pop("unsaid", None)
+            _bump(entry, row.rowid)
+        self.unsaid = unsaid
+
+    def _stands(self, row: Row, payload: Mapping[str, Any]) -> None:
         became = str(payload.get("to") or "")
         if payload.get("from") == "waiting_user" and became != "waiting_user":
             self.left_waiting = row.rowid
@@ -518,6 +568,8 @@ class _Builder:
                 # (Also after it waited for the user with its run over: a start of its own.)
                 self.reopened = True
             return
+        self._handed_over(row, payload.get("_made") or ())
+        self.over = row.rowid
         reason = str(payload.get("reason") or "") if became in ("failed", "blocked") else None
         if self.turn is not None:
             from nekopower.host.ledger import HOST_ENDED_REASON
@@ -783,6 +835,23 @@ class _Builder:
             artifacts=[],
         )
 
+    def _handed_over(self, row: Row, made: Sequence[Mapping[str, Any]]) -> None:
+        """What was handed over with an end stands with what was said of that end: the last report since the end before it, if any."""
+        told = next((
+            entry for entry in reversed(self.entries)
+            if entry["type"] == "report" and entry["status"] in ("done", "blocked", "failed") and entry["cursor"] > self.over
+        ), None)
+        if not made or told is None:
+            return
+        told["artifacts"] = [
+            {
+                "id": artifact_id(at, item), "name": str(item.get("filename") or "image"),
+                "mime": str(item.get("mime") or ""), "bytes": int(item.get("size_bytes") or 0),
+            }
+            for at, item in enumerate(made)
+        ]
+        _bump(told, row.rowid)
+
     def _on_plan(self, row: Row, payload: Mapping[str, Any]) -> None:
         steps = [
             {
@@ -820,6 +889,11 @@ class _Builder:
             # What it hands back begins the next turn.
             self.waiting.append(entry)
 
+    def _on_retrying(self, row: Row, payload: Mapping[str, Any]) -> None:
+        # How it stands until the next entry of its own: whether it still does is for the page to see.
+        self.reply = None
+        self._entry("retrying", row)
+
     def _on_error(self, row: Row, payload: Mapping[str, Any]) -> None:
         if payload.get("command") == "redirect":
             # It never took that one, and goes on as it was: the one of the number it names, which need
@@ -839,6 +913,9 @@ class _Builder:
         if self.turn is not None and self.ending is not None:
             # Its run never said it ended (the host went away): it ended as the commission did.
             self._close_turn(*self.ending)
+        if not self.briefed and self.first is not None and self.turn is None and self.last_turn is None and self.facts.status not in _ENDED:
+            # It has not begun: what it was given stands before that, as new as anything of it.
+            _bump(self._given(self.first), self.latest)
         if self.open_ask is not None and self.facts.status != "waiting_user" and self.left_waiting:
             self.open_ask["state"] = "withdrawn"
             _bump(self.open_ask, self.left_waiting)
@@ -868,12 +945,16 @@ def outline_of(turn: dict[str, Any], entries: Sequence[dict[str, Any]]) -> dict[
     subjects: set[tuple[str, str]] = set()
     for step in steps:
         kind = step["tool_kind"] if step["type"] == "tool" else "todo" if step["type"] == "plan" else step["type"]
+        if kind in ("edit", "write") and step["state"] in ("failed", "denied"):
+            # Not changed, whatever was tried.
+            continue
         if kind in ("read", "edit", "write"):
             # By what it was done to: one file read twice is read once.
             if (kind, step.get("subject", "")) in subjects:
                 continue
             subjects.add((kind, step.get("subject", "")))
-        counted[kind] = counted.get(kind, 0) + 1
+        # Of a team, every one that was sent.
+        counted[kind] = counted.get(kind, 0) + (max(1, len(step.get("children", ()))) if kind == "agent" else 1)
     files = {item["path"] for entry in entries for item in entry.get("files", ())}
     return {
         "turn": turn["id"],

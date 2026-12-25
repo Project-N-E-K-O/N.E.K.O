@@ -174,10 +174,10 @@ import {
   confirmManualTakeover,
 } from '@/utils/confirmBuiltinOverride'
 import {
-  extractRepoPluginId,
   localPluginIdentityKeys,
   marketIdentityKeys,
   marketLocalIdentityKeys,
+  resolveExpectedTomlId,
 } from '@/utils/marketPluginIdentity'
 
 interface Props {
@@ -355,6 +355,7 @@ async function runInstallTask(taskIdValue: string, context: MarketInstallContext
     ElMessage.warning(t(outcome.errorKey))
   } else {
     ElMessage.error(t(outcome.errorKey || 'market.installFailed'))
+    if (outcome.errorCode === 'plugin_upgrade_plan_changed') await yankSweep().catch(() => undefined)
   }
   return outcome.ok
 }
@@ -409,10 +410,6 @@ const yankCache = new Map<
   { fetchedAt: number; yankedVersions: Set<string> }
 >()
 const YANK_TTL_MS = 5 * 60 * 1000
-
-function resolveExpectedTomlId(plugin: Pick<MarketPlugin, 'slug' | 'github_repo'>): string | null {
-  return extractRepoPluginId(plugin.github_repo) || plugin.slug || null
-}
 
 // ─── 本地插件对比：slug / repo plugin_id / lock 三路配对 ───────────
 const localPluginKeys = computed(() => localPluginIdentityKeys(pluginStore.pluginSummariesWithStatus))
@@ -860,6 +857,9 @@ async function handleUpgrade(plugin: MarketWorkbenchItem) {
       if (action.kind === 'blocked') ElMessage.error(t('market.autoUpgradeBlocked'))
       return
     }
+    // Capture the same record the card displayed, before any asynchronous lookup.
+    const installedId = getInstalledState(plugin)?.plugin_id
+    const context = marketInstallContext(plugin, action.kind)
     const payload = await resolveInstallPayload(plugin)
     if (!payload) {
       ElMessage.warning(t('market.noDownloadUrl'))
@@ -887,8 +887,8 @@ async function handleUpgrade(plugin: MarketWorkbenchItem) {
       version: payload.version,
       channel: payload.channel,
       published_at: payload.published_at,
-      // v2 (Option C): 升级路径同样透传 slug 做身份对账
-      expected_plugin_toml_id: resolveExpectedTomlId(plugin),
+      expected_plugin_toml_id: resolveExpectedTomlId(plugin, installedId),
+      ...(action.effectiveSource === 'market' ? { expected_current_version: action.currentVersion } : {}),
       mode: action.kind,
       on_conflict: 'fail',
     }
@@ -962,20 +962,18 @@ async function handleUpgrade(plugin: MarketWorkbenchItem) {
     if (res.ok) {
       const data = await res.json()
       if (data.task_id) {
-        await runInstallTask(data.task_id, marketInstallContext(plugin, action.kind))
+        await runInstallTask(data.task_id, context)
       } else {
         ElMessage.success(t('market.upgradeSuccess', { name: plugin.name }))
         await pluginStore.syncRegistryAndFetchSummaries().catch(() => undefined)
         await yankSweep().catch(() => undefined)
       }
-    } else if (res.status === 400) {
-      const err = await res.json().catch(() => ({}))
-      ElMessage.error(await resolveApiErrorMessage(err))
     } else if (res.status === 403) {
       ElMessage.warning(t('market.pairRequired'))
     } else {
       const err = await res.json().catch(() => ({}))
       ElMessage.error(await resolveApiErrorMessage(err))
+      if (readErrorCode(err) === 'plugin_upgrade_plan_changed') await yankSweep().catch(() => undefined)
     }
   } catch {
     ElMessage.error(t('market.installFailed'))

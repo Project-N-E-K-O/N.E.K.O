@@ -25,22 +25,44 @@ export interface KindAccount {
 
 /** It was full again since it was read: what was read then is no longer so. */
 const isOver = (at: number | null) => at !== null && at <= Date.now() / 1000
-export const metersOf = (each: KindAccount): Meter[] => (each.quota?.pools ?? []).flatMap((pool) => pool.meters).filter((meter) => meter.used_percent !== null && !isOver(meter.resets_at))
-export const leftIn = (meter: Meter) => Math.max(0, Math.round(100 - meter.used_percent!))
+type Quota = Pick<KindAccount, 'quota'>
+/** What pays for the work once the plan is used up, as Codex and Claude Code call it: no part of the plan, and of no use where it is not there. */
+const BESIDE = new Set(['credits', 'extra_usage'])
+/** What the two of them call the plan itself. */
+const PLAN = new Set(['plan', 'codex'])
+/** What Claude Code counts for one family of its models only. It may tell of that before it tells of the plan: until then nothing is known of that. */
+const isOfSome = (pool: string) => pool.startsWith('seven_day_')
+/** The plan itself, which everything it does counts by. There may be others: Claude Code has one of its own for some models, and whichever was told of first stands first. */
+const planOf = (each: Quota) => each.quota?.pools.find((pool) => PLAN.has(pool.id)) ?? each.quota?.pools.find((pool) => !BESIDE.has(pool.id) && !isOfSome(pool.id)) ?? null
+/** Something pays for more, once the plan is used up. */
+export const paysBeside = (each: Quota) => (each.quota?.pools ?? []).some((pool) => BESIDE.has(pool.id) && pool.state === 'available')
+/** `of`: what it is a meter of, where that is not the plan itself. */
+export type OfMeter = Meter & { of: string }
+export const metersOf = (each: Quota): OfMeter[] => (each.quota?.pools ?? []).flatMap((pool) => pool.meters.map((meter) => ({ ...meter, of: pool === planOf(each) ? '' : pool.label || pool.id }))).filter((meter) => meter.used_percent !== null && !isOver(meter.resets_at))
+const planMeters = (each: Quota) => metersOf(each).filter((meter) => !meter.of)
+/** In whole hundredths; none is left only where none is. */
+export const leftIn = (meter: Meter) => Math.max(meter.used_percent! < 100 ? 1 : 0, Math.round(100 - meter.used_percent!))
+/** Drawn as running out. Codex says nothing of that, and tells only how much was used. */
+export const isNearly = (meter: Meter) => meter.status === 'warning' || meter.status === 'exceeded' || meter.used_percent! >= 80
 /** How long a window is, in hours: the longest one is what an account is compared by. */
 export function hoursOf(window: string | null): number {
   const [, amount, unit] = /^P(?:T(?=\d+H))?(\d+)([HDWM])$/.exec(window ?? '') ?? []
   return amount ? Number(amount) * { H: 1, D: 24, W: 168, M: 720 }[unit as 'H'] : 0
 }
-export const mainMeter = (each: KindAccount): Meter | null => [...metersOf(each)].sort((a, b) => hoursOf(b.window) - hoursOf(a.window))[0] ?? null
+/** The one of the plan that runs out first. */
+export const tightest = (each: Quota): Meter | null => [...planMeters(each)].sort((a, b) => b.used_percent! - a.used_percent!)[0] ?? null
+/** So little is left of it that it is spoken of. What is full again within hours is not: that would be said over and over. */
+export const lowMeter = (each: Quota): Meter | null => planMeters(each).filter((meter) => meter.used_percent! >= 90 && (!meter.window || hoursOf(meter.window) >= 24)).sort((a, b) => b.used_percent! - a.used_percent!)[0] ?? null
+export const mainMeter = (each: KindAccount): Meter | null => [...planMeters(each)].sort((a, b) => hoursOf(b.window) - hoursOf(a.window))[0] ?? null
 /** Used up: when it is full again, where that was said, and from when on it is not held against it in any case; null where it is not. */
 function spentOf(each: KindAccount): { at: number | null; latest: number } | null {
-  const pools = each.quota?.pools ?? []
-  if (!pools.length || !pools.every((pool) => pool.state === 'exhausted')) return null
-  const full = pools.flatMap((pool) => pool.meters).filter((meter) => meter.status === 'exceeded' || (meter.used_percent ?? 0) >= 100).map((meter) => meter.resets_at)
+  // The plan is, and nothing pays for more. What is left for some models only does not keep it at work.
+  const plan = planOf(each)
+  if (plan?.state !== 'exhausted' || paysBeside(each)) return null
+  const full = plan.meters.filter((meter) => meter.status === 'exceeded' || (meter.used_percent ?? 0) >= 100).map((meter) => meter.resets_at)
   const at = full.length && full.every((each) => each !== null) ? Math.max(...(full as number[])) : null
   // Where that was not said: a whole window later it is full again, whenever that began; without one, it is not held against it for longer than a day.
-  const latest = at ?? each.quota!.read_at + (Math.max(0, ...pools.flatMap((pool) => pool.meters).map((meter) => hoursOf(meter.window))) || 24) * 3600
+  const latest = at ?? each.quota!.read_at + (Math.max(0, ...plan.meters.map((meter) => hoursOf(meter.window))) || 24) * 3600
   return { at, latest }
 }
 /** Used up, until then; null where it is not. What is running low is for its maker to say, never for us to reckon. */
@@ -75,7 +97,8 @@ export function backWords(at: number, { n }: Pick<Words, 'n'>, now = Date.now() 
   const hours = Math.max(1, Math.round((at - now) / 3600))
   return hours < 48 ? n('kinds.account.inHours', hours) : n('kinds.account.inDays', Math.round(hours / 24))
 }
-export function windowWords(meter: Meter, { n }: Pick<Words, 'n'>): string {
+export function windowWords(meter: Meter & { of?: string }, { n }: Pick<Words, 'n'>): string {
+  if (meter.of) return meter.of
   const hours = hoursOf(meter.window)
   return !hours ? meter.label : hours < 24 ? n('kinds.account.windowHours', hours) : n('kinds.account.windowDays', Math.round(hours / 24))
 }

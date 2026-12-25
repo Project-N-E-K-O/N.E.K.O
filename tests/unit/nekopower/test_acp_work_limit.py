@@ -30,6 +30,7 @@ from tests.unit.nekopower.host_fakes import (
     make_host,
     outbox,
     scripted_runtime,
+    untold,
     wait_status,
     wait_until,
 )
@@ -272,7 +273,7 @@ async def test_an_agent_that_goes_while_the_user_is_asked_for_more_leaves_no_que
     await let_go(host)
 
 
-def _fake_kind(tmp_path: Path, monkeypatch: Any, **env: str) -> Path:
+def _fake_kind(tmp_path: Path, monkeypatch: Any, *, says_retrying: tuple[str, ...] = (), **env: str) -> Path:
     """A kind of the catalog whose program is the fake agent, its sessions taken up again; returns where it records."""
     import os
     import sys
@@ -292,7 +293,7 @@ def _fake_kind(tmp_path: Path, monkeypatch: Any, **env: str) -> Path:
         def launch(self) -> Any:
             return AcpLaunch(argv=(sys.executable, str(fake)), env={"FAKE_ACP_HOME": str(home), **env})
 
-    kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-acp",)), usage="none", resume=True)
+    kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-acp",)), usage="none", resume=True, says_retrying=says_retrying)
     driver = FakeKind(kind, environment={**os.environ, "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"})
     shipped = runtime_drivers.shipped_drivers
     monkeypatch.setattr(runtime_drivers, "shipped_drivers", lambda *args, **more: (*shipped(*args, **more), driver))
@@ -337,6 +338,85 @@ def _prompts(home: Path) -> list[str]:
     if not record.exists():
         return []
     return [entry["text"] for entry in map(json.loads, record.read_text(encoding="utf-8").splitlines()) if entry["kind"] == "session/prompt"]
+
+
+async def _rows_written(host: Any, commission_id: str, kind: str) -> int:
+    return await host.ledger.run(
+        lambda conn: conn.execute("SELECT COUNT(*) FROM events WHERE commission_id = ? AND type = ?", (commission_id, kind)).fetchone()[0]
+    )
+
+
+async def test_a_page_is_told_that_the_agent_tries_again_and_nobody_else(hosts, tmp_path, monkeypatch) -> None:
+    """As Codex offline: tries of its own from the first request on, for minutes; then it fails."""
+    go_on = tmp_path / "go-on"
+    home = _fake_kind(
+        tmp_path, monkeypatch, says_retrying=("codex", "error", "willRetry"),
+        FAKE_ACP_STEPS=json.dumps(["offline 4", "say another way", "offline 5", f"until {go_on}", "fail offline"]),
+    )
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.set_default_runtime("fake")
+    commission_id = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+
+    async def tries_again_twice() -> bool:
+        return await _rows_written(host, commission_id, "retrying") == 2
+
+    await wait_until(tries_again_twice, timeout=20, what="the agent trying again after it said something")
+    await host.task_agents.settle()
+    session_id = host.task_agents._sessions[commission_id].session_id
+    page = await host.journal.page(session_id, before=None, limit=80)
+    # The turn began with it, with what the agent was given; the last of it is how it stands now.
+    assert [entry["type"] for entry in page["entries"]] == ["turn", "brief", "retrying", "reply", "retrying"]
+    assert page["entries"][0]["end"] is None
+    # Nine tries, two rows. None of them is among what a model may be given of the commission.
+    assert "retrying" not in {event.type for event in await host.ledger.events(commission_id)}
+    assert (await host.ledger.get(commission_id)).status == "working"
+    go_on.touch()
+    await wait_status(host, commission_id, "failed", timeout=30)
+    await let_go(host)
+    after = await host.journal.page(session_id, before=None, limit=80)
+    assert [entry["end"] for entry in after["entries"] if entry["type"] == "turn"] == ["failed"]
+    assert await _rows_written(host, commission_id, "turn_start") == 1 and len(_prompts(home)) == 1
+
+
+async def test_a_commission_whose_agent_only_tried_again_is_given_in_full_when_taken_up_again(hosts, tmp_path, monkeypatch) -> None:
+    """That it cannot reach its service is no sign that it has what it was sent."""
+    home = _fake_kind(
+        tmp_path, monkeypatch, says_retrying=("codex", "error", "willRetry"), FAKE_ACP_STEPS=json.dumps(["offline 3", "fail offline"]),
+    )
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.set_default_runtime("fake")
+    commission_id = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    await wait_status(host, commission_id, "failed", timeout=30)
+    await let_go(host)
+    assert await host.tell(commission_id, "go on")
+
+    async def sent_again() -> bool:
+        return len(_prompts(home)) == 2
+
+    await wait_until(sent_again, timeout=30, what="the commission being sent again")
+    assert all("fix the header of the shop site" in text for text in _prompts(home))
+    await wait_status(host, commission_id, "failed", timeout=30)
+    await let_go(host)
+
+
+async def test_what_was_begun_before_the_agent_tries_again_is_over_with_it(hosts, tmp_path) -> None:
+    host, commission_id, session_id, release = await _at_work(hosts, tmp_path)
+    manager = host.task_agents
+    for seq, event in enumerate((
+        {"type": "thinking", "delta": "hm"}, {"type": "retrying"}, {"type": "thinking", "delta": "so"}, {"type": "retrying"},
+        {"type": "text", "delta": "Half a sen"}, {"type": "retrying"}, {"type": "text", "delta": "A whole one."},
+    )):
+        manager._on_runtime_event({**event, "session_id": session_id, "seq": 100 + seq})
+    await manager.settle()
+    page = await host.journal.page(session_id, before=None, limit=80)
+    # Whatever it does next stands after it: that is how a page knows that it got through.
+    assert [entry["type"] for entry in page["entries"]] == [
+        "turn", "brief", "thinking", "retrying", "thinking", "retrying", "reply", "retrying", "reply",
+    ]
+    assert [entry["text"] for entry in page["entries"] if entry["type"] in ("thinking", "reply")][:3] == ["hm", "so", "Half a sen"]
+    release.set()
+    await wait_status(host, commission_id, "done")
+    await let_go(host)
 
 
 async def test_a_commission_the_agent_was_never_given_is_given_in_full_when_taken_up_again(hosts, tmp_path, monkeypatch) -> None:
@@ -520,14 +600,16 @@ async def test_what_the_user_adds_and_a_run_that_fails_did_not_take_is_told_with
     # Its opening taken, what came after it not (the run counts what it was given, taken or not).
     assert ends == [(1 if late else 2, 2)]
     events = [event.type for event in await host.ledger.events(commission_id)]
-    assert ("opened" in events, said, manager._carried.get(commission_id)) == (True, ["run"], ["keep the photos"]), events
+    assert ("opened" in events, said) == (True, ["run"]), events
+    # (Come in after the run was over, it may be in the conversation by now, and is not told again then.)
+    assert untold(manager, commission_id) == ["keep the photos"] or (late and untold(manager, commission_id) == [])
     await wait_until(lambda: not host.task_agents.running, what="the session being released")
 
     llm.turns.clear()
     assert await host.tell(commission_id, "go on")
     await wait_status(host, commission_id, "done", timeout=30)
     asked = json.dumps(llm.requests[-1], default=str)
-    # (Come in after the run was over, it may have got into the conversation as the session was being closed.)
+    # (And it may have got there as the session was being closed, with nobody left to hear of it.)
     times = asked.count("keep the photos")
     assert asked.count(f"Commission {commission_id}") == 1 and (1 <= times <= 2 if late else times == 1), asked
     assert asked.rindex("keep the photos") < asked.rindex("go on")
@@ -717,7 +799,7 @@ async def test_what_the_agent_had_begun_to_act_on_as_it_failed_is_not_told_again
     assert await host.tell(commission_id, f"mail it to Ann\n!update {call}\n{goes}")
     let_it.touch()
     await _failed_and_let_go(host, commission_id)
-    assert len(_prompts(home)) == 2 and host.task_agents._carried == {}
+    assert len(_prompts(home)) == 2 and untold(host, commission_id) == []
 
     assert await host.tell(commission_id, "go on")
     await wait_status(host, commission_id, "done", timeout=30)
@@ -932,7 +1014,7 @@ async def test_what_the_user_adds_to_a_commission_they_then_stop_is_not_kept(hos
     await host.abort(commission_id)
     await wait_status(host, commission_id, "cancelled", timeout=30)
     await wait_until(lambda: not host.task_agents.running, what="the session being released")
-    assert (host.task_agents._carried, host.task_agents._notes) == ({}, {})
+    assert untold(host, commission_id) == []
     await let_go(host)
 
 
@@ -1150,7 +1232,7 @@ async def test_an_answer_the_user_gave_is_acted_on_and_not_stopped_over(hosts, t
     await wait_until(lambda: session.run_ended, what="the run that asked being over")
     session.run_ended = False
     assert await host.answer(commission_id, "blue")
-    assert session.held_answer == "blue"
+    assert untold(host, commission_id) == ["blue"]
     told = {"work": {"refused_turns": 3, "inputs": session.sent}}
     assert await host.task_agents._cb_budget(session.session_id, told) == {"stop": True}
     await wait_status(host, commission_id, "done", timeout=30)
@@ -1177,7 +1259,7 @@ async def test_a_question_of_one_that_is_stopped_takes_no_answer_that_would_be_l
     told = {"work": {"refused_turns": 3, "inputs": session.sent}}
     assert await manager._cb_budget(session.session_id, told) == {"stop": True}
     # Not taken: whoever gave it is told so, and says it to the commission instead.
-    assert taken == [False] and session.held_answer is None
+    assert taken == [False] and untold(host, commission_id) == []
     await wait_status(host, commission_id, "blocked")
     await let_go(host)
 

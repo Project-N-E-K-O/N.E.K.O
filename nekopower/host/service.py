@@ -126,6 +126,7 @@ from nekopower.host.tree_work import PRRepairGuard
 from nekopower.host.usage_limit import UsageLimitStore
 from nekopower.host.work_limit import WorkLimitStore, view as work_limit_view
 from nekopower.host.wakes import SessionWakes
+from nekopower.runtime.reported import after, kept_of
 
 logger = logging.getLogger(__name__)
 _PR_WORKTREE_SHUTDOWN_WAIT_SECONDS = 5.0
@@ -546,6 +547,8 @@ class NekoPowerHost:
 
         if commission.delivery == "silent":
             return None
+        # What it had reported done by then, and nobody was told (``commissions.reported``).
+        before = after(kept_of(commission.reported), "")["text"]
         llm_text = _texts(HOST_RESTART_FAILED_TEXT, commission.lang or "en")
         shown = TASK_AGENT_FAILED_FALLBACK_EN["hostRestart"]
         ui_notice = {
@@ -554,10 +557,12 @@ class NekoPowerHost:
                     "key": "agent.hudNotice.taskFailed.hostRestart",
                     "fallback": shown,
                 }
-            ]
+            ],
+            **({"prefix_text": before, "joiner": "\n\n"} if before else {}),
         }
         return self.reporter.task_result_report(
             commission,
+            before=before,
             channel=CHANNEL_PLUGIN if commission.route == "plugin" else CHANNEL_TASK_AGENT,
             success=False,
             summary=llm_text,
@@ -835,6 +840,15 @@ class NekoPowerHost:
         self._first_use()
         return await self.brain.tell(commission_id, text, **seen)
 
+    async def take_back(self, commission_id: str, seq: int) -> bool:
+        """Take back a sentence the user said to a commission that has not begun (``SteeringMixin.take_back``)."""
+        self._first_use()
+        return await self.task_agents.take_back(commission_id, seq)
+
+    async def was_taken_back(self, commission_id: str) -> None:
+        """Put on record that the user took back a commission, which is stopped: of one that never began, its journal shows nothing."""
+        await self.ledger.append_event(commission_id, "taken_back", {"all": True})
+
     async def run_of(self, commission_id: str) -> int | None:
         """Return which run of a commission is the one under way, or the last (``Ledger.run_of``); None for none on record."""
         return await self.ledger.run_of(commission_id)
@@ -1079,7 +1093,10 @@ class NekoPowerHost:
                 from nekopower.host.journal.stream import Hub
 
                 self._first_use()
-                hub = Hub(self.ledger, self.journal, lambda ids: listing.rows(self, ids), self._question_of)
+                hub = Hub(
+                    self.ledger, self.journal, lambda ids: listing.rows(self, ids), self._question_of, self.reporter.nobody_sees
+                )
+                self.reporter.seen = hub.seen
                 await hub.start()
                 self._journal_hub = hub
                 self.task_agents.journal_hub = hub
@@ -1826,6 +1843,23 @@ class NekoPowerHost:
             return [dict(item) for item in archive.artifacts if isinstance(item, dict)]
         return await self.ledger.get_commission_outbox_artifacts(commission_id)
 
+    async def _handed_over_before(self, commission_id: str, artifact_id: str) -> list[dict[str, Any]]:
+        """Return what a commission handed over by that id with any of its ends, as it was put on record then, the latest first."""
+
+        def work(conn: Any) -> list[dict[str, Any]]:
+            found = []
+            for (made,) in conn.execute(
+                "SELECT json_extract(payload, '$._made') FROM events WHERE commission_id = ? AND type = 'status' "
+                "AND json_valid(payload) AND json_extract(payload, '$._made') IS NOT NULL ORDER BY seq DESC",
+                (commission_id,),
+            ):
+                for at, item in enumerate(json.loads(made)):
+                    if isinstance(item, dict) and self._artifact_id_for(at, item) == artifact_id:
+                        found.append(item)
+            return found
+
+        return await self.ledger.run(work)
+
     def _commission_artifact_roots_sync(self, commission: Commission, session: Any | None) -> list[Path]:
         """Build explicit approved filesystem roots for reading a commission's media artifacts."""
         roots: list[Path] = []
@@ -1855,12 +1889,35 @@ class NekoPowerHost:
                 logger.debug("commission %s: skipping derived artifact roots due to invalid path segments", commission.id)
         return roots
 
+    async def _commission_artifact_roots(self, commission: Commission) -> list[Path]:
+        """``_commission_artifact_roots_sync``, with where the sessions it was with before put what they hand over."""
+
+        def before(conn: Any) -> list[str]:
+            return [str(was) for (was,) in conn.execute(
+                "SELECT DISTINCT json_extract(payload, '$.from') FROM events WHERE commission_id = ? "
+                "AND type = 'moved_to_session' AND json_valid(payload)", (commission.id,),
+            )]
+
+        session = await self.ledger.get_session(commission.session_id) if commission.session_id else None
+        earlier = [await self.ledger.get_session(was) for was in await self.ledger.run(before)]
+
+        def work() -> list[Path]:
+            roots = self._commission_artifact_roots_sync(commission, session)
+            for kept in earlier:
+                # One whose directory cannot be told has none to read from.
+                with contextlib.suppress(OSError, ValueError):
+                    if kept is not None:
+                        roots.append(Path(self.task_agents.session_dir_of(kept)) / "outputs")
+            return roots
+
+        return await asyncio.to_thread(work)
+
     @staticmethod
     def _artifact_id_for(index: int, entry: dict[str, Any]) -> str:
-        """Build a deterministic URL-safe artifact id for one validated artifact entry."""
-        raw_sha = str(entry.get("sha256") or "").strip().lower()
-        suffix = raw_sha[:16] if len(raw_sha) >= 16 and all(ch in "0123456789abcdef" for ch in raw_sha[:16]) else "item"
-        return f"a{index}-{suffix}"
+        """``media_artifacts.artifact_id``."""
+        from nekopower.host.media_artifacts import artifact_id
+
+        return artifact_id(index, entry)
 
     async def commission_detail(self, commission_id: str) -> dict[str, Any] | None:
         """Return full read-only detail for one commission, including archived full_result."""
@@ -1922,6 +1979,13 @@ class NekoPowerHost:
                 "allowed": commission.usage_allowed,
             },
             "ask": page_question(pending_question, commission.lang or "en") if pending_question is not None else None,
+            # What the user said to it and its task agent was not told, of one that is over or stuck: told as that
+            # goes on, or (done) not any more.
+            "untold": [
+                # (An answer in the user's words, and not as the task agent would be told it.)
+                {"text": ((row.more.get("raw") or {}).get("shown") or {}).get("said") or row.text, "said_at": row.created_at}
+                for row in await self.ledger.to_tell_unsaid(commission_id)
+            ],
             "has_plan": has_plan,
             "has_diff": has_diff,
             "landed_files": landed_files,
@@ -2098,9 +2162,14 @@ class NekoPowerHost:
         return {"available": False, "content": "", "truncated": False, "approved_at": None}
 
     async def commission_artifacts(self, commission_id: str) -> dict[str, Any] | None:
-        """Return validated media artifact metadata list for ``commission_id`` with explicit ``allowed_roots``."""
+        """Return what ``commission_id`` handed over last, and whether each of it can still be had.
+
+        An image is read for that. A file may be large, and this is asked for
+        time and again: of one, only whether it is there, and as large as it was.
+        """
         from urllib.parse import quote
 
+        from nekopower.host import handed_files
         from nekopower.host.media_artifacts import aread_validated_media_artifact
 
         commission = await self.ledger.get(commission_id)
@@ -2110,13 +2179,14 @@ class NekoPowerHost:
         entries = await self._commission_artifact_entries(commission_id, archive)
         if not entries:
             return {"items": []}
-        session = await self.ledger.get_session(commission.session_id) if commission.session_id else None
-        allowed_roots = await asyncio.to_thread(self._commission_artifact_roots_sync, commission, session)
+        allowed_roots = await self._commission_artifact_roots(commission)
         items: list[dict[str, Any]] = []
         for idx, entry in enumerate(entries):
             artifact_id = self._artifact_id_for(idx, entry)
-            loaded = await aread_validated_media_artifact(entry, allowed_roots=allowed_roots)
-            exists = loaded is not None
+            if handed_files.is_file_entry(entry):
+                exists = await asyncio.to_thread(handed_files.file_stands, entry, allowed_roots)
+            else:
+                exists = await aread_validated_media_artifact(entry, allowed_roots=allowed_roots) is not None
             items.append(
                 {
                     "artifact_id": artifact_id,
@@ -2127,41 +2197,107 @@ class NekoPowerHost:
                     "width": int(entry.get("width") or 0) or None,
                     "height": int(entry.get("height") or 0) or None,
                     "exists": exists,
+                    # (Of any other file there is no content to ask for: ``commission_artifact_view``.)
                     "preview_url": (
                         f"/console/commissions/{quote(commission.id, safe='')}"
                         f"/artifacts/{quote(artifact_id, safe='')}/content"
-                    ),
+                    ) if not handed_files.is_file_entry(entry) or entry.get("mime") == handed_files.PDF_MIME else None,
                 }
             )
         return {"items": items}
 
+    async def _artifact_candidates(
+        self, commission_id: str, artifact_id: str
+    ) -> tuple[list[dict[str, Any]], list[Path]]:
+        """Return what a commission handed over by that id, the latest first, and the directories it may be read from.
+
+        The journal shows a thing with the end it came with, whatever was
+        handed over since. The same one may have been handed over twice, from
+        two places: whichever is there still will do.
+        """
+        commission = await self.ledger.get(commission_id)
+        if commission is None:
+            return [], []
+        archive = await self.ledger.get_commission_archive(commission_id)
+        entries = await self._commission_artifact_entries(commission_id, archive)
+        matched = [entry for at, entry in enumerate(entries) if self._artifact_id_for(at, entry) == artifact_id]
+        matched += await self._handed_over_before(commission_id, artifact_id)
+        # The last of them is on record twice, and one file may have been handed over time and again: it is looked at once.
+        each: dict[tuple[Any, Any], dict[str, Any]] = {}
+        for entry in matched:
+            each.setdefault((entry.get("path"), entry.get("sha256")), entry)
+        return list(each.values()), await self._commission_artifact_roots(commission) if each else []
+
     async def commission_artifact_content(
         self, commission_id: str, artifact_id: str
     ) -> tuple[bytes, str, str] | None:
-        """Read and re-validate one media artifact's bytes strictly inside explicit ``allowed_roots``."""
+        """Read and re-validate one image or PDF a commission handed over, strictly inside its own directories.
+
+        Of any other file a page has ``commission_artifact_view``, and never the file.
+        """
+        from nekopower.host import handed_files
         from nekopower.host.media_artifacts import SUPPORTED_MEDIA_MIMES, aread_validated_media_artifact
 
-        commission = await self.ledger.get(commission_id)
-        if commission is None:
-            return None
-        archive = await self.ledger.get_commission_archive(commission_id)
-        entries = await self._commission_artifact_entries(commission_id, archive)
-        matched: dict[str, Any] | None = None
-        for idx, entry in enumerate(entries):
-            if self._artifact_id_for(idx, entry) == artifact_id:
-                matched = entry
-                break
-        if matched is None:
-            return None
-        session = await self.ledger.get_session(commission.session_id) if commission.session_id else None
-        allowed_roots = await asyncio.to_thread(self._commission_artifact_roots_sync, commission, session)
-        loaded = await aread_validated_media_artifact(matched, allowed_roots=allowed_roots)
-        if loaded is None:
-            return None
-        data, artifact = loaded
-        if artifact.mime not in SUPPORTED_MEDIA_MIMES:
-            return None
-        return data, artifact.mime, artifact.filename
+        matched, roots = await self._artifact_candidates(commission_id, artifact_id)
+        for entry in matched:
+            if handed_files.is_file_entry(entry):
+                if entry.get("mime") != handed_files.PDF_MIME:
+                    continue
+                read = await asyncio.to_thread(handed_files.read_handed_file, entry, allowed_roots=roots)
+                if not isinstance(read, str) and read[1] == "pdf":
+                    return read[0], handed_files.PDF_MIME, str(entry.get("filename") or "")
+                continue
+            loaded = await aread_validated_media_artifact(entry, allowed_roots=roots)
+            if loaded is not None and loaded[1].mime in SUPPORTED_MEDIA_MIMES:
+                data, artifact = loaded
+                return data, artifact.mime, artifact.filename
+        return None
+
+    async def commission_artifact_view(self, commission_id: str, artifact_id: str) -> dict[str, Any] | None:
+        """Return what a page shows of a file a commission handed over (``handed_files.view_of``); None for no such file.
+
+        Of one that is not there any more, or is another one by now, ``{"kind":
+        "closed", "why": "gone" | "changed"}``; of several, that one is there still
+        goes before that another is not.
+        """
+        from nekopower.host import handed_files
+        from nekopower.host.media_artifacts import aread_validated_media_artifact
+
+        def look(entry: dict[str, Any]) -> dict[str, Any] | str:
+            read = handed_files.read_handed_file(entry, allowed_roots=roots)
+            return read if isinstance(read, str) else handed_files.view_of(str(entry.get("filename") or ""), *read)
+
+        matched, roots = await self._artifact_candidates(commission_id, artifact_id)
+        whys: set[str] = set()
+        for entry in matched:
+            if not handed_files.is_file_entry(entry):
+                # An image is asked for this way where it could not be fetched as one.
+                if await aread_validated_media_artifact(entry, allowed_roots=roots) is not None:
+                    return {"kind": "picture"}
+                whys.add("gone")
+                continue
+            found = await asyncio.to_thread(look, entry)
+            if not isinstance(found, str):
+                return found
+            whys.add(found)
+        return {"kind": "closed", "why": "changed" if "changed" in whys else "gone"} if whys else None
+
+    async def commission_artifact_folder(self, commission_id: str, artifact_id: str) -> Path | None:
+        """Return the directory something a commission handed over lies in, or None where it is not there any more.
+
+        Of several places, the one that what is shown of it comes from; of a
+        file that was changed everywhere, the last one.
+        """
+        from nekopower.host import handed_files
+
+        matched, roots = await self._artifact_candidates(commission_id, artifact_id)
+        changed: Path | None = None
+        for entry in matched:
+            folder, stands = await asyncio.to_thread(handed_files.folder_of, entry, roots)
+            if stands:
+                return folder
+            changed = changed or folder
+        return changed
 
     async def mcp_tools(self) -> dict[str, Any]:
         """Return the MCP tools there are by server, with how each server is set, for a page that shows them.
@@ -3640,6 +3776,8 @@ class NekoPowerHost:
 
     def places(self) -> list[dict[str, Any]]:
         """Return where the host keeps what, for showing it: ``key`` and ``path``, in the order shown."""
+        from nekopower.acp.account_book import STAYED
+
         root = self.paths.root()
         return [
             {"key": "task_agents", "path": str(root / "task_agents")},
@@ -3648,6 +3786,8 @@ class NekoPowerHost:
             {"key": "browser_profile", "path": str(root / "browser_profile")},
             {"key": "browser_headless_profile", "path": str(root / "browser_headless_profile")},
             {"key": "worktrees", "path": str(self.paths.worktrees_dir())},
+            # What was put aside for accounts that are removed: the host never removes it, so the user is to find it.
+            {"key": "account_backups", "path": str(self.paths.familiar_accounts() / STAYED)},
         ]
 
     # -- disk space management --------------------------------------------

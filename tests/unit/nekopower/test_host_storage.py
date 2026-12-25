@@ -1483,6 +1483,13 @@ async def test_round5_project_enum_error_grandchild_fork_and_unclassified_files(
         view_other = await host.storage_overview()
         other_cat = next(c for c in view_other["categories"] if c["key"] == "other")
         assert other_cat["bytes"] - before_other == 333
+        # So is what was put aside for an account that was removed, which has a line of its own among the places.
+        kept = host.paths.familiar_accounts() / "before-sharing" / "acc_1" / "projects.before-sharing"
+        kept.mkdir(parents=True)
+        (kept / "one.jsonl").write_bytes(b"z" * 77)
+        view_kept = await host.storage_overview()
+        assert next(c for c in view_kept["categories"] if c["key"] == "other")["bytes"] - other_cat["bytes"] == 77
+        assert next(p for p in view_kept["places"] if p["key"] == "account_backups")["bytes"] == 77
 
         # 4. Ledger sessions_by_forked_from index prevents full table SCAN on forks_of queries.
         plan = await host.ledger.run(

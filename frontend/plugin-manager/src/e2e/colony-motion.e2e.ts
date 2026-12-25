@@ -235,6 +235,31 @@ test('all professions and shadows retain registered costumes and readable poses 
     }
 })
 
+test('everyone asleep breathes deep enough to be seen, and stands still with reduced motion', async ({ page }) => {
+  const data = await fixture(page)
+  data.state = 'asleep'
+  await page.setViewportSize({ width: 1660, height: 1140 })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await colonyReady(page)
+  await expect(page.locator('.sprite[data-state="sleeping"]')).toHaveCount(14)
+  /** How far the head, the bubble and each z go within one breath, in shares of the familiar's size: set to each moment, not watched. */
+  const reach = () => page.locator('.cc-cat').evaluateAll((cats) => cats.map((cat) => {
+    const all = cat.querySelector('.sprite')!.getAnimations({ subtree: true })
+    for (const each of all) each.pause()
+    const seen = ['[data-layer="base"]', '.mark.sleeping > img', '.z-1 > img', '.z-2 > img', '.z-3 > img'].map((one) => cat.querySelector(one)!)
+    const spans = seen.map(() => [Infinity, -Infinity])
+    for (let at = 0; at <= 4800; at += 100) {
+      for (const each of all) each.currentTime = at
+      seen.forEach((el, i) => { const { top } = el.getBoundingClientRect(); spans[i] = [Math.min(spans[i]![0]!, top), Math.max(spans[i]![1]!, top)] })
+    }
+    return spans.map(([from, to]) => (to! - from!) / cat.getBoundingClientRect().height)
+  }))
+  // 4% of a familiar 72 px large (as large as they are where two dozen stand) is about 3 px: less is not seen as moving.
+  for (const each of await reach()) for (const span of each) expect(span).toBeGreaterThan(0.04)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  for (const each of await reach()) for (const span of each) expect(span).toBe(0)
+})
+
 test('real pointer drags restore every profession and shadow, including an updated state while held', async ({
   page,
 }, info) => {
@@ -259,7 +284,9 @@ test('real pointer drags restore every profession and shadow, including an updat
         const { x, y } = await bodyPoint(page, id)
         await page.mouse.move(x, y)
         await page.mouse.down()
-        await page.mouse.move(x + 16, y + 8, { steps: 4 })
+        // Up and to the left, away from the gate in the lower right corner: each drop moves its group a little,
+        // and the last leader comes to stand right above the gate. Let go in there, it asks, and nobody else can be dragged.
+        await page.mouse.move(x - 16, y - 8, { steps: 4 })
         await expect(f).toHaveAttribute('data-state', 'dragging')
         await expect(f.locator('.paper')).toHaveCount(0)
         await expect(f).toHaveAttribute('data-role', role)

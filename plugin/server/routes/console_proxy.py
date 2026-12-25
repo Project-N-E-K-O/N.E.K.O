@@ -129,8 +129,9 @@ def _console_url(path: str) -> str:
     return str(url)
 
 
+# A PDF is drawn by the browser's own viewer, also under the headers below.
 _ALLOWED_BINARY_MEDIA_TYPES: frozenset[str] = frozenset(
-    {"image/png", "image/jpeg", "image/webp", "image/gif"}
+    {"image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf"}
 )
 
 
@@ -152,9 +153,9 @@ def _normalize_content_type(raw: str | None) -> str:
 
 
 async def _forward_binary(request: Request, path: str) -> Response:
-    """Stream a validated raster image artifact from the agent process.
+    """Stream a validated raster image or PDF artifact from the agent process.
 
-    Enforces a strict raster-image MIME allowlist (blocking SVG/HTML/script
+    Enforces a strict raster-image and PDF MIME allowlist (blocking SVG/HTML/script
     responses) and attaches ``X-Content-Type-Options: nosniff`` plus sandbox CSP.
     """
     url = _console_url(path)

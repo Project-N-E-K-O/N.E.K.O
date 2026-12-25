@@ -51,6 +51,9 @@ per-session ``seq`` that increases by one:
 * ``notice``      - something a runtime says of itself that is worth showing
   (its mode changed, it started helpers of its own): a ``code`` a page has
   words for, and what it said.
+* ``retrying``    - a request to its service did not go through, and it tries
+  again by itself: how it stands until the next thing it does. Said once for tries that follow
+  one another with nothing between them.
 * ``tool_start`` / ``tool_update`` / ``tool_end`` - one tool call; updates
   arrive while the tool is still running.
 * ``report``      - a structured report made through the ``report`` tool.
@@ -648,6 +651,9 @@ class ReportEvent(_SessionEvent):
     # Of a ``progress``: the session said it is done, and more waits for it. What it
     # asked the user before that needs no answer any more.
     done_so_far: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Up to which of the texts the session was given it knew of as it reported this. One with a higher
+    # number it has not looked at: a session that says it is done is not through with that. None says nothing.
+    given: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class UsageEvent(_SessionEvent):
@@ -829,6 +835,12 @@ class NoticeEvent(_SessionEvent):
     detail: str = ""
 
 
+class RetryingEvent(_SessionEvent):
+    """A request of the run to its service did not go through, and it tries again by itself, until the session does something else or ends."""
+
+    type: Literal["retrying"] = "retrying"
+
+
 # ``EndedEvent.error`` of a session whose runtime process went away. Nothing
 # more comes for such a session, not even the end of a close asked for.
 PROCESS_EXITED_ERROR = "the runtime process exited"
@@ -871,6 +883,10 @@ class EndedEvent(_SessionEvent):
     # by nothing else: one whose answer never got there counts here, and is
     # given again. None for ``closed``.
     inputs: int | None = None
+    # How many texts the session had been given in all as the run ended. A text with a higher number
+    # came after that and is in a run of its own by now; of those up to it that no ``taken`` was said
+    # of, none is with the runtime any more once a run went wrong or was stopped. None says neither.
+    given: int | None = Field(default=None, exclude_if=lambda value: value is None)
     # A number for this run among the session's runs, where the runtime
     # counts them: what a ``taken`` event that comes late names (its ``run``).
     run: int | None = None
@@ -967,6 +983,7 @@ SessionEvent = Union[
     ThinkingEvent,
     PlanEvent,
     NoticeEvent,
+    RetryingEvent,
     ToolStartEvent,
     ToolUpdateEvent,
     ToolEndEvent,
@@ -992,6 +1009,7 @@ RuntimeEvent = Annotated[
         ThinkingEvent,
         PlanEvent,
         NoticeEvent,
+        RetryingEvent,
         ToolStartEvent,
         ToolUpdateEvent,
         ToolEndEvent,

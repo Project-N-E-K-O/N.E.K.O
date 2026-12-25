@@ -37,6 +37,54 @@ beforeEach(() => {
 })
 
 describe('shared installed market projection', () => {
+  it('prefers the Market record, then the repository ID, then the slug', async () => {
+    const store = useMarketInstalledStore()
+    const manual = (plugin_id: string) => ({ plugin_id, effective_source: 'manual' })
+    vi.mocked(fetchBridge).mockResolvedValueOnce(response([manual('slug'), manual('repo_id'), first]))
+    await store.ensureFresh()
+    const item = { id: 15, slug: 'slug', github_repo: 'owner/N.E.K.O_plugin_repo_id' }
+    expect(store.getInstalledState(item)?.plugin_id).toBe('demo')
+    expect(store.getInstalledState({ ...item, id: 42 })?.plugin_id).toBe('repo_id')
+    expect(store.getInstalledState({ id: 42, slug: 'slug' })?.plugin_id).toBe('slug')
+  })
+
+  it('releases the shared request and allows retry after a timeout', async () => {
+    const deadline = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
+    try {
+      vi.mocked(fetchBridge).mockImplementationOnce((_, init) => new Promise((_, reject) => {
+        init!.signal!.addEventListener('abort', () => reject(new Error('deadline')))
+      }))
+      const store = useMarketInstalledStore()
+      const waiting = store.ensureFresh()
+      deadline.abort()
+      await expect(waiting).resolves.toBeNull()
+      expect(store.loading).toBe(false)
+      expect(store.stale).toBe(true)
+      vi.mocked(fetchBridge).mockResolvedValueOnce(response([first]))
+      await expect(store.ensureFresh()).resolves.toHaveLength(1)
+    } finally {
+      timeout.mockRestore()
+    }
+  })
+
+  it.each([true, false])('isolates callers when the handoff starts first: %s', async (handoffFirst) => {
+    const request = deferred<Response>()
+    vi.mocked(fetchBridge).mockReturnValueOnce(request.promise)
+    const store = useMarketInstalledStore()
+    const deadline = new AbortController()
+    const handoff = () => store.ensureFresh({ signal: deadline.signal })
+    const firstWait = handoffFirst ? handoff() : store.ensureFresh()
+    const secondWait = handoffFirst ? store.ensureFresh() : handoff()
+    deadline.abort()
+    await expect(handoffFirst ? firstWait : secondWait).resolves.toBeNull()
+    expect(store.loading).toBe(true)
+    expect(vi.mocked(fetchBridge).mock.calls[0]![1]?.signal?.aborted).toBe(false)
+    request.resolve(response([first]))
+    await expect(handoffFirst ? secondWait : firstWait).resolves.toHaveLength(1)
+    expect(fetchBridge).toHaveBeenCalledTimes(1)
+  })
+
   it('deduplicates a snapshot request and indexes market and runtime identities separately', async () => {
     const request = deferred<Response | null>()
     vi.mocked(fetchBridge).mockReturnValue(request.promise)

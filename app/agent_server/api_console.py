@@ -518,10 +518,12 @@ def build_console_router(
         came to be shared. There may be some in them that are nowhere else.
         With ``kept_later`` a program has some of it open still: ``kept`` is
         where all of it is once the host has started again.
+        ``undeleted``: where the rest of its directory is, where not all of
+        that could be removed; its sign-in files may be there still.
         """
         async def remove(accounts: Any, _book: Any) -> dict[str, Any]:
             stayed = await accounts.remove(name, account_id)
-            return {**await accounts.listing(name, outside=nearby()), "kept": list(stayed.folders), "kept_later": stayed.later}
+            return {**await accounts.listing(name, outside=nearby()), "kept": list(stayed.folders), "kept_later": stayed.later, "undeleted": stayed.undeleted or None}
 
         return await with_accounts(name, remove)
 
@@ -1426,6 +1428,8 @@ def build_console_router(
         while NekoPower or its task agents are off; ``no_room`` where a disk it
         would work on is too full (on record as failed); ``too_long`` for more than
         it is given whole (``AGENCY_COMMISSION_TEXT_MAX_TOKENS``; nothing is filed).
+        ``run`` is the run that begins with this, for a stop that means this
+        one however late the page hears of it.
         """
         text = text_of(payload or {}, "text", required=True)
         if not text.strip():
@@ -1439,7 +1443,7 @@ def build_console_router(
             code = str(exc)
             known = ("session_busy", "not_taking_work", "switched_off", "no_room", "too_long", "no_character")
             raise _refuse(409, code if code in known or code.startswith("outside_") else "not_taken") from None
-        return {"success": True, "commission_id": commission_id}
+        return {"success": True, "commission_id": commission_id, "run": await host.run_of(commission_id)}
 
     # -- the sessions the user has in other programs -----------------------------
     #
@@ -1590,14 +1594,19 @@ def build_console_router(
         return {"success": True, **(await board.requests(days, before=before, limit=limit, kind=kind, session_id=session))}
 
     @router.get("/stream")
-    async def stream(request: Request, session: list[str] = Query(default=[]), after: int | None = None) -> StreamingResponse:
+    async def stream(
+        request: Request, session: list[str] = Query(default=[]), after: int | None = None, visible: bool = False
+    ) -> StreamingResponse:
         """Push what changes in the journals and the sessions, as server-sent events, for as long as the page is there.
 
         ``session`` names the sessions whose entries it is told (any number
         up to ``_STREAM_SESSIONS_MAX``); every connection is told of the rows
         of the sessions and of the questions. Told first what came after
         the number it had last: ``Last-Event-ID`` as the browser sends it on
-        its own, or else ``after``.
+        its own, or else ``after``. ``visible``: its window is on the screen;
+        a page connects anew when that changes. A question of work the user
+        handed over there is theirs to read first then (``Reporter.question``):
+        not on another computer, where nothing can be answered.
         """
         if len(session) > _STREAM_SESSIONS_MAX:
             raise _refuse(400, "too_many_sessions")
@@ -1622,7 +1631,7 @@ def build_console_router(
             theirs = await host.outside.records.those(session)
             session = [each for each in session if each not in theirs]
         await host.outside.looked_at(session)
-        listener = await hub.connect(session, resume)
+        listener = await hub.connect(session, resume, visible=visible and nearby())
 
         async def told() -> Any:
             try:
@@ -2294,6 +2303,33 @@ def build_console_router(
             raise HTTPException(500, {"code": said["code"], "status": said["status"]})
         return {"success": True, **said}
 
+    @router.post("/commissions/{commission_id}/take-back")
+    async def take_back(commission_id: str, payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
+        """Take back what the user said to a task agent, so that they have it to say again.
+
+        With ``entry``, one sentence of theirs to a commission that waits for
+        its turn (the id of its entry in the journal): 409 ``begun`` once the
+        task agent may have it. Without, all of the commission: it is stopped,
+        with ``run`` and refused as by ``/stop``; and of one that never began
+        its journal shows nothing any more.
+        """
+        payload = payload or {}
+        run, entry = payload.get("run"), payload.get("entry")
+        if run is not None and (isinstance(run, bool) or not isinstance(run, int)):
+            raise _refuse(400, "bad_number", field="run")
+        host = await get_host()
+        if entry is not None:
+            whose, _, seq = entry.rpartition(":") if isinstance(entry, str) else ("", "", "")
+            if whose != commission_id or not (seq.isascii() and seq.isdigit() and len(seq) <= 18):
+                raise _refuse(400, "bad_text", field="entry")
+            if not await host.take_back(commission_id, int(seq)):
+                raise _refuse(409, "begun")
+            return {"success": True}
+        said = await stop_commission(commission_id, {"run": run})
+        if said["stopped"]:
+            await host.was_taken_back(commission_id)
+        return said
+
     @router.post("/space/projects/archive")
     async def archive_project(payload: dict[str, Any]) -> dict[str, Any]:
         """Put a project away into the archive. Nothing is removed, and a commission that names it brings it back."""
@@ -2391,7 +2427,8 @@ def build_console_router(
         """Change some of them and leave the others: ``changes``, each a ``runtime`` and what it ``does``.
 
         ``add`` with a ``note``, ``note`` for another note of one that is
-        there still, or ``remove``.
+        there still, or ``remove``. With ``note``, ``was`` may list the notes
+        it may take the place of: where another stands there by now, that stays.
         """
         host = await get_host()
         try:
@@ -2923,6 +2960,15 @@ def build_console_router(
             raise _refuse(404, "no_commission")
         return {"success": True, **data}
 
+    def check_artifact_id(artifact_id: str) -> None:
+        if (
+            not artifact_id
+            or artifact_id in (".", "..")
+            or len(artifact_id) > 128
+            or any(not (ch.isascii() and (ch.isalnum() or ch in "._-")) for ch in artifact_id)
+        ):
+            raise _refuse(400, "bad_artifact_id")
+
     @router.get("/commissions/{commission_id}/artifacts")
     async def get_commission_artifacts(commission_id: str) -> dict[str, Any]:
         """Return validated media artifact metadata list for one commission."""
@@ -2934,22 +2980,17 @@ def build_console_router(
 
     @router.get("/commissions/{commission_id}/artifacts/{artifact_id}/content")
     async def get_commission_artifact_content(commission_id: str, artifact_id: str) -> Response:
-        """Stream one validated raster image artifact with strict nosniff headers."""
+        """Stream one validated raster image or PDF artifact with strict nosniff headers."""
+        from nekopower.host.handed_files import PDF_MIME
         from nekopower.host.media_artifacts import SUPPORTED_MEDIA_MIMES
 
-        if (
-            not artifact_id
-            or artifact_id in (".", "..")
-            or len(artifact_id) > 128
-            or any(not (ch.isascii() and (ch.isalnum() or ch in "._-")) for ch in artifact_id)
-        ):
-            raise _refuse(400, "bad_artifact_id")
+        check_artifact_id(artifact_id)
         host = await get_host()
         found = await host.commission_artifact_content(commission_id, artifact_id)
         if found is None:
             raise _refuse(404, "no_artifact")
         data, mime, filename = found
-        if mime not in SUPPORTED_MEDIA_MIMES:
+        if mime not in SUPPORTED_MEDIA_MIMES and mime != PDF_MIME:
             raise _refuse(415, "unsupported_media_type")
         disposition = _format_inline_content_disposition(filename)
         return Response(
@@ -2962,6 +3003,34 @@ def build_console_router(
                 "Content-Disposition": disposition,
             },
         )
+
+    @router.get("/commissions/{commission_id}/artifacts/{artifact_id}/view")
+    async def get_commission_artifact_view(commission_id: str, artifact_id: str) -> dict[str, Any]:
+        """Return what a page shows of a file that was handed over, as data: never the file, nor markup."""
+        check_artifact_id(artifact_id)
+        host = await get_host()
+        view = await host.commission_artifact_view(commission_id, artifact_id)
+        if view is None:
+            raise _refuse(404, "no_artifact")
+        return {"success": True, **view}
+
+    @router.post("/commissions/{commission_id}/artifacts/{artifact_id}/open-folder")
+    async def open_commission_artifact_folder(commission_id: str, artifact_id: str) -> dict[str, Any]:
+        """Show the directory something that was handed over lies in, in the system's file manager."""
+        check_artifact_id(artifact_id)
+        host = await get_host()
+        path = await host.commission_artifact_folder(commission_id, artifact_id)
+        if path is None:
+            raise _refuse(404, "place_missing")
+        opener = open_directory
+        if opener is None:
+            from utils.native_directory import open_directory as opener
+        try:
+            await asyncio.to_thread(opener, path)
+        except Exception as exc:  # noqa: BLE001 - NativeDirectoryError, with its own code
+            logger.warning("showing the directory of a file failed (exc_type=%s)", type(exc).__name__)
+            raise _refuse(500, "open_failed") from None
+        return {"success": True}
 
     # -- the MCP tools, and how each server is set -----------------------------
 

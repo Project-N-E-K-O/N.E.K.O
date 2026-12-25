@@ -14,7 +14,7 @@
 
 """Structural, facade, late-binding, and single-writer contracts for ``nekopower/host/ledger/``.
 
-Guards the four-domain mixin package split of ``Ledger`` so:
+Guards the five-domain mixin package split of ``Ledger`` so:
 - All original ``nekopower.host.ledger`` top-level symbols keep exact identity.
 - Monkeypatches on ``nekopower.host.ledger.<attr>`` reach every domain submodule via
   ``_ledger_facade`` late binding without snapshotting stale imports.
@@ -52,7 +52,7 @@ TESTS_DIR = REPO_ROOT / "tests"
 FACADE_MODULE_PATH = "nekopower.host.ledger"
 FACADE_ALIAS = "_ledger_facade"
 OWNER_SUBMODULES = frozenset({"schema"})
-PURE_MIXIN_MODULES = frozenset({"commissions", "sessions", "events"})
+PURE_MIXIN_MODULES = frozenset({"commissions", "sessions", "events", "untold"})
 EXPECTED_DOMAIN_MODULES = OWNER_SUBMODULES | PURE_MIXIN_MODULES
 EXPECTED_PACKAGE_MODULES = frozenset({"__init__"}) | EXPECTED_DOMAIN_MODULES
 EXPECTED_MIXIN_BASES = (
@@ -60,15 +60,21 @@ EXPECTED_MIXIN_BASES = (
     ("commissions", "CommissionsMixin"),
     ("sessions", "SessionsMixin"),
     ("events", "EventsMixin"),
+    ("untold", "UntoldMixin"),
 )
 # 233: the journal of a session (set_read_cursor, run_of, subscribe_rows, _tell_rows_written, _session_changed,
 # _moved_to_session). 236: subscribe_moves, _tell_moved, _run_of.
 # 239: the partners of a session (partners_told, partner_ruling), and the accounts sessions work with (note_shown_changed).
 # 240: read. 241: last_event_of. 242: one column of a session written out of what is in it (rewrite_session).
-EXPECTED_TOTAL_LEDGER_METHODS = 242
+# 243: a question that is held let go of (outbox_let_go). 244: what the user said taken back (take_back_said).
+# 252: what is to be said to a task agent (to_tell_add, to_tell_answer, to_tell_move, to_tell_waiting, to_tell_settle, _to_tell,
+# _settle_to_tell, _fill_to_tell). 254: what of it a page shows as not told (to_tell_unsaid, _unsaid).
+# 255: the event that shows an answer, written once it is given (to_tell_noted).
+# 256: the event that shows what the user said as a commission ends, written where there is none yet (_shown_by).
+EXPECTED_TOTAL_LEDGER_METHODS = 256
 
 # Minimum baseline of configurable/hookable facade symbols routed through
-# ``_ledger_facade.<attr>`` across all four domain submodules. Any additional
+# ``_ledger_facade.<attr>`` across all five domain submodules. Any additional
 # targets patched under ``tests/`` are merged automatically by the AST harvester.
 BASELINE_LATE_BOUND_SYMBOLS = frozenset({
     "AS_OPENED",
@@ -83,6 +89,7 @@ BASELINE_LATE_BOUND_SYMBOLS = frozenset({
     "_SCHEMA",
     "_SCHEMA_VERSION",
     "_SESSIONS_SINCE_VERSION",
+    "_TO_TELL_SINCE_VERSION",
     "_covers",
     "_hour_used",
     "backfill_inbound_state_conn",
@@ -687,7 +694,7 @@ def _check_patch_routing_in_tree(
 
 
 def test_package_layout_mixins_disjoint_and_facade_shape() -> None:
-    """Enforce four-domain mixin split shape, disjoint methods, and slim facade assembly."""
+    """Enforce five-domain mixin split shape, disjoint methods, and slim facade assembly."""
     assert not LEGACY_LEDGER_FILE.exists(), "Legacy nekopower/host/ledger.py must be removed"
     assert PKG_DIR.is_dir(), "nekopower/host/ledger/ package directory must exist"
 
@@ -696,7 +703,7 @@ def test_package_layout_mixins_disjoint_and_facade_shape() -> None:
         f"Unexpected package modules: {set(py_files) ^ EXPECTED_PACKAGE_MODULES}"
     )
 
-    # 1. Validate pure mixin modules (commissions, sessions, events) and SchemaLifecycleMixin in schema.
+    # 1. Validate pure mixin modules (commissions, sessions, events, untold) and SchemaLifecycleMixin in schema.
     mixin_classes: dict[str, str] = {}
     method_owner: dict[str, str] = {}
 

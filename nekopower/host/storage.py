@@ -1438,7 +1438,7 @@ class StorageManager:
                 can_land = (
                     wt_safety == "ok"
                     and row.state in TREE_STATES_LEFT
-                    and not row.pr_repository
+                    and not row.by_pr
                     and row.reason != "skipped"
                     and stats.exists
                     and not in_use
@@ -2470,6 +2470,8 @@ class StorageManager:
                 "browser_headless_profile", (False, 0, True)
             )
 
+            _backups, backup_bytes, backups_whole = other_place_bytes.get("account_backups", (False, 0, True))
+
             categories = [
                 {
                     "key": "worktrees",
@@ -2521,8 +2523,8 @@ class StorageManager:
                 },
                 {
                     "key": "other",
-                    "bytes": root_other_bytes + ta_other_bytes,
-                    "bytes_whole": root_other_whole and ta_other_whole,
+                    "bytes": root_other_bytes + ta_other_bytes + backup_bytes,
+                    "bytes_whole": root_other_whole and ta_other_whole and backups_whole,
                     "count": 0,
                     "reclaimable_bytes": 0,
                     "cleanable": False,

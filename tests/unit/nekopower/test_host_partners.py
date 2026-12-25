@@ -593,7 +593,7 @@ async def test_what_was_merged_is_told_where_it_went(at: Desk, monkeypatch) -> N
     async def noted(*_args: Any) -> None:
         return None
 
-    monkeypatch.setattr(manager, "_send_text", send)
+    monkeypatch.setattr(manager, "_send", send)
     monkeypatch.setattr(manager, "_note_tree_event", noted)
     monkeypatch.setattr(manager, "_runtime_of", lambda _live: object())
     monkeypatch.setattr(manager, "_run_under_way", lambda name: SimpleNamespace(session_id=name, commission_id=name))
@@ -619,20 +619,21 @@ async def test_a_result_is_not_sent_to_one_that_is_stopped_as_it_is_put_on_recor
         parent_id=parent, name="agent-1",
     )
     sent: list[Any] = []
-    note, notes = manager._note_child_result, []
+    put_down, notes = ledger.to_tell_add, []
 
-    async def slow(*args: Any) -> None:
-        notes.append(args)
-        await note(*args)
+    async def slow(*args: Any, **more: Any) -> Any:
+        notes.append(more["noted"])
+        row = await put_down(*args, **more)
         if stopped:
             await at.json("POST", f"/commissions/{parent}/stop")
+        return row
 
     async def send(*args: Any, **_more: Any) -> bool:
         sent.append(args)
         return True
 
-    monkeypatch.setattr(manager, "_note_child_result", slow)
-    monkeypatch.setattr(manager, "_send_text", send)
+    monkeypatch.setattr(ledger, "to_tell_add", slow)
+    monkeypatch.setattr(manager, "_send", send)
     await manager._tell_parent(child, "completed", "found it")
     assert len(notes) == 1 and len(sent) == (0 if stopped else 1)
     if not stopped:
@@ -752,6 +753,11 @@ async def test_a_change_of_some_partners_leaves_the_others_as_they_are_by_then(a
     assert await change({"runtime": "builtin", "does": "add"}) == [("other", "front end"), ("builtin", "")]
     assert await change({"runtime": "other", "does": "remove"}) == [("builtin", "")]
     assert await change({"runtime": "builtin", "does": "note", "note": "tidy"}) == [("builtin", "tidy")]
+    # Nor does one take the place of another that was written elsewhere meanwhile: it says which one it was written over.
+    assert await change({"runtime": "builtin", "does": "note", "note": "late", "was": [""]}) == [("builtin", "tidy")]
+    assert await change({"runtime": "builtin", "does": "note", "note": "tidy up", "was": ["tidy"]}) == [("builtin", "tidy up")]
+    assert await change({"runtime": "builtin", "does": "note", "note": "tidy", "was": ["", "tidy up"]}) == [("builtin", "tidy")]
+    assert await change({"runtime": "builtin", "does": "note", "note": "late", "was": []}) == [("builtin", "tidy")]
     # A note is no leave to ask one in that was taken away.
     assert await change({"runtime": "other", "does": "note", "note": "front end"}) == [("builtin", "tidy")]
     assert await change({"runtime": "other", "does": "remove"}, {"runtime": "builtin", "does": "remove"}) == []
@@ -760,7 +766,7 @@ async def test_a_change_of_some_partners_leaves_the_others_as_they_are_by_then(a
     await at.host.ledger.update_session(mine, partners='[{"runtime":"long-gone"}]')
     assert await change({"runtime": "other", "does": "add"}) == [("long-gone", ""), ("other", "")]
     assert await change({"runtime": "long-gone", "does": "remove"}) == [("other", "")]
-    for wrong in ({"runtime": "nowhere", "does": "add"}, {"runtime": "other", "does": "ask"}, {"does": "remove"}, {"runtime": "other", "does": "note", "note": "x" * 121}):
+    for wrong in ({"runtime": "nowhere", "does": "add"}, {"runtime": "other", "does": "ask"}, {"does": "remove"}, {"runtime": "other", "does": "note", "note": "x" * 121}, {"runtime": "other", "does": "note", "note": "x", "was": "x"}, {"runtime": "other", "does": "note", "note": "x", "was": [1]}):
         assert (await change(wrong, status=400))["code"] in ("partner_unknown", "bad_text")
     assert (await change(status=400))["field"] == "changes"
     assert (await at.json("PATCH", "/familiars/nobody/partners", 404, json={"changes": [{"runtime": "other", "does": "add"}]}))["code"] == "no_session"

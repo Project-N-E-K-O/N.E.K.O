@@ -985,6 +985,73 @@ async def test_how_full_the_context_is_is_told_a_hundredth_at_a_time_and_as_it_i
     assert [event["type"] for event in driver.events.events][-2:] == ["taken", "ended"] and not driver.events.of("usage")
 
 
+RETRIES = dataclasses.replace(KIND, says_retrying=("codex", "error", "willRetry"))
+
+
+async def test_an_agent_that_tries_again_by_itself_is_told_of_once_until_it_does_something_else(tmp_path: Path, agent) -> None:
+    driver = agent(kind=RETRIES)
+    await driver.started(make_spec(tmp_path))
+    # As Codex did offline on 2026-12-24: four tries, another way to its service, five tries, what went wrong as a reply.
+    ended = await driver.run("s1", "!offline 4\n!say another way\n!offline 5\n!say cannot be reached\n!fail offline")
+    told = [event["type"] for event in driver.events.events if event["type"] in ("retrying", "text", "ended")]
+    assert told == ["retrying", "text", "retrying", "text", "ended"]
+    assert ended["reason"] == "error" and ended["worked_on"] == []
+    # Taken up again it went on so, six more: told of four times in all, of the fifteen.
+    await driver.run("s1", "!offline 4\n!say another way\n!offline 2")
+    assert len(driver.events.of("retrying")) == 4
+    # In the next turn anew, though it did nothing else in the one before.
+    await driver.run("s1", "!offline 3")
+    await driver.run("s1", "!offline 3")
+    assert len(driver.events.of("retrying")) == 6
+
+
+async def test_an_agent_that_tells_of_the_next_try_is_told_of_once_though_it_takes_that_back_with_each(tmp_path: Path, agent) -> None:
+    driver = agent(kind=dataclasses.replace(KIND, says_retrying=("opencode/retry",)))
+    await driver.started(make_spec(tmp_path))
+    # As OpenCode did offline on 2026-12-25: what it tells of a try is gone as it makes it, and there again for the next.
+    ended = await driver.run("s1", "!offline-between 10\n!fail offline")
+    told = [event["type"] for event in driver.events.events if event["type"] in ("retrying", "text", "ended")]
+    assert told == ["retrying", "ended"] and ended["reason"] == "error" and ended["worked_on"] == []
+    # That nothing is told of a try is none: neither to begin with, nor after it did something else.
+    nothing = '!update {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": %s}}'
+    await driver.run("s1", f"{nothing % 'null'}\n{nothing % '{}'}\n!say got through\n{nothing % 'null'}")
+    assert len(driver.events.of("retrying")) == 1
+    await driver.run("s1", "!offline-between 2\n!say got through\n!offline-between 2")
+    assert len(driver.events.of("retrying")) == 3
+    # The same where its service answers, and says to wait: it is told that it tries again, not why.
+    limited = {"attempt": 1, "nextRetryAt": "2026-12-25T00:10:00.000Z", "error": {"type": "provider.rate-limit", "message": "Too many requests"}}
+    await driver.run("s1", "!update " + json.dumps({"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": limited}}))
+    assert len(driver.events.of("retrying")) == 4
+    assert set(driver.events.of("retrying")[-1]) == {"type", "session_id", "seq"}
+
+
+async def test_an_agent_that_tries_again_while_it_is_being_stopped_is_not_told_of(tmp_path: Path, agent) -> None:
+    """The host may have put its commission down as stopped by then: told of, that would begin another turn of it."""
+    go_on = tmp_path / "go-on"
+    driver = agent(kind=RETRIES, FAKE_ACP_IGNORE_CANCEL="1")
+    await driver.started(make_spec(tmp_path))
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", f"!until {go_on}\n!offline 2\n!say stopped at last")
+    await _with_the_agent(driver)
+    await driver.runtime.abort("s1")
+    go_on.touch()
+    await driver.events.wait_ended("s1", 20, start=position)
+    # (What it says is told as ever: that much of it came in.)
+    assert driver.events.of("retrying") == [] and "stopped at last" in _texts(driver.events)
+
+
+async def test_an_agent_is_not_told_to_try_again_where_it_gave_up_or_where_nobody_knows_how_it_says_so(tmp_path: Path, agent) -> None:
+    driver = agent(kind=RETRIES)
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", '!gives-up\n!update {"sessionUpdate": "session_info_update", "title": "Tidy", "_meta": {"codex": {"error": true}}}')
+    assert driver.events.of("retrying") == []
+    await driver.runtime.shutdown()
+    other = agent()
+    await other.started(make_spec(tmp_path, "s2"))
+    await other.run("s2", "!offline 3")
+    assert other.events.of("retrying") == []
+
+
 def _reports(driver: Any) -> list[dict[str, Any]]:
     return [{key: event.get(key) for key in ("status", "summary", "details", "artifacts", "create_pr", "delivery") if event.get(key)}
             for event in driver.events.of("report")]
@@ -1024,9 +1091,10 @@ async def test_a_commission_is_not_over_while_more_was_said_of_it(tmp_path: Path
     ]
     # What it may have asked the user before needs no answer any more: the host is told so of the step.
     assert [event.get("done_so_far") for event in driver.events.of("report")] == [True, None]
-    # Whether it is over is the host's to say, which it is not if more was said just then: what is told next is all of it.
+    # Whether it is over is the host's to say, which it is not if more was said just then. It has all that by now, and
+    # keeps it: what is told next is what was done since, and nothing twice.
     await driver.run("s1", '!host report {"status": "ready", "summary": "and bigger"}')
-    assert [event["summary"] for event in driver.events.of("report")][2:] == ["drew it\n\nand in blue\n\nand bigger"]
+    assert [event["summary"] for event in driver.events.of("report")][2:] == ["and bigger"]
     # The next commission is another.
     await driver.run("s1", '!host report {"status": "ready", "summary": "anew"}', opening=True)
     assert _reports(driver)[3:] == [{"status": "ready", "summary": "anew"}]
@@ -1042,6 +1110,51 @@ async def test_a_pull_request_is_opened_only_if_what_was_added_leaves_it_wanted(
     )
     await driver.events.wait_ended("s1", 20)
     assert [event["create_pr"] for event in driver.events.of("report")] == [False, again]
+
+
+async def test_a_report_knows_of_what_was_said_as_it_was_made_and_not_as_it_went_through(tmp_path: Path, agent, monkeypatch) -> None:
+    """The host asks the user first (whether a pull request may be opened): the turn is over by then, and the next is of what they said."""
+    asked, allowed = asyncio.Event(), asyncio.Event()
+
+    async def asks_first(_session: str, _payload: dict[str, Any]) -> None:
+        asked.set()
+        await allowed.wait()
+
+    driver = agent(HostCallbacks(report=asks_first))
+    await driver.started(make_spec(tmp_path))
+    monkeypatch.setattr("config.nekopower_settings.ACP_TOOL_CALL_SECONDS", 0.2)
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", "!host report " + json.dumps({"status": "ready", "summary": "drew it"}))
+    await asyncio.wait_for(asked.wait(), 20)
+    async with asyncio.timeout(20):
+        while not driver.events.of("taken"):
+            await asyncio.sleep(0.01)
+    await driver.runtime.steer("s1", f"make it blue\n!until {gate}")
+    await _with_the_agent(driver)
+    allowed.set()
+    async with asyncio.timeout(20):
+        while not driver.events.of("report"):
+            await asyncio.sleep(0.01)
+    gate.touch()
+    (report,) = driver.events.of("report")
+    assert (report["status"], report["given"]) == ("ready", 1)
+
+
+async def test_a_report_knows_of_no_text_that_waits_behind_its_turn(tmp_path: Path, agent) -> None:
+    """Allowed no more, it hands over what it has, and is given nothing else: what waits it never saw."""
+    driver = agent(HostCallbacks(report=_reporting()[1]))
+    await driver.started(make_spec(tmp_path))
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", f"!until {gate}\n!host report " + json.dumps({"status": "ready", "summary": "drew it"}))
+    await _with_the_agent(driver)
+    await driver.runtime.steer("s1", "make it blue")
+    driver.runtime._sessions["s1"].winding_up = True
+    gate.touch()
+    async with asyncio.timeout(20):
+        while not driver.events.of("report"):
+            await asyncio.sleep(0.01)
+    (report,) = driver.events.of("report")
+    assert (report["status"], report["given"]) == ("ready", 1)
 
 
 _DREW = "drew it\non paper"

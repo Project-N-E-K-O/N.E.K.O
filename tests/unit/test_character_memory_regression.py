@@ -8138,15 +8138,16 @@ async def test_a_stale_flush_cannot_overwrite_what_the_rollback_just_restored(
 
         flushed = []
 
-        def _save_characters(_characters, **_kwargs):
+        def _clean_up(_records):
             # Inside the await, after the restore and before the lifecycle
             # calls -- exactly where a detached flush lands.
             store._flush_snapshot(*staged)
             flushed.append(True)
 
         with (
-            patch.object(cm, "save_characters", _save_characters),
+            patch.object(cm, "save_characters", lambda _characters, **_kwargs: None),
             patch.object(crud, "_restore_snapshot_paths", _restore),
+            patch.object(crud, "_remove_snapshot_additions", _clean_up),
             patch.object(
                 crud, "get_initialize_character_data", return_value=AsyncMock()
             ),

@@ -33,7 +33,7 @@ import pytest
 from nekopower.host.ledger import JOURNAL_ONLY_EVENT_TYPES
 from nekopower.host.runtimes import RUNTIME_BUILTIN
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say, think, usage
-from tests.unit.nekopower.host_fakes import wait_status, wait_until
+from tests.unit.nekopower.host_fakes import untold, wait_status, wait_until
 from tests.unit.nekopower.test_host_dsh_wiring import Installation, _dispatch, _host, _report, hosts  # noqa: F401
 
 FIXTURES = Path(__file__).resolve().parents[3] / "frontend" / "plugin-manager" / "src" / "agency" / "fixtures"
@@ -84,6 +84,92 @@ async def test_a_session_of_the_builtin_runtime_reads_back_with_its_thoughts_cal
     for fixture in _fixture("journal-builtin")["entries"]:
         if fixture["type"] in shown:
             assert set(fixture) - shown[fixture["type"]] <= {"files", "links", "count", "exit_code", "detail", "reason", "code", "name", "child", "choice", "answer"}, fixture["type"]
+
+
+@pytest.mark.parametrize("who", ["character", "user"])
+async def test_what_it_is_given_and_told_is_there_before_anything_is_heard_of_it(hosts, tmp_path, who):
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[held, *_report("ready", "weighed")]]))
+    if who == "character":
+        cid = await _dispatch(host, "weigh them")
+    else:
+        cid = await host.commission_in_session((await host.open_session("Lan", "Moving"))["session_id"], "weigh them")
+    # Started, not in the queue: its first request has no answer yet.
+    sid = (await wait_status(host, cid, "working")).session_id
+    assert await host.tell(cid, "the kitchen first")
+    briefs = lambda page: [(entry["from"], entry["text"], entry["turn"] is None) for entry in page["entries"] if entry["type"] == "brief"]  # noqa: E731
+    page = await host.journal.page(sid, before=None, limit=80)
+    assert not [entry for entry in page["entries"] if entry["type"] in ("turn", "notice")]
+    assert briefs(page) == [(who, "weigh them", True), ("user", "the kitchen first", True)]
+    gate.set()
+    await _over(host, cid)
+    assert briefs(await host.journal.page(sid, before=None, limit=80)) == [(who, "weigh them", False), ("user", "the kitchen first", False)]
+
+
+async def test_what_was_handed_over_is_read_back_by_the_ids_its_files_are_asked_for_by(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    commission, _created = await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", route="task_agent", session_id=sid)
+    await host.ledger.transition(commission.id, "working")
+    await host.ledger.append_event(commission.id, "turn_start", {})
+    await host.ledger.append_event(commission.id, "report", {"status": "ready", "summary": "drawn"})
+    before = (await host.journal.outline(sid))["cursor"]
+    kept = [{"filename": "map.png", "mime": "image/png", "size_bytes": 7, "sha256": "cd" * 32, "path": str(tmp_path / "map.png")}]
+    # As its end is written, with what it handed over (``Reporter.transition``).
+    await host.ledger.transition(commission.id, "done", archive_artifacts=kept)
+    (report,) = [entry for entry in (await host.journal.changes(sid, since=before, limit=80))["entries"] if entry["type"] == "report"]
+    listed = (await host.commission_artifacts(commission.id))["items"]
+    assert [(item["id"], item["name"], item["mime"], item["bytes"]) for item in report["artifacts"]] == [
+        (item["artifact_id"], item["name"], item["mime"], item["size_bytes"]) for item in listed
+    ]
+    assert len(listed) == 1
+    # Nobody else is told, and a page is not told where the file is.
+    assert all("_made" not in event.payload for event in await host.ledger.events(commission.id))
+    assert set(report["artifacts"][0]) == {"id", "name", "mime", "bytes"}
+
+
+async def test_what_was_handed_over_with_each_end_can_be_had_as_long_as_its_file_is_there(hosts, tmp_path):
+    from PIL import Image
+
+    from nekopower.host.media_artifacts import acollect_media_artifacts
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    commission, _created = await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", route="task_agent", session_id=sid)
+    outputs = Path(host.task_agents.session_dir_of(await host.ledger.get_session(sid))) / "outputs"
+    outputs.mkdir(parents=True, exist_ok=True)
+    # As it is noted when its task agent is started.
+    await host.ledger.update(commission.id, session_dir=str(outputs.parent))
+    drawn: dict[str, bytes] = {}
+    for name, became, color in (("map.png", "blocked", "red"), ("chart.png", "done", "blue")):
+        Image.new("RGB", (8, 8), color).save(outputs / name)
+        drawn[name] = (outputs / name).read_bytes()
+        made = await acollect_media_artifacts(text="", explicit_paths=[str(outputs / name)], allowed_roots=[outputs])
+        await host.ledger.transition(commission.id, "working")
+        await host.ledger.append_event(commission.id, "turn_start", {})
+        await host.ledger.append_event(commission.id, "report", {"status": "blocked" if became == "blocked" else "ready", "summary": name})
+        await host.ledger.append_event(commission.id, "ended", {"reason": "done"})
+        await host.ledger.transition(commission.id, became, archive_artifacts=made.to_payload_list())
+    page = (await host.journal.page(sid, before=None, limit=80))["entries"]
+    shown = [item for entry in page if entry["type"] == "report" for item in entry["artifacts"]]
+    assert [item["name"] for item in shown] == ["map.png", "chart.png"]
+    # Also once it was given to another session.
+    other = await host.ledger.get_session((await host.open_session("Lan", "Packing"))["session_id"])
+    for _ in range(2):
+        for item in shown:
+            found = await host.commission_artifact_content(commission.id, item["id"])
+            assert found is not None and (found[0], found[1], found[2]) == (drawn[item["name"]], "image/png", item["name"]), item["name"]
+        await host.ledger.update(commission.id, session_id=other.id, session_dir=str(host.task_agents.session_dir_of(other)))
+    # What it handed over, asked for as such, is the last of it; and what never was is not made up.
+    assert [item["name"] for item in (await host.commission_artifacts(commission.id))["items"]] == ["chart.png"]
+    assert await host.commission_artifact_content(commission.id, "a0-0000000000000000") is None
+    # Another picture where the first one was: that is not what was handed over then.
+    Image.new("RGB", (8, 8), "green").save(outputs / "map.png")
+    assert await host.commission_artifact_content(commission.id, shown[0]["id"]) is None
 
 
 async def test_the_rows_of_the_sessions_have_the_fields_of_the_fixture_and_say_how_new_they_are(hosts, tmp_path):
@@ -875,6 +961,21 @@ async def test_what_the_user_writes_to_a_session_is_given_to_it_once_and_whole_a
     assert "PRIVATE-CHAT" not in sent
 
 
+def test_the_agency_warns_before_what_is_too_long_is_sent_by_the_measure_it_is_refused_by():
+    import re
+
+    from config.nekopower_settings import AGENCY_COMMISSION_TEXT_MAX_TOKENS
+    from utils.tokenize import count_tokens
+
+    agency = FIXTURES.parent
+    most = re.search(r"export const MOST = (\d+)", (agency / "lengths.ts").read_text(encoding="utf-8"))
+    assert most is not None and int(most[1]) == AGENCY_COMMISSION_TEXT_MAX_TOKENS
+    # The page has no tokenizer: what it makes out is held to these counts by its own test.
+    pairs = re.findall(r"^      \['([^']+)', (\d+)\],$", (agency / "agency.test.ts").read_text(encoding="utf-8"), re.MULTILINE)
+    assert len(pairs) == 5
+    assert [(text, count_tokens(text)) for text, _told in pairs] == [(text, int(told)) for text, told in pairs]
+
+
 async def test_what_the_user_writes_to_a_session_is_shown_whole_and_what_is_too_long_for_that_is_refused(hosts, tmp_path, monkeypatch):
     from config import nekopower_settings
 
@@ -897,7 +998,8 @@ async def test_an_answer_to_a_question_whose_session_closed_meanwhile_is_shown_a
     sid = (await host.open_session("Lan", "Moving"))["session_id"]
     taken: list[str] = []
 
-    async def taken_up(commission_id: str, text: str, **kwargs: Any) -> bool:
+    async def taken_up(commission_id: str, **kwargs: Any) -> bool:
+        [text] = untold(host, commission_id)
         taken.append(text)
         return True
 
@@ -941,13 +1043,13 @@ async def test_a_thought_cut_short_by_a_request_tried_again_is_not_run_on_into_t
     assert [entry["text"] for entry in entries if entry["type"] == "thinking"] == ["FIRST attempt half", "SECOND attempt whole."]
 
 
-async def test_a_redirect_its_runtime_refuses_is_not_in_the_journal_as_said_to_it(hosts, tmp_path):
+async def test_a_redirect_its_runtime_refuses_is_in_the_journal_once_it_is_said_to_it_after_all(hosts, tmp_path):
     gate = asyncio.Event()
 
     async def held() -> None:
         await gate.wait()
 
-    host = _builtin(hosts, tmp_path, ScriptedLLM([[say("Sorting."), held, *_report("ready", "sorted")]]))
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[say("Sorting."), held, *_report("ready", "sorted")], _report("ready", "sorted otherwise")]))
     sid = (await host.open_session("Lan", "Moving"))["session_id"]
     cid = await host.commission_in_session(sid, "sort the list")
     await wait_status(host, cid, "working")
@@ -970,9 +1072,10 @@ async def test_a_redirect_its_runtime_refuses_is_not_in_the_journal_as_said_to_i
     assert isinstance(of["redirected"], int) and of["redirected"] == of["error"]
     gate.set()
     await _over(host, cid)
+    # Said before the commission is done, as more of its work: a turn of its own, begun with that.
     entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
-    assert [entry["end"] for entry in entries if entry["type"] == "turn"] == ["done"]
-    assert [entry["text"] for entry in entries if entry["type"] == "brief"] == ["sort the list"]
+    assert [entry["end"] for entry in entries if entry["type"] == "turn"] == ["done", "done"]
+    assert [entry["text"] for entry in entries if entry["type"] == "brief"] == ["sort the list", "do it otherwise"]
     assert [entry["code"] for entry in entries if entry["type"] == "notice"] == ["runtime_error"]
 
 
@@ -1205,7 +1308,7 @@ async def test_what_the_user_picked_for_a_copys_question_is_shown_as_the_options
     monkeypatch.setattr(manager, "_at_work_in", lambda session_id: session_id)
     monkeypatch.setattr(manager, "_ask", answered)
     # A copy, which hands what the user answered back with its commission.
-    manager._sessions[copy.id] = SimpleNamespace(carries_on_for="the commission it is a copy for")
+    manager._sessions[copy.id] = SimpleNamespace(carries_on_for="the commission it is a copy for", session_id=copy.id, handed=[])
     try:
         await manager._cb_ask_user(copy.id, {"questions": questions})
     finally:

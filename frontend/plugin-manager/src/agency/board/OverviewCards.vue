@@ -33,7 +33,7 @@
       </QuietPart>
 
       <QuietPart v-if="task?.made.length" v-model:open="opened.made" :icon="iconGift" :title="t('board.overview.made')" :said="n('board.overview.pieces', task.made.length)" :tone="fresh ? 'new' : 'plain'" data-testid="board-made">
-        <MadeList :commission="commission" :made="task.made.slice(0, ROOM)" small />
+        <MadeList :commission="commission" :made="task.made.slice(0, ROOM)" look="small" @open="(at, file) => emit('view', at, file)" />
         <button type="button" class="cards__all" data-testid="board-made-all" @click="emit('panel', 'made')">{{ t('board.overview.all') }}</button>
       </QuietPart>
 
@@ -43,6 +43,7 @@
             <GaugeRow v-if="meter.allowance.commission.limit" :label="t('board.thisTask')" :value="amountWords(meter.allowance.commission.used, locale)" :beside="` / ${amountWords(meter.allowance.commission.limit, locale)}`" :share="shareOf(meter.allowance.commission.used, meter.allowance.commission.limit)" />
             <p v-else class="cards__plain"><span>{{ t('board.thisTask') }}</span><strong>{{ amountWords(meter.allowance.commission.used, locale) }}</strong></p>
           </template>
+          <OwnGauges v-else-if="meter?.allowance?.own" :own="meter.allowance.own" />
           <DailyGauge v-if="meter?.allowance?.daily" :daily="meter.allowance.daily" />
         </div>
         <button type="button" class="cards__all" data-testid="board-usage-all" @click="emit('usage')">{{ t('board.toUsage') }}</button>
@@ -62,6 +63,7 @@ import DailyGauge from './DailyGauge.vue'
 import FileLines from './FileLines.vue'
 import GaugeRow from './GaugeRow.vue'
 import MadeList from './MadeList.vue'
+import OwnGauges from './OwnGauges.vue'
 import QuietPart from './QuietPart.vue'
 import StepList from './StepList.vue'
 import FamiliarBadge from '../components/FamiliarBadge.vue'
@@ -75,12 +77,13 @@ import type { SessionRow } from '../journal/types'
 import { kindOf } from '../kinds'
 import { poseOf, statusOf } from '../sessions/status'
 import { useAgencyStore } from '../store'
+import { isNearly, leftIn, metersOf, tightest } from '../summon/accounts'
 import { useNow } from '../useNow'
 import { useWords } from '../words'
 
 /** What came of its work so far, part by part. A part with nothing in it is not there, and one that has said all it has does not open. `planned`: the user agreed to a plan of it. `fresh`: it handed over something the user has not looked at. */
 const props = defineProps<{ row: SessionRow; task: TaskView | null; meter: SessionMeter | null; planned: boolean; fresh: boolean }>()
-const emit = defineEmits<{ panel: [which: 'task' | 'changes' | 'made']; go: [session: string]; usage: [] }>()
+const emit = defineEmits<{ panel: [which: 'task' | 'changes' | 'made']; go: [session: string]; usage: []; view: [item: string, file: boolean] }>()
 const words = useWords()
 const { t, n, has } = words
 const { locale } = useI18n()
@@ -120,7 +123,11 @@ const helping = computed<{ said: string; tone: 'plain' | 'warn' }>(() => {
 })
 /** The number that stands under the input too; where the day is what runs out, that one. */
 const using = computed<{ said: string; tone: 'plain' | 'warn' } | null>(() => {
-  const { commission: task, daily } = props.meter?.allowance ?? {}
+  const { commission: task, own, daily } = props.meter?.allowance ?? {}
+  const least = now.value && !task && own ? tightest(own) : null
+  if (least) return { said: t('kinds.low.left', { share: shareWords(leftIn(least) / 100, locale.value) }), tone: isNearly(least) ? 'warn' : 'plain' }
+  // Of the plan nothing is known, and something is of what is counted apart: that is in there, and not said for the plan.
+  if (!task && own && metersOf(own).length) return { said: '', tone: 'plain' }
   const today = daily ? standingOf(daily, now.value) : null
   if (!task && !today) return null
   const share = task?.limit ? Math.min(1, shareOf(task.used, task.limit)) : 0

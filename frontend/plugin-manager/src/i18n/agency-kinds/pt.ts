@@ -22,6 +22,12 @@ const messages: KindsMessages = {
     windowHours: '{count} h', windowDays: '{count} d', noQuota: 'Este tipo não informa quanto resta', unknown: 'Não verificada', signedIn: 'Conectada', unread: 'Não foi possível ler as contas',
     inHours: 'em {count} h', inDays: 'em {count} d',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: 'resta {share}', week: '{name} só tem {left} esta semana', plain: '{name} só tem {left}', out: '{name} se esgotou', back: '{said}, volta cheia {when}',
+    extra: '{name} esgotou o plano e agora usa consumo extra',
+    unknown: 'Agora não dá para saber quanto resta', full: 'volta {when}', stops: 'Quando se esgota, o trabalho para onde está. A conta nunca é trocada sozinha',
+  },
   her: {
     house: 'Em dúvida? Fique com o da casa. Ele sabe um pouco de tudo',
     account: '{who} está usando {busy}. Desta vez use {free}', accountPlain: 'Há uma conta ocupada. Use uma livre desta vez', first: 'a primeira',
@@ -78,7 +84,7 @@ const messages: KindsMessages = {
   partners: {
     title: 'Quem pode ajudar', about: 'Enquanto trabalha, {name} pode chamar os tipos marcados',
     outside: 'Eles ficam fora do nosso sandbox e usam a cota da sua conta com esse fabricante',
-    from: 'Vale a partir da próxima tarefa', note: 'Cuida de', noteHint: 'Ex.: revisar código', entry: 'Quem pode ajudar',
+    from: 'Vale a partir da próxima tarefa', note: 'Cuida de', noteHint: 'Ex.: revisar código', noteElsewhere: 'Essa nota mudou em outra janela, então fica a de lá', entry: 'Quem pode ajudar',
     ours: 'Os nossos', outsideTitle: 'Programas externos',
   },
   runtime: {
@@ -103,6 +109,7 @@ const messages: KindsMessages = {
     keep: 'Adicionar', save: 'Salvar', cancel: 'Cancelar', later: 'Depois', signedIn: 'Já fiz login',
     notYet: 'O login ainda não apareceu. Clique de novo quando terminar', unanswered: 'Não deu para saber se o login foi feito. É só experimentar',
     remove: 'Excluir “{name}”', removeAbout: 'O login e as conversas guardadas nela são excluídos deste computador. Não encerra sua sessão no fornecedor', waiting: 'Esperando fechar um programa que está lendo as conversas dela. Pode levar uns três minutos',
+    undeleted: 'Removida, mas a pasta continua lá', undeletedAbout: 'Os arquivos de login ainda podem estar na última pasta. O resto é apagado no próximo início, ou você mesmo pode apagá-la',
     removed: 'Excluída. O backup continua aí', kept: 'O backup de antes de compartilhar as conversas não foi excluído: pode ter conversas que não estão em outro lugar. Agora ele está aqui, e você pode excluir quando quiser', keptLater: 'O backup de antes de compartilhar as conversas não foi excluído: pode ter conversas que não estão em outro lugar. Outro programa ainda usa parte dele, então ele estará todo aqui após o próximo início, e só então os arquivos de login serão excluídos',
     removeUsed: '{names} usa esta conta. Sem ela, a conversa não continua e a próxima tarefa vai travar | {names} usam esta conta. Sem ela, as conversas não continuam e a próxima tarefa vai travar', between: ', ',
   },
@@ -123,6 +130,7 @@ const messages: KindsMessages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: 'É preciso fazer login de novo na conta dele', row: 'Falta login na conta', how: 'Faça login e volte para continuar' },
+    key: { what: 'A chave dele não funciona', row: 'A chave não funciona', how: 'Troque a chave e volte para continuar' },
     either: { what: 'É preciso entrar na conta, ou ele está sem conexão com a rede', row: 'Login ou rede', how: 'Ele não distingue qual dos dois. Continue quando houver conexão e, se não bastar, faça login' },
     gone: { what: 'A conta dele foi excluída', row: 'Conta excluída', how: 'Você pode invocar outro e passar isto para ele' },
     quota: { what: 'A cota da conta dele acabou', row: 'Cota da conta esgotada', how: 'Você pode esperar a cota voltar e continuar, ou invocar outro e passar isto para ele' },

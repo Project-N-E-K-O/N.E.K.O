@@ -682,6 +682,10 @@ are listed as errors and not read."""
 TEMPLATE_MAX_REQUESTS_CAP = 500
 """The most model requests a template may allow one run of a session."""
 
+TASK_AGENT_ASKED_BEFORE_MAX_TOKENS = 800
+"""How much of a question the user answered is said again with the answer, to a session begun anew
+in place of the one that had asked (``Word.heard``): with what was offered, where it was a choice."""
+
 CARD_TITLE_MAX_TOKENS = 16
 """Cap on the title on a session's card (a short name for what it is to the
 user; some 12 tokens are asked for)."""
@@ -2517,6 +2521,12 @@ and the plugin server and the runtime are shut down right afterwards."""
 # Outbox
 # ---------------------------------------------------------------------------
 
+QUESTION_HELD_WHILE_SEEN_SECONDS = 60.0
+"""How long a question of work handed in the agency waits before she passes it
+on, while a page on the screen shows the session that asks: the user reads it
+there. Not answered by then, she tells them all the same (a window on the
+screen is not somebody in front of it); no page showing it any more, at once."""
+
 OUTBOX_RETRY_BASE_SECONDS = 1.0
 OUTBOX_RETRY_MAX_SECONDS = 300.0
 """Reports that could not be delivered are retried after 1 s, 2 s, 4 s ...,
@@ -2902,9 +2912,21 @@ guarding against decompression bombs."""
 TASK_AGENT_MEDIA_ARTIFACT_MAX_ANIMATION_FRAMES = 300
 """Maximum frame count accepted for animated GIF or WebP artifacts."""
 
+TASK_AGENT_HANDED_MAX_COUNT = 8
+"""Maximum number of things one report hands over, its images (at most
+``TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT``) and its other files together."""
+
+TASK_AGENT_HANDED_FILE_MAX_BYTES = 20 * 1024 * 1024
+"""Maximum size in bytes of a single file, other than an image, that a report
+hands over."""
+
+TASK_AGENT_HANDED_FILE_VIEW_MAX_CHARS = 200_000
+"""Maximum number of characters a page is given of a text file that was handed
+over; it is told where there is more."""
+
 TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS = 5.0
-"""Maximum seconds ``_end`` waits for local media artifact collection before
-falling back to the text report without blocking event pumping."""
+"""Maximum seconds ``_end`` waits for what a report hands over to be collected
+before falling back to the text report without blocking event pumping."""
 
 TASK_AGENT_MEDIA_STORE_MAX_BYTES = 64 * 1024 * 1024
 """Total in-memory byte ceiling of the main server's read-only task-agent
