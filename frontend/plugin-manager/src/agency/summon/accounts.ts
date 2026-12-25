@@ -50,12 +50,12 @@ export const mainMeter = (each: KindAccount): Meter | null => [...planMeters(eac
 /** Used up: when it is full again, where that was said, and from when on it is not held against it in any case; null where it is not. */
 function spentOf(each: KindAccount): { at: number | null; latest: number } | null {
   // The plan is, and nothing pays for more. What is left for some models only does not keep it at work.
-  if (planOf(each)?.state !== 'exhausted' || each.quota!.pools.some((pool) => BESIDE.has(pool.id) && pool.state === 'available')) return null
-  const pools = each.quota!.pools.filter((pool) => pool.state === 'exhausted' && !BESIDE.has(pool.id))
-  const full = pools.flatMap((pool) => pool.meters).filter((meter) => meter.status === 'exceeded' || (meter.used_percent ?? 0) >= 100).map((meter) => meter.resets_at)
+  const plan = planOf(each)
+  if (plan?.state !== 'exhausted' || each.quota!.pools.some((pool) => BESIDE.has(pool.id) && pool.state === 'available')) return null
+  const full = plan.meters.filter((meter) => meter.status === 'exceeded' || (meter.used_percent ?? 0) >= 100).map((meter) => meter.resets_at)
   const at = full.length && full.every((each) => each !== null) ? Math.max(...(full as number[])) : null
   // Where that was not said: a whole window later it is full again, whenever that began; without one, it is not held against it for longer than a day.
-  const latest = at ?? each.quota!.read_at + (Math.max(0, ...pools.flatMap((pool) => pool.meters).map((meter) => hoursOf(meter.window))) || 24) * 3600
+  const latest = at ?? each.quota!.read_at + (Math.max(0, ...plan.meters.map((meter) => hoursOf(meter.window))) || 24) * 3600
   return { at, latest }
 }
 /** Used up, until then; null where it is not. What is running low is for its maker to say, never for us to reckon. */

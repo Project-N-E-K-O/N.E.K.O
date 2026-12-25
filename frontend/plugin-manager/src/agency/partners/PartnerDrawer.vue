@@ -55,10 +55,12 @@ const groups = computed(() => [
 const mayHave = ref(false)
 const trouble = ref('')
 const failed = (error: unknown) => { trouble.value = refusedWords(error, words, tt, te).said }
-/** The notes that are being written: no change yet, and not to be written over. */
-const typed = new Set<string>()
+/** As the host keeps a note. */
+const tidy = (note: string) => note.trim().replace(/\s+/g, ' ')
+/** The notes that are being written, each with the one that stood there as that was begun: no change yet, and not to be written over. */
+const typed = new Map<string, string>()
 function type(kind: string, note: string) {
-  typed.add(kind)
+  if (!typed.has(kind)) typed.set(kind, tidy(picked.get(kind) ?? ''))
   picked.set(kind, note)
 }
 /** As the host last had it. */
@@ -68,7 +70,7 @@ function take(mates: Partners) {
   always.value = mates.always
   mayHave.value = mates.may_have
   if (!mates.may_have) trouble.value = t(`kinds.refused.${mates.why_not ?? 'partners_archived'}`)
-  const being = [...typed].map((kind) => [kind, picked.get(kind)] as const)
+  const being = [...typed.keys()].map((kind) => [kind, picked.get(kind)] as const)
   picked.clear()
   for (const each of mates.partners) picked.set(each.runtime, each.note)
   for (const [kind, note] of being) if (note !== undefined && picked.has(kind)) picked.set(kind, note)
@@ -82,13 +84,18 @@ let sent = new Set<PartnerChange>()
 /** How many there were, kept or not: a reading that was asked for before the last one says nothing of it. */
 let made = 0
 function change(kind: string, does: PartnerChange['does'], note = '') {
+  // A note takes the place of the one the user had before them, and of no other that was written elsewhere since: not even of one that came here while they wrote.
+  const over = typed.get(kind) ?? noteIn(last, kind)
   typed.delete(kind)
   if (does === 'remove') picked.delete(kind)
   else picked.set(kind, note)
   // One that is still to be added is added with what is said of it by then. One that is on its way is not added once more
   // by that: it may be taken away in another window in between.
   const waits = changes.get(kind)
-  changes.set(kind, { runtime: kind, does: does === 'note' && waits?.does === 'add' && !sent.has(waits) ? 'add' : does, note: note.trim().replace(/\s+/g, ' ') })
+  const still = waits && !sent.has(waits) ? waits : null
+  const what = does === 'note' && still?.does === 'add' ? 'add' : does
+  const was = what !== 'note' ? undefined : still?.does === 'note' ? still.was : over
+  changes.set(kind, { runtime: kind, does: what, note: tidy(note), ...(was !== undefined && { was }) })
   // What went wrong is said until the user does something more, whatever else is kept meanwhile.
   trouble.value = ''
   doubted = []
@@ -105,8 +112,7 @@ function keep() {
     if (!changes.size) return
     const mine = new Map(changes)
     sent = new Set(mine.values())
-    // A note takes the place of the one the host last had, and of no other that was written elsewhere since.
-    const asked = [...mine.values()].map((one) => { const was = one.does === 'note' ? noteIn(last, one.runtime) : undefined; return was === undefined ? one : { ...one, was } })
+    const asked = [...mine.values()]
     const forget = () => { for (const [kind, one] of mine) if (changes.get(kind) === one) changes.delete(kind) }
     try {
       const now = last = await changePartners(props.session, asked)
@@ -123,6 +129,12 @@ function keep() {
       doubted = now ? [] : asked
       // What was said meanwhile of one that was not added is of nobody.
       if (now) for (const [kind, one] of mine) if (one.does === 'add' && changes.get(kind)?.does === 'note' && noteIn(now, kind) === undefined) changes.delete(kind)
+      // One that was written over a note that was not kept takes the place of what that was to; where nobody can say whether it was, of whatever is there.
+      for (const [kind, one] of mine) {
+        const next = changes.get(kind)
+        if (one.does !== 'note' || next?.does !== 'note' || (now && noteIn(now, kind) !== one.was)) continue
+        changes.set(kind, { ...next, was: now ? one.was : undefined })
+      }
       // Where not even that can be read: as it was when the host last said.
       last = now ?? last
     }

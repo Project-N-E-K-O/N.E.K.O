@@ -47,6 +47,11 @@ describe('what is left of an account, as real ones tell it', () => {
   it('is nothing where the plan is used up, though something is left for some models, unless something pays for more', () => {
     expect([codex(100, 'exhausted'), claude(100, 'exhausted'), claude(100, 'exhausted', 'available'), codex(99), claude(99)].map((each) => Boolean(spentUntil(account(each))))).toEqual([true, true, false, false, false])
     expect(spentUntil(account(claude(100, 'exhausted')))!.at).toBe(NOW + 2 * 86400)
+    // That the one for some models is back later holds nothing up.
+    const both = (at: number | null) => account([pool('plan', 'exhausted', [meter(100, { status: 'exceeded', resets_at: at })]), pool('seven_day_fable', 'exhausted', [meter(100, { resets_at: NOW + 6 * 86400 })])])
+    expect(spentUntil(both(NOW + 3600))!.at).toBe(NOW + 3600)
+    expect(spentUntil(both(NOW - 5))).toBeNull()
+    expect(spentUntil(both(null))!.at).toBeNull()
   })
   it('names what is counted apart, so that no two lines are called the same', () => {
     let lines: string[] = []

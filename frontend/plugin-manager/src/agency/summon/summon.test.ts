@@ -782,7 +782,7 @@ describe('whom a familiar may call in', () => {
       kept = { ...kept, partners: [...list.values()] }
       return structuredClone(kept)
     })
-    return { elsewhere: (without: string) => { kept = { ...kept, partners: kept.partners.filter((each) => each.runtime !== without) } }, list: () => kept.partners.map((each) => each.runtime), noted: (runtime: string, note: string) => { kept = { ...kept, partners: kept.partners.map((each) => (each.runtime === runtime ? { ...each, note } : each)) } } }
+    return { elsewhere: (without: string) => { kept = { ...kept, partners: kept.partners.filter((each) => each.runtime !== without) } }, list: () => kept.partners.map((each) => each.runtime), noteOf: (runtime: string) => kept.partners.find((each) => each.runtime === runtime)?.note, noted: (runtime: string, note: string) => { kept = { ...kept, partners: kept.partners.map((each) => (each.runtime === runtime ? { ...each, note } : each)) } } }
   }
   it('leaves a note alone that is being written while they are read again', async () => {
     hosted()
@@ -919,6 +919,61 @@ describe('whom a familiar may call in', () => {
     await settle()
     expect(field()).toBe('审代码')
     expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
+  it('leaves one that was written elsewhere while the user was at theirs, though it came here with something else', async () => {
+    const host = hosted()
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    const field = () => document.querySelector<HTMLInputElement>('.mates li[data-kind="claude-code"] .mates__note input')!
+    field().value = '审代码'
+    field().dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    host.noted('claude-code', '写测试')
+    await tick('codex')
+    await settle()
+    expect(field().value).toBe('审代码')
+    field().dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'claude-code', does: 'note', note: '审代码', was: '改前端的活给它' }])
+    expect(field().value).toBe('写测试')
+    expect(document.querySelector('.mates__trouble')!.textContent).toContain('在别的窗口改过了')
+  })
+  it('is written over the one before it, whether or not that was kept, and says nothing of another window', async () => {
+    // Read again, it is seen that it was not; or it cannot be read, and may have been.
+    for (const [read, kept] of [[true, false], [false, false], [false, true]]) {
+      const host = hosted()
+      let fail: () => void = () => {}
+      const write = vi.mocked(changePartners).getMockImplementation()!
+      vi.mocked(changePartners).mockImplementationOnce(async (session, changes) => { if (kept) await write(session, changes); return new Promise((_done, failing) => { fail = () => failing(new Error('timeout')) }) })
+      show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+      await settle()
+      await note('claude-code', '审代码')
+      await note('claude-code', '审代码和文案')
+      if (!read) vi.mocked(readPartners).mockRejectedValueOnce(new Error('timeout'))
+      fail()
+      await settle()
+      await settle()
+      expect(document.querySelector<HTMLInputElement>('.mates li[data-kind="claude-code"] .mates__note input')!.value).toBe('审代码和文案')
+      expect(host.noteOf('claude-code')).toBe('审代码和文案')
+      expect(document.querySelector('.mates__trouble')?.textContent ?? '').not.toContain('在别的窗口改过了')
+      unmount!()
+    }
+  })
+  it('is one change where it was changed twice before it could be sent, in place of what stood there first', async () => {
+    const host = hosted()
+    let go: () => void = () => {}
+    const write = vi.mocked(changePartners).getMockImplementation()!
+    vi.mocked(changePartners).mockImplementationOnce(async (session, changes) => { const kept = await write(session, changes); await new Promise<void>((done) => { go = done }); return kept })
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    await tick('codex')
+    await note('claude-code', '审代码')
+    await note('claude-code', '审代码和文案')
+    go()
+    await settle()
+    await settle()
+    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'claude-code', does: 'note', note: '审代码和文案', was: '改前端的活给它' }])
+    expect(host.noteOf('claude-code')).toBe('审代码和文案')
   })
   it('is said not to have been kept, also where something was said of it while it was on its way', async () => {
     hosted()
