@@ -11329,6 +11329,17 @@ def test_memory_browser_orbit_question_and_actions_share_the_scroll(
     _ask_actions(mock_page).get_by_role("button").first.click(trial=True)
     assert mock_page.locator(".container-content").evaluate("n => n.scrollHeight <= n.clientHeight")
 
+    stage = _profile_stage(mock_page)
+    offset = stage.evaluate("n => { n.scrollTop = n.scrollHeight; return n.scrollTop; }")
+    assert offset > 0
+    previous = question.element_handle()
+    mock_page.evaluate("() => window.nekoMemoryImprint.refresh()")
+    previous.wait_for_element_state("hidden", timeout=5000)
+    assert stage.evaluate("n => n.scrollTop") == pytest.approx(offset, abs=1)
+    mock_page.locator(".profile-next-row").first.click()
+    expect(mock_page.locator(".profile-ask-text").first).to_be_in_viewport()
+    assert stage.evaluate("n => n.scrollTop") == 0
+
 
 @pytest.mark.frontend
 def test_memory_browser_orbit_keeps_its_place_during_overview_errors(
@@ -11493,8 +11504,12 @@ def test_memory_browser_profile_asks_one_thing_at_a_time(
             })).observe(stage, { attributes: true, attributeFilter: ['class'], attributeOldValue: true });
         }"""
     )
-    measure = """() => ['.profile-ask-head', '.profile-ask-kind', '.profile-next', '.profile-toc', '#memory-health-card']
-        .map(selector => Math.round(document.querySelector('#memory-panel-profile ' + selector).getBoundingClientRect().top))"""
+    measure = """() => ['.profile-ask-head', '.profile-ask-kind', '.profile-toc', '#memory-health-card']
+        .map(selector => {
+            const node = document.querySelector('#memory-panel-profile ' + selector);
+            const stage = node.closest('.profile-stage');
+            return Math.round(node.getBoundingClientRect().top + (stage ? stage.scrollTop : 0));
+        })"""
     tops_before = mock_page.evaluate(measure)
     hold["on"] = True
     acts.get_by_role("button", name="保存并确认").click()
@@ -11536,10 +11551,11 @@ def test_memory_browser_profile_asks_one_thing_at_a_time(
     )
     assert kept == [["yes"], ["yes"], ["yes"] * 5, ["yes"], ["yes"]]
     assert mock_page.evaluate("window.__stageArrivals") == 0
-    # The queue follows the full question; the question header, tabs and health summary stay put.
-    tops_after = mock_page.evaluate(measure)
-    assert tops_after[:2] + tops_after[3:] == tops_before[:2] + tops_before[3:]
-    assert tops_after[2] >= acts.bounding_box()["y"] + acts.bounding_box()["height"] - 1
+    # Compare layout positions independently of the previous question's reading offset.
+    assert stage.evaluate("n => n.scrollTop") == 0
+    assert mock_page.evaluate(measure) == tops_before
+    queue = mock_page.locator(f"{PROFILE} .profile-next").bounding_box()
+    assert queue["y"] >= acts.bounding_box()["y"] + acts.bounding_box()["height"] - 1
     assert mock_page.evaluate("getComputedStyle(document.querySelector('#memory-panel-profile .profile-stage')).opacity") == "1"
     # Changing the page of the stage from the contents is the one thing that fades in.
     _profile_toc(mock_page, "about_you").click()

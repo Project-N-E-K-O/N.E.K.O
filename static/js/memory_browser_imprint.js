@@ -4530,6 +4530,8 @@
         }
         const scrollId = stageName === 'ask' ? 'ask:' + queue[0].key : stageName;
         const same = profileScrollId === scrollId;
+        // 圆盘里整道题在舞台上滚动，只有同一题重画才保留外层位置。
+        const stageTop = same ? stage.scrollTop : 0;
         const scrolled = stage.querySelector('.profile-main, .profile-clear, .profile-ask-item');
         const scrollTop = scrolled ? scrolled.scrollTop : 0;
         profileScrollId = scrollId;
@@ -4543,6 +4545,7 @@
         // 还是同一页：放回读到的地方，不替人滚
         const scroller = stage.querySelector('.profile-main, .profile-clear, .profile-ask-item');
         if (scroller && same) scroller.scrollTop = scrollTop;
+        stage.scrollTop = stageTop;
 
         if (profileArrive && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
             // 换了一页：新的一页从看不见开始进，只动不透明度。
