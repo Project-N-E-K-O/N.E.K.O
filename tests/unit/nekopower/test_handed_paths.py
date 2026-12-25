@@ -580,7 +580,7 @@ async def test_they_can_be_cleaned_where_the_data_folder_is_reached_by_a_link(wo
 async def test_what_went_is_counted_as_it_goes(world, monkeypatch):
     """Files come and go while they are cleaned: how many there were before and after is not how many went."""
     task = world.host.paths.ad_hoc_work_dir("c0ffee", "t", created_at=world.now)
-    _session, done = await world.worked("a.pdf", "b.pdf", workdir=task, work__a_pdf=PDF, work__b_pdf=PDF)
+    await world.worked("a.pdf", "b.pdf", workdir=task, work__a_pdf=PDF, work__b_pdf=PDF)
     (task / "a.pdf").unlink()
     seen, clean = await world.counted(), world.host.storage._clean_one_work_dir
 
