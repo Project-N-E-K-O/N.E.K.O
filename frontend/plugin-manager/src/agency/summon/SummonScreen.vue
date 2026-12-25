@@ -175,6 +175,8 @@ async function fill() {
 const DUTY_MOST = 200
 /** What the rest was filled in out of: all of that is in it. */
 let madeOf = ''
+/** For the user to send: under whatever they wrote to it meanwhile. */
+const leave = (session: string, text: string) => { store.drafts[session] = [store.drafts[session], text].filter(Boolean).join('\n') }
 /** Whether a familiar is at what it was told, where no answer came. It may be at something it was given in another window meanwhile. */
 async function isAt(session: string, text: string): Promise<boolean> {
   const now = store.rowOf(session)?.commission
@@ -197,9 +199,9 @@ async function make() {
     const heard = !text || await startCommission(one.session_id, text).then(() => true, (error) => (consoleErrorCode(error) ? false : null))
     // What found no room in what it is there for, or was said beside that, is not lost either: it waits there as well.
     const rest = hand || about.trim() === madeOf ? '' : about.trim()
-    if (rest && rest !== asked.duty) store.drafts[one.session_id] = rest
+    if (rest && rest !== asked.duty) leave(one.session_id, rest)
     await store.loadSessions()
-    if (!(heard ?? await isAt(one.session_id, text))) store.drafts[one.session_id] = text
+    if (!(heard ?? await isAt(one.session_id, text))) leave(one.session_id, text)
     return one
   }).finally(() => { if (hand) store.handingOver.delete(hand.session) })
   if (!made) return

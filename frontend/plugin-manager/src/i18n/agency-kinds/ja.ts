@@ -25,6 +25,7 @@ const messages: KindsMessages = {
   /** Little is left of an account that is at work. */
   low: {
     left: '残り {share}', week: '{name}は今週あと {left} です', plain: '{name}はあと {left} です', out: '{name}は使い切りました', back: '{said}。{when}に満タンに戻ります',
+    extra: '{name}はプランの分を使い切り、今は追加分を使っています',
     full: '{when}に戻る', stops: '使い切ると、作業は途中で止まります。アカウントが勝手に切り替わることはありません',
   },
   her: {

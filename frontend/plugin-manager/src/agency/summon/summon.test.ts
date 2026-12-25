@@ -540,6 +540,22 @@ describe('summoning another to take something over', () => {
     expect(getCommissionDetail).toHaveBeenLastCalledWith('c-theirs')
     expect(held.drafts).toEqual({ 's-new': '把总表按重量排一下' })
   })
+  it('is put under what the user wrote to it meanwhile, and not in place of that', async () => {
+    handing()
+    held.drafts = {}
+    vi.mocked(startCommission).mockRejectedValueOnce({ message: 'timeout' })
+    rowOf_.mockReturnValueOnce({ commission: { id: 'c-theirs', status: 'working' } })
+    let answer: () => void = () => {}
+    vi.mocked(getCommissionDetail).mockImplementationOnce(() => new Promise((done) => { answer = () => done({ user_text: '看看有没有新版本' } as never) }))
+    show(SummonScreen)
+    await settle()
+    await filled()
+    await press('summon-make')
+    held.drafts['s-new'] = '先别动总表'
+    answer()
+    await settle()
+    expect(held.drafts).toEqual({ 's-new': '先别动总表\n把总表按重量排一下' })
+  })
   it('is in the input where it was refused, or went nowhere, though it is on record', async () => {
     for (const [refused, status] of [[refusal('switched_off'), 'cancelled'], [refusal('no_room'), 'failed'], [refusal('not_taken'), 'working'], [{ message: 'timeout' }, 'cancelled']] as const) {
       handing()
@@ -919,6 +935,18 @@ describe('whom a familiar may call in', () => {
     await settle()
     expect(field()).toBe('审代码')
     expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
+  it('says that also where the answer was lost, and it is seen as they are read again', async () => {
+    const host = hosted()
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    host.noted('claude-code', '写测试')
+    const write = vi.mocked(changePartners).getMockImplementation()!
+    vi.mocked(changePartners).mockImplementationOnce(async (session, changes) => { await write(session, changes); throw new Error('timeout') })
+    await note('claude-code', '审代码')
+    await settle()
+    expect(document.querySelector<HTMLInputElement>('.mates li[data-kind="claude-code"] .mates__note input')!.value).toBe('写测试')
+    expect(document.querySelector('.mates__trouble')!.textContent).toContain('在别的窗口改过了')
   })
   it('leaves one that was written elsewhere while the user was at theirs, though it came here with something else', async () => {
     const host = hosted()

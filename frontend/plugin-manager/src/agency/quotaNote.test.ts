@@ -2,13 +2,14 @@
 import ElementPlus from 'element-plus'
 import { createPinia } from 'pinia'
 import { createApp, defineComponent, h, nextTick, shallowRef } from 'vue'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18n } from '@/i18n'
+import OwnGauges from './board/OwnGauges.vue'
 import SmallNumbers from './board/SmallNumbers.vue'
 import type { SessionMeter } from './board/types'
 import type { SessionRow } from './journal/types'
 import AccountPick from './summon/AccountPick.vue'
-import { isNearly, lowMeter, mainMeter, metersOf, spentUntil, tightest, windowWords } from './summon/accounts'
+import { isNearly, leftIn, lowMeter, mainMeter, metersOf, spentUntil, tightest, windowWords } from './summon/accounts'
 import type { KindAccount, Meter } from './summon/accounts'
 import { useQuotaNote } from './quotaNote'
 import { useAgencyStore } from './store'
@@ -43,6 +44,9 @@ describe('what is left of an account, as real ones tell it', () => {
     expect(tightest(account(codex(78)))!.used_percent).toBe(78)
     const fable = account([...claude(40).slice(0, 2), pool('seven_day_fable', 'available', [meter(96)], 'Fable weekly')])
     expect([tightest(fable)!.used_percent, mainMeter(fable)!.used_percent, lowMeter(fable)]).toEqual([40, 40, null])
+    // Whichever of them was told of first.
+    const turned = account([...claude(100, 'exhausted')].reverse())
+    expect([tightest(turned)!.used_percent, Boolean(spentUntil(turned))]).toEqual([100, true])
   })
   it('is nothing where the plan is used up, though something is left for some models, unless something pays for more', () => {
     expect([codex(100, 'exhausted'), claude(100, 'exhausted'), claude(100, 'exhausted', 'available'), codex(99), claude(99)].map((each) => Boolean(spentUntil(account(each))))).toEqual([true, true, false, false, false])
@@ -63,6 +67,16 @@ describe('what is left of an account, as real ones tell it', () => {
     // One of a kind that never says so is not drawn that way while there is plenty.
     const host = show(() => () => h(AccountPick, { accounts: [account(codex(12)), account(codex(88), { id: 'acc_2' })], modelValue: null }))
     expect([...host.querySelectorAll('.left')].map((bar) => bar.classList.contains('left--low'))).toEqual([false, true])
+  })
+  it('is no more than there is: none only where none is left, and spoken of from a tenth on, not from what is rounded to one', () => {
+    expect([99.6, 100, 104, 89.6, 90.4].map((used) => leftIn(meter(used)))).toEqual([1, 0, 0, 10, 10])
+    expect([89.6, 90].map((used) => Boolean(lowMeter(account(codex(used)))))).toEqual([false, true])
+  })
+  it('is one color in every place, also where its kind says that it is running out long before', () => {
+    const own = account([pool('plan', 'available', [meter(40, { status: 'warning' })])])
+    const host = show(() => () => h(OwnGauges, { own }))
+    const bar = host.querySelector<HTMLElement>('.nk-gauge')!
+    expect([bar.dataset.tone, bar.style.getPropertyValue('--p')]).toEqual(['high', '40%'])
   })
   it('stands under the input in place of what a thing used, which such a kind does not say', () => {
     const numbers = { kind: 'codex', reports: 'context', context: null, speed: null, helpers: [], allowance: { commission: null, own: account(codex(91)), daily: null } } as SessionMeter
@@ -91,6 +105,9 @@ describe('that little is left', () => {
     unmount!()
     expect(note(meterOf(codex(100))).said()).toBe('*公司那个号*的额度用完了，2 天后回满')
     unmount!()
+    // It goes on where something else pays for that.
+    expect(note(meterOf(claude(100, 'exhausted', 'available'), {}, 'claude-code')).said()).toBe('*公司那个号*的套餐额度用完了，现在用的是额外用量，2 天后回满')
+    unmount!()
     // The only one of its kind has no name anybody knows it by.
     expect(note(meterOf(codex(91)), { several: false }).said()).toBe('*Codex* 这一周只剩 *9%*，2 天后回满')
   })
@@ -99,6 +116,18 @@ describe('that little is left', () => {
     for (const each of quiet) { expect(note(each).said()).toBe(''); unmount!() }
     const stuck = { commission: { stuck_on_runtime: { wanted: 'codex', reason: '', code: 'account_quota' } } } as unknown as SessionRow
     expect(note(meterOf(codex(96)), { row: stuck }).said()).toBe('')
+  })
+  it('is over once it is full again, also where nothing new was read of it by then', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(NOW * 1000)
+      const one = note(meterOf([pool('codex', null, [meter(91, { resets_at: NOW + 30 })])]))
+      expect(one.said()).not.toBe('')
+      await vi.advanceTimersByTimeAsync(32_000)
+      expect(one.said()).toBe('')
+    } finally {
+      vi.useRealTimers()
+    }
   })
   it('is put away for the account, in every conversation, and until it is full again', async () => {
     const one = note(meterOf(codex(91)))

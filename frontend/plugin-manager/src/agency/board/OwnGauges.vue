@@ -2,7 +2,7 @@
   <div v-if="meters.length" class="own" data-testid="own-quota">
     <GaugeRow
       v-for="meter in meters" :key="meter.of + meter.id" :label="windowWords(meter, words)" :value="t('kinds.low.left', { share: shareWords(leftIn(meter) / 100, locale) })"
-      :beside="meter.resets_at ? ` · ${t('kinds.low.full', { when: backWords(meter.resets_at, words) })}` : ''" :share="meter.used_percent! / 100"
+      :beside="meter.resets_at ? ` · ${t('kinds.low.full', { when: backWords(meter.resets_at, words) })}` : ''" :share="meter.used_percent! / 100" :nearly="isNearly(meter)"
     />
   </div>
 </template>
@@ -13,7 +13,7 @@ import { useI18n } from 'vue-i18n'
 import GaugeRow from './GaugeRow.vue'
 import { shareWords } from './numbers'
 import type { OwnQuota } from './types'
-import { backWords, leftIn, metersOf, windowWords } from '../summon/accounts'
+import { backWords, isNearly, leftIn, metersOf, windowWords } from '../summon/accounts'
 import { useWords } from '../words'
 
 /** What is left of the user's account a familiar works with: a line for each thing it is counted by. */

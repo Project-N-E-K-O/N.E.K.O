@@ -28,13 +28,18 @@ const isOver = (at: number | null) => at !== null && at <= Date.now() / 1000
 type Quota = Pick<KindAccount, 'quota'>
 /** What pays for the work once the plan is used up, as Codex and Claude Code call it: no part of the plan, and of no use where it is not there. */
 const BESIDE = new Set(['credits', 'extra_usage'])
-/** The plan itself, which everything it does counts by. There may be others: Claude Code has one of its own for some models. */
-const planOf = (each: Quota) => each.quota?.pools.find((pool) => !BESIDE.has(pool.id)) ?? null
+/** What the two of them call the plan itself. */
+const PLAN = new Set(['plan', 'codex'])
+/** The plan itself, which everything it does counts by. There may be others: Claude Code has one of its own for some models, and whichever was told of first stands first. */
+const planOf = (each: Quota) => each.quota?.pools.find((pool) => PLAN.has(pool.id)) ?? each.quota?.pools.find((pool) => !BESIDE.has(pool.id)) ?? null
+/** Something pays for more, once the plan is used up. */
+export const paysBeside = (each: Quota) => (each.quota?.pools ?? []).some((pool) => BESIDE.has(pool.id) && pool.state === 'available')
 /** `of`: what it is a meter of, where that is not the plan itself. */
 export type OfMeter = Meter & { of: string }
 export const metersOf = (each: Quota): OfMeter[] => (each.quota?.pools ?? []).flatMap((pool) => pool.meters.map((meter) => ({ ...meter, of: pool === planOf(each) ? '' : pool.label || pool.id }))).filter((meter) => meter.used_percent !== null && !isOver(meter.resets_at))
 const planMeters = (each: Quota) => metersOf(each).filter((meter) => !meter.of)
-export const leftIn = (meter: Meter) => Math.max(0, Math.round(100 - meter.used_percent!))
+/** In whole hundredths; none is left only where none is. */
+export const leftIn = (meter: Meter) => Math.max(meter.used_percent! < 100 ? 1 : 0, Math.round(100 - meter.used_percent!))
 /** Drawn as running out. Codex says nothing of that, and tells only how much was used. */
 export const isNearly = (meter: Meter) => meter.status === 'warning' || meter.status === 'exceeded' || meter.used_percent! >= 80
 /** How long a window is, in hours: the longest one is what an account is compared by. */
@@ -45,13 +50,13 @@ export function hoursOf(window: string | null): number {
 /** The one of the plan that runs out first. */
 export const tightest = (each: Quota): Meter | null => [...planMeters(each)].sort((a, b) => leftIn(a) - leftIn(b))[0] ?? null
 /** So little is left of it that it is spoken of. What is full again within hours is not: that would be said over and over. */
-export const lowMeter = (each: Quota): Meter | null => planMeters(each).filter((meter) => leftIn(meter) <= 10 && (!meter.window || hoursOf(meter.window) >= 24)).sort((a, b) => leftIn(a) - leftIn(b))[0] ?? null
+export const lowMeter = (each: Quota): Meter | null => planMeters(each).filter((meter) => meter.used_percent! >= 90 && (!meter.window || hoursOf(meter.window) >= 24)).sort((a, b) => leftIn(a) - leftIn(b))[0] ?? null
 export const mainMeter = (each: KindAccount): Meter | null => [...planMeters(each)].sort((a, b) => hoursOf(b.window) - hoursOf(a.window))[0] ?? null
 /** Used up: when it is full again, where that was said, and from when on it is not held against it in any case; null where it is not. */
 function spentOf(each: KindAccount): { at: number | null; latest: number } | null {
   // The plan is, and nothing pays for more. What is left for some models only does not keep it at work.
   const plan = planOf(each)
-  if (plan?.state !== 'exhausted' || each.quota!.pools.some((pool) => BESIDE.has(pool.id) && pool.state === 'available')) return null
+  if (plan?.state !== 'exhausted' || paysBeside(each)) return null
   const full = plan.meters.filter((meter) => meter.status === 'exceeded' || (meter.used_percent ?? 0) >= 100).map((meter) => meter.resets_at)
   const at = full.length && full.every((each) => each !== null) ? Math.max(...(full as number[])) : null
   // Where that was not said: a whole window later it is full again, whenever that began; without one, it is not held against it for longer than a day.

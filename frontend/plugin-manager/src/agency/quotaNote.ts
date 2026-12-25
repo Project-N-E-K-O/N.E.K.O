@@ -9,7 +9,7 @@ import type { SessionRow } from './journal/types'
 import { kindOf } from './kinds'
 import { useAgencyStore } from './store'
 import { strong } from './strong'
-import { backWords, hoursOf, leftIn, lowMeter, signInName } from './summon/accounts'
+import { backWords, hoursOf, leftIn, lowMeter, paysBeside, signInName } from './summon/accounts'
 import { useNow } from './useNow'
 import type { Words } from './words'
 
@@ -23,7 +23,8 @@ export function useQuotaNote(meter: () => SessionMeter | null, row: () => Sessio
   const now = useNow()
   const put = useLocalStorage<Record<string, number>>(SEEN, {})
   const own = computed(() => meter()?.allowance?.own ?? null)
-  const low = computed(() => (own.value ? lowMeter(own.value) : null))
+  // (Full again while nothing new was read of it, there is nothing to say.)
+  const low = computed(() => (now.value && own.value ? lowMeter(own.value) : null))
   const key = computed(() => `${meter()?.kind}/${own.value?.id}`)
   const said = computed(() => {
     // Stopped by it already, it says so itself, with what can be done about it.
@@ -33,7 +34,7 @@ export function useQuotaNote(meter: () => SessionMeter | null, row: () => Sessio
     // Beside Chinese or Japanese, a word in Latin letters stands a little apart.
     const name = strong(called) + (/^(zh|ja)/.test(locale.value) && /[\w.)]$/.test(called) ? ' ' : '')
     const left = leftIn(low.value)
-    const about = left ? t(hoursOf(low.value.window) === 168 ? 'kinds.low.week' : 'kinds.low.plain', { name, left: strong(shareWords(left / 100, locale.value)) }) : t('kinds.low.out', { name })
+    const about = left ? t(hoursOf(low.value.window) === 168 ? 'kinds.low.week' : 'kinds.low.plain', { name, left: strong(shareWords(left / 100, locale.value)) }) : t(paysBeside(own.value) ? 'kinds.low.extra' : 'kinds.low.out', { name })
     return low.value.resets_at ? t('kinds.low.back', { said: about, when: backWords(low.value.resets_at, words, now.value) }) : about
   })
   function seen() {

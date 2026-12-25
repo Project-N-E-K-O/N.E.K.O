@@ -105,6 +105,8 @@ function change(kind: string, does: PartnerChange['does'], note = '') {
 const noteIn = (mates: Partners | null, kind: string) => mates?.partners.find((each) => each.runtime === kind)?.note
 /** Nor is anything left to do where one is gone that only a note was written for. */
 const isDone = ({ runtime, does, note }: PartnerChange, mates: Partners) => noteIn(mates, runtime) === (does === 'remove' ? undefined : note) || (does === 'note' && noteIn(mates, runtime) === undefined)
+/** Another stands there than the one it was written in place of: that was written elsewhere, and stays. */
+const isElsewhere = ({ runtime, does, note, was }: PartnerChange, mates: Partners) => does === 'note' && was !== undefined && ![undefined, note, was].includes(noteIn(mates, runtime))
 const toggle = (kind: string) => change(kind, picked.has(kind) ? 'remove' : 'add')
 /** Only what was changed here goes to the host, which changes that and nothing else. What could not be kept is taken back, so that no tick stands for nothing. */
 function keep() {
@@ -117,7 +119,7 @@ function keep() {
     try {
       const now = last = await changePartners(props.session, asked)
       forget()
-      if (asked.some(({ runtime, does, note }) => does === 'note' && ![undefined, note].includes(noteIn(now, runtime)))) trouble.value = t('kinds.partners.noteElsewhere')
+      if (asked.some((one) => isElsewhere(one, now))) trouble.value = t('kinds.partners.noteElsewhere')
       // Made all the same, as is seen now, or something was said of it since that the host has: nothing went wrong after all.
       else if (doubted.length && doubted.every((one) => isDone(one, now) || (one.does !== 'remove' && mine.has(one.runtime) && noteIn(now, one.runtime) !== undefined))) trouble.value = ''
       doubted = []
@@ -125,7 +127,9 @@ function keep() {
       forget()
       const now = await readPartners(props.session).catch(() => null)
       // It may be done, and only the answer was lost: then nothing went wrong.
-      if (!now || !asked.every((one) => isDone(one, now))) failed(error)
+      const undone = now && asked.filter((one) => !isDone(one, now))
+      if (undone?.length && undone.every((one) => isElsewhere(one, now!))) trouble.value = t('kinds.partners.noteElsewhere')
+      else if (!undone || undone.length) failed(error)
       doubted = now ? [] : asked
       // What was said meanwhile of one that was not added is of nobody.
       if (now) for (const [kind, one] of mine) if (one.does === 'add' && changes.get(kind)?.does === 'note' && noteIn(now, kind) === undefined) changes.delete(kind)

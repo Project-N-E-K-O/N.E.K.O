@@ -25,6 +25,7 @@ const messages: KindsMessages = {
   /** Little is left of an account that is at work. */
   low: {
     left: '{share} left', week: '{name} has only {left} left this week', plain: '{name} has only {left} left', out: '{name} is used up', back: '{said}, full again {when}',
+    extra: '{name} has used up its plan and is on extra usage now',
     full: 'back {when}', stops: 'Once it is used up, work stops where it is. The account is never changed for you',
   },
   her: {

@@ -25,6 +25,7 @@ const messages = {
   /** Little is left of an account that is at work. */
   low: {
     left: '还剩 {share}', week: '{name}这一周只剩 {left}', plain: '{name}的额度只剩 {left}', out: '{name}的额度用完了', back: '{said}，{when}回满',
+    extra: '{name}的套餐额度用完了，现在用的是额外用量',
     full: '{when}回满', stops: '用完了它会停在半路，不会自己换号',
   },
   her: {

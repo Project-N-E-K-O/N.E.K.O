@@ -25,6 +25,7 @@ const messages: KindsMessages = {
   /** Little is left of an account that is at work. */
   low: {
     left: '還剩 {share}', week: '{name}這一週只剩 {left}', plain: '{name}的額度只剩 {left}', out: '{name}的額度用完了', back: '{said}，{when}回滿',
+    extra: '{name}的方案額度用完了，現在用的是額外用量',
     full: '{when}回滿', stops: '用完了它會停在半路，不會自己換號',
   },
   her: {

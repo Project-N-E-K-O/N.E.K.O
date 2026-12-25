@@ -25,6 +25,7 @@ const messages: KindsMessages = {
   /** Little is left of an account that is at work. */
   low: {
     left: 'queda {share}', week: 'A {name} solo le queda {left} esta semana', plain: 'A {name} solo le queda {left}', out: '{name} está agotada', back: '{said}, vuelve completa {when}',
+    extra: '{name} agotó su plan y ahora usa consumo extra',
     full: 'vuelve {when}', stops: 'Cuando se agota, el trabajo se detiene donde esté. La cuenta nunca se cambia sola',
   },
   her: {
