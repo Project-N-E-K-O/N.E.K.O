@@ -273,12 +273,11 @@ async function back(id: number) {
   composer.value?.focus()
 }
 /** What waits for its turn is being taken back: once at a time. */
-const taking = ref(false)
+const taking = computed(() => store.taking.has(session))
 async function backWaiting(entry: BriefEntry) {
   if (taking.value) return
   const held = hold.value
   letGo()
-  taking.value = true
   try {
     await store.takeBackWaiting(session, entry)
     await nextTick()
@@ -287,8 +286,6 @@ async function backWaiting(entry: BriefEntry) {
     // All of it is stopped with that: where it was not, it can be stopped once more, as after any other stop.
     if (entry.given && entry.commission === held.commission) held.unstopped = describe(failure)
     else said.value = describe(failure)
-  } finally {
-    taking.value = false
   }
 }
 

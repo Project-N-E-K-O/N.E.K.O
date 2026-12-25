@@ -594,6 +594,21 @@ describe('what the user said', () => {
         expect(await taken(word, no('begun'))).toBe('quiet')
         expect(store.drafts.a).toBe('先称厨房')
       })
+      it('once at a time, also where the page was left and come back to meanwhile: it is back once', async () => {
+        onRecord('queued', [30])
+        const reply = later<never>()
+        vi.mocked(takeBackCommission).mockReturnValueOnce(reply.answer)
+        const first = store.takeBackWaiting('a', word)
+        store.show('b')
+        store.show('a')
+        expect(store.taking.has('a')).toBe(true)
+        await store.takeBackWaiting('a', word)
+        reply.fail(offline)
+        await first
+        expect(takeBackCommission).toHaveBeenCalledTimes(1)
+        expect(store.drafts.a).toBe('先称厨房')
+        expect(store.taking.has('a')).toBe(false)
+      })
       it('where the host says how it stands, that is not looked up', async () => {
         vi.mocked(takeBackCommission).mockResolvedValueOnce({ stopped: false })
         await store.takeBackWaiting('a', given)

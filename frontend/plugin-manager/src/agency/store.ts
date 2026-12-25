@@ -83,6 +83,8 @@ export const useAgencyStore = defineStore('agency', () => {
   const aside = ref<Aside | null>(null)
   /** Something the user took back that could not be stopped: whoever shows what is in hand says so. */
   const unstopped = shallowRef<{ commission: string; run: number | null; failure: unknown } | null>(null)
+  /** The sessions in which something that waits for its turn is being taken back just now. */
+  const taking = shallowReactive(new Set<string>())
   /** What became of a question, as it was pushed: the last one of each session. */
   const settled = shallowReactive(new Map<string, AskEvent>())
 
@@ -426,8 +428,18 @@ export const useAgencyStore = defineStore('agency', () => {
   /**
    * The same of what waits for its turn. All that was said to the commission where it is what that was given: it is stopped then,
    * and nobody hears the rest either. Fails where its familiar may have it by now: then it stays where it is.
+   * Once at a time in a session, whichever page of it began it: taken back twice, it would be in the input twice.
    */
   async function takeBackWaiting(session: string, entry: BriefEntry) {
+    if (taking.has(session)) return
+    taking.add(session)
+    try {
+      await takeOut(session, entry)
+    } finally {
+      taking.delete(session)
+    }
+  }
+  async function takeOut(session: string, entry: BriefEntry) {
     const commission = entry.commission
     if (!commission) return
     const words = entry.given ? journal.value?.said().filter((each) => each.commission === commission && each.turn === null) ?? [entry] : [entry]
@@ -507,7 +519,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
 
   return {
-    rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, unstopped, settled, abilitiesOf, several, handing, handingOver,
+    rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, unstopped, taking, settled, abilitiesOf, several, handing, handingOver,
     again, readOn, start, stop, show, loadSessions, loadKinds, say, takeBack, takeBackWaiting, forget, seen,
   }
 })
