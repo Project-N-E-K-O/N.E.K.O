@@ -500,6 +500,33 @@ async def test_an_answer_the_tool_that_asked_was_given_is_not_said_again(world: 
 
 
 @runtimes(BUILTIN)
+async def test_an_answer_the_tool_that_asked_could_do_nothing_with_is_said(world: World) -> None:
+    """Its call comes to nothing though it was given the answer; and the next question's answer is that one's alone."""
+    from nekopower.runtime.tools import host_tools
+
+    renders, times = host_tools.render_answers, []
+
+    def once_not(*args: Any, **more: Any) -> str:
+        times.append(1)
+        if len(times) == 2:
+            # (The host puts it into words first, for should it be said.)
+            raise RuntimeError("it could not be read")
+        return renders(*args, **more)
+
+    world.monkeypatch.setattr(host_tools, "render_answers", once_not)
+    world.script("asks_with_a_tool", "asks_with_a_tool")
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "waiting_user")
+    assert await world.host.answer(commission_id, A)
+    (session,) = world.host.task_agents._sessions.values()
+    await wait_until(lambda: world.turns() >= 2 and session.question is not None, what="its next question")
+    assert await world.host.answer(commission_id, B)
+    await world.status(commission_id, "done")
+    as_said(world.heard(), A)
+    assert await _rows(world, commission_id, "kind", "state") == [("answer", "taken"), ("answer", "taken")]
+
+
+@runtimes(BUILTIN)
 @pytest.mark.parametrize("gone", ["its-session", "the-host", "the-host-a-moment-later"])
 async def test_an_answer_the_tool_that_asked_never_got_is_said(world: World, gone: str) -> None:
     """Its session was closed to give its place back as it waited; or the host is gone with the answer in its hand."""

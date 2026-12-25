@@ -807,6 +807,7 @@ class SteeringMixin:
                 # Its session went meanwhile.
                 return await self._answer_said(answered)
             answered.give_to(session)
+            session.answered = answered
         if session.question is not None and not session.question.done():
             if session.at_answer is not None:
                 # With nothing awaited between this and the answer being

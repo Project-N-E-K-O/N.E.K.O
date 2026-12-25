@@ -105,11 +105,11 @@ class CallbacksMixin:
                 await self._reporter.question(moved.commission, question)
                 answer = await future
                 await self._note_tool_answer(commission_id, question, answer)
-                given = [word for word in self._untold.of(commission_id) if word.kind == "answer" and word.given_to is session]
+                given = [session.answered] if session.answered is not None else []
                 return answer
             finally:
                 self._cancel_wait_unload(commission_id)
-                session.question, session.at_answer, session.asks = None, None, {}
+                session.question, session.at_answer, session.asks, session.answered = None, None, {}, None
                 if session.question_id == question["id"]:
                     # (Not what a report asked meanwhile, should there be one.)
                     session.question_id = ""
@@ -194,16 +194,18 @@ class CallbacksMixin:
                 # and deliver any answer stashed during the failed close handoff.
                 session.unloaded_for_wait = False
                 session.unloaded_question_id = ""
-                answered = next((word for word in self._untold.of(commission_id) if word.kind == "answer"), None)
+                answered = next(
+                    (word for word in self._untold.of(commission_id) if word.kind == "answer" and word.question_id == question_id), None
+                )
                 if answered is not None:
-                    # The tool that asked takes it after all, as it reads one.
-                    self._settled([answered], "void", reason="given to the tool that asked")
+                    # The tool that asked takes it after all, as it reads one. (Settled as any it is given, ``_ask``.)
+                    answered.give_to(session)
+                    session.answered = answered
                     if session.at_answer is not None:
                         session.at_answer()
                     session.question.set_result(
                         {"choice": None, **{key: answered.raw.get(key) for key in ("text", "selected", "replied_in_chat")}}
                     )
-                    await self._write_settled()
             else:
                 # Callback was already cancelled before close raised: retry close so
                 # the session releases its slot and hands off to cold resume.

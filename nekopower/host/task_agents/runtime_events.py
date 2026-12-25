@@ -898,8 +898,13 @@ class RuntimeEventsMixin:
     def _note_what_became(self, session: _Session, event: dict[str, Any]) -> None:
         """Note what an event of a session says became of what it was sent (``what_became_of``). Nothing is awaited."""
         became = what_became_of(session, event)
-        if became.answered:
-            session.handed = [(call_id, word) for call_id, word in session.handed if word not in became.answered]
+        if became.answered or became.unanswered:
+            over = (*became.answered, *became.unanswered)
+            session.handed = [(call_id, word) for call_id, word in session.handed if word not in over]
+            for word in became.unanswered:
+                word.given_to = None
+            if became.unanswered:
+                self._say_soon(session.commission_id)
             if session.carries_on_for is None:
                 self._settled(became.answered, "taken", session_id=session.session_id)
             else:

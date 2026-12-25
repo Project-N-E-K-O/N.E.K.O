@@ -164,6 +164,9 @@ def test_the_tool_that_asked_has_the_answer_once_that_very_call_is_over_and_by_n
     # Not another call that was made beside it, nor one that came to nothing, nor what a side question used.
     assert not has_it({**said, "type": "tool_end", "tool_call_id": "call-2"})
     assert not has_it({**said, "type": "tool_end", "is_error": True})
+    # (That one is over with nothing told: it is said to the session.)
+    assert what_became_of(session, {**said, "type": "tool_end", "is_error": True}).unanswered == [answer]
+    assert {kind for kind in kinds if what_became_of(session, {**said, "type": kind}).unanswered} == set()
     assert not has_it({**said, "type": "usage", "ephemeral": True})
     # Nor is it known of a call whose number nobody gave.
     session.handed = [("", answer)]

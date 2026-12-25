@@ -411,6 +411,8 @@ class _Session:
     question_id: str = ""
     # What a host callback asks while it waits for the answer (``question``), as the ledger has it.
     asks: dict[str, Any] = field(default_factory=dict)
+    # The user's answer to that, from when the tool is given it until ``_ask`` knows by which call.
+    answered: Any = None
     # The user's answers on their way back to the tool that asked, each by the number of its call: known to have
     # got there by the end of that call, and by nothing else (``untold.what_became_of``).
     handed: list[tuple[str, Any]] = field(default_factory=list)

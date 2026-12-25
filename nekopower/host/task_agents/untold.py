@@ -73,6 +73,7 @@ class Word:
     # Of an answer: that it was given is on record as an event of the commission; and what of it only the tool
     # that asked can read, should that take it after all.
     noted: bool = False
+    question_id: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
     # A session has it.
     said: bool = False
@@ -94,7 +95,7 @@ class Word:
         return cls(
             row.commission_id, row.kind, row.text or "", (row.id, 0), id=row.id, tainted=row.tainted,
             from_dialogue=bool(row.more.get("from_dialogue")), noted=row.event_seq is not None,
-            raw=row.more.get("raw") or {}, again_of=row.again_of, refused=row.refused,
+            raw=row.more.get("raw") or {}, again_of=row.again_of, refused=row.refused, question_id=row.question_id or "",
         )
 
     @property
@@ -282,8 +283,9 @@ class Became:
     back: list[Word] = field(default_factory=list)
     # Never handed to the agent: it waited behind the turn that failed, or was stopped.
     loose: list[Word] = field(default_factory=list)
-    # Answers that the tool which asked has.
+    # Answers that the tool which asked has; and those it was given and came to nothing with.
     answered: list[Word] = field(default_factory=list)
+    unanswered: list[Word] = field(default_factory=list)
 
 
 # What shows that the task agent is at the first thing it was given, though its runtime says so only later.
@@ -306,14 +308,16 @@ def what_became_of(session: Any, event: dict[str, Any]) -> Became:
     An answer that is given to the tool which asked, and not as a text, is
     with the session once that very call is over and went well: what else
     the session does meanwhile (another call, a side question) is no sign of it.
+    Where that call came to nothing, the session has none of it, and it is to be said.
 
     What was refused is told by ``refusal_of``. Nothing is changed here.
     """
     from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
 
     became, kind, sent = Became(), event.get("type"), session.given
-    if kind == "tool_end" and event.get("is_error") is not True:
-        became.answered = [word for call_id, word in session.handed if call_id and call_id == event.get("tool_call_id")]
+    if kind == "tool_end":
+        its = [word for call_id, word in session.handed if call_id and call_id == event.get("tool_call_id")]
+        became.answered, became.unanswered = ([], its) if event.get("is_error") is True else (its, [])
     if not sent or session.handing_over is not None or event.get("redirected") is True:
         # (Handed over, the commission is another session's: what this one still takes is not told to
         # that one. And a run stopped for what the user said instead goes on with what waits there.)
