@@ -16159,6 +16159,27 @@ def test_recent_finished_memo_in_classic_layout_does_not_hide_chat(
 
 
 @pytest.mark.frontend
+def test_recent_hidden_panel_keeps_orbit_memo_on_character_change(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
+    _open_recent_talk(
+        mock_page, running_server, seed_memory_file,
+        recent_files=["recent_测试猫娘.json", "recent_另一位.json"], current_catgirl="测试猫娘",
+    )
+    _edit_memo(mock_page)
+    mock_page.locator("#memory-tab-imprint").click()
+    expect(mock_page.locator("#memory-panel-recent")).to_be_hidden()
+    _open_role_list(mock_page)
+    mock_page.locator("#memory-file-list .cat-btn", has_text="另一位").click()
+    expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text("另一位")
+    mock_page.locator("#memory-tab-recent").click()
+    expect(mock_page.locator(".recent-orbit-switch")).to_be_visible()
+    expect(mock_page.locator(RECENT_NOTE)).to_be_visible()
+    expect(mock_page.locator(f"{RECENT_NOTE} .memo-textarea")).to_have_count(0)
+
+
+@pytest.mark.frontend
 def test_recent_line_edit_survives_return_to_orbit_after_memo(
     mock_page: Page, running_server: str, seed_memory_file: Path,
 ):
@@ -16391,20 +16412,28 @@ def test_history_selected_day_stays_visible_when_synced_days_precede_it(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("start", ["away", "dark", "narrow"])
 def test_history_reveals_selected_day_on_return_to_orbit(
-    mock_page: Page, running_server: str, seed_memory_file: Path,
+    mock_page: Page, running_server: str, seed_memory_file: Path, start: str,
 ):
-    mock_page.set_viewport_size({"width": 1280, "height": 720})
-    _use_classic_layout(mock_page)
+    mock_page.set_viewport_size({"width": 1000 if start == "narrow" else 1280, "height": 720})
+    if start != "narrow":
+        _use_classic_layout(mock_page)
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     rows = _history_days(*[(f"2026-11-{day:02d}", 3) for day in range(1, 29)])
     _serve_history(mock_page, {"测试猫娘": rows})
     _open_history(mock_page, running_server)
     mock_page.locator(f'{HISTORY_DAYS}[data-day="2026-11-07"]').click()
     expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-11-07")
-    mock_page.locator("#memory-tab-recent").click()
-    mock_page.evaluate("document.documentElement.removeAttribute('data-theme')")
-    mock_page.locator("#memory-tab-history").click()
+    if start == "away":
+        mock_page.locator("#memory-tab-recent").click()
+    if start == "narrow":
+        mock_page.set_viewport_size({"width": 1280, "height": 720})
+    else:
+        mock_page.evaluate("document.documentElement.removeAttribute('data-theme')")
+    if start == "away":
+        mock_page.locator("#memory-tab-history").click()
+    expect(mock_page.locator(".history-by-day .orbit-step").first).to_be_visible()
     expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-11-07")
     expect(_current_day(mock_page)).to_be_in_viewport(ratio=0.9)
 

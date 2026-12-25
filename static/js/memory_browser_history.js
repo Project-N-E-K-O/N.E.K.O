@@ -1736,6 +1736,17 @@
             dayScroll.addEventListener(name, function () { spyHeld = false; }, { passive: true });
         });
         new ResizeObserver(readOnIfNear).observe(dayScroll);
+        // 竖排目录、窄屏横条与圆盘日期条之间切换时重新定位，普通重绘不打断手动翻阅。
+        let tocLayout;
+        new ResizeObserver(function () {
+            if (!toc.clientWidth || !toc.clientHeight) return;
+            const layout = prevDays.offsetWidth ? 'orbit' : getComputedStyle(toc).flexDirection;
+            if (tocLayout && tocLayout !== layout) {
+                const current = toc.querySelector('.history-day[aria-current="true"]');
+                if (current) revealIn(toc, current);
+            }
+            tocLayout = layout;
+        }).observe(toc);
         shell.addEventListener('keydown', function (event) {
             if (event.key !== 'Escape' || event.defaultPrevented) return;
             if (openPop) closePop(true);
