@@ -217,6 +217,32 @@ class UntoldMixin:
 
         return await self.run(work)
 
+    async def take_back_said(self, commission_id: str, seq: int) -> bool:
+        """Put on record that the user took back what they said to a commission in one row (``told``); False where it is none, or is not to be said any more.
+
+        It is to be said no more from then on (``to_tell``), in the same
+        transaction. That row is of another type from then on: whoever reads what was
+        said to a commission does not come upon it any more. A row of its
+        own says so, for the journal, which is as new as its latest row.
+        """
+
+        def work(conn: sqlite3.Connection) -> bool:
+            row = conn.execute(
+                "SELECT id FROM to_tell WHERE commission_id = ? AND event_seq = ? AND state = 'waiting'", (commission_id, seq)
+            ).fetchone()
+            if row is None:
+                return False
+            self._settle_to_tell(conn, "id = ?", (row["id"],), state="void", reason="the user took it back", now=self._clock())
+            taken = conn.execute(
+                "UPDATE events SET type = 'taken_back' WHERE commission_id = ? AND seq = ? AND type = 'told'",
+                (commission_id, seq),
+            ).rowcount
+            if taken:
+                self._event(conn, commission_id, "taken_back", {"of": seq})
+            return bool(taken)
+
+        return await self.run(work)
+
     async def to_tell_unsaid(self, commission_id: str) -> list[ToTell]:
         """Return what the user said to a commission that is over or stuck and its task agent is not known to have, in the order it was said.
 

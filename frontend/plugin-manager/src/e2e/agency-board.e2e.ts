@@ -97,6 +97,43 @@ test('what was handed over since the user last read there is marked until it is 
   await expect(said).not.toHaveAttribute('data-tone')
 })
 
+test('what is opened of another turn is that turn\'s: what is new stays marked, and a picture lost there is not lost here', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const row = mock.state.sessions.find(({ id }) => id === 's-xiaodi')!
+  Object.assign(row, { unread: true, read_cursor: 0 })
+  // Two commissions may have the same picture in the same place: it goes by the same id then.
+  const picture = (id: string, name: string) => ({ id, name, mime: 'image/png', bytes: 2048 })
+  const add = (entry: Record<string, unknown>) => { mock.state.cursor += 1; mock.state.journals.get('s-xiaodi')!.push({ at: Date.now() / 1000, ...entry, cursor: mock.state.cursor, rev: mock.state.cursor }) }
+  for (const [commission, artifacts] of [['c-old', [picture('a-1', '旧图.png'), picture('a-2', '动线.png')]], ['c-next', [picture('a-1', '新图.png')]]] as const) {
+    const turn = `${commission}/1`
+    add({ type: 'turn', id: turn, turn, commission, ended_at: Date.now() / 1000, end: 'done', usage: { requests: 1, tokens: 9 } })
+    add({ type: 'report', id: `${commission}:2`, turn, commission, status: 'done', text: '画好了', artifacts })
+  }
+  await page.route('**/commissions/c-old/artifacts/a-1/content', (route) => route.fulfill({ status: 404 }))
+  await open(page, session)
+  const said = page.getByTestId('board-made').locator('.quiet__said')
+  await expect(said).toHaveAttribute('data-tone', 'new')
+  const beside = page.getByTestId('overview')
+  await page.locator('.turn[data-turn="c-old/1"] [data-made="a-2"] button').click()
+  await expect(beside.locator('[data-made="a-1"]')).toContainText('PNG · 2.0 KB')
+  await page.keyboard.press('Escape')
+  await expect(said).toHaveAttribute('data-tone', 'new')
+  await page.locator('.turn[data-turn="c-old/1"] [data-made="a-2"] button').click()
+  await expect(beside.locator('[data-made="a-1"]')).toContainText('PNG · 2.0 KB')
+  // Another turn's, without going back first.
+  await page.locator('.turn[data-turn="c-next/1"] [data-made="a-1"] button').click()
+  await expect(beside.locator('[data-made="a-1"] img')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(said).toHaveAttribute('data-tone', 'new')
+  // From its card as well the keys go along, and lead back.
+  await page.getByTestId('board-made').locator('.quiet__head').click()
+  await expect(said).not.toHaveAttribute('data-tone')
+  await page.getByTestId('board-made').locator('[data-made="a-1"] button').click()
+  await expect(page.getByTestId('overview-back')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('board-made')).toBeVisible()
+})
+
 test('the star stands on the edge of the list, wide or narrow, and does not keep the edge from being moved', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page, session)

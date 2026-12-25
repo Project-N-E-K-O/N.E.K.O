@@ -645,6 +645,7 @@ class CommissionsMixin:
         reviewed_pr_tree: str | None = None,
         waiting_for_project_pr: bool = False,
         only_run: int | None = None,
+        made: list[dict[str, Any]] | None = None,
     ) -> Transition:
         if status not in STATUSES:
             raise ValueError(f"unknown status {status!r}")
@@ -727,6 +728,9 @@ class CommissionsMixin:
         if changes.get("session_id") and current.session_id and changes["session_id"] != current.session_id:
             self._moved_to_session(conn, commission_id, current.session_id, str(changes["session_id"]))
         moved: dict[str, Any] = {"from": current.status, "to": status, "reason": reason}
+        if made:
+            # What it handed over with this end, as its archive has it: that keeps only what it handed over last.
+            moved["_made"] = [dict(item) for item in made if isinstance(item, dict)]
         # The question it waits on: the one given with the move, or else the
         # one it has (written before, with ``update``).
         asked = changes["pending_question"] if "pending_question" in changes else current.pending_question
@@ -915,7 +919,9 @@ class CommissionsMixin:
 
         ``archive_full_result`` and ``archive_artifacts``, when given, are
         written into ``commission_archives`` in the same transaction as an
-        accepted move and skipped if the move is refused.
+        accepted move and skipped if the move is refused. The latter are
+        kept with the move as well: the journal shows them with that end,
+        and they can be had after another end handed over something else.
         """
         reports = [(kind, dict(payload)) for kind, payload in outbox]
         sources = None if only_from is None else frozenset(only_from)
@@ -924,6 +930,7 @@ class CommissionsMixin:
             moved = self._transition(
                 conn, commission_id, status, reason, values, sources,
                 unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree, only_run=only_run,
+                made=archive_artifacts,
             )
             if not moved.applied:
                 return moved

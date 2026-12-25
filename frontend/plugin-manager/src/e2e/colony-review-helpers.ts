@@ -80,6 +80,17 @@ export async function pickUp(page: Page, id: string, dx: number, dy: number, ste
   return { x: at.x + dx, y: at.y + dy }
 }
 
+/**
+ * Where the pointer has to be for the body of the one it holds (which hangs below it) to be at a point of the
+ * gate's mouth: `across` and `down` from its middle, 1 being the rim.
+ */
+export async function handForGate(page: Page, id: string, across = 0, down = 0) {
+  const mouth = (await page.locator('[data-gate-mouth]').boundingBox())!
+  const size = await page.locator(FIELD).evaluate((el, cat) =>
+    (el as unknown as { __colony: { scene: { layout: { cats: Array<{ id: string; size: number }> } } } }).__colony.scene.layout.cats.find((each) => each.id === cat)!.size, id)
+  return { x: mouth.x + (mouth.width / 2) * (1 + across), y: mouth.y + (mouth.height / 2) * (1 + down) - size * 0.35, mouth, size }
+}
+
 /** Nobody held, nobody waiting to gather or on the way back: everyone on their pads. */
 export async function colonySettled(page: Page, timeout = 15_000) {
   await expect

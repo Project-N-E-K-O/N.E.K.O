@@ -1,7 +1,13 @@
 <template>
   <section class="turn" :data-turn="view.id" :data-end="view.end ?? 'open'">
     <template v-if="between">
-      <LineNote v-for="entry in lines" :key="entry.id" :entry="entry" />
+      <template v-for="entry in hold.entries.value" :key="entry.id">
+        <LineNote v-if="(entry.type === 'notice' || entry.type === 'compacted') && !isQueued(entry)" :entry="entry" />
+        <!-- It waits for its turn, and goes into that as it begins. -->
+        <BriefBubble v-else-if="entry.type === 'brief'" :from="fromWords(entry)" :time="momentWords(entry.at, now, locale)" :text="entry.text">
+          <WaitLine v-if="queued" :word="t('notice.queued')" :back="entry.from === 'user'" :busy="taking" data-testid="brief-queued" @back="emit('back', entry)" />
+        </BriefBubble>
+      </template>
     </template>
     <template v-else>
       <BriefBubble v-for="brief in view.briefs" :key="brief.id" :from="fromWords(brief)" :time="momentWords(brief.at, now, locale)" :text="brief.text" :fresh="fresh" />
@@ -15,7 +21,8 @@
               <SpeakerLine v-else-if="piece.kind === 'who'" class="turn__again" :row="row" :at="piece.at" :live="view.end === null && index === lastWho" />
               <LineNote v-else :entry="piece.entry" :under="view.pieces[index - 1]?.kind === 'process'" />
             </template>
-          <p v-if="writing" class="turn__writing"><i class="nk-star" /><span>{{ t('turn.writing') }}</span></p>
+          <StillLine v-if="still" class="turn__still" :still="still" />
+          <p v-else-if="writing" class="turn__writing"><i class="nk-star" /><span>{{ t('turn.writing') }}</span></p>
           <p v-else-if="view.retrying" class="turn__writing turn__retrying" role="status" data-testid="turn-retrying"><i class="nk-star" /><span>{{ t('turn.retrying', { kind: kindOf(row.runtime).full ?? t('kind.house') }) }}</span></p>
           <!-- What came of it: once it is over, or stopped at something. While it goes on the steps say it. -->
           <TurnTail v-if="view.end !== null" :view="view" :row="row" :latest="latest" />
@@ -39,27 +46,32 @@ import LineNote from './LineNote.vue'
 import ProcessGroup from './ProcessGroup.vue'
 import ReplyBlock from './ReplyBlock.vue'
 import SpeakerLine from './SpeakerLine.vue'
+import StillLine from './StillLine.vue'
 import TurnTail from './TurnTail.vue'
+import WaitLine from './WaitLine.vue'
 import { momentWords } from '../format'
-import { isBetween } from '../journal/journal'
+import { isBetween, isQueued } from '../journal/journal'
 import type { TurnHold } from '../journal/journal'
+import { stillOf } from '../journal/still'
 import { countedOfOutline } from '../journal/turns'
-import type { BriefEntry, CompactedEntry, NoticeEntry, SessionRow } from '../journal/types'
+import type { BriefEntry, SessionRow } from '../journal/types'
 import { kindOf } from '../kinds'
 import { useNow } from '../useNow'
 import { useWords } from '../words'
 
-/** One turn: what it was told, the process, what it said, and what came of it. */
-const props = defineProps<{ hold: TurnHold; row: SessionRow; latest: boolean; fresh: boolean }>()
-const emit = defineEmits<{ again: [] }>()
+/**
+ * One turn: what it was told, the process, what it said, and what came of it. Or what stands between two.
+ * `queued`: what is said here waits for its turn. `taking`: it is being taken back. `since`: it is at work, from then on, and listened to.
+ */
+const props = defineProps<{ hold: TurnHold; row: SessionRow; latest: boolean; fresh: boolean; queued?: boolean; taking?: boolean; since?: number | null }>()
+const emit = defineEmits<{ again: []; back: [entry: BriefEntry] }>()
 const { t } = useWords()
 const { locale } = useI18n()
 const now = useNow()
 const view = computed(() => props.hold.view.value)
 const failed = computed(() => props.hold.failed.value && !props.hold.loaded.value)
+/** Between turns there is no process an error could be a step of: whatever is told there is a line. */
 const between = computed(() => isBetween(props.hold.id))
-/** Between turns there is no process an error could be a step of: whatever it is, it is a line. */
-const lines = computed(() => props.hold.entries.value.filter((entry): entry is NoticeEntry | CompactedEntry => entry.type === 'notice' || entry.type === 'compacted'))
 const waiting = computed(() => view.value.end === null && props.row.state === 'waiting_user')
 /** Of several lines with its name in one turn, the last is where it is now. */
 const lastWho = computed(() => view.value.pieces.map((piece) => piece.kind).lastIndexOf('who'))
@@ -68,6 +80,9 @@ const writing = computed(() => {
   const last = view.value.pieces[view.value.pieces.length - 1]
   return view.value.end === null && last?.kind === 'reply' && last.draft
 })
+/** That it tries again says more. */
+const still = computed(() => (props.latest && typeof props.since === 'number' && view.value.end === null && !view.value.retrying
+  ? stillOf(props.hold.entries.value, { since: props.since, heard: props.hold.lastWord.value, now: now.value }) : null))
 function fromWords(brief: BriefEntry): string {
   if (brief.from === 'user') return t('turn.you')
   if (brief.from === 'character') return t('turn.her', { name: props.row.lanlan_name ?? '' })

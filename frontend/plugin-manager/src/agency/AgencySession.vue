@@ -7,7 +7,7 @@
         <template v-if="unread"><span>{{ t('outside.talk.unread', { why: whyOf(unread) }) }}</span><button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" @click="read"><span>{{ t('outside.talk.again') }}</span></button></template>
         <template v-else><i class="nk-star" />{{ t('outside.talk.reading', { kind: kindName }) }}</template>
       </p>
-      <TalkStream v-else-if="journal && row" :key="store.again" ref="talk" :journal="journal" :row="row" @back="back" />
+      <TalkStream v-else-if="journal && row" :key="store.again" ref="talk" :journal="journal" :row="row" :taking="taking" @back="back" @waiting="backWaiting" />
       <p v-else-if="absent" class="session__gone">{{ absent }}</p>
       <div v-else />
       <div v-if="row" ref="dock" class="session__dock">
@@ -51,24 +51,23 @@
           :aria-valuenow="overview.width.value" :aria-valuemin="OVERVIEW.narrowest" :aria-valuemax="OVERVIEW.widest"
           @pointerdown="grab" @keydown.left.prevent="overview.setWidth(overview.width.value + 12)" @keydown.right.prevent="overview.setWidth(overview.width.value - 12)" @dblclick="overview.setWidth(OVERVIEW.usual)"
         />
-        <OverviewBar v-model:panel="panel" :row="row" :task="task" :meter="meter" :fresh="fresh" @go="go" @usage="toUsage" @leave="overview.leave" @show="show" />
+        <OverviewBar ref="bar" v-model:panel="panel" :row="row" :task="task" :meter="meter" :fresh="fresh" :viewed="viewed" @go="go" @usage="toUsage" @leave="overview.leave" @show="show" @view="view" />
       </div>
     </Transition>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, provide, ref, shallowReactive, watch, watchEffect } from 'vue'
+import { computed, nextTick, onBeforeUnmount, provide, ref, shallowReactive, shallowRef, watch, watchEffect } from 'vue'
 import { useElementSize } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { iconEdit, iconX } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
-import { answerCommission, consoleErrorCode, recallFamiliar, stopCommission } from '@/api/console'
+import { answerCommission, recallFamiliar, stopCommission } from '@/api/console'
 import type { BoardAsk } from '@/api/console'
 import { answerBody, describeAnswerError } from '@/components/power/ask'
 import type { GivenAnswer } from '@/components/power/ask'
-import { describeConsoleError } from '@/components/power/powerFormat'
 import { useMeter } from './board/meter'
 import { OVERVIEW, PANEL, looked, opened, useOverview } from './board/overview'
 import OverviewBar from './board/OverviewBar.vue'
@@ -83,13 +82,15 @@ import QuotaNote from './components/QuotaNote.vue'
 import TalkStream from './components/TalkStream.vue'
 import UnderBar from './components/UnderBar.vue'
 import { glideOf } from './glide'
+import type { BriefEntry } from './journal/types'
 import type { Glide } from './glide'
-import { SESSION } from './here'
+import { SESSION, VIEW } from './here'
+import type { Viewed } from './here'
 import { kindOf } from './kinds'
 import { sessionOf, useOutsideStore } from './outside/store'
 import type { Refusal } from './outside/store'
-import { useOutsideWords } from './outside/words'
 import { useQuotaNote } from './quotaNote'
+import { useRefusals } from './refusals'
 import { useAgencyStore } from './store'
 import type { Say } from './store'
 import { useWords } from './words'
@@ -116,7 +117,7 @@ const kindName = computed(() => kindOf(theirs.value?.runtime ?? '').full ?? '')
 const wasRead = ref(false)
 const shown = computed(() => wasRead.value || Boolean(mine.value) || Boolean(journal.value?.turns.value.length)
   // What the user said here and could not be sent is wanted back, whether or not anything of it could be read.
-  || store.sent.some((item) => item.session === session))
+  || store.sent.some((item) => item.session === session && item.state !== 'back'))
 const unread = computed(() => others.unread.get(session) ?? null)
 const whyOf = ({ code, detail }: Refusal) => [t(has(`outside.why.${code}`) ? `outside.why.${code}` : 'outside.why.failed'), detail].filter(Boolean).join('：')
 async function read() {
@@ -130,8 +131,7 @@ const shut = computed(() => (!theirs.value || stoppable.value ? '' : theirs.valu
 watch(() => Boolean(theirs.value || mine.value?.outside), (is) => { if (is) void read() }, { immediate: true })
 
 const row = computed(() => mine.value ?? (theirs.value ? sessionOf(theirs.value, t('outside.untitled')) : null))
-const notTakenUp = useOutsideWords()
-const describe = (failure: unknown) => notTakenUp(consoleErrorCode(failure)) || describeConsoleError(failure, tt, te)
+const describe = useRefusals()
 // Not among those at work: it may have been put away. Only when it is not there either is it gone.
 const missing = computed(() => store.loaded && !store.failure && !row.value)
 const sought = ref(false)
@@ -151,15 +151,20 @@ const commission = computed(() => row.value?.commission?.id ?? '')
 const draft = computed({ get: () => store.drafts[session] ?? '', set: (text) => { store.drafts[session] = text } })
 const aside = computed(() => (store.aside?.session === session ? store.aside : null))
 const said = ref('')
-const toStop = computed(() => (busy.value || row.value?.commission?.status === 'cancelled' ? commission.value : ''))
+/** What a stop would be of, and which run of it: the same one as long as that is the same. */
+const toStop = computed<{ id: string; run: number | null }>((was) => {
+  const id = busy.value || row.value?.commission?.status === 'cancelled' ? commission.value : ''
+  const run = (id && row.value?.commission?.run) || null
+  return was?.id === id && was.run === run ? was : { id, run }
+})
 /**
  * What is known of stopping what is in hand. Another one with each thing taken in hand, the same commission taken up again
- * included, also when it only made room for another: a reply that comes late goes where it was asked for, and says nothing of
+ * included (another run), also when it only made room for another: a reply that comes late goes where it was asked for, and says nothing of
  * what the button stops by then. At rest it is in hand still: what was to be stopped, and was not, wakes up again. Put down as
  * stopped, which is for good, it is the same one too: the host writes that first and closes what works on it afterwards. Where
  * that failed it is said, before or after the row has changed, and it can be stopped once more: the host closes what is left.
  */
-const hold = computed(() => shallowReactive({ commission: toStop.value, stopping: false, unstopped: '' }))
+const hold = computed(() => shallowReactive({ commission: toStop.value.id, run: toStop.value.run, stopping: false, unstopped: '' }))
 const stoppable = computed(() => busy.value || hold.value.stopping || Boolean(hold.value.unstopped))
 const wrong = computed(() => [said.value, hold.value.unstopped].filter(Boolean).join(' '))
 /**
@@ -203,7 +208,8 @@ async function answer(what: GivenAnswer, andStop: boolean) {
     if (latest()) {
       letGo(held)
       if (done?.note_taken === false) said.value = tt('power.ask.noteLost')
-      if (andStop && !done?.stopped) held.unstopped = t('ask.notStopped')
+      // One that came to its end by itself with the answer was not stopped either: there is nothing left to stop.
+      if (andStop && !done?.stopped && !(done?.status && !done.code)) held.unstopped = t('ask.notStopped')
       given.value = mine
     }
   } catch (failure) {
@@ -254,10 +260,36 @@ function send(text: string, how: Say | 'start') {
   letGo()
   void store.say(session, text, how)
 }
+/** What the user took back is on record with the host already, and could not be stopped: said where it can be tried again. */
+watch([() => store.unstopped, hold], ([failed, held]) => {
+  if (!failed || failed.commission !== held.commission) return
+  // Gone on with elsewhere since, it is another run of it, which nobody wanted to stop.
+  if (failed.run === null || held.run === null || failed.run === held.run) held.unstopped = describe(failed.failure)
+  store.unstopped = null
+}, { immediate: true })
 async function back(id: number) {
   store.takeBack(id)
   await nextTick()
   composer.value?.focus()
+}
+/** What waits for its turn is being taken back: once at a time. */
+const taking = ref(false)
+async function backWaiting(entry: BriefEntry) {
+  if (taking.value) return
+  const held = hold.value
+  letGo()
+  taking.value = true
+  try {
+    await store.takeBackWaiting(session, entry)
+    await nextTick()
+    composer.value?.focus()
+  } catch (failure) {
+    // All of it is stopped with that: where it was not, it can be stopped once more, as after any other stop.
+    if (entry.given && entry.commission === held.commission) held.unstopped = describe(failure)
+    else said.value = describe(failure)
+  } finally {
+    taking.value = false
+  }
 }
 
 // -- what came of the work, and how much it took ----------------------------------------------------
@@ -266,16 +298,32 @@ const meter = useMeter(session, () => journal.value, () => row.value)
 const { said: quotaSaid, seen: quotaSeen } = useQuotaNote(() => meter.value, () => row.value, words)
 const overview = useOverview()
 const panel = ref<'task' | 'changes' | 'made' | null>(null)
+/** What was opened of what was handed over, until its place is left. */
+const viewed = shallowRef<Viewed | null>(null)
+const bar = ref<InstanceType<typeof OverviewBar> | null>(null)
+async function view(what: Viewed) {
+  viewed.value = what
+  panel.value = 'made'
+  overview.show()
+  // Put away until now, it is there after that.
+  await nextTick()
+  void bar.value?.focus()
+}
+provide(VIEW, view)
+watch(panel, (now) => { if (now !== 'made') viewed.value = null })
 const PANEL_W = `clamp(${PANEL.narrowest}px, 100% - ${PANEL.talk}px, ${PANEL.widest}px)`
-/** Nothing was asked of it yet: there is nothing to show beside the conversation either. */
-const place = computed(() => (row.value?.commission && !row.value.archived ? overview.place.value : 'off'))
+/** Nothing was asked of it yet: there is nothing to show beside the conversation either. Of one that was put away, only what is opened. */
+const place = computed(() => ((row.value?.commission && !row.value.archived) || viewed.value ? overview.place.value : 'off'))
 const made = useMade(() => row.value, () => place.value !== 'off')
 const task = computed(() => (journal.value && commission.value ? taskOf(journal.value, commission.value, made.value) : null))
 watchEffect(() => { if (journal.value && commission.value && place.value !== 'off') readTask(journal.value, commission.value) })
 /** What it handed over and the user has not seen: begun with how far they had read when they first came here, before being here moves that. */
 watch(row, (now) => { if (now && !looked.has(session)) looked.set(session, now.read_cursor) }, { immediate: true, flush: 'sync' })
 const fresh = computed(() => (task.value?.madeAt ?? 0) > (looked.get(session) ?? Infinity))
-watchEffect(() => { if (fresh.value && place.value !== 'off' && (panel.value ? panel.value === 'made' : opened.made)) looked.set(session, task.value!.madeAt) })
+/** All of that is what the place shows: not what was opened of another turn. */
+const shows = computed(() => (panel.value ? panel.value === 'made' && (!viewed.value || (viewed.value.commission === commission.value
+  && task.value?.made.every((each) => viewed.value!.made.some((other) => other.id === each.id)))) : opened.made))
+watchEffect(() => { if (fresh.value && place.value !== 'off' && shows.value) looked.set(session, task.value!.madeAt) })
 const toUsage = () => void router.push({ name: 'AgencyUsage' })
 const go = (to: string) => void router.push({ name: 'AgencySession', params: { session: to } })
 /** What a step of it did is shown where it was done. What lies over the conversation makes room for that. */
@@ -315,7 +363,7 @@ async function stop() {
   const left = question.value?.id ?? ''
   if (left) answering.value = left
   try {
-    await stopCommission(held.commission)
+    await stopCommission(held.commission, held.run)
     // Late, when the next question was answered as well: that one is not to come back.
     if (left && answering.value === left) given.value = left
     if (!store.live) await store.loadSessions()

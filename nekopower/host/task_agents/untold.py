@@ -73,6 +73,8 @@ class Word:
     # Of an answer: that it was given is on record as an event of the commission; and what of it only the tool
     # that asked can read, should that take it after all.
     noted: bool = False
+    # The event that shows it, where there is one: what a page knows it by.
+    event_seq: int | None = None
     question_id: str = ""
     # Of one given to a copy: what the user said is on record by this alone.
     only_here: bool = False
@@ -96,7 +98,7 @@ class Word:
         """Return a row of the ledger as it is told."""
         return cls(
             row.commission_id, row.kind, row.text or "", (row.id, 0), id=row.id, tainted=row.tainted,
-            from_dialogue=bool(row.more.get("from_dialogue")), noted=row.event_seq is not None,
+            from_dialogue=bool(row.more.get("from_dialogue")), noted=row.event_seq is not None, event_seq=row.event_seq,
             raw=row.more.get("raw") or {}, again_of=row.again_of, refused=row.refused, question_id=row.question_id or "",
         )
 

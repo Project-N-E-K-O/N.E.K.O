@@ -1789,7 +1789,7 @@ async def test_a_page_on_another_computer_is_told_nothing_of_one_gone_on_with(th
     hub = await host.journal_hub()
     followed = []
 
-    async def connect(sessions: Any, _after: Any) -> Any:
+    async def connect(sessions: Any, _after: Any, **_more: Any) -> Any:
         followed.append(list(sessions))
         return Listener()
 

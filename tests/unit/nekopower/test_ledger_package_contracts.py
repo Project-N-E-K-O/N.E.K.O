@@ -66,11 +66,12 @@ EXPECTED_MIXIN_BASES = (
 # _moved_to_session). 236: subscribe_moves, _tell_moved, _run_of.
 # 239: the partners of a session (partners_told, partner_ruling), and the accounts sessions work with (note_shown_changed).
 # 240: read. 241: last_event_of. 242: one column of a session written out of what is in it (rewrite_session).
-# 250: what is to be said to a task agent (to_tell_add, to_tell_answer, to_tell_move, to_tell_waiting, to_tell_settle, _to_tell,
-# _settle_to_tell, _fill_to_tell). 252: what of it a page shows as not told (to_tell_unsaid, _unsaid).
-# 253: the event that shows an answer, written once it is given (to_tell_noted).
-# 254: the event that shows what the user said as a commission ends, written where there is none yet (_shown_by).
-EXPECTED_TOTAL_LEDGER_METHODS = 254
+# 243: a question that is held let go of (outbox_let_go). 244: what the user said taken back (take_back_said).
+# 252: what is to be said to a task agent (to_tell_add, to_tell_answer, to_tell_move, to_tell_waiting, to_tell_settle, _to_tell,
+# _settle_to_tell, _fill_to_tell). 254: what of it a page shows as not told (to_tell_unsaid, _unsaid).
+# 255: the event that shows an answer, written once it is given (to_tell_noted).
+# 256: the event that shows what the user said as a commission ends, written where there is none yet (_shown_by).
+EXPECTED_TOTAL_LEDGER_METHODS = 256
 
 # Minimum baseline of configurable/hookable facade symbols routed through
 # ``_ledger_facade.<attr>`` across all five domain submodules. Any additional

@@ -171,6 +171,32 @@ class SteeringMixin:
         # Closing stops the run, kills its background jobs and frees the place.
         await self._close_session(session)
 
+    async def take_back(self, commission_id: str, seq: int) -> bool:
+        """Take back what the user said (the row ``seq``) to a commission that waits for its turn. Returns whether it was.
+
+        Only while it is still among what goes along with the work once that
+        is given (``tell``): from the moment it is started, its task agent
+        may have it, and nothing is taken back.
+        """
+        word = next((word for word in self._untold.of(commission_id) if word.kind == "said" and word.event_seq == seq), None)
+        # From here to where it is taken out nothing is awaited: a start takes all of them in one go.
+        if word is None or word.given_to is not None or commission_id not in self._queue:
+            return False
+        self._untold.drop([word])
+        self._taking_back.add(word.id)
+        writing = asyncio.ensure_future(self._ledger.take_back_said(commission_id, seq))
+
+        def look(written: asyncio.Future[bool]) -> None:
+            self._taking_back.discard(word.id)
+            if written.cancelled() or written.exception() is not None:
+                # On record as still to be said: it is, where it stood, and by whoever the commission is with by now.
+                self._untold.add(word)
+                self._say_soon(commission_id)
+
+        writing.add_done_callback(look)
+        # Whoever asks may leave; the ledger writes it all the same, and what is on record then is what counts.
+        return await asyncio.shield(writing)
+
     async def tell(
         self,
         commission_id: str,
@@ -1651,7 +1677,7 @@ class SteeringMixin:
         await self._write_settled()
         rows = await self._looked(lambda: self._ledger.to_tell_waiting(commission_id), what="for what is to be said to a commission")
         for row in rows:
-            if row.text is not None and row.id not in self._settles:
+            if row.text is not None and row.id not in self._settles and row.id not in self._taking_back:
                 self._untold.add(Word.of(row))
 
     def _settled(self, words: Iterable[Word], state: str, *, reason: str = "", session_id: str | None = None) -> None:

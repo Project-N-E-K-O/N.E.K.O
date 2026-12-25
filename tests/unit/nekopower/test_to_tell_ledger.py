@@ -161,8 +161,21 @@ def test_what_was_said_goes_wherever_the_events_that_show_it_go():
     """It is what the user said, written down a second time: whatever removes the one removes the other, in one statement or the next."""
     sources = {path.name: path.read_text(encoding="utf-8") for path in Path(schema.__file__).parent.glob("*.py")}
     removes = {name: re.findall(r"(?:DELETE FROM|UPDATE) events\b|DELETE FROM commissions\b", source) for name, source in sources.items()}
-    # Nothing does yet. (What does is to see to ``to_tell`` as well, by the commission; and is then to be named here.)
-    assert {name: found for name, found in removes.items() if found} == {}
+    # What does is to see to ``to_tell`` as well, and is named here: what the user took back (``take_back_said``).
+    assert {name: found for name, found in removes.items() if found} == {"untold.py": ["UPDATE events"]}
+
+
+async def test_what_the_user_took_back_is_not_to_be_said_and_what_was_told_is_not_taken_back(ledger):
+    commission = await _commission(ledger)
+    told, waits = [await ledger.to_tell_add(commission.id, "said", "use blue", noted=("told", {"text": "use blue"})) for _time in range(2)]
+    await ledger.to_tell_settle({told.id: ("taken", "", commission.session_id)})
+    assert not await ledger.take_back_said(commission.id, told.event_seq)
+    assert await ledger.take_back_said(commission.id, waits.event_seq) and not await ledger.take_back_said(commission.id, waits.event_seq)
+    assert await ledger.to_tell_waiting(commission.id) == []
+    assert _rows(ledger.path, "state", "reason") == [("taken", ""), ("void", "the user took it back")]
+    # Nor is it shown as something it was not told.
+    await ledger.transition(commission.id, "failed", reason="gone")
+    assert await ledger.to_tell_unsaid(commission.id) == []
 
 
 @pytest.mark.parametrize("taken_too", [False, True], ids=["handed-over", "back-from-a-copy"])

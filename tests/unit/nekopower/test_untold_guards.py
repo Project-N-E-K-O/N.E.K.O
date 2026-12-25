@@ -416,6 +416,40 @@ def shown(monkeypatch: Any) -> list[str]:
     return files
 
 
+@runtimes()
+@pytest.mark.parametrize("written", [True, False], ids=["written", "not-written"])
+async def test_what_the_user_takes_back_before_it_began_is_not_said_but_is_where_that_cannot_be_written(world: World, written: bool) -> None:
+    """It begins while that is written, and reads anew what is to be said: not said, or to the session it began in then, and once."""
+    ledger = world.host.ledger
+    takes_back = ledger.take_back_said
+    world.full()
+    commission_id = await world.dispatch()
+    await wait_until(lambda: world.host.task_agents.queued, what="it waiting for a place")
+    await add(world, commission_id, A, B, C)
+    first, second, _third = [event.seq for event in await ledger.events(commission_id) if event.type == "told"]
+    assert await world.host.take_back(commission_id, first)
+
+    async def begins_first(*args: Any) -> bool:
+        world.room()
+        await world.at_turn(1)
+        if written:
+            return await takes_back(*args)
+        raise OSError("the disk is full")
+
+    world.monkeypatch.setattr(ledger, "take_back_said", begins_first)
+    world.script(held())
+    if written:
+        assert await world.host.take_back(commission_id, second)
+    else:
+        with pytest.raises(OSError):
+            await world.host.take_back(commission_id, second)
+    # By now its task agent may have the rest.
+    assert not await world.host.take_back(commission_id, second)
+    world.let_go()
+    await world.status(commission_id, "done")
+    assert told_in(world.heard(), A, B, C) == ([C] if written else [C, B])
+
+
 # Each way a run ends after a report the host kept back (design 02, 10.1): all of that is told with how the commission ends.
 
 

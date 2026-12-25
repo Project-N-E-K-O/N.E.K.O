@@ -51,8 +51,8 @@ per-session ``seq`` that increases by one:
 * ``notice``      - something a runtime says of itself that is worth showing
   (its mode changed, it started helpers of its own): a ``code`` a page has
   words for, and what it said.
-* ``retrying``    - it cannot reach its service and tries again by itself: how
-  it stands until the next thing it does. Said once for tries that follow
+* ``retrying``    - a request to its service did not go through, and it tries
+  again by itself: how it stands until the next thing it does. Said once for tries that follow
   one another with nothing between them.
 * ``tool_start`` / ``tool_update`` / ``tool_end`` - one tool call; updates
   arrive while the tool is still running.
@@ -836,7 +836,7 @@ class NoticeEvent(_SessionEvent):
 
 
 class RetryingEvent(_SessionEvent):
-    """The run cannot reach its service and tries again by itself, until the session does something else or ends."""
+    """A request of the run to its service did not go through, and it tries again by itself, until the session does something else or ends."""
 
     type: Literal["retrying"] = "retrying"
 

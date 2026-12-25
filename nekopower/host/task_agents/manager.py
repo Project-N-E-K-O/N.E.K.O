@@ -306,6 +306,8 @@ class TaskAgentManager(
         # What became of rows that wait to be written so (``_write_settled``): of each its state, why, and
         # the session that has it.
         self._settles: dict[int, tuple[str, str, str | None]] = {}
+        # What the user is taking back this moment, by its row (``take_back``): not read back in from the ledger meanwhile.
+        self._taking_back: set[int] = set()
         # What a commission's task agent reported done while more was to be said to it, and nobody was told yet, as
         # the ledger has it (``commissions.reported``): told with how the commission ends (``_end``).
         self._reported: dict[str, dict[str, Any]] = {}

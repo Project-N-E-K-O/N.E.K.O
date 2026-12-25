@@ -835,6 +835,15 @@ class NekoPowerHost:
         self._first_use()
         return await self.brain.tell(commission_id, text, **seen)
 
+    async def take_back(self, commission_id: str, seq: int) -> bool:
+        """Take back a sentence the user said to a commission that has not begun (``SteeringMixin.take_back``)."""
+        self._first_use()
+        return await self.task_agents.take_back(commission_id, seq)
+
+    async def was_taken_back(self, commission_id: str) -> None:
+        """Put on record that the user took back a commission, which is stopped: of one that never began, its journal shows nothing."""
+        await self.ledger.append_event(commission_id, "taken_back", {"all": True})
+
     async def run_of(self, commission_id: str) -> int | None:
         """Return which run of a commission is the one under way, or the last (``Ledger.run_of``); None for none on record."""
         return await self.ledger.run_of(commission_id)
@@ -1079,7 +1088,10 @@ class NekoPowerHost:
                 from nekopower.host.journal.stream import Hub
 
                 self._first_use()
-                hub = Hub(self.ledger, self.journal, lambda ids: listing.rows(self, ids), self._question_of)
+                hub = Hub(
+                    self.ledger, self.journal, lambda ids: listing.rows(self, ids), self._question_of, self.reporter.nobody_sees
+                )
+                self.reporter.seen = hub.seen
                 await hub.start()
                 self._journal_hub = hub
                 self.task_agents.journal_hub = hub
@@ -1826,6 +1838,22 @@ class NekoPowerHost:
             return [dict(item) for item in archive.artifacts if isinstance(item, dict)]
         return await self.ledger.get_commission_outbox_artifacts(commission_id)
 
+    async def _handed_over_before(self, commission_id: str, artifact_id: str) -> dict[str, Any] | None:
+        """Return what a commission handed over by that id with an end of its that is not its last one, as it was put on record then."""
+
+        def work(conn: Any) -> dict[str, Any] | None:
+            for (made,) in conn.execute(
+                "SELECT json_extract(payload, '$._made') FROM events WHERE commission_id = ? AND type = 'status' "
+                "AND json_valid(payload) AND json_extract(payload, '$._made') IS NOT NULL ORDER BY seq DESC",
+                (commission_id,),
+            ):
+                for at, item in enumerate(json.loads(made)):
+                    if isinstance(item, dict) and self._artifact_id_for(at, item) == artifact_id:
+                        return item
+            return None
+
+        return await self.ledger.run(work)
+
     def _commission_artifact_roots_sync(self, commission: Commission, session: Any | None) -> list[Path]:
         """Build explicit approved filesystem roots for reading a commission's media artifacts."""
         roots: list[Path] = []
@@ -1855,12 +1883,35 @@ class NekoPowerHost:
                 logger.debug("commission %s: skipping derived artifact roots due to invalid path segments", commission.id)
         return roots
 
+    async def _commission_artifact_roots(self, commission: Commission) -> list[Path]:
+        """``_commission_artifact_roots_sync``, with where the sessions it was with before put what they hand over."""
+
+        def before(conn: Any) -> list[str]:
+            return [str(was) for (was,) in conn.execute(
+                "SELECT DISTINCT json_extract(payload, '$.from') FROM events WHERE commission_id = ? "
+                "AND type = 'moved_to_session' AND json_valid(payload)", (commission.id,),
+            )]
+
+        session = await self.ledger.get_session(commission.session_id) if commission.session_id else None
+        earlier = [await self.ledger.get_session(was) for was in await self.ledger.run(before)]
+
+        def work() -> list[Path]:
+            roots = self._commission_artifact_roots_sync(commission, session)
+            for kept in earlier:
+                # One whose directory cannot be told has none to read from.
+                with contextlib.suppress(OSError, ValueError):
+                    if kept is not None:
+                        roots.append(Path(self.task_agents.session_dir_of(kept)) / "outputs")
+            return roots
+
+        return await asyncio.to_thread(work)
+
     @staticmethod
     def _artifact_id_for(index: int, entry: dict[str, Any]) -> str:
-        """Build a deterministic URL-safe artifact id for one validated artifact entry."""
-        raw_sha = str(entry.get("sha256") or "").strip().lower()
-        suffix = raw_sha[:16] if len(raw_sha) >= 16 and all(ch in "0123456789abcdef" for ch in raw_sha[:16]) else "item"
-        return f"a{index}-{suffix}"
+        """``media_artifacts.artifact_id``."""
+        from nekopower.host.media_artifacts import artifact_id
+
+        return artifact_id(index, entry)
 
     async def commission_detail(self, commission_id: str) -> dict[str, Any] | None:
         """Return full read-only detail for one commission, including archived full_result."""
@@ -2117,8 +2168,7 @@ class NekoPowerHost:
         entries = await self._commission_artifact_entries(commission_id, archive)
         if not entries:
             return {"items": []}
-        session = await self.ledger.get_session(commission.session_id) if commission.session_id else None
-        allowed_roots = await asyncio.to_thread(self._commission_artifact_roots_sync, commission, session)
+        allowed_roots = await self._commission_artifact_roots(commission)
         items: list[dict[str, Any]] = []
         for idx, entry in enumerate(entries):
             artifact_id = self._artifact_id_for(idx, entry)
@@ -2158,10 +2208,12 @@ class NekoPowerHost:
             if self._artifact_id_for(idx, entry) == artifact_id:
                 matched = entry
                 break
+        else:
+            # The journal shows it with the end it came with, whatever was handed over since.
+            matched = await self._handed_over_before(commission_id, artifact_id)
         if matched is None:
             return None
-        session = await self.ledger.get_session(commission.session_id) if commission.session_id else None
-        allowed_roots = await asyncio.to_thread(self._commission_artifact_roots_sync, commission, session)
+        allowed_roots = await self._commission_artifact_roots(commission)
         loaded = await aread_validated_media_artifact(matched, allowed_roots=allowed_roots)
         if loaded is None:
             return None

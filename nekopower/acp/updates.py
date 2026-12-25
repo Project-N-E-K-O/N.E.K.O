@@ -17,7 +17,7 @@
 Design document ``02``, sections 5.2 and 8, with the events and keys the
 session journal added to the runtime protocol (the second pull request of
 the agency work). Only the standard fields of ACP v1 are read; of what an
-agent adds under ``_meta``, one flag, where the catalog says its kind has it.
+agent adds under ``_meta``, one thing, where the catalog says its kind has it.
 
 * ``agent_message_chunk``: ``text``. Pieces of one reply come with the same
   ``messageId``; a reply that gives none goes on until a tool is called.
@@ -34,7 +34,7 @@ agent adds under ``_meta``, one flag, where the catalog says its kind has it.
   which is one model request. What it says of costs is not told: on a
   subscription that is no money anybody pays.
 * ``session_info_update``, of a kind that says so there (``Kind.says_retrying``):
-  ``retrying``, that it cannot reach its service and tries again by itself.
+  ``retrying``, that a request to its service did not go through and it tries again by itself.
 
 Not told: what the user said, commands, titles, compactions, and the rest.
 """
@@ -221,16 +221,19 @@ def context_of(update: Mapping[str, Any]) -> tuple[int, int] | None:
 
 
 def is_retrying(update: Mapping[str, Any], flag: tuple[str, ...]) -> bool:
-    """Whether a ``session_info_update`` says that the agent tries again by itself: the flag its kind has for that is set.
+    """Whether a ``session_info_update`` says that the agent tries again by itself: what its kind has for that is set.
 
-    ``flag``: where it is in the update's ``_meta`` (``Kind.says_retrying``). What
-    the agent says of it in words is not looked at. An error that it gives up on
-    has the same shape, and the flag not set.
+    ``flag``: where it is in the update's ``_meta`` (``Kind.says_retrying``). It
+    is true there (an error that the agent gives up on has the same shape, and
+    the flag not set), or something is told there of the next try. What the
+    agent says of it in words is not looked at. Nothing there says nothing: an
+    agent takes away what it told of a try as it makes it, and that is no sign
+    that it got through.
     """
     told: Any = update.get("_meta")
     for key in flag:
         told = told.get(key) if isinstance(told, Mapping) else None
-    return bool(flag) and told is True
+    return bool(flag and told)
 
 
 def mode_of(update: Mapping[str, Any]) -> str | None:
