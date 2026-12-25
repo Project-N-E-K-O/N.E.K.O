@@ -29,7 +29,8 @@ export function stillOf(entries: readonly JournalEntry[], { since, heard = 0, no
   const step = own.filter((entry) => entry.type === 'tool' && entry.state === 'running').pop()
   if (!step) return silent >= QUIET ? { kind: 'quiet', minutes: Math.floor(silent / 60) } : null
   if (silent < LONG_STEP) return null
-  // What it was asked about first began to run with the answer.
-  const asked = own.some((entry) => entry.type === 'ask' && entry.cursor > step.cursor)
-  return { kind: 'step', minutes: Math.floor((now - (asked ? Math.max(step.at, since) : step.at)) / 60) }
+  // While the user was asked it did not run. Of several questions the last: until when one before it was open is not on record.
+  const asked = own.filter((entry) => entry.type === 'ask' && entry.cursor > step.cursor).pop()
+  const waited = asked ? Math.max(0, since - asked.at) : 0
+  return { kind: 'step', minutes: Math.floor((now - step.at - waited) / 60) }
 }

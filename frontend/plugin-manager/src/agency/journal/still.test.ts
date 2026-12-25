@@ -53,6 +53,11 @@ describe('in the midst of a step', () => {
     // Asked for twenty minutes; it went on with the answer.
     const waited = [step(START - 1200), put('ask', START - 1199, { state: 'answered' })]
     expect(after(START, LONG_STEP, waited)).toEqual({ kind: 'step', minutes: 3 })
+    // Asked in its midst (by a helper it started, say): what it ran before that counts.
+    const midst = [step(START - 1210), put('ask', START - 10, { state: 'answered' })]
+    expect(after(START, 200, midst)).toEqual({ kind: 'step', minutes: 23 })
+    const twice = [step(START - 1210), put('ask', START - 1000, { state: 'answered' }), put('ask', START - 10, { state: 'answered' })]
+    expect(after(START, 200, twice)).toEqual({ kind: 'step', minutes: 23 })
     const before = [put('ask', START - 5, { state: 'answered' }), step(START + 60)]
     expect(after(START + 60, LONG_STEP, before)).toEqual({ kind: 'step', minutes: 3 })
     // That something else of its session changed meanwhile did not begin the step anew, whatever was asked before it.
