@@ -300,7 +300,45 @@ async def test_tts_fallback_left_to_recovery_survives_its_own_start_installing_t
         await asyncio.wait_for(asyncio.gather(*manager._tts_cleanup_tasks), 10)
 
 
+async def test_tts_fallback_stops_when_its_start_is_ended_before_any_session(monkeypatch):
+    manager, created, clients = await make_full_manager(monkeypatch)
+    manager._config_manager.core["DISABLE_TTS"] = False
+    monkeypatch.setattr(manager, "_resolve_session_use_tts", lambda *args: True)
+    release_old = Event()
+    workers = []
+
+    def worker(requests, responses, *_):
+        workers.append("worker")
+        responses.put(("__ready__", False))
+        while requests.get()[0] != "__shutdown__":
+            pass
+        release_old.wait()
+
+    worker.supports_runtime_overlap = False
+    monkeypatch.setattr(lifecycle._core_facade, "get_tts_worker", lambda **kwargs: (worker, "test", "custom"))
+    starting = asyncio.create_task(manager.start_session(manager.websocket, request_id="tts-ended"))
+    try:
+        await asyncio.wait_for(created.get(), 10)
+        await wait_until(lambda: manager._tts_runtime is not None and manager._tts_runtime.fallback_task, 10)
+        fallback = manager._tts_runtime.fallback_task
+        assert manager.session is None
+        manager.request_end_session(by_server=False)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(starting, 10)
+        assert not fallback.done()
+        release_old.set()
+        await wait_until(fallback.done, 10)
+        assert workers == ["worker"]
+    finally:
+        release_old.set()
+        await asyncio.wait_for(drain_manager(manager, clients, starting), 10)
+        await asyncio.wait_for(asyncio.gather(*manager._tts_cleanup_tasks), 10)
+
+
 @pytest.mark.parametrize(("change", "current"), [
+    ("not_installed_yet", True),
+    ("revoked_before_install", False),
+    ("newer_start_before_install", False),
     ("installed_by_start", True),
     ("installed_then_start_finished", True),
     ("installed_by_another_start", False),
@@ -325,7 +363,8 @@ async def test_session_owner_follows_only_the_connection_of_its_own_start(change
     start, token = claim()
     owner = SessionOwner.capture(manager)
     assert owner.is_current(manager)
-    if change != "unregistered":
+    before_install = change.endswith(("_yet", "_before_install"))
+    if not before_install and change != "unregistered":
         record = manager._register_connection(installed)
         assert record.operation is start
         if change == "installed_by_another_start":
@@ -334,19 +373,42 @@ async def test_session_owner_follows_only_the_connection_of_its_own_start(change
             record.operation = None
         elif change == "connection_retired":
             record.retired = True
-    manager.session = installed
-    if change == "start_revoked":
+    if not before_install:
+        manager.session = installed
+    if change in ("start_revoked", "revoked_before_install"):
         start.valid = False
     elif change == "installed_then_start_finished":
         manager._finish_start_operation(start, token)
-    elif change == "newer_start":
+    elif change in ("newer_start", "newer_start_before_install"):
         claim()
     assert owner.is_current(manager) is current
+    manager.session = installed
     # Work that began with a session installed never moves to another one.
     settled = SessionOwner.capture(manager)
     assert settled.is_current(manager)
     manager.session = object()
     assert not settled.is_current(manager)
+    assert not owner.is_current(manager)
+
+
+@pytest.mark.parametrize("ended", ["revoked", "finished"])
+async def test_session_owner_without_a_session_ignores_a_start_that_is_over(ended):
+    """Speech can play with no session, long after the last start ended."""
+    manager = make_manager()
+    manager._init_session_lifecycle_state()
+    manager.session = None
+    start, token = manager._claim_start_operation(
+        manager.websocket, "over", "text", asyncio.get_running_loop().time() + 10,
+    )
+    if ended == "revoked":
+        start.valid = False
+    else:
+        manager._finish_start_operation(start, token)
+    owner = SessionOwner.capture(manager)
+    assert owner.is_current(manager)
+    record = manager._register_connection(SimpleNamespace(close=None))
+    record.operation = start
+    manager.session = record.session
     assert not owner.is_current(manager)
 
 
