@@ -1336,6 +1336,34 @@ test('what nobody can say yet of a word that is wanted back is told, also once t
   await expect(waits).toHaveCount(1)
 })
 
+for (const composed of [false, true]) {
+  test(`what is back in the input while the user writes there takes nothing from them, nor they from it (${composed ? 'composing a word' : 'typing'})`, async ({ page }) => {
+    await open(page)
+    queue('先称米和面')
+    const bad = page.locator('.session__draft.is-bad')
+    await page.route('**/take-back', async (route) => {
+      await route.fetch()
+      await route.abort()
+    })
+    const record = /\/console\/commissions\/c-q(\/events)?(\?|$)/
+    await page.route(record, (route) => route.abort())
+    await page.getByTestId('brief-queued').nth(1).getByRole('button').click()
+    await expect(bad).toBeVisible()
+    await field(page).pressSequentially('看')
+    const keys = await page.context().newCDPSession(page)
+    if (composed) await keys.send('Input.imeSetComposition', { text: 'shu fang', selectionStart: 8, selectionEnd: 8 })
+    await page.unroute(record)
+    // It is back by the time that nothing is said of it any more. While a word is composed, the field takes in nothing else.
+    await expect(bad).toHaveCount(0)
+    await expect(field(page)).toHaveValue(composed ? '看shu fang' : '看\n先称米和面')
+    if (composed) await keys.send('Input.insertText', { text: '书房' })
+    else await page.keyboard.type('书房')
+    await expect(field(page)).toHaveValue('看书房\n先称米和面')
+    await page.keyboard.type('去')
+    await expect(field(page)).toHaveValue('看书房去\n先称米和面')
+  })
+}
+
 test('a double click takes back the one word it is on, and not what is under the pointer once that is gone', async ({ page }) => {
   await open(page)
   queue('先称米和面')

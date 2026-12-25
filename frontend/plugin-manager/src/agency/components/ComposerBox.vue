@@ -2,7 +2,7 @@
   <div class="box" :class="{ 'is-in': inside }" data-testid="composer" @focusin="inside = true" @focusout="inside = false">
     <textarea
       ref="field" v-model="text" class="box__field" rows="1" :placeholder="placeholder" :aria-label="placeholder" data-testid="composer-field"
-      @keydown="onDown" @input="emit('typed')"
+      @keydown="onDown" @input="emit('typed')" @compositionstart="composed = text" @compositionend="whole"
     />
     <div class="box__bar">
       <PickMenu v-if="busy && ways.length > 1" :word="wayWord" :label="t('composer.how')" :picked="way" :items="ways" testid="composer-way" @pick="way = $event as Say" />
@@ -17,7 +17,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { iconArrowUp, iconMediaStop } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { nkFlash } from '@/motion/nkFlash'
@@ -55,6 +55,26 @@ watch(() => [props.busy, ways.value.map((each) => each.id).join()] as const, () 
 const ready = computed(() => Boolean(text.value.trim()))
 /** More than it is given at once, as far as can be told from here. It can be sent all the same: the host knows. */
 const long = computed(() => !props.busy && measured(text.value.trim()) > MOST)
+/** What was in it as a word began to be composed (Chinese, Japanese). Until that is picked the field takes in nothing else, and what it has then is taken for all there is. */
+let composed: string | null = null
+/** What was put behind that meanwhile: something the user took back may be here again at any time. */
+let came = ''
+watch(text, (now) => {
+  const el = field.value
+  if (!el || now === el.value) return
+  if (composed !== null) {
+    if (now.startsWith(composed)) came = now.slice(composed.length).replace(/^\n/, '')
+  } else if (document.activeElement === el) {
+    // Whoever writes goes on where they were, and not behind that.
+    const { selectionStart, selectionEnd } = el
+    void nextTick(() => el.setSelectionRange(selectionStart, selectionEnd))
+  }
+})
+function whole() {
+  composed = null
+  if (came) text.value = [field.value?.value, came].filter(Boolean).join('\n')
+  came = ''
+}
 function send() {
   if (!ready.value) return
   nkFlash(go.value)
