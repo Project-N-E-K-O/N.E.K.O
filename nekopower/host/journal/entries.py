@@ -238,9 +238,7 @@ class _Builder:
         # What the user said and it was not told as it ended (``status``), by the entry that shows it: marked so
         # until the commission goes on, which it is told it with. Of one that is done it stays so.
         self.unsaid: set[str] = set()
-        # What the user said that can be taken back until it is heard; and of that what is still to be heard, by the
-        # ledger: shown so (``unheard``) while somebody is about to hear it.
-        self.sentences: set[str] = set()
+        # What the user said and is still to be heard, by the ledger: shown so (``unheard``) while somebody is about to hear it.
         self.waits: set[str] = set()
         # The question an answer is shown with, by what the answer's own entry would be called.
         self.answers: dict[str, dict[str, Any]] = {}
@@ -457,7 +455,6 @@ class _Builder:
         # ``unheard``: the task agent has none of it yet, and may never have, should the user take it back.
         entry = self._brief(row, "user" if human else "host", human, str(payload.get("text") or ""))
         if payload.get("_waits") is True:
-            self.sentences.add(entry["id"])
             self.waits.add(entry["id"])
             entry["unheard"] = True
 
@@ -501,7 +498,6 @@ class _Builder:
 
     def _gone(self, row: Row, id_: str) -> None:
         """The user took back what they said: nothing of it is told. A page that has it in a turn is told that it is ``gone``; between turns it is not there."""
-        self.sentences.discard(id_)
         self.waits.discard(id_)
         entry = next((each for each in self.entries if each["id"] == id_), None)
         if entry is None:
@@ -587,8 +583,8 @@ class _Builder:
         self._show_as_waiting(row, self.waits, payload.get("to") not in _ENDED)
         untold = payload.get("_untold")
         unsaid = {f"{self.facts.id}:{seq}" for seq in untold} if isinstance(untold, list) else set()
-        # (Also what the agent was handed, where nothing came of that: it is said again.)
-        self.waits = set() if payload.get("to") in ("done", "cancelled") else self.waits | (unsaid & self.sentences)
+        if payload.get("to") in ("done", "cancelled"):
+            self.waits.clear()
         for changed in unsaid ^ self.unsaid:
             entry = self.answers.get(changed) or next(
                 (each for each in self.entries if each["type"] == "brief" and each["id"] == changed), None

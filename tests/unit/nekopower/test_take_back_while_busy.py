@@ -183,8 +183,8 @@ async def test_what_was_taken_back_is_not_said_again_with_what_a_failed_turn_lef
 
 
 @runtimes(DSH, ACP)
-async def test_what_an_agent_was_handed_in_a_turn_that_failed_is_to_be_had_back_as_it_goes_on(world: World) -> None:
-    """It is not known to have it, and is told it again: until then it waits as anything that was not said."""
+async def test_what_an_agent_was_handed_in_a_turn_that_failed_is_not_to_be_had_back_as_it_goes_on(world: World) -> None:
+    """It is told it again, not being known to have it; but it may have it in its session, and go by it whatever the user was told."""
     commission_id = await busy(world, A)
     world.let_go_to(held("fails"))
     await world.at_turn(2)
@@ -195,16 +195,16 @@ async def test_what_an_agent_was_handed_in_a_turn_that_failed_is_to_be_had_back_
     world.full()
     await add(world, commission_id, B)
     await wait_until(lambda: world.host.task_agents.queued, what="it waiting for a place")
-    assert await world.host.ledger.unheard(commission_id) == [await seq_of(world, commission_id, text) for text in (A, B)]
+    assert await world.host.ledger.unheard(commission_id) == [await seq_of(world, commission_id, B)]
     session_id = (await world.host.ledger.get(commission_id)).session_id
     page = await world.host.journal.page(session_id, before=None, limit=200)
-    assert [entry["text"] for entry in page["entries"] if entry.get("unheard")] == [A, B]
+    assert [entry["text"] for entry in page["entries"] if entry.get("unheard")] == [B]
+    assert not await take_back(world, commission_id, A)
     before = len(world.heard())
-    assert await take_back(world, commission_id, A)
     world.script()
     world.room()
     await world.status(commission_id, "done")
-    assert told_in(world.heard()[before:], A, B) == [B] and await world.host.ledger.unheard(commission_id) == []
+    assert told_in(world.heard()[before:], A, B) == [A, B]
 
 
 # -- what comes in between ------------------------------------------------------
@@ -364,6 +364,23 @@ async def test_what_brings_something_besides_is_not_asked_back(world: World) -> 
     world.let_go()
     await world.status(commission_id, "done")
     as_said(world.heard(), A)
+
+
+@runtimes(BUILTIN)
+async def test_what_came_before_a_redirect_that_was_turned_away_is_still_to_be_heard(world: World) -> None:
+    commission_id = await busy(world, A)
+    refused = world.refuses_next("redirect")
+    assert await world.host.task_agents.redirect(commission_id, C)
+    await wait_until(refused, what="that being turned away")
+
+    async def waits() -> bool:
+        return await world.host.ledger.unheard(commission_id) == [await seq_of(world, commission_id, A)]
+
+    await wait_until(waits, what="that being on record")
+    assert await take_back(world, commission_id, A)
+    world.let_go()
+    await world.status(commission_id, "done")
+    assert told_in(world.heard(), A, C) == [C]
 
 
 @runtimes()

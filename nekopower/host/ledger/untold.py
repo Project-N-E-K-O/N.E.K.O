@@ -119,7 +119,8 @@ class UntoldMixin:
                     "SELECT event_seq FROM to_tell WHERE commission_id = ? AND state = 'waiting' AND kind = 'said' AND event_seq IS NOT NULL "
                     f"AND COALESCE(text, '') != '' AND NOT {_WAITS_NO_MORE.format(seq='to_tell.event_seq')} AND NOT EXISTS ("
                     "SELECT 1 FROM to_tell AS instead WHERE instead.commission_id = to_tell.commission_id AND instead.kind = 'redirect' "
-                    "AND instead.state = 'waiting' AND instead.id > to_tell.id) ORDER BY id",
+                    # (Turned away, that is said as more of the work, and what came before it stays.)
+                    "AND instead.state = 'waiting' AND instead.refused = 0 AND instead.id > to_tell.id) ORDER BY id",
                     (commission_id, commission_id),
                 )
             ]

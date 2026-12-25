@@ -182,7 +182,13 @@ class SteeringMixin:
         was said since that began: what waited then is that start's to say.
         And while its task agent is at work, where that has not come to it
         yet, which its runtime knows (``_withdraw``).
+
+        Never what an agent was handed, also where that turn went wrong and
+        it is told it once more: it may be in the agent's session, which
+        nobody here can take it out of.
         """
+        if seq not in await self._ledger.unheard(commission_id):
+            return False
         word = next((word for word in self._untold.of(commission_id) if word.kind == "said" and word.event_seq == seq), None)
         session = self._sessions.get(commission_id)
         # From here to where it is taken out nothing is awaited: a start takes all of them in one go.
