@@ -6242,10 +6242,11 @@ class TaskAgentSession(SessionInbox):
             # the queues: it is not kept to be looked for.
             self._given.clear()
             self._not_human.clear()
-        elif reason == "error":
+        elif reason == "error" and self._pending_redirect is None:
             # What was given and the run did not get to goes with it, as a driver has it
             # (``AcpRuntime._run``): whoever gave it is not told that it was taken, and says it again.
-            # Left here, it would come up behind what is said next.
+            # Left here, it would come up behind what is said next. (Redirected meanwhile, it goes on with
+            # that, and with what waits here, as any run that is stopped for it.)
             for _number, message in self._given:
                 self.harness.remove_queued(message)
                 self._not_human = [other for other in self._not_human if other is not message]

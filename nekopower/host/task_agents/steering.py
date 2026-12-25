@@ -1812,8 +1812,10 @@ class SteeringMixin:
     async def _say_at_last(self, commission_id: str) -> None:
         """``_say``, asked again where it cannot be sent, and with another start where its session takes nothing any more."""
         from config.nekopower_settings import REST_LOOK_RETRY_DELAYS
+        from nekopower.host.outbox import retry_delay
 
-        for delay in (*REST_LOOK_RETRY_DELAYS, None):
+        failures = 0
+        while True:
             session = self._sessions.get(commission_id)
             try:
                 await self._say_what_waits(commission_id)
@@ -1822,9 +1824,18 @@ class SteeringMixin:
                 raise
             except Exception:  # noqa: BLE001 - asked again; nothing of it is lost meanwhile
                 logger.warning("saying what waits for commission %s failed", commission_id, exc_info=True)
-            if delay is not None:
-                await asyncio.sleep(delay)
-        if self._closed or session is None or self._sessions.get(commission_id) is not session or session.closing:
+            if failures < len(REST_LOOK_RETRY_DELAYS):
+                await asyncio.sleep(REST_LOOK_RETRY_DELAYS[failures])
+            elif self._closed:
+                return
+            elif session is not None:
+                break
+            else:
+                # With no session to blame it is the ledger: whoever said it was told that it is passed on, and
+                # nobody else comes by.
+                await asyncio.sleep(retry_delay(failures))
+            failures += 1
+        if self._sessions.get(commission_id) is not session or session.closing:
             return
         try:
             await self._close_session(session)

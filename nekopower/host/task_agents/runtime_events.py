@@ -44,7 +44,7 @@ from nekopower.host.ledger import (
 )
 from nekopower.host.reports import CHANNEL_TASK_AGENT
 from nekopower.host.runtimes import ACCOUNT_REFUSALS, RuntimeUnavailable, Said
-from nekopower.runtime.reported import together
+from nekopower.runtime.reported import after, together
 from nekopower.runtime_drivers import AccountRefused, accounts_of
 from .types import (
     logger,
@@ -290,8 +290,8 @@ class RuntimeEventsMixin:
             if cap_target:
                 compact["capability_target"] = cap_target[:256]
         for key, value in event.items():
-            if key in ("type", "session_id", "_taint_tracked", "given", "with_before"):
-                # (The last two are said to the host, of what it sent and was told: nothing of the work.)
+            if key in ("type", "session_id", "_taint_tracked", "given"):
+                # (The last is said to the host, of what it sent: nothing of the work.)
                 continue
             if key == "steps" and isinstance(value, list):
                 # A runtime's plan, step by step: each step cut, the list kept a list.
@@ -1109,11 +1109,9 @@ class RuntimeEventsMixin:
         target = _REPORT_TO_STATUS.get(status)
         if target is None:
             return
-        if session.reported is not None and event.get("with_before") is not True:
-            # What it reported done before, and was not told as more was to be said to it then (``_reported_too_soon``):
-            # told now, with this. (A driver that kept it as well has it in this one, and says so.)
-            event = {**together(session.reported, event), "with_before": True}
-            summary, details = str(event.get("summary") or ""), str(event.get("details") or "")
+        # With what it reported done before and was not told, as more was to be said to it then.
+        whole = together(session.reported, event)
+        summary, details = str(whole.get("summary") or ""), str(whole.get("details") or "")
         text = f"{summary}\n{details}" if details else summary
         if session.carries_on_for is not None and (session.hand_back is not None or session.handing_back is not None):
             # A copy that called a tool which changes something, and reports
@@ -1127,14 +1125,13 @@ class RuntimeEventsMixin:
                 found = "".join(session.findings).strip()
                 await self._hand_back_or_later(session, said=f"{found}\n{text}".strip() if found else text)
             return
-        raw_artifacts = event.get("artifacts")
+        raw_artifacts = whole.get("artifacts")
         report_artifacts = (
             [str(item).strip() for item in raw_artifacts if isinstance(item, str) and item.strip()]
             if isinstance(raw_artifacts, list)
             else []
         )
         sent_before = session.sent
-
 
         def told_more() -> bool:
             return session.sent != sent_before or self._more_to_say(session) or self._not_known_of(session, event)
@@ -1151,20 +1148,22 @@ class RuntimeEventsMixin:
             session,
             text=text,
             reason=f"the task agent reported {status}",
-            delivery=event.get("delivery"),
+            delivery=whole.get("delivery"),
             artifacts=report_artifacts,
             pr_repository=session.pr_repository if event.get("create_pr") is True else "",
             pr_permit=pr_permit,
         ):
             # Worked on in a git worktree: what it changed is landed in its
-            # project's directory first, and the commission is done then.
+            # project's directory first, and the commission is done then, told
+            # with all of this.
+            session.reported = None
             return
         ended = await self._end(
             commission_id,
             target,
             reason=f"the task agent reported {status}",
             text=text,
-            suggested_delivery=event.get("delivery"),
+            suggested_delivery=whole.get("delivery"),
             result_summary=self._summary(text),
             report_artifacts=report_artifacts,
             unless=told_more if target == "done" else None,
@@ -1206,8 +1205,7 @@ class RuntimeEventsMixin:
     def _reported_too_soon(session: _Session, event: dict[str, Any]) -> None:
         """Keep what a session reported done though more is to be said to it, for how it ends: the user is told once, of all of it."""
         report = {name: event.get(name) for name in ("status", "summary", "details", "delivery", "artifacts")}
-        # (A driver that kept what came before has it in this one.)
-        session.reported = together(None if event.get("with_before") is True else session.reported, report)
+        session.reported = together(session.reported, report)
 
     async def _takes_its_question_back(self, session: _Session, status: str) -> None:
         """A session that stands at a question it put to the user reports its commission over: the question is taken back.
@@ -1585,8 +1583,8 @@ class RuntimeEventsMixin:
                 # closing report: its last words are what it handed over,
                 # and the commission is stuck, not done. Whatever task
                 # agents it started are not waited for.
-                event_text = str(event.get("text") or "")
-                artifacts = event.get("artifacts") or ()
+                told = after(session.reported, str(event.get("text") or ""), artifacts=event.get("artifacts") or ())
+                event_text, artifacts = told["text"], told["artifacts"]
                 if event_text:
                     text, shown, ui_notice = event_text, None, None
                 else:
@@ -1634,15 +1632,11 @@ class RuntimeEventsMixin:
                     session.held_end = event
                     return
                 # The run ended without a closing report: its last words are the result, after what it reported
-                # done before that was not told (``_reported_too_soon``; a driver may have put them there itself).
-                text = str(event.get("text") or "")
-                artifacts = event.get("artifacts") or ()
-                delivery = event.get("delivery")
-                before = session.reported
-                if before is not None and event.get("with_before") is not True:
-                    text = "\n\n".join(part for part in (before["summary"], before["details"], text.strip()) if part)
-                    artifacts = tuple(dict.fromkeys([*(before["artifacts"] or ()), *artifacts]))
-                    delivery = delivery or before["delivery"]
+                # done before that was not told.
+                told = after(
+                    session.reported, str(event.get("text") or ""), artifacts=event.get("artifacts") or (), delivery=event.get("delivery")
+                )
+                text, artifacts, delivery = told["text"], told["artifacts"], told["delivery"]
 
                 def went_on() -> bool:
                     # (Or something is still to be said to it, turned away as the run went on or said as it
@@ -1654,7 +1648,7 @@ class RuntimeEventsMixin:
                     delivery=delivery,
                 ):
                     # Worked on in a git worktree: done once what it changed is landed.
-                    session.idle = True
+                    session.idle, session.reported = True, None
                     return
                 # (Writing it asks the ledger once more, and again where
                 # that fails: looked at there too, for what is said to the
@@ -2106,6 +2100,8 @@ class RuntimeEventsMixin:
                 except Exception:  # noqa: BLE001 - only what is said of it: the failure is written all the same
                     # Not known whether the note waits again: nothing is said of another try.
                     logger.warning("reading whether a commission filed for a note took it failed", exc_info=True)
+        live = self._sessions.get(commission_id)
+        done_before = live.reported if live is not None else None
         own = commission is not None and self._on_own_account(commission.runtime)
         if said in ("start", "run") and detail and not free and stuck_on is None and not own:
             said = model_failure_kind(detail) or said
@@ -2156,15 +2152,18 @@ class RuntimeEventsMixin:
                     **await self._said_of_account(stuck_on), **({"at_work": True} if at_work else {}),
                 },
             )
+        # (What it reported done before that, and was not told as more was to be said to it, is told all the same.)
+        whole = after(done_before, told)
         await self._end(
             commission_id,
             "failed" if stuck_on is None else "blocked",
             reason=reason,
-            text=told,
-            shown=shown,
+            text=whole["text"],
+            shown=after(done_before, shown)["text"] if shown is not None else None,
             ui_notice=ui_notice,
             quiet=said in _QUIET_FAILURES,
             result_summary=self._summary(told),
+            report_artifacts=whole["artifacts"],
         )
 
     def _start_failed(self, session_id: str, stops_seen: int | None = None) -> bool:

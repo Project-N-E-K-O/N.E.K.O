@@ -72,6 +72,7 @@ from nekopower.host.ledger import (
 )
 from nekopower.host.paths import is_stray_scope, same_directory
 from nekopower.host.permissions import OPEN_SESSION
+from nekopower.runtime.reported import after
 
 if TYPE_CHECKING:
     from nekopower.host.space import ProjectPRDelivery
@@ -1700,18 +1701,22 @@ class TreeWork:
         if done is None:
             return False
         if session.sent != done.sent:
-            last_words = str(event.get("text") or "")
-            # Of a report that was told as a step only, as more was waiting (``EndedEvent``).
-            handed_over = tuple(event.get("artifacts") or ())
+            # After what it reported done and was not told, as more was to be said to it then: kept by the host, or
+            # told with the end of the run (``EndedEvent``).
+            told = after(
+                session.reported, str(event.get("text") or ""), artifacts=event.get("artifacts") or (), delivery=event.get("delivery")
+            )
+            last_words, handed_over = told["text"], tuple(told["artifacts"])
             done = _Done(
                 text=last_words or done.text,
                 reason=done.reason,
-                delivery=event.get("delivery") or done.delivery,
+                delivery=told["delivery"] or done.delivery,
                 sent=session.sent,
                 artifacts=handed_over or (() if last_words else done.artifacts),
                 # Keep the requested destination, but bind automatic publication to a fresh ready report.
                 pr_repository=done.pr_repository,
             )
+            session.reported = None
             self._replace_done(session.commission_id, done)
         session.idle = True
         done.run_over.set()
@@ -1791,6 +1796,9 @@ class TreeWork:
                 self._landing_holds[commission_id] = holds
             else:
                 self._landing_ends.pop(commission_id).set_result(None)
+                # What was put on record just as this began, by one that does not wait for how it ends (a task
+                # agent of its handed back, the host itself): nobody else comes by to say it.
+                self._say_soon(commission_id)
 
     def _stale(self, commission_id: str, done: _Done) -> bool:
         """Whether a commission went on working since it said it is done: what it changed is not landed under it."""

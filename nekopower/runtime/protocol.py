@@ -651,8 +651,6 @@ class ReportEvent(_SessionEvent):
     # Of a ``progress``: the session said it is done, and more waits for it. What it
     # asked the user before that needs no answer any more.
     done_so_far: bool = Field(default=False, exclude_if=lambda value: not value)
-    # What it said it had done before, and was told as a step only as more was waiting for it, is in this one.
-    with_before: bool = Field(default=False, exclude_if=lambda value: not value)
     # Up to which of the texts the session was given it knew of as it reported this. One with a higher
     # number it has not looked at: a session that says it is done is not through with that. None says nothing.
     given: int | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -872,9 +870,8 @@ class EndedEvent(_SessionEvent):
     # Text of the last model response of the run. With what the session said it
     # had done before, where that was told as a step only as more was waiting
     # for it, and nothing was reported since; ``artifacts`` are those of that,
-    # and ``delivery`` how it wished that to be told (``with_before``).
+    # and ``delivery`` how it wished that to be told.
     text: str = ""
-    with_before: bool = Field(default=False, exclude_if=lambda value: not value)
     artifacts: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     delivery: str | None = Field(default=None, exclude_if=lambda value: value is None)
     error: str | None = None

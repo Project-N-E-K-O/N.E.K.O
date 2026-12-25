@@ -96,7 +96,7 @@ from nekopower.acp.standing import (
 from nekopower.runtime import protocol
 from nekopower.runtime.host import HostBridge, NoHost
 from nekopower.runtime.protocol import EventSink
-from nekopower.runtime.reported import together
+from nekopower.runtime.reported import after, together
 from utils.asyncio_executor import to_thread_through_cancellation
 
 if TYPE_CHECKING:
@@ -1038,7 +1038,7 @@ class AcpRuntime:
             # From a call of a session that is gone: under its id there may be
             # another session by now, whose report this is not.
             return
-        status, before = payload["status"], session.reported is not None
+        status = payload["status"]
         if status == "ready" and self._goes_on_with_more(session):
             # It has not seen yet what was said since. Told as done, its commission would be
             # over, and what it reports of the rest heard by nobody.
@@ -1048,10 +1048,9 @@ class AcpRuntime:
             }
         elif status not in ("progress", "waiting"):
             payload = together(session.reported, payload)
-            if session.reported is not None:
-                # Kept, where it is done, till the next commission opens: the host does not take
-                # this one for over if more was said to it just then, and what is told next is all there is.
-                self._keep_reported(session, payload if status == "ready" else None)
+            # All of it is in this one, and the host's from here on, which keeps it where it does not
+            # take it for over yet (``nekopower.runtime.reported``).
+            self._keep_reported(session, None)
         self._emit(
             session,
             protocol.ReportEvent(
@@ -1063,7 +1062,6 @@ class AcpRuntime:
                 artifacts=payload.get("artifacts"),
                 create_pr=payload.get("create_pr") is True,
                 done_so_far=payload.get("done_so_far") is True,
-                with_before=before and status != "progress" and status != "waiting",
                 # (Where something else waits for its turn it is not told as done, above.)
                 given=session.given,
             ),
@@ -1101,14 +1099,9 @@ class AcpRuntime:
         run that ends without a report: task agents it started may be at work,
         the user may be asked something, or have allowed it no more.
         """
-        before = session.reported
-        if before is None:
+        if session.reported is None:
             return {"text": session.last_text}
-        done = "\n".join(text for text in (before.get("summary"), before.get("details")) if text)
-        return {
-            "text": "\n\n".join(text for text in (done, session.last_text.strip()) if text),
-            "artifacts": list(before.get("artifacts") or ()), "delivery": before.get("delivery"), "with_before": True,
-        }
+        return after(session.reported, session.last_text)
 
     def _own_tools(self, session: AcpSession) -> dict[str, frozenset[str]]:
         """The host's own tools a session is offered: each name an agent may give a call of one, and what it may be given.

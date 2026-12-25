@@ -766,6 +766,9 @@ class ForksBesideMixin:
         """
         commission_id, copy_id, main = session.commission_id, session.session_id, str(session.carries_on_for)
         candidates = self._candidates.get(commission_id)
+        # From before its session is let go of until it is the session's: what is said to it meanwhile waits for
+        # that (``_being_handed_over``), and does not take it up again in the copy.
+        self._handing_to[commission_id] = main
         self._discard(commission_id)
         if self._held_by.get(copy_id) == commission_id:
             # Let go of here: the commission is not over, and the look at
@@ -774,6 +777,7 @@ class ForksBesideMixin:
         if candidates is not None:
             self._candidates[commission_id] = candidates
         if self._closed:
+            self._handing_to.pop(commission_id, None)
             return
         # Until it is back in the queue, in its place, nothing else is
         # started in the session itself (``_session_free_for``): the session
@@ -783,6 +787,7 @@ class ForksBesideMixin:
             with RefCountFence(self._handing_back_to).hold(main):
                 await self._back_in_session(session, commission_id, copy_id, main)
         finally:
+            self._handing_to.pop(commission_id, None)
             if self._queue and len(self._sessions) < self.limit and not self._closed:
                 self._spawn(self._start_next())
 
@@ -819,6 +824,7 @@ class ForksBesideMixin:
             logger.warning("handing commission %s back to its session failed: %s", commission_id, exc)
             await self._fail(commission_id, f"it could not be handed back to its session: {exc}", said="run", detail=str(exc))
             return
+        self._handing_to.pop(commission_id, None)
         # Queued to be told that, asked again a few times where the
         # ledger cannot be written this moment: left as it is, it would stay
         # at work with nobody at it and in no queue. (One that is on its way

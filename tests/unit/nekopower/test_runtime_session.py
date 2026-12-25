@@ -362,6 +362,35 @@ async def test_what_is_given_after_a_redirect_is_counted_after_it(tmp_path: Path
         await session.close()
 
 
+async def test_what_waits_as_a_run_fails_is_read_with_what_it_is_redirected_to_just_then(tmp_path: Path) -> None:
+    session: Any = None
+
+    async def handed_back() -> None:
+        session.steer("the drafts are listed", human=False)
+
+    llm = ScriptedLLM([[handed_back, RuntimeError("the model went away")], [say("Noted."), finish()], [say("Done."), finish()]])
+    session, events = await open_session(make_spec(tmp_path), llm)
+    flush, once = session._recorder.flush, []
+
+    async def redirected_meanwhile() -> None:
+        await flush()
+        if not once:
+            once.append(1)
+            session.redirect("Write the summary instead.")
+
+    session._recorder.flush = redirected_meanwhile
+    try:
+        session.prompt("Draw the chart.")
+        stopped = await events.wait_ended()
+        assert stopped["redirected"] is True
+        events.events.clear()
+        await events.wait_ended()
+        said = [str(message["content"]) for message in llm.last_request() if message["role"] == "user"]
+        assert any("Write the summary instead." in text for text in said) and any("the drafts are listed" in text for text in said)
+    finally:
+        await session.close()
+
+
 async def test_what_is_given_as_a_run_is_about_to_end_is_read_before_it_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from nekopower.runtime import session as runtime_session
 

@@ -12,10 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""What a task agent reported done and that was not told as a report, put together with what it reports next."""
+"""What a task agent reported done and that was not told as a report, put together with what it reports next, or ends with.
+
+Such a report is kept in one place at a time. A driver keeps those it
+held back itself, more being in its queue, until it tells of them with
+one that it does not hold back; the host then has them, and keeps what it
+holds back for its part (``_Session.reported``). So whoever puts them together
+has none twice, and none is missing: what the host keeps was reported
+before all that a driver tells it of.
+"""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 
@@ -39,4 +48,16 @@ def together(before: dict[str, Any] | None, now: dict[str, Any]) -> dict[str, An
         "details": joined("details"),
         "delivery": now.get("delivery") or (before.get("delivery") if now.get("status") == "ready" else None),
         "artifacts": list(dict.fromkeys([*(before.get("artifacts") or ()), *(now.get("artifacts") or ())])) or None,
+    }
+
+
+def after(before: dict[str, Any] | None, text: str, *, artifacts: Iterable[str] = (), delivery: str | None = None) -> dict[str, Any]:
+    """Return what is told of work that ends with ``text`` and no report, after what was reported done before that: ``text``, ``artifacts``, ``delivery``."""
+    if before is None:
+        return {"text": text, "artifacts": list(artifacts), "delivery": delivery}
+    done = "\n".join(part for part in (before.get("summary"), before.get("details")) if part)
+    return {
+        "text": "\n\n".join(part for part in (done, text.strip()) if part),
+        "artifacts": list(dict.fromkeys([*(before.get("artifacts") or ()), *artifacts])),
+        "delivery": delivery or before.get("delivery"),
     }

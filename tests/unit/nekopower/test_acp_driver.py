@@ -1071,9 +1071,10 @@ async def test_a_commission_is_not_over_while_more_was_said_of_it(tmp_path: Path
     ]
     # What it may have asked the user before needs no answer any more: the host is told so of the step.
     assert [event.get("done_so_far") for event in driver.events.of("report")] == [True, None]
-    # Whether it is over is the host's to say, which it is not if more was said just then: what is told next is all of it.
+    # Whether it is over is the host's to say, which it is not if more was said just then. It has all that by now, and
+    # keeps it: what is told next is what was done since, and nothing twice.
     await driver.run("s1", '!host report {"status": "ready", "summary": "and bigger"}')
-    assert [event["summary"] for event in driver.events.of("report")][2:] == ["drew it\n\nand in blue\n\nand bigger"]
+    assert [event["summary"] for event in driver.events.of("report")][2:] == ["and bigger"]
     # The next commission is another.
     await driver.run("s1", '!host report {"status": "ready", "summary": "anew"}', opening=True)
     assert _reports(driver)[3:] == [{"status": "ready", "summary": "anew"}]

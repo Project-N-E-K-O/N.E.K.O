@@ -336,27 +336,58 @@ async def test_what_somebody_else_said_meanwhile_was_passed_on(world: World) -> 
 
 
 @runtimes(BUILTIN, DSH, ACP)
-async def test_each_of_what_it_reported_is_told_once_whoever_kept_it(world: World) -> None:
-    """The first with something in its queue, the second with something on its way to it, and then the last."""
+@pytest.mark.parametrize("first", ["in-its-queue", "on-its-way"])
+async def test_each_of_what_it_reported_is_told_once_whoever_kept_it(world: World, first: str) -> None:
+    """One is reported with something in its queue (a driver keeps that), one with something on its way to it (the host does), and then the last."""
     agents, last = world.host.task_agents, "the logo is where it was"
-    acts, said = agents._on_report, []
+    acts, said, one = agents._on_report, [], BLUE if first == "in-its-queue" else FIXED
 
     async def told_first(session: Any, event: dict[str, Any]) -> None:
-        if not said and event.get("status") == "ready" and BLUE in event["summary"]:
-            said.append(B)
-            await add(world, session.commission_id, B)
+        if not said and event.get("status") == "ready" and one in event["summary"]:
+            said.append(1)
+            await add(world, session.commission_id, B if first == "in-its-queue" else A)
         await acts(session, event)
 
     world.monkeypatch.setattr(agents, "_on_report", told_first)
-    world.script(held("reports", says=FIXED), Turn("reports", says=BLUE), Turn("reports", says=last))
+    turns = [Turn("reports", says=FIXED), Turn("reports", says=BLUE), Turn("reports", says=last)]
+    at = 0 if first == "in-its-queue" else 1
+    turns[at] = held("reports", says=str(turns[at].says))
+    world.script(*turns)
     commission_id = await world.dispatch()
-    await world.at_turn(1)
-    await add(world, commission_id, A)
+    await world.at_turn(at + 1)
+    await add(world, commission_id, A if first == "in-its-queue" else B)
     world.let_go()
     await world.status(commission_id, "done")
     as_said(world.heard(), A, B)
     (told,) = [row.payload["text"] for row in await outbox(world.host, "task_result")]
     assert told_in([told], FIXED, BLUE, last) == [FIXED, BLUE, last]
+
+
+@runtimes(BUILTIN, DSH, ACP)
+async def test_what_it_reported_done_is_told_where_what_was_said_then_comes_to_nothing(world: World) -> None:
+    """It fails at what the user added as it reported: they are told of that, and of what is done, with what came of it."""
+    agents, said, ends = world.host.task_agents, [], []
+    acts, end = agents._on_report, agents._end
+
+    async def told_first(session: Any, event: dict[str, Any]) -> None:
+        if not said:
+            said.append(A)
+            await add(world, session.commission_id, A)
+            event = {**event, "artifacts": ["footer.png"]}
+        await acts(session, event)
+
+    async def ended(of: str, target: str, **values: Any) -> bool:
+        ends.append((target, list(values.get("report_artifacts") or ())))
+        return await end(of, target, **values)
+
+    world.monkeypatch.setattr(agents, "_on_report", told_first)
+    world.monkeypatch.setattr(agents, "_end", ended)
+    world.script(Turn("reports", says=FIXED), "fails")
+    commission_id = await world.dispatch()
+    await world.failed(commission_id)
+    (told,) = [row.payload["text"] for row in await outbox(world.host, "task_result")]
+    assert told.startswith(FIXED) and "stopped on an error" in told
+    assert ends == [("failed", ["footer.png"])]
 
 
 @runtimes()
@@ -649,6 +680,33 @@ async def test_a_commission_stays_where_it_is_while_what_became_of_what_was_said
     assert (await ledger.get(commission_id)).session_id == is_in
     assert await agents._moved_to(commission_id, "the-other", FOUND, out_of=is_in, tainted=False, taken_too=True)
     assert [word.text for word in agents._untold.of(commission_id)] == [FOUND]
+
+
+@runtimes(BUILTIN, DSH, ACP)
+async def test_an_answer_is_given_however_long_the_ledger_cannot_be_written(world: World) -> None:
+    """The user was told that it is passed on, and cannot answer once more."""
+    agents, failed = world.host.task_agents, []
+    says = agents._say_what_waits
+
+    async def not_yet(*args: Any) -> bool:
+        if len(failed) < 6:
+            failed.append(1)
+            raise OSError("the disk is full")
+        return await says(*args)
+
+    world.script("asks")
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "waiting_user")
+    (session,) = agents._sessions.values()
+    await wait_until(lambda: session.run_ended, what="the run that asked being over")
+    await agents._close_session(session)
+    await world.released()
+    world.monkeypatch.setattr("nekopower.host.outbox.retry_delay", lambda _failures: 0.01)
+    world.monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01, 0.01))
+    world.monkeypatch.setattr(agents, "_say_what_waits", not_yet)
+    assert await world.host.answer(commission_id, A)
+    await world.status(commission_id, "done")
+    as_said(world.heard(), A)
 
 
 @runtimes(BUILTIN)
@@ -947,6 +1005,27 @@ async def test_what_was_said_to_a_copy_that_got_stuck_is_said_as_it_is_taken_up_
     as_said(conversation(copied.model)[-1:], "It is in chart.py.", A, B, "go on")
 
 
+async def test_what_is_said_as_a_copy_is_on_its_way_back_is_said_in_the_session(copied: Any) -> None:
+    """The copy is let go of, and the commission not the session's yet: it is not taken up in the copy for that."""
+    ledger = copied.world.host.ledger
+    updates, said = ledger.update_session, []
+
+    async def said_meanwhile(session_id: str, **values: Any) -> Any:
+        if values.get("status") == "closed" and not said:
+            said.append(A)
+            await add(copied.world, copied.id, A)
+        return await updates(session_id, **values)
+
+    copied.world.monkeypatch.setattr(ledger, "update_session", said_meanwhile)
+    copied.hands_back()
+    await wait_until(lambda: said, what="the copy being let go of")
+    copied.frees()
+    await copied.world.status(copied.id, "done")
+    kept = await ledger.get_session((await ledger.get(copied.id)).session_id)
+    assert kept.kind != "fork"
+    as_said(conversation(copied.model)[-1:], "It is in chart.py.", A)
+
+
 # -- the user has it do something else instead --------------------------------
 
 
@@ -1037,8 +1116,8 @@ def _unread_as_its_turn_fails(world: World, *, said_first: tuple[str, ...] = ())
             await add(world, commission_id, *said_first)
             broken.append(commission_id)
             if world.name == BUILTIN:
-                # (Its model is there again from here on: what is said once more is at once.)
-                world.script()
+                # (Its model is there again from here on: what is said once more is at once. It is at that till the test lets it go on.)
+                world.script(held())
         await handles(event)
 
     world.monkeypatch.setattr(ledger, "get", once_unread)
@@ -1056,6 +1135,7 @@ async def test_what_waits_where_the_ledger_cannot_be_read_as_a_turn_fails(world:
     if world.name == BUILTIN:
         await world.at_rest(commission_id)
         await add(world, commission_id, B)
+        world.let_go()
     await world.status(commission_id, "done")
     as_said(world.heard(), A, *([B] if world.name == BUILTIN else []))
 

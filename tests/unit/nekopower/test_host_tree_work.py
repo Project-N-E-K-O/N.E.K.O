@@ -3174,14 +3174,16 @@ async def test_nothing_is_said_to_a_commission_while_a_landing_writes_that_it_is
     assert await host.ledger.trees() == []
 
 
-async def _being_said_as_its_end_is_written(host: Any, trees: Any, two: Any) -> tuple[Any, asyncio.Event]:
+async def _being_said_as_its_end_is_written(
+    host: Any, trees: Any, two: Any, kind: str = "said", says: Any = None
+) -> tuple[Any, asyncio.Event]:
     """Begin to say something to a commission whose changes are being merged; it is put on record once the event is set."""
-    manager = host.task_agents
+    manager, wanted = host.task_agents, kind
     put_down = host.ledger.to_tell_add
     hold, writing = asyncio.Event(), asyncio.Event()
 
     async def slow_to_write(commission_id: str, kind: str, text: str, **more: Any) -> Any:
-        if commission_id == two.commission_id and kind == "said":
+        if commission_id == two.commission_id and kind == wanted:
             writing.set()
             await hold.wait()
         return await put_down(commission_id, kind, text, **more)
@@ -3190,7 +3192,7 @@ async def _being_said_as_its_end_is_written(host: Any, trees: Any, two: Any) -> 
     trees.gate = asyncio.Event()
     host.release.set()
     await asyncio.wait_for(trees.merging.wait(), 15)
-    saying = asyncio.ensure_future(manager.tell(two.commission_id, "and the footer too"))
+    saying = asyncio.ensure_future(says() if says is not None else manager.tell(two.commission_id, "and the footer too"))
     await asyncio.wait_for(writing.wait(), 5)
     trees.gate.set()
     return saying, hold
@@ -3249,6 +3251,31 @@ async def test_what_was_kept_back_while_a_landing_was_to_write_that_a_commission
     done = await wait_status(host, two.commission_id, "done")
     assert "the footer too" in done.result_summary and "and the footer too" in _said_to(members["broken links"])
     assert len(await _events(host, two.commission_id, "told")) == 1 and await host.ledger.trees() == []
+
+
+async def test_what_was_handed_back_as_a_landing_began_to_write_that_a_commission_is_done_is_said_to_it(hosts, tmp_path):
+    """Whoever hands it back does not wait for how that ends: it is said once that was given up for it, and the commission is done then."""
+    host, trees, one, two, members, _sent = await _said_as_its_end_is_written(
+        hosts, tmp_path, [_write("links.txt", "repaired"), _report("links repaired"), _report("the footer too")]
+    )
+    manager = host.task_agents
+    end, ending = manager._end, []
+    child = dataclasses.replace(await host.ledger.get(one.commission_id), parent_id=two.commission_id)
+    saying, hold = await _being_said_as_its_end_is_written(
+        host, trees, two, kind="child", says=lambda: manager._tell_parent(child, "done", "the footer is found")
+    )
+
+    async def as_it_is_put_on_record(commission_id: str, status: str, *args: Any, **kwargs: Any) -> Any:
+        if commission_id == two.commission_id and status == "done" and not ending:
+            ending.append(status)
+            hold.set()
+            await asyncio.wait_for(asyncio.shield(saying), 5)
+        return await end(commission_id, status, *args, **kwargs)
+
+    manager._end = as_it_is_put_on_record
+    await wait_status(host, two.commission_id, "done")
+    assert ending and "the footer is found" in _said_to(members["broken links"])
+    assert await host.ledger.trees() == []
 
 
 async def test_what_did_not_land_is_not_settled_under_a_run_that_began_while_it_was_merged(hosts, tmp_path):
