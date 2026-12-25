@@ -67,7 +67,7 @@ const messages: AgencyMessages = {
     schedule: '時間どおりに起動',
     host: 'にゃんパワー',
     writing: '書いています',
-    retrying: '{kind} のサービスにつながらないため、再試行しています',
+    retrying: '{kind} のリクエストが通らなかったため、再試行しています',
     quiet: '**{time}**のあいだ動きがありません',
     longStep: 'この作業は **{time}**続いています',
     minutes: '{count} 分',

@@ -67,7 +67,7 @@ const messages: AgencyMessages = {
     schedule: '定時叫醒',
     host: '喵能力',
     writing: '正在寫',
-    retrying: '連不上 {kind} 的服務，正在重試',
+    retrying: '{kind} 的請求沒成功，正在重試',
     quiet: '已經 **{time}**沒有動靜',
     longStep: '這一步已經跑了 **{time}**',
     minutes: '{count} 分鐘',

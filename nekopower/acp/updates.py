@@ -34,7 +34,7 @@ agent adds under ``_meta``, one thing, where the catalog says its kind has it.
   which is one model request. What it says of costs is not told: on a
   subscription that is no money anybody pays.
 * ``session_info_update``, of a kind that says so there (``Kind.says_retrying``):
-  ``retrying``, that it cannot reach its service and tries again by itself.
+  ``retrying``, that a request to its service did not go through and it tries again by itself.
 
 Not told: what the user said, commands, titles, compactions, and the rest.
 """

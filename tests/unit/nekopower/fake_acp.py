@@ -471,7 +471,7 @@ def _codex_error(message: str, *, will_retry: bool) -> dict[str, Any]:
 def _opencode_retry(attempt: int | None) -> dict[str, Any]:
     """Which try comes next, or that none is waited for, as OpenCode tells it (2.6.7, 2026-12-25)."""
     return {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": None if attempt is None else {
-        "attempt": attempt, "error": {"type": "unknown", "message": "the service cannot be reached"}, "nextRetryAt": "2026-12-25T00:00:00.000Z",
+        "attempt": attempt, "error": {"type": "provider.transport", "message": "the service cannot be reached"}, "nextRetryAt": "2026-12-25T00:00:00.000Z",
     }}}
 
 

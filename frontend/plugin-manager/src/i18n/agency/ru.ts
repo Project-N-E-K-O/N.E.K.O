@@ -67,7 +67,7 @@ const messages: AgencyMessages = {
     schedule: 'По расписанию',
     host: 'NekoPower',
     writing: 'Пишет',
-    retrying: 'Нет связи с сервисом {kind}, пробует снова',
+    retrying: 'Запрос {kind} не прошёл, пробует снова',
     quiet: 'Нет активности уже **{time}**',
     longStep: 'Этот шаг выполняется уже **{time}**',
     minutes: '{count} мин',

@@ -73,7 +73,7 @@ const messages = {
     schedule: 'On schedule',
     host: 'NekoPower',
     writing: 'Writing',
-    retrying: 'Can’t reach the {kind} service, trying again',
+    retrying: 'A {kind} request didn’t go through, trying again',
     quiet: 'No sign of activity for **{time}**',
     longStep: 'This step has been running for **{time}**',
     minutes: '{count} min',

@@ -67,7 +67,7 @@ const messages: AgencyMessages = {
     schedule: 'Na hora marcada',
     host: 'NekoPower',
     writing: 'Escrevendo',
-    retrying: 'Sem conexão com o serviço {kind}, tentando de novo',
+    retrying: 'Uma solicitação do {kind} falhou, tentando de novo',
     quiet: 'Sem atividade há **{time}**',
     longStep: 'Esta etapa está em andamento há **{time}**',
     minutes: '{count} min',

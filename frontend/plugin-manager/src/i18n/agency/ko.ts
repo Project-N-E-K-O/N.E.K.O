@@ -67,7 +67,7 @@ const messages: AgencyMessages = {
     schedule: '정해진 시간에 깨움',
     host: '냥파워',
     writing: '쓰는 중',
-    retrying: '{kind} 서비스에 연결이 안 돼 다시 시도하는 중',
+    retrying: '{kind} 요청이 실패해 다시 시도하는 중',
     quiet: '**{time}** 동안 움직임이 없어요',
     longStep: '이 단계는 **{time}**째 실행 중이에요',
     minutes: '{count}분',

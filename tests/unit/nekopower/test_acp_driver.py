@@ -1018,6 +1018,11 @@ async def test_an_agent_that_tells_of_the_next_try_is_told_of_once_though_it_tak
     assert len(driver.events.of("retrying")) == 1
     await driver.run("s1", "!offline-between 2\n!say got through\n!offline-between 2")
     assert len(driver.events.of("retrying")) == 3
+    # The same where its service answers, and says to wait: it is told that it tries again, not why.
+    limited = {"attempt": 1, "nextRetryAt": "2026-12-25T00:10:00.000Z", "error": {"type": "provider.rate-limit", "message": "Too many requests"}}
+    await driver.run("s1", "!update " + json.dumps({"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": limited}}))
+    assert len(driver.events.of("retrying")) == 4
+    assert set(driver.events.of("retrying")[-1]) == {"type", "session_id", "seq"}
 
 
 async def test_an_agent_that_tries_again_while_it_is_being_stopped_is_not_told_of(tmp_path: Path, agent) -> None:
