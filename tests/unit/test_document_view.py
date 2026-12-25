@@ -350,23 +350,41 @@ def test_a_table_that_is_text():
     [sheet] = view.view_table('房间,箱数\n"客厅, 大",14\n\n厨房,"1,280.50"\n')["sheets"]
     assert sheet["rows"] == [["房间", "箱数"], ["客厅, 大", {"text": "14", "number": True}], ["厨房", {"text": "1,280.50", "number": True}]]
     assert view.view_table("a;b\n1;2")["sheets"][0]["rows"][0] == ["a", "b"]
-    # By how the lines come out, not by how often a sign stands in them.
-    assert view.view_table('"公司, 地点";数量\n"店铺, 上海";2')["sheets"][0]["rows"] == [["公司, 地点", "数量"], ["店铺, 上海", {"text": "2", "number": True}]]
-    assert view.view_table("名称;单价\n箱子;8,5\n胶带;12,0")["sheets"][0]["rows"][1] == ["箱子", "8,5"]
-    for text, first in (
-        ("Name;Preis, EUR;Notiz\nBox;8,5\nTape;12,0;neu", ["Name", "Preis, EUR", "Notiz"]), ("Name;Preis, EUR\nBox;8,5\nTape;12,0", ["Name", "Preis, EUR"]),
-        ("1,5;2,5;3,5\n4,5;5,5;6,5", ["1,5", "2,5", "3,5"]), ("a, b\tc\nd, e\tf", ["a, b", "c"]),
-        # There the other sign is in a value.
-        ("id,tags\n1,a;b\n2,c;d", ["id", "tags"]), ("one line; of words, that is all", ["one line", "of words, that is all"]),
-    ):
-        assert view.view_table(text)["sheets"][0]["rows"][0] == first
-    assert view.view_table("a,b,c\n1,2\n3")["sheets"][0]["rows"][0] == ["a", "b", "c"]
     assert view.view_table("a,b\n" + "1,2\n" * 9_000)["sheets"][0]["rows"][0] == ["a", "b"]
     assert view.view_table("a,b\tc", tabs=True)["sheets"][0]["rows"] == [["a,b", "c"]]
     assert view.view_table("")["sheets"][0] == {"name": "", "rows": [], "truncated": False}
     assert view.view_table("x\n" * (view.MAX_VIEW_TABLE_ROWS + 1))["sheets"][0]["truncated"] is True
     # A quote that is never closed takes the rest for one field, longer than any may be.
     assert view.view_table('ok,1\n"' + "x" * 200_000)["sheets"][0] == {"name": "", "rows": [["ok", {"text": "1", "number": True}]], "truncated": True}
+
+
+# The ways such tables are written, and of each a line as it is to come out. One rule for one of them has undone another
+# before: whatever is changed of how they are told apart, all of these stay as they are.
+TABLES = {
+    "commas": ("a,b,c\n1,2,3\n4,5,6", 1, ["1", "2", "3"]),
+    "commas, lines of unlike length": ("a,b,c\n1,2\n3", 0, ["a", "b", "c"]),
+    "commas, a list with semicolons in some": ("id,tags\n1,a;b\n2,c;d", 1, ["1", "a;b"]),
+    "commas, a list with semicolons in all, the heading too": ("id,notes;details,amount\n1,box;large;fragile,10\n2,tape;small,20", 1, ["1", "box;large;fragile", "10"]),
+    "commas, a list with semicolons in all, no heading": ("张三,数学;英语,90\n李四,语文;物理,85", 0, ["张三", "数学;英语", "90"]),
+    "commas, styles of a page": ("box,color:red;width:1px,3\ntape,color:blue;width:2px,4", 1, ["tape", "color:blue;width:2px", "4"]),
+    "commas, semicolons within quotes": ('a,"x;y"\nb,"z;w"', 1, ["b", "z;w"]),
+    "semicolons": ("a;b\n1;2", 1, ["1", "2"]),
+    "semicolons, commas within quotes": ('"公司, 地点";数量\n"店铺, 上海";2', 1, ["店铺, 上海", "2"]),
+    "semicolons, a comma for the point": ("名称;单价\n箱子;8,5\n胶带;12,0", 1, ["箱子", "8,5"]),
+    "semicolons, a comma for the point and one in the heading": ("Name;Preis, EUR\nBox;8,5\nTape;12,0", 0, ["Name", "Preis, EUR"]),
+    "semicolons, the same with a line cut short": ("Name;Preis, EUR;Notiz\nBox;8,5\nTape;12,0;neu", 2, ["Tape", "12,0", "neu"]),
+    "semicolons, nothing but numbers": ("1,5;2,5;3,5\n4,5;5,5;6,5", 1, ["4,5", "5,5", "6,5"]),
+    "tabs": ("a\tb\n1\t2", 1, ["1", "2"]),
+    "tabs, commas in the values": ("a, b\tc\nd, e\tf", 1, ["d, e", "f"]),
+    "tabs, semicolons and commas in the values": ("a;b, c\td\ne;f, g\th", 0, ["a;b, c", "d"]),
+    "one column": ("a\nb\nc", 1, ["b"]),
+}
+
+
+@pytest.mark.parametrize(("text", "line", "reads"), TABLES.values(), ids=list(TABLES))
+def test_what_stands_between_the_values_of_a_table_is_told(text, line, reads):
+    row = view.view_table(text)["sheets"][0]["rows"][line]
+    assert [cell if isinstance(cell, str) else cell["text"] for cell in row] == reads
 
 
 def test_the_slides_have_what_is_written_on_them():
