@@ -782,7 +782,8 @@ async def test_the_wait_for_packages_counts_the_time_the_requests_take(setup, mo
     assert "call plugin_run again" in said
     # Stopped by the time it took, not by the count of sleeps (which alone would be 15 requests).
     assert asyncio.get_running_loop().time() - started < 2.5 and len(asked) <= 3
-    assert all(timeout <= 1.5 for timeout in asked)
+    # (What is left of it, taken from a clock, may come out a hair above the whole: as the clock goes past a power of two.)
+    assert all(timeout <= 1.5 + 1e-6 for timeout in asked)
 
 
 # -- review round 3: on record, the approval looked at before each effect, the wait's own timeout ----

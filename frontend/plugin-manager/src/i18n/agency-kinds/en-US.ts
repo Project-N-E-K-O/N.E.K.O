@@ -22,6 +22,12 @@ const messages: KindsMessages = {
     windowHours: '{count} h', windowDays: '{count} d', noQuota: 'This kind does not say what is left', unknown: 'Not checked', signedIn: 'Signed in', unread: 'The accounts could not be read',
     inHours: 'in {count} h', inDays: 'in {count} d',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: '{share} left', week: '{name} has only {left} left this week', plain: '{name} has only {left} left', out: '{name} is used up', back: '{said}, full again {when}',
+    extra: '{name} has used up its plan and is on extra usage now',
+    unknown: 'What is left is not known right now', full: 'back {when}', stops: 'Once it is used up, work stops where it is. The account is never changed for you',
+  },
   her: {
     house: 'Not sure? Take the in-house one. It can do a bit of everything',
     account: '{who} is using {busy}. Take {free} this time', accountPlain: 'One account is busy. Take a free one this time', first: 'the first one',
@@ -78,7 +84,7 @@ const messages: KindsMessages = {
   partners: {
     title: 'Who can help', about: 'While it works, {name} may call in the kinds ticked here',
     outside: 'They are outside our sandbox and use what your account with their maker allows',
-    from: 'A tick counts from the next task on', note: 'Looks after', noteHint: 'Say, code review', entry: 'Who can help',
+    from: 'A tick counts from the next task on', note: 'Looks after', noteHint: 'Say, code review', noteElsewhere: 'That note was changed in another window, so the other one stays', entry: 'Who can help',
     ours: 'Ours', outsideTitle: 'Other programs',
   },
   runtime: {
@@ -103,6 +109,7 @@ const messages: KindsMessages = {
     keep: 'Add', save: 'Save', cancel: 'Cancel', later: 'Later', signedIn: 'Signed in',
     notYet: 'No sign-in seen yet. Press again when you are done', unanswered: 'We could not tell whether you are signed in. Just give it a try',
     remove: 'Remove “{name}”', removeAbout: 'Its sign-in and the conversations kept under it are deleted from this computer. You stay signed in with its maker', waiting: 'Waiting for a program that is reading its conversations to close. This can take around three minutes',
+    undeleted: 'Removed, but its folder is still there', undeletedAbout: 'Its sign-in files may still be in the last folder below. The rest is deleted at the next start, or you can delete that folder yourself',
     removed: 'Removed. The backup is still there', kept: 'The backup from before its sessions were shared was not deleted: it may hold conversations that are nowhere else. It is here now, and yours to delete', keptLater: 'The backup from before its sessions were shared was not deleted: it may hold conversations that are nowhere else. Another program still has some of it open, so all of it will be here after the next start, and its sign-in files are deleted only then',
     removeUsed: '{names} uses it. Without it, that conversation cannot go on and the next task will get stuck | {names} use it. Without it, those conversations cannot go on and their next task will get stuck', between: ', ',
   },
@@ -123,6 +130,7 @@ const messages: KindsMessages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: 'Its account has to be signed in to again', row: 'Account needs sign-in', how: 'Sign in, then come back and carry on' },
+    key: { what: 'Its key does not work', row: 'Key does not work', how: 'Change the key, then come back and carry on' },
     either: { what: 'It needs you to sign in, or it cannot reach the network', row: 'Sign-in or network', how: 'It cannot tell which. Carry on once you are online, and sign in if that does not help' },
     gone: { what: 'Its account was removed', row: 'Account was removed', how: 'You can summon another one and hand this over' },
     quota: { what: 'Its account has no quota left', row: 'No quota left', how: 'You can wait until the quota is back and carry on, or summon another one and hand this over' },

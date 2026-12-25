@@ -38,8 +38,8 @@ export interface SessionRow {
   name: string
   /** Which kind of familiar it is: the name of its runtime (`builtin`, `dsh`, ...). */
   runtime: string
-  /** The sign-in it works with, where its kind has such; `gone` once that was taken away. */
-  account?: { id: string; name: string; gone?: boolean } | null
+  /** The sign-in it works with, where its kind has such; `gone` once that was taken away, `key` where it is a key that was given. */
+  account?: { id: string; name: string; gone?: boolean; key?: boolean } | null
   /** What it does (its preset), and which figure that is drawn as. */
   preset: string
   avatar: string

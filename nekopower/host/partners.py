@@ -99,6 +99,9 @@ class Change:
 
     does: str
     partner: Partner
+    # With ``note``: the one the user had before them as they wrote it, or, where the page cannot tell whether an earlier
+    # one of theirs was kept, each it may be; None where the page does not say.
+    was: tuple[str, ...] | None = None
 
 
 def changes(value: Any, *, known: Collection[str], always: Collection[str] = ()) -> tuple[Change, ...]:
@@ -114,7 +117,10 @@ def changes(value: Any, *, known: Collection[str], always: Collection[str] = ())
         if does == "remove" and isinstance(runtime, str):
             found.append(Change(does, Partner(runtime)))
         elif does in ("add", "note"):
-            found.extend(Change(does, partner) for partner in given([item], known=known, always=always))
+            was = item.get("was") if does == "note" else None
+            if was is not None and not (isinstance(was, list) and all(isinstance(note, str) for note in was)):
+                raise PartnersRefused("bad_text", field="was")
+            found.extend(Change(does, partner, None if was is None else tuple(was)) for partner in given([item], known=known, always=always))
         else:
             raise PartnersRefused("bad_text", field="changes")
     return tuple(found)
@@ -124,13 +130,15 @@ def changed(kept: str | None, wanted: Iterable[Change]) -> str:
     """Return a session's partners with those changes made, as its row keeps them; the others stay as they are.
 
     A note does not bring back one that was taken away meanwhile: that would
-    let it be asked in again, which nobody said.
+    let it be asked in again, which nobody said. Nor does it take the place
+    of another that was written meanwhile, in another window, and that the
+    user did not see: whoever asks finds the other one in what comes back.
     """
     partners = {partner.runtime: partner for partner in read(kept)}
     for change in wanted:
         runtime = change.partner.runtime
         if change.does == "remove":
             partners.pop(runtime, None)
-        elif change.does == "add" or runtime in partners:
+        elif change.does == "add" or runtime in partners and (change.was is None or partners[runtime].note in change.was):
             partners[runtime] = change.partner
     return write(partners.values())

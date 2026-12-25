@@ -518,10 +518,12 @@ def build_console_router(
         came to be shared. There may be some in them that are nowhere else.
         With ``kept_later`` a program has some of it open still: ``kept`` is
         where all of it is once the host has started again.
+        ``undeleted``: where the rest of its directory is, where not all of
+        that could be removed; its sign-in files may be there still.
         """
         async def remove(accounts: Any, _book: Any) -> dict[str, Any]:
             stayed = await accounts.remove(name, account_id)
-            return {**await accounts.listing(name, outside=nearby()), "kept": list(stayed.folders), "kept_later": stayed.later}
+            return {**await accounts.listing(name, outside=nearby()), "kept": list(stayed.folders), "kept_later": stayed.later, "undeleted": stayed.undeleted or None}
 
         return await with_accounts(name, remove)
 
@@ -2425,7 +2427,8 @@ def build_console_router(
         """Change some of them and leave the others: ``changes``, each a ``runtime`` and what it ``does``.
 
         ``add`` with a ``note``, ``note`` for another note of one that is
-        there still, or ``remove``.
+        there still, or ``remove``. With ``note``, ``was`` may list the notes
+        it may take the place of: where another stands there by now, that stays.
         """
         host = await get_host()
         try:

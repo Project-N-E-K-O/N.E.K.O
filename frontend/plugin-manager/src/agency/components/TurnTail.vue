@@ -77,7 +77,7 @@ interface Trouble { kind: string; what: string; why: string; how: string; acts: 
  */
 const stopped = computed(() => {
   const from = stuck.value ?? (props.view.end === 'blocked' ? props.view : null)
-  const stop = accountStop(from?.code)
+  const stop = accountStop(from?.code, props.row.account)
   return from && stop ? { stop, kind: stuck.value?.wanted ?? props.row.runtime, account: from.account ?? null, back: from.resets_at ?? null } : null
 })
 /** When it stopped, not when it began: it may well have been told in between that there was something left. */
@@ -96,7 +96,7 @@ function ofAccount(): Trouble | null {
   const house = stop === 'gone' && stuck.value?.builtin ? [{ id: 'house' as const, word: t('trouble.useHouse') }] : []
   return {
     kind: 'account', what: t(`kinds.stuck.${stop}.what`), why: [which, back].filter(Boolean).join(' · '), how: t(`kinds.stuck.${stop}.how`),
-    acts: stop === 'login' ? [{ id: 'signin', word: t('kinds.stuck.signin'), main: true }, ...carry]
+    acts: stop === 'login' || stop === 'key' ? [{ id: 'signin', word: t(stop === 'key' ? 'kinds.page.menu.key' : 'kinds.stuck.signin'), main: true }, ...carry]
       : stop === 'either' ? [...carry.map((one) => ({ ...one, main: true })), { id: 'signin', word: t('kinds.stuck.signin') }] : [...carry, ...another, ...house],
   }
 }
@@ -124,8 +124,8 @@ let pressed = false
 /** Its program is asked first, which uses nothing up: the user may have signed in meanwhile, or there may be something left again before its time. */
 async function stillStopped(): Promise<string> {
   const { stop, kind, account, back } = stopped.value!
-  // Nobody can say: it is tried, and says so again.
-  if (stop === 'either') return ''
+  // Nobody can say (a key is not seen to be good before it is worked with): it is tried, and says so again.
+  if (stop === 'either' || stop === 'key') return ''
   const read = account ? await checkAccount(kind, account.id).then((answer) => answer.account, () => null) : null
   if (stop === 'login') return read && read.state !== 'ok' && read.state !== 'unknown' ? t('kinds.stuck.notSignedIn') : ''
   const spent = read && spentUntil(read)

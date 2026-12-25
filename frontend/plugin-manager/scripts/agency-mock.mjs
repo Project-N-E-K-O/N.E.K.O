@@ -327,7 +327,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       if (what === 'meter' || what === 'meter/context') {
         const row = rowOf(id)
         if (!row) return refuse('no_session', 404)
-        return json(what === 'meter' ? meterOf(row, state.sessions, nowSeconds(), { daily: row.runtime === 'builtin' ? daily : null }) : contextOf(row))
+        return json(what === 'meter' ? meterOf(row, state.sessions, nowSeconds(), { daily: row.runtime === 'builtin' ? daily : null, accounts: state.kinds.accounts }) : contextOf(row))
       }
       if (what === 'read') {
         const row = rowOf(id)

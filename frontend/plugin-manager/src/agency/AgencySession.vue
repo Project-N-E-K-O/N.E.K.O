@@ -19,6 +19,7 @@
             <ProseText v-else :text="aside.answer" class="aside__said" />
             <button type="button" class="nk-winbtn aside__x" :aria-label="t('composer.letGo')" @click="store.aside = null"><NekoIcon :icon="iconX" :size="14" /></button>
           </div>
+          <QuotaNote v-if="quotaSaid && !question && !elsewhere && !shut && !row.archived" :said="quotaSaid" @seen="quotaSeen" @another="router.push({ name: 'AgencySummon', query: { kind: row.runtime } })" />
           <div ref="shell" class="session__shell">
             <AskCard v-if="question" :key="commission" :row="row" :ask="question" :commission="commission" :quiet="quiet" :stopping="hold.stopping" :answer="answer" @stop="stop" />
             <p v-else-if="elsewhere" class="session__elsewhere" role="status" data-testid="ask-elsewhere">{{ elsewhere }}</p>
@@ -77,6 +78,7 @@ import type { Place } from './board/task'
 import AskCard from './components/AskCard.vue'
 import ComposerBox from './components/ComposerBox.vue'
 import ProseText from './components/ProseText'
+import QuotaNote from './components/QuotaNote.vue'
 import TalkStream from './components/TalkStream.vue'
 import UnderBar from './components/UnderBar.vue'
 import { glideOf } from './glide'
@@ -87,13 +89,15 @@ import type { Viewed } from './here'
 import { kindOf } from './kinds'
 import { sessionOf, useOutsideStore } from './outside/store'
 import type { Refusal } from './outside/store'
+import { useQuotaNote } from './quotaNote'
 import { useRefusals } from './refusals'
 import { useAgencyStore } from './store'
 import type { Say } from './store'
 import { useWords } from './words'
 
 /** One familiar's conversation, and below it the place where the user talks to it, or answers it. */
-const { t, has } = useWords()
+const words = useWords()
+const { t, has } = words
 const { t: tt, te } = useI18n()
 const store = useAgencyStore()
 const router = useRouter()
@@ -290,6 +294,8 @@ async function backWaiting(entry: BriefEntry) {
 
 // -- what came of the work, and how much it took ----------------------------------------------------
 const meter = useMeter(session, () => journal.value, () => row.value)
+/** Little is left of the account it works with. */
+const { said: quotaSaid, seen: quotaSeen } = useQuotaNote(() => meter.value, () => row.value, words)
 const overview = useOverview()
 const panel = ref<'task' | 'changes' | 'made' | null>(null)
 /** What was opened of what was handed over, until its place is left. */

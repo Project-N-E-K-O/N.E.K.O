@@ -314,6 +314,7 @@ const messages: PowerMessages = {
         dsh: 'DeepSeek Harness',
         browser_profile: '使魔的瀏覽器資料目錄',
         browser_headless_profile: '使魔的無頭瀏覽器資料目錄',
+        account_backups: '刪掉的帳號留下的工作階段備份',
       },
     },
     storage: {
