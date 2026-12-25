@@ -74,6 +74,7 @@ from nekopower.host.handed_paths import (
     HandedSeen,
     file_id,
     is_handed,
+    parts_of,
     read_handed_paths,
 )
 from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
@@ -513,7 +514,7 @@ def _each_handed(directory: Path, handed: Handed) -> Iterable[tuple[tuple[str, .
     The rest of the directory is not gone through. One file that is on record
     by two spellings of its name is yielded once.
     """
-    known: set[tuple[int, int]] = set()
+    known: set[tuple[Any, ...]] = set()
     for parts in handed.values():
         path = directory.joinpath(*parts)
         if ".." in parts:
@@ -525,9 +526,11 @@ def _each_handed(directory: Path, handed: Handed) -> Iterable[tuple[tuple[str, .
             st = os.lstat(_fs(path))
         except OSError:
             continue
-        if stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) not in known:
+        # (By its name as well: hard links to one file are two of them.)
+        itself = (st.st_dev, st.st_ino, parts_of(parts))
+        if stat.S_ISREG(st.st_mode) and itself not in known:
             if st.st_ino:
-                known.add((st.st_dev, st.st_ino))
+                known.add(itself)
             yield parts, path, int(st.st_size)
 
 

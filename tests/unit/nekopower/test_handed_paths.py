@@ -443,6 +443,18 @@ def test_what_goes_lies_at_the_very_path_on_record():
     assert set(record.surely_under(Path("/data/old") / place)) == {("c.pdf",)}
 
 
+def test_two_hard_links_to_one_file_are_two_files_that_were_handed_over(tmp_path):
+    outputs = tmp_path / "task_agents" / "projects" / "p" / "sessions" / "s1" / "outputs"
+    outputs.mkdir(parents=True)
+    (outputs / "a.pdf").write_bytes(b"1")
+    try:
+        os.link(outputs / "a.pdf", outputs / "b.pdf")
+    except OSError:
+        pytest.skip("links cannot be made here")
+    both = HandedPaths([str(outputs / "a.pdf"), str(outputs / "b.pdf")]).surely_under(outputs)
+    assert remove_handed(outputs, tmp_path, both)[:2] == (2, 0) and not outputs.exists()
+
+
 @pytest.mark.skipif(sys.platform == "darwin", reason="the two names are one directory there")
 def test_a_directory_that_is_called_the_same_in_other_signs_is_another():
     ours, other = (NEW / f"task_agents/projects/{name}/work" for name in ("caf\u00e9", "cafe\u0301"))
