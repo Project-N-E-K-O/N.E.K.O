@@ -16,6 +16,7 @@
               <LineNote v-else :entry="piece.entry" :under="view.pieces[index - 1]?.kind === 'process'" />
             </template>
           <p v-if="writing" class="turn__writing"><i class="nk-star" /><span>{{ t('turn.writing') }}</span></p>
+          <p v-else-if="view.retrying" class="turn__writing turn__retrying" role="status" data-testid="turn-retrying"><i class="nk-star" /><span>{{ t('turn.retrying') }}</span></p>
           <!-- What came of it: once it is over, or stopped at something. While it goes on the steps say it. -->
           <TurnTail v-if="view.end !== null" :view="view" :row="row" :latest="latest" />
         </template>

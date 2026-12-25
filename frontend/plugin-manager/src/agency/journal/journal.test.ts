@@ -32,6 +32,26 @@ describe('a turn', () => {
     expect(turn.end).toBe('done')
   })
 
+  it('says that it tries again by itself for as long as nothing of its own comes after, and lists that nowhere', () => {
+    let cursor = 0
+    const put = (type: string, more = {}) => ({ type, id: `x:${++cursor}`, cursor, rev: cursor, at: cursor, turn: 't', commission: 'x', ...more }) as unknown as JournalEntry
+    const [head, told, tries] = [{ ...put('turn', { ended_at: null, end: null }), id: 't' } as JournalEntry, put('brief', { from: 'user', human: true, text: '收拾' }), put('retrying')]
+    const shown = (entries: JournalEntry[], drafts: Parameters<typeof turnView>[2] = []) => turnView('t', entries, drafts, null, true)
+    expect(shown([head, told, tries])).toMatchObject({ retrying: true, pieces: [], briefs: [{ text: '收拾' }] })
+    // What the user adds meanwhile, or the house says, is nothing it did.
+    const meanwhile = [head, told, tries, put('brief', { from: 'user', human: true, text: '先做客厅' }), put('notice', { code: 'child_result', level: 'info' })]
+    expect(shown(meanwhile).retrying).toBe(true)
+    // It got through: the first piece of what it says, before that is an entry; or a step.
+    expect(shown(meanwhile, [{ id: 'next', type: 'reply', text: '好', from: 0, at: 9 }]).retrying).toBe(false)
+    const reply = put('reply', { text: '好' })
+    expect(shown([...meanwhile, reply])).toMatchObject({ retrying: false })
+    expect(shown([...meanwhile, put('tool', { state: 'running', ended_at: null, tool_kind: 'read', subject: 'a.md', result: '' })]).retrying).toBe(false)
+    // Cut off again; what came before is there still. Over, it tries no more.
+    const again = put('retrying')
+    expect(shown([...meanwhile, reply, again])).toMatchObject({ retrying: true, pieces: [{ kind: 'line' }, { kind: 'reply', text: '好' }] })
+    expect(shown([{ ...head, end: 'failed', ended_at: 99 } as JournalEntry, told, tries]).retrying).toBe(false)
+  })
+
   it('splits the process where the user put in a word, and lists each kind of entry somewhere', () => {
     const turn = view(entriesOf(builtin), 'c-5')
     expect(turn.pieces.map((piece) => piece.kind)).toEqual(['process', 'brief', 'who', 'process', 'reply'])

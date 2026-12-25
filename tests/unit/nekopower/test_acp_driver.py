@@ -985,6 +985,35 @@ async def test_how_full_the_context_is_is_told_a_hundredth_at_a_time_and_as_it_i
     assert [event["type"] for event in driver.events.events][-2:] == ["taken", "ended"] and not driver.events.of("usage")
 
 
+RETRIES = dataclasses.replace(KIND, says_retrying=("codex", "error", "willRetry"))
+
+
+async def test_an_agent_that_tries_again_by_itself_is_told_of_once_until_it_does_something_else(tmp_path: Path, agent) -> None:
+    driver = agent(kind=RETRIES)
+    await driver.started(make_spec(tmp_path))
+    # As Codex did offline on 2026-12-24: four tries, another way to its service, five tries, what went wrong as a reply.
+    ended = await driver.run("s1", "!offline 4\n!say another way\n!offline 5\n!say cannot be reached\n!fail offline")
+    told = [event["type"] for event in driver.events.events if event["type"] in ("retrying", "text", "ended")]
+    assert told == ["retrying", "text", "retrying", "text", "ended"]
+    assert ended["reason"] == "error" and ended["worked_on"] == []
+    # In the next turn anew, though it is at nothing else.
+    await driver.run("s1", "!offline 3")
+    await driver.run("s1", "!offline 3")
+    assert len(driver.events.of("retrying")) == 4
+
+
+async def test_an_agent_is_not_told_to_try_again_where_it_gave_up_or_where_nobody_knows_how_it_says_so(tmp_path: Path, agent) -> None:
+    driver = agent(kind=RETRIES)
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", '!gives-up\n!update {"sessionUpdate": "session_info_update", "title": "Tidy", "_meta": {"codex": {"error": true}}}')
+    assert driver.events.of("retrying") == []
+    await driver.runtime.shutdown()
+    other = agent()
+    await other.started(make_spec(tmp_path, "s2"))
+    await other.run("s2", "!offline 3")
+    assert other.events.of("retrying") == []
+
+
 def _reports(driver: Any) -> list[dict[str, Any]]:
     return [{key: event.get(key) for key in ("status", "summary", "details", "artifacts", "create_pr", "delivery") if event.get(key)}
             for event in driver.events.of("report")]

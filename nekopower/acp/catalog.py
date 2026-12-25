@@ -201,6 +201,9 @@ class Kind:
     # It asks for a sign-in when it cannot reach the network as well, whoever is signed in: which
     # of the two it is, nobody can tell from it.
     asks_sign_in_offline: bool = False
+    # Where it says that it cannot reach its service and tries again by itself: the keys, one inside the
+    # other, to a flag in the ``_meta`` of a ``session_info_update``. Empty: not known to say so.
+    says_retrying: tuple[str, ...] = ()
     # What is known to go wrong, for a page to say when it is installed or summoned.
     known_issues: tuple[str, ...] = ()
     verified: tuple[Verified, ...] = ()
@@ -293,6 +296,8 @@ CATALOG: tuple[Kind, ...] = (
         resume=True,
         images=True,
         config_home="CODEX_HOME",
+        # With every error of its service: whether it goes on by itself (``ErrorNotification`` of its app server).
+        says_retrying=("codex", "error", "willRetry"),
         known_issues=(
             "A session is bound to the model provider it was opened with; taken up with another, it fails.",
         ),

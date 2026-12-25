@@ -34,6 +34,8 @@ export interface TurnView {
   /** What it was told before it began. */
   briefs: BriefEntry[]
   pieces: TurnPiece[]
+  /** It cannot reach its service just now, and tries again by itself. */
+  retrying: boolean
   files: FileChange[]
   artifacts: Artifact[]
   /** False: only its line in the table of contents is known yet. */
@@ -82,6 +84,10 @@ export function filesOf(entries: readonly JournalEntry[]): FileChange[] {
   return [...byPath.values()]
 }
 
+/** What it did last itself, whatever it was told and whatever the house had to say meanwhile. */
+const NOT_ITS_OWN = new Set<JournalEntry['type']>(['turn', 'brief', 'notice'])
+const lastOwn = (entries: readonly JournalEntry[]) => entries.filter((entry) => !NOT_ITS_OWN.has(entry.type)).pop()
+
 /** Put the entries of one turn (oldest first) and what is being written together as they are drawn. */
 export function turnView(id: string, entries: readonly JournalEntry[], drafts: readonly Draft[], outline: TurnOutline | null, loaded: boolean): TurnView {
   const head = entries.find((entry): entry is TurnEntry => entry.type === 'turn') ?? null
@@ -106,7 +112,7 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
   const written = new Map<string, Draft[]>()
   for (const draft of drafts) written.set(draft.id, [...(written.get(draft.id) ?? []), draft])
   for (const entry of entries) {
-    if (entry.type === 'turn') continue
+    if (entry.type === 'turn' || entry.type === 'retrying') continue
     if (entry.type === 'brief') {
       if (!began) briefs.push(entry)
       else {
@@ -137,6 +143,8 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
       pieces.push({ kind: 'line', id: entry.id, entry })
     }
   }
+  // Nothing of its own came after, written down or on the way: it is still at that.
+  const retrying = lastOwn(entries)?.type === 'retrying' && !written.size
   // What is being written and has no entry yet comes last.
   for (const all of written.values()) {
     const draft = all[0]!
@@ -168,6 +176,7 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
     resets_at: head?.resets_at ?? null,
     briefs: briefs.length || loaded || !outline ? briefs : [briefFrom(outline)],
     pieces,
+    retrying: retrying && end === null,
     files: filesOf(entries),
     artifacts: reports.flatMap((report) => report.artifacts),
     loaded,

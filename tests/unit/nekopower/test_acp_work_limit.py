@@ -272,7 +272,7 @@ async def test_an_agent_that_goes_while_the_user_is_asked_for_more_leaves_no_que
     await let_go(host)
 
 
-def _fake_kind(tmp_path: Path, monkeypatch: Any, **env: str) -> Path:
+def _fake_kind(tmp_path: Path, monkeypatch: Any, *, says_retrying: tuple[str, ...] = (), **env: str) -> Path:
     """A kind of the catalog whose program is the fake agent, its sessions taken up again; returns where it records."""
     import os
     import sys
@@ -292,7 +292,7 @@ def _fake_kind(tmp_path: Path, monkeypatch: Any, **env: str) -> Path:
         def launch(self) -> Any:
             return AcpLaunch(argv=(sys.executable, str(fake)), env={"FAKE_ACP_HOME": str(home), **env})
 
-    kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-acp",)), usage="none", resume=True)
+    kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-acp",)), usage="none", resume=True, says_retrying=says_retrying)
     driver = FakeKind(kind, environment={**os.environ, "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"})
     shipped = runtime_drivers.shipped_drivers
     monkeypatch.setattr(runtime_drivers, "shipped_drivers", lambda *args, **more: (*shipped(*args, **more), driver))
@@ -337,6 +337,83 @@ def _prompts(home: Path) -> list[str]:
     if not record.exists():
         return []
     return [entry["text"] for entry in map(json.loads, record.read_text(encoding="utf-8").splitlines()) if entry["kind"] == "session/prompt"]
+
+
+async def _rows_written(host: Any, commission_id: str, kind: str) -> int:
+    return await host.ledger.run(
+        lambda conn: conn.execute("SELECT COUNT(*) FROM events WHERE commission_id = ? AND type = ?", (commission_id, kind)).fetchone()[0]
+    )
+
+
+async def test_a_page_is_told_that_the_agent_tries_again_and_nobody_else(hosts, tmp_path, monkeypatch) -> None:
+    """As Codex offline: tries of its own from the first request on, for minutes; then it fails."""
+    go_on = tmp_path / "go-on"
+    home = _fake_kind(
+        tmp_path, monkeypatch, says_retrying=("codex", "error", "willRetry"),
+        FAKE_ACP_STEPS=json.dumps(["offline 4", "say another way", "offline 5", f"until {go_on}", "fail offline"]),
+    )
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.set_default_runtime("fake")
+    commission_id = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+
+    async def tries_again_twice() -> bool:
+        return await _rows_written(host, commission_id, "retrying") == 2
+
+    await wait_until(tries_again_twice, timeout=20, what="the agent trying again after it said something")
+    await host.task_agents.settle()
+    session_id = host.task_agents._sessions[commission_id].session_id
+    page = await host.journal.page(session_id, before=None, limit=80)
+    # The turn began with it, with what the agent was given; the last of it is how it stands now.
+    assert [entry["type"] for entry in page["entries"]] == ["turn", "brief", "retrying", "reply", "retrying"]
+    assert page["entries"][0]["end"] is None
+    # Nine tries, two rows. None of them is among what a model may be given of the commission.
+    assert "retrying" not in {event.type for event in await host.ledger.events(commission_id)}
+    assert (await host.ledger.get(commission_id)).status == "working"
+    go_on.touch()
+    await wait_status(host, commission_id, "failed", timeout=30)
+    await let_go(host)
+    after = await host.journal.page(session_id, before=None, limit=80)
+    assert [entry["end"] for entry in after["entries"] if entry["type"] == "turn"] == ["failed"]
+    assert await _rows_written(host, commission_id, "turn_start") == 1 and len(_prompts(home)) == 1
+
+
+async def test_a_commission_whose_agent_only_tried_again_is_given_in_full_when_taken_up_again(hosts, tmp_path, monkeypatch) -> None:
+    """That it cannot reach its service is no sign that it has what it was sent."""
+    home = _fake_kind(
+        tmp_path, monkeypatch, says_retrying=("codex", "error", "willRetry"), FAKE_ACP_STEPS=json.dumps(["offline 3", "fail offline"]),
+    )
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.set_default_runtime("fake")
+    commission_id = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    await wait_status(host, commission_id, "failed", timeout=30)
+    await let_go(host)
+    assert await host.tell(commission_id, "go on")
+
+    async def sent_again() -> bool:
+        return len(_prompts(home)) == 2
+
+    await wait_until(sent_again, timeout=30, what="the commission being sent again")
+    assert all("fix the header of the shop site" in text for text in _prompts(home))
+    await wait_status(host, commission_id, "failed", timeout=30)
+    await let_go(host)
+
+
+async def test_what_was_begun_before_the_agent_tries_again_is_over_with_it(hosts, tmp_path) -> None:
+    host, commission_id, session_id, release = await _at_work(hosts, tmp_path)
+    manager = host.task_agents
+    for seq, event in enumerate((
+        {"type": "thinking", "delta": "hm"}, {"type": "retrying"},
+        {"type": "text", "delta": "Half a sen"}, {"type": "retrying"}, {"type": "text", "delta": "A whole one."},
+    )):
+        manager._on_runtime_event({**event, "session_id": session_id, "seq": 100 + seq})
+    await manager.settle()
+    page = await host.journal.page(session_id, before=None, limit=80)
+    # Whatever it does next stands after it: that is how a page knows that it got through.
+    assert [entry["type"] for entry in page["entries"]] == ["turn", "brief", "thinking", "retrying", "reply", "retrying", "reply"]
+    assert page["entries"][2]["ended_at"] is not None and page["entries"][4]["text"] == "Half a sen"
+    release.set()
+    await wait_status(host, commission_id, "done")
+    await let_go(host)
 
 
 async def test_a_commission_the_agent_was_never_given_is_given_in_full_when_taken_up_again(hosts, tmp_path, monkeypatch) -> None:

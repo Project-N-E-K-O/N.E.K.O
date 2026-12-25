@@ -67,6 +67,7 @@ const messages: AgencyMessages = {
     schedule: 'A su hora',
     host: 'NekoPower',
     writing: 'Escribiendo',
+    retrying: 'Sin conexión, reintentando',
     toLatest: 'A lo último',
     unreadable: 'No se pudo leer esta parte',
     readAgain: 'Leer otra vez',

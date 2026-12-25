@@ -820,6 +820,11 @@ class _Builder:
             # What it hands back begins the next turn.
             self.waiting.append(entry)
 
+    def _on_retrying(self, row: Row, payload: Mapping[str, Any]) -> None:
+        # How it stands until the next entry of its own: whether it still does is for the page to see.
+        self.reply = None
+        self._entry("retrying", row)
+
     def _on_error(self, row: Row, payload: Mapping[str, Any]) -> None:
         if payload.get("command") == "redirect":
             # It never took that one, and goes on as it was: the one of the number it names, which need

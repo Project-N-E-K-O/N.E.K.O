@@ -457,6 +457,8 @@ class AcpSession:
     # How full its context is, and how much there is of it: as it said last, and as was told last (``_tell_context``).
     context: tuple[int, int] | None = None
     context_told: tuple[int, int] | None = None
+    # ``seq`` right after it was last told that the agent tries again by itself (``_tell_retrying``).
+    retrying_told: int = -1
     # What it reported done of its commission while more was waiting for it: told with how that ends
     # (``_on_report``). In the note too: the session may be let go of before that, as it waits for the user, say.
     reported: dict[str, Any] | None = None
@@ -1510,6 +1512,10 @@ class AcpRuntime:
         elif kind == "usage_update":
             session.context = updates.context_of(update) or session.context
             self._tell_context(session)
+        elif kind == "session_info_update":
+            # (Of a turn under way only: between two it holds nothing up.)
+            if session.in_turn and self._kind is not None and updates.is_retrying(update, self._kind.says_retrying):
+                self._tell_retrying(session)
 
     def _tell_context(self, session: AcpSession) -> None:
         """Tell how full the context of a session is, where that is not as it was told last.
@@ -1527,6 +1533,18 @@ class AcpRuntime:
                 return
         session.context_told = session.context
         self._emit(session, protocol.ContextEvent(session_id=session.id, used=used, window=window))
+
+    def _tell_retrying(self, session: AcpSession) -> None:
+        """Tell that the agent cannot reach its service and tries again by itself, once until it does something else.
+
+        It says so with every try, for as long as it takes, and each time it
+        is told is a row of the ledger. Where nothing was told since the last
+        time, it is still at that.
+        """
+        if session.seq == session.retrying_told:
+            return
+        self._emit(session, protocol.RetryingEvent(session_id=session.id))
+        session.retrying_told = session.seq
 
     def _on_tool_update(self, session: AcpSession, update: dict[str, Any]) -> None:
         from nekopower.acp import updates
