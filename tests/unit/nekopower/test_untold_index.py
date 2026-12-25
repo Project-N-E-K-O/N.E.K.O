@@ -26,6 +26,7 @@ from typing import Any, get_args
 import pytest
 
 import nekopower
+from nekopower.host.ledger import ToTell
 from nekopower.host.task_agents import _Session, untold
 from nekopower.host.task_agents.untold import SENT_AT_MOST, Given, Untold, Word, what_became_of
 from nekopower.runtime import protocol
@@ -257,7 +258,11 @@ def test_whatever_is_to_be_said_comes_in_by_one_of_these():
     }
     # An answer takes the place its question made for it, which is gone once the commission waits no more: in one transaction.
     assert _calls("to_tell_answer") == {("to_tell_answer", f"{agents}/steering.py", "_put_down_answer")}
-    assert _calls("to_tell_move") == {("to_tell_move", f"{agents}/steering.py", "_moved_to")}
+    assert _calls("to_tell_move") == {
+        ("to_tell_move", f"{agents}/steering.py", "_moved_to"),
+        # (Its session begun anew by its runtime.)
+        ("to_tell_move", f"{agents}/steering.py", "_say_anew"),
+    }
     waits = {function for _call, _file, function in _calls("_landing_end_written", "_still_at_work")}
     assert {"tell", "_pass_on", "redirect", "_tell_parent"} <= waits
     # Nor does anything write the table itself.
@@ -267,6 +272,30 @@ def test_whatever_is_to_be_said_comes_in_by_one_of_these():
         if re.search(r"(?:INTO|UPDATE|FROM) to_tell\b", path.read_text(encoding="utf-8", errors="replace"))
     }
     assert writes == {"nekopower/host/ledger/untold.py"}
+
+
+def test_what_waits_is_the_same_thing_yet_as_it_is_put_down_anew():
+    """Among what a session had already, each in its place, what wake requests brought too; whoever has one in hand has it still."""
+    def row(number: int, text: str, again_of: int | None = None) -> ToTell:
+        return ToTell(
+            id=number, commission_id="c1", kind="said", text=text, tainted=False, more={}, question_id=None, again_of=again_of,
+            event_seq=None, state="waiting", reason="", refused=0, session_id=None, created_at=0.0, settled_at=None,
+        )
+
+    index = Untold()
+    index.woken("c1", "woken first", [7])
+    two = index.add(Word.of(row(2, "two")))
+    woken = index.woken("c1", "woken after two", [8])
+    index.add(Word.of(row(4, "four")))
+    again = index.stand_anew("c1", [row(5, "one", 1), row(6, "two", 2), row(7, "three", 3), row(8, "four", 4)])
+    assert [word.text for word in again] == ["one", "three"]
+    assert [word.text for word in index.of("c1")] == ["woken first", "one", "two", "woken after two", "three", "four"]
+    assert index.holds(two) and (two.id, two.again_of) == (6, 2) and index.holds(woken)
+    # Said since, it is behind all of them.
+    index.add(Word.of(row(9, "nine")))
+    assert [word.text for word in index.of("c1")][-1] == "nine"
+    # Of a commission nothing waited for.
+    assert [word.text for word in index.stand_anew("c2", [row(5, "one", 1)])] == ["one"] == [word.text for word in index.of("c2")]
 
 
 def test_the_host_never_looks_into_what_a_runtime_has_waiting():

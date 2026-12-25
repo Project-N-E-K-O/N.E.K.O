@@ -183,6 +183,28 @@ class Untold:
             else:
                 self._words.pop(word.commission_id, None)
 
+    def stand_anew(self, commission_id: str, rows: Iterable[ToTell]) -> list[Word]:
+        """Have what is to be said to a commission stand as it was put down anew (``Ledger.to_tell_move`` with nothing said first); returns what a session had already, and is said again.
+
+        What waited is the same thing yet, for whoever has it in hand (it is
+        on its way to say it, or waits to see whether it is said).
+        """
+        rows, words = list(rows), self._words.setdefault(commission_id, [])
+        waited, again = {word.id: word for word in words if word.id is not None}, []
+        for word in words:
+            if word.id is None:
+                # (Behind what was there as it came, as it was.)
+                word.order = (max((row.id for row in rows if (row.again_of or 0) <= word.order[0]), default=0), word.order[1])
+        for row in rows:
+            word = waited.get(row.again_of)
+            if word is None:
+                again.append(Word.of(row))
+            else:
+                word.id, word.order, word.again_of = row.id, (row.id, 0), row.again_of
+        words += again
+        words.sort(key=lambda each: each.order)
+        return again
+
     def forget(self, commission_id: str) -> None:
         """Take out all of a commission."""
         self._words.pop(commission_id, None)

@@ -289,6 +289,33 @@ async def test_a_session_is_not_told_again_what_it_took_before_there_was_a_copy(
     assert heard == [["found in a-copy", "keep the logo"], ["found in another-copy", "mind the margins"]]
 
 
+async def test_a_session_begun_anew_is_told_all_it_had_taken_and_what_waits(ledger):
+    commission = await _commission(ledger)
+    main = commission.session_id
+    await ledger.transition(commission.id, "working")
+    rows = [
+        await ledger.to_tell_add(commission.id, kind, text)
+        for kind, text in (("said", "one"), ("child", "two"), ("note", "three"), ("answer", "four"), ("said", "five"), ("said", "six"))
+    ]
+
+    async def anew(session: str = main) -> list[str] | None:
+        moved = await ledger.to_tell_move(commission.id, session, None, out_of=session, taken_too=True)
+        return None if moved is None else [row.text for row in moved]
+
+    # It had taken nothing: all stands as it is.
+    assert await anew() == [] and [row.id for row in await ledger.to_tell_waiting(commission.id)] == [row.id for row in rows]
+    taken, acted = ("taken", "", main), ("acted", "", main)
+    await ledger.to_tell_settle({rows[0].id: taken, rows[1].id: taken, rows[2].id: taken, rows[4].id: acted, rows[5].id: ("void", "", None)})
+    # (Of what a task agent handed back the words are not kept.)
+    assert await anew() == ["one", "three", "four", "five"] == [row.text for row in await ledger.to_tell_waiting(commission.id)]
+    # Not taken since, it is not there a second time; and taken, it is said once more.
+    assert await anew() == []
+    await ledger.to_tell_settle({row.id: taken for row in await ledger.to_tell_waiting(commission.id)})
+    assert await anew() == ["one", "three", "four", "five"]
+    # It is in another session by now.
+    assert await anew("another") is None
+
+
 async def test_when_the_user_said_something_is_when_they_did(ledger, monkeypatch):
     """Not when they were asked, nor when it went to another session."""
     now = [100.0]

@@ -534,6 +534,19 @@ class SteeringMixin:
             self._mark_tainted(commission_id, session_id=session_id)
         return True
 
+    async def _say_anew(self, commission_id: str, session_id: str) -> list[Word]:
+        """Have what a commission's session was told of it wait once more: its runtime could not take that up, and none of it is in the one it began instead.
+
+        Returns what is said again, which has its place among what waits.
+        What the user and others said, that is: of what a task agent of its
+        handed back, and of what the host passed on, the words are not kept
+        once they were taken. Raises as ``_moved_to`` does.
+        """
+        if not await self._write_settled():
+            raise RuntimeError("what became of what was said to it could not be put on record")
+        rows = await self._ledger.to_tell_move(commission_id, session_id, None, out_of=session_id, taken_too=True)
+        return self._untold.stand_anew(commission_id, rows) if rows else []
+
     async def _take_up_again(
         self,
         commission_id: str,

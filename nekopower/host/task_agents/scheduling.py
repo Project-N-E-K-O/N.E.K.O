@@ -1582,6 +1582,15 @@ class SchedulingMixin:
                 # a session that holds nothing, with what it is and, when
                 # it follows another up, what came of that one.
                 begun_in = None
+            again: list[Word] = []
+            if opened and begun_in != runtime_name:
+                # Nor is what it was told of the commission since then: that is said again with it.
+                # (What is said from here on is sent once the session has this, as before.)
+                again = await self._say_anew(commission.id, session.session_id)
+                if again:
+                    for word in again:
+                        word.give_to(session)
+                    opening = [word for word in self._untold.of(commission.id) if word in opening or word in again]
 
             # With each of them, what the repository it works in keeps for
             # agents: looked for once, where the session works. Not looked
@@ -1826,7 +1835,8 @@ class SchedulingMixin:
                     # notes), or something kept to be said. Not where it is only
                     # what wake requests brought; nor is it for the message that
                     # says once more what the commission is, to a session that was
-                    # at another one since or holds nothing of it: nobody spoke now.
+                    # at another one since or holds nothing of it, nor for what that
+                    # one is told again with it: nobody spoke now.
                     # (A question another session asked, which a copy answers, is
                     # what a model wrote.)
                     if run is not None and not run() and attempt == 0:
@@ -1834,7 +1844,7 @@ class SchedulingMixin:
                         # Close its pending row and borrow as the current run once.
                         continue
                     said_first = opens and not opened and commission.source not in ("session", "ask", "cron")
-                    nobody = not said_first and not any(word.by_the_user for word in opening)
+                    nobody = not said_first and not any(word.by_the_user for word in opening if word not in again)
                     if told_as:
                         # On record as started under this preset once the session took the
                         # message, which tells it of the change (``_note_opened``).

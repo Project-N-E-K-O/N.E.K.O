@@ -31,6 +31,7 @@ import copy
 import json
 import os
 import re
+import shutil
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -388,6 +389,20 @@ class World:
         self.script()
         assert await self.host.tell(commission_id, text)
         await self.status(commission_id, "done")
+
+    async def begins_anew(self, commission_id: str) -> None:
+        """Nothing of what was said in the session is there any more: the agent has none of that id, or its record was removed, being old."""
+        from nekopower.host.paths import TRANSCRIPT_NAMES
+
+        if self.name == ACP:
+            shutil.rmtree(self.home / "fake-sessions")
+        elif self.name == DSH:
+            (self.home / "fake-sessions.json").unlink()
+        else:
+            session = await self.host.ledger.get_session((await self.host.ledger.get(commission_id)).session_id)
+            for name in TRANSCRIPT_NAMES:
+                (Path(session.session_dir) / name).unlink(missing_ok=True)
+            await self.host.ledger.mark_session_cleared(session.id)
 
     def full(self) -> None:
         """Have every place taken: what is handed over from here on waits in the queue."""

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import os
 import threading
 from pathlib import Path
@@ -809,6 +810,24 @@ async def test_a_commission_that_began_in_a_dsh_that_was_removed_starts_over_in_
     ]
     # Nothing of what was said is there: it is told the commission again, then what the user said.
     assert _told_anew(llm.requests[-1], commission_id, "sort the photos", "it is on drive D")
+
+
+async def test_the_built_in_runtime_that_takes_over_is_told_what_was_said_to_it_in_dsh(hosts, tmp_path):
+    llm = ScriptedLLM([_report("failed", "the folder is missing"), _report("failed", "it is locked"), _report("ready", "found it")])
+    host = _host(hosts, tmp_path, llm, Installation())
+    commission_id = await _dispatch(host, "sort the photos")
+    for said in ("it is on drive D", "unlock it first"):
+        await wait_status(host, commission_id, "failed")
+        await wait_until(lambda: host.task_agents.running == [], what="the session being released")
+        if said == "unlock it first":
+            await host.uninstall_dsh()
+        assert await host.tell(commission_id, said)
+    done = await wait_status(host, commission_id, "done")
+
+    assert done.runtime == RUNTIME_BUILTIN
+    # As it is opened there: in the order it was said, each once. (What this fake dsh was told is in its record too.)
+    heard = "\n".join(str(message.get("content")) for message in llm.requests[-1]).split(f"Commission {commission_id}")[-1]
+    assert re.findall("it is on drive D|unlock it first", heard) == ["it is on drive D", "unlock it first"]
 
 
 async def test_a_commission_dsh_will_not_take_up_again_starts_over_in_the_built_in_runtime_knowing_what_it_is(

@@ -165,7 +165,7 @@ class UntoldMixin:
         self,
         commission_id: str,
         session_id: str,
-        first: str,
+        first: str | None,
         *,
         out_of: str,
         noted: tuple[str, dict[str, Any]] | None = None,
@@ -186,6 +186,11 @@ class UntoldMixin:
         own: what is said is known by its row, and so by whom it was
         taken (``again_of`` names the one it says again).
 
+        ``first`` None is for the very session it is in, whose runtime could
+        not take it up and began it anew: with ``taken_too`` all it was told
+        waits once more, in its place among what waits. Where it had taken
+        nothing, nothing is written, and none returned.
+
         None, with nothing written, for a commission that was done or
         stopped meanwhile, or is not in the session it is to go from
         (``out_of``) any more: whoever moved it did all this.
@@ -195,19 +200,21 @@ class UntoldMixin:
             stands = conn.execute("SELECT status, session_id FROM commissions WHERE id = ?", (commission_id,)).fetchone()
             if stands is None or stands["status"] in FINAL_STATUSES or stands["session_id"] != out_of:
                 return None
-            if noted is not None:
-                self._event(conn, commission_id, *noted)
-            self._write(conn, commission_id, {"session_id": session_id, **values})
             also = "OR (state IN ('taken', 'acted') AND session_id = ? AND kind IN ('said', 'answer', 'redirect', 'note'))" if taken_too else ""
             said = conn.execute(
                 f"SELECT * FROM to_tell WHERE commission_id = ? AND COALESCE(text, '') != '' AND (state = 'waiting' {also}) "
                 "AND id NOT IN (SELECT again_of FROM to_tell WHERE commission_id = ? AND again_of IS NOT NULL) ORDER BY id",
                 (commission_id, *((out_of,) if taken_too else ()), commission_id),
             ).fetchall()
+            if first is None and all(row["state"] == "waiting" for row in said):
+                return []
+            if noted is not None:
+                self._event(conn, commission_id, *noted)
+            self._write(conn, commission_id, {"session_id": session_id, **values})
             self._settle_to_tell(
                 conn, "commission_id = ?", (commission_id,), state="void", reason="said to another session", now=self._clock(),
             )
-            moved = [self._to_tell(conn, commission_id, "host", first, tainted=tainted)]
+            moved = [self._to_tell(conn, commission_id, "host", first, tainted=tainted)] if first is not None else []
             for row in map(_to_tell_row, said):
                 moved.append(self._to_tell(
                     conn, commission_id, row.kind, row.text, tainted=row.tainted, more=row.more, question_id=row.question_id,
