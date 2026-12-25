@@ -478,7 +478,8 @@ let onItsWay = ''
 /** Put the project away into the archive: its familiars leave the colony with it. */
 async function part() {
   const project = parting.value
-  if (!project) return
+  // Once is enough: an answer given to another meanwhile leaves the button free to be pressed again.
+  if (!project || onItsWay === project) return
   busy.value = 'part'
   onItsWay = project
   // Why another try was not taken is not said of this one.
