@@ -452,8 +452,7 @@ async function InitializationTouchSet(characterJson, options = {}) {
 
 const TOUCH_SET_SAVE_TIMEOUT_MS = 10000
 
-async function saveTouchSetToServer(snapshot) {
-    const owner = touchFormOwner
+async function saveTouchSetToServer(snapshot, owner = touchFormOwner) {
     if (!touchFormIsCurrent(owner)) return false
     const modelName = window.live2dManager?.modelName;
     const characterName = new URLSearchParams(window.location.search).get('lanlan_name') || window.lanlan_config?.lanlan_name;
@@ -588,7 +587,26 @@ function showTouchSetConfigWindow(hitAreas, motions, expressions, inlineHost){
         console.log("[TouchSet] 配置窗口已关闭")
     }
 
-    if (inlineHost) inlineHost.addEventListener('touch-config-close', onClose, { once: true })
+    if (inlineHost) {
+        inlineHost.addEventListener('touch-config-close', onClose, { once: true })
+        inlineHost.flushPending = async () => {
+            const started = Date.now()
+            while (isSaving) {
+                if (Date.now() - started >= TOUCH_SET_SAVE_TIMEOUT_MS) return false
+                await new Promise(resolve => setTimeout(resolve, 50))
+            }
+            if (!autoSaveTimeout && !touchConfigDirty) return true
+            if (!hasLoadedSnapshot || !touchFormIsCurrent(owner)) return false
+            clearTimeout(autoSaveTimeout)
+            autoSaveTimeout = null
+            isSaving = true
+            try {
+                return await saveTouchSetToServer(undefined, owner)
+            } finally {
+                isSaving = false
+            }
+        }
+    }
     else floatingWindow.onClose = onClose
 
     const configDiv = document.createElement("div")
@@ -1976,6 +1994,7 @@ function openCustomTouchAreaWindow(options = {}) {
     }
 
     async function flushTouchSetSaveBeforePreviewClose(snapshot) {
+        const owner = touchFormOwner
         if (autoSaveTimeout) {
             clearTimeout(autoSaveTimeout)
             autoSaveTimeout = null
@@ -1990,8 +2009,9 @@ function openCustomTouchAreaWindow(options = {}) {
 
         isSaving = true
         try {
-            if (snapshot && manager.getCurrentModel() !== model) return false
-            const success = await saveTouchSetToServer(snapshot)
+            if (!touchFormIsCurrent(owner) || (snapshot && manager.getCurrentModel() !== model)) return false
+            const success = await saveTouchSetToServer(snapshot, owner)
+            if (!touchFormIsCurrent(owner)) return false
             if (success) {
                 showSaveIndicator()
             }

@@ -62,7 +62,10 @@ test('cross-card binding writes identity only, preserving destination PNG placem
                 writes.push([url, JSON.parse(options.body)]);
                 return { success: true };
             } },
-            createModelSaveResult: status => status,
+            createModelSaveResult: (status, message, details) => {
+                assert.equal(details.characterName, 'B');
+                return status;
+            },
         };
         assert.equal(await vm.runInNewContext('(async () => {' + code + '})()', ctx), 'ok');
         assert.deepEqual(writes, [['/api/characters/catgirl/l2d/B', identity.pngtuber
@@ -121,4 +124,30 @@ test('reset lighting updates both renderers, controls and dirty state', () => {
     assert.deepEqual(win.mmdManager.settings.rendering,{toneMapping:7,exposure:1,outline:true});
     assert.equal(fields['mmd-exposure-value'].textContent,'1.00');
     assert.equal(win.hasUnsavedChanges,true);
+});
+
+test('ready morphs survive a late initial timeout for the same MMD selection', async () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../static/js/mmd_emotion_manager.js'), 'utf8');
+    let timeout;
+    const ctx = { currentSelectionId: 1, readyMorphRevision: 0, availableMorphs: [],
+        getMorphsFromParentWindow: () => new Promise(resolve => { timeout = resolve; }) };
+    const start = src.indexOf('async function loadModelMorphs(');
+    vm.runInNewContext(src.slice(start, src.indexOf('\n    }', start) + 6), ctx);
+    const initial = ctx.loadModelMorphs('model', 1);
+    ctx.readyMorphRevision++;
+    ctx.availableMorphs = ['custom'];
+    timeout(null);
+    assert.equal(await initial, true);
+    assert.deepEqual(ctx.availableMorphs, ['custom']);
+});
+
+test('ordinary saves of new models do not require a model-only link', async () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/wardrobe.js'), 'utf8');
+    const ctx = { window: {}, target: 'B', switching: false, family: () => 'live3d',
+        selector: () => ({disabled: false}), location: {search:'?lanlan_name=B'}, URLSearchParams,
+        currentChoice: () => ({group:{}}), roster:{B:{}} };
+    vm.runInNewContext(src.slice(src.indexOf('window.wardrobeCanSave ='),src.indexOf('function openCards(')),ctx);
+    assert.equal(await ctx.window.wardrobeCanSave('live3d'), true);
+    ctx.switching = true;
+    assert.equal(await ctx.window.wardrobeCanSave('live3d'), null);
 });

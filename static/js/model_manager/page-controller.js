@@ -1605,6 +1605,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         const modelName = selectedOption.getAttribute('data-folder') || selectedOption.value || selectedOption.textContent || '';
+        if (options.characterConfig) pngtuberConfig = { ...pngtuberConfig, ...options.characterConfig };
         rememberSelectedPNGTuberModel(selectedOption, pngtuberConfig);
         const loaded = await previewPNGTuberConfig(pngtuberConfig, {
             name: modelName,
@@ -2142,7 +2143,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (linking) {
                 linkedTarget = null;
-                return createModelSaveResult('ok', '', { effectiveLive3dSubType });
+                return createModelSaveResult('ok', '', { characterName, effectiveLive3dSubType });
             }
             let lightingResult = null;
             let settingsSkipped = (saveLighting || saveMmdSettings) && !isCurrentPreview();
@@ -3860,7 +3861,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const loaded = await dispatchModelManagerChange(mmdModelSelect, {
                         suppress: isSuppressedModelManagerChangeEvent(e), waitForLoad: true
                     });
-                    if (!loaded || !isCurrentSelection()) return false;
+                    if (!isCurrentSelection()) return false;
+                    if (!loaded) {
+                        vrmModelSelect.value = '';
+                        mmdModelSelect.value = '';
+                        updateVRMModelSelectButtonText();
+                        updateMMDModelSelectButtonText();
+                        currentModelInfo = null;
+                        if (savePositionBtn) savePositionBtn.disabled = true;
+                        return false;
+                    }
                 } else {
                     return false;
                 }
@@ -5248,10 +5258,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (window.MMDLoadingOverlay) {
                     window.MMDLoadingOverlay.update(loadingSessionId, { stage: 'model' });
                 }
-                await window.mmdManager.loadModel(modelPath, { loadingSessionId });
+                const loadedModel = await window.mmdManager.loadModel(modelPath, { loadingSessionId });
                 if (isMmdLoadSuperseded(true)) {
                     abortSupersededMmdLoad();
                     return;
+                }
+                if (!loadedModel || window.mmdManager.currentModel?.url !== modelPath) {
+                    throw new Error(t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
                 }
                 window.dispatchEvent(new Event('wardrobe:3d-ready'));
                 if (vrmModelSelect.value === modelPath) {
@@ -6744,11 +6757,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     savePositionBtn.addEventListener('click', async () => {
-        if (savingInProgress || characterLoading) return;
+        if (savingInProgress || characterLoading || vrmSelectionLoads.size) return;
         if (window.wardrobeCanSave) {
             const allowed = await window.wardrobeCanSave(currentModelType);
             if (allowed == null) showStatus(t('live2d.pleaseSelectModel', '请先选择模型'), 2000);
-            if (allowed !== true || savingInProgress || characterLoading) return;
+            if (allowed !== true || savingInProgress || characterLoading || vrmSelectionLoads.size) return;
         }
         if(currentModelType === 'pngtuber' && !optionalPNGTuberSelectionReadyToSave()) {
             showStatus(t('live2d.pngtuberDownload.saveBlocked','请先下载并选中模型，等待加载完成后再保存设置。'),3000);
@@ -8971,7 +8984,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     };
     window.addEventListener('wardrobe:error', event => showModelManagerToast(event.detail, 2600, 'error'));
-    window.wardrobeSaving = () => savingInProgress || characterLoading;
+    window.wardrobeSaving = () => savingInProgress || characterLoading || vrmSelectionLoads.size > 0;
     window.previewWardrobeCharacter = async function (name, keepPreview = false) {
         if (savingInProgress || characterLoading) return false;
         if (keepPreview && name === window._modelManagerCharacterName) {
@@ -9106,7 +9119,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 let previewed = false;
                 if (matchedOption) {
                     modelSelect.value = matchedOption.value;
-                    previewed = await loadSelectedPNGTuberOption(matchedOption, { markDirty: false });
+                    previewed = await loadSelectedPNGTuberOption(matchedOption, { markDirty: false, characterConfig: pngtuberConfig });
                 } else {
                     previewed = await previewPNGTuberConfig(pngtuberConfig, {
                         name: characterName,

@@ -31,6 +31,7 @@
     let availableMorphs = [];
     let currentSavedMorphs = [];
     let currentSelectionId = 0;
+    let readyMorphRevision = 0;
     let _statusHideTimer = null;
     let _statusMessageSource = null;
     let _previewTimer = null;
@@ -447,6 +448,8 @@
             if (!morphs?.length || id !== currentSelectionId || !inlineFrame.isConnected) return;
             const checked = Array.from(document.querySelectorAll('.emotion-morph-select input:checked'),
                 input => [input.closest('.emotion-morph-select').dataset.emotion, input.value]);
+            readyMorphRevision++;
+            emotionConfig.style.display = 'block';
             availableMorphs = morphs;
             populateSelects([...currentSavedMorphs, ...checked.map(([,value]) => value)]);
             for (const input of document.querySelectorAll('.emotion-morph-select input')) {
@@ -537,6 +540,7 @@
     // 加载模型 Morph 列表
     async function loadModelMorphs(modelName, selectionId) {
         // 优先从父窗口获取
+        const initialRevision = readyMorphRevision;
         let morphsFromParent = null;
         try {
             morphsFromParent = await getMorphsFromParentWindow();
@@ -548,6 +552,9 @@
             return false;
         }
 
+        // A ready event may have populated the real list while the initial request timed out.
+        // Still allow the caller to load the saved mapping for this selection.
+        if (initialRevision !== readyMorphRevision) return true;
         if (morphsFromParent && morphsFromParent.length > 0) {
             availableMorphs = morphsFromParent;
             currentSavedMorphs = [];

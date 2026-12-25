@@ -2006,7 +2006,7 @@
         };
         let swapped = false;
         try {
-            const summary = await requestJson('/api/cloudsave/summary');
+            const summary = await requestJson('/api/cloudsave/summary', { signal: AbortSignal.timeout(15000) });
             if (generation !== summaryLoadGeneration) {
                 // Do not drop a fresher summary while a newer superseding request is still in flight
                 // (unless that newer request is already running its own swap leave).

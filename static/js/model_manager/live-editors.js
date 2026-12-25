@@ -330,7 +330,8 @@ window.createLiveEditors = function (panel, tr, framePreview) {
             }
             for (const p of groups.flat()) if (p.blink) delete values[p.key];
             // Never commit a transient wardrobe drag when saving face parameters.
-            const prefs = await manager.loadUserPreferences();
+            const prefs = await RequestHelper.fetchJson('/api/config/preferences');
+            if (!Array.isArray(prefs)) throw new Error(tr('saveFailed'));
             const stored = prefs.find(item => item.model_path === s.path);
             const layout = stored?.position && stored.scale ? stored : s.layout;
             if (!layout) throw new Error(tr('saveFailed'));

@@ -726,6 +726,10 @@
         switching = true;
         panel.inert = true;
         try {
+            if (touchHost?.flushPending && !await touchHost.flushPending()) {
+                window.dispatchEvent(new CustomEvent('wardrobe:error', {detail: tr('retry')}));
+                return;
+            }
             if (!await window.previewWardrobeCharacter(name)) return;
             view('looks');
             await characters();
@@ -829,9 +833,8 @@
             (new URLSearchParams(location.search).get('lanlan_name') || target) !== target) {
             return null;
         }
-        if (choice.group.card === target && Object.hasOwn(roster, target)) return true;
-        showBinding();
-        return false;
+        // Ordinary saves include the edited settings. Only explicit links transfer identity alone.
+        return Object.hasOwn(roster, target) && (!choice.group.card || choice.group.card === target);
     };
 
     function openCards(create = false) {

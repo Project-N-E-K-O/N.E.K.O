@@ -1131,7 +1131,7 @@ test('PR3976 U8 + T12 + T13: rapid MMD model switch A -> B isolates session clea
                     mmdListeners.loadedModels.push(modelPath);
                     return new Promise(resolve => {
                         if (modelPath === 'modelA.pmx') resolveModelA = resolve;
-                        else resolveModelB = resolve;
+                        else resolveModelB = () => { this.currentModel = { url: modelPath }; resolve({}); };
                     });
                 },
                 async loadAnimation(anim) { mmdListeners.loadedAnimations.push(anim); },
