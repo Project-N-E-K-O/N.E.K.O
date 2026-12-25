@@ -483,6 +483,34 @@ async def test_what_it_was_at_as_it_reported_done_is_not_shown_as_not_told(world
     assert [state for (state,) in await _rows(world, commission_id, "state")] in (["taken"], ["acted"])
 
 
+@runtimes(ACP)
+async def test_what_was_said_while_its_report_waited_for_the_user_is_not_taken_for_done(world: World, monkeypatch) -> None:
+    """They are asked whether it may go through (a pull request). Such a call goes on without the turn it was made in, which ends; it is at what they said since."""
+    monkeypatch.setattr("config.nekopower_settings.ACP_TOOL_CALL_SECONDS", 0.2)
+    world.script(Turn("reports", says=FIXED), held("reports", says=BLUE))
+    asked, allowed, looks = asyncio.Event(), asyncio.Event(), world.host.task_agents._agents_still_at_work
+
+    async def once_allowed(session_id: str, payload: dict[str, Any]) -> None:
+        if payload.get("summary") == FIXED:
+            asked.set()
+            await allowed.wait()
+        await looks(session_id, payload)
+
+    monkeypatch.setattr(world.host.task_agents, "_agents_still_at_work", once_allowed)
+    commission_id = await world.dispatch()
+    await asyncio.wait_for(asked.wait(), 20)
+    await add(world, commission_id, A)
+    await world.at_turn(2)
+    allowed.set()
+    await wait_until(lambda: commission_id in world.host.task_agents._reported, what="its report being kept back")
+    assert (await world.host.ledger.get(commission_id)).status == "working"
+    assert await _rows(world, commission_id, "state") == [("waiting",)]
+    world.let_go()
+    await world.status(commission_id, "done")
+    (told,) = [row.payload["text"] for row in await outbox(world.host, "task_result")]
+    assert told_in([told], FIXED, BLUE) == [FIXED, BLUE] and await world.unsaid(commission_id) == []
+
+
 @runtimes(BUILTIN)
 async def test_what_it_reports_once_its_commission_failed_waits_for_that_to_go_on(world: World) -> None:
     """The next host says of what failed as the last one was shut down that it was not finished; this failed of something else."""

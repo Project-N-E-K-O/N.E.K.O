@@ -962,6 +962,7 @@ class TaskAgentSession(SessionInbox):
             todos=self.todos,
             goals=self.goals,
             emit_report=self._emit_report,
+            knows=self._knows,
             top_level=spec.top_level,
             session_dir=session_dir,
             plan=self.plan,
@@ -1744,11 +1745,14 @@ class TaskAgentSession(SessionInbox):
         return True
 
     def _emit_report(self, payload: dict[str, Any]) -> None:
+        self._emit(protocol.ReportEvent(session_id=self.session_id, **payload))
+
+    def _knows(self) -> int:
+        """Return up to which of the texts it was given the session has read."""
         unread = [number for number, _message in self._given]
         if self._pending_redirect is not None:
             unread.append(self._pending_redirect[2])
-        given = min(unread) - 1 if unread else self._inputs
-        self._emit(protocol.ReportEvent(session_id=self.session_id, given=given, **payload))
+        return min(unread) - 1 if unread else self._inputs
 
     def _save_todos(self) -> None:
         self._recorder.link(CustomEntry(namespace=TODO_NAMESPACE, data={"items": self.todos.items}))

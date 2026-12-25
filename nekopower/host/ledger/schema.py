@@ -1899,6 +1899,11 @@ class Tree:
         """
         return bool(self.pr_repository) and not self.pr_optional
 
+    @property
+    def no_pr_any_more(self) -> bool:
+        """Whether it might have gone by a pull request, and can go by none any more, having been merged some other way."""
+        return bool(self.pr_remote) and not self.pr_repository
+
     def pr_target(self) -> dict[str, str] | None:
         """Return the destination of one that goes by a pull request."""
         if not self.by_pr:

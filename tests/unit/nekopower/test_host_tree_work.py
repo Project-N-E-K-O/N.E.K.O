@@ -1776,13 +1776,14 @@ async def test_a_later_run_of_what_is_being_landed_is_told_with_what_the_host_ke
 
     host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
     manager = host.task_agents
-    # (Told ahead of this as the commission ends, ``_end``: here it takes the place of what was to be told before.)
+    # (Told ahead of this as the commission ends, and the way that was wished for, ``_end``: here it takes the place of what
+    # was to be told before.)
     for sent, words in ((3, "and that too"), (1, "")):
         manager._dones["c1"] = _Done(text="first", reason="", delivery=None, sent=1, artifacts=("a.png",))
         manager._reported["c1"] = {"status": "ready", "summary": "second", "delivery": "passive", "artifacts": ["b.png"]}
         assert manager._run_over_in_tree(types.SimpleNamespace(commission_id="c1", sent=sent, idle=False), {"text": words})
         done = manager._dones.pop("c1")
-        assert (done.text, done.artifacts, done.delivery) == (words, (), "passive")
+        assert (done.text, done.artifacts, done.delivery) == (words, (), None)
     # Reported before what is being landed, it is told ahead of that, which stands.
     manager._dones["c1"] = _Done(text="last", reason="", delivery=None, sent=1, reported=manager._reported["c1"])
     assert manager._run_over_in_tree(types.SimpleNamespace(commission_id="c1", sent=1, idle=False), {"text": ""})
@@ -1829,6 +1830,8 @@ async def test_a_pull_request_nobody_allows_any_more_is_left_for_the_user(hosts,
     # Merged once, or gone on with from what is there, a pull request would not have all of it: the user is told so.
     ("none^ none", "merged"), ("none^ words", "merged"), ("none^ asks", "not-all"), ("none^ asks! words", "not-all"),
     ("none^ asks! none", "merged"), ("none% none", "merged"), ("none% words", "merged"), ("none% asks", "not-all"),
+    # In another session as well, which was not offered any.
+    ("none^ fails asks", "not-all"), ("none^ fails none", "merged"),
 ])
 async def test_what_a_worktree_holds_goes_the_way_its_task_agent_last_asked_for(hosts, tmp_path, monkeypatch, runs: str, goes: str):
     """By a pull request only where that was allowed for what it brings; else the user is asked, and it is not merged, which nobody chose."""
@@ -1905,7 +1908,9 @@ async def test_what_a_worktree_holds_goes_the_way_its_task_agent_last_asked_for(
         trees.results = [MergeResult("conflict", conflicts=("links.txt",))]
     if goes == "by-pr":
         trees.results = [MergeResult("landed", pr_url=f"https://{target}/pull/7")]
-    monkeypatch.setattr(agents, "_authorize_pr_report", allowed)
+    if goes != "not-all":
+        # (Of one that can go by none the user is not asked whether it may.)
+        monkeypatch.setattr(agents, "_authorize_pr_report", allowed)
     for way in ("_merge_or_markers", "_land_as_task_pr"):
         monkeypatch.setattr(agents, way, once_more_is_said(getattr(agents, way)))
     monkeypatch.setattr(agents, "_on_report", told_too)
@@ -1924,8 +1929,9 @@ async def test_what_a_worktree_holds_goes_the_way_its_task_agent_last_asked_for(
     (tree,) = await ledger.trees()
     await wait_until(lambda: tree.id not in agents._tree_of.values() and tree.id not in agents._trees_in_hand, what="its landing being through")
     if goes == "not-all":
-        (told,) = await _events(host, cid, "not_landed")
-        assert "would not be in it" in told["detail"] and (tree.state, tree.pr_target()) == ("unlanded", None)
+        # (It failed once, where it did: that is told as well.)
+        *_failed, told = await _events(host, cid, "not_landed")
+        assert len(_failed) == ("fails" in runs) and "would not be in it" in told["detail"] and (tree.state, tree.pr_target()) == ("unlanded", None)
         # The user may have the rest merged as well.
         assert (await agents.land_tree(tree.id))["status"] == "landed" and (workdir / "links.txt").exists()
         return
@@ -2020,10 +2026,9 @@ async def test_a_pull_request_the_user_opens_where_none_was_asked_for_is_their_o
     (("there", 0, 1), True, ("there", 0, 1)), (("there", 0, 1), False, ("there", 1, 0)),
     # As its project or the user has it: no report changes that.
     (("there", 0, 0), True, ("there", 0, 0)), (("there", 0, 0), False, ("there", 0, 0)),
-    # One that can go by none any more: that it was asked for is noted, for the user to be told.
+    # One that can go by none any more: that it was asked for is noted, for the user to be told; also by a session
+    # that was offered none, going on after that.
     (("", 0, 0), True, ("", 0, 1)), (("", 0, 0), False, ("", 0, 0)), (("", 0, 1), False, ("", 0, 0)),
-    # That it is not wanted after all is noted also by a session that was offered none, going on after that.
-    (("", 0, 1), None, ("", 0, 0)), (("", 0, 0), None, ("", 0, 0)),
 ])
 async def test_what_a_report_says_of_a_pull_request_changes_only_what_a_report_may(hosts, tmp_path, stands, asked, then):
     host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
@@ -2032,13 +2037,56 @@ async def test_what_a_report_says_of_a_pull_request_changes_only_what_a_report_m
         id="t1", project_dir="p", path="w", workdir="w", pr_repository=stands[0], pr_optional=stands[1], pr_asked=stands[2],
     )
     agents._held_by["s1"], agents._tree_of["c1"] = "c1", row.id
-    agents._sessions["c1"] = types.SimpleNamespace(pr_repository="there" if asked is not None else "")
+    agents._sessions["c1"] = types.SimpleNamespace(pr_repository=stands[0])
     try:
-        await agents._note_pr_asked("s1", bool(asked))
+        await agents._note_pr_asked("s1", asked)
     finally:
         agents._sessions.pop("c1"), agents._held_by.pop("s1"), agents._tree_of.pop("c1")
     row = await ledger.get_tree("t1")
     assert (row.pr_repository, row.pr_optional, row.pr_asked) == then and row.by_pr is (then[0] == "there" and not then[1])
+
+
+@pytest.mark.parametrize(("stands", "fails"), [(("", 0, 1), "merging"), (("there", 1, 0), "a-clash")])
+async def test_what_could_not_be_merged_at_the_users_word_may_go_every_way_it_might_before(hosts, tmp_path, monkeypatch, stands, fails):
+    host, trees, _workdir, _one, two, _members = await _two_members(
+        hosts, tmp_path, [_write("links.txt", "repaired"), [say("done"), finish()]],
+    )
+    agents, ledger = host.task_agents, host.ledger
+    await host.set_landing_settings(mode="ask")
+    host.release.set()
+    await wait_status(host, two.commission_id, "blocked")
+    (tree,) = await ledger.trees()
+    await wait_until(lambda: tree.id not in agents._tree_of.values() and tree.id not in agents._trees_in_hand, what="its landing being through")
+    await ledger.update_tree(
+        tree.id, pr_repository=stands[0], pr_optional=stands[1], pr_asked=stands[2], pr_remote="origin", pr_base_branch="main",
+    )
+    if fails == "merging":
+
+        async def broken(*_args: Any, **_more: Any) -> Any:
+            raise OSError("the disk is full")
+
+        monkeypatch.setattr(trees, "merge_back", broken)
+    else:
+        trees.results, trees.fail_prepare = [MergeResult("conflict", conflicts=("links.txt",))], WorktreeError("git_failed", "in use")
+    assert (await agents.land_tree(tree.id))["status"] == "failed"
+    row = await ledger.get_tree(tree.id)
+    assert (row.state, row.pr_repository, row.pr_optional, row.pr_asked) == ("unlanded", *stands)
+
+
+async def test_that_a_pull_request_waits_for_the_user_is_told_whatever_was_wished_of_an_earlier_report(hosts, tmp_path):
+    """What was done so far might be told quietly; that is how the commission ends, and not that it is the user's turn."""
+    host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
+    agents, done = host.task_agents, []
+    agents._reported["c1"], agents._tree_of["c1"] = {"status": "ready", "summary": "links repaired", "delivery": "silent"}, "t1"
+    agents._replace_done, agents._landings["c1"] = lambda _commission, kept: done.append(kept), object()
+    try:
+        assert await agents._lands_first(types.SimpleNamespace(commission_id="c1", sent=1), text="tidied", reason="reported")
+        agents._dones["c1"] = done[0]
+        assert agents._run_over_in_tree(types.SimpleNamespace(commission_id="c1", sent=2, idle=False), {"text": "and more"})
+    finally:
+        for kept in (agents._reported, agents._tree_of, agents._landings, agents._dones):
+            kept.clear()
+    assert [each.delivery for each in done] == [None, None]
 
 
 def _slow_to_stop(hold: asyncio.Event, gone: asyncio.Event | None = None) -> Any:

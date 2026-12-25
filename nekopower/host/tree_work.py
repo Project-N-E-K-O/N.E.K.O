@@ -72,7 +72,6 @@ from nekopower.host.ledger import (
 )
 from nekopower.host.paths import is_stray_scope, same_directory
 from nekopower.host.permissions import OPEN_SESSION
-from nekopower.runtime.reported import whole_of
 
 if TYPE_CHECKING:
     from nekopower.host.space import ProjectPRDelivery
@@ -1668,7 +1667,9 @@ class TreeWork:
         done = _Done(
             text=text,
             reason=reason,
-            delivery=delivery or (whole_of(kept) or {}).get("delivery"),
+            # (As this one has it. What was reported before that and nobody was told counts where the commission is
+            # done, ``_end``, and not where it is stuck: the user is told of that.)
+            delivery=delivery,
             sent=session.sent,
             artifacts=tuple(artifacts or ()),
             pr_repository=pr_repository,
@@ -1719,7 +1720,7 @@ class TreeWork:
             done = _Done(
                 text=last_words if told_since else done.text,
                 reason=done.reason,
-                delivery=event.get("delivery") or (whole_of(kept) or {}).get("delivery") or done.delivery,
+                delivery=event.get("delivery") or (done.delivery if kept is done.reported else None),
                 sent=session.sent,
                 artifacts=handed_over or (() if told_since else done.artifacts),
                 # (Not that a pull request was asked for: that is on record with the worktree, by the last report there
@@ -1975,7 +1976,20 @@ class TreeWork:
         row = await self._ledger.get_tree(row.id) or row
         if not row.pr_repository or row.pr_url or not (row.pr_optional or row.pr_asked):
             return row
-        return await self._ledger.update_tree(row.id, pr_optional=0, pr_repository="", pr_remote="", pr_base_branch="") or row
+        # (Where it would have gone stays: that is what tells it from one that never had anywhere to go, ``Tree.no_pr_any_more``.)
+        return await self._ledger.update_tree(row.id, pr_optional=0, pr_repository="") or row
+
+    async def _merged_as_the_user_says(self, row: Tree) -> Tree:
+        """Have a worktree the user merges themself go by no pull request any more, whatever its task agent asked for; returns its row.
+
+        Not one that goes by one: that is what they say as well. A pull
+        request they open of one that does not is one of their own, by what
+        they filled in.
+        """
+        if row.by_pr:
+            return row
+        row = await self._no_pr_any_more(row)
+        return await self._ledger.update_tree(row.id, pr_asked=0) or row if row.pr_asked else row
 
     async def _at_work_again(self, row: Tree) -> str:
         """Put a worktree whose landing gives way to more the user said back on record as at work in; returns ``again``."""
@@ -3176,9 +3190,7 @@ class TreeWork:
                 gone = await self._tree_is_gone(row) or await self._repository_gone(row)
                 raise ValueError("gone" if gone else "not_opened")
             was = row
-            # (Merged as the user says, whatever its task agent asked for.)
-            decided = {} if row.by_pr else {"pr_asked": 0}
-            row = await self._ledger.update_tree(row.id, state="landing", **decided) or row
+            row = await self._ledger.update_tree(row.id, state="landing") or row
             try:
                 if row.pr_repository and row.commission_id:
                     commission = await self._ledger.get(row.commission_id)
@@ -3210,9 +3222,9 @@ class TreeWork:
                         await self._finish_reviewed_pr(reviewing, merged=terminal_pr_state == "merged")
                     raise ValueError(f"pr_update_{terminal_pr_state}")
                 explicit_delivery = landing is not None and not isinstance(landing, WorkingFiles)
-                if not row.by_pr and result.status in ("landed", "conflict"):
-                    # (A pull request the user opens here is one of their own, by what they filled in.)
-                    row = await self._no_pr_any_more(row)
+                if result.status == "landed":
+                    # (Of one that clashed: once that is there for its task agent to merge, or them.)
+                    row = await self._merged_as_the_user_says(row)
                 return await self._landed_at_the_users_word(
                     tree_id, row, handle, result, was.state == "kept", explicit_delivery=explicit_delivery
                 )
@@ -3360,6 +3372,7 @@ class TreeWork:
                     answer.update(status="failed", detail=str(exc))
                     return answer
                 self._tree_handles[row.id] = handle
+                row = await self._merged_as_the_user_says(row)
                 await self._ledger.update_tree(
                     row.id, state="resolving", rounds=1, conflicts=result.conflicts, token=handle.token, reason=""
                 )
@@ -3410,6 +3423,7 @@ class TreeWork:
                         answer.update(status="failed", detail=str(exc))
                         return answer
                     self._tree_handles[row.id] = handle
+                    row = await self._merged_as_the_user_says(row)
                 await self._ledger.update_tree(
                     row.id,
                     state="kept" if was_kept else "unlanded",

@@ -812,6 +812,7 @@ class AcpRuntime:
             top_level=spec.top_level,
             disabled=tuple(spec.disabled_tools),
             emit_report=lambda payload: self._on_report(session, payload),
+            knows=lambda: self._knows(session),
             partners=bool(spec.partners),
         )
 
@@ -1038,7 +1039,7 @@ class AcpRuntime:
             # From a call of a session that is gone: under its id there may be
             # another session by now, whose report this is not.
             return
-        status = payload["status"]
+        status, given = payload["status"], payload.get("given")
         if status == "ready" and self._goes_on_with_more(session):
             # It has not seen yet what was said since. Told as done, its commission would be
             # over, and what it reports of the rest heard by nobody.
@@ -1062,10 +1063,14 @@ class AcpRuntime:
                 artifacts=payload.get("artifacts"),
                 create_pr=payload.get("create_pr") is True,
                 done_so_far=payload.get("done_so_far") is True,
-                # (Not of what waits for its turn yet. Where that is to come, it is not told as done, above.)
-                given=min((text.number for text in session.queue if isinstance(text, _Given)), default=session.given + 1) - 1,
+                given=given,
             ),
         )
+
+    @staticmethod
+    def _knows(session: AcpSession) -> int:
+        """Return up to which of the texts it was given a session was handed: not of what waits for its turn yet."""
+        return min((text.number for text in session.queue if isinstance(text, _Given)), default=session.given + 1) - 1
 
     @staticmethod
     def _goes_on_with_more(session: AcpSession) -> bool:

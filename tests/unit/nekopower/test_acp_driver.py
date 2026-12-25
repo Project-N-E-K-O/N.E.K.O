@@ -1112,6 +1112,34 @@ async def test_a_pull_request_is_opened_only_if_what_was_added_leaves_it_wanted(
     assert [event["create_pr"] for event in driver.events.of("report")] == [False, again]
 
 
+async def test_a_report_knows_of_what_was_said_as_it_was_made_and_not_as_it_went_through(tmp_path: Path, agent, monkeypatch) -> None:
+    """The host asks the user first (whether a pull request may be opened): the turn is over by then, and the next is of what they said."""
+    asked, allowed = asyncio.Event(), asyncio.Event()
+
+    async def asks_first(_session: str, _payload: dict[str, Any]) -> None:
+        asked.set()
+        await allowed.wait()
+
+    driver = agent(HostCallbacks(report=asks_first))
+    await driver.started(make_spec(tmp_path))
+    monkeypatch.setattr("config.nekopower_settings.ACP_TOOL_CALL_SECONDS", 0.2)
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", "!host report " + json.dumps({"status": "ready", "summary": "drew it"}))
+    await asyncio.wait_for(asked.wait(), 20)
+    async with asyncio.timeout(20):
+        while not driver.events.of("taken"):
+            await asyncio.sleep(0.01)
+    await driver.runtime.steer("s1", f"make it blue\n!until {gate}")
+    await _with_the_agent(driver)
+    allowed.set()
+    async with asyncio.timeout(20):
+        while not driver.events.of("report"):
+            await asyncio.sleep(0.01)
+    gate.touch()
+    (report,) = driver.events.of("report")
+    assert (report["status"], report["given"]) == ("ready", 1)
+
+
 async def test_a_report_knows_of_no_text_that_waits_behind_its_turn(tmp_path: Path, agent) -> None:
     """Allowed no more, it hands over what it has, and is given nothing else: what waits it never saw."""
     driver = agent(HostCallbacks(report=_reporting()[1]))
