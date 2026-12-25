@@ -85,6 +85,12 @@ REASON_FAILED = "failed"
 REASON_INSPECTION = "inspection"
 REASON_ASK = "ask"
 REASON_PR_APPROVAL = "pr_approval"
+# Of a worktree that goes on from what is in its project's directory by now, some of its own work included maybe: a pull
+# request would not have that. Said where its task agent asks for one after all (``_no_pr_any_more``).
+_NOT_ALL_IN_A_PR = (
+    "a pull request was asked for, but this worktree goes on from what is in the project's directory by now: "
+    "what was merged there before would not be in it"
+)
 PR_CHECKS_FAILED = "pr_checks_failed"
 PR_REVIEW_FEEDBACK = "pr_review_feedback"
 REASON_STOPPED = "stopped"
@@ -1877,6 +1883,10 @@ class TreeWork:
                 self._dones.pop(commission_id, None)
                 await self._send_back(commission_id, row, findings)
                 return "sent back"
+        if row.pr_asked and not row.pr_repository:
+            if self._stale(commission_id, done):
+                return await self._at_work_again(row)
+            return await self._not_landed(row, commission, done, REASON_FAILED, detail=_NOT_ALL_IN_A_PR)
         if done.pr_repository:
             return await self._land_as_task_pr(row, handle, commission, done)
         # (One that may go either way is merged, and may yet go by a pull request should that come to nothing.)
@@ -1950,6 +1960,21 @@ class TreeWork:
             )
         await self._wrap_up_in_tree(commission.id)
         return TREE_WAITING_FOR_PR
+
+    async def _no_pr_any_more(self, row: Tree) -> Tree:
+        """Have a worktree that might go either way go by no pull request any more; returns its row.
+
+        Some of what was changed in it is in its project's directory, or it
+        goes on from what is there now (to merge what clashed): a pull
+        request would not have all of it. Should its task agent ask for one
+        after that, the user is told so (``_land_once``). They may still open
+        one of their own.
+        """
+        # (As it stands now: its task agent may have asked for one while it was being merged.)
+        row = await self._ledger.get_tree(row.id) or row
+        if not row.pr_repository or row.pr_url or not (row.pr_optional or row.pr_asked):
+            return row
+        return await self._ledger.update_tree(row.id, pr_optional=0, pr_repository="", pr_remote="", pr_base_branch="") or row
 
     async def _at_work_again(self, row: Tree) -> str:
         """Put a worktree whose landing gives way to more the user said back on record as at work in; returns ``again``."""
@@ -2236,6 +2261,7 @@ class TreeWork:
             outside = outside_of(result.files, getattr(handle, "subpath", ""))
             diff_relpath: str | None = None
             if result.status == "landed":
+                row = await self._no_pr_any_more(row)
                 await self._note_tree_event(commission_id, "landed", self._landed_payload(row, result, outside))
                 diff_relpath = await self._capture_landed_diff(row, handle, commission, result)
             if self._stale(commission_id, done):
@@ -2344,6 +2370,7 @@ class TreeWork:
                     conflicts=result.conflicts,
                 )
             self._tree_handles[row.id] = handle
+            row = await self._no_pr_any_more(row)
             row = await self._ledger.update_tree(
                 row.id, state="resolving", rounds=row.rounds + 1, conflicts=result.conflicts, token=handle.token
             ) or row
@@ -3134,7 +3161,7 @@ class TreeWork:
                     landing, url=row.pr_url, branch=f"nekopower/{row.id}", remote=row.pr_remote,
                     base_branch=row.pr_base_branch, repository=row.pr_repository,
                 )
-            elif row.by_pr or row.pr_repository and isinstance(landing, PullRequest):
+            elif row.by_pr:
                 if not isinstance(landing, PullRequest):
                     raise ValueError("pr_confirmation_required")
                 landing = dataclasses.replace(
@@ -3148,8 +3175,8 @@ class TreeWork:
                 gone = await self._tree_is_gone(row) or await self._repository_gone(row)
                 raise ValueError("gone" if gone else "not_opened")
             was = row
-            # (By a pull request because the user says so, whatever its task agent asks for after that.)
-            decided = {"pr_optional": 0, "pr_asked": 0} if isinstance(landing, PullRequest) else {}
+            # (Merged as the user says, whatever its task agent asked for.)
+            decided = {} if row.by_pr else {"pr_asked": 0}
             row = await self._ledger.update_tree(row.id, state="landing", **decided) or row
             try:
                 if row.pr_repository and row.commission_id:
@@ -3182,6 +3209,9 @@ class TreeWork:
                         await self._finish_reviewed_pr(reviewing, merged=terminal_pr_state == "merged")
                     raise ValueError(f"pr_update_{terminal_pr_state}")
                 explicit_delivery = landing is not None and not isinstance(landing, WorkingFiles)
+                if not row.by_pr and result.status in ("landed", "conflict"):
+                    # (A pull request the user opens here is one of their own, by what they filled in.)
+                    row = await self._no_pr_any_more(row)
                 return await self._landed_at_the_users_word(
                     tree_id, row, handle, result, was.state == "kept", explicit_delivery=explicit_delivery
                 )

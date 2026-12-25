@@ -91,7 +91,6 @@ def kept_of(noted: str | None) -> dict[str, Any] | None:
     return kept if isinstance(kept, dict) else None
 
 
-def files_of(kept: dict[str, Any]) -> str:
-    """Return what is left to be told, as it is put on record, once the words of a report were: its files, which are shown with how the work ends."""
-    files = {name: kept[name] for name in ("status", "delivery", "artifacts") if kept.get(name)}
-    return json.dumps(files, ensure_ascii=False) if "artifacts" in files else ""
+def told_by_now(kept: dict[str, Any]) -> str:
+    """Return a report as it is put on record once the user was told its words, though the work goes on maybe: with how it ends, its files are shown, and it is kept with what came of it."""
+    return json.dumps({**kept, "told": True}, ensure_ascii=False)

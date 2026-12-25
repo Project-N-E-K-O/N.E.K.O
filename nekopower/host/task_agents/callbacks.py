@@ -1323,10 +1323,12 @@ class CallbacksMixin:
         if session is None or not session.pr_repository or tree_id is None:
             return
         try:
-            if asked:
-                await self._ledger.update_tree(tree_id, still={"pr_optional": 1}, pr_optional=0, pr_asked=1)
-            else:
-                await self._ledger.update_tree(tree_id, still={"pr_asked": 1, "pr_url": ""}, pr_optional=1, pr_asked=0)
+            row = await self._ledger.get_tree(tree_id)
+            if row is None or row.pr_url or not (row.pr_optional or row.pr_asked or not row.pr_repository):
+                # Gone by one already, or to, as its project or the user has it.
+                return
+            # (One that can go by none any more is noted to have asked all the same: the user is told, ``_no_pr_any_more``.)
+            await self._ledger.update_tree(tree_id, pr_optional=int(bool(row.pr_repository) and not asked), pr_asked=int(asked))
         except Exception:
             if asked:
                 # Not known to have asked, it might be landed otherwise: it is told, and reports again.

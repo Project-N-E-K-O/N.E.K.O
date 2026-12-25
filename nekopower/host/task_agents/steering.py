@@ -180,7 +180,10 @@ class SteeringMixin:
         """
         word = next((word for word in self._untold.of(commission_id) if word.kind == "said" and word.event_seq == seq), None)
         # From here to where it is taken out nothing is awaited: a start takes all of them in one go.
-        if word is None or word.given_to is not None or commission_id not in self._queue:
+        if word is None or commission_id not in self._queue or commission_id in self._sessions:
+            return False
+        if commission_id in self._again and len(self._untold.of(commission_id)) == 1:
+            # It is what the commission is taken up again for: there would be nothing to go on with.
             return False
         self._untold.drop([word])
         self._taking_back.add(word.id)

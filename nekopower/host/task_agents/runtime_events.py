@@ -38,6 +38,7 @@ from typing import Any
 from nekopower.host.ledger import (
     ACTIVE_STATUSES,
     ENDED_STATUSES,
+    FINAL_STATUSES,
     SESSION_ROWS_PREFIX,
     Commission,
     Transition,
@@ -1235,7 +1236,10 @@ class RuntimeEventsMixin:
 
     def _reported_before(self, commission: Commission) -> dict[str, Any] | None:
         """Return what was reported done of a commission and nobody was told yet, as an earlier host process may have left it on record."""
-        if commission.id not in self._reported and (kept := kept_of(commission.reported)) is not None:
+        if (
+            commission.id not in self._reported and commission.status not in FINAL_STATUSES
+            and (kept := kept_of(commission.reported)) is not None
+        ):
             self._reported[commission.id] = kept
         return self._reported.get(commission.id)
 
@@ -2443,6 +2447,9 @@ class RuntimeEventsMixin:
             if kept is not None and target != "cancelled":
                 told, before = after(kept, said, artifacts=files, delivery=wished), after(kept, "")["text"]
                 values["result_summary"] = self._summary(said, before)
+                if kept.get("told") is True:
+                    # (With the notice that the host had gone, as it started again: kept with the commission, and not said twice.)
+                    before = ""
                 text, report_artifacts = told["text"], told["artifacts"]
                 if target == "done":
                     # (Not one that is stuck: that it be told quietly was wished for work that was done.)

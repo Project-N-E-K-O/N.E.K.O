@@ -37,7 +37,7 @@ from typing import Any, TypeVar
 
 from nekopower.host import ledger as _ledger_facade
 from nekopower.host.inbound_state import INBOUND_STATE_COLUMNS, INBOUND_STATE_INDEXES
-from nekopower.runtime.reported import after, files_of, kept_of
+from nekopower.runtime.reported import after, kept_of, told_by_now
 
 logger = logging.getLogger("nekopower.host.ledger")
 
@@ -2467,10 +2467,11 @@ class SchemaLifecycleMixin:
                     # Said by that, as far as there is room; whole, it is kept as what came of the commission.
                     if whole := after(kept, "")["text"]:
                         self._save_archive_full_result_conn(conn, commission.id, full_result=whole)
-                    self._write(conn, commission.id, {"reported": files_of(kept)})
+                    self._write(conn, commission.id, {"reported": told_by_now(kept)})
 
             for item in map(_commission, conn.execute("SELECT * FROM commissions WHERE status = 'failed' AND reported <> ''").fetchall()):
-                if item is not None and after(kept_of(item.reported), "")["text"]:
+                kept = kept_of(item.reported) if item is not None else None
+                if kept is not None and kept.get("told") is not True and after(kept, "")["text"]:
                     told(item)
             for row in rows:
                 moved = self._transition(conn, row["id"], "failed", HOST_ENDED_REASON, {})

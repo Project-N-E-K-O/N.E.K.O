@@ -416,6 +416,25 @@ def shown(monkeypatch: Any) -> list[str]:
     return files
 
 
+@runtimes(BUILTIN)
+async def test_what_a_commission_is_taken_up_again_for_is_not_taken_back(world: World) -> None:
+    """There would be nothing to go on with. (What was said besides may be.)"""
+    world.script("fails")
+    commission_id = await world.dispatch()
+    await world.failed(commission_id)
+    world.full()
+    await add(world, commission_id, A)
+    await wait_until(lambda: world.host.task_agents.queued, what="it waiting for a place")
+    (seq,) = [event.seq for event in await world.host.ledger.events(commission_id) if event.type == "told"]
+    assert not await world.host.take_back(commission_id, seq)
+    await add(world, commission_id, B)
+    assert await world.host.take_back(commission_id, seq)
+    world.script()
+    world.room()
+    await world.status(commission_id, "done")
+    assert told_in(world.heard(), A, B) == [B]
+
+
 @runtimes()
 @pytest.mark.parametrize("written", [True, False], ids=["written", "not-written"])
 async def test_what_the_user_takes_back_before_it_began_is_not_said_but_is_where_that_cannot_be_written(world: World, written: bool) -> None:
@@ -483,6 +502,9 @@ async def test_what_it_reported_done_is_told_with_its_end_in_another_session(wor
     await world.status(commission_id, "done")
     (row,) = [row for row in await outbox(world.host, "task_result") if FIXED in row.payload["text"]]
     assert row.payload["text"].startswith(FIXED) and row.payload["delivery_mode"] == "passive" and shown == ["footer.png"]
+    # However it was told, all of it is kept with what came of the commission.
+    assert (await world.host.ledger.get_commission_archive(commission_id)).full_result.startswith(FIXED)
+    assert (await world.host.ledger.get(commission_id)).result_summary.startswith(FIXED)
     # Once: it is told by then.
     assert (await world.host.ledger.get(commission_id)).reported == "" and world.host.task_agents._reported == {}
 
