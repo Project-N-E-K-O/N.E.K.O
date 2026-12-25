@@ -871,6 +871,10 @@ class EndedEvent(_SessionEvent):
     # by nothing else: one whose answer never got there counts here, and is
     # given again. None for ``closed``.
     inputs: int | None = None
+    # How many texts the session had been given in all as the run ended. A text with a higher number
+    # came after that and is in a run of its own by now; of those up to it that no ``taken`` was said
+    # of, none is with the runtime any more once a run went wrong or was stopped. None says neither.
+    given: int | None = Field(default=None, exclude_if=lambda value: value is None)
     # A number for this run among the session's runs, where the runtime
     # counts them: what a ``taken`` event that comes late names (its ``run``).
     run: int | None = None

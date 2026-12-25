@@ -1357,7 +1357,7 @@ class AcpRuntime:
         self._emit(
             session,
             protocol.EndedEvent(
-                session_id=session.id, reason="error", error=protocol.PROCESS_EXITED_ERROR,
+                session_id=session.id, reason="error", error=protocol.PROCESS_EXITED_ERROR, given=session.given,
                 open_inputs=list(session.unanswered), worked_on=self._worked_on(session),
             ),
         )
@@ -2731,6 +2731,7 @@ class AcpRuntime:
                 code=code if reason == "error" else None,
                 params=params if reason == "error" else {},
                 inputs=session.taken,
+                given=session.given,
                 # (Counted on as the run ended, above.)
                 run=session.runs - 1,
                 open_inputs=list(session.unanswered),

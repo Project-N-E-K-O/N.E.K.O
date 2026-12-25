@@ -309,6 +309,58 @@ async def test_follow_up_waits_until_the_run_has_nothing_left(tmp_path: Path) ->
         await session.close()
 
 
+async def test_what_waited_behind_a_run_that_went_wrong_does_not_come_up_behind_what_is_said_next(tmp_path: Path) -> None:
+    session: Any = None
+
+    async def said_meanwhile() -> None:
+        session.steer("make it blue")
+        session.follow_up("the drafts are listed", human=False)
+
+    llm = ScriptedLLM([[said_meanwhile, RuntimeError("the model went away")], [say("Done."), finish()]])
+    session, events = await open_session(make_spec(tmp_path), llm)
+    try:
+        session.prompt("Draw the chart.")
+        ended = await events.wait_ended()
+        # Whoever gave it is told how much the session had been given, and that only the first was taken.
+        assert (ended["reason"], ended["given"]) == ("error", 3)
+        assert [event["inputs"] for event in events.of("taken")] == [1]
+
+        events.events.clear()
+        session.prompt("Go on.")
+        ended = await events.wait_ended()
+        said = [message["content"] for message in llm.last_request() if message["role"] == "user"]
+        assert (ended["given"], said[-1]) == (4, "Go on.")
+        assert not [text for text in said if "make it blue" in str(text) or "the drafts are listed" in str(text)]
+        assert [event["inputs"] for event in events.of("taken")] == [4]
+    finally:
+        await session.close()
+
+
+async def test_what_is_given_after_a_redirect_is_counted_after_it(tmp_path: Path) -> None:
+    session: Any = None
+
+    async def told_otherwise() -> None:
+        session.redirect("Write the summary instead.")
+        # The run that is stopped by it has not ended yet.
+        session.steer("the drafts are listed", human=False)
+        await asyncio.sleep(0)
+
+    llm = ScriptedLLM([[told_otherwise, say("…"), finish()], [say("Done."), finish()], [say("Noted."), finish()]])
+    session, events = await open_session(make_spec(tmp_path), llm)
+    try:
+        session.prompt("Draw the chart.")
+        stopped = await events.wait_ended()
+        # Of the texts the session was given, the one that stopped it and the one after it are not that run's.
+        assert (stopped["redirected"], stopped["inputs"], stopped["given"]) == (True, 1, 3)
+        events.events.clear()
+        await events.wait_ended()
+        said = [str(message["content"]) for message in llm.last_request() if message["role"] == "user"]
+        assert said.index("Write the summary instead.") < next(at for at, text in enumerate(said) if "drafts are listed" in text)
+        assert [event["inputs"] for event in events.of("taken")] == [2, 3]
+    finally:
+        await session.close()
+
+
 async def test_steer_and_follow_up_start_a_run_on_an_idle_session(tmp_path: Path) -> None:
     llm = ScriptedLLM([[say("one"), finish()], [say("two"), finish()]])
     session, events = await open_session(make_spec(tmp_path), llm)

@@ -799,7 +799,8 @@ class TaskAgentSession(SessionInbox):
         self._precompute_task: asyncio.Task[None] | None = None
         self._precompact_sidecar: PrecompactSidecar | None = None
         self._precompact_checked = False
-        self._pending_redirect: tuple[str, bool] | None = None
+        # (With the number it has among the texts the session was given, see ``_inputs``.)
+        self._pending_redirect: tuple[str, bool, int] | None = None
         self._pending_budget_resumed = False
         self._consecutive_poll_turns = 0
         self._round_tool_calls = 0
@@ -5387,9 +5388,15 @@ class TaskAgentSession(SessionInbox):
         human: bool,
         *,
         images: Sequence[protocol.PromptImage] = (),
+        number: int | None = None,
     ) -> UserMessage:
-        """Count a text (and optional validated images) the session is given and return the message it becomes."""
-        self._inputs += 1
+        """Count a text (and optional validated images) the session is given and return the message it becomes.
+
+        ``number`` is that of one that was counted before (``redirect``).
+        """
+        if number is None:
+            self._inputs += 1
+            number = self._inputs
         if images:
             blocks: list[TextContent | ImageContent] = [
                 TextContent(text=text),
@@ -5398,7 +5405,7 @@ class TaskAgentSession(SessionInbox):
             message = UserMessage(content=blocks)
         else:
             message = UserMessage(content=text)
-        self._given.append((self._inputs, message))
+        self._given.append((number, message))
         if not human:
             self._not_human.append(message)
         return message
@@ -5488,11 +5495,10 @@ class TaskAgentSession(SessionInbox):
         if not self.running:
             self.steer(text, human=human)
             return
-        if self._pending_redirect is not None:
-            # A previous redirect was superseded before the abort completed:
-            # account for its input number so host sent/inputs stay synchronized.
-            self._inputs += 1
-        self._pending_redirect = (text, human)
+        # Counted now, and not once the run it stops has ended: what is given meanwhile comes after it.
+        # (One that this takes the place of leaves its number unused.)
+        self._inputs += 1
+        self._pending_redirect = (text, human, self._inputs)
         # Drop only superseded queued human steers/follow-ups while preserving
         # queued non-human inputs (child subagent results, peer messages, wake
         # notices) and background job/monitor notices.
@@ -5817,7 +5823,7 @@ class TaskAgentSession(SessionInbox):
         self._compacting = False
         self._run_task = None
         if not self._closing:
-            self._emit(protocol.EndedEvent(session_id=self.session_id, reason="aborted", inputs=self._inputs))
+            self._emit(protocol.EndedEvent(session_id=self.session_id, reason="aborted", inputs=self._inputs, given=self._inputs))
 
     async def _compact(self, *, sidecar: bool = False, expires_at: float | None = None) -> None:
         reason: protocol.EndReason = "completed"
@@ -5949,6 +5955,7 @@ class TaskAgentSession(SessionInbox):
                 model_error=model_error,
                 error_model=error_model,
                 inputs=self._inputs,
+                given=self._inputs,
             )
         )
 
@@ -6225,6 +6232,14 @@ class TaskAgentSession(SessionInbox):
             # the queues: it is not kept to be looked for.
             self._given.clear()
             self._not_human.clear()
+        elif reason == "error":
+            # What was given and the run did not get to goes with it, as a driver has it
+            # (``AcpRuntime._run``): whoever gave it is not told that it was taken, and says it again.
+            # Left here, it would come up behind what is said next.
+            for _number, message in self._given:
+                self.harness.remove_queued(message)
+                self._not_human = [other for other in self._not_human if other is not message]
+            self._given.clear()
         self._goal_round = None
         self._human_in_run = False
         self._timer_wake_run = False
@@ -6243,7 +6258,9 @@ class TaskAgentSession(SessionInbox):
                 text=last.text if last is not None else "",
                 error=error,
                 error_kind=error_kind,
-                inputs=self._inputs,
+                # (Not the text that takes the place of this run, nor what was given after that.)
+                inputs=pending_redirect[2] - 1 if will_redirect and pending_redirect is not None else self._inputs,
+                given=self._inputs,
                 jobs=len(self.jobs.running()) + len(self.monitors.active_monitors()),
                 waking_jobs=len(self.jobs.waking()) + len(self.monitors.waking()),
                 redirected=will_redirect,
@@ -6252,5 +6269,5 @@ class TaskAgentSession(SessionInbox):
             )
         )
         if will_redirect and pending_redirect is not None:
-            r_text, r_human = pending_redirect
-            self.prompt(r_text, human=r_human)
+            r_text, r_human, r_number = pending_redirect
+            self._begin_run(self._give(r_text, r_human, number=r_number))
