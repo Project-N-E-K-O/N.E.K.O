@@ -504,6 +504,42 @@ async def test_what_a_task_agent_handed_back_is_said_however_long_it_cannot_be_p
 
 
 @runtimes(BUILTIN)
+@pytest.mark.parametrize("answered", [False, True], ids=["asks-still", "answered-meanwhile"])
+async def test_what_was_handed_back_says_that_it_is_no_answer_only_to_one_that_waits_for_one(world: World, answered: bool) -> None:
+    from config.prompts.prompts_nekopower_sessions import NOT_THE_USERS_ANSWER
+
+    agents, ledger, broken = world.host.task_agents, world.host.ledger, [1]
+    adds = ledger.to_tell_add
+
+    async def not_yet(of: str, kind: str, *args: Any, **more: Any) -> Any:
+        if kind == "child" and broken:
+            raise OSError("the disk is full")
+        return await adds(of, kind, *args, **more)
+
+    for name, value in (("REST_LOOK_RETRY_DELAYS", (0.01,)), ("OUTBOX_RETRY_BASE_SECONDS", 0.01), ("OUTBOX_RETRY_MAX_SECONDS", 0.05)):
+        world.monkeypatch.setattr(f"config.nekopower_settings.{name}", value)
+    world.monkeypatch.setattr(ledger, "to_tell_add", not_yet)
+    world.script("asks", held())
+    commission_id = await world.dispatch()
+    await world.at_rest(commission_id)
+    await world.status(commission_id, "waiting_user")
+    await hands_back(world, commission_id, FOUND)
+    if answered:
+        assert await world.host.answer(commission_id, A)
+        await world.at_turn(2)
+    broken.clear()
+    await wait_until(lambda: not agents._results_to_come, what="it being put down after all")
+    world.let_go()
+    if not answered:
+        await wait_until(lambda: told_in(world.heard(), FOUND), what="it being said")
+        await world.at_rest(commission_id)
+        assert await world.host.answer(commission_id, A)
+    await world.status(commission_id, "done")
+    (told,) = [text for text in world.heard() if FOUND in text]
+    assert (NOT_THE_USERS_ANSWER.strip() in told) is not answered
+
+
+@runtimes(BUILTIN)
 async def test_an_answer_is_put_on_record_by_the_next_where_the_first_that_came_by_could_not(world: World) -> None:
     from nekopower.host.task_agents.untold import Word
 

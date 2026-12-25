@@ -2627,30 +2627,18 @@ class RuntimeEventsMixin:
         # the host says whose it is, and frames it so that nothing in it
         # reads as words of the host or of the user.
         nonce = secrets.token_hex(8)
-        # Brought to one that stands at a question it put to the user with a report, it is
-        # told that this is no answer to that: it gets a turn by it all the same.
-        asks = self._sessions.get(parent_id)
-        waits = words.NOT_THE_USERS_ANSWER if asks is not None and asks.awaiting_prompt else ""
         if commission.source == "ask":
             # The answer of a copy of another session: named by that session,
             # and handed on as no word of the user's, whichever way it goes. (With what
             # is on record of it: that it brings what was read outside, and what it was answered from.)
             asked_name, asked_from_dialogue = await self._asked_source(commission)
             kind, more = "asked", {"from_dialogue": True} if asked_from_dialogue else {}
-            message = words.frame(
-                words.ASK_ANSWER_FRAME.format(name=asked_name, status=status, nonce=nonce)
-                + waits,
-                await _format_child_body(words.ASK_ANSWER_NOTHING),
-                nonce,
-            )
+            head = words.ASK_ANSWER_FRAME.format(name=asked_name, status=status, nonce=nonce)
+            body = await _format_child_body(words.ASK_ANSWER_NOTHING)
         else:
             kind, more = "child", {}
-            message = words.frame(
-                words.CHILD_RESULT_FRAME.format(name=commission.name or commission.id, status=status, nonce=nonce)
-                + waits,
-                await _format_child_body(words.CHILD_RESULT_NOTHING),
-                nonce,
-            )
+            head = words.CHILD_RESULT_FRAME.format(name=commission.name or commission.id, status=status, nonce=nonce)
+            body = await _format_child_body(words.CHILD_RESULT_NOTHING)
         async def put_down() -> Word | None:
             while True:
                 try:
@@ -2684,6 +2672,11 @@ class RuntimeEventsMixin:
             # On record with what the pages show of it, and said before the parent's next model request, so that a
             # parent that waits for its task agents sees the result as soon as it looks; an idle parent is started
             # by it, and one whose idle session was closed is taken up again. Child results are never human input.
+            # Brought to one that stands at a question it put to the user with a report, it is told that this is no
+            # answer to that: it gets a turn by it all the same. (As it stands now: it may have the answer by a later try.)
+            asks = self._sessions.get(parent_id)
+            waits = words.NOT_THE_USERS_ANSWER if asks is not None and asks.awaiting_prompt else ""
+            message = words.frame(head + waits, body, nonce)
             # (Asked again where it cannot be written this moment: held back, the result of one that is at work would be lost.)
             return await self._looked(
                 lambda: self._put_down(parent_id, kind, message, noted=noted, tainted=child_tainted, more=more),
