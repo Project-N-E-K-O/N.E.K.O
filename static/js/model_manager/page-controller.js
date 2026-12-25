@@ -1852,6 +1852,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     let wardrobeInitialLayout = null;
     let linkedTarget = null;
+    let linkedUid = null;
     let characterLoading = true;
     let characterRevision = 0;
     async function saveModelToCharacter(modelName, itemId, { characterName, positionPath, isCurrentPreview }) {
@@ -2095,6 +2096,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             // Cross-card association transfers only model identity, never the source card's controls.
             const linking = linkedTarget === characterName;
             if (linking) {
+                if (linkedUid) modelData.expected_character_uid = linkedUid;
                 for (const field of ['live2d_idle_animation', 'mmd_animation', 'mmd_idle_animation', 'vrm_animation', 'idle_animation']) {
                     delete modelData[field];
                 }
@@ -2102,12 +2104,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const selected = modelSelect.options[modelSelect.selectedIndex];
                     const config = JSON.parse(selected.getAttribute('data-pngtuber') || '{}');
                     if (!config.idle_image) throw new Error(t('live2d.pleaseSelectModel', '请先选择模型'));
-                    const data = await RequestHelper.fetchJson('/api/characters');
-                    const card = data['猫娘']?.[characterName];
-                    const previous = card?._reserved?.avatar?.pngtuber || card?.pngtuber || {};
-                    for (const field of ['scale','offset_x','offset_y','mobile_scale','mobile_offset_x','mobile_offset_y','position_anchor','mirror']) {
-                        if (Object.hasOwn(previous, field)) config[field] = previous[field];
-                    }
+                    modelData.preserve_pngtuber_placement = true;
                     modelData.pngtuber = config;
                 }
             }
@@ -2143,6 +2140,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (linking) {
                 linkedTarget = null;
+                linkedUid = null;
                 return createModelSaveResult('ok', '', { characterName, effectiveLive3dSubType });
             }
             let lightingResult = null;
@@ -6765,11 +6763,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     savePositionBtn.addEventListener('click', async () => {
-        if (savingInProgress || characterLoading || (currentModelType === 'live3d' && vrmSelectionLoads.size)) return;
+        if (savingInProgress || characterLoading || (currentModelType === 'live3d' && vrmSelectionLoad)) return;
         if (window.wardrobeCanSave) {
             const allowed = await window.wardrobeCanSave(currentModelType);
             if (allowed == null) showStatus(t('live2d.pleaseSelectModel', '请先选择模型'), 2000);
-            if (allowed !== true || savingInProgress || characterLoading || (currentModelType === 'live3d' && vrmSelectionLoads.size)) return;
+            if (allowed !== true || savingInProgress || characterLoading || (currentModelType === 'live3d' && vrmSelectionLoad)) return;
         }
         if(currentModelType === 'pngtuber' && !optionalPNGTuberSelectionReadyToSave()) {
             showStatus(t('live2d.pngtuberDownload.saveBlocked','请先下载并选中模型，等待加载完成后再保存设置。'),3000);
@@ -7023,11 +7021,15 @@ document.addEventListener('DOMContentLoaded', async () => {
                 await window.refreshWardrobeBindings?.();
                 if (bindingOnly) {
                     if (await loadCurrentCharacterModel() !== true) {
+                        if (shouldOfferCardFace) markModelChangedForCardFacePrompt();
                         showStatus(t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
                         return;
                     }
                     window.hasUnsavedChanges = false;
                     window._savedModelSnapshot = captureSettingsSnapshot();
+                    // The destination's settings deliberately differ from the source.
+                    // Keep the committed identity, and compare against its restored controls.
+                    saveContext.settingsSnapshot = window._savedModelSnapshot;
                 }
             }
             if (modelFullySaved && saveContextStillCurrent) {
@@ -8643,6 +8645,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (currentModelType !== 'live2d' || !live2dModel || !currentModelInfo ||
             live2dModel !== window.live2dManager?.getCurrentModel()) return null;
         return {
+            character: window._modelManagerCharacterName,
+            markPath: currentModelInfo.path,
             layout: wardrobeInitialLayout, model: live2dModel, name: currentModelInfo.name, path: live2DPreferencePath(currentModelInfo),
             mappingUrl: emotionMappingUrl(), workshop: workshopPreviewLoaded(),
             motions: currentModelFiles.motion_files || [], expressions: currentModelFiles.expression_files || [],
@@ -8992,11 +8996,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     };
     window.addEventListener('wardrobe:error', event => showModelManagerToast(event.detail, 2600, 'error'));
-    window.wardrobeSaving = () => savingInProgress || characterLoading || (currentModelType === 'live3d' && vrmSelectionLoads.size > 0);
-    window.previewWardrobeCharacter = async function (name, keepPreview = false) {
+    window.wardrobeSaving = () => savingInProgress || characterLoading || (currentModelType === 'live3d' && Boolean(vrmSelectionLoad));
+    window.previewWardrobeCharacter = async function (name, keepPreview = false, uid = null) {
         if (savingInProgress || characterLoading) return false;
         if (keepPreview && name === window._modelManagerCharacterName) {
             linkedTarget = name;
+            linkedUid = uid;
+            markModelChangedForCardFacePrompt();
             return true;
         }
         const dirty = window.hasUnsavedChanges && (!window._savedModelSnapshot ||
@@ -9007,9 +9013,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (window._modelManagerHasSaved && window._modelManagerCharacterName) {
             sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerCharacterName });
         }
-        const previous = { url: location.href, name: window._modelManagerCharacterName, linkedTarget };
+        const previous = { url: location.href, name: window._modelManagerCharacterName, linkedTarget, linkedUid };
         characterRevision++;
         linkedTarget = keepPreview ? name : null;
+        linkedUid = keepPreview ? uid : null;
         window.hasUnsavedChanges = false;
         const url = new URL(location.href);
         url.searchParams.set('lanlan_name', name);
@@ -9030,6 +9037,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     history.replaceState(history.state, '', previous.url);
                     window._modelManagerCharacterName = previous.name;
                     linkedTarget = previous.linkedTarget;
+                    linkedUid = previous.linkedUid;
                     rememberModelManagerCharacterNameFallback(previous.name);
                     if (link) link.href = '/live2d_parameter_editor?lanlan_name=' + encodeURIComponent(previous.name);
                     const restored = await loadCurrentCharacterModel();

@@ -1190,7 +1190,11 @@
 
     async function requestJson(url, options) {
         const response = await fetch(url, options);
-        const payload = await response.json().catch(() => ({}));
+        const payload = await response.json().catch(error => {
+            // A failed body read is not a successful empty response.
+            if (response.ok || options?.signal?.aborted) throw error;
+            return {};
+        });
         if (!response.ok || payload.success === false) {
             const error = new Error(payload.message || payload.error || `HTTP ${response.status}`);
             error.payload = payload;

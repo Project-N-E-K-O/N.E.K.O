@@ -38,6 +38,7 @@ from ..shared_state import (
 from utils.asyncio_retirement import await_completion_with_cancel, await_retirement
 from utils.character_memory import character_config_mutation_lock
 from utils.config_manager import (
+    get_character_uid,
     get_reserved,
     set_reserved,
 )
@@ -1005,6 +1006,23 @@ async def update_catgirl_l2d(name: str, request: Request):
                     {'success': False, 'error': '猫娘不存在'},
                     status_code=404
                 )
+
+            target = characters['猫娘'][name]
+            expected_uid = data.get('expected_character_uid')
+            if expected_uid is not None and expected_uid != get_character_uid(target):
+                return JSONResponse(
+                    {'success': False, 'error': '角色已变更，请刷新后重试'},
+                    status_code=409,
+                )
+            # A model-only link must preserve the latest placement, even if a
+            # different window changed it after the wardrobe was opened.
+            if model_type_str == 'pngtuber' and data.get('preserve_pngtuber_placement') is True:
+                previous = get_reserved(target, 'avatar', 'pngtuber', default={}, legacy_keys=('pngtuber',))
+                if isinstance(previous, dict):
+                    for key in ('scale', 'offset_x', 'offset_y', 'mobile_scale', 'mobile_offset_x',
+                                'mobile_offset_y', 'position_anchor', 'mirror'):
+                        if key in previous:
+                            pngtuber_payload[key] = previous[key]
 
             # When switching model types, preserve the inactive model configurations to avoid losing idle motions / lighting settings after switching back and forth.
             if model_type_str == 'live3d':

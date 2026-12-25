@@ -338,13 +338,25 @@ window.createLiveEditors = function (panel, tr, framePreview) {
             const ok = await manager.saveUserPreferences(s.path, layout.position,
                 layout.scale, values, layout.display, layout.viewport, 'replace');
             if (!ok) throw new Error(tr('saveFailed'));
+            if (s.character) {
+                const key = await getModelManagerParameterSaveMarkKey(s.character);
+                const mark = JSON.stringify({lanlanName:s.character, modelName:s.name,
+                    modelPath:s.markPath, timestamp:Date.now()});
+                if (key) for (const storage of getModelManagerParameterSaveStorages()) {
+                    try { storage.setItem(key, mark); } catch (_) { /* storage unavailable */ }
+                }
+                if (window._modelManagerCharacterName === s.character && window.getWardrobeLiveModel()?.model === s.model) {
+                    window._modelManagerParameterEditedSinceSave = true;
+                    window.hasUnsavedChanges = true;
+                }
+            }
             const mirror = !s.workshop && await request('/api/live2d/save_model_parameters/'+id,{parameters:values}).catch(() => null);
             if (window.getWardrobeLiveModel()?.model === s.model) {
                 manager._applyEffectiveModelParameters(s.model,{},values,null,'replace');
                 for (const key of Object.keys(saved)) delete saved[key];
                 Object.assign(saved,values);
             }
-            sendMessageToMainPage('reload_model_parameters',{lanlan_name:window._modelManagerCharacterName || '',model_name:s.name,model_path:s.path});
+            sendMessageToMainPage('reload_model_parameters',{lanlan_name:s.character || '',model_name:s.name,model_path:s.path});
             if (!s.workshop && !mirror) return tr('syncFailed');
         };
     }

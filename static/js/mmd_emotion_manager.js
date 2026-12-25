@@ -413,6 +413,11 @@
         const selectionId = currentSelectionId;
 
         currentModelInfo = modelInfo;
+        emotionConfig.inert = true;
+        emotionConfig.style.display = 'none';
+        currentSavedMorphs = [];
+        availableMorphs = [];
+        populateSelects();
         saveBtn.disabled = true;
         resetBtn.disabled = true;
         if (previewSection) previewSection.hidden = true;
@@ -433,6 +438,7 @@
                 if (previewSection) previewSection.hidden = false;
                 const loaded = await loadEmotionMapping(modelName, selectionId);
                 if (selectionId === currentSelectionId) {
+                    emotionConfig.inert = !loaded;
                     saveBtn.disabled = !loaded;
                     resetBtn.disabled = !loaded;
                 }
@@ -445,7 +451,7 @@
             const id = currentSelectionId;
             if (!currentModelInfo || !inlineFrame.isConnected) return;
             const morphs = await getMorphsFromParentWindow();
-            if (!morphs?.length || id !== currentSelectionId || !inlineFrame.isConnected) return;
+            if (!morphs?.length || id !== currentSelectionId || !inlineFrame.isConnected || !hostMatchesSelection()) return;
             const checked = Array.from(document.querySelectorAll('.emotion-morph-select input:checked'),
                 input => [input.closest('.emotion-morph-select').dataset.emotion, input.value]);
             readyMorphRevision++;
@@ -496,8 +502,17 @@
     });
 
     // 从父窗口获取模型 Morph 列表
+    function hostMatchesSelection() {
+        if (!inlineFrame) return true;
+        const path = getHost()?.mmdManager?.currentModel?.url;
+        if (!path || !currentModelInfo) return false;
+        const href = value => new URL(value, window.location.href).href;
+        return [currentModelInfo.path, currentModelInfo.url].some(value => value && href(value) === href(path));
+    }
+
     function getMorphsFromParentWindow() {
         return new Promise((resolve) => {
+            if (!hostMatchesSelection()) return resolve(null);
             // 直接从父窗口的 mmdManager 获取
             if (getHost() && !getHost().closed && getHost().mmdManager && getHost().mmdManager.expression) {
                 const morphs = getHost().mmdManager.expression.getMorphNames();
@@ -515,6 +530,7 @@
                         return;
                     }
                     if (event.data && event.data.type === 'mmd-morphs-response') {
+                        if (!hostMatchesSelection()) return;
                         window.removeEventListener('message', messageHandler);
                         if (event.data.morphs && event.data.morphs.length > 0) {
                             console.log('[MMD Emotion] 通过 postMessage 获取到 Morph 列表:', event.data.morphs.length, '个');
@@ -555,7 +571,7 @@
         // A ready event may have populated the real list while the initial request timed out.
         // Still allow the caller to load the saved mapping for this selection.
         if (initialRevision !== readyMorphRevision) return true;
-        if (morphsFromParent && morphsFromParent.length > 0) {
+        if (morphsFromParent?.length && hostMatchesSelection()) {
             availableMorphs = morphsFromParent;
             currentSavedMorphs = [];
             populateSelects();

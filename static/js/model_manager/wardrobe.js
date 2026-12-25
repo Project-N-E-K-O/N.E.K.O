@@ -134,7 +134,10 @@
     let stripSignature = '';
     const family = () => is3D() ? 'live3d' : isPNG() ? 'pngtuber' : 'live2d';
     const selector = () => is3D() ? models : picker;
-    const storageKey = (owner = target) => 'neko.wardrobe.' + family() + '.v1:' + owner;
+    const cardUid = name => roster[name]?._reserved?.character_uid || roster[name]?.character_uid || '';
+    const groupKey = (name, mode = family()) => 'neko.wardrobe.' + mode +
+        (cardUid(name) ? '.v2:' + cardUid(name) : '.v1:' + name);
+    let groupSnapshot = null;
     function modelKey(option) {
         if (!option) return;
         if (option.dataset.subType) return option.dataset.subType + ':' + option.value;
@@ -147,24 +150,67 @@
                 o.dataset.modelType === family() && o.dataset.optionalUnavailable !== 'true'));
     }
     function readGroups(owner) {
-        try {
-            const saved = JSON.parse(localStorage.getItem(storageKey(owner)));
-            if (Array.isArray(saved) && saved.every(g => typeof g?.name === 'string' &&
-                Array.isArray(g.keys) && g.keys.every(k => typeof k === 'string'))) return saved;
-        } catch (error) { console.warn('Cannot read wardrobe', error); }
-        return [];
+        const key = groupKey(owner);
+        const legacy = 'neko.wardrobe.' + family() + '.v1:' + owner;
+        let raw = localStorage.getItem(key);
+        if (raw === null && key !== legacy) {
+            const old = localStorage.getItem(legacy);
+            if (old !== null) {
+                localStorage.setItem(key, old);
+                localStorage.removeItem(legacy);
+                raw = old;
+            }
+        }
+        const entries = raw === null ? [] : JSON.parse(raw);
+        if (!Array.isArray(entries) || !entries.every(g => typeof g?.name === 'string' &&
+            Array.isArray(g.keys) && g.keys.every(k => typeof k === 'string'))) {
+            throw new Error('Invalid wardrobe');
+        }
+        // The UID partition survives renames, including edits in a separate window.
+        if (key !== legacy) for (const entry of entries) {
+            if (!entry.card) continue;
+            if (entry.name === entry.card) entry.name = owner;
+            entry.card = owner;
+        }
+        return { key, raw, entries };
     }
     function loadGroups() {
-        groups = readGroups(target);
+        try {
+            groupSnapshot = readGroups(target);
+            groups = groupSnapshot.entries;
+        } catch (error) {
+            groupSnapshot = null;
+            groups = [];
+            console.warn('Cannot read wardrobe', error);
+        }
         pendingPreview = null;
         activeGroup = null;
         stripSignature = '';
         skinOptions = [];
         forms.replaceChildren();
     }
+    function writeGroups(snapshot, entries) {
+        if (!snapshot || localStorage.getItem(snapshot.key) !== snapshot.raw) {
+            throw new Error('Wardrobe changed in another window');
+        }
+        const raw = JSON.stringify(entries);
+        localStorage.setItem(snapshot.key, raw);
+        snapshot.raw = raw;
+    }
+    function groupWriteFailed(error) {
+        console.warn('Cannot store wardrobe', error);
+        loadGroups();
+        window.dispatchEvent(new CustomEvent('wardrobe:error', {detail:tr('retry')}));
+    }
     function persistGroups() {
-        try { localStorage.setItem(storageKey(), JSON.stringify(groups)); }
-        catch (error) { console.warn('Cannot store wardrobe', error); }
+        try {
+            if (groupSnapshot?.key !== groupKey(target)) throw new Error('Wardrobe owner changed');
+            writeGroups(groupSnapshot, groups);
+            return true;
+        } catch (error) {
+            groupWriteFailed(error);
+            return false;
+        }
     }
     function thumbnail(key) {
         if (!portraits.has(key)) {
@@ -212,11 +258,14 @@
         }
     }
     function mergeKeys(owned, keys) {
+        groups = mergeInto(groups, owned, keys);
+    }
+    function mergeInto(entries, owned, keys) {
         owned.keys = [...new Set([...owned.keys, ...keys])];
-        for (const group of groups) {
+        for (const group of entries) {
             if (group !== owned) group.keys = group.keys.filter(key => !keys.includes(key));
         }
-        groups = groups.filter(g => g === owned || g.keys.length);
+        return entries.filter(g => g === owned || g.keys.length);
     }
     window.wardrobePreferredOption = type => {
         if (!target || switching || family() !== type || !wide.matches) return null;
@@ -300,7 +349,7 @@
         if (choice.mode === 'skin' && activeGroup === ownedGroup()) mergeKeys(activeGroup, [key]);
         else if (!activeGroup.keys.includes(key)) activeGroup.keys.push(key);
         activeGroup.last = key;
-        persistGroups();
+        if (!persistGroups()) return sync();
         if (choice.mode && addMode === choice.mode && choice.mode !== 'manage') view('looks');
         sync();
         if (choice.mode === 'role' && !activeGroup.card) showBinding();
@@ -749,30 +798,50 @@
         if (switching || window.wardrobeSaving?.() || !Object.hasOwn(roster, name)
             || choice.owner !== target || choice.type !== family() || choice.key !== currentChoice()?.key) return;
         const keys = choice.group.card ? [choice.key] : [...choice.group.keys];
-        if (name === target) {
-            // Linking a loose model to the current card is also a model-only save.
-            if (!await window.previewWardrobeCharacter(name, true)) return;
-        } else {
-            switching = true;
-            panel.inert = true;
-            try {
-                if (!await window.previewWardrobeCharacter(name, true)) return;
-                if (!choice.group.card) {
-                    groups = groups.filter(g => g !== choice.group);
-                    persistGroups();
-                }
-                target = name;
-                loadGroups();
-                initGroups(catalog());
-            } finally {
-                panel.inert = false;
-                switching = false;
+        const uid = cardUid(name);
+        switching = true;
+        panel.inert = true;
+        try {
+            const source = groupSnapshot;
+            if (!source || source.key !== groupKey(target) || localStorage.getItem(source.key) !== source.raw) {
+                throw new Error('Wardrobe owner or groups changed');
             }
+            const destination = name === target ? source : readGroups(name);
+            const entries = name === target ? groups : destination.entries;
+            let owned = entries.find(group => group.card === name);
+            if (!owned) {
+                owned = {name, card:name, keys:[]};
+                entries.unshift(owned);
+            }
+            owned.last = choice.key;
+            const merged = mergeInto(entries, owned, keys);
+            // Write the destination first. Never remove the only copy on quota failure.
+            const original = destination.raw;
+            writeGroups(destination, merged);
+            try {
+                if (name !== target && !choice.group.card) {
+                    writeGroups(source, groups.filter(g => g !== choice.group));
+                }
+            } catch (error) {
+                if (localStorage.getItem(destination.key) === destination.raw) {
+                    if (original === null) localStorage.removeItem(destination.key);
+                    else localStorage.setItem(destination.key, original);
+                }
+                throw error;
+            }
+            if (!await window.previewWardrobeCharacter(name, true, uid || null)) return;
+            target = name;
+            loadGroups();
+            initGroups(catalog());
+            activeGroup = ownedGroup();
+        } catch (error) {
+            groupWriteFailed(error);
+            sync();
+            return;
+        } finally {
+            switching = false;
+            panel.inert = false;
         }
-        activeGroup = ownedGroup();
-        mergeKeys(activeGroup, keys);
-        activeGroup.last = choice.key;
-        persistGroups();
         window.hasUnsavedChanges = true;
         view('looks');
         sync();
@@ -1063,7 +1132,7 @@
             }
             if (desired !== current) return selectCharacter(desired);
         }
-        if (target !== current || !groups.length) {
+        if (target !== current || !groups.length || groupSnapshot?.key !== groupKey(current)) {
             target = current;
             loadGroups();
         }

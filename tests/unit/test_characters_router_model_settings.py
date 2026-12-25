@@ -339,6 +339,32 @@ async def test_live2d_idle_only_update_skips_current_live3d_model(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_link_only_preserves_latest_placement_and_checks_card_uid(monkeypatch):
+    from utils.config_manager import assign_new_character_uid
+
+    characters = _build_characters_fixture()
+    card = characters['猫娘']['测试角色']
+    uid = assign_new_character_uid(card)
+    set_reserved(card, 'avatar', 'pngtuber', {'scale': 2, 'offset_x': 17, 'mirror': True})
+    payload = {
+        'model_type': 'pngtuber',
+        'pngtuber': {'idle_image': '/static/pngtuber/default/idle.png', 'scale': 3},
+        'preserve_pngtuber_placement': True,
+        'expected_character_uid': uid,
+    }
+    response, _, saved = await _call_update(monkeypatch, payload, characters)
+    assert response.status_code == 200
+    png = get_reserved(_single_saved_catgirl(saved), 'avatar', 'pngtuber')
+    assert (png['scale'], png['offset_x'], png['mirror']) == (2, 17, True)
+    assert png['idle_image'] == payload['pngtuber']['idle_image']
+
+    assign_new_character_uid(card)
+    response, _, saved = await _call_update(monkeypatch, payload, characters)
+    assert response.status_code == 409
+    assert saved is None
+
+
+@pytest.mark.asyncio
 async def test_pngtuber_save_preserves_and_bounds_mobile_layout_fields(monkeypatch):
     response, body, saved = await _call_update(
         monkeypatch,

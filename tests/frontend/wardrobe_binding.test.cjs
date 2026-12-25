@@ -16,7 +16,7 @@ test('cancel leaves the URL and pending reload intact, confirmation notifies A b
     const events = [];
     const window = { _modelManagerCharacterName: 'A', _modelManagerHasSaved: true, hasUnsavedChanges: true };
     const ctx = {
-        window, URL, savingInProgress: false, characterLoading: false, characterRevision: 0, linkedTarget: null,
+        window, URL, savingInProgress: false, characterLoading: false, characterRevision: 0, linkedTarget: null, linkedUid: null,
         t: key => key, showConfirm: async () => false,
         location: { href: 'https://example.test/model_manager?lanlan_name=A' },
         history: { replaceState: (_, title, url) => events.push(url.search) },
@@ -53,7 +53,7 @@ test('cross-card binding writes identity only, preserving destination PNG placem
             document: {getElementById: () => null}, positionPath: '',
             savingModelType: identity.pngtuber ? 'pngtuber' : identity.live2d ? 'live2d' : 'live3d',
             captureSettingsSnapshot: () => ({}),
-            linkedTarget: 'B', characterName: 'B', effectiveLive3dSubType: '',
+            linkedTarget: 'B', linkedUid: 'uid-b', characterName: 'B', effectiveLive3dSubType: '',
             modelData: { ...identity, mmd_animation: 'A', mmd_idle_animation: ['A'],
                 idle_animation: ['A'], vrm_animation: 'A', live2d_idle_animation: 'A' },
             modelSelect: { selectedIndex: 0, options: [{getAttribute: () => '{"idle_image":"new.png","scale":3}'}] },
@@ -68,18 +68,19 @@ test('cross-card binding writes identity only, preserving destination PNG placem
             },
         };
         assert.equal(await vm.runInNewContext('(async () => {' + code + '})()', ctx), 'ok');
-        assert.deepEqual(writes, [['/api/characters/catgirl/l2d/B', identity.pngtuber
-            ? {pngtuber: {idle_image:'new.png', scale:2, offset_x:17}} : identity]]);
+        assert.deepEqual(writes, [['/api/characters/catgirl/l2d/B', { expected_character_uid:'uid-b',
+            ...(identity.pngtuber ? {pngtuber: {idle_image:'new.png', scale:3}, preserve_pngtuber_placement:true} : identity) }]]);
     }
 });
 
 test('startup gates card selection and same-card links preserve placement', async () => {
     const window = { _modelManagerCharacterName: 'A' };
-    const ctx = { window, savingInProgress: false, characterLoading: true, linkedTarget: null };
+    const ctx = { window, savingInProgress: false, characterLoading: true, linkedTarget: null, linkedUid: null, markModelChangedForCardFacePrompt() {} };
     vm.runInNewContext(section('window.previewWardrobeCharacter =', 'async function loadCurrentCharacterModel'), ctx);
     assert.equal(await window.previewWardrobeCharacter('B'), false);
     ctx.characterLoading = false;
-    assert.equal(await window.previewWardrobeCharacter('A', true), true);
+    assert.equal(await window.previewWardrobeCharacter('A', true, 'uid-a'), true);
+    assert.equal(ctx.linkedUid, 'uid-a');
     assert.equal(ctx.linkedTarget, 'A');
     assert.equal(window._modelManagerCharacterName, 'A');
 });
@@ -171,4 +172,45 @@ test('cancelled MMD selection cannot clear a newer preview or disable its save b
         assert.equal(ctx.currentModelInfo.name, 'new');
         assert.equal(ctx.savePositionBtn.disabled, false);
     }
+});
+
+test('a superseded VRM job does not block the active selection', () => {
+    const ctx = {window:{}, savingInProgress:false, characterLoading:false, currentModelType:'live3d',
+        vrmSelectionLoad:{}, vrmSelectionLoads:new Set([{}, {}])};
+    vm.runInNewContext(section('window.wardrobeSaving =', 'window.previewWardrobeCharacter ='), ctx);
+    assert.equal(ctx.window.wardrobeSaving(), true);
+    ctx.vrmSelectionLoad = null;
+    assert.equal(ctx.window.wardrobeSaving(), false);
+});
+
+test('a timeout reading a cloud summary cannot commit an empty result', async () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../static/js/cloudsave_manager.js'), 'utf8');
+    const ctx = {fetch:async () => ({ok:true, json:async () => { throw new Error('timeout'); }})};
+    vm.runInNewContext(src.slice(src.indexOf('async function requestJson('), src.indexOf('async function fetchCharacterDetail(')), ctx);
+    await assert.rejects(ctx.requestJson('/summary'), /timeout/);
+});
+
+test('embedded morphs require the selected model path, not just a matching basename', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../static/js/mmd_emotion_manager.js'), 'utf8');
+    const ctx = {inlineFrame:{}, getHost:()=>({mmdManager:{currentModel:{url:'/b/model.pmx'}}}),
+        currentModelInfo:{path:'/a/model.pmx'}, URL, window:{location:{href:'https://example.test/'}}};
+    vm.runInNewContext(src.slice(src.indexOf('function hostMatchesSelection('), src.indexOf('function getMorphsFromParentWindow(')), ctx);
+    assert.equal(ctx.hostMatchesSelection(), false);
+    ctx.currentModelInfo.url = 'https://example.test/b/model.pmx';
+    assert.equal(ctx.hostMatchesSelection(), true);
+});
+
+test('wardrobe storage follows UID across renames and rejects a stale write', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/wardrobe.js'), 'utf8');
+    const values = new Map([['neko.wardrobe.live2d.v1:A', JSON.stringify([{card:'A',name:'A',keys:['skin']}])]]);
+    const ctx = {roster:{A:{character_uid:'u1'}}, family:()=> 'live2d',
+        localStorage:{getItem:key=>values.get(key) ?? null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)}};
+    vm.runInNewContext(src.slice(src.indexOf('const cardUid ='),src.indexOf('function thumbnail(')),ctx);
+    const old = ctx.readGroups('A');
+    ctx.roster = {B:{character_uid:'u1'},A:{character_uid:'u2'}};
+    assert.equal(ctx.readGroups('B').entries[0].card,'B');
+    assert.equal(ctx.readGroups('A').entries.length,0);
+    values.set(old.key,'[]');
+    assert.throws(()=>ctx.writeGroups(old,old.entries), /another window/);
+    assert.equal(values.get(old.key),'[]');
 });

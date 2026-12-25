@@ -542,6 +542,8 @@ async function offerCardFaceAfterModelSave(state = {}) {
         const currentContext = typeof state.getCurrentSaveContext === 'function'
             ? state.getCurrentSaveContext()
             : undefined;
+        if (state.saveContext.characterName && currentContext?.characterName &&
+            state.saveContext.characterName !== currentContext.characterName) return false;
         return isModelManagerSaveContextCurrent(state.saveContext, currentContext || {});
     };
     const shouldCancelCardFaceFlow = () => !saveContextIsCurrent();
