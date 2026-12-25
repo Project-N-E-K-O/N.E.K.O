@@ -1583,7 +1583,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             pngtuberContainer.classList.remove('hidden');
             pngtuberContainer.style.display = 'block';
         }
-        showStatus(t('live2d.pngtuberLoaded', `已加载PNGTuber模型: ${committedName}`, { name: committedName }), 2000);
+        if (!options.deferSuccess) {
+            showStatus(t('live2d.pngtuberLoaded', `已加载PNGTuber模型: ${committedName}`, { name: committedName }), 2000);
+        }
 
         if (options.markDirty) {
             window.hasUnsavedChanges = true;
@@ -1616,7 +1618,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             path: selectedOption.getAttribute('data-url') || '',
             url: selectedOption.getAttribute('data-url') || '',
         }, options);
-        if (loaded && selectedOption.selected && selectedOption.isConnected) {
+        if (loaded && !options.deferSuccess && selectedOption.selected && selectedOption.isConnected) {
             reportWardrobePreview(selectedOption, options.markDirty);
         }
         return loaded;
@@ -7148,8 +7150,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     || modelSelectionChanged(beforeSaveSnapshot, captureSettingsSnapshot())
             );
             if (modelSavedAtLeastPartially && saveContextStillCurrent) {
+                const transferResult = {};
                 if (bindingOnly && modelFullySaved) {
-                    const transferResult = {};
                     if (window.commitWardrobeTransfer?.(saveContext.characterName, linkedUid, transferResult) === false) {
                         window.hasUnsavedChanges = true;
                         window._savedModelSnapshot = null;
@@ -7170,9 +7172,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (!isCurrentPreview() || await loadCurrentCharacterModel(modelSaveResult.details?.expectedBinding) !== true
                         || (entry && window.live2dManager?._lastLoadedModelPath !== entry)) {
                         if (shouldOfferCardFace) markModelChangedForCardFacePrompt();
-                        const warning = t('live2d.loadCurrentModelFailed', '加载当前角色模型失败');
-                        showStatus(warning);
-                        showModelManagerToast(warning, 4000, 'warning');
+                        const warning = transferResult.groupSaved
+                            ? t('wardrobe.groupSavedPreviewFailed', '皮肤分组已保存，但角色预览恢复失败。请先核对模型绑定。')
+                            : t('live2d.loadCurrentModelFailed', '加载当前角色模型失败');
+                        showStatus(warning, 0, 'warning');
+                        showModelManagerToast(warning, transferResult.groupSaved ? 6500 : 4000, 'warning');
                         return;
                     }
                     window.hasUnsavedChanges = false;
@@ -9227,6 +9231,32 @@ document.addEventListener('DOMContentLoaded', async () => {
         ]);
     }
 
+    // The runtime permits flat fallback and starts image decoding asynchronously.
+    // Only a binding reload needs proof that the requested preview is usable.
+    async function pngtuberBindingReady(manager) {
+        const config = manager?.config;
+        if (!config?.idle_image) return false;
+        if (config.layered_metadata || config.metadata) return manager.isLayeredActive?.() === true;
+        const image = manager.image;
+        if (!image || image.getAttribute('src') !== config.idle_image) return false;
+        let timeout;
+        try {
+            if (image.decode) {
+                const decoded = await Promise.race([
+                    image.decode().then(() => true),
+                    new Promise(resolve => { timeout = setTimeout(() => resolve(false), 10000); })
+                ]);
+                if (!decoded) return false;
+            }
+            return manager.image === image && manager.config === config && image.complete
+                && image.naturalWidth > 0 && image.getAttribute('src') === config.idle_image;
+        } catch (_) {
+            return false;
+        } finally {
+            clearTimeout(timeout);
+        }
+    }
+
     async function loadCurrentCharacterModel(expectedBinding = null) {
         try {
             window._modelManagerLoadedFallbackModel = false;
@@ -9353,11 +9383,18 @@ document.addEventListener('DOMContentLoaded', async () => {
                 updateLive2DModelSelectButtonText();
                 if (index < 0) return false;
                 const selected = modelSelect.options[index];
-                const loaded = await loadSelectedPNGTuberOption(selected, { markDirty: false, characterConfig: pngtuberConfig });
-                if (!loaded || stale() || currentModelType !== 'pngtuber' || currentModelInfo?.type !== 'pngtuber'
+                const loaded = await loadSelectedPNGTuberOption(selected, {
+                    markDirty: false, characterConfig: pngtuberConfig, deferSuccess: true
+                });
+                const manager = window.pngtuberManager;
+                if (!loaded || stale() || pngtuberBindingKey(manager?.config) !== key
+                    || !await pngtuberBindingReady(manager)) return false;
+                if (stale() || window.pngtuberManager !== manager
+                    || currentModelType !== 'pngtuber' || currentModelInfo?.type !== 'pngtuber'
                     || modelSelect.options[modelSelect.selectedIndex] !== selected
                     || pngtuberBindingKey(currentModelInfo.pngtuber) !== key
-                    || pngtuberBindingKey(window.pngtuberManager?.config) !== key) return false;
+                    || pngtuberBindingKey(manager.config) !== key) return false;
+                reportWardrobePreview(selected, false);
                 showStatus(t('live2d.pngtuberCharacterLoaded', '已加载角色 ' + characterName + ' 的 PNGTuber 模型', { name: characterName }), 2000);
                 return true;
             }

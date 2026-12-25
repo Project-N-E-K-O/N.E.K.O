@@ -9807,6 +9807,7 @@
         "saveMapping": "Guardar asignación",
         "saving": "Guardando…",
         "saved": "Guardado",
+        "groupSavedPreviewFailed": "Se guardaron los grupos de aspectos, pero no se pudo restaurar la vista previa del personaje. Revisa el modelo vinculado.",
         "transferConflict": "El grupo cambió en otra ventana. Tu borrador se conserva, pero se descartará si cambias de personaje.",
         "unsaved": "Sin guardar",
         "missing": "Asignación no disponible",

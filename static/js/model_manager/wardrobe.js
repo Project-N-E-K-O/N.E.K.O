@@ -885,6 +885,7 @@
                     }
                     const edits = { ...transfer, keys, source: null };
                     writeGroups(latest, retrySkins(latest.entries, edits, choice.key));
+                    result.groupSaved = true;
                 }
                 pendingTransfer = null;
                 loadGroups();
@@ -950,6 +951,7 @@
                     throw error;
                 }
             }
+            result.groupSaved = true;
             pendingTransfer = null;
             if (dest !== groupSnapshot) {
                 dest.entries = entries;

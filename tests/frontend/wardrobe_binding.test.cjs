@@ -150,6 +150,7 @@ test('linked PNGTuber verifies the submitted assets before reload and after runt
     const window = {pngtuberManager:{}};
     let runtime = other;
     const ctx = {window,modelSelect:select,currentModelType:'pngtuber',linkedTarget:'B',linkedUid:'uid-b',
+        setTimeout, clearTimeout, reportWardrobePreview(){},
         userModelSelectionGeneration:0,getCharacterName:async ()=>'B',
         RequestHelper:{fetchJson:async ()=>({'猫娘':{B:{model_type:'pngtuber',
             _reserved:{character_uid:'uid-b',avatar}}}})},
@@ -173,10 +174,35 @@ test('linked PNGTuber verifies the submitted assets before reload and after runt
     avatar.pngtuber=stored;
     assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
     runtime={...stored,drag_image:stored.idle_image,click_image:stored.talking_image};
+    // The runtime can return true and retain the requested metadata after falling back to a flat image.
+    const manager=window.pngtuberManager;
+    manager.isLayeredActive=()=>false;
+    const warnings=[];
+    Object.assign(ctx,{modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
+        saveContext:{characterName:'B'}, isCurrentPreview:()=>true, shouldOfferCardFace:false,
+        modelSaveResult:{details:{expectedBinding:expected}}, captureSettingsSnapshot:()=>({}),
+        showModelManagerToast:message=>warnings.push(message)});
+    const save=section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
+    await vm.runInNewContext('(async()=>{'+save+'})()',ctx);
+    assert.equal(ctx.linkedUid,'uid-b');
+    assert.equal(ctx.linkedTarget,'B');
+    assert.equal(window._savedModelSnapshot,undefined);
+    assert.deepEqual(warnings,['live2d.loadCurrentModelFailed']);
+    manager.isLayeredActive=()=>true;
     assert.equal(await ctx.loadCurrentCharacterModel(expected),true);
-    assert.deepEqual(events,['switch',select.options[1],'switch',select.options[1]]);
+    assert.deepEqual(events,['switch',select.options[1],'switch',select.options[1],'switch',select.options[1]]);
     assert.equal(ctx.currentModelInfo.pngtuber.scale,2);
     assert.equal(ctx.currentModelInfo.pngtuber.mirror,true);
+
+    expected.metadata=stored.layered_metadata=runtime.layered_metadata='';
+    manager.isLayeredActive=()=>false;
+    manager.image={getAttribute:()=>png.idle_image, complete:true, naturalWidth:50,
+        decode:async()=>{throw new Error('invalid image');}};
+    assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
+    manager.image.decode=async()=>{};
+    assert.equal(await ctx.loadCurrentCharacterModel(expected),true);
+    manager.image.decode=async()=>{ctx.userModelSelectionGeneration++;};
+    assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
     select.options.pop();
     assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
     assert.equal(select.selectedIndex,-1);
@@ -1009,7 +1035,8 @@ test('losing the destination during source cleanup restores the exact source and
     const messages = [];
     Object.assign(ctx, {saveContext:{characterName:'B'}, linkedUid:'uid-b', shouldOfferCardFace:false,
         t:key=>key, showStatus(){}, showModelManagerToast:message=>messages.push(message)});
-    const save = section('const transferResult = {};', '\n                }\n                await window.refreshWardrobeBindings');
+    const save = section('const transferResult = {};', 'await window.refreshWardrobeBindings');
+    Object.assign(ctx,{bindingOnly:true,modelFullySaved:true});
     vm.runInNewContext('(function(){'+save+'})()',ctx);
     assert.deepEqual(messages,['wardrobe.transferConflict']);
     assert.equal(ctx.window.hasUnsavedChanges,true);
@@ -1578,7 +1605,8 @@ test('transfer preserves the source until a confirmed matching link and successf
     Object.assign(ctx, {modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
         linkedTarget:'B',linkedUid:'uid-b',saveContext:{characterName:'B',modelKey:'catalog'}, isCurrentPreview:()=>true,
         modelSaveResult:{details:{workshopEntry:'entry'}}, shouldOfferCardFace:true,markModelChangedForCardFacePrompt(){},
-        showStatus(){}, showModelManagerToast(){}, t:key=>key, captureSettingsSnapshot:()=>({}), currentModelInfo:{path:'entry'}});
+        showStatus(){}, showModelManagerToast:message=>notices.push(message), t:key=>key, captureSettingsSnapshot:()=>({}), currentModelInfo:{path:'entry'}});
+    const notices=[];
     const code = section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
     const reload = async success => {
         ctx.loadCurrentCharacterModel = async () => success;
@@ -1594,8 +1622,10 @@ test('transfer preserves the source until a confirmed matching link and successf
     assert.equal(ctx.linkedUid,'uid-b');
     assert.equal(ctx.window.hasUnsavedChanges,true);
     assert.equal(data.get('B'),'[]');
+    assert.deepEqual(notices,['wardrobe.transferConflict']);
     data.set('B',prior);
     await reload(false);
+    assert.equal(notices.at(-1),'wardrobe.groupSavedPreviewFailed');
     assert.equal(JSON.parse(data.get('B'))[0].card, 'B');
     assert.equal(data.get('A'), '[]');
     assert.equal(ctx.linkedUid,'uid-b');
@@ -1603,4 +1633,5 @@ test('transfer preserves the source until a confirmed matching link and successf
     await reload(true);
     assert.equal(ctx.linkedUid,null);
     assert.equal(ctx.saveContext.modelKey,'entry');
+    assert.equal(notices.at(-1),'wardrobe.saved');
 });

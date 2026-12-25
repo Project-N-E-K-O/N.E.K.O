@@ -9807,6 +9807,7 @@
         "saveMapping": "매핑 저장",
         "saving": "저장 중…",
         "saved": "저장됨",
+        "groupSavedPreviewFailed": "스킨 그룹은 저장되었지만 캐릭터 미리보기를 복원하지 못했습니다. 모델 연결을 확인해 주세요.",
         "transferConflict": "다른 창에서 그룹이 변경되었습니다. 임시 편집 내용은 유지되지만 캐릭터를 전환하면 사라집니다.",
         "unsaved": "저장 안 됨",
         "missing": "매핑 로드 실패",

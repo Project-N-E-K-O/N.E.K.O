@@ -9807,6 +9807,7 @@
         "saveMapping": "保存映射",
         "saving": "正在保存…",
         "saved": "已保存",
+        "groupSavedPreviewFailed": "皮肤分组已保存，但角色预览恢复失败。请先核对模型绑定。",
         "transferConflict": "分组已在其他窗口更改。草稿已保留，切换角色会放弃草稿。",
         "unsaved": "未保存",
         "missing": "无法读取映射",
