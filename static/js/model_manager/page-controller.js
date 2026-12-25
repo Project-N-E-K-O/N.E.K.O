@@ -6927,18 +6927,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // A failed load can leave no runtime model or selected option.
                 // Do not read transforms or submit the preview again.
                 if (await getCharacterName() !== retry.name || currentReceipt() !== retry || !isCurrentPreview()) return;
-                if (!restoreOnly) {
-                    const valid = await verifyTransferDestination(retry).catch(() => null);
-                    if (currentReceipt() !== retry || !isCurrentPreview()) return;
-                    if (!valid) {
-                        const message = valid === false
-                            ? t('cloudsave.error.localCharacterChanged', '本地角色已变更，请刷新列表后重试。')
-                            : t('wardrobe.retry', '角色列表加载失败，请再次点击保存重试');
-                        showStatus(message, 6500, 'warning');
-                        showModelManagerToast(message, 6500, 'warning');
-                        return;
-                    }
-                }
                 saveTarget.characterName = retry.name;
             } else if (previewType === 'live2d') {
                 if (!previewInfo || !live2dModel) {
@@ -7185,12 +7173,33 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // same card's group may already have been transferred.
                     const sameGroup = linkedSaveReceipt?.name === saveContext.characterName
                         && linkedSaveReceipt.uid === linkedUid && linkedSaveReceipt.type === saveContext.modelType;
-                    linkedSaveReceipt = {
+                    const receipt = retry || {
                         name: saveContext.characterName, uid: linkedUid, type: saveContext.modelType,
                         selection: selectionGeneration, result: modelSaveResult,
-                        groupSaved: sameGroup && linkedSaveReceipt.groupSaved, transferComplete: restoreOnly
+                        groupSaved: sameGroup && linkedSaveReceipt.groupSaved, transferComplete: false
                     };
-                    if (!restoreOnly && window.commitWardrobeTransfer?.(saveContext.characterName, linkedUid, transferResult) === false) {
+                    linkedSaveReceipt = receipt;
+                    if (!restoreOnly) {
+                        // Even the first response may arrive after a deletion or rebind.
+                        // Keep the receipt so a failed read can resume without another PUT.
+                        const valid = await verifyTransferDestination(receipt).catch(() => null);
+                        if (currentReceipt() !== receipt || !isCurrentPreview()) {
+                            dismissSavingToast?.();
+                            return;
+                        }
+                        if (!valid) {
+                            window.hasUnsavedChanges = true;
+                            window._savedModelSnapshot = null;
+                            if (shouldOfferCardFace) markModelChangedForCardFacePrompt();
+                            const message = valid === false
+                                ? t('cloudsave.error.localCharacterChanged', '本地角色已变更，请刷新列表后重试。')
+                                : t('wardrobe.retry', '角色列表加载失败，请再次点击保存重试');
+                            showStatus(message, 6500, 'warning');
+                            showModelManagerToast(message, 6500, 'warning');
+                            return;
+                        }
+                    }
+                    if (!restoreOnly && window.commitWardrobeTransfer?.(receipt.name, receipt.uid, transferResult) === false) {
                         window.hasUnsavedChanges = true;
                         window._savedModelSnapshot = null;
                         if (shouldOfferCardFace) markModelChangedForCardFacePrompt();
@@ -7209,7 +7218,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (!restoreOnly) await window.refreshWardrobeBindings?.();
                 if (bindingOnly && modelFullySaved) {
                     const entry = modelSaveResult.details?.workshopEntry;
-                    if (!isCurrentPreview() || await loadCurrentCharacterModel(modelSaveResult.details?.expectedBinding) !== true
+                    if (!isCurrentPreview() || await loadCurrentCharacterModel(modelSaveResult.details?.expectedBinding, linkedSaveReceipt.uid) !== true
                         || (entry && window.live2dManager?._lastLoadedModelPath !== entry)) {
                         if (shouldOfferCardFace) markModelChangedForCardFacePrompt();
                         const warning = linkedSaveReceipt.groupSaved
@@ -9276,7 +9285,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         ]);
     }
 
-    // A successful PUT is historical evidence. Before retrying a destructive
+    function matchesLive2DBinding(live, expected, uid) {
+        return !!uid && live?.success === true && live.catgirl_name === expected.characterName
+            && live.character_uid === uid && live.model_type === 'live2d'
+            && !!live.model_name && !live.model_info?.is_fallback && !!expected.path
+            && live.model_info?.path === expected.path;
+    }
+
+    // A successful PUT is historical evidence. Before a destructive
     // local transfer, check the current owner and binding without loading a
     // preview, changing the picker, or replacing the staged wardrobe.
     async function verifyTransferDestination({ name, uid, type, result }) {
@@ -9289,8 +9305,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const params = new URLSearchParams({ catgirl_name: name });
             const live = await RequestHelper.fetchJson('/api/characters/current_live2d_model?' + params, options);
             if (!live?.success) return null;
-            return live.catgirl_name === name && live.character_uid === uid && live.model_type === type
-                && !!live.model_name && !live.model_info?.is_fallback && live.model_info?.path === expected.path;
+            return matchesLive2DBinding(live, expected, uid);
         }
         const data = await RequestHelper.fetchJson('/api/characters', options);
         const roster = data?.['猫娘'];
@@ -9378,7 +9393,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    async function loadCurrentCharacterModel(expectedBinding = null) {
+    async function loadCurrentCharacterModel(expectedBinding = null, expectedUid = expectedBinding ? linkedUid : null) {
         try {
             window._modelManagerLoadedFallbackModel = false;
             // 自动加载链携带的手动选择世代号：本链的任何 await（取角色名、
@@ -9392,14 +9407,16 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             // 获取角色配置（使用 RequestHelper 确保统一的错误处理和超时）
-            const charactersData = await RequestHelper.fetchJson('/api/characters');
+            const readOptions = expectedBinding ? { cache: 'no-store' } : undefined;
+            const charactersData = await RequestHelper.fetchJson('/api/characters', readOptions);
             const catgirlConfig = charactersData['猫娘']?.[characterName];
 
             if (!catgirlConfig) {
                 return;
             }
-            if (linkedTarget === characterName && linkedUid &&
-                (catgirlConfig._reserved?.character_uid || catgirlConfig.character_uid) !== linkedUid) return false;
+            const ownerUid = catgirlConfig._reserved?.character_uid || catgirlConfig.character_uid;
+            if (linkedTarget === characterName && linkedUid && ownerUid !== linkedUid) return false;
+            if (expectedBinding && (!expectedUid || ownerUid !== expectedUid)) return false;
 
             // 手动选择世代号复查（在 catgirlConfig 提取之后）：用户已手动选过模型，
             // 自动加载链整体让位——但休眠 Live2D 绑定仍须记录。当前类型不是 live2d
@@ -9740,7 +9757,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // Let the backend resolve this character's saved workshop item and nested
                 // model path. An explicit item_id would override the character binding.
                 const params = new URLSearchParams({catgirl_name: characterName});
-                const currentModelData = await RequestHelper.fetchJson('/api/characters/current_live2d_model?' + params);
+                const currentModelData = await RequestHelper.fetchJson('/api/characters/current_live2d_model?' + params, readOptions);
                 if (currentModelType !== 'live2d'
                     || selectionGenerationAtStart !== userModelSelectionGeneration) return;
 
@@ -9750,8 +9767,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
 
                 const { catgirl_name, model_name, model_info } = currentModelData;
-                if (expectedBinding && (catgirl_name !== characterName || !model_name || !model_info?.path
-                    || model_info.is_fallback || model_info.path !== expectedBinding.path)) return false;
+                if (expectedBinding && !matchesLive2DBinding(currentModelData, expectedBinding, expectedUid)) return false;
 
                 if (model_name && model_info) {
                     // 如果角色有设置的模型，自动加载

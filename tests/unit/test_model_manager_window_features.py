@@ -731,7 +731,7 @@ def test_live2d_preview_ignores_stale_load_upload_and_persistent_list():
 
     boot = source.split("} else {\n                // Live2D 模型\n", 1)[1]
     boot = boot.split("InitializationTouchSet(catgirlConfig);", 1)[0]
-    before, after = boot.split("await RequestHelper.fetchJson('/api/characters/current_live2d_model?' + params);", 1)
+    before, after = boot.split("await RequestHelper.fetchJson('/api/characters/current_live2d_model?' + params, readOptions);", 1)
     assert "currentModelType !== 'live2d'" in before
     assert "currentModelType !== 'live2d'" in after.split("if (!currentModelData.success)", 1)[0]
     assert "currentModelType !== 'live2d'" in boot.split("await loadModel(model_name, model_info, model_info.item_id);", 1)[1]

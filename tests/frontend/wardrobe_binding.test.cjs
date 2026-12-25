@@ -102,7 +102,7 @@ test('linked Live2D requires the submitted entry even when a fallback loads succ
     const path = '/user_mods/c/c.model3.json';
     const other = '/static/live2d/c/c.model3.json';
     const expected = {characterName:'B', modelType:'live2d', path};
-    const result = {success:true, catgirl_name:'B', model_name:'c', model_info:null};
+    const result = {success:true, catgirl_name:'B', character_uid:'uid-b', model_type:'live2d', model_name:'c', model_info:null};
     const config = {model_type:'live2d',_reserved:{character_uid:'uid-b'}};
     const window = { live2dManager: {} };
     const events = [];
@@ -110,15 +110,49 @@ test('linked Live2D requires the submitted entry even when a fallback loads succ
     const ctx = {
         window, URLSearchParams, linkedTarget:'B', linkedUid:'uid-b', userModelSelectionGeneration:0,
         currentModelType:'live2d', modelSelect:{}, getCharacterName:async () => 'B',
-        RequestHelper:{fetchJson:async url => url === '/api/characters' ? {'猫娘':{B:config}} : result},
+        RequestHelper:{fetchJson:async (url,options) => {
+            if (result.model_info?.path === path) assert.equal(options?.cache,'no-store');
+            return url === '/api/characters' ? {'猫娘':{B:config}} : result;
+        }},
         showStatus(){}, t:k=>k, rememberDormantLive2DModelFromCharacterConfig(){},
         switchModelDisplay:async () => true, getLive2DModelSelection:()=>({}),
         ensureLive2DOptionForModel:()=>null, live2DStoredPath:p=>p, rememberLive2DSelection(){},
         loadModel:async () => { events.push('load'); window.live2dManager._lastLoadedModelPath = actual; return true; },
         InitializationTouchSet(){ events.push('ready'); },
     };
-    vm.runInNewContext(section('async function loadCurrentCharacterModel(', '// 所有事件监听器已注册'),ctx);
+    vm.runInNewContext(section('function matchesLive2DBinding(', '// 所有事件监听器已注册'),ctx);
     assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
+    // The roster still has B, but the second response can already belong
+    // to a different character using the same name and exact Live2D entry.
+    result.model_info = {path};
+    actual = path;
+    for (result.character_uid of ['new-b', undefined]) {
+        assert.equal(await ctx.loadCurrentCharacterModel(expected,'uid-b'),false);
+    }
+    // Restore-only retries must keep the link guard until this exact UID loads.
+    result.character_uid = 'new-b';
+    const notices = [];
+    const receipt = {uid:'uid-b', name:'B', type:'live2d', transferComplete:true, groupSaved:true};
+    Object.assign(ctx, {
+        retry:receipt, linkedSaveReceipt:receipt, bindingOnly:true, restoreOnly:true,
+        modelSavedAtLeastPartially:true, modelFullySaved:true, saveContextStillCurrent:true,
+        saveContext:{characterName:'B',modelType:'live2d'}, isCurrentPreview:()=>true,
+        modelSaveResult:{details:{expectedBinding:expected}}, shouldOfferCardFace:false,
+        showModelManagerToast:key=>notices.push(key)
+    });
+    const restore = section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
+    await vm.runInNewContext('(async()=>{'+restore+'})()',ctx);
+    assert.deepEqual(notices,['wardrobe.groupSavedPreviewFailed']);
+    assert.equal(ctx.linkedSaveReceipt,receipt);
+    assert.equal(ctx.linkedUid,'uid-b');
+    assert.equal(ctx.linkedTarget,'B');
+
+    result.character_uid = 'uid-b';
+    result.model_type = 'live3d';
+    assert.equal(await ctx.loadCurrentCharacterModel(expected,'uid-b'),false);
+    assert.deepEqual(events,[]);
+    result.model_type = 'live2d';
+    actual = other;
     result.model_info = {path, is_fallback:true};
     assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
     result.model_info = {path:other};
@@ -180,7 +214,8 @@ test('linked PNGTuber verifies the submitted assets before reload and after runt
     manager.isLayeredActive=()=>false;
     const warnings=[];
     Object.assign(ctx,{restoreOnly:false,selectionGeneration:1,modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
-        saveContext:{characterName:'B'}, isCurrentPreview:()=>true, shouldOfferCardFace:false,
+        retry:null, currentReceipt:()=>ctx.linkedSaveReceipt,
+        saveContext:{characterName:'B',modelType:'pngtuber'}, isCurrentPreview:()=>true, shouldOfferCardFace:false,
         modelSaveResult:{details:{expectedBinding:expected}}, captureSettingsSnapshot:()=>({}),
         showModelManagerToast:message=>warnings.push(message)});
     const save=section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
@@ -865,6 +900,7 @@ test('confirmed save in another family leaves the source intact and releases lin
     assert.equal(ctx.window.commitWardrobeTransfer('B','wrong-uid'),false);
     Object.assign(ctx,{restoreOnly:false,selectionGeneration:1,modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
         linkedTarget:'B',linkedUid:'uid-b',linkedSaveReceipt:null,saveContext:{characterName:'B'},isCurrentPreview:()=>true,
+        retry:null, currentReceipt:()=>ctx.linkedSaveReceipt, verifyTransferDestination:async()=>true,
         modelSaveResult:{details:{}},shouldOfferCardFace:false,loadCurrentCharacterModel:async()=>true,
         showStatus(){},showModelManagerToast(){},t:key=>key,captureSettingsSnapshot:()=>({})});
     const code = section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
@@ -1168,8 +1204,9 @@ test('losing the destination during source cleanup restores the exact source and
         t:key=>key, showStatus(){}, showModelManagerToast:message=>messages.push(message)});
     const save = section('const transferResult = {};', 'if (!restoreOnly) await window.refreshWardrobeBindings');
     Object.assign(ctx,{bindingOnly:true,modelFullySaved:true,restoreOnly:false,
+        retry:null, currentReceipt:()=>ctx.linkedSaveReceipt, verifyTransferDestination:async()=>true, isCurrentPreview:()=>true,
         linkedSaveReceipt:null,selectionGeneration:1,modelSaveResult:{status:'ok'}});
-    vm.runInNewContext('(function(){'+save+'})()',ctx);
+    await vm.runInNewContext('(async function(){'+save+'})()',ctx);
     assert.deepEqual(messages,['wardrobe.transferConflict']);
     assert.equal(ctx.window.hasUnsavedChanges,true);
     assert.equal(data.get('A'),before);
@@ -1781,7 +1818,8 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
                     pngtuber:{idle_image:'same.png',talking_image:name}
                 }}};
             },
-            loadCurrentCharacterModel:async binding=>{
+            loadCurrentCharacterModel:async (binding,uid)=>{
+                assert.equal(uid,'uid-b');
                 reads.push(binding.path);
                 if (!available && type==='live2d') {
                     ctx.live2dModel=null;
@@ -1794,10 +1832,28 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         };
         vm.runInNewContext(section('function pngtuberBindingKey(', 'function pngtuberAssetReady(')
             + section("savePositionBtn.addEventListener('click', async () => {",'// 情感配置伴生'),ctx);
-        // A successful PUT can be followed by a conflict in local storage.
+        // B was replaced after the first PUT, before its response arrived.
+        // Both storage revisions still match: the owner check alone must block the move.
+        server='first';
+        destination={_reserved:{character_uid:'new-b',avatar:avatar()}};
+        const originalSource=staged.data.get('A');
+        await save();
+        assert.deepEqual(writes,['first','record','notify']);
+        const url = type==='live2d' ? '/api/characters/current_live2d_model?catgirl_name=B' : '/api/characters';
+        assert.deepEqual(checks.splice(0),[[url,'no-store',undefined]]);
+        assert.equal(staged.data.get('A'),originalSource);
+        assert.equal(staged.data.get('B'),staged.prior);
+        assert.equal(notices.at(-1),'cloudsave.error.localCharacterChanged');
+        assert.equal(ctx.linkedSaveReceipt.transferComplete,false);
+        assert.equal(window.hasUnsavedChanges,true);
+        assert.deepEqual(reads,[]);
+        writes.length=0;
+        // A successful PUT can also be followed by a conflict in local storage.
+        destination={_reserved:{character_uid:'uid-b',avatar:avatar()}};
         staged.data.set('B','[]');
         await save();
-        assert.deepEqual(writes,['first','record','notify','transfer']);
+        assert.deepEqual(writes,['transfer']);
+        assert.deepEqual(checks.splice(0),[[url,'no-store',undefined]]);
         assert.equal(notices.at(-1),'wardrobe.transferConflict');
         assert.equal(ctx.linkedSaveReceipt.transferComplete,false);
         writes.length=0;
@@ -1871,6 +1927,7 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         ctx.currentModelInfo={name:'second'};
         ctx.live2dModel={scale:{}};
         ctx.vrmModelSelect.value='second';
+        destination={_reserved:{character_uid:'uid-b',get avatar(){return avatar();}}};
         ctx.userModelSelectionGeneration++;
         available=false;
         await save();
@@ -1887,8 +1944,7 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         server='second';
         await save();
         assert.deepEqual(reads,['first','first','second','second','second']);
-        const url = type==='live2d' ? '/api/characters/current_live2d_model?catgirl_name=B' : '/api/characters';
-        assert.deepEqual(checks,Array(type==='live2d'?9:8).fill([url,'no-store',undefined]));
+        assert.deepEqual(checks,Array(type==='live2d'?10:9).fill([url,'no-store',undefined]));
         assert.deepEqual(writes,[]);
         assert.equal(ctx.linkedUid,null);
         assert.equal(ctx.linkedSaveReceipt,null);
@@ -1902,11 +1958,13 @@ test('transfer preserves the source until a confirmed matching link and successf
     assert.equal(data.get('B'),prior);
     Object.assign(ctx, {restoreOnly:false,selectionGeneration:1,modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
         linkedTarget:'B',linkedUid:'uid-b',linkedSaveReceipt:null,saveContext:{characterName:'B',modelType:'live2d',modelKey:'catalog'}, isCurrentPreview:()=>true,
+        retry:null, currentReceipt:()=>ctx.linkedSaveReceipt, verifyTransferDestination:async()=>true,
         modelSaveResult:{details:{workshopEntry:'entry'}}, shouldOfferCardFace:true,markModelChangedForCardFacePrompt(){},
         showStatus(){}, showModelManagerToast:message=>notices.push(message), t:key=>key, captureSettingsSnapshot:()=>({}), currentModelInfo:{path:'entry'}});
     const notices=[];
     const code = section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
     const reload = async success => {
+        ctx.retry = ctx.linkedSaveReceipt;
         ctx.restoreOnly = ctx.linkedSaveReceipt?.transferComplete === true;
         ctx.loadCurrentCharacterModel = async () => success;
         await vm.runInNewContext('(async () => {' + code + '})()',ctx);
