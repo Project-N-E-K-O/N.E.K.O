@@ -452,7 +452,8 @@ export const useAgencyStore = defineStore('agency', () => {
   async function isGone(session: string, words: readonly BriefEntry[]): Promise<boolean> {
     const at = journal.value
     if (at?.session !== session) return false
-    await readOn(session)
+    // The list as well: where it went may not have been pushed yet.
+    await Promise.all([readOn(session), loadSessions()])
     if ([...rows.values()].some((row) => row.id !== session && row.commission?.id === words[0]?.commission)) return false
     const there = new Set(at.said().map((each) => each.id))
     return !words.some((each) => there.has(each.id))

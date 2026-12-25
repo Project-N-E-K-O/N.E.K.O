@@ -167,6 +167,13 @@ async def test_what_was_handed_over_with_each_end_can_be_had_as_long_as_its_file
     # What it handed over, asked for as such, is the last of it; and what never was is not made up.
     assert [item["name"] for item in (await host.commission_artifacts(commission.id))["items"]] == ["chart.png"]
     assert await host.commission_artifact_content(commission.id, "a0-0000000000000000") is None
+    # The same picture once more, from another place: it is had from where it is still.
+    (outputs / "again.png").write_bytes(drawn["map.png"])
+    made = await acollect_media_artifacts(text="", explicit_paths=[str(outputs / "again.png")], allowed_roots=[outputs])
+    await host.ledger.save_commission_full_result(commission.id, "x", artifacts=made.to_payload_list())
+    assert (await host.commission_artifact_content(commission.id, shown[0]["id"]))[2] == "again.png"
+    (outputs / "again.png").unlink()
+    assert (await host.commission_artifact_content(commission.id, shown[0]["id"]))[2] == "map.png"
     # Another picture where the first one was: that is not what was handed over then.
     Image.new("RGB", (8, 8), "green").save(outputs / "map.png")
     assert await host.commission_artifact_content(commission.id, shown[0]["id"]) is None

@@ -530,7 +530,7 @@ describe('what the user said', () => {
       expect(store.drafts.a).toBeUndefined()
       // Gone from here because another familiar has it now.
       vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 50 })
-      pushed.sessions({ sessions: [{ ...inHand('c-q'), id: 'b' }] })
+      vi.mocked(getSessions).mockResolvedValue(list(row('a', { rev: 41 }), { ...inHand('c-q'), id: 'b' }))
       vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
       await expect(store.takeBackWaiting('a', given)).rejects.toBe(lost)
       expect(store.drafts.a).toBeUndefined()

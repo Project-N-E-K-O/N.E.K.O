@@ -1838,10 +1838,11 @@ class NekoPowerHost:
             return [dict(item) for item in archive.artifacts if isinstance(item, dict)]
         return await self.ledger.get_commission_outbox_artifacts(commission_id)
 
-    async def _handed_over_before(self, commission_id: str, artifact_id: str) -> dict[str, Any] | None:
-        """Return what a commission handed over by that id with an end of its that is not its last one, as it was put on record then."""
+    async def _handed_over_before(self, commission_id: str, artifact_id: str) -> list[dict[str, Any]]:
+        """Return what a commission handed over by that id with any of its ends, as it was put on record then, the latest first."""
 
-        def work(conn: Any) -> dict[str, Any] | None:
+        def work(conn: Any) -> list[dict[str, Any]]:
+            found = []
             for (made,) in conn.execute(
                 "SELECT json_extract(payload, '$._made') FROM events WHERE commission_id = ? AND type = 'status' "
                 "AND json_valid(payload) AND json_extract(payload, '$._made') IS NOT NULL ORDER BY seq DESC",
@@ -1849,8 +1850,8 @@ class NekoPowerHost:
             ):
                 for at, item in enumerate(json.loads(made)):
                     if isinstance(item, dict) and self._artifact_id_for(at, item) == artifact_id:
-                        return item
-            return None
+                        found.append(item)
+            return found
 
         return await self.ledger.run(work)
 
@@ -2196,24 +2197,17 @@ class NekoPowerHost:
             return None
         archive = await self.ledger.get_commission_archive(commission_id)
         entries = await self._commission_artifact_entries(commission_id, archive)
-        matched: dict[str, Any] | None = None
-        for idx, entry in enumerate(entries):
-            if self._artifact_id_for(idx, entry) == artifact_id:
-                matched = entry
-                break
-        else:
-            # The journal shows it with the end it came with, whatever was handed over since.
-            matched = await self._handed_over_before(commission_id, artifact_id)
-        if matched is None:
-            return None
-        allowed_roots = await self._commission_artifact_roots(commission)
-        loaded = await aread_validated_media_artifact(matched, allowed_roots=allowed_roots)
-        if loaded is None:
-            return None
-        data, artifact = loaded
-        if artifact.mime not in SUPPORTED_MEDIA_MIMES:
-            return None
-        return data, artifact.mime, artifact.filename
+        matched = [entry for idx, entry in enumerate(entries) if self._artifact_id_for(idx, entry) == artifact_id]
+        # The journal shows it with the end it came with, whatever was handed over since. The same picture
+        # may have been handed over twice from two places: whichever is there still will do.
+        matched += await self._handed_over_before(commission_id, artifact_id)
+        allowed_roots = await self._commission_artifact_roots(commission) if matched else []
+        for entry in matched:
+            loaded = await aread_validated_media_artifact(entry, allowed_roots=allowed_roots)
+            if loaded is not None and loaded[1].mime in SUPPORTED_MEDIA_MIMES:
+                data, artifact = loaded
+                return data, artifact.mime, artifact.filename
+        return None
 
     async def mcp_tools(self) -> dict[str, Any]:
         """Return the MCP tools there are by server, with how each server is set, for a page that shows them.

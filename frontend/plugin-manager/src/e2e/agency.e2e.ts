@@ -1410,9 +1410,12 @@ for (const [run, told] of [[12, true], [9, false]] as const) {
     // Heard of so late that it is at its second run by then.
     stands({ state: 'working', commission: { ...row.commission, id: 'c-late', status: 'working', run: 12 } })
     await expect(page.getByTestId('composer-stop')).toBeEnabled()
+    const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/take-back'))
     answer()
-    await expect.poll(() => asked).toEqual([{ run }])
-    await page.evaluate(() => new Promise(requestAnimationFrame))
+    await failed
+    expect(asked).toEqual([{ run }])
+    // The page has it by then, and has drawn what comes of it.
+    await page.evaluate(() => new Promise((done) => setTimeout(() => requestAnimationFrame(done), 50)))
     await expect(page.locator('.session__draft.is-bad')).toHaveCount(told ? 1 : 0)
   })
 }
