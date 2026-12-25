@@ -22,6 +22,11 @@ const messages: KindsMessages = {
     windowHours: '{count} 時間', windowDays: '{count} 日', noQuota: 'この種類は残量を知らせません', unknown: '未確認', signedIn: 'ログイン中', unread: 'アカウントを読み込めませんでした',
     inHours: '{count} 時間後', inDays: '{count} 日後',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: '残り {share}', week: '{name}は今週あと {left} です', plain: '{name}はあと {left} です', out: '{name}は使い切りました', back: '{said}。{when}に満タンに戻ります',
+    full: '{when}に戻る', stops: '使い切ると、作業は途中で止まります。アカウントが勝手に切り替わることはありません',
+  },
   her: {
     house: '迷ったら、うちの子がいいよ。何でも少しずつできるから',
     account: '{busy}は{who}が使用中。{free}にしよう', accountPlain: '使用中のがあるよ。今回は、空いてるのにしよう', first: '最初の',

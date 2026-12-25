@@ -22,6 +22,11 @@ const messages: KindsMessages = {
     windowHours: '{count} h', windowDays: '{count} d', noQuota: 'This kind does not say what is left', unknown: 'Not checked', signedIn: 'Signed in', unread: 'The accounts could not be read',
     inHours: 'in {count} h', inDays: 'in {count} d',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: '{share} left', week: '{name} has only {left} left this week', plain: '{name} has only {left} left', out: '{name} is used up', back: '{said}, full again {when}',
+    full: 'back {when}', stops: 'Once it is used up, work stops where it is. The account is never changed for you',
+  },
   her: {
     house: 'Not sure? Take the in-house one. It can do a bit of everything',
     account: '{who} is using {busy}. Take {free} this time', accountPlain: 'One account is busy. Take a free one this time', first: 'the first one',

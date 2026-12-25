@@ -22,6 +22,11 @@ const messages: KindsMessages = {
     windowHours: '{count} ч', windowDays: '{count} д', noQuota: 'Этот вид не сообщает остаток', unknown: 'Не проверен', signedIn: 'Вход выполнен', unread: 'Не удалось прочитать аккаунты',
     inHours: 'через {count} ч', inDays: 'через {count} д',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: 'осталось {share}', week: '{name}: на этой неделе осталось {left}', plain: '{name}: осталось {left}', out: '{name}: лимит закончился', back: '{said}, восстановится {when}',
+    full: '{when}', stops: 'Когда лимит закончится, работа остановится на полпути. Аккаунт сам не сменится',
+  },
   her: {
     house: 'Не знаете, кого взять? Берите домашнего. Он умеет всего понемногу',
     account: '{busy}: сейчас занят, там {who}. Возьмите {free}', accountPlain: 'Один аккаунт занят. Возьмите свободный', first: 'первый',

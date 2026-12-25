@@ -22,6 +22,11 @@ const messages: KindsMessages = {
     windowHours: '{count}시간', windowDays: '{count}일', noQuota: '이 종류는 남은 양을 알려 주지 않아요', unknown: '확인 안 함', signedIn: '로그인됨', unread: '계정을 읽지 못했어요',
     inHours: '{count}시간 뒤', inDays: '{count}일 뒤',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: '{share} 남음', week: '{name}: 이번 주에 {left}만 남았어요', plain: '{name}: 한도가 {left}만 남았어요', out: '{name}: 한도를 다 썼어요', back: '{said}. {when} 다시 채워져요',
+    full: '{when} 채워짐', stops: '다 쓰면 하던 일이 그 자리에서 멈춰요. 계정이 저절로 바뀌지는 않아요',
+  },
   her: {
     house: '잘 모르겠으면 우리 집 아이로 해요. 뭐든 조금씩 할 줄 알아요',
     account: '{busy} 계정은 {who} 쪽에서 쓰고 있어요. 이번엔 {free} 계정으로 해요', accountPlain: '바쁜 계정이 있어요. 이번엔 비어 있는 걸로 해요', first: '원래',

@@ -22,6 +22,11 @@ const messages = {
     windowHours: '{count} 小时', windowDays: '{count} 天', noQuota: '这一种不报额度', unknown: '没查过', signedIn: '登录着', unread: '账号没读出来',
     inHours: '{count} 小时后', inDays: '{count} 天后',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: '还剩 {share}', week: '{name}这一周只剩 {left}', plain: '{name}的额度只剩 {left}', out: '{name}的额度用完了', back: '{said}，{when}回满',
+    full: '{when}回满', stops: '用完了它会停在半路，不会自己换号',
+  },
   her: {
     house: '拿不准就选家里的，它什么都会一点',
     account: '{busy}有{who}在用，这次用{free}吧', accountPlain: '有账号正忙着，这次用闲着的吧', first: '原来那个',

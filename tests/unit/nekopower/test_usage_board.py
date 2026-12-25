@@ -65,7 +65,7 @@ async def _written(host: Any) -> None:
         await asyncio.gather(*host.task_agents._starting)
 
 
-def _board(ledger: Any, **more: Any) -> UsageBoard:
+def _board(ledger: Any, *, left: dict[tuple[str, str], Any] | None = None, **more: Any) -> UsageBoard:
     async def model_of_commission(_cid: str) -> dict[str, Any]:
         return {"model": "m", "base_url": "http://models.test/v1"}
 
@@ -75,8 +75,12 @@ def _board(ledger: Any, **more: Any) -> UsageBoard:
     async def describe_window(_url: Any, _model: Any) -> dict[str, Any]:
         return {"window": 200_000, "compact_at": 170_000}
 
+    async def left_of(runtime: str, account: str) -> Any:
+        return (left or {}).get((runtime, account))
+
     host = SimpleNamespace(
         ledger=ledger,
+        accounts=SimpleNamespace(left=left_of),
         task_agents=SimpleNamespace(model_of_commission=model_of_commission, usage_view=usage_view),
         model_capabilities=SimpleNamespace(describe_window=describe_window),
         **more,
@@ -430,6 +434,22 @@ async def test_a_kind_that_says_only_how_full_its_context_is_has_that_number_and
     assert await _board(ledger).context_parts("s-c") == {"parts": None, "estimated": False}
     week = await _board(ledger).overview()
     assert week["kinds"] == [] and week["total"]["requests"] == 0 and (await _board(ledger).requests())["requests"] == []
+
+
+async def test_what_is_left_of_the_account_a_session_works_with_is_told_with_it(ledger):
+    await _put(
+        ledger, sessions=[
+            {"id": "s-work", "runtime": "codex", "account": "acc_1"}, {"id": "s-own", "runtime": "codex"},
+            {"id": "s-new", "wanted_runtime": "codex"}, {"id": "s-other", "runtime": "claude-code", "account": "acc_1"},
+        ],
+    )
+    quota = {"read_at": NOW - 60, "pools": [{"id": "p", "label": None, "state": "available", "meters": []}]}
+    work, own = ({"id": each, "name": name, "quota": quota} for each, name in (("acc_1", "work"), ("own", "")))
+    board = _board(ledger, left={("codex", "acc_1"): work, ("codex", "own"): own})
+    told = {each: (await board.meter(each))["allowance"] for each in ("s-work", "s-own", "s-new", "s-other")}
+    assert told["s-work"] == {"commission": None, "own": work, "daily": None}
+    # One begun before accounts were kept works with the user's own sign-in; one that never ran may get any.
+    assert told["s-own"]["own"] == own and told["s-new"] is None and told["s-other"] is None
 
 
 async def test_a_kind_that_has_said_nothing_yet_has_no_numbers_at_all(ledger):

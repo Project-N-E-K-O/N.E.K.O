@@ -43,6 +43,7 @@
             <GaugeRow v-if="meter.allowance.commission.limit" :label="t('board.thisTask')" :value="amountWords(meter.allowance.commission.used, locale)" :beside="` / ${amountWords(meter.allowance.commission.limit, locale)}`" :share="shareOf(meter.allowance.commission.used, meter.allowance.commission.limit)" />
             <p v-else class="cards__plain"><span>{{ t('board.thisTask') }}</span><strong>{{ amountWords(meter.allowance.commission.used, locale) }}</strong></p>
           </template>
+          <OwnGauges v-else-if="meter?.allowance?.own" :own="meter.allowance.own" />
           <DailyGauge v-if="meter?.allowance?.daily" :daily="meter.allowance.daily" />
         </div>
         <button type="button" class="cards__all" data-testid="board-usage-all" @click="emit('usage')">{{ t('board.toUsage') }}</button>
@@ -62,6 +63,7 @@ import DailyGauge from './DailyGauge.vue'
 import FileLines from './FileLines.vue'
 import GaugeRow from './GaugeRow.vue'
 import MadeList from './MadeList.vue'
+import OwnGauges from './OwnGauges.vue'
 import QuietPart from './QuietPart.vue'
 import StepList from './StepList.vue'
 import FamiliarBadge from '../components/FamiliarBadge.vue'
@@ -75,6 +77,7 @@ import type { SessionRow } from '../journal/types'
 import { kindOf } from '../kinds'
 import { poseOf, statusOf } from '../sessions/status'
 import { useAgencyStore } from '../store'
+import { isNearly, leftIn, tightest } from '../summon/accounts'
 import { useNow } from '../useNow'
 import { useWords } from '../words'
 
@@ -120,7 +123,9 @@ const helping = computed<{ said: string; tone: 'plain' | 'warn' }>(() => {
 })
 /** The number that stands under the input too; where the day is what runs out, that one. */
 const using = computed<{ said: string; tone: 'plain' | 'warn' } | null>(() => {
-  const { commission: task, daily } = props.meter?.allowance ?? {}
+  const { commission: task, own, daily } = props.meter?.allowance ?? {}
+  const least = !task && own ? tightest(own) : null
+  if (least) return { said: t('kinds.low.left', { share: shareWords(leftIn(least) / 100, locale.value) }), tone: isNearly(least) ? 'warn' : 'plain' }
   const today = daily ? standingOf(daily, now.value) : null
   if (!task && !today) return null
   const share = task?.limit ? Math.min(1, shareOf(task.used, task.limit)) : 0

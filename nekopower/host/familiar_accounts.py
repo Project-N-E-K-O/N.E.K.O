@@ -148,6 +148,14 @@ class FamiliarAccounts:
             return {"id": account_id, "name": "", **({"gone": True} if exc.code == "no_account" else {})}
         return {"id": account_id, "name": account.shown_name}
 
+    async def left(self, runtime: str, account_id: str) -> dict[str, Any] | None:
+        """``{"id", "name", "quota"}`` of an account, as its agent last told it; None where nothing is known of what is left of it."""
+        try:
+            account = await self.of(runtime).account(runtime, account_id)
+        except (LookupError, AccountRefused):
+            return None
+        return {"id": account.id, "name": account.shown_name, "quota": account.quota} if account.quota else None
+
     async def view(self, runtime: str, account: Any, *, outside: bool = True) -> dict[str, Any]:
         """An account as a page gets it, with the sessions that work with it (not those put away; without ``outside``, none of another program)."""
         using = await self._ledger.run(lambda conn: _using(conn, runtime, account.id, _LOOKED_AT, outside=outside))

@@ -22,6 +22,11 @@ const messages: KindsMessages = {
     windowHours: '{count} h', windowDays: '{count} d', noQuota: 'Este tipo no dice cuánto queda', unknown: 'Sin comprobar', signedIn: 'Sesión iniciada', unread: 'No se pudieron leer las cuentas',
     inHours: 'en {count} h', inDays: 'en {count} d',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: 'queda {share}', week: 'A {name} solo le queda {left} esta semana', plain: 'A {name} solo le queda {left}', out: '{name} está agotada', back: '{said}, vuelve completa {when}',
+    full: 'vuelve {when}', stops: 'Cuando se agota, el trabajo se detiene donde esté. La cuenta nunca se cambia sola',
+  },
   her: {
     house: '¿Dudas? Elige el de casa. Sabe hacer un poco de todo',
     account: '{who} está usando {busy}. Esta vez usa {free}', accountPlain: 'Hay una cuenta ocupada. Usa una libre esta vez', first: 'la primera',

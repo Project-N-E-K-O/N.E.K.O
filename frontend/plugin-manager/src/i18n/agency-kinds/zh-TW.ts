@@ -22,6 +22,11 @@ const messages: KindsMessages = {
     windowHours: '{count} 小時', windowDays: '{count} 天', noQuota: '這一種不報額度', unknown: '沒查過', signedIn: '登入中', unread: '帳號沒讀出來',
     inHours: '{count} 小時後', inDays: '{count} 天後',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: '還剩 {share}', week: '{name}這一週只剩 {left}', plain: '{name}的額度只剩 {left}', out: '{name}的額度用完了', back: '{said}，{when}回滿',
+    full: '{when}回滿', stops: '用完了它會停在半路，不會自己換號',
+  },
   her: {
     house: '拿不準就選家裡的，它什麼都會一點',
     account: '{busy}有{who}在用，這次用{free}吧', accountPlain: '有帳號正忙著，這次用閒著的吧', first: '原來那個',
