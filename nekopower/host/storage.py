@@ -72,9 +72,7 @@ from nekopower.host.handed_paths import (
     HandedPaths,
     HandedRecord,
     HandedSeen,
-    file_id,
     is_handed,
-    parts_of,
     read_handed_paths,
 )
 from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
@@ -508,14 +506,15 @@ def remove_dir_safely(
     return (not still_there and not failed), freed
 
 
-def _each_handed(directory: Path, handed: Handed) -> Iterable[tuple[tuple[str, ...], Path, int]]:
+def _each_handed(directory: Path, handed: Handed) -> Iterable[tuple[Any, tuple[str, ...], Path, int]]:
     """Blocking: yield the files handed over that are in a directory still, each as ``handed`` has it, with its path and size.
 
     The rest of the directory is not gone through. One file that is on record
-    by two spellings of its name is yielded once.
+    by two spellings of its one name is yielded once. A file that has several
+    names (hard links) is yielded by each: they are taken away one by one.
     """
-    known: set[tuple[Any, ...]] = set()
-    for parts in handed.values():
+    known: set[tuple[int, int]] = set()
+    for called, parts in handed.items():
         path = directory.joinpath(*parts)
         if ".." in parts:
             # None is on record so: it would lead out of a directory that is taken away with the last file in it.
@@ -526,17 +525,16 @@ def _each_handed(directory: Path, handed: Handed) -> Iterable[tuple[tuple[str, .
             st = os.lstat(_fs(path))
         except OSError:
             continue
-        # (By its name as well: hard links to one file are two of them.)
-        itself = (st.st_dev, st.st_ino, parts_of(parts))
-        if stat.S_ISREG(st.st_mode) and itself not in known:
-            if st.st_ino:
-                known.add(itself)
-            yield parts, path, int(st.st_size)
+        if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) in known:
+            continue
+        if st.st_ino and st.st_nlink == 1:
+            known.add((st.st_dev, st.st_ino))
+        yield called, parts, path, int(st.st_size)
 
 
 def handed_there(directory: Path, handed: Handed) -> tuple[int, int]:
     """Blocking: return how many of the files handed over are in a directory still, and their size."""
-    sizes = [size for _parts, _path, size in _each_handed(directory, handed)]
+    sizes = [size for *_which, size in _each_handed(directory, handed)]
     return len(sizes), sum(sizes)
 
 
@@ -560,13 +558,16 @@ def remove_handed(
     if safety != "ok":
         raise ValueError("unsafe_path")
     removed = left = freed = 0
-    for parts, path, size in list(_each_handed(directory, handed)):
+    for _called, parts, path, size in list(_each_handed(directory, handed)):
         with op_lock if op_lock is not None else contextlib.nullcontext():
             if should_abort is not None and should_abort():
                 left += 1
                 continue
             try:
                 os.unlink(_fs(path))
+            except FileNotFoundError:
+                # It went meanwhile, or by another spelling of its name just now.
+                continue
             except OSError:
                 _clear_readonly(_fs(path))
                 try:
@@ -1725,8 +1726,8 @@ class StorageManager:
             def count_handed(directory: Path) -> None:
                 # (However little time is left to measure the rest: it takes a look at each of them, and no more.)
                 handed_files.extend(
-                    {"id": file_id(directory, parts), "name": path.name, "bytes": size}
-                    for parts, path, size in _each_handed(directory, handed.surely_under(directory))
+                    {"id": called, "name": path.name, "bytes": size}
+                    for called, _parts, path, size in _each_handed(directory, handed.surely_under(directory))
                 )
 
             ta_other_bytes = 0
@@ -3260,11 +3261,10 @@ class StorageManager:
             await self._space_keeper.clean_inactive_outputs_now(handed_files=record, done=done)
             await self._clean_handed_in_work_dirs(record, done)
             # What the user was told would go and is there still, for whatever reason: also where its session is at work again.
-            left = 0
-            for directory in await record.told_of():
-                goes, _others = await record.chosen(directory)
-                left += (await asyncio.to_thread(handed_there, directory, goes))[0]
-            done["skipped"] = left
+            left = await record.left()
+            done["skipped"] = await asyncio.to_thread(
+                lambda: sum(handed_there(directory, handed_here)[0] for directory, handed_here in left.items())
+            )
         except (OSError, sqlite3.Error):
             if not done["cleaned"]:
                 raise

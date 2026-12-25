@@ -218,6 +218,24 @@ async def test_one_whose_session_is_at_work_again_is_said_to_be_left(world, plac
     assert await world.seen(done) == PDF
 
 
+async def test_a_file_that_was_left_where_the_data_folder_was_is_not_said_to_be_left_over(world, tmp_path):
+    session, done = await world.worked("a.pdf", outputs__a_pdf=PDF)
+    # The same session, by the record: its directory was in another data folder before, and what is there is still there.
+    old = tmp_path / "old" / Path(done.session_dir).relative_to(world.host.paths.root()) / "outputs"
+    old.mkdir(parents=True)
+    (old / "a.pdf").write_bytes(PDF)
+    before, _ = await world.host.ledger.create(
+        lanlan_name="Lan", title="t", dispatch_text="t", source="dispatch", route="task_agent",
+        workdir=str(old), session_dir=str(old.parent), session_id=session.id,
+    )
+    await world.host.ledger.transition(before.id, "working")
+    await world.end(before, old.parent, old, "a.pdf")
+    seen = await world.counted()
+    assert seen["count"] == 1
+    assert await world.clean_handed(seen) == {"cleaned": 1, "freed_bytes": len(PDF), "skipped": 0, "newer": 0}
+    assert (old / "a.pdf").exists()
+
+
 async def test_one_that_was_handed_over_again_since_it_was_counted_stays(world):
     # In a working directory, as the outputs are in the test below.
     _session, done = await world.worked("a.pdf", workdir=world.host.paths.ad_hoc_work_dir("c0ffee", "t", created_at=world.now), work__a_pdf=PDF)
@@ -298,7 +316,7 @@ async def test_what_is_gone_is_told_where_the_rest_could_not_be_gone_through(wor
     await world.worked("e.pdf", outputs__e_pdf=PDF)
     seen = await world.counted()
     with monkeypatch.context() as only_here:
-        only_here.setattr(HandedRecord, "told_of", unreadable)
+        only_here.setattr(HandedRecord, "left", unreadable)
         only_here.setattr(world.host.storage, "_clean_handed_in_work_dirs", nothing_to_do)
         assert await world.clean_handed(seen) == {"cleaned": 1, "freed_bytes": len(PDF), "skipped": 1, "newer": 0}
     # or where it is among the first that something does.
@@ -464,8 +482,8 @@ def test_what_goes_lies_at_the_very_path_on_record():
     # (The data folder was set to a new place, and the old one is left where it was.)
     record = HandedPaths([*made_alike, f"/data/old/{place}/c.pdf", str(NEW / place / "d.pdf")])
     assert set(record.under(NEW / place)) == {("a.pdf",), ("b.pdf",), ("c.pdf",), ("d.pdf",)}
-    assert set(record.surely_under(NEW / place)) == {("d.pdf",)}
-    assert set(record.surely_under(Path("/data/old") / place)) == {("c.pdf",)}
+    assert set(record.surely_under(NEW / place).values()) == {("d.pdf",)}
+    assert set(record.surely_under(Path("/data/old") / place).values()) == {("c.pdf",)}
 
 
 def test_two_hard_links_to_one_file_are_two_files_that_were_handed_over(tmp_path):
@@ -480,11 +498,26 @@ def test_two_hard_links_to_one_file_are_two_files_that_were_handed_over(tmp_path
     assert remove_handed(outputs, tmp_path, both)[:2] == (2, 0) and not outputs.exists()
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="the two names are one there")
+def test_also_where_their_names_look_the_same(tmp_path):
+    outputs = tmp_path / "task_agents" / "projects" / "p" / "sessions" / "s1" / "outputs"
+    outputs.mkdir(parents=True)
+    names = [outputs / "\u00e9.pdf", outputs / "e\u0301.pdf"]
+    names[0].write_bytes(b"1")
+    try:
+        os.link(*names)
+    except OSError:
+        pytest.skip("links cannot be made here")
+    both = HandedPaths(map(str, names)).surely_under(outputs)
+    assert storage.handed_there(outputs, both)[0] == 2
+    assert remove_handed(outputs, tmp_path, both)[:2] == (2, 0) and not outputs.exists()
+
+
 @pytest.mark.skipif(sys.platform == "darwin", reason="the two names are one directory there")
 def test_a_directory_that_is_called_the_same_in_other_signs_is_another():
     ours, other = (NEW / f"task_agents/projects/{name}/work" for name in ("caf\u00e9", "cafe\u0301"))
     record = HandedPaths([str(ours / "report.pdf")])
-    assert set(record.surely_under(ours)) == {("report.pdf",)} and not record.surely_under(other)
+    assert set(record.surely_under(ours).values()) == {("report.pdf",)} and not record.surely_under(other)
     assert record.under(ours) == record.under(other)
 
 
@@ -541,7 +574,7 @@ async def test_they_can_be_cleaned_where_the_data_folder_is_reached_by_a_link(wo
         pytest.skip("links cannot be made here")
     outputs = link / Path(done.session_dir).relative_to(world.host.paths.root()) / "outputs"
     record = await handed_paths.read_handed_paths(world.host.ledger)
-    assert set(record.under(outputs)) == set(record.surely_under(outputs)) == {("a.pdf",)}
+    assert set(record.under(outputs)) == set(record.surely_under(outputs).values()) == {("a.pdf",)}
 
 
 async def test_what_went_is_counted_as_it_goes(world, monkeypatch):

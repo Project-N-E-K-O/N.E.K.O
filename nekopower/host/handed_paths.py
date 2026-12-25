@@ -42,8 +42,9 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any
 
-# What of one directory was handed over: the parts of each path in it, by how they are compared (``parts_of``).
-Handed = Mapping[tuple[str, ...], tuple[str, ...]]
+# What of one directory was handed over: the parts of each path in it as they are on record. By how they are compared
+# (``parts_of``) where it is told what stays, and by what each file is called (``file_id``) where it is told what goes.
+Handed = Mapping[Any, tuple[str, ...]]
 NOTHING_HANDED: Handed = {}
 
 # Where two names that differ in capitals alone are one file.
@@ -82,19 +83,28 @@ def _place_of(parts: tuple[str, ...]) -> tuple[str, ...]:
     return parts
 
 
+def file_id(path: str) -> str:
+    """Return what a page calls a file that was handed over: it goes by the path on record alone, and does not say it."""
+    return hashlib.sha256(path.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+
+
 class HandedPaths:
     """The files that were handed over, by the directories they may lie in. ``upto`` is how far the record was read."""
 
     def __init__(self, paths: Iterable[str] = (), upto: int = 0) -> None:
         self.upto = upto
-        # By the place of a directory: the directory as it is on record, and what is in it, to compare and as it is written.
-        self._under: defaultdict[tuple[str, ...], list[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]]]
-        self._under = defaultdict(list)
-        for path in sorted(set(paths)):
-            written = PurePath(path).parts
-            parts = parts_of(written)
+        self.paths = sorted(set(paths))
+        # By the place of a directory: a path on record that leads through one like it, and how many of its parts lead there.
+        self._under: defaultdict[tuple[str, ...], list[tuple[str, int]]] = defaultdict(list)
+        for path in self.paths:
+            parts = parts_of(PurePath(path).parts)
             for upto_here in range(1, len(parts)):
-                self._under[_place_of(parts[:upto_here])].append((written[:upto_here], parts[upto_here:], written[upto_here:]))
+                self._under[_place_of(parts[:upto_here])].append((path, upto_here))
+
+    def _through(self, directory: Path) -> list[tuple[str, tuple[str, ...], tuple[str, ...]]]:
+        """Return the paths that lead through a directory like this one, each with the directory it has there and what comes after."""
+        listed = self._under.get(_place_of(parts_of(directory.parts)), ())
+        return [(path, PurePath(path).parts[:at], PurePath(path).parts[at:]) for path, at in listed]
 
     def under(self, directory: Path) -> Handed:
         """Return what was handed over that lies in a directory, or did before the data folder was moved: what stays when it is cleaned.
@@ -102,10 +112,10 @@ class HandedPaths:
         In doubt a file is one of them. It may lie by another name of the
         data folder than the one it is on record with (a link to it).
         """
-        return {parts: written for _at, parts, written in self._under.get(_place_of(parts_of(directory.parts)), ())}
+        return {parts_of(written): written for _path, _at, written in self._through(directory)}
 
     def surely_under(self, directory: Path) -> Handed:
-        """Return those that lie in this very directory: what goes when the user is done with what was handed over. Blocking.
+        """Return those that lie in this very directory, by ``file_id``: what goes when the user is done with what was handed over. Blocking.
 
         By the path on record alone, that is the one without a link on the
         way. A task agent may make a directory in its own that is called like
@@ -113,26 +123,11 @@ class HandedPaths:
         place with the old one left as it was, and two files whose names are
         written differently may be two.
         """
-        listed = self._under.get(_place_of(parts_of(directory.parts)), ())
-        if not listed:
+        through = self._through(directory)
+        if not through:
             return NOTHING_HANDED
         itself = {_as_named(directory.parts), _as_named(directory.resolve().parts)}
-        return {written: written for at, _parts, written in listed if _as_named(at) in itself}
-
-    def directories_of(self, ids: frozenset[str]) -> set[Path]:
-        """Return the directories the host keeps files in that hold files of these ids (``file_id``), as they are on record."""
-        return {
-            Path(*at)
-            for listed in self._under.values()
-            for at, parts, written in listed
-            if len(_place_of(parts_of(at))) < len(at) and file_id(Path(*at), written) in ids
-        }
-
-
-def file_id(directory: Path, written: tuple[str, ...]) -> str:
-    """Return what a page calls a file that was handed over: the same each time, and no path."""
-    place = _as_named(directory.parts)[-len(_place_of(parts_of(directory.parts))) :]
-    return hashlib.sha256("\0".join((*place, *written)).encode("utf-8", "surrogatepass")).hexdigest()[:24]
+        return {file_id(path): written for path, at, written in through if _as_named(at) in itself}
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,10 +198,18 @@ class HandedRecord:
             found |= {**everything.under(each), **since.under(each)}
         return found
 
-    async def told_of(self) -> set[Path]:
-        """Return the directories the files lie in that the user was told of, by the path on record."""
-        everything, seen = await self.all(), self._seen
-        return set() if seen is None else await asyncio.to_thread(everything.directories_of, seen.ids)
+    async def left(self) -> dict[Path, Handed]:
+        """Return the files the user was told of by the directories they lie in, but for those handed over again since: to see which are there still."""
+        seen = self._seen
+        if self._ledger is None or seen is None:
+            return {}
+        since = await read_handed_paths(self._ledger, after=seen.upto)
+        again = {parts_of(PurePath(path).parts) for path in since.paths}
+        found: defaultdict[Path, dict[str, tuple[str, ...]]] = defaultdict(dict)
+        for path in (await self.all()).paths:
+            if file_id(path) in seen.ids and parts_of(PurePath(path).parts) not in again:
+                found[Path(path).parent][file_id(path)] = (PurePath(path).name,)
+        return dict(found)
 
     async def chosen(self, directory: Path) -> tuple[Handed, Handed]:
         """Return the files in a directory that go, being those the user was told of (``seen``), and the others that were handed over.
@@ -217,11 +220,13 @@ class HandedRecord:
         everything = await asyncio.to_thread((await self.all()).surely_under, directory)
         if self._ledger is None or self._seen is None:
             return NOTHING_HANDED, everything
-        since = (await read_handed_paths(self._ledger, after=self._seen.upto)).under(directory)
+        since = await read_handed_paths(self._ledger, after=self._seen.upto)
+        again = since.under(directory)
         goes = {
-            parts: written
-            for parts, written in everything.items()
-            if file_id(directory, written) in self._seen.ids and parts_of(written) not in since
+            called: written
+            for called, written in everything.items()
+            if called in self._seen.ids and parts_of(written) not in again
         }
         # (Together with what came since the round began, which is not in ``everything``.)
-        return goes, {**{parts: written for parts, written in everything.items() if parts not in goes}, **since}
+        others = {called: written for called, written in everything.items() if called not in goes}
+        return goes, {**others, **await asyncio.to_thread(since.surely_under, directory)}
