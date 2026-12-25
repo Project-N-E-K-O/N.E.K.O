@@ -1337,8 +1337,7 @@ test('what is said to one at work says so under itself until it is heard, and go
   await expect(field(page)).toHaveValue('')
   await expect(lines).toHaveCount(1)
   // It heard it: that is told, and there is nothing to press any more.
-  const { unheard: _heard, ...now } = first as Record<string, unknown>
-  write(now)
+  write({ ...first, unheard: undefined })
   await expect(lines).toHaveCount(0)
   await expect(scroller(page).getByText('先称米和面')).toHaveCount(1)
   // A page that is opened now never hears of what was taken back.
