@@ -151,3 +151,24 @@ test('ordinary saves of new models do not require a model-only link', async () =
     ctx.switching = true;
     assert.equal(await ctx.window.wardrobeCanSave('live3d'), null);
 });
+
+test('cancelled MMD selection cannot clear a newer preview or disable its save button', async () => {
+    const start = source.indexOf('const switchGeneration = modelDisplaySwitchGeneration;', source.indexOf('async function handleSelectedVrmModel('));
+    const code = source.slice(start, source.indexOf('                } else {', start));
+    for (const type of ['live2d', 'pngtuber', 'live3d']) {
+        let finish;
+        const ctx = {modelDisplaySwitchGeneration: 1, mmdModelLoadGeneration: 1,
+            mmdModelSelect: {}, e: {}, isSuppressedModelManagerChangeEvent: () => true,
+            dispatchModelManagerChange: () => new Promise(resolve => {finish = resolve;}),
+            currentModelType: 'live3d', currentLive3dSubType: 'mmd', isCurrentSelection: () => true,
+            savePositionBtn: {disabled: false}};
+        const result = vm.runInNewContext('(async () => {' + code + '})()', ctx);
+        ctx.currentModelType = type;
+        ctx.modelDisplaySwitchGeneration++;
+        ctx.currentModelInfo = {name: 'new'};
+        finish(false);
+        assert.equal(await result, false);
+        assert.equal(ctx.currentModelInfo.name, 'new');
+        assert.equal(ctx.savePositionBtn.disabled, false);
+    }
+});

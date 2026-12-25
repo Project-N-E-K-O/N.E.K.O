@@ -3858,10 +3858,17 @@ document.addEventListener('DOMContentLoaded', async () => {
                         mmdModelSelect.value = mmdPath;
                     }
                     // 触发 MMD 模型选择的 change 事件来加载模型
-                    const loaded = await dispatchModelManagerChange(mmdModelSelect, {
+                    const switchGeneration = modelDisplaySwitchGeneration;
+                    const pendingMmd = dispatchModelManagerChange(mmdModelSelect, {
                         suppress: isSuppressedModelManagerChangeEvent(e), waitForLoad: true
                     });
-                    if (!isCurrentSelection()) return false;
+                    // Dispatch starts the inner job synchronously. A superseded job returns
+                    // undefined; only a failure of this exact selection may clear shared state.
+                    const loadGeneration = mmdModelLoadGeneration;
+                    const loaded = await pendingMmd;
+                    if (!isCurrentSelection() || currentModelType !== 'live3d' || currentLive3dSubType !== 'mmd'
+                        || switchGeneration !== modelDisplaySwitchGeneration || loadGeneration !== mmdModelLoadGeneration
+                        || loaded === undefined) return false;
                     if (!loaded) {
                         vrmModelSelect.value = '';
                         mmdModelSelect.value = '';
@@ -5211,7 +5218,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                         });
                     }
                     showStatusForMMDLoadingSession(mmdCanvas, loadingSessionId, t('mmd.managerInitFailed', 'MMD管理器初始化失败'), 3000);
-                    return;
+                    return false;
                 }
 
                 showStatusForMMDLoadingSession(mmdCanvas, loadingSessionId, t('mmd.modelLoading', '正在加载MMD模型...'), 0);
@@ -5331,6 +5338,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     t('mmd.modelLoadFailed', 'MMD模型加载失败: {{error}}', { error: error.message }),
                     3000
                 );
+                return false;
             }
         }
     }
@@ -6757,11 +6765,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     savePositionBtn.addEventListener('click', async () => {
-        if (savingInProgress || characterLoading || vrmSelectionLoads.size) return;
+        if (savingInProgress || characterLoading || (currentModelType === 'live3d' && vrmSelectionLoads.size)) return;
         if (window.wardrobeCanSave) {
             const allowed = await window.wardrobeCanSave(currentModelType);
             if (allowed == null) showStatus(t('live2d.pleaseSelectModel', '请先选择模型'), 2000);
-            if (allowed !== true || savingInProgress || characterLoading || vrmSelectionLoads.size) return;
+            if (allowed !== true || savingInProgress || characterLoading || (currentModelType === 'live3d' && vrmSelectionLoads.size)) return;
         }
         if(currentModelType === 'pngtuber' && !optionalPNGTuberSelectionReadyToSave()) {
             showStatus(t('live2d.pngtuberDownload.saveBlocked','请先下载并选中模型，等待加载完成后再保存设置。'),3000);
@@ -8984,7 +8992,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     };
     window.addEventListener('wardrobe:error', event => showModelManagerToast(event.detail, 2600, 'error'));
-    window.wardrobeSaving = () => savingInProgress || characterLoading || vrmSelectionLoads.size > 0;
+    window.wardrobeSaving = () => savingInProgress || characterLoading || (currentModelType === 'live3d' && vrmSelectionLoads.size > 0);
     window.previewWardrobeCharacter = async function (name, keepPreview = false) {
         if (savingInProgress || characterLoading) return false;
         if (keepPreview && name === window._modelManagerCharacterName) {
