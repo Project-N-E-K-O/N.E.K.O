@@ -1857,8 +1857,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     let wardrobeInitialLayout = null;
     let linkedTarget = null;
     let linkedUid = null;
-    // A successful transfer consumes its draft even if the subsequent reload fails.
-    let savedLinkGroup = null;
+    // A confirmed binding, a completed local transfer and a restored preview
+    // are separate milestones. Retry only the stages that have not succeeded.
+    let linkedSaveReceipt = null;
     let characterLoading = true;
     let characterRevision = 0;
     async function saveModelToCharacter(modelName, itemId, { characterName, positionPath, isCurrentPreview }) {
@@ -6882,12 +6883,18 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     savePositionBtn.addEventListener('click', async () => {
         if (modelSaveBlocked()) return;
+        const currentReceipt = () => linkedTarget && linkedSaveReceipt?.name === linkedTarget
+            && linkedSaveReceipt.name === window._modelManagerCharacterName && linkedSaveReceipt.uid === linkedUid
+            && linkedSaveReceipt.type === currentModelType && linkedSaveReceipt.selection === userModelSelectionGeneration
+            ? linkedSaveReceipt : null;
+        const retry = currentReceipt();
+        const restoreOnly = retry?.transferComplete === true;
         if (window.wardrobeCanSave) {
-            const allowed = await window.wardrobeCanSave(currentModelType);
+            const allowed = await window.wardrobeCanSave(currentModelType, restoreOnly ? retry.name : null);
             if (allowed == null) showStatus(t('live2d.pleaseSelectModel', '请先选择模型'), 2000);
-            if (allowed !== true || modelSaveBlocked()) return;
+            if (allowed !== true || modelSaveBlocked() || retry !== currentReceipt()) return;
         }
-        if(currentModelType === 'pngtuber' && !optionalPNGTuberSelectionReadyToSave()) {
+        if (!restoreOnly && currentModelType === 'pngtuber' && !optionalPNGTuberSelectionReadyToSave()) {
             showStatus(t('live2d.pngtuberDownload.saveBlocked','请先下载并选中模型，等待加载完成后再保存设置。'),3000);
             return;
         }
@@ -6916,7 +6923,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                 (!await window.confirmWardrobeDiscard() || !isCurrentPreview())) return;
             let positionSuccess = false;
             const saveTarget = { isCurrentPreview };
-            if (previewType === 'live2d') {
+            if (retry) {
+                // A failed load can leave no runtime model or selected option.
+                // Do not read transforms or submit the preview again.
+                if (await getCharacterName() !== retry.name || currentReceipt() !== retry || !isCurrentPreview()) return;
+                saveTarget.characterName = retry.name;
+            } else if (previewType === 'live2d') {
                 if (!previewInfo || !live2dModel) {
                     const message = !previewInfo ? t('live2d.pleaseSelectModel', '请先选择模型')
                         : t('live2d.pleaseLoadModel', '请先加载模型');
@@ -6950,7 +6962,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 saveTarget.characterName = characterName;
             }
             const hasCharacterTarget = previewType !== 'live2d' || Boolean(saveTarget.characterName?.trim());
-            const parameterEditedSinceSave = isCurrentPreview() && hasCharacterTarget
+            const parameterEditedSinceSave = !retry && isCurrentPreview() && hasCharacterTarget
                 && (window._modelManagerParameterEditedSinceSave === true
                     || await restorePendingParameterEditorSaveState(savePositionBtn, { currentModelInfo }));
             if (!isCurrentPreview()) {
@@ -6964,7 +6976,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return;
             }
             // Live3D模式下，即使模型未加载，只要有选择的模型就可以保存
-            if (currentModelType === 'live3d') {
+            if (!retry && currentModelType === 'live3d') {
                 const selectedModelPath = vrmModelSelect ? vrmModelSelect.value : null;
                 if (!selectedModelPath) {
                     const message = t('live2d.pleaseSelectModel', '请先选择一个模型');
@@ -6983,7 +6995,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     };
                     previewInfo = currentModelInfo;
                 }
-            } else if (!currentModelInfo) {
+            } else if (!retry && !currentModelInfo) {
                 const message = t('live2d.pleaseSelectModel', '请先选择模型');
                 showStatus(message, 2000);
                 showModelManagerToast(message, 2600, 'warning');
@@ -6999,18 +7011,14 @@ document.addEventListener('DOMContentLoaded', async () => {
             const bindingOnly = linkedTarget === saveContext.characterName;
             const savingModelType = saveContext.modelType;
             const savingLive3dSubType = saveContext.live3dSubType;
-            // Reloading an already committed link must not overwrite a later
-            // binding from another window. Only a new selection starts a new save.
-            const restoreOnly = bindingOnly && savedLinkGroup !== null
-                && savedLinkGroup.name === saveContext.characterName && savedLinkGroup.uid === linkedUid
-                && savedLinkGroup.type === savingModelType && savedLinkGroup.selection === selectionGeneration;
+            if (retry && (!bindingOnly || retry !== currentReceipt())) return;
 
             const savingMessage = t('live2d.savingSettings', '正在保存设置...');
             showStatus(savingMessage);
             const savingStatusSeq = window._nekoModelManagerStatusSeq;
             const dismissSavingToast = showModelManagerToast(savingMessage, 0, 'loading');
 
-            const modelSaveResult = restoreOnly ? savedLinkGroup.result
+            const modelSaveResult = retry ? retry.result
                 : savingModelType === 'live2d'
                     ? await saveModelToCharacter(previewInfo.name, previewInfo.item_id, saveTarget)
                     : await saveModelToCharacter(previewInfo.path || previewInfo.name, null, saveTarget);
@@ -7027,8 +7035,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             const modelPartialAndPositionFailedMessage = `${partialMessage}；${positionSaveFailedSuffix}`;
             const modelSavedAtLeastPartially = modelStatus === 'ok' || modelStatus === 'partial';
 
-            if (!restoreOnly && modelSavedAtLeastPartially) recordModelManagerSave(modelSaveResult.details.characterName);
-            if (!restoreOnly && hasCharacterTarget && (positionSuccess || modelSavedAtLeastPartially)) {
+            if (!retry && modelSavedAtLeastPartially) recordModelManagerSave(modelSaveResult.details.characterName);
+            if (!retry && hasCharacterTarget && (positionSuccess || modelSavedAtLeastPartially)) {
                 notifyModelManagerCardSaved(window._modelManagerReloadCharacterName);
             }
 
@@ -7159,10 +7167,18 @@ document.addEventListener('DOMContentLoaded', async () => {
             );
             if (modelSavedAtLeastPartially && saveContextStillCurrent) {
                 const transferResult = {};
-                if (restoreOnly) {
-                    transferResult.groupSaved = true;
-                } else if (bindingOnly && modelFullySaved) {
-                    if (window.commitWardrobeTransfer?.(saveContext.characterName, linkedUid, transferResult) === false) {
+                if (bindingOnly && modelFullySaved) {
+                    // The PUT has succeeded even when local storage conflicts.
+                    // A new selection replaces its result, not the fact that the
+                    // same card's group may already have been transferred.
+                    const sameGroup = linkedSaveReceipt?.name === saveContext.characterName
+                        && linkedSaveReceipt.uid === linkedUid && linkedSaveReceipt.type === saveContext.modelType;
+                    linkedSaveReceipt = {
+                        name: saveContext.characterName, uid: linkedUid, type: saveContext.modelType,
+                        selection: selectionGeneration, result: modelSaveResult,
+                        groupSaved: sameGroup && linkedSaveReceipt.groupSaved, transferComplete: restoreOnly
+                    };
+                    if (!restoreOnly && window.commitWardrobeTransfer?.(saveContext.characterName, linkedUid, transferResult) === false) {
                         window.hasUnsavedChanges = true;
                         window._savedModelSnapshot = null;
                         if (shouldOfferCardFace) markModelChangedForCardFacePrompt();
@@ -7175,10 +7191,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                         showModelManagerToast(warning, duration, 'warning');
                         return;
                     }
-                    savedLinkGroup = transferResult.groupSaved ? {
-                        name: saveContext.characterName, uid: linkedUid, type: saveContext.modelType,
-                        selection: selectionGeneration, result: modelSaveResult
-                    } : null;
+                    linkedSaveReceipt.transferComplete = true;
+                    linkedSaveReceipt.groupSaved ||= transferResult.groupSaved === true;
                 }
                 if (!restoreOnly) await window.refreshWardrobeBindings?.();
                 if (bindingOnly && modelFullySaved) {
@@ -7186,18 +7200,18 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (!isCurrentPreview() || await loadCurrentCharacterModel(modelSaveResult.details?.expectedBinding) !== true
                         || (entry && window.live2dManager?._lastLoadedModelPath !== entry)) {
                         if (shouldOfferCardFace) markModelChangedForCardFacePrompt();
-                        const warning = transferResult.groupSaved
+                        const warning = linkedSaveReceipt.groupSaved
                             ? t('wardrobe.groupSavedPreviewFailed', '皮肤分组已保存，但角色预览恢复失败。请先核对模型绑定。')
                             : t('live2d.loadCurrentModelFailed', '加载当前角色模型失败');
                         showStatus(warning, 0, 'warning');
-                        showModelManagerToast(warning, transferResult.groupSaved ? 6500 : 4000, 'warning');
+                        showModelManagerToast(warning, linkedSaveReceipt.groupSaved ? 6500 : 4000, 'warning');
                         return;
                     }
                     window.hasUnsavedChanges = false;
                     window._savedModelSnapshot = captureSettingsSnapshot();
                     linkedTarget = null;
                     linkedUid = null;
-                    savedLinkGroup = null;
+                    linkedSaveReceipt = null;
                     // A Workshop catalog row and its verified loaded entry can have different keys.
                     if (entry) saveContext.modelKey = currentModelInfo.path || currentModelInfo.url || currentModelInfo.name;
                     saveContext.settingsSnapshot = window._savedModelSnapshot;
@@ -7235,7 +7249,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             showModelManagerToast(message, 3600, 'error');
         } finally {
             savingInProgress = false;
-            savePositionBtn.disabled = wasSaveButtonDisabled;
+            // Keep retry reachable even when loadModel disabled the runtime controls.
+            savePositionBtn.disabled = currentReceipt()?.transferComplete ? false : wasSaveButtonDisabled;
         }
     });
 
@@ -9182,7 +9197,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (keepPreview && name === window._modelManagerCharacterName) {
             linkedTarget = name;
             linkedUid = uid;
-            savedLinkGroup = null;
+            linkedSaveReceipt = null;
             markModelChangedForCardFacePrompt();
             return true;
         }
@@ -9192,11 +9207,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (window._modelManagerHasSaved && window._modelManagerCharacterName) {
             sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerCharacterName });
         }
-        const previous = { url: location.href, name: window._modelManagerCharacterName, linkedTarget, linkedUid, savedLinkGroup };
+        const previous = { url: location.href, name: window._modelManagerCharacterName, linkedTarget, linkedUid, linkedSaveReceipt };
         characterRevision++;
         linkedTarget = keepPreview ? name : null;
         linkedUid = keepPreview ? uid : null;
-        savedLinkGroup = null;
+        linkedSaveReceipt = null;
         window.hasUnsavedChanges = false;
         const url = new URL(location.href);
         url.searchParams.set('lanlan_name', name);
@@ -9218,7 +9233,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     window._modelManagerCharacterName = previous.name;
                     linkedTarget = previous.linkedTarget;
                     linkedUid = previous.linkedUid;
-                    savedLinkGroup = previous.savedLinkGroup;
+                    linkedSaveReceipt = previous.linkedSaveReceipt;
                     rememberModelManagerCharacterNameFallback(previous.name);
                     if (link) link.href = '/live2d_parameter_editor?lanlan_name=' + encodeURIComponent(previous.name);
                     const restored = await loadCurrentCharacterModel();

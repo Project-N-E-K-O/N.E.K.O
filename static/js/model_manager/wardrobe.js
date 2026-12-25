@@ -1172,13 +1172,16 @@
         dialog.showModal();
     }
     bindingButton.onclick = () => showBinding();
-    window.wardrobeCanSave = async type => {
+    window.wardrobeCanSave = async (type, restoreTarget = null) => {
         if (!target && !await refreshBindings()) return false;
-        const choice = currentChoice();
-        if (switching || type !== family() || !choice || selector().disabled ||
+        if (switching || type !== family() ||
             (new URLSearchParams(location.search).get('lanlan_name') || target) !== target) {
             return null;
         }
+        // A read-only restore validates the saved binding, not a possibly empty picker.
+        if (restoreTarget) return restoreTarget === target && Object.hasOwn(roster, target);
+        const choice = currentChoice();
+        if (!choice || selector().disabled) return null;
         // Ordinary saves include the edited settings. Only explicit links transfer identity alone.
         return Object.hasOwn(roster, target) && (!choice.group.card || choice.group.card === target);
     };
