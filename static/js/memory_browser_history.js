@@ -420,6 +420,13 @@
         } catch (_error) {
             if (controller.signal.aborted || target !== feed) return;
             target.error = true;
+            if (target.wanted) {
+                // 补取失败，目录和声纹回到正文所在的日子，后续翻页不再追赶失败的目标。
+                target.wanted = '';
+                spyHeld = false;
+                // 搜索结果可能暂时遮住按天阅读区，此时不能用隐藏章节的坐标。
+                currentDay = refs.dayScroll.clientHeight ? dayAtScrollPosition() : target.dayBeforeJump;
+            }
         }
         target.controller = null;
         target.busy = false;
@@ -920,9 +927,11 @@
         if (!chapter) {
             // 目录最底下那天还没取全：先记着要去，取全了再过去
             if (feed.pending.has(day)) {
+                feed.dayBeforeJump = dayAtScrollPosition();
                 feed.wanted = day;
                 spyHeld = true;
-                readOnIfNear();
+                // 主动选日也可以重试，自动预取仍在失败时暂停。
+                readOn();
             }
             return;
         }
@@ -940,16 +949,22 @@
         row.focus({ preventScroll: true });
     }
 
+    function dayAtScrollPosition() {
+        const line = refs.dayScroll.getBoundingClientRect().top + 72;
+        let current = feed.listEl.firstElementChild;
+        for (const chapter of feed.listEl.children) {
+            if (chapter.getBoundingClientRect().top > line) break;
+            current = chapter;
+        }
+        return current ? current.dataset.day : null;
+    }
+
     function onDayScroll() {
         if (!refs.dayScroll.clientHeight) return;
         feed.top = refs.dayScroll.scrollTop;
         if (!spyHeld) {
-            const line = refs.dayScroll.getBoundingClientRect().top + 72;
-            let current = feed.listEl.firstElementChild;
-            Array.from(feed.listEl.children).forEach(function (chapter) {
-                if (chapter.getBoundingClientRect().top <= line) current = chapter;
-            });
-            if (current && current.dataset.day !== currentDay) markCurrentDay(current.dataset.day);
+            const day = dayAtScrollPosition();
+            if (day !== null && day !== currentDay) markCurrentDay(day);
         }
         readOnIfNear();
     }

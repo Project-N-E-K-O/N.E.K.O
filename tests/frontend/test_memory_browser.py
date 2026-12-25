@@ -16544,6 +16544,54 @@ def test_history_pending_day_after_empty_jump_never_selects_the_first_day(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("retry", ["date", "more"])
+def test_history_failed_pending_day_restores_visible_day_and_scroll_tracking(
+    mock_page: Page, running_server: str, seed_memory_file: Path, retry: str,
+):
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
+    mock_page.emulate_media(reduced_motion="reduce")
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    rows = _history_days(*[(f"2026-11-{day:02d}", 30) for day in range(1, 13)], ("2026-12-09", 10))
+    server = _serve_history(mock_page, {"测试猫娘": rows})
+    _open_history(mock_page, running_server)
+    expect(mock_page.locator(HISTORY_CHAPTERS)).to_have_count(10)
+    mock_page.evaluate("""() => {
+        window.addEventListener('neko:memory-orbit-day', event => { window.lastOrbitDay = event.detail; });
+    }""")
+    mock_page.locator(f"{HISTORY_DAYS}[data-day='2026-11-12']").click()
+    visible = mock_page.locator(f"{HISTORY_CHAPTERS}[data-day='2026-11-12'] .history-head")
+    expect(visible).to_be_in_viewport()
+    before = mock_page.evaluate("window.lastOrbitDay")
+    assert before["day"] == "2026-11-12" and before["ids"]
+
+    server["fail"] = lambda query: "cursor" in query
+    pending = mock_page.locator(f"{HISTORY_DAYS}[data-day='2026-11-03']")
+    pending.click()
+    expect(mock_page.locator(".history-status-error")).to_have_count(1)
+    expect(visible).to_be_in_viewport()
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-11-12")
+    assert mock_page.evaluate("window.lastOrbitDay") == before
+
+    # Like dragging the scrollbar, without a wheel or key event to unlock tracking.
+    mock_page.locator(f"{HISTORY_CHAPTERS}[data-day='2026-11-11']").evaluate(
+        "chapter => chapter.scrollIntoView({block: 'start', behavior: 'instant'})"
+    )
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-11-11")
+    assert mock_page.evaluate("window.lastOrbitDay.day") == "2026-11-11"
+
+    server["fail"] = lambda query: False
+    if retry == "date":
+        pending.click()
+        expected = "2026-11-03"
+    else:
+        mock_page.locator("#memory-history-toc .history-older").click()
+        expected = "2026-11-11"
+    expect(mock_page.locator(HISTORY_CHAPTERS)).to_have_count(13)
+    expect(mock_page.locator(f"{HISTORY_CHAPTERS}[data-day='{expected}'] .history-head")).to_be_in_viewport()
+    expect(_current_day(mock_page)).to_have_attribute("data-day", expected)
+
+
+@pytest.mark.frontend
 def test_history_date_strip_keeps_its_place_when_loading_older_days(
     mock_page: Page, running_server: str, seed_memory_file: Path,
 ):
