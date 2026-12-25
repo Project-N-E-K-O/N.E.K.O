@@ -716,6 +716,8 @@ async def resolve_live2d_model_snapshot(catgirl_name: str, item_id: str, charact
         return JSONResponse(content={
             'success': True,
             'catgirl_name': catgirl_name,
+            'character_uid': get_character_uid(profile),
+            'model_type': _get_persisted_avatar_model_type(profile),
             'model_name': live2d_model_name,
             'model_info': model_info
         })

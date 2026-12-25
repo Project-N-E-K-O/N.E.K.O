@@ -9283,6 +9283,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         const expected = result.details?.expectedBinding;
         if (!uid || !expected?.path || expected.characterName !== name || expected.modelType !== type) return false;
         const options = { cache: 'no-store' };
+        if (type === 'live2d') {
+            // Resolve identity and catalog path from one character snapshot.
+            // A separate roster lookup can see a different owner of this name.
+            const params = new URLSearchParams({ catgirl_name: name });
+            const live = await RequestHelper.fetchJson('/api/characters/current_live2d_model?' + params, options);
+            if (!live?.success) return null;
+            return live.catgirl_name === name && live.character_uid === uid && live.model_type === type
+                && !!live.model_name && !live.model_info?.is_fallback && live.model_info?.path === expected.path;
+        }
         const data = await RequestHelper.fetchJson('/api/characters', options);
         const roster = data?.['猫娘'];
         if (!roster) return null;
@@ -9300,13 +9309,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const key = pngtuberBindingKey(expected.pngtuber, expected.metadata);
             return !!key && pngtuberBindingKey(avatar?.pngtuber || card.pngtuber) === key;
         }
-        if (type !== 'live2d') return false;
-        // The stored relative filename cannot distinguish catalog roots and
-        // Workshop entries. Resolve the card's exact entry as for preview reload.
-        const params = new URLSearchParams({ catgirl_name: name });
-        const live = await RequestHelper.fetchJson('/api/characters/current_live2d_model?' + params, options);
-        return !!live?.success && live.catgirl_name === name && !!live.model_name
-            && !live.model_info?.is_fallback && live.model_info?.path === expected.path;
+        return false;
     }
 
     // Test-speaking and clicks change the live image source. Probe each distinct

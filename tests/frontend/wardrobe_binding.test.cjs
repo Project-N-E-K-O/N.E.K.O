@@ -420,6 +420,38 @@ test('cancelled MMD selection cannot clear a newer preview or disable its save b
     }
 });
 
+test('ordinary MMD selection blocks saving the previous model until the new preview commits', async () => {
+    const next = '/user_mmd/next.pmx';
+    const option = {value:next, getAttribute:key=>key==='data-sub-type' ? 'mmd' : null};
+    let select, finish, save;
+    const ctx = {
+        window:{addEventListener(){}}, currentModelType:'live3d', currentLive3dSubType:'mmd',
+        currentModelInfo:{type:'mmd',path:'/user_mmd/old.pmx'}, vrmManager:null, vrmContainer:null,
+        vrmModelSelect:{options:[option], selectedIndex:0, value:next, addEventListener(_,fn){select=fn;}},
+        mmdModelSelect:{options:[option]}, savePositionBtn:{addEventListener(_,fn){save=fn;}},
+        savingInProgress:false, characterLoading:false, modelDisplaySwitchGeneration:1,
+        mmdModelLoadGeneration:1, userModelSelectionGeneration:1, localStorage:{setItem(){}},
+        checkVoiceModeStatus:async()=>({isCurrent:true,isVoiceMode:false}),
+        isSuppressedModelManagerChangeEvent:()=>false, stopIdleRotation(){},
+        dispatchModelManagerChange:()=>new Promise(resolve=>{finish=resolve;}),
+        updateVRMModelSelectButtonText(){}, markModelChangedForCardFacePrompt(){}
+    };
+    vm.runInNewContext(section('let vrmSelectionLoad = null;', '// 确保切换到Live3D模式（VRM子类型）') + '}'
+        + section('function modelSaveBlocked()', 'function recordModelManagerSave(')
+        + section("savePositionBtn.addEventListener('click', async () => {",'// 情感配置伴生'), ctx);
+    const loading = select({target:ctx.vrmModelSelect});
+    assert.equal(ctx.modelSaveBlocked(),true);
+    await save();
+    assert.equal(typeof finish,'function');
+    assert.equal(ctx.currentModelInfo.path,'/user_mmd/old.pmx');
+    assert.equal(ctx.modelSaveBlocked(),true);
+    await save();
+    finish(true);
+    assert.equal(await loading,true);
+    assert.equal(ctx.currentModelInfo.path,next);
+    assert.equal(ctx.modelSaveBlocked(),false);
+});
+
 test('a superseded VRM job does not block the active selection', () => {
     const ctx = {window:{}, savingInProgress:false, characterLoading:false, currentModelType:'live3d',
         vrmSelectionLoad:{}, vrmSelectionLoads:new Set([{}, {}])};
@@ -1698,12 +1730,14 @@ test('VRM reload requires target settings, replaces the prior motion and preserv
     assert.equal(ctx.persistedVrmAnimationValue,null);
 });
 
-for (const type of ['live2d','live3d','pngtuber']) {
-    test('retrying a committed ' + type + ' link cannot overwrite a newer binding', async () => {
+for (const mode of ['live2d','vrm','mmd','pngtuber']) {
+    const type = ['vrm','mmd'].includes(mode) ? 'live3d' : mode;
+    const subType = type === 'live3d' ? mode : 'vrm';
+    test('retrying a committed ' + mode + ' link cannot overwrite a newer binding', async () => {
         const staged=await stageCollectionLink([],false,type);
         const checks=[];
         let destination, save, server, available=false, fallback=false;
-        const avatar = () => ({model_type:type, live3d_sub_type:'vrm', vrm:{model_path:server},
+        const avatar = () => ({model_type:type, live3d_sub_type:subType, [subType]:{model_path:server},
             pngtuber:{idle_image:'same.png', talking_image:server}});
         const writes=[], reads=[], notices=[];
         const window={
@@ -1719,13 +1753,16 @@ for (const type of ['live2d','live3d','pngtuber']) {
             URLSearchParams,
             RequestHelper:{fetchJson:async (url,options)=>{
                 checks.push([url,options.cache,options.method]);
-                if(url==='/api/characters/current_live2d_model?catgirl_name=B') {
-                    return {success:true,catgirl_name:'B',model_name:'model',model_info:{path:server,is_fallback:fallback}};
-                }
                 if (destination instanceof Error) throw destination;
+                if (url==='/api/characters/current_live2d_model?catgirl_name=B') {
+                    return {success:true,catgirl_name:'B',model_name:'model',
+                        character_uid:destination?._reserved?.character_uid || destination?.character_uid,
+                        model_type:destination?._reserved?.avatar?.model_type || destination?.model_type,
+                        model_info:{path:server,is_fallback:fallback}};
+                }
                 return {'猫娘':destination ? {B:destination} : {}};
             }},
-            currentModelType:type, currentLive3dSubType:'vrm', currentModelInfo:{name:'first'},
+            currentModelType:type, currentLive3dSubType:subType, currentModelInfo:{name:'first'},
             vrmModelSelect:{value:'first'}, live2dModel:{scale:{}}, live2DPreferencePath:()=>'/first',
             live2dPreviewStillCurrent:()=>true, getCharacterName:async()=>'B', rememberModelManagerCharacterNameFallback(){},
             userModelSelectionGeneration:1, modelDisplaySwitchGeneration:1, live2dModelLoadGeneration:1,
@@ -1740,7 +1777,7 @@ for (const type of ['live2d','live3d','pngtuber']) {
                 writes.push(name);
                 server=name;
                 return {status:'ok',details:{characterName:'B',expectedBinding:{
-                    characterName:'B', modelType:type, subType:'vrm', path:name,
+                    characterName:'B', modelType:type, subType, path:name,
                     pngtuber:{idle_image:'same.png',talking_image:name}
                 }}};
             },
@@ -1778,6 +1815,13 @@ for (const type of ['live2d','live3d','pngtuber']) {
             assert.equal(notices.at(-1),destination instanceof Error
                 ? 'wardrobe.retry' : 'cloudsave.error.localCharacterChanged');
         }
+        // A retained path for an inactive type (or 3D subtype) is not the binding.
+        destination={character_uid:'uid-b',...avatar(),model_type:type==='live3d' ? type : 'live3d',
+            live3d_sub_type:subType==='mmd' ? 'vrm' : 'mmd'};
+        await save();
+        assert.equal(notices.at(-1),'cloudsave.error.localCharacterChanged');
+        assert.deepEqual(writes,[]);
+        assert.equal(staged.data.get('A'),sourceBefore);
         // An unchanged UID does not prove that the original binding is still current.
         server='another-window';
         destination={_reserved:{character_uid:'uid-b',avatar:avatar()}};
@@ -1843,9 +1887,8 @@ for (const type of ['live2d','live3d','pngtuber']) {
         server='second';
         await save();
         assert.deepEqual(reads,['first','first','second','second','second']);
-        const rosterReads=checks.filter(([url])=>url==='/api/characters');
-        assert.deepEqual(rosterReads,Array(type==='live2d'?8:7).fill(['/api/characters','no-store',undefined]));
-        assert.equal(checks.length-rosterReads.length,type==='live2d'?4:0);
+        const url = type==='live2d' ? '/api/characters/current_live2d_model?catgirl_name=B' : '/api/characters';
+        assert.deepEqual(checks,Array(type==='live2d'?9:8).fill([url,'no-store',undefined]));
         assert.deepEqual(writes,[]);
         assert.equal(ctx.linkedUid,null);
         assert.equal(ctx.linkedSaveReceipt,null);

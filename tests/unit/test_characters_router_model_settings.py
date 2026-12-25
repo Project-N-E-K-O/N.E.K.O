@@ -725,6 +725,43 @@ async def test_switching_self_created_character_to_workshop_model_marks_current_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('model_type', ['live2d', 'live3d'])
+async def test_live2d_path_and_owner_come_from_one_snapshot(monkeypatch, model_type):
+    from main_routers import workshop_router
+    from utils.config_manager import assign_new_character_uid
+
+    name = '测试角色'
+    path = '/static/mao_pro/mao_pro.model3.json'
+    profile = {'_reserved': {'avatar': {
+        'model_type': model_type,
+        'live2d': {'model_path': 'mao_pro/mao_pro.model3.json'},
+    }}}
+    uid = assign_new_character_uid(profile)
+    manager = DummyConfigManager({'猫娘': {name: profile}})
+
+    async def replace_during_resolution():
+        # A different owner now has the same name and model path.
+        replacement = manager.characters['猫娘'][name]
+        assign_new_character_uid(replacement)
+        replacement['_reserved']['avatar']['model_type'] = 'pngtuber'
+        return {'success': True, 'items': []}
+
+    monkeypatch.setattr(characters_router_module, 'get_config_manager', lambda: manager)
+    monkeypatch.setattr(characters_router_module, 'find_models', lambda: [
+        {'name': 'mao_pro', 'source': 'static', 'path': path},
+    ])
+    monkeypatch.setattr(workshop_router, 'get_subscribed_workshop_items', replace_during_resolution)
+    body = json.loads((await characters_router_module.get_current_live2d_model(name)).body)
+
+    assert manager.characters['猫娘'][name]['_reserved']['character_uid'] != uid
+    assert body['success'] is True
+    assert body['character_uid'] == uid
+    assert body['model_type'] == model_type
+    assert body['model_info']['path'] == path
+    assert not body['model_info'].get('is_fallback')
+
+
+@pytest.mark.asyncio
 async def test_current_live2d_model_reports_failure_when_default_fallback_is_missing(monkeypatch):
     characters = {
         '当前猫娘': '测试角色',
