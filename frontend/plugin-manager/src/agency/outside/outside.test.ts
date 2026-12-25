@@ -403,7 +403,7 @@ describe('one that is shown', () => {
   })
   it('is begun again where its own program wrote it anew, whichever answer tells of that', async () => {
     let epoch = 3
-    vi.mocked(getOutline).mockImplementation(async () => ({ epoch, turns: [], between: [] }))
+    vi.mocked(getOutline).mockImplementation(async () => ({ epoch, turns: [], between: [], cursor: 0 }))
     vi.mocked(getJournal).mockImplementation(async () => ({ epoch, entries: [], before: null }))
     vi.mocked(getChanges).mockImplementation(async () => ({ epoch, entries: [], next: null }))
     const store = useAgencyStore()

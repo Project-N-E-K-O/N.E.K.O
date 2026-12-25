@@ -24,6 +24,8 @@ export interface SessionCommission {
   title: string
   /** As the ledger has it: `queued`, `working`, `waiting_user`, `done`, `blocked`, `failed`, `cancelled`; or `resting`. */
   status: string
+  /** Which run of it this is: another once it was taken up again after it had ended. A stop that says it stops that one and no other. */
+  run?: number | null
   started_at: number | null
   /** It names a kind of familiar that cannot be started: the kind, and why. Null otherwise. Of an account (`account_…`), whether the house can take it over is said by `builtin`. */
   stuck_on_runtime?: ({ wanted: string; code?: string | null; reason: string; builtin?: boolean } & AccountStop) | null
@@ -131,6 +133,8 @@ export interface BriefEntry extends EntryBase {
   human: boolean
   /** Who, of a familiar: its name. */
   name?: string
+  /** What the commission was given, not something said to it since. */
+  given?: boolean
   text: string
 }
 export interface ReplyEntry extends EntryBase { type: 'reply'; text: string }
@@ -150,6 +154,9 @@ export interface FileChange {
   deleted: number | null
   patch?: string | null
 }
+
+/** A familiar that was started by a call. No `session_id` where there is none to go to. */
+export interface StartedFamiliar { session_id: string; name: string; preset: string; avatar: string; runtime: string; state: SessionState | 'done' | 'failed' }
 
 export interface ToolEntry extends EntryBase {
   type: 'tool'
@@ -176,7 +183,9 @@ export interface ToolEntry extends EntryBase {
   /** Pages found by a search of the web. */
   links?: { title: string; url: string }[]
   /** The familiar it started. */
-  child?: { session_id: string; name: string; preset: string; avatar: string; runtime: string; state: SessionState | 'done' | 'failed' }
+  child?: StartedFamiliar
+  /** Of a call that starts several: all of them, `child` the first. */
+  children?: StartedFamiliar[]
 }
 
 export interface PlanEntry extends EntryBase {
@@ -250,7 +259,8 @@ export interface TurnOutline {
 /** `between`: what belongs to no turn (`turn` null), whole. */
 /** How often it was written anew from its beginning: only that of another program is. What was read by another count is of before. */
 export interface Counted { epoch?: number }
-export interface JournalOutline extends Counted { turns: TurnOutline[]; between: JournalEntry[] }
+/** `cursor`: the ledger's last row when it was read. What is no newer than that and not in it is not of this session. */
+export interface JournalOutline extends Counted { turns: TurnOutline[]; between: JournalEntry[]; cursor: number }
 export interface JournalPage extends Counted {
   /** Oldest first. */
   entries: JournalEntry[]
@@ -309,6 +319,8 @@ export interface StreamEvents {
   delta: DeltaEvent
   ask: AskEvent
   outside: OutsideEvent
+  /** There is less in this session than there was (something belongs to another one now, or was taken back): it is read anew. */
+  removed: { session: string }
   /** This connection missed something: what is shown is read anew. */
   gap: Record<string, never>
 }

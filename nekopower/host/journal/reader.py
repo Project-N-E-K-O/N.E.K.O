@@ -31,6 +31,7 @@ Read from the ledger and the files of ``journal/``; no model is asked.
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
@@ -52,8 +53,6 @@ _FIELD_ROWS: dict[str, str] = {"args": "tool_start", "result": "tool_start", "ou
 
 
 def _parsed(text: Any) -> dict[str, Any]:
-    import json
-
     try:
         value = json.loads(text) if isinstance(text, str) else None
     except ValueError:
@@ -76,6 +75,15 @@ class _Mark:
         return self.own, self.children
 
 
+def _items(text: Any) -> tuple[dict[str, Any], ...]:
+    """The objects of a list kept as JSON; none where it is no such list."""
+    try:
+        found = json.loads(text) if text else None
+    except (TypeError, ValueError):
+        return ()
+    return tuple(item for item in found if isinstance(item, dict)) if isinstance(found, list) else ()
+
+
 def _session_prefix() -> str:
     from nekopower.host.ledger import SESSION_ROWS_PREFIX
 
@@ -85,6 +93,7 @@ def _session_prefix() -> str:
 def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
     rows = conn.execute(
         "SELECT c.id, c.source, c.dispatch_text, c.user_text, c.status, c.created_at, "
+        "(SELECT a.artifacts_json FROM commission_archives a WHERE a.commission_id = c.id) AS artifacts, "
         "(SELECT s.name FROM commissions p JOIN sessions s ON s.id = p.session_id WHERE p.id = c.parent_id) AS filed_by, "
         "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = c.id) AS own, "
         "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions k JOIN events e ON e.commission_id = k.id "
@@ -106,6 +115,7 @@ def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
                 status=str(row["status"] or ""),
                 filed_by=str(row["filed_by"] or ""),
                 user_text=str(row["user_text"] or ""),
+                artifacts=_items(row["artifacts"]),
             ),
             float(row["created_at"] or 0.0),
             int(row["own"] or 0),
@@ -217,10 +227,14 @@ class Journal:
 
     async def _commissions(self, session_id: str) -> tuple[list[_Mark], dict[str, Normalized], list[dict[str, Any]]]:
         """The commissions of a session with what each comes to, and the entries of the session itself."""
+        return (await self._as_of(session_id))[:3]
+
+    async def _as_of(self, session_id: str) -> tuple[list[_Mark], dict[str, Normalized], list[dict[str, Any]], int]:
+        """``_commissions``, and the last row there was when they were read."""
         marks, between, upto = await self._ledger.run(
             lambda conn: (_marks(conn, session_id), _between(conn, session_id), _last_row(conn))
         )
-        return marks, await self._ensure(marks, upto), between
+        return marks, await self._ensure(marks, upto), between, upto
 
     async def _ensure(self, marks: list[_Mark], upto: int) -> dict[str, Normalized]:
         """What each of these commissions comes to: as kept, or read and made anew where something newer is on record.
@@ -296,13 +310,17 @@ class Journal:
     # -- what a page reads -------------------------------------------------
 
     async def outline(self, session_id: str) -> dict[str, Any]:
-        """Return ``{"turns", "between"}``: an outline of every turn, and whatever belongs to no turn, whole."""
-        marks, made, between = await self._commissions(session_id)
+        """Return ``{"turns", "between", "cursor"}``: an outline of every turn, and whatever belongs to no turn, whole.
+
+        ``cursor`` is the last row there was then: what a page has that is no
+        newer and is not in it is not of this session any more.
+        """
+        marks, made, between, upto = await self._as_of(session_id)
         turns = sorted((outline for mark in marks for outline in made[mark.facts.id].outlines), key=lambda each: each["first"])
         loose = [entry for mark in marks for entry in made[mark.facts.id].entries if entry["turn"] is None]
         loose.extend(between)
         loose.sort(key=_order)
-        return {"turns": turns, "between": loose}
+        return {"turns": turns, "between": loose, "cursor": upto}
 
     async def page(self, session_id: str, *, before: int | None, limit: int) -> dict[str, Any]:
         """Return ``{"entries", "before"}``: the latest ``limit`` entries that begin before ``before``, the first first.

@@ -94,6 +94,17 @@ describe('the line of a process', () => {
   it('counts a file once however often it was read, and every command', () => {
     expect(countSteps(steps(['read', 'a'], ['read', 'a'], ['read', 'b'], ['shell', 'x'], ['shell', 'x']))).toEqual([{ kind: 'read', count: 2 }, { kind: 'shell', count: 2 }])
   })
+  it('counts no file as changed that could not be; one that was in the end is', () => {
+    const [once, again, read] = steps(['edit', 'a'], ['edit', 'a'], ['read', 'a'])
+    const state = (entry: ToolEntry | undefined, at: ToolEntry['state']) => ({ ...entry, state: at }) as ToolEntry
+    expect(countSteps([state(once, 'failed'), state(read, 'failed')])).toEqual([{ kind: 'read', count: 1 }])
+    expect(countSteps([state(once, 'denied'), state(again, 'ok')])).toEqual([{ kind: 'edit', count: 1 }])
+  })
+  it('counts all of a team that was sent out in one call', () => {
+    const [one, team] = steps(['agent', 'a'], ['agent', 'b'])
+    const child = { session_id: 's', name: 'n', preset: 'general', avatar: 'general', runtime: 'builtin', state: 'done' as const }
+    expect(countSteps([{ ...one, child } as ToolEntry, { ...team, child, children: [child, child, child] } as ToolEntry])).toEqual([{ kind: 'agent', count: 4 }])
+  })
   it('names the three most, the one that came first of as many, and says there is more', () => {
     const { named, more } = namedKinds([{ kind: 'web', count: 1 }, { kind: 'read', count: 4 }, { kind: 'thinking', count: 9 }, { kind: 'shell', count: 2 }, { kind: 'edit', count: 1 }])
     expect(named.map((item) => item.kind)).toEqual(['read', 'shell', 'web'])
@@ -124,7 +135,7 @@ describe('an open journal', () => {
   const all = [1, 2, 3, 4].flatMap(turnEntries)
   beforeEach(() => {
     vi.useFakeTimers()
-    vi.mocked(getOutline).mockResolvedValue({ turns: [1, 2, 3, 4].map((at) => outline(at, at * 10, at * 10 + 2)), between: [] })
+    vi.mocked(getOutline).mockResolvedValue({ turns: [1, 2, 3, 4].map((at) => outline(at, at * 10, at * 10 + 2)), between: [], cursor: 0 })
     vi.mocked(getJournal).mockImplementation(async (_session, before = Infinity) => {
       const older = all.filter((entry) => entry.cursor < before)
       const entries = older.slice(-4)
@@ -201,7 +212,7 @@ describe('an open journal', () => {
       const base = { turn: `t${at}`, commission: `c${at}`, at, cursor: first + index, rev: index || !end ? first + index : last + 1 }
       return index ? { ...base, type: 'reply', id: `t${at}:${first + index}`, text: `${first + index}` } : { ...base, type: 'turn', id: `t${at}`, ended_at: end ? at : null, end }
     }))
-    vi.mocked(getOutline).mockImplementation(async () => ({ turns: spans.map(([at, first, last, end = 'done']) => ({ ...outline(at, first, last), rev: end ? last + 1 : last, ended_at: end ? at : null, end })), between: [] }))
+    vi.mocked(getOutline).mockImplementation(async () => ({ turns: spans.map(([at, first, last, end = 'done']) => ({ ...outline(at, first, last), rev: end ? last + 1 : last, ended_at: end ? at : null, end })), between: [], cursor: 0 }))
     vi.mocked(getJournal).mockImplementation(async (_session, before = Infinity) => {
       const older = entries.filter((entry) => entry.cursor < before)
       const page = older.slice(-3)
@@ -321,7 +332,7 @@ describe('an open journal', () => {
   })
 
   it('does not go back to an older table of contents', async () => {
-    const told = (rev: number, more: Partial<TurnOutline>) => ({ turns: [{ ...outline(1, 1, 9), rev, ...more }, outline(2, 11, 13)], between: [] })
+    const told = (rev: number, more: Partial<TurnOutline>) => ({ turns: [{ ...outline(1, 1, 9), rev, ...more }, outline(2, 11, 13)], between: [], cursor: 0 })
     vi.mocked(getJournal).mockResolvedValue({ entries: [], before: 11 })
     const answers: ((value: ReturnType<typeof told>) => void)[] = []
     vi.mocked(getOutline).mockResolvedValueOnce(told(4, { steps: 1, end: null })).mockImplementation(() => new Promise((done) => { answers.push(done) }))
@@ -347,7 +358,7 @@ describe('an open journal', () => {
       const page = await answer(session, before)
       return { ...page, entries: page.entries.map((entry) => (entry.cursor === 5 ? { ...entry, rev: 20, text: 'landed' } as JournalEntry : entry)) }
     })
-    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 9), rev: 20 }, { ...outline(2, 11, 13), rev: 14 }], between: [] })
+    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 9), rev: 20 }, { ...outline(2, 11, 13), rev: 14 }], between: [], cursor: 0 })
     await journal.load()
     expect(holdOf(journal, 't1').entries.value[4]).toMatchObject({ text: 'landed' })
     expect(holdOf(journal, 't1').loaded.value).toBe(true)
@@ -361,7 +372,7 @@ describe('an open journal', () => {
     }) as unknown as JournalEntry
     const say = (entry: string, type: DeltaEvent['type'], offset: number, text: string): DeltaEvent => ({ session: 's', entry, type, turn: 't1', commission: 'c1', offset, text })
     const answer = (...entries: JournalEntry[]) => vi.mocked(getJournal).mockResolvedValue({ entries, before: null })
-    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 3), ended_at: null, end: null }], between: [] })
+    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 3), ended_at: null, end: null }], between: [], cursor: 0 })
     answer(reply('a', 2), ran('1\n2\n', 3))
     const journal = openJournal('s')
     await journal.load()
@@ -397,7 +408,7 @@ describe('an open journal', () => {
     }) as unknown as JournalEntry
     const say = (offset: number, text: string): DeltaEvent => ({ session: 's', entry: 'x', type: 'tool', turn: 't1', commission: 'c1', offset, text })
     const answer = (...entries: JournalEntry[]) => vi.mocked(getJournal).mockResolvedValue({ entries, before: null })
-    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 3), ended_at: null, end: null }], between: [] })
+    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 3), ended_at: null, end: null }], between: [], cursor: 0 })
     answer(ran('1\n2\n', 3, 4))
     const journal = openJournal('s')
     await journal.load()
@@ -513,7 +524,7 @@ describe('an open journal', () => {
     const journal = openJournal('s')
     await journal.load()
     await journal.ensure('t1')
-    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 9), rev: 202, ended_at: null, end: null }], between: [] })
+    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 9), rev: 202, ended_at: null, end: null }], between: [], cursor: 0 })
     const page = (since: number): JournalChanges => (since < 201 ? { entries: [changed(3, 201)], next: 201 } : { entries: [changed(9, 202)], next: null })
     vi.mocked(getChanges).mockReset().mockImplementationOnce(async (_session, since) => page(since)).mockRejectedValueOnce(new Error('busy'))
     expect(await journal.load()).toBe(false)
@@ -552,7 +563,7 @@ describe('an open journal', () => {
     const reading = journal.ensure('t1')
     await vi.advanceTimersByTimeAsync(0)
     vi.mocked(getChanges).mockResolvedValue({ entries: [changed(3, 201), changed(9, 202)], next: null })
-    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 9), rev: 202, ended_at: null, end: null }], between: [] })
+    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 9), rev: 202, ended_at: null, end: null }], between: [], cursor: 0 })
     await journal.load()
     for (let at = 0; at < 4; at += 1) {
       slow[at]?.()
@@ -594,7 +605,7 @@ describe('an open journal', () => {
     const line = (cursor: number): JournalEntry => ({ type: 'compacted', id: `x${cursor}`, cursor, rev: cursor, at: 1, turn: null, commission: null, tokens_before: 9, summary: 's' })
     host([[1, 5, 8], [2, 10, 15], [3, 17, 19]])
     const answer = vi.mocked(getOutline).getMockImplementation()!
-    vi.mocked(getOutline).mockImplementation(async (session) => ({ ...await answer(session), between: [line(1), line(9)] }))
+    vi.mocked(getOutline).mockImplementation(async (session) => ({ ...await answer(session), between: [line(1), line(9)], cursor: 0 }))
     const journal = openJournal('s')
     await journal.load()
     expect(journal.turns.value.map((turn) => turn.id)).toEqual(['between:x1', 't1', 'between:x9', 't2', 't3'])
@@ -602,7 +613,7 @@ describe('an open journal', () => {
 
   it('sees that the page at the end is older than the table of contents, and reads the rest', async () => {
     host([[1, 1, 3, null]])
-    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 4), ended_at: null, end: null }], between: [] })
+    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 4), ended_at: null, end: null }], between: [], cursor: 0 })
     const journal = openJournal('s')
     await journal.load()
     expect(holdOf(journal, 't1').loaded.value).toBe(false)
@@ -613,7 +624,7 @@ describe('an open journal', () => {
   })
 
   it('ends where the host has no more to give, and does not ask forever', async () => {
-    vi.mocked(getOutline).mockResolvedValue({ turns: [outline(1, 5, 90)], between: [] })
+    vi.mocked(getOutline).mockResolvedValue({ turns: [outline(1, 5, 90)], between: [], cursor: 0 })
     vi.mocked(getJournal).mockResolvedValue({ entries: [], before: 40 })
     const journal = openJournal('s')
     await journal.load()
@@ -624,7 +635,7 @@ describe('an open journal', () => {
   })
 
   it('puts what is written in the place of what was being written: one block, never two', async () => {
-    vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [] })
+    vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 0 })
     vi.mocked(getJournal).mockResolvedValue({ entries: entriesOf(dsh), before: null })
     const journal = openJournal('s-xiaodi')
     await journal.load()
@@ -653,8 +664,74 @@ describe('an open journal', () => {
     expect(last.pieces).toMatchObject([{ kind: 'reply', text: 'half a word', draft: true }])
   })
 
+  describe('what was said while nothing was under way', () => {
+    const word = (turn: string | null, rev: number): JournalEntry => ({ type: 'brief', id: 'b9', cursor: 50, rev, at: 9, turn, commission: 'c9', from: 'user', human: true, text: 'the kitchen first' })
+    const head: JournalEntry = { type: 'turn', id: 't9', cursor: 50, rev: 55, at: 9, turn: 't9', commission: 'c9', ended_at: null, end: null }
+    const where = (journal: ReturnType<typeof openJournal>) => journal.turns.value.filter((turn) => turn.entries.value.some((entry) => entry.id === 'b9')).map((turn) => turn.id)
+    it('goes into the turn that begins next, and stands nowhere else any more', async () => {
+      const journal = openJournal('s')
+      await journal.load()
+      journal.put(word(null, 50))
+      expect(where(journal)).toEqual(['between:b9'])
+      journal.put(head)
+      journal.put(word('t9', 55))
+      expect(where(journal)).toEqual(['t9'])
+      expect(journal.turns.value.some((turn) => turn.id === 'between:b9')).toBe(false)
+    })
+    it('does not come back out of it with an answer that is older', async () => {
+      const journal = openJournal('s')
+      await journal.load()
+      journal.put(head)
+      journal.put(word('t9', 55))
+      vi.mocked(getOutline).mockResolvedValue({ turns: [1, 2, 3, 4].map((at) => outline(at, at * 10, at * 10 + 2)), between: [word(null, 50)], cursor: 52 })
+      vi.mocked(getChanges).mockResolvedValue({ entries: [word(null, 50)], next: null })
+      expect(await journal.load()).toBe(true)
+      expect(where(journal)).toEqual(['t9'])
+    })
+  })
+  it('says which commissions wait in the queue: until a turn of theirs begins, however many they had before', async () => {
+    const journal = openJournal('s')
+    await journal.load()
+    const queued = (commission: string, cursor: number): JournalEntry => ({ type: 'notice', id: `${commission}:q`, cursor, rev: cursor, at: 9, turn: null, commission, code: 'queued', level: 'info' })
+    expect([...journal.queued.value]).toEqual([])
+    journal.put(queued('c9', 50))
+    // Taken up again after it had ended.
+    journal.put(queued('c4', 51))
+    expect([...journal.queued.value].sort()).toEqual(['c4', 'c9'])
+    journal.put({ type: 'turn', id: 't9', cursor: 55, rev: 55, at: 9, turn: 't9', commission: 'c9', ended_at: null, end: null })
+    expect([...journal.queued.value]).toEqual(['c4'])
+  })
+  describe('what went to another session', () => {
+    const ids = (journal: ReturnType<typeof openJournal>) => journal.turns.value.map((turn) => turn.id)
+    const told = (which: number[], cursor: number, between: JournalEntry[] = []) =>
+      vi.mocked(getOutline).mockResolvedValue({ turns: which.map((at) => outline(at, at * 10, at * 10 + 2)), between, cursor })
+    it('is gone once the table of contents is read anew, also where it was the latest, and what stood between turns', async () => {
+      const line: JournalEntry = { type: 'notice', id: 'n5', cursor: 45, rev: 45, at: 5, turn: null, commission: 'c5', code: 'queued', level: 'info' }
+      told([1, 2, 3, 4], 60, [line])
+      const journal = openJournal('s')
+      await journal.load()
+      expect(ids(journal)).toEqual(['t1', 't2', 't3', 't4', 'between:n5'])
+      vi.mocked(getChanges).mockResolvedValue({ entries: [], next: null })
+      told([1, 3], 70)
+      expect(await journal.load()).toBe(true)
+      expect(ids(journal)).toEqual(['t1', 't3'])
+    })
+    it('is not what began while the answer was on its way, nor what is being written and has no entry yet', async () => {
+      const journal = openJournal('s')
+      await journal.load()
+      vi.mocked(getChanges).mockResolvedValue({ entries: [], next: null })
+      journal.put({ type: 'turn', id: 't5', cursor: 80, rev: 80, at: 5, turn: 't5', commission: 'c5', ended_at: null, end: null })
+      journal.add({ session: 's', entry: 'r6', type: 'reply', turn: 't6', commission: 'c6', offset: 0, text: 'so' })
+      vi.advanceTimersByTime(50)
+      // As of a row before that turn.
+      told([1, 2, 3, 4], 70)
+      expect(await journal.load()).toBe(true)
+      expect(ids(journal)).toEqual(['t1', 't2', 't3', 't4', 't5', 't6'])
+    })
+  })
+
   it('keeps what happened between turns as a line of its own', async () => {
-    vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [] })
+    vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 0 })
     vi.mocked(getJournal).mockResolvedValue({ entries: entriesOf(builtin), before: null })
     const journal = openJournal('s-zhencha')
     await journal.load()

@@ -101,6 +101,7 @@ const messages: AgencyMessages = {
     doing: {
       read: '読んでいます', search: '検索中', edit: '変更中', write: '作成中', shell: '実行中', web: '調べています', plugin: '使用中', agent: '子使い魔を派遣中', ask: '質問中', todo: '計画を更新中', other: '作業中',
     },
+    didNot: { edit: '変更できず', write: '作成できず' },
     thinking: '考えています',
     thought: '少し考えました',
     planned: '計画を更新',
@@ -162,6 +163,8 @@ const messages: AgencyMessages = {
     lesson: '次のためにメモを残しました',
     helpers: '自分で手伝いを呼びました',
     mode_changed: '前よりたずねる回数が減りました',
+    runtime_error: '使い魔のプログラムが受け付けなかった操作があります',
+    late_result_held: '遅れて届いた結果があります。次に話しかけたときに渡します',
     other: '何かが起こりました',
   },
   ask: {
@@ -236,6 +239,17 @@ const messages: AgencyMessages = {
     quoted: '「{text}」',
     archived: 'アーカイブ済みです。ここでは読むだけです',
     recall: '呼び戻す',
+    going: 'まだ返事がありません',
+    maybeLong: '長すぎるかもしれません。何回かに分けると確実です',
+    refused: {
+      no_room: 'ディスクの空きが足りず、始められません',
+      switched_off: 'にゃんパワーがオフなので、新しい用事を頼めません',
+      too_long: '長すぎます。何回かに分けてください',
+      session_busy: '前の用事がまだ終わっていません。少し待ってから頼んでください',
+      begun: 'もう始めているので、取り消せません',
+      not_taking_work: 'この会話では新しい用事を受け付けていません',
+      stop_unclosed: '止めた扱いになりましたが、まだ閉じていないものがあります。もう一度止められます',
+    },
   },
   board: {
     of: '{used} / {limit}',
@@ -300,6 +314,7 @@ const messages: AgencyMessages = {
       changes: '変更',
       helpers: '子使い魔',
       made: '成果物',
+      enlarge: '{name}を大きく表示',
       usage: '使用量',
       steps: '作業 {count} 回',
       moreSteps: 'あと {count} ステップ',

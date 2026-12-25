@@ -27,6 +27,8 @@ One ``Hub`` in the process. It is told when rows of ``events`` are on record
 * ``outside``  - the sessions of other programs: that the list of them changed, and which of them
   has more to read (how far its rows go, and how often they were written anew). What it has is not
   told: a page that shows one reads it;
+* ``removed``  - something that was in a session is not any more (a commission went to another one, or the
+  user took back what they said before it began): what a page has of it is of before, and it is read anew;
 * ``gap``      - this connection missed something: what it shows is read anew.
 
 Each is worked out once, in the order of the rows, and kept for a while
@@ -37,6 +39,10 @@ comes back with the number it had last is told what came after, from what is
 kept; one that was away for longer than that is told ``gap``. A piece of text
 is never told again. Nobody that is slow to take what is told holds anything
 up: what does not fit is dropped, and that connection is told ``gap``.
+
+A page also says whether its window is on the screen (``visible``), and
+connects anew when that changes: so the host knows which sessions the user has
+before their eyes (``Hub.seen``), for as long as the connection stands.
 
 While no page is connected nothing is worked out: the rows written then are
 neither read nor made into entries. The next connection begins with the
@@ -88,11 +94,12 @@ class Note:
 
 @dataclass(eq=False)
 class Listener:
-    """One connection: the sessions whose journals it follows, and what waits to be sent to it."""
+    """One connection: the sessions whose journals it follows, whether its window is on the screen, and what waits to be sent to it."""
 
     sessions: frozenset[str]
     queue: asyncio.Queue[Note] = field(default_factory=lambda: asyncio.Queue(QUEUE))
     missed: bool = False
+    visible: bool = False
 
     def wants(self, note: Note) -> bool:
         return note.event in _TO_ALL or note.session in self.sessions
@@ -133,7 +140,8 @@ class Hub:
     ``journal`` is a ``reader.Journal``; ``session_rows(ids)`` returns the
     rows of the sessions named, by id (one that is not shown anywhere is
     left out); ``question_of(commission_id)`` the question a commission
-    waits on as a page shows it, None where it waits on none.
+    waits on as a page shows it, None where it waits on none;
+    ``unseen(ids)`` is told of sessions no page on the screen shows any more.
     """
 
     def __init__(
@@ -142,6 +150,7 @@ class Hub:
         journal: Any,
         session_rows: Callable[[list[str]], Awaitable[dict[str, dict[str, Any]]]],
         question_of: Callable[[str], Awaitable[dict[str, Any] | None]],
+        unseen: Callable[[list[str]], Awaitable[None]] | None = None,
     ) -> None:
         from nekopower.host.outside_records import OutsideRecords
 
@@ -150,6 +159,7 @@ class Hub:
         self._journal = journal
         self._session_rows = session_rows
         self._question_of = question_of
+        self._unseen = unseen
         self._listeners: set[Listener] = set()
         self._ring: deque[Note] = deque(maxlen=RING)
         # The last row worked out, and the last of those of which nothing is kept any more:
@@ -227,17 +237,19 @@ class Hub:
 
     # -- connections -------------------------------------------------------
 
-    async def connect(self, sessions: Iterable[str], after: int | None) -> Listener:
+    async def connect(self, sessions: Iterable[str], after: int | None, *, visible: bool = False) -> Listener:
         """Return a connection that follows ``sessions``, told first what came after the row ``after``.
+
+        ``visible``: its window is on the screen.
 
         Told ``gap`` first where what came after that is not all kept: also
         where rows were written while nobody was connected (they were not
         worked out).
         """
         async with self._connecting:
-            return await self._connect(sessions, after)
+            return await self._connect(sessions, after, visible)
 
-    async def _connect(self, sessions: Iterable[str], after: int | None) -> Listener:
+    async def _connect(self, sessions: Iterable[str], after: int | None, visible: bool) -> Listener:
         """``connect``, one at a time."""
         if self._behind:
             top = await self._ledger.run(
@@ -245,7 +257,7 @@ class Hub:
             )
             self._last = max(self._last, top)
             self._forgotten = max(self._forgotten, top)
-        listener = Listener(frozenset(str(item) for item in sessions if item))
+        listener = Listener(frozenset(str(item) for item in sessions if item), visible=visible)
         if after is not None:
             if after < self._forgotten:
                 listener.put(Note("gap", {}))
@@ -267,7 +279,30 @@ class Hub:
         return listener
 
     def disconnect(self, listener: Listener) -> None:
+        """Let a connection go; told twice, the second time is nothing."""
+        if listener not in self._listeners:
+            return
         self._listeners.discard(listener)
+        gone = [session for session in sorted(listener.sessions) if not self.seen(session)] if listener.visible else []
+        if gone and self._unseen is not None:
+            self._aside(self._unseen(gone), "telling that a session is on no screen any more")
+
+    def seen(self, session: str) -> bool:
+        """Whether a page whose window is on the screen shows this session just now."""
+        return any(listener.visible and session in listener.sessions for listener in self._listeners)
+
+    def _aside(self, work: Awaitable[None], what: str) -> None:
+        """Have something done beside this, held until it is; what goes wrong is put in the log."""
+
+        async def done() -> None:
+            try:
+                await work
+            except Exception:  # noqa: BLE001 - nobody waits for it
+                logger.warning("%s failed", what, exc_info=True)
+
+        doing = asyncio.ensure_future(done())
+        self._pending.add(doing)
+        doing.add_done_callback(self._pending.discard)
 
     @property
     def followed(self) -> frozenset[str]:
@@ -317,9 +352,7 @@ class Hub:
             )
             self._tell(Note("gap", {}), keep=False)
 
-        skipping = asyncio.ensure_future(skip())
-        self._pending.add(skipping)
-        skipping.add_done_callback(self._pending.discard)
+        self._aside(skip(), "going on from where the ledger ends now")
 
     async def _catch_up(self) -> None:
         while True:
@@ -344,6 +377,8 @@ class Hub:
         gone: dict[str, int] = {}
         # Of the sessions of other programs: the last row of each, and the last that said the list changed.
         outside: dict[str, int] = {}
+        # Which session there is less in than before, by the row that says so.
+        left: dict[int, str] = {}
         for row in rows:
             if row["outside"] is not None:
                 outside[row["outside"]] = row["rowid"]
@@ -352,6 +387,8 @@ class Hub:
             if row["type"] == "session_changed" and "gone" in (_parsed(row["payload"]).get("what") or ()):
                 gone[next(iter(found))] = row["rowid"]
             sessions_of[row["rowid"]] = found
+            if row["left"]:
+                left[row["rowid"]] = row["left"]
         touched = sorted({sid for found in sessions_of.values() for sid in found} - set(gone))
         # What each row made of the entries, by the row: those of one row together.
         by_row: dict[int, list[Note]] = {}
@@ -363,6 +400,9 @@ class Hub:
                 ask = await self._ask_of(session_id, entry, since)
                 if ask is not None:
                     by_row.setdefault(entry["rev"], []).append(ask)
+        for rowid, session_id in left.items():
+            if session_id not in gone:
+                by_row.setdefault(rowid, []).append(Note("removed", {"session": session_id}, None, session_id))
         # Each session's row, by the last of these rows of it.
         last_of: dict[str, int] = {}
         for rowid, found in sessions_of.items():
@@ -436,14 +476,15 @@ def _rows_after(conn: sqlite3.Connection, since: int) -> list[dict[str, Any]]:
             sessions.append(str(row["session_id"]))
         if row["type"] == "status" and row["parent_session"]:
             sessions.append(str(row["parent_session"]))
-        if row["type"] == "moved_to_session":
-            left = str(_parsed(row["payload"]).get("from") or "")
-            if left:
-                sessions.append(left)
+        left = str(_parsed(row["payload"]).get("from") or "") if row["type"] == "moved_to_session" else ""
+        if left:
+            sessions.append(left)
+        elif row["type"] == "taken_back":
+            left = str(row["session_id"] or "")
         found.append(
             {
                 "rowid": int(row["rowid"]), "type": str(row["type"]), "payload": row["payload"], "sessions": sessions,
-                "outside": outside,
+                "outside": outside, "left": left,
             }
         )
     return found

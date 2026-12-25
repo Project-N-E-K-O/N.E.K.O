@@ -7,6 +7,7 @@
     <div class="box__bar">
       <PickMenu v-if="busy && ways.length > 1" :word="wayWord" :label="t('composer.how')" :picked="way" :items="ways" testid="composer-way" @pick="way = $event as Say" />
       <span v-else-if="busy" class="box__way">{{ wayWord }}</span>
+      <span v-else-if="long" class="box__way is-heed" role="status" data-testid="composer-long">{{ t('composer.maybeLong') }}</span>
       <span class="box__end">
         <button v-if="stoppable" type="button" class="round" :disabled="stopping" :aria-label="t('composer.stop')" :title="t('composer.stop')" data-testid="composer-stop" @click="emit('stop')"><NekoIcon :icon="iconMediaStop" class="round__stop" /></button>
         <button ref="go" type="button" class="round round--send" :class="{ 'is-lit': ready }" :disabled="!ready" :aria-label="t('composer.send')" :title="t('composer.send')" data-testid="composer-send" @click="send"><NekoIcon :icon="iconArrowUp" class="round__up" /></button>
@@ -22,6 +23,7 @@ import NekoIcon from '@/components/common/NekoIcon.vue'
 import { nkFlash } from '@/motion/nkFlash'
 import PickMenu from './PickMenu.vue'
 import type { KindAbilities } from '../journal/types'
+import { MOST, measured } from '../lengths'
 import type { Say } from '../store'
 import { useWords } from '../words'
 
@@ -51,6 +53,8 @@ watch(() => [props.busy, ways.value.map((each) => each.id).join()] as const, () 
   if (!props.busy || !ways.value.some((each) => each.id === way.value)) way.value = 'tell'
 })
 const ready = computed(() => Boolean(text.value.trim()))
+/** More than it is given at once, as far as can be told from here. It can be sent all the same: the host knows. */
+const long = computed(() => !props.busy && measured(text.value.trim()) > MOST)
 function send() {
   if (!ready.value) return
   nkFlash(go.value)
@@ -82,6 +86,7 @@ defineExpose({ focus: () => field.value?.focus({ preventScroll: true }) })
 .box__field::placeholder { color: var(--nk-ink-3); opacity: 1; }
 .box__bar { display: flex; align-items: center; min-height: 48px; padding: 4px 8px 8px 8px; }
 .box__way { padding: 0 10px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .08em); }
+.box__way.is-heed { color: var(--nk-warn); }
 .box__end { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; }
 .round {
   position: relative; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: none; cursor: pointer; color: var(--nk-ink-2);

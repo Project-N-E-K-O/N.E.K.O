@@ -835,6 +835,15 @@ class NekoPowerHost:
         self._first_use()
         return await self.brain.tell(commission_id, text, **seen)
 
+    async def take_back(self, commission_id: str, seq: int) -> bool:
+        """Take back a sentence the user said to a commission that has not begun (``SteeringMixin.take_back``)."""
+        self._first_use()
+        return await self.task_agents.take_back(commission_id, seq)
+
+    async def was_taken_back(self, commission_id: str) -> None:
+        """Put on record that the user took back a commission, which is stopped: of one that never began, its journal shows nothing."""
+        await self.ledger.append_event(commission_id, "taken_back", {"all": True})
+
     async def run_of(self, commission_id: str) -> int | None:
         """Return which run of a commission is the one under way, or the last (``Ledger.run_of``); None for none on record."""
         return await self.ledger.run_of(commission_id)
@@ -1079,7 +1088,10 @@ class NekoPowerHost:
                 from nekopower.host.journal.stream import Hub
 
                 self._first_use()
-                hub = Hub(self.ledger, self.journal, lambda ids: listing.rows(self, ids), self._question_of)
+                hub = Hub(
+                    self.ledger, self.journal, lambda ids: listing.rows(self, ids), self._question_of, self.reporter.nobody_sees
+                )
+                self.reporter.seen = hub.seen
                 await hub.start()
                 self._journal_hub = hub
                 self.task_agents.journal_hub = hub
@@ -1857,10 +1869,10 @@ class NekoPowerHost:
 
     @staticmethod
     def _artifact_id_for(index: int, entry: dict[str, Any]) -> str:
-        """Build a deterministic URL-safe artifact id for one validated artifact entry."""
-        raw_sha = str(entry.get("sha256") or "").strip().lower()
-        suffix = raw_sha[:16] if len(raw_sha) >= 16 and all(ch in "0123456789abcdef" for ch in raw_sha[:16]) else "item"
-        return f"a{index}-{suffix}"
+        """``media_artifacts.artifact_id``."""
+        from nekopower.host.media_artifacts import artifact_id
+
+        return artifact_id(index, entry)
 
     async def commission_detail(self, commission_id: str) -> dict[str, Any] | None:
         """Return full read-only detail for one commission, including archived full_result."""

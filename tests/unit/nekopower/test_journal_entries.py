@@ -72,6 +72,55 @@ def test_tools_go_by_kind_and_not_by_name():
     assert kinds.subject_of("edit", {"path": "x"}, title="Edit the header") == "Edit the header"
 
 
+def test_what_a_commission_was_given_is_there_while_it_waits_and_is_the_same_entry_in_the_turn_it_begins():
+    waits = _rows(("created", {}), ("queued", {"ahead": 1}), ("told", {"text": "the kitchen first", "queued": True}))
+    facts = _facts(source="console", user_text="weigh them", status="queued")
+    given, more = _by_type(normalize(facts, waits), "brief")
+    assert (given["text"], given["given"], given["turn"], given["cursor"]) == ("weigh them", True, None, waits[0].rowid)
+    # As new as anything of it: a page that is told of a later row only has it as well.
+    assert given["rev"] == waits[-1].rowid
+    assert (more["text"], more["turn"], "given" in more) == ("the kitchen first", None, False)
+    begun = normalize(_facts(source="console", user_text="weigh them"), [*waits, Row(200, 9, 2000.0, "turn_start", {})])
+    assert [(entry["id"], entry["turn"]) for entry in _by_type(begun, "brief")] == [(given["id"], begun.outlines[0]["turn"]), (more["id"], begun.outlines[0]["turn"])]
+    # Of one that is over without a turn (from before those were written), nothing is made up.
+    assert not _by_type(normalize(_facts(status="done"), waits[:1]), "brief")
+
+
+def test_what_the_user_took_back_before_it_began_leaves_nothing_in_the_journal():
+    rows = _rows(
+        ("created", {}), ("queued", {"ahead": 1}), ("told", {"text": "the kitchen first", "queued": True}),
+        ("status", {"from": "queued", "to": "cancelled", "reason": "stopped"}), ("taken_back", {"all": True}),
+        # Whatever comes of the stop after that is not told either.
+        ("ended", {"reason": "error", "error": "closed"}),
+    )
+    stopped = normalize(_facts(status="cancelled"), rows[:-2])
+    assert [entry["end"] for entry in _by_type(stopped, "turn")] == ["stopped"]
+    assert normalize(_facts(status="cancelled"), rows).entries == []
+    # Begun by then, it is one that was stopped.
+    at_work = _rows(("created", {}), ("turn_start", {}), ("status", {"from": "working", "to": "cancelled"}), ("taken_back", {"all": True}), ("ended", {"reason": "closed"}))
+    assert [entry["end"] for entry in _by_type(normalize(_facts(status="cancelled"), at_work), "turn")] == ["stopped"]
+
+
+def test_what_a_commission_handed_over_is_with_its_last_report_from_when_it_ended():
+    archived = ({"filename": "map.png", "mime": "image/png", "size_bytes": 2048, "sha256": "ab" * 32}, {"path": "outputs/plan.webp"})
+    rows = _rows(
+        ("turn_start", {}), ("report", {"status": "ready", "summary": "first"}), ("report", {"status": "ready", "summary": "drawn"}),
+        ("report", {"status": "progress", "summary": "tidying up"}), ("ended", {"reason": "done"}), ("status", {"from": "working", "to": "done"}),
+    )
+    made = normalize(_facts(status="done", artifacts=archived), rows)
+    first, last, progress = _by_type(made, "report")
+    assert (first["artifacts"], progress["artifacts"]) == ([], [])
+    assert last["artifacts"] == [
+        {"id": "a0-" + "ab" * 8, "name": "map.png", "mime": "image/png", "bytes": 2048},
+        {"id": "a1-item", "name": "image", "mime": "", "bytes": 0},
+    ]
+    # On record as it ended: a page that has the report from before is told of it anew.
+    assert last["rev"] == rows[-1].rowid > progress["rev"]
+    # Not while it is still at work, nor where there is no report to show it with.
+    assert _by_type(normalize(_facts(artifacts=archived), rows[:-1]), "report")[1]["artifacts"] == []
+    assert _by_type(normalize(_facts(artifacts=archived), [rows[0], *rows[4:]]), "report") == []
+
+
 def test_a_request_for_approval_is_said_by_its_command_alone():
     view = kinds.ask_view(
         {"id": "q1", "kind": "permission", "category": "run_command", "detail": {"command": "rm -r old/", "cwd": "D:/x"}}
@@ -341,9 +390,25 @@ def test_those_a_team_call_starts_are_all_on_it_and_none_on_a_call_that_starts_n
         ("subagent_started", {"name": "A", "commission_id": "k1", "tool_call_id": "t"}),
         ("subagent_started", {"name": "B", "commission_id": "k2", "tool_call_id": "t"}),
     )
-    message, started = _by_type(normalize(_facts(), rows), "tool")
+    made = normalize(_facts(), rows)
+    message, started = _by_type(made, "tool")
     assert "child" not in message
     assert started["child"]["name"] == "A" and [each["name"] for each in started["children"]] == ["A", "B"]
+    # The line that sums it up counts all of a team; the note to another session is one of its own.
+    assert made.outlines[0]["kinds"]["agent"] == 2 + (message["tool_kind"] == "agent")
+
+
+def test_the_line_that_sums_a_turn_up_counts_no_file_as_changed_that_could_not_be():
+    def edit(number: int, *, wrong: bool) -> list[tuple[str, dict[str, Any]]]:
+        call_id = f"e{number}"
+        return [
+            ("tool_start", {"tool_call_id": call_id, "tool_name": "edit", "args": {"file_path": "a.md"}}),
+            ("tool_end", {"tool_call_id": call_id, "tool_name": "edit", "is_error": wrong, "text": "held open" if wrong else "ok"}),
+        ]
+
+    kinds_of = lambda *items: normalize(_facts(), _rows(("turn_start", {}), *items)).outlines[0]["kinds"]  # noqa: E731
+    assert kinds_of(*edit(1, wrong=True)) == {}
+    assert kinds_of(*edit(1, wrong=True), *edit(2, wrong=False)) == {"edit": 1}
 
 
 def test_those_a_piece_of_code_starts_are_all_on_the_call_it_is():
@@ -671,8 +736,8 @@ def test_a_runtime_of_another_kind_is_heard_out_by_what_it_says():
     first, second = _by_type(made, "tool")
     assert (first["tool_kind"], first["subject"], first["files"][0]["added"]) == ("edit", "Edit main.py", 3)
     assert second["state"] == "denied"
-    # Two calls on two things: two of a kind (one thing done twice is counted once).
-    assert made.outlines[0]["files_changed"] == 1 and made.outlines[0]["kinds"]["edit"] == 2
+    # The one that was not allowed changed nothing.
+    assert made.outlines[0]["files_changed"] == 1 and made.outlines[0]["kinds"]["edit"] == 1
 
 
 def test_a_long_text_is_a_preview_with_where_its_whole_is():

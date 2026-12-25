@@ -44,7 +44,7 @@ export type StreamHandlers = { [K in keyof StreamEvents]: (event: StreamEvents[K
 }
 const RETRY_MS = 1500
 const RETRY_MOST_MS = 30_000
-const EVENTS = ['sessions', 'item', 'delta', 'ask', 'outside', 'gap'] as const
+const EVENTS = ['sessions', 'item', 'delta', 'ask', 'outside', 'removed', 'gap'] as const
 
 /** A connection, and the number of the last thing heard on it: the next one is asked to go on from there. */
 export interface Line { close: () => void; last: () => string }
@@ -52,8 +52,9 @@ export interface Line { close: () => void; last: () => string }
 /**
  * Listen: to the sessions, and to what happens in `session` when one is shown; after `after`, where
  * something was heard before. What comes twice that way replaces itself: every entry keeps its id.
+ * `visible`: the window is on the screen, and what is shown is before the user's eyes.
  */
-export function openStream(session: string | null, handlers: StreamHandlers, after = ''): Line {
+export function openStream(session: string | null, handlers: StreamHandlers, after = '', visible = false): Line {
   if (typeof EventSource !== 'function') {
     handlers.lost()
     return { close: () => {}, last: () => after }
@@ -63,6 +64,7 @@ export function openStream(session: string | null, handlers: StreamHandlers, aft
   const query = () => {
     const asked = new URLSearchParams()
     if (session) asked.set('session', session)
+    if (visible) asked.set('visible', 'true')
     if (last) asked.set('after', last)
     const text = asked.toString()
     return text && `?${text}`

@@ -101,6 +101,7 @@ const messages: AgencyMessages = {
     doing: {
       read: '在看', search: '在搜', edit: '在改', write: '在寫', shell: '在跑', web: '在查', plugin: '在用', agent: '在派子使魔', ask: '在問你', todo: '在更新計畫', other: '在做',
     },
+    didNot: { edit: '沒改成', write: '沒寫成' },
     thinking: '在想',
     thought: '想了一會兒',
     planned: '更新了計畫',
@@ -162,6 +163,8 @@ const messages: AgencyMessages = {
     lesson: '它記下了一條經驗',
     helpers: '它自己派了幫手',
     mode_changed: '它現在問得比之前少了',
+    runtime_error: '有一步它的程式沒有接受',
+    late_result_held: '有一步的結果來晚了，下次跟它說話時一起給它',
     other: '發生了一件事',
   },
   ask: {
@@ -236,6 +239,17 @@ const messages: AgencyMessages = {
     quoted: '「{text}」',
     archived: '已經封存，這裡只能看',
     recall: '調回來',
+    going: '還沒有回音',
+    maybeLong: '可能太長了，分幾次說更穩',
+    refused: {
+      no_room: '磁碟空間不夠，沒辦法開始',
+      switched_off: '喵能力關著，沒辦法交代新的事情',
+      too_long: '太長了，分幾次說',
+      session_busy: '它還在忙上一件，等一下再交代',
+      begun: '它已經開始辦了，收不回來',
+      not_taking_work: '這個對話不接新的事情',
+      stop_unclosed: '記成叫停了，但還有沒關掉的，可以再叫停一次',
+    },
   },
   board: {
     of: '{used} / {limit}',
@@ -300,6 +314,7 @@ const messages: AgencyMessages = {
       changes: '改動',
       helpers: '子使魔',
       made: '交付物',
+      enlarge: '看大圖：{name}',
       usage: '用量',
       steps: '動了 {count} 次手',
       moreSteps: '還有 {count} 步',

@@ -7,8 +7,8 @@
           <div class="stream__turns" :style="{ transform: `translateY(${offset}px)` }">
             <div v-for="item in items" :key="String(item.key)" :ref="measure" :data-index="item.index">
               <TurnBlock
-                :hold="turns[item.index]!" :row="row" :latest="turns[item.index] === latest" :fresh="isFresh(turns[item.index]!.id)"
-                @again="journal.ensure(turns[item.index]!.id)"
+                :hold="turns[item.index]!" :row="row" :latest="turns[item.index] === latest" :fresh="isFresh(turns[item.index]!.id)" :queued="isWaiting(turns[item.index]!)" :taking="taking"
+                @again="journal.ensure(turns[item.index]!.id)" @back="emit('waiting', $event)"
               />
             </div>
           </div>
@@ -25,6 +25,8 @@
               <button type="button" class="textlink" @click="emit('back', item.id)">{{ t('composer.takeBack') }}</button>
               <button type="button" class="textlink" @click="store.forget(item.id)">{{ t('composer.letGo') }}</button>
             </span>
+            <!-- Nothing is heard of it: the user need not wait for that. -->
+            <WaitLine v-else-if="item.state === 'going' && item.how === 'start' && now - item.at > WAITED" :word="t('composer.going')" back data-testid="sent-going" @back="emit('back', item.id)" />
           </BriefBubble>
         </div>
         <p v-if="ready && !turns.length && !waiting.length" class="stream__empty">{{ row.preset ? t('turn.nothingYet', { name: row.name }) : t('outside.talk.empty') }}</p>
@@ -42,18 +44,19 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import { iconArrowDown } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
-import { describeConsoleError } from '@/components/power/powerFormat'
 import BriefBubble from './BriefBubble.vue'
 import TurnBlock from './TurnBlock.vue'
-import { isBetween } from '../journal/journal'
-import type { Journal } from '../journal/journal'
-import type { SessionRow } from '../journal/types'
+import WaitLine from './WaitLine.vue'
+import { isBetween, isQueued } from '../journal/journal'
+import type { Journal, TurnHold } from '../journal/journal'
+import type { BriefEntry, SessionRow } from '../journal/types'
+import { useRefusals } from '../refusals'
 import { useAgencyStore } from '../store'
 import { provideChosen } from '../useChosen'
+import { useNow } from '../useNow'
 import { useWords } from '../words'
 import { motionSuppressed } from '@/motion/runtime'
 
@@ -61,23 +64,31 @@ import { motionSuppressed } from '@/motion/runtime'
  * The conversation. Only the turns near the screen are drawn. At the end it goes along with what
  * is written; scrolled up it stays where it is, and what is read in above does not move it.
  */
-const props = defineProps<{ journal: Journal; row: SessionRow }>()
-/** What could not be sent is wanted back in the input. */
-const emit = defineEmits<{ back: [id: number] }>()
+const props = defineProps<{ journal: Journal; row: SessionRow; taking?: boolean }>()
+/** What could not be sent is wanted back in the input; or what waits for its turn. */
+const emit = defineEmits<{ back: [id: number]; waiting: [entry: BriefEntry] }>()
 const { t } = useWords()
-const { t: tt, te } = useI18n()
 const store = useAgencyStore()
 const chosen = provideChosen()
-const describe = (failure: unknown) => describeConsoleError(failure, tt, te)
+const describe = useRefusals()
+const now = useNow()
+/** How long, in seconds, something said may be on its way before that is worth a word. */
+const WAITED = 2.5
 
 const scroller = ref<HTMLElement | null>(null)
 const inner = ref<HTMLElement | null>(null)
-const turns = computed(() => props.journal.turns.value)
+const turns = computed(() => props.journal.turns.value.filter((turn) => !isBetween(turn.id) || !turn.entries.value.every(isQueued)))
+/** What stands there is said to a commission that is still in the queue. Being started, it is that no more, though no turn of it has begun. */
+function isWaiting({ id, entries }: TurnHold) {
+  const commission = isBetween(id) ? entries.value[0]?.commission : null
+  const held = props.row.commission
+  return Boolean(commission) && props.journal.queued.value.has(commission!) && (held?.id !== commission || held?.status === 'queued')
+}
 const ready = computed(() => props.journal.ready.value)
 const unreadable = computed(() => Boolean(props.journal.failed.value) && !ready.value)
 /** The last turn: a line may stand after it that belongs to none. */
 const latest = computed(() => turns.value.filter((turn) => !isBetween(turn.id)).pop())
-const waiting = computed(() => store.sent.filter((item) => item.session === props.journal.session))
+const waiting = computed(() => store.sent.filter((item) => item.session === props.journal.session && item.state !== 'back'))
 
 // Those there when the conversation was opened did not just come in.
 let known = new Set<string>()

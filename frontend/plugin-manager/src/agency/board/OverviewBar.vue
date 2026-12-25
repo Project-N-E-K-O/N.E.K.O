@@ -2,7 +2,7 @@
   <aside class="over" :data-panel="panel ?? undefined" :aria-label="t('board.overview.title')" data-testid="overview" @keydown.esc="back">
     <Transition name="over-swap">
       <div v-if="!panel" key="cards" class="over__layer over__scroll" data-page-scroll>
-        <OverviewCards :row="row" :task="task" :meter="meter" :planned="Boolean(plan)" :fresh="fresh" @panel="open" @go="emit('go', $event)" @usage="emit('usage')" />
+        <OverviewCards :row="row" :task="task" :meter="meter" :planned="Boolean(plan)" :fresh="fresh" @panel="open" @go="emit('go', $event)" @usage="emit('usage')" @view="emit('view', { commission, made: task!.made, at: $event })" />
       </div>
       <section v-else :key="panel" class="over__layer over__panel" :aria-label="t(`board.overview.${panel}`)">
         <header class="over__head">
@@ -13,7 +13,7 @@
         <div class="over__scroll over__in" data-page-scroll>
           <TaskPanel v-if="panel === 'task' && task" :task="task" :plan="plan" @show="emit('show', $event)" />
           <ChangesPanel v-else-if="panel === 'changes' && task" :row="row" :commission="commission" :task="task" />
-          <MadeList v-else-if="task" :commission="commission" :made="task.made" />
+          <MadeList v-else-if="viewed || task" :commission="viewed?.commission ?? commission" :made="viewed?.made ?? task!.made" :at="viewed?.at" />
         </div>
       </section>
     </Transition>
@@ -32,14 +32,15 @@ import TaskPanel from './TaskPanel.vue'
 import { useReread } from './reread'
 import type { Place, TaskView } from './task'
 import type { SessionMeter } from './types'
+import type { Viewed } from '../here'
 import type { SessionRow } from '../journal/types'
 import { useWords } from '../words'
 
-/** Beside the conversation: what came of the work. One of its parts can take all of the place. */
+/** Beside the conversation: what came of the work. One of its parts can take all of the place. `viewed`: what was opened of what was handed over, in whichever turn. */
 type Panel = 'task' | 'changes' | 'made'
-const props = defineProps<{ row: SessionRow; task: TaskView | null; meter: SessionMeter | null; fresh: boolean }>()
+const props = defineProps<{ row: SessionRow; task: TaskView | null; meter: SessionMeter | null; fresh: boolean; viewed?: Viewed | null }>()
 const panel = defineModel<Panel | null>('panel', { default: null })
-const emit = defineEmits<{ go: [session: string]; usage: []; leave: []; show: [place: Place] }>()
+const emit = defineEmits<{ go: [session: string]; usage: []; leave: []; show: [place: Place]; view: [what: Viewed] }>()
 const { t } = useWords()
 const commission = computed(() => props.row.commission?.id ?? '')
 const crumb = ref<HTMLButtonElement | null>(null)

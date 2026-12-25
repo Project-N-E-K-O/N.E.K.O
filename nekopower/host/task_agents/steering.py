@@ -178,6 +178,34 @@ class SteeringMixin:
         # Closing stops the run, kills its background jobs and frees the place.
         await self._close_session(session)
 
+    async def take_back(self, commission_id: str, seq: int) -> bool:
+        """Take back what the user said (the row ``seq``) to a commission that waits for its turn. Returns whether it was.
+
+        Only while it is still among what goes along with the work once that
+        is given (``tell``): from the moment it is started, its task agent
+        may have it, and nothing is taken back.
+        """
+        rows = await self._ledger.events(commission_id, after=seq - 1, limit=1)
+        said = rows[0] if rows and rows[0].seq == seq and rows[0].type == "told" else None
+        if said is None or said.payload.get("human") is False:
+            return False
+        text = str(said.payload.get("text") or "")
+        # From here to where it is taken out nothing is awaited: a start takes all of them in one go.
+        waits = self._notes.get(commission_id, []) if commission_id in self._queue else []
+        # (Of two in the same words either will do. What is not the user's own is a kind of its own.)
+        at = next((at for at in range(len(waits) - 1, -1, -1) if type(waits[at]) is str and waits[at] == text), None)
+        if at is None:
+            return False
+        note = waits.pop(at)
+        taken = False
+        try:
+            taken = await self._ledger.take_back_said(commission_id, seq)
+        finally:
+            if not taken:
+                # On record as said still (that could not be written, or another page was first): it is said.
+                self._notes.setdefault(commission_id, []).insert(at, note)
+        return taken
+
     async def tell(
         self,
         commission_id: str,

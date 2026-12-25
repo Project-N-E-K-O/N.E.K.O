@@ -73,6 +73,13 @@ MEDIA_ARTIFACTS_OUTPUT_HINT = (
 SUPPORTED_MEDIA_MIMES: frozenset[str] = frozenset(
     {"image/png", "image/jpeg", "image/webp", "image/gif"}
 )
+
+
+def artifact_id(index: int, entry: Mapping[str, Any]) -> str:
+    """Return the id a page asks for an artifact of a commission by: where it stands in the archive, and what it is."""
+    raw_sha = str(entry.get("sha256") or "").strip().lower()
+    suffix = raw_sha[:16] if len(raw_sha) >= 16 and all(ch in "0123456789abcdef" for ch in raw_sha[:16]) else "item"
+    return f"a{index}-{suffix}"
 _MIME_TO_PIL_FORMAT: dict[str, str] = {
     "image/png": "PNG",
     "image/jpeg": "JPEG",

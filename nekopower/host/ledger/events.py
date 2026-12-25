@@ -1195,6 +1195,25 @@ class EventsMixin:
         """Append one event to a commission and return its sequence number."""
         return await self.run(lambda conn: self._event(conn, commission_id, kind, payload or {}))
 
+    async def take_back_said(self, commission_id: str, seq: int) -> bool:
+        """Put on record that the user took back what they said to a commission in one row (``told``); False where it is none.
+
+        That row is of another type from then on: whoever reads what was
+        said to a commission does not come upon it any more. A row of its
+        own says so, for the journal, which is as new as its latest row.
+        """
+
+        def work(conn: sqlite3.Connection) -> bool:
+            taken = conn.execute(
+                "UPDATE events SET type = 'taken_back' WHERE commission_id = ? AND seq = ? AND type = 'told'",
+                (commission_id, seq),
+            ).rowcount
+            if taken:
+                self._event(conn, commission_id, "taken_back", {"of": seq})
+            return bool(taken)
+
+        return await self.run(work)
+
     async def append_events(self, commission_id: str, items: list[tuple[str, dict[str, Any]]]) -> None:
         """Append several events in one transaction."""
         if not items:
@@ -1959,18 +1978,34 @@ class EventsMixin:
     # -- outbox -----------------------------------------------------------
 
     def _outbox_insert(
-        self, conn: sqlite3.Connection, commission_id: str | None, kind: str, payload: dict[str, Any]
+        self, conn: sqlite3.Connection, commission_id: str | None, kind: str, payload: dict[str, Any], held: float = 0.0
     ) -> int:
         now = self._clock()
         cursor = conn.execute(
             "INSERT INTO outbox (commission_id, kind, payload, created_at, next_attempt_at) VALUES (?, ?, ?, ?, ?)",
-            (commission_id, kind, _dump(payload), now, now),
+            (commission_id, kind, _dump(payload), now, now + held),
         )
         return int(cursor.lastrowid or 0)
 
-    async def outbox_add(self, commission_id: str | None, kind: str, payload: dict[str, Any]) -> int:
-        """Store a report for the main server; it is sent afterwards."""
-        return await self.run(lambda conn: self._outbox_insert(conn, commission_id, kind, payload))
+    async def outbox_add(self, commission_id: str | None, kind: str, payload: dict[str, Any], *, held: float = 0.0) -> int:
+        """Store a report for the main server; it is sent afterwards, no sooner than in ``held`` seconds."""
+        return await self.run(lambda conn: self._outbox_insert(conn, commission_id, kind, payload, held))
+
+    async def outbox_let_go(self, session_ids: Iterable[str]) -> int:
+        """Make the questions these sessions ask that are held (``outbox_add``) due now; returns how many.
+
+        One that was tried and could not be delivered waits as it did.
+        """
+        wanted = list(session_ids)
+        now = self._clock()
+        return await self.run(
+            lambda conn: conn.execute(
+                "UPDATE outbox SET next_attempt_at = ? WHERE kind = 'question' AND sent_at IS NULL AND attempts = 0 "
+                "AND next_attempt_at > ? AND commission_id IN "
+                f"(SELECT id FROM commissions WHERE session_id IN ({', '.join('?' for _ in wanted)}))",
+                (now, now, *wanted),
+            ).rowcount
+        )
 
     @staticmethod
     def _outbox_item(row: sqlite3.Row) -> OutboxItem:

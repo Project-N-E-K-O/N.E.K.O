@@ -24,11 +24,14 @@ import dsh from './fixtures/journal-dsh.json'
 import asking from './fixtures/journal-dsh-asking.json'
 import stuck from './fixtures/journal-dsh-stuck.json'
 import runtimes from './fixtures/runtimes.json'
-import { SESSION } from './here'
+import MadeList from './board/MadeList.vue'
+import { SESSION, VIEW } from './here'
 import { getWhole, openStream } from './journal/client'
 import { openJournal } from './journal/journal'
+import { measured } from './lengths'
 import { turnView } from './journal/turns'
 import type { AskEntry, JournalEntry, KindAbilities, SessionRow, ToolEntry } from './journal/types'
+import { useRefusals } from './refusals'
 import type { KindAccount } from './summon/accounts'
 import { checkAccount } from './summon/client'
 import { AGENCY_WORDS, provideWords, russianForm } from './words'
@@ -354,6 +357,31 @@ describe('the input', () => {
     get(host, 'composer-send')!.click()
     expect(sent).toEqual([['排一下', 'tell']])
   })
+  it('has a word on what is likely more than is taken at once, before it is sent, and sends it all the same', async () => {
+    const { host, sent, set } = box({ modelValue: '把搬家的事理一理。'.repeat(400) })
+    expect(get(host, 'composer-long')).toBeNull()
+    const much = '把搬家的事理一理。'.repeat(700)
+    await set({ modelValue: much })
+    expect(get(host, 'composer-long')!.textContent).toBe('可能太长了，分几次说更稳')
+    get(host, 'composer-send')!.click()
+    expect(sent).toEqual([[much, 'start']])
+    // Told more while it is at work, it is given all of it.
+    await set({ modelValue: much, busy: true })
+    expect(get(host, 'composer-long')).toBeNull()
+  })
+  it('measures about as the host does, in whatever is written', () => {
+    // What the host's own measure comes to (`tests/unit/nekopower/test_session_journal.py` holds these to it).
+    for (const [text, told] of [
+      ['把厨房那几箱再称一遍，顺便看看有没有漏记的。', 18],
+      ['Weigh the boxes in the kitchen again, and see whether any was left out.', 17],
+      ['台所の箱をもう一度量って、書き漏れがないか見てください。', 22],
+      ['부엌에 있는 상자들을 다시 달아 보고 빠뜨린 것이 없는지 봐 주세요.', 22],
+      ['Взвесьте коробки на кухне ещё раз', 11],
+    ] as const) {
+      expect(measured(text) / told, text).toBeGreaterThan(.7)
+      expect(measured(text) / told, text).toBeLessThan(1.4)
+    }
+  })
   it('is lit only when there is something to send', () => {
     const { host } = box({ modelValue: '  ' })
     expect(get(host, 'composer-send')!.className).not.toContain('is-lit')
@@ -420,8 +448,43 @@ describe('what is asked for', () => {
   })
 })
 
+describe('whom a step sent out', () => {
+  const base = (dsh.entries as unknown as ToolEntry[]).find((entry) => entry.type === 'tool')!
+  const one = (session_id: string, name: string, state: string) => ({ session_id, name, preset: 'general', avatar: 'general', runtime: 'builtin', state })
+  const lines = (more: Record<string, unknown>) => {
+    const entry = { ...base, id: 'x', tool: 'start_team', tool_kind: 'agent', state: 'ok', subject: '三个房间一起称', args: '', result: '', ...more } as unknown as ToolEntry
+    const { host } = show(ProcessGroup, { block: { kind: 'process', id: 'p', steps: [entry] }, end: null })
+    return { host, sent: [...host.querySelectorAll<HTMLElement>('[data-testid="step-sent"]')], said: [...host.querySelectorAll<HTMLElement>('.step__line')].map((each) => each.innerText ?? each.textContent) }
+  }
+  const team = [one('s-a', '书房猫', 'done'), one('s-b', '厨房猫', 'working'), one('', '阳台猫', 'waiting_user')]
+  it('is every one of a team, each a way to that one where there is one to go to', () => {
+    const { sent, said } = lines({ child: team[0], children: team })
+    expect(said).toHaveLength(4)
+    expect(said[0]).toMatch(/派了子使魔.*三个房间一起称.*3 只/s)
+    expect(sent.map((each) => each.textContent)).toEqual([expect.stringMatching(/书房猫.*办完了/s), expect.stringMatching(/厨房猫.*在忙/s), expect.stringMatching(/阳台猫.*等你回话/s)])
+    expect(sent.map((each) => each.tagName)).toEqual(['BUTTON', 'BUTTON', 'DIV'])
+    sent[1]!.click()
+    sent[2]!.click()
+    expect(went.mock.calls).toEqual([[{ name: 'AgencySession', params: { session: 's-b' } }]])
+  })
+  it('is the one line where it is one, a team of one as well', () => {
+    for (const more of [{ child: team[0] }, { child: team[0], children: [team[0]] }]) {
+      const { said } = lines(more)
+      expect(said).toEqual([expect.stringMatching(/派给书房猫.*三个房间一起称.*办完了/s)])
+      unmount?.()
+    }
+  })
+})
+
 describe('what came of a step', () => {
   const base = (dsh.entries as unknown as ToolEntry[]).find((entry) => entry.type === 'tool')!
+  it('is not said to have changed what it could not change; a command that failed was run', () => {
+    for (const [tool_kind, state, said] of [['edit', 'failed', '没改成'], ['write', 'failed', '没写成'], ['edit', 'ok', '改了'], ['shell', 'failed', '跑了']] as const) {
+      const { host } = show(ProcessGroup, { block: { kind: 'process', id: 'p', steps: [{ ...base, tool_kind, state }] }, end: null })
+      expect(host.querySelector('.step__verb')!.textContent, `${tool_kind} ${state}`).toBe(said)
+      unmount?.()
+    }
+  })
   it('leads nowhere but to the web', () => {
     const links = ['https://e.test/a', 'javascript:alert(1)', 'data:text/html,x', '/ui/'].map((url) => ({ title: url, url }))
     const { host } = show(StepDetail, { entry: { ...base, files: [], links } })
@@ -484,6 +547,45 @@ describe('between two turns', () => {
   })
 })
 
+it('what the user said to one that waits for its turn is there meanwhile', () => {
+  const journal = openJournal('s')
+  journal.put({ type: 'brief', id: 'b1', cursor: 9, rev: 9, at: 1, turn: null, commission: 'c', from: 'user', human: true, text: '先称厨房那几箱' })
+  const back = vi.fn()
+  const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row, latest: false, fresh: false, onBack: back })
+  expect(get(host, 'brief')!.textContent).toMatch(/你.*先称厨房那几箱/s)
+  expect(get(host, 'brief-queued')).toBeNull()
+  journal.close()
+  return set({ queued: true }).then(async () => {
+    expect(get(host, 'brief-queued')!.textContent).toBe('在排队放回输入框')
+    get(host, 'brief-queued')!.querySelector('button')!.click()
+    expect(back.mock.calls).toEqual([[expect.objectContaining({ id: 'b1' })]])
+    await set({ taking: true })
+    expect(get(host, 'brief-queued')!.querySelector('button')!.disabled).toBe(true)
+  })
+})
+it('what somebody else gave it waits as well, and is not the user\'s to take back', () => {
+  const journal = openJournal('s')
+  journal.put({ type: 'brief', id: 'b1', cursor: 9, rev: 9, at: 1, turn: null, commission: 'c', from: 'character', human: false, given: true, text: '把清单排一下' })
+  const { host } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row, latest: false, fresh: false, queued: true })
+  expect(get(host, 'brief-queued')!.textContent).toBe('在排队')
+  journal.close()
+})
+
+describe('why the host would not', () => {
+  it('is said for each of its codes, and as elsewhere for any other', () => {
+    const of = (code: string) => {
+      const { host } = show(defineComponent({ setup: () => { const why = useRefusals(); return () => h('p', why({ response: { status: 409, data: { detail: { code } } } })) } }), {})
+      const said = host.textContent
+      unmount?.()
+      return said
+    }
+    expect(['no_room', 'switched_off', 'too_long', 'session_busy', 'not_taking_work', 'begun', 'stop_unclosed', 'outside_in_use', 'no_character'].map(of)).toEqual([
+      '磁盘空间不够，没法开始', '喵能力关着，没法交代新事情', '太长了，分几次说', '它还在忙上一件，等一下再交代', '这个会话不接新的事情', '它已经开始办了，收不回来',
+      '记成叫停了，但还有没关掉的，可以再叫停一次', expect.stringContaining('正在别处开着'), expect.stringContaining('不知道是替谁'),
+    ])
+  })
+})
+
 describe('a turn that could not be read again', () => {
   it('says so also under what was read before, and only as long as something of it is missing', async () => {
     const view = turnView('c-1/1', dsh.entries as unknown as JournalEntry[], [], null, true)
@@ -535,20 +637,37 @@ describe('why one is stuck', () => {
 })
 
 describe('what a turn handed over', () => {
-  it('can be opened where the host gives it out: pictures of four kinds', () => {
+  const urlOf = (id: string) => expect.stringMatching(new RegExp(`/console/commissions/c%201/artifacts/${id}/content$`))
+  const made = [['a0', '动线.webp', 'image/webp'], ['a1', '平面.png', 'IMAGE/PNG; q=1'], ['a2', '标志.svg', 'image/svg+xml'], ['a3', '搬家合同.pdf', 'application/pdf'], ['a4', '说明', 'text/plain']]
+    .map(([id, name, mime]) => ({ id: id!, name: name!, mime: mime!, bytes: 2048 }))
+  it('is a picture and nothing else where the host gives it out, opened beside the talk; a file has its size under its name', () => {
     const base = { turn: 't', commission: 'c 1', at: 1 }
-    const artifacts = ['image/webp', 'IMAGE/PNG; q=1', 'image/svg+xml', 'text/markdown'].map((mime, at) => ({ id: `a${at}`, name: `n${at}`, mime, bytes: 9 }))
-    const entries = [{ ...base, type: 'turn', id: 't', cursor: 1, ended_at: 2, end: 'done' }, { ...base, type: 'report', id: 'r', cursor: 2, status: 'done', text: 'x', artifacts }]
-    const { host } = show(TurnTail, { view: turnView('t', entries as unknown as JournalEntry[], [], null, true), row, latest: true })
-    expect([...host.querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual(['a0', 'a1'].map((id) => expect.stringMatching(new RegExp(`/console/commissions/c%201/artifacts/${id}/content$`))))
-    expect(host.textContent).toContain('n2')
-    expect(host.textContent).toContain('n3')
-    // In the desktop's own window there would be no way back from it: it goes to the system's browser.
+    const entries = [{ ...base, type: 'turn', id: 't', cursor: 1, ended_at: 2, end: 'done' }, { ...base, type: 'report', id: 'r', cursor: 2, status: 'done', text: 'x', artifacts: made }]
+    const look = vi.fn()
+    const { host } = show(TurnTail, { view: turnView('t', entries as unknown as JournalEntry[], [], null, true), row, latest: true }, [[VIEW as symbol, look]])
+    const said = [...host.querySelectorAll<HTMLElement>('[data-made]')]
+    expect([...host.querySelectorAll('img')].map((img) => img.getAttribute('src'))).toEqual(['a0', 'a1'].map(urlOf))
+    // What goes with a picture is for who cannot see it.
+    expect(said.slice(0, 2).map((each) => each.textContent)).toEqual(['', ''])
+    expect(host.querySelector('img')!.getAttribute('alt')).toBe('动线.webp')
+    expect(said.slice(2).map((each) => [...each.querySelectorAll('.made__text > span')].map((line) => line.textContent))).toEqual([['标志.svg', 'SVG · 2.0 KB'], ['搬家合同.pdf', 'PDF · 2.0 KB'], ['说明', '2.0 KB']])
+    said[1]!.querySelector('button')!.click()
+    expect(look.mock.calls).toEqual([[{ commission: 'c 1', made, at: 'a1' }]])
+  })
+  it('opens larger beside the talk, and from there in a window of its own: that of the system on the desktop', async () => {
+    const { host } = show(MadeList, { commission: 'c 1', made })
+    expect([...host.querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual(['a0', 'a1'].map(urlOf))
+    // Named there, and no size beside it either.
+    expect(host.querySelector('[data-made="a0"]')!.textContent).toBe('动线.webp')
     const openExternal = vi.fn()
     Object.assign(window, { electronShell: { openExternal } })
     host.querySelector('a')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
     expect(openExternal).toHaveBeenCalledWith(expect.stringContaining('/artifacts/a0/content'))
     Reflect.deleteProperty(window, 'electronShell')
+    // One that cannot be fetched any more is a file like any other.
+    host.querySelector('img')!.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(host.querySelector('[data-made="a0"] .made__size')!.textContent).toBe('WEBP · 2.0 KB')
   })
 })
 
@@ -774,7 +893,7 @@ describe('the connection', () => {
     vi.useFakeTimers()
     Source.all = []
     vi.stubGlobal('EventSource', Source)
-    const handlers = { open: vi.fn(), lost: vi.fn(), sessions: vi.fn(), item: vi.fn(), delta: vi.fn(), ask: vi.fn(), outside: vi.fn(), gap: vi.fn() }
+    const handlers = { open: vi.fn(), lost: vi.fn(), sessions: vi.fn(), item: vi.fn(), delta: vi.fn(), ask: vi.fn(), outside: vi.fn(), removed: vi.fn(), gap: vi.fn() }
     const line = openStream('s-xiaodi', handlers)
     const first = Source.all[0]!
     expect(after(first)).toBeNull()

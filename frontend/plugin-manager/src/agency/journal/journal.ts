@@ -49,6 +49,8 @@ export interface Journal {
   last: ComputedRef<number>
   /** What the user said, of what was read so far. */
   said: () => BriefEntry[]
+  /** The commissions that wait for their turn, by what the host says of that: it was put into the queue, and no turn of it has begun since. */
+  queued: ComputedRef<ReadonlySet<string>>
   /** From where on everything is here: what is older has been on record for long. */
   since: () => number
   close: () => void
@@ -125,11 +127,21 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
   const turns = computed(() => [...holds.values()].sort((a, b) => a.first() - b.first()))
   const homeOf = (entry: JournalEntry) => (entry.type === 'turn' ? entry.id : entry.turn ?? `${BETWEEN}${entry.id}`)
 
+  /**
+   * What was said, or came back, while nothing was under way stands between two turns until the next one begins, which has it
+   * from there on. It is in one place: whether this is how it was before that.
+   */
+  function overtaken(entry: JournalEntry): boolean {
+    if (entry.turn === null) return [...holds.values()].some((each) => !isBetween(each.id) && each.entries.value.some((other) => other.id === entry.id))
+    holds.delete(`${BETWEEN}${entry.id}`)
+    return false
+  }
   /** The one way in for an entry, pushed or read: it never takes the place of a newer state of itself. */
-  function place(entry: JournalEntry) {
+  function place(entry: JournalEntry, looked = false) {
     // What came in pieces before it is put where it belongs first.
     if (waiting.length) flush()
-    const mine = hold(homeOf(entry))
+    if (overtaken(entry)) return
+    const mine = hold(homeOf(entry), looked)
     const list = mine.entries.value
     const at = list.findIndex((each) => each.id === entry.id)
     if (at >= 0) {
@@ -150,8 +162,7 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
     }
   }
   function put(entry: JournalEntry) {
-    hold(homeOf(entry), true)
-    place(entry)
+    place(entry, true)
     if (entry.type === 'brief' && entry.from === 'user') heard()
   }
   /** What is whole now stays on the screen from here on. */
@@ -166,6 +177,12 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
     arrived()
   }
   function putOutline(answer: JournalOutline) {
+    // What is no newer than the answer and not in it is not of this session any more: its commission went to another one.
+    const told = new Set([...answer.turns.map((each) => each.turn), ...answer.between.map(homeOf)])
+    for (const each of holds.values()) {
+      const at = Math.max(each.outline.value?.rev ?? 0, newest(each.entries.value))
+      if (at > 0 && at <= answer.cursor && !told.has(each.id)) holds.delete(each.id)
+    }
     for (const each of answer.turns) {
       const mine = hold(each.turn)
       // What could not be read is tried again.
@@ -297,6 +314,20 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
     session, turns, ready, failed, load, ensure, put, add,
     last: computed(() => [...holds.values()].reduce((most, each) => Math.max(most, each.outline.value?.rev ?? 0, newest(each.entries.value)), 0)),
     said: () => turns.value.flatMap((each) => each.entries.value.filter((entry): entry is BriefEntry => entry.type === 'brief' && entry.from === 'user')),
+    queued: computed(() => {
+      const waits = new Map<string, number>()
+      for (const { id, entries } of holds.values()) {
+        if (!isBetween(id)) continue
+        for (const entry of entries.value) if (isQueued(entry) && entry.commission) waits.set(entry.commission, Math.max(waits.get(entry.commission) ?? 0, entry.cursor))
+      }
+      if (!waits.size) return new Set<string>()
+      for (const { id, outline, entries } of holds.values()) {
+        const commission = isBetween(id) ? null : outline.value?.commission ?? entries.value[0]?.commission
+        const at = commission && waits.get(commission)
+        if (at && Math.max(outline.value?.rev ?? 0, newest(entries.value)) > at) waits.delete(commission)
+      }
+      return new Set(waits.keys())
+    }),
     since: () => read.value[read.value.length - 1]?.from ?? 0,
     close: () => {
       closed = true
@@ -305,3 +336,5 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
   }
 }
 export const isBetween = (turn: string) => turn.startsWith(BETWEEN)
+/** That it was put into the queue: said under the words that wait there, for as long as they do, and nowhere else. */
+export const isQueued = (entry: JournalEntry) => entry.type === 'notice' && entry.code === 'queued'

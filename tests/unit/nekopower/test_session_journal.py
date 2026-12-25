@@ -86,6 +86,25 @@ async def test_a_session_of_the_builtin_runtime_reads_back_with_its_thoughts_cal
             assert set(fixture) - shown[fixture["type"]] <= {"files", "links", "count", "exit_code", "detail", "reason", "code", "name", "child", "choice", "answer"}, fixture["type"]
 
 
+async def test_what_was_handed_over_is_read_back_by_the_ids_its_files_are_asked_for_by(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    commission, _created = await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", route="task_agent", session_id=sid)
+    await host.ledger.transition(commission.id, "working")
+    await host.ledger.append_event(commission.id, "turn_start", {})
+    await host.ledger.append_event(commission.id, "report", {"status": "ready", "summary": "drawn"})
+    before = (await host.journal.outline(sid))["cursor"]
+    kept = [{"filename": "map.png", "mime": "image/png", "size_bytes": 7, "sha256": "cd" * 32, "path": str(tmp_path / "map.png")}]
+    # As its end is written, with what it handed over (``Reporter.transition``).
+    await host.ledger.transition(commission.id, "done", archive_artifacts=kept)
+    (report,) = [entry for entry in (await host.journal.changes(sid, since=before, limit=80))["entries"] if entry["type"] == "report"]
+    listed = (await host.commission_artifacts(commission.id))["items"]
+    assert [(item["id"], item["name"], item["mime"], item["bytes"]) for item in report["artifacts"]] == [
+        (item["artifact_id"], item["name"], item["mime"], item["size_bytes"]) for item in listed
+    ]
+    assert len(listed) == 1
+
+
 async def test_the_rows_of_the_sessions_have_the_fields_of_the_fixture_and_say_how_new_they_are(hosts, tmp_path):
     host = _builtin(hosts, tmp_path, ScriptedLLM([_thinks_says_and_looks(), _report("ready", "tidied")]))
     done = await _over(host, await _dispatch(host, "tidy the notes"))
@@ -873,6 +892,21 @@ async def test_what_the_user_writes_to_a_session_is_given_to_it_once_and_whole_a
     sent = json.dumps(llm.requests[0], ensure_ascii=False)
     assert sent.count("last: do not touch the footer") == 1 and sent.count("rule 1: leave shelf 1") == 1
     assert "PRIVATE-CHAT" not in sent
+
+
+def test_the_agency_warns_before_what_is_too_long_is_sent_by_the_measure_it_is_refused_by():
+    import re
+
+    from config.nekopower_settings import AGENCY_COMMISSION_TEXT_MAX_TOKENS
+    from utils.tokenize import count_tokens
+
+    agency = FIXTURES.parent
+    most = re.search(r"export const MOST = (\d+)", (agency / "lengths.ts").read_text(encoding="utf-8"))
+    assert most is not None and int(most[1]) == AGENCY_COMMISSION_TEXT_MAX_TOKENS
+    # The page has no tokenizer: what it makes out is held to these counts by its own test.
+    pairs = re.findall(r"^      \['([^']+)', (\d+)\],$", (agency / "agency.test.ts").read_text(encoding="utf-8"), re.MULTILINE)
+    assert len(pairs) == 5
+    assert [(text, count_tokens(text)) for text, _told in pairs] == [(text, int(told)) for text, told in pairs]
 
 
 async def test_what_the_user_writes_to_a_session_is_shown_whole_and_what_is_too_long_for_that_is_refused(hosts, tmp_path, monkeypatch):
