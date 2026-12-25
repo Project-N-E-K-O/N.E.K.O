@@ -53,7 +53,7 @@ export interface Sent { id: number; session: string; text: string; how: Say | 's
  * Something that waits for its turn and is wanted back: from when the user said so until it is known what became of it, and what is
  * shown is of after that. It says only that this was asked for. What became of it the host is asked, each time.
  * `asked`: on its way to the host. `unsure`: nobody could say yet, or it waited still and may yet be taken back; `failure`: why, as long
- * as that is said. `back`: it is in the input again, and may stand among the entries still.
+ * as that is said; null: not any more, undefined: not yet. `back`: it is in the input again, and may stand among the entries still.
  */
 export interface Taking { id: string; session: string; commission: string; given: boolean; text: string; state: 'asked' | 'unsure' | 'back'; failure: unknown }
 /** Of before the page was loaded anew: the answers to all of these are lost. */
@@ -62,7 +62,7 @@ function takingKept(): [string, Taking][] {
   return (Array.isArray(all) ? all as Partial<Taking>[] : []).flatMap((each) => {
     const { id, session, commission, given, text } = each ?? {}
     if (![id, session, commission, text].every((word) => typeof word === 'string')) return []
-    return [[id!, shallowReactive<Taking>({ id: id!, session: session!, commission: commission!, given: given === true, text: text!, state: 'unsure', failure: null })]]
+    return [[id!, shallowReactive<Taking>({ id: id!, session: session!, commission: commission!, given: given === true, text: text!, state: 'unsure', failure: undefined })]]
   })
 }
 /** The host said no: none of it is under way. Anything else that goes wrong may have gone wrong on the way back. */
@@ -474,7 +474,7 @@ export const useAgencyStore = defineStore('agency', () => {
     if (!commission || taking.value.has(session)) return
     const words = entry.given ? journal.value?.said().filter((each) => each.commission === commission && each.turn === null) ?? [entry] : [entry]
     const before = words.some((each) => takings.has(each.id))
-    const marks = words.map(({ id, given, text }) => shallowReactive<Taking>({ id, session, commission, given: given === true, text, state: 'asked', failure: null }))
+    const marks = words.map(({ id, given, text }) => shallowReactive<Taking>({ id, session, commission, given: given === true, text, state: 'asked', failure: undefined }))
     for (const each of marks) {
       // (In the order they were said, also where one was wanted back before.)
       takings.delete(each.id)
@@ -522,7 +522,12 @@ export const useAgencyStore = defineStore('agency', () => {
    * While it waits, a request the answer to which was lost may still be on its way: what it comes to is looked up again then.
    */
   async function lookUp(marks: readonly Taking[], failure?: unknown): Promise<boolean> {
-    const found = await onRecord(marks)
+    let found: Awaited<ReturnType<typeof onRecord>> | null = null
+    try {
+      found = await onRecord(marks)
+    } catch (reason) {
+      failure ??= reason
+    }
     // Wanted back once more meanwhile, it is for that one to say.
     const mine = marks.filter((each) => takings.get(each.id) === each)
     const gone = mine.filter((each) => found?.gone.has(each.id))
@@ -530,16 +535,19 @@ export const useAgencyStore = defineStore('agency', () => {
     for (const each of mine) {
       if (gone.includes(each)) continue
       if (found && !found.waits) takings.delete(each.id)
-      else Object.assign(each, { state: 'unsure', ...(failure ? { failure } : {}) })
+      else {
+        each.state = 'unsure'
+        if (each.failure === undefined) each.failure = failure ?? null
+      }
     }
     if (!found) lookSoon()
     return gone.length === mine.length
   }
   /**
    * Which of these nobody goes on with, and whether their commission waits for its turn still. What is shown does not tell: a
-   * commission goes from one session to another, and no two things are read at the same moment. Null: that cannot be told.
+   * commission goes from one session to another, and no two things are read at the same moment. Fails where that cannot be told.
    */
-  async function onRecord(marks: readonly Taking[]): Promise<{ gone: ReadonlySet<string>; waits: boolean } | null> {
+  async function onRecord(marks: readonly Taking[]): Promise<{ gone: ReadonlySet<string>; waits: boolean }> {
     const all = new Set(marks.map((each) => each.id))
     const commission = marks[0]!.commission
     try {
@@ -556,7 +564,8 @@ export const useAgencyStore = defineStore('agency', () => {
       }
       return { gone, waits: status === 'queued' }
     } catch (failure) {
-      return consoleErrorCode(failure) === 'no_commission' ? { gone: all, waits: false } : null
+      if (consoleErrorCode(failure) === 'no_commission') return { gone: all, waits: false }
+      throw failure
     }
   }
   const unsure = () => [...takings.values()].filter((each) => each.state === 'unsure')

@@ -691,6 +691,29 @@ describe('what the user said', () => {
           store.drafts.a = ''
         }
       })
+      it('where nobody can say after the page was loaded anew either, that is told; not where the host says that it waits, nor once the user went on', async () => {
+        const anew = async () => {
+          store.stop()
+          setActivePinia(createPinia())
+          store = useAgencyStore()
+          store.show('a')
+          await store.start()
+          await settle()
+        }
+        unread()
+        await taken(word, offline)
+        await anew()
+        expect(store.unsureOf('a')).toBe(offline)
+        store.hush('a')
+        await wait()
+        expect(store.unsureOf('a')).toBeNull()
+        onRecord('queued', [30, 32])
+        await anew()
+        unread()
+        pushed.sessions({ sessions: [row('b', { rev: 70 })] })
+        await wait()
+        expect(store.unsureOf('a')).toBeNull()
+      })
       it('back in the input, it cannot be taken back again before what is shown is of after that, also where that cannot be read at first', async () => {
         onRecord('queued', [30])
         vi.mocked(getOutline).mockRejectedValueOnce(offline)
