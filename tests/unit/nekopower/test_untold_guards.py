@@ -471,12 +471,41 @@ async def test_what_it_reported_done_is_told_with_its_end_in_another_session(wor
         await world.went_away(cleanly=goes == "the-host-gone")
         await world.open()
         assert (await world.host.ledger.get(commission_id)).status == "failed"
+        # The user is told of it with that it was not finished, should they leave it at that; and is once.
+        (row,) = await outbox(world.host, "task_result")
+        assert row.payload["summary"].startswith(FIXED) and row.payload["summary"] != FIXED and row.payload["ui_notice"]["prefix_text"] == FIXED
+        await world.went_away(cleanly=True)
+        await world.open()
+        assert len(await outbox(world.host, "task_result")) == 1
         await world.goes_on(commission_id)
     await world.status(commission_id, "done")
     (row,) = [row for row in await outbox(world.host, "task_result") if FIXED in row.payload["text"]]
     assert row.payload["text"].startswith(FIXED) and row.payload["delivery_mode"] == "passive" and shown == ["footer.png"]
     # Once: it is told by then.
     assert (await world.host.ledger.get(commission_id)).reported == "" and world.host.task_agents._reported == {}
+
+
+@runtimes(BUILTIN)
+async def test_what_it_reports_as_its_end_is_put_together_is_told_too(world: World, shown: list[str]) -> None:
+    """The files are gathered then, which takes a while."""
+    agents = world.host.task_agents
+    world.script(held())
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    session, collects = await _has_reported(world, commission_id), agents._collect_report_media_artifacts
+    once: list[int] = []
+
+    async def reports_meanwhile(*args: Any, **more: Any) -> Any:
+        if not once:
+            once.append(1)
+            await agents._reported_too_soon(session, {"status": "ready", "summary": BLUE, "artifacts": ["blue.png"]})
+        return await collects(*args, **more)
+
+    world.monkeypatch.setattr(agents, "_collect_report_media_artifacts", reports_meanwhile)
+    await agents.interrupt(commission_id, "its runtime is started again")
+    (row,) = await outbox(world.host, "task_result")
+    assert told_in([row.payload["summary"]], FIXED, BLUE) == [FIXED, BLUE] and shown == ["footer.png", "blue.png"]
+    assert (await world.host.ledger.get(commission_id)).reported == "" and agents._reported == {}
 
 
 @runtimes(BUILTIN)
@@ -580,7 +609,7 @@ async def test_what_a_task_agent_handed_back_is_said_however_long_it_cannot_be_p
     world.monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.01)
     world.monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_MAX_SECONDS", 0.05)
     world.monkeypatch.setattr(ledger, "to_tell_add", not_yet)
-    world.script(held(ends or "works"))
+    world.script(held(ends or "works", says=FIXED))
     commission_id = await world.dispatch()
     await world.at_turn(1)
     await hands_back(world, commission_id, FOUND)
@@ -589,6 +618,8 @@ async def test_what_a_task_agent_handed_back_is_said_however_long_it_cannot_be_p
         (session,) = agents._sessions.values()
         await wait_until(lambda: session.held_end is not None, what="its run being over")
         assert (await ledger.get(commission_id)).status == "working"
+        # (What it reported came to the host, which keeps it until the rest is done.)
+        assert [kept["summary"] for kept in agents._reported.values()] == ([FIXED] if ends == "reports" else [])
     broken.clear()
     await wait_until(lambda: agents._untold.of(commission_id) or len(failed) >= 5 and not agents._results_to_come, what="it being put down after all")
     if not ends:

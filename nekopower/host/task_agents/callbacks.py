@@ -1326,7 +1326,7 @@ class CallbacksMixin:
             if asked:
                 await self._ledger.update_tree(tree_id, still={"pr_optional": 1}, pr_optional=0, pr_asked=1)
             else:
-                await self._ledger.update_tree(tree_id, still={"pr_asked": 1}, pr_optional=1, pr_asked=0)
+                await self._ledger.update_tree(tree_id, still={"pr_asked": 1, "pr_url": ""}, pr_optional=1, pr_asked=0)
         except Exception:
             if asked:
                 # Not known to have asked, it might be landed otherwise: it is told, and reports again.

@@ -45,7 +45,7 @@ from nekopower.host.ledger import (
 )
 from nekopower.host.reports import CHANNEL_TASK_AGENT
 from nekopower.host.runtimes import ACCOUNT_REFUSALS, RuntimeUnavailable, Said
-from nekopower.runtime.reported import after, together, within
+from nekopower.runtime.reported import after, kept_of, together, within
 from nekopower.runtime_drivers import AccountRefused, accounts_of
 from .types import (
     logger,
@@ -1235,13 +1235,8 @@ class RuntimeEventsMixin:
 
     def _reported_before(self, commission: Commission) -> dict[str, Any] | None:
         """Return what was reported done of a commission and nobody was told yet, as an earlier host process may have left it on record."""
-        if commission.id not in self._reported and commission.reported:
-            try:
-                kept = json.loads(commission.reported)
-            except ValueError:
-                kept = None
-            if isinstance(kept, dict):
-                self._reported[commission.id] = kept
+        if commission.id not in self._reported and (kept := kept_of(commission.reported)) is not None:
+            self._reported[commission.id] = kept
         return self._reported.get(commission.id)
 
     async def _takes_its_question_back(self, session: _Session, status: str) -> None:
@@ -2432,40 +2427,55 @@ class RuntimeEventsMixin:
             return False
         if unless is not None and unless():
             return False
-        kept, said, before = self._reported_before(commission), text, ""
-        if kept is not None and target != "cancelled":
-            told, before = after(kept, text, artifacts=report_artifacts, delivery=suggested_delivery), after(kept, "")["text"]
-            values["result_summary"] = self._summary(text, before)
-            text, report_artifacts = told["text"], told["artifacts"]
-            if target == "done":
-                # (Not one that is stuck: that it be told quietly was wished for work that was done.)
-                suggested_delivery = told["delivery"]
-            if ui_notice is not None and before:
-                prefix = "\n\n".join(part for part in (before, ui_notice.get("prefix_text")) if part)
-                ui_notice = {**ui_notice, "prefix_text": prefix, "joiner": "\n\n"}
-        report = None
-        media_artifacts: list[dict[str, Any]] = []
-        output_hint = ""
-        if target != "cancelled" and (text or report_artifacts):
-            from config.nekopower_settings import TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS
-
+        reported = commission.parent_id is None and (target != "cancelled" or report_cancelled)
+        archive_has_plan, archive_has_diff = False, bool(has_diff)
+        if reported:
             try:
-                async with asyncio.timeout(TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS):
-                    media_artifacts, output_hint = await self._collect_report_media_artifacts(
-                        commission,
-                        text=text,
-                        explicit_paths=report_artifacts,
-                        extra_allowed_roots=report_allowed_roots,
-                        ephemeral_roots=ephemeral_roots,
+                existing_archive = await self._ledger.get_commission_archive(commission_id)
+                if existing_archive is not None:
+                    archive_has_plan = bool(existing_archive.plan_copy)
+                    archive_has_diff = archive_has_diff or bool(existing_archive.diff_relpath)
+            except Exception:  # noqa: BLE001 - best-effort archive hint
+                pass
+        said, files, wished, notice = text, report_artifacts, suggested_delivery, ui_notice
+        while True:
+            kept, before = self._reported_before(commission), ""
+            if kept is not None and target != "cancelled":
+                told, before = after(kept, said, artifacts=files, delivery=wished), after(kept, "")["text"]
+                values["result_summary"] = self._summary(said, before)
+                text, report_artifacts = told["text"], told["artifacts"]
+                if target == "done":
+                    # (Not one that is stuck: that it be told quietly was wished for work that was done.)
+                    suggested_delivery = told["delivery"]
+                if notice is not None and before:
+                    prefix = "\n\n".join(part for part in (before, notice.get("prefix_text")) if part)
+                    ui_notice = {**notice, "prefix_text": prefix, "joiner": "\n\n"}
+            media_artifacts: list[dict[str, Any]] = []
+            output_hint = ""
+            if target != "cancelled" and (text or report_artifacts):
+                from config.nekopower_settings import TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS
+
+                try:
+                    async with asyncio.timeout(TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS):
+                        media_artifacts, output_hint = await self._collect_report_media_artifacts(
+                            commission,
+                            text=text,
+                            explicit_paths=report_artifacts,
+                            extra_allowed_roots=report_allowed_roots,
+                            ephemeral_roots=ephemeral_roots,
+                        )
+                except TimeoutError:
+                    logger.warning(
+                        "collecting report media artifacts for commission %s timed out after %.1fs; continuing without media",
+                        commission_id,
+                        TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
                     )
-            except TimeoutError:
-                logger.warning(
-                    "collecting report media artifacts for commission %s timed out after %.1fs; continuing without media",
-                    commission_id,
-                    TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
-                )
-                media_artifacts, output_hint = [], ""
-        if commission.parent_id is None and (target != "cancelled" or report_cancelled):
+                    media_artifacts, output_hint = [], ""
+            if self._reported.get(commission_id) is kept:
+                # (Else it reported once more in that while: put together anew, with nothing awaited from here on.)
+                break
+        report = None
+        if reported:
             # A stop normally has a caller's report. A PR closing on GitHub has none.
             # The commission's own setting decides; the task agent's wish is the fallback.
             # One that nobody dispatched (it was filed for a note from
@@ -2479,15 +2489,6 @@ class RuntimeEventsMixin:
                 delivery = "passive"
             report_media = None if (quiet or delivery == "silent") else (media_artifacts or None)
             report_output_hint = "" if (quiet or delivery == "silent") else output_hint
-            archive_has_plan = False
-            archive_has_diff = bool(has_diff)
-            try:
-                existing_archive = await self._ledger.get_commission_archive(commission_id)
-                if existing_archive is not None:
-                    archive_has_plan = bool(existing_archive.plan_copy)
-                    archive_has_diff = archive_has_diff or bool(existing_archive.diff_relpath)
-            except Exception:  # noqa: BLE001 - best-effort archive hint
-                pass
             if unless is not None and unless():
                 return False
             report = self._reporter.task_result_report(
@@ -2536,7 +2537,9 @@ class RuntimeEventsMixin:
             )
         if not moved.applied or moved.commission is None:
             return False
-        self._reported.pop(commission_id, None)
+        if self._reported.get(commission_id) is kept:
+            # (What it reported as this was written was not told by it.)
+            self._reported.pop(commission_id, None)
         if moved.commission.parent_id is not None:
             await self._tell_parent(
                 moved.commission, _STATUS_TO_REPORT.get(target, target), text, child_tainted=child_tainted

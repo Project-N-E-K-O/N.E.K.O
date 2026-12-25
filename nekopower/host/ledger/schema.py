@@ -37,6 +37,7 @@ from typing import Any, TypeVar
 
 from nekopower.host import ledger as _ledger_facade
 from nekopower.host.inbound_state import INBOUND_STATE_COLUMNS, INBOUND_STATE_INDEXES
+from nekopower.runtime.reported import after, files_of, kept_of
 
 logger = logging.getLogger("nekopower.host.ledger")
 
@@ -2396,7 +2397,10 @@ class SchemaLifecycleMixin:
         fails it with the same report as when the host kept running.
         Questions of the failed ones that were never sent are dropped. With a
         ``reconcile_report``, the row it builds for a failed commission is
-        stored along with the change, so she learns of it. All of it is one
+        stored along with the change, so she learns of it; and of one that
+        failed as an earlier process was shut down, which nobody is told as
+        a rule, where its task agent had reported something done that nobody
+        was told (``reported``). All of it is one
         transaction, so no status changes without its event. No runtime of
         this process has opened a session yet: every session an earlier one
         left open is ``closed``, what was said in it being on the disk.
@@ -2453,12 +2457,23 @@ class SchemaLifecycleMixin:
                 "AND NOT (status = 'working' AND resting_since IS NOT NULL)",
                 (self.instance,),
             ).fetchall()
+            def told(commission: Commission) -> None:
+                report = self._reconcile_report(commission) if self._reconcile_report is not None else None
+                if report is None:
+                    return
+                self._outbox_insert(conn, commission.id, report[0], report[1])
+                kept = kept_of(commission.reported)
+                if kept is not None:
+                    # Said by that.
+                    self._write(conn, commission.id, {"reported": files_of(kept)})
+
+            for item in map(_commission, conn.execute("SELECT * FROM commissions WHERE status = 'failed' AND reported <> ''").fetchall()):
+                if item is not None and after(kept_of(item.reported), "")["text"]:
+                    told(item)
             for row in rows:
                 moved = self._transition(conn, row["id"], "failed", HOST_ENDED_REASON, {})
-                if moved.applied and moved.commission is not None and self._reconcile_report is not None:
-                    report = self._reconcile_report(moved.commission)
-                    if report is not None:
-                        self._outbox_insert(conn, row["id"], report[0], report[1])
+                if moved.applied and moved.commission is not None:
+                    told(moved.commission)
                 # A question it asked and that never went out can no longer be
                 # answered; it must not reach her now.
                 conn.execute(

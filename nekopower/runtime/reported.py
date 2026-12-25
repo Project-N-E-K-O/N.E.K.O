@@ -24,6 +24,7 @@ before all that a driver tells it of.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from typing import Any
 
@@ -79,3 +80,18 @@ def within(limit: int, text: str, before: str = "") -> str:
     room = max(0, limit - count_tokens("\n\n"))
     last = truncate_to_tokens(text, room - min(count_tokens(before), room // 3))
     return f"{truncate_to_tokens(before, max(0, room - count_tokens(last)))}\n\n{last}"
+
+
+def kept_of(noted: str | None) -> dict[str, Any] | None:
+    """Return what is kept of a report, as it is on record (``commissions.reported``); None where nothing is."""
+    try:
+        kept = json.loads(noted) if noted else None
+    except ValueError:
+        return None
+    return kept if isinstance(kept, dict) else None
+
+
+def files_of(kept: dict[str, Any]) -> str:
+    """Return what is left to be told, as it is put on record, once the words of a report were: its files, which are shown with how the work ends."""
+    files = {name: kept[name] for name in ("status", "delivery", "artifacts") if kept.get(name)}
+    return json.dumps(files, ensure_ascii=False) if "artifacts" in files else ""
