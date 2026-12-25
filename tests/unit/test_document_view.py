@@ -389,6 +389,8 @@ TABLES = {
     "tabs": ("a\tb\n1\t2", 1, ["1", "2"]),
     "tabs, commas in the values": ("a, b\tc\nd, e\tf", 1, ["d, e", "f"]),
     "tabs, semicolons and commas in the values": ("a;b, c\td\ne;f, g\th", 0, ["a;b, c", "d"]),
+    "semicolons, nothing in quotes before them": ('""\na;b\n1;2', 0, ["a", "b"]),
+    "semicolons, blanks in quotes before them": ('"   "\na;b\n1;2', 1, ["1", "2"]),
     "one column": ("a\nb\nc", 1, ["b"]),
 }
 

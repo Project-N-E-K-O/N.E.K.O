@@ -353,6 +353,13 @@ async def test_the_folder_is_that_of_the_one_that_is_shown(desk):
     assert (await desk.get(item, "view")).json()["why"] == "changed"
     await desk.client.post(url)
     assert desk.shown == [desk.work.resolve(), desk.outputs.resolve()]
+    # The last one is gone altogether, and the one before it is there: it can be gone to, and that is said.
+    (desk.outputs / "a.docx").unlink()
+    assert (await desk.get(item, "view")).json()["why"] == "changed"
+    await desk.client.post(url)
+    assert desk.shown[-1] == desk.work.resolve()
+    (desk.work / "a.docx").unlink()
+    assert (await desk.get(item, "view")).json()["why"] == "gone"
 
 
 async def test_the_same_bytes_under_another_kind_of_name_are_another_file(desk):

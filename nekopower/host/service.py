@@ -2257,7 +2257,8 @@ class NekoPowerHost:
         """Return what a page shows of a file a commission handed over (``handed_files.view_of``); None for no such file.
 
         Of one that is not there any more, or is another one by now, ``{"kind":
-        "closed", "why": "gone" | "changed"}``.
+        "closed", "why": "gone" | "changed"}``; of several, that one is there still
+        goes before that another is not.
         """
         from nekopower.host import handed_files
         from nekopower.host.media_artifacts import aread_validated_media_artifact
@@ -2267,19 +2268,19 @@ class NekoPowerHost:
             return read if isinstance(read, str) else handed_files.view_of(str(entry.get("filename") or ""), *read)
 
         matched, roots = await self._artifact_candidates(commission_id, artifact_id)
-        why = ""
+        whys: set[str] = set()
         for entry in matched:
             if not handed_files.is_file_entry(entry):
                 # An image is asked for this way where it could not be fetched as one.
                 if await aread_validated_media_artifact(entry, allowed_roots=roots) is not None:
                     return {"kind": "picture"}
-                why = why or "gone"
+                whys.add("gone")
                 continue
             found = await asyncio.to_thread(look, entry)
             if not isinstance(found, str):
                 return found
-            why = why or found
-        return {"kind": "closed", "why": why} if why else None
+            whys.add(found)
+        return {"kind": "closed", "why": "changed" if "changed" in whys else "gone"} if whys else None
 
     async def commission_artifact_folder(self, commission_id: str, artifact_id: str) -> Path | None:
         """Return the directory something a commission handed over lies in, or None where it is not there any more.
