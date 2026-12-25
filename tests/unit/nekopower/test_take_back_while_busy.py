@@ -52,7 +52,30 @@ async def seq_of(world: World, commission_id: str, text: str) -> int:
 
 
 async def take_back(world: World, commission_id: str, text: str) -> bool:
-    return await world.host.take_back(commission_id, await seq_of(world, commission_id, text))
+    return await answer(world, commission_id, text) == "back"
+
+
+async def shown(world: World, commission_id: str) -> list[str]:
+    """What a page shows as not heard yet: by the journal the same as by the ledger, which what can be had back goes by."""
+    session_id = (await world.host.ledger.get(commission_id)).session_id
+    page = await world.host.journal.page(session_id, before=None, limit=200)
+    marked = [entry for entry in page["entries"] if entry.get("unheard")]
+    unheard = await world.host.ledger.unheard(commission_id)
+    assert sorted(int(entry["id"].rpartition(":")[2]) for entry in marked) == sorted(unheard)
+    return [entry["text"] for entry in marked]
+
+
+async def answer(world: World, commission_id: str, text: str, *, seq: int | None = None) -> str:
+    """What the user is told as they take it back, by a page or past it (``/take-back``): ``back``, ``kept`` (it is heard) or ``begun``.
+
+    Nothing that is not shown as not heard is ever had back; and of what is shown so it is never said that it has begun.
+    """
+    seq = await seq_of(world, commission_id, text) if seq is None else seq
+    marked = text in await shown(world, commission_id)
+    took = await world.host.take_back(commission_id, seq)
+    said = "back" if took else "kept" if seq in await world.host.ledger.unheard(commission_id) else "begun"
+    assert marked or said == "begun", said
+    return said
 
 
 async def busy(world: World, *said: str, turn: str | None = None, then: tuple[str, ...] = ()) -> str:
@@ -176,9 +199,15 @@ async def test_what_was_taken_back_is_not_said_again_with_what_a_failed_turn_lef
     world.let_go()
     await world.failed(commission_id)
     assert await world.unsaid(commission_id) == [A, C]
-    # Nobody is about to hear them, stuck as it is.
-    assert await world.host.ledger.unheard(commission_id) == []
-    await world.goes_on(commission_id)
+    # What is left is said as it goes on, and is not to be had back any more: nobody could tell for sure that it was not handed on.
+    assert await shown(world, commission_id) == [] and await answer(world, commission_id, A) == "begun"
+    world.full()
+    await add(world, commission_id, "go on")
+    await wait_until(lambda: world.host.task_agents.queued, what="it waiting for a place")
+    assert await shown(world, commission_id) == ["go on"] and await answer(world, commission_id, A) == "begun"
+    world.script()
+    world.room()
+    await world.status(commission_id, "done")
     as_said(world.heard(), A, C, "go on")
 
 
@@ -345,7 +374,7 @@ async def test_what_went_with_what_the_user_had_it_do_instead_is_not_to_be_had_b
     assert await world.host.task_agents.redirect(commission_id, C)
     assert not await take_back(world, commission_id, A)
     # Nor is the user told that it is going to be heard.
-    assert await world.host.ledger.unheard(commission_id) == []
+    assert await shown(world, commission_id) == [] and await answer(world, commission_id, A) == "begun"
     await world.at_turn(2)
     world.let_go()
     await world.status(commission_id, "done")
@@ -367,25 +396,25 @@ async def test_what_brings_something_besides_is_not_asked_back(world: World) -> 
 
 
 @runtimes(BUILTIN)
-async def test_what_came_before_a_redirect_that_was_turned_away_is_still_to_be_heard(world: World) -> None:
+async def test_what_came_before_a_redirect_that_was_turned_away_is_heard_and_not_to_be_had_back(world: World) -> None:
+    """Whether it goes with that nobody could tell as the user said it: it is not shown again as not heard. What they said after it is."""
     commission_id = await busy(world, A)
     refused = world.refuses_next("redirect")
     assert await world.host.task_agents.redirect(commission_id, C)
+    assert await shown(world, commission_id) == []
     await wait_until(refused, what="that being turned away")
-
-    async def waits() -> bool:
-        return await world.host.ledger.unheard(commission_id) == [await seq_of(world, commission_id, A)]
-
-    await wait_until(waits, what="that being on record")
-    assert await take_back(world, commission_id, A)
+    await add(world, commission_id, B)
+    assert await shown(world, commission_id) == [B]
+    assert (await answer(world, commission_id, A), await answer(world, commission_id, B)) == ("begun", "back")
     world.let_go()
     await world.status(commission_id, "done")
-    assert told_in(world.heard(), A, C) == [C]
+    assert told_in(world.heard(), A, B, C) == [A, C]
 
 
 @runtimes()
-async def test_what_a_runtime_turned_away_for_good_is_taken_back_with_nobody_asked(world: World) -> None:
-    """It is with the host alone, and would not be said here any more."""
+@pytest.mark.parametrize("times", [1, SENT_AT_MOST], ids=["once", "for-good"])
+async def test_what_a_runtime_turned_away_is_taken_back_with_nobody_asked(world: World, times: int) -> None:
+    """It is with the host alone. (Said once more before the commission is done there, it might be turned away again, and heard by nobody.)"""
     commission_id = await busy(world, B)
     refused = world.refuses_next()
     await add(world, commission_id, A)
@@ -393,16 +422,251 @@ async def test_what_a_runtime_turned_away_for_good_is_taken_back_with_nobody_ask
     agents = world.host.task_agents
     word = next(word for word in agents._untold.of(commission_id) if word.text == A)
     await wait_until(lambda: word.back, what="that being known")
+    word.times = times
     asked: list[Any] = []
     world.monkeypatch.setattr(agents._runtime_of(session(world)), "withdraw", lambda *args: asked.append(args))
-    # Once more it is sent before the commission is done there, and until then it is not to be had back.
-    assert not await take_back(world, commission_id, A)
-    word.times = SENT_AT_MOST
-    assert await take_back(world, commission_id, A) and asked == []
+    assert await answer(world, commission_id, A) == "back" and asked == []
     world.let_go()
     await world.status(commission_id, "done")
     assert told_in(world.heard(), A, B) == [B] and (await states(world, commission_id))[A] == TAKEN_BACK
     assert await world.unsaid(commission_id) == []
+
+
+@runtimes(BUILTIN)
+@pytest.mark.parametrize("times", [1, SENT_AT_MOST], ids=["once", "for-good"])
+@pytest.mark.parametrize("goes", [True, False], ids=["goes", "is-turned-away"])
+async def test_what_was_turned_away_is_not_to_be_had_back_once_the_user_has_it_do_something_else(world: World, times: int, goes: bool) -> None:
+    """As what was not: from there on nobody can tell the user what becomes of it, also where that is turned away as well."""
+    commission_id = await busy(world, then=(held(),))
+    refused = world.refuses_next()
+    await add(world, commission_id, A)
+    await wait_until(refused, what="it being turned away")
+    agents = world.host.task_agents
+    word = next(word for word in agents._untold.of(commission_id) if word.text == A)
+    await wait_until(lambda: word.back, what="that being known")
+    word.times = times
+    assert await shown(world, commission_id) == [A]
+    instead = None if goes else world.refuses_next("redirect")
+    assert await agents.redirect(commission_id, C)
+    if instead is not None:
+        await wait_until(instead, what="that being turned away")
+    assert await shown(world, commission_id) == [] and await answer(world, commission_id, A) == "begun"
+    world.let_go()
+    await world.status(commission_id, "done")
+    assert told_in(world.heard(), C) == [C]
+
+
+@runtimes(BUILTIN)
+@pytest.mark.parametrize("took", [True, False], ids=["taken-back", "not"])
+async def test_asked_for_once_more_meanwhile_it_is_the_same_request_whatever_the_commission_is_at(world: World, took: bool) -> None:
+    """What it is at is looked at once, by that one request: both are told what came of it. Another sentence is another."""
+    agents = world.host.task_agents
+    asked, go_on = [], asyncio.Event()
+
+    async def looks(commission_id: str, seq: int) -> bool:
+        asked.append((commission_id, seq))
+        await go_on.wait()
+        return took if seq == 1 else not took
+
+    world.monkeypatch.setattr(agents, "_take_back_unheard", looks)
+    first, second, other = (asyncio.ensure_future(agents.take_back("one", seq)) for seq in (1, 1, 2))
+    await wait_until(lambda: len(asked) == 2, what="both being looked at")
+    # Whoever asked first may leave: it goes on for the other.
+    first.cancel()
+    third = asyncio.ensure_future(agents.take_back("one", 1))
+    await asyncio.sleep(0)
+    go_on.set()
+    assert await asyncio.gather(second, third, other) == [took, took, not took]
+    assert asked == [("one", 1), ("one", 2)] and agents._takes_back == {}
+
+
+@runtimes()
+async def test_what_a_run_is_held_open_for_is_heard(world: World) -> None:
+    """Its end waits for what was turned away to be said once more: had back now, nobody would end it."""
+    commission_id = await busy(world)
+    refused = world.refuses_next()
+    await add(world, commission_id, A)
+    await wait_until(refused, what="it being turned away")
+    agents = world.host.task_agents
+    says, reached, go_on = agents._say_what_waits, asyncio.Event(), asyncio.Event()
+
+    async def slowly(*args: Any) -> bool:
+        reached.set()
+        await go_on.wait()
+        return await says(*args)
+
+    world.monkeypatch.setattr(agents, "_say_what_waits", slowly)
+    of = session(world)
+    world.let_go()
+    await wait_until(lambda: of.held_end is not None and reached.is_set(), timeout=30, what="the end of its run being held")
+    assert await answer(world, commission_id, A) == "kept"
+    go_on.set()
+    await world.status(commission_id, "done")
+    as_said(world.heard(), A)
+
+
+@runtimes()
+@pytest.mark.parametrize("gives", [True, False], ids=["given-back", "kept"])
+async def test_asked_for_twice_at_once_it_is_taken_back_once_and_both_are_told_the_same(world: World, gives: bool) -> None:
+    commission_id = await busy(world, A)
+    runtime = world.host.task_agents._runtime_of(session(world))
+    withdraws, asked, go_on = runtime.withdraw, [], asyncio.Event()
+
+    async def slowly(*args: Any) -> None:
+        asked.append(args)
+        await go_on.wait()
+        if gives:
+            await withdraws(*args)
+
+    world.monkeypatch.setattr(runtime, "withdraw", slowly)
+    world.monkeypatch.setattr("config.nekopower_settings.TAKE_BACK_ANSWER_SECONDS", 5.0 if gives else 0.05)
+    both = [asyncio.ensure_future(answer(world, commission_id, A)) for _ in range(2)]
+    await wait_until(lambda: asked, what="its runtime being asked")
+    await asyncio.sleep(0.05)
+    go_on.set()
+    assert await asyncio.gather(*both) == ["back" if gives else "kept"] * 2 and len(asked) == 1
+    world.let_go()
+    await world.status(commission_id, "done")
+    assert told_in(world.heard(), A) == ([] if gives else [A])
+
+
+@runtimes(BUILTIN)
+async def test_asked_for_twice_while_it_waits_for_a_place_both_are_told_the_same(world: World) -> None:
+    ledger = world.host.ledger
+    takes_back, go_on = ledger.take_back_said, asyncio.Event()
+
+    async def slowly(*args: Any) -> bool:
+        await go_on.wait()
+        return await takes_back(*args)
+
+    world.full()
+    commission_id = await world.dispatch()
+    await wait_until(lambda: world.host.task_agents.queued, what="it waiting for a place")
+    await add(world, commission_id, A, B)
+    world.monkeypatch.setattr(ledger, "take_back_said", slowly)
+    first = asyncio.ensure_future(answer(world, commission_id, A))
+    await wait_until(lambda: world.host.task_agents._taking_back, what="it being taken back")
+    second = asyncio.ensure_future(answer(world, commission_id, A))
+    await asyncio.sleep(0.05)
+    go_on.set()
+    assert await asyncio.gather(first, second) == ["back", "back"]
+    world.room()
+    await world.status(commission_id, "done")
+    assert told_in(world.heard(), A, B) == [B]
+
+
+# -- whoever could say that it was heard is gone ------------------------------------
+
+
+@runtimes()
+@pytest.mark.parametrize("cleanly", [True, False], ids=["shut-down", "gone"])
+async def test_what_was_said_as_the_host_went_away_is_said_again_and_never_to_be_had_back(world: World, cleanly: bool) -> None:
+    """Its task agent may have taken it with nobody left to put that down. What waited for a place was sent to nobody, and is."""
+    commission_id = await busy(world, A)
+    waiting = ""
+    if world.name != "outside":
+        world.host.task_agents._max_concurrent = 1
+        other = (await world.host.open_session("Lan", "Another", runtime={ACP: "fake"}.get(world.name, world.name)))["session_id"]
+        waiting = await world.host.commission_in_session(other, "count the pages")
+        await add(world, waiting, C)
+        assert await shown(world, waiting) == [C]
+    await world.went_away(cleanly=cleanly)
+    world.let_go()
+    await world.open()
+    world.script()
+    world.full()
+    await add(world, commission_id, B)
+    await wait_until(lambda: world.host.task_agents.queued, what="it waiting for a place")
+    assert await shown(world, commission_id) == [B]
+    assert (await answer(world, commission_id, A), await answer(world, commission_id, B)) == ("begun", "back")
+    if waiting:
+        await add(world, waiting, B)
+        # (Read in from the ledger as it starts: until then it is heard. What is said now is to be had back.)
+        assert await shown(world, waiting) == [C, B] and await answer(world, waiting, C) in ("back", "kept")
+
+
+@runtimes(BUILTIN)
+async def test_what_a_runtime_had_as_its_process_went_away_is_not_to_be_had_back(world: World) -> None:
+    from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
+    commission_id = await busy(world, A)
+    of = session(world)
+    # As the child's end is told: by the host's side of it, which does not know what the child had taken.
+    world.host.task_agents._on_runtime_event({"type": "ended", "session_id": of.session_id, "seq": 99, "reason": "error", "error": PROCESS_EXITED_ERROR})
+    await world.status(commission_id, "failed")
+    world.full()
+    await add(world, commission_id, B)
+    await wait_until(lambda: world.host.task_agents.queued, what="it waiting for a place")
+    assert await shown(world, commission_id) == [B] and await answer(world, commission_id, A) == "begun"
+    world.let_go()
+
+
+@runtimes(BUILTIN)
+async def test_what_a_leader_took_as_it_was_handing_its_commission_over_is_not_to_be_had_back(world: World) -> None:
+    """The one it goes to is told it as well; this one has it all the same."""
+    commission_id = await busy(world, A, B)
+    of = session(world)
+    of.handing_over = ("a", "Another", "brief", "worker", False, None)
+    world.host.task_agents._on_runtime_event({"type": "taken", "session_id": of.session_id, "seq": 99, "inputs": 2})
+
+    async def noted() -> bool:
+        return await shown(world, commission_id) == [B]
+
+    await wait_until(noted, what="that being put down")
+    assert (await states(world, commission_id))[A][0] == "waiting" and await answer(world, commission_id, A) == "begun"
+    # What it did not take goes to the other one, and is heard there.
+    assert await answer(world, commission_id, B) == "kept"
+    of.handing_over = None
+    world.let_go()
+
+
+@runtimes(BUILTIN)
+@pytest.mark.parametrize("handing", ["handing_over", "handing_back"])
+async def test_what_a_session_may_have_as_its_process_went_away_while_it_hands_on_is_not_to_be_had_back(world: World, handing: str) -> None:
+    """Its commission goes on elsewhere, and is not down as failed: that alone says that it may have it."""
+    from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
+    commission_id = await busy(world, A, B)
+    of, agents = session(world), world.host.task_agents
+    assert await shown(world, commission_id) == [A, B]
+
+    async def goes_on(session: Any) -> None:
+        """(Where it goes is for the tests of that.)"""
+
+    world.monkeypatch.setattr(agents, "_handed_over", goes_on)
+    world.monkeypatch.setattr(agents, "_handed_back", goes_on)
+    setattr(of, handing, ("a", "Another", "brief", "worker", False, None))
+    agents._on_runtime_event({"type": "ended", "session_id": of.session_id, "seq": 99, "reason": "error", "error": PROCESS_EXITED_ERROR})
+
+    async def noted() -> bool:
+        return await shown(world, commission_id) == []
+
+    await wait_until(noted, what="that being put down")
+    stands = await world.host.ledger.get(commission_id)
+    assert stands.status == "working" and (await states(world, commission_id))[A][0] == "waiting"
+    assert (await answer(world, commission_id, A), await answer(world, commission_id, B)) == ("begun", "begun")
+    setattr(of, handing, None)
+    world.let_go()
+
+
+async def test_what_was_said_before_anybody_kept_that_is_neither_shown_nor_to_be_had_back(tmp_path, monkeypatch) -> None:
+    """A ledger of an earlier build says of none of it whether it was handed on."""
+    made = World(BUILTIN, tmp_path, monkeypatch)
+    await made.open()
+    try:
+        made.full()
+        commission_id = await made.dispatch()
+        await wait_until(lambda: made.host.task_agents.queued, what="it waiting for a place")
+        await add(made, commission_id, A)
+        await made.host.ledger.run(lambda conn: conn.execute(
+            "UPDATE events SET payload = json_remove(payload, '$._waits') WHERE commission_id = ? AND type = 'told'", (commission_id,)
+        ))
+        assert await shown(made, commission_id) == [] and await answer(made, commission_id, A) == "begun"
+        made.room()
+        await made.status(commission_id, "done")
+        as_said(made.heard(), A)
+    finally:
+        await made.aclose()
 
 
 async def test_a_runtime_that_cannot_give_anything_back_is_not_asked(tmp_path, monkeypatch) -> None:
@@ -417,6 +681,30 @@ async def test_a_runtime_that_cannot_give_anything_back_is_not_asked(tmp_path, m
         as_said(made.heard(), A)
     finally:
         await made.aclose()
+
+
+@runtimes(DSH, ACP)
+async def test_what_was_handed_with_that_not_put_down_is_not_to_be_had_back_once_the_turn_failed(world: World) -> None:
+    """Asked for meanwhile its runtime does not give it back; and with the turn that failed it is put down that it waits no more."""
+    ledger = world.host.ledger
+    puts_down = ledger.waits_no_more
+
+    async def full(*_args: Any) -> None:
+        raise OSError("the disk is full")
+
+    world.monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", ())
+    commission_id = await busy(world, A)
+    world.monkeypatch.setattr(ledger, "waits_no_more", full)
+    world.let_go_to(held("fails"))
+    await world.at_turn(2)
+    assert await shown(world, commission_id) == [A] and await answer(world, commission_id, A) == "kept"
+    world.let_go()
+    await world.failed(commission_id)
+    world.monkeypatch.setattr(ledger, "waits_no_more", puts_down)
+    world.full()
+    await add(world, commission_id, B)
+    await wait_until(lambda: world.host.task_agents.queued, what="it waiting for a place")
+    assert await shown(world, commission_id) == [B] and await answer(world, commission_id, A) == "begun"
 
 
 # -- its session is being set up -------------------------------------------------

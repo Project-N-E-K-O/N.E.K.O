@@ -183,10 +183,18 @@ class SteeringMixin:
         And while its task agent is at work, where that has not come to it
         yet, which its runtime knows (``_withdraw``).
 
-        Never what an agent was handed, also where that turn went wrong and
-        it is told it once more: it may be in the agent's session, which
-        nobody here can take it out of.
+        Never what is not among the ``unheard`` of the ledger. Where it is,
+        and is not taken back, it is heard.
         """
+        key = (commission_id, seq)
+        taking = self._takes_back.get(key)
+        if taking is None:
+            taking = self._takes_back[key] = self._spawn(self._take_back_unheard(commission_id, seq))
+            taking.add_done_callback(lambda _done: self._takes_back.pop(key, None))
+        # Whoever asks may leave; the ledger writes it all the same, and what is on record then is what counts.
+        return await asyncio.shield(taking)
+
+    async def _take_back_unheard(self, commission_id: str, seq: int) -> bool:
         if seq not in await self._ledger.unheard(commission_id):
             return False
         word = next((word for word in self._untold.of(commission_id) if word.kind == "said" and word.event_seq == seq), None)
@@ -198,16 +206,28 @@ class SteeringMixin:
             if commission_id not in self._queue:
                 return False
         elif session.ready:
-            if word not in self._untold.waiting(commission_id, session) or word in self._untold.sayable(session):
-                # (Whoever asks may leave, here as well.)
-                return await asyncio.shield(self._spawn(self._withdraw(session, word)))
-            # (Turned away for good, it is with nobody: this session is not sent it any more, and nothing waits for it.)
+            if not self._is_with_nobody(session, word):
+                return await self._withdraw(session, word)
         elif session.closing or word.given_to is not None:
             return False
         self._untold.drop([word])
         self._taking_back[word] = commission_id if session is None and commission_id in self._again else ""
-        # Whoever asks may leave; the ledger writes it all the same, and what is on record then is what counts.
-        return await asyncio.shield(self._spawn(self._take_back(word, seq)))
+        return await self._take_back(word, seq)
+
+    def _is_with_nobody(self, session: _Session, word: Word) -> bool:
+        """Whether something that waits is with the host alone, its session having turned it away, and nothing goes by its being said.
+
+        The end of a run may be held for it (``_more_to_say``): from there to
+        where it is sent once more it is that session's.
+        """
+        if (
+            session.closing or session.handing_over is not None or session.handing_back is not None
+            or word not in self._untold.waiting(session.commission_id, session)
+        ):
+            return False
+        return word not in self._untold.sayable(session) or (
+            session.held_end is None and session.ending is None and session.settling == 0
+        )
 
     async def _take_back(self, word: Word, seq: int) -> bool:
         """``take_back``, once the sentence is out of what is to be said."""

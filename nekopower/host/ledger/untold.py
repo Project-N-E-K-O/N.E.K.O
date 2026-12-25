@@ -97,43 +97,50 @@ class UntoldMixin:
                 return None
             waits = has_it is None and kind == "said"
             seq = None if noted is None else self._event(conn, commission_id, noted[0], {**noted[1], "_waits": True} if waits else noted[1])
+            if kind == "redirect":
+                # What was said before that goes with what the task agent is at, as it hears of this; or is
+                # said after all, where it does not. Which of the two nobody can promise the user.
+                self._waits_no_more(conn, commission_id, self._unheard(conn, commission_id))
             settled = {"state": "taken", "session_id": has_it, "settled_at": self._clock()} if has_it is not None else {}
             return self._to_tell(conn, commission_id, kind, text, event_seq=seq, tainted=tainted, more=more, again_of=again_of, **settled)
 
         return await self.run(work)
 
     async def unheard(self, commission_id: str) -> list[int]:
-        """Return the rows (``told``) of what the user said to a commission under way that its task agent is still to hear: it neither has them nor was handed them.
+        """Return the rows (``told``) of what the user said to a commission under way that its task agent is still to hear.
 
-        Nor what the user said before they had it do something else, which
-        goes with what it was at as soon as it hears of that.
+        The one place that says so: what a page shows as not heard yet, what
+        can be taken back, and why not, all go by this (the journal by the
+        same rows). It goes one way: what a task agent has, was handed, or may
+        have been, is among them no more, whatever comes after.
         """
+        return await self.run(lambda conn: self._unheard(conn, commission_id))
 
-        def work(conn: sqlite3.Connection) -> list[int]:
-            stands = conn.execute("SELECT status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
-            if stands is None or stands["status"] in ENDED_STATUSES:
-                # (Of one that is stuck it waits as well, and nobody is about to hear it.)
-                return []
-            return [
-                int(row["event_seq"]) for row in conn.execute(
-                    "SELECT event_seq FROM to_tell WHERE commission_id = ? AND state = 'waiting' AND kind = 'said' AND event_seq IS NOT NULL "
-                    f"AND COALESCE(text, '') != '' AND NOT {_WAITS_NO_MORE.format(seq='to_tell.event_seq')} AND NOT EXISTS ("
-                    "SELECT 1 FROM to_tell AS instead WHERE instead.commission_id = to_tell.commission_id AND instead.kind = 'redirect' "
-                    # (Turned away, that is said as more of the work, and what came before it stays.)
-                    "AND instead.state = 'waiting' AND instead.refused = 0 AND instead.id > to_tell.id) ORDER BY id",
-                    (commission_id, commission_id),
-                )
-            ]
-
-        return await self.run(work)
+    def _unheard(self, conn: sqlite3.Connection, commission_id: str) -> list[int]:
+        """``unheard``, within a transaction."""
+        stands = conn.execute("SELECT status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+        if stands is None or stands["status"] in ENDED_STATUSES:
+            # (Of one that is stuck it waits as well, and nobody is about to hear it.)
+            return []
+        return [
+            int(row["seq"]) for row in conn.execute(
+                "SELECT events.seq FROM to_tell JOIN events ON events.commission_id = to_tell.commission_id AND events.seq = to_tell.event_seq "
+                "WHERE to_tell.commission_id = ? AND to_tell.state = 'waiting' AND to_tell.kind = 'said' AND COALESCE(to_tell.text, '') != '' "
+                "AND events.type = 'told' AND CASE WHEN json_valid(events.payload) THEN json_extract(events.payload, '$._waits') END "
+                f"AND NOT {_WAITS_NO_MORE.format(seq='events.seq')} ORDER BY to_tell.id",
+                (commission_id, commission_id),
+            )
+        ]
 
     async def waits_no_more(self, commission_id: str, seqs: Sequence[int]) -> None:
-        """Put on record that what the user said in these rows (``told``) is not to be heard any more: the agent was handed it."""
+        """Put on record that what the user said in these rows (``told``) is not to be had back any more: the agent was handed it, or may have been."""
         if seqs:
             await self.run(lambda conn: self._waits_no_more(conn, commission_id, seqs))
 
     def _waits_no_more(self, conn: sqlite3.Connection, commission_id: str, seqs: Sequence[int]) -> None:
         """``waits_no_more``, within a transaction; once for each. (Its row in ``to_tell`` says what became of it, and may say so later.)"""
+        if not seqs:
+            return
         rows = conn.execute(
             f"SELECT seq FROM events WHERE commission_id = ? AND seq IN ({', '.join('?' for _ in seqs)}) AND type = 'told' "
             "AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$._waits') END "

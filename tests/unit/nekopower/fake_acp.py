@@ -300,11 +300,14 @@ def next_turn() -> list[str]:
     return turns[0] if turns else []
 
 
-def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str, Any]:
+def steps_of(text: str) -> list[str]:
+    steps = [line[1:].strip() for line in text.splitlines() if line.startswith("!")]
+    return steps or next_turn() or json.loads(os.environ.get("FAKE_ACP_STEPS") or "[]")
+
+
+def run_prompt(session_id: str, session: dict[str, Any], text: str, steps: list[str]) -> dict[str, Any]:
     cancel: threading.Event = session["cancel"]
     cancel.clear()
-    steps = [line[1:].strip() for line in text.splitlines() if line.startswith("!")]
-    steps = steps or next_turn() or json.loads(os.environ.get("FAKE_ACP_STEPS") or "[]")
     refuses, refused = os.environ.get("FAKE_ACP_REFUSES"), HOME / "fake-refused"
     if refuses and refuses in text and not refused.exists():
         refused.touch()
@@ -613,8 +616,10 @@ def dispatch(method: str, params: dict[str, Any]) -> dict[str, Any]:
                 blocks = params.get("prompt") or []
                 text = "".join(block.get("text", "") for block in blocks if block.get("type") == "text")
                 images = [block.get("mimeType") for block in blocks if block.get("type") == "image"]
+                # What it does is settled before it is told of: whoever sees it at this turn may script the next.
+                steps = steps_of(text)
                 record(method, session=session_id, text=text, images=images, mode=session["mode"])
-                return run_prompt(session_id, session, text)
+                return run_prompt(session_id, session, text, steps)
             finally:
                 session["busy"] = False
     raise RpcError(-32601, f"Method not found: {method}")

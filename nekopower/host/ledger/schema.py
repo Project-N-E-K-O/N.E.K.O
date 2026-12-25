@@ -244,7 +244,7 @@ TO_TELL_STATES = frozenset({"waiting", "taken", "acted", "void"})
 # Of these the words are on record elsewhere, in the conversation of whoever took them: kept only until then.
 _TO_TELL_KEPT_UNTIL_TAKEN = ("child", "asked", "host")
 # Whether it is on record that what the user said in the row ``seq`` waits no more to be heard (``waits_no_more``); of the commission given.
-# For good: what an agent was handed may be in its session, whatever became of that turn, and though it is told it once more.
+# For good: what a task agent was handed may be in its session, whatever became of that turn, and though it is told it once more.
 _WAITS_NO_MORE = (
     "EXISTS (SELECT 1 FROM events AS later, json_each(later.payload, '$.of') AS one WHERE later.commission_id = ? "
     "AND later.type = 'waits_no_more' AND later.seq > {seq} AND one.value = {seq})"

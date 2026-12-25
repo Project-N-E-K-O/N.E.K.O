@@ -309,6 +309,8 @@ class TaskAgentManager(
         # commission that is taken up again, with that one: it may have nothing left to go on with, and is not started
         # until that is known (``_start_next``). Else with "".
         self._taking_back: dict[Word, str] = {}
+        # Each such request under way, by its commission and the row: asked for once more meanwhile, it is the same one.
+        self._takes_back: dict[tuple[str, int], asyncio.Task[bool]] = {}
         # What a commission's task agent reported done while more was to be said to it, and nobody was told yet, as
         # the ledger has it (``commissions.reported``): told with how the commission ends (``_end``). (Of one that was
         # started by this process: that reads it in, ``_reported_before``. Of any other only the ledger has it.)
