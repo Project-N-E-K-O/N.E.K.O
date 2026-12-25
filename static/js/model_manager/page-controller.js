@@ -6927,6 +6927,18 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // A failed load can leave no runtime model or selected option.
                 // Do not read transforms or submit the preview again.
                 if (await getCharacterName() !== retry.name || currentReceipt() !== retry || !isCurrentPreview()) return;
+                if (!restoreOnly) {
+                    const valid = await verifyTransferDestination(retry).catch(() => null);
+                    if (currentReceipt() !== retry || !isCurrentPreview()) return;
+                    if (!valid) {
+                        const message = valid === false
+                            ? t('cloudsave.error.localCharacterChanged', '本地角色已变更，请刷新列表后重试。')
+                            : t('wardrobe.retry', '角色列表加载失败，请再次点击保存重试');
+                        showStatus(message, 6500, 'warning');
+                        showModelManagerToast(message, 6500, 'warning');
+                        return;
+                    }
+                }
                 saveTarget.characterName = retry.name;
             } else if (previewType === 'live2d') {
                 if (!previewInfo || !live2dModel) {
@@ -9262,6 +9274,39 @@ document.addEventListener('DOMContentLoaded', async () => {
             path(config.happy_image), path(config.sad_image), path(config.angry_image),
             path(config.surprised_image), path(metadata ?? (config.layered_metadata || config.metadata))
         ]);
+    }
+
+    // A successful PUT is historical evidence. Before retrying a destructive
+    // local transfer, check the current owner and binding without loading a
+    // preview, changing the picker, or replacing the staged wardrobe.
+    async function verifyTransferDestination({ name, uid, type, result }) {
+        const expected = result.details?.expectedBinding;
+        if (!uid || !expected?.path || expected.characterName !== name || expected.modelType !== type) return false;
+        const options = { cache: 'no-store' };
+        const data = await RequestHelper.fetchJson('/api/characters', options);
+        const roster = data?.['猫娘'];
+        if (!roster) return null;
+        const card = Object.hasOwn(roster, name) && roster[name];
+        if (!card || (card._reserved?.character_uid || card.character_uid) !== uid) return false;
+        const avatar = card._reserved?.avatar;
+        const active = avatar?.model_type || card.model_type;
+        if ((active === 'vrm' ? 'live3d' : active) !== type) return false;
+        if (type === 'live3d') {
+            const subType = avatar?.live3d_sub_type || card.live3d_sub_type;
+            const stored = avatar?.[subType]?.model_path || card[subType]?.model_path || card[subType];
+            return subType === expected.subType && stored === expected.path;
+        }
+        if (type === 'pngtuber') {
+            const key = pngtuberBindingKey(expected.pngtuber, expected.metadata);
+            return !!key && pngtuberBindingKey(avatar?.pngtuber || card.pngtuber) === key;
+        }
+        if (type !== 'live2d') return false;
+        // The stored relative filename cannot distinguish catalog roots and
+        // Workshop entries. Resolve the card's exact entry as for preview reload.
+        const params = new URLSearchParams({ catgirl_name: name });
+        const live = await RequestHelper.fetchJson('/api/characters/current_live2d_model?' + params, options);
+        return !!live?.success && live.catgirl_name === name && !!live.model_name
+            && !live.model_info?.is_fallback && live.model_info?.path === expected.path;
     }
 
     // Test-speaking and clicks change the live image source. Probe each distinct

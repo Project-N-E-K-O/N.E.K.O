@@ -1701,7 +1701,10 @@ test('VRM reload requires target settings, replaces the prior motion and preserv
 for (const type of ['live2d','live3d','pngtuber']) {
     test('retrying a committed ' + type + ' link cannot overwrite a newer binding', async () => {
         const staged=await stageCollectionLink([],false,type);
-        let save, server, available=false;
+        const checks=[];
+        let destination, save, server, available=false, fallback=false;
+        const avatar = () => ({model_type:type, live3d_sub_type:'vrm', vrm:{model_path:server},
+            pngtuber:{idle_image:'same.png', talking_image:server}});
         const writes=[], reads=[], notices=[];
         const window={
             _modelManagerCharacterName:'B', hasUnsavedChanges:true,
@@ -1713,6 +1716,15 @@ for (const type of ['live2d','live3d','pngtuber']) {
         };
         const ctx={
             window, linkedTarget:'B', linkedUid:'uid-b', linkedSaveReceipt:null,
+            URLSearchParams,
+            RequestHelper:{fetchJson:async (url,options)=>{
+                checks.push([url,options.cache,options.method]);
+                if(url==='/api/characters/current_live2d_model?catgirl_name=B') {
+                    return {success:true,catgirl_name:'B',model_name:'model',model_info:{path:server,is_fallback:fallback}};
+                }
+                if (destination instanceof Error) throw destination;
+                return {'猫娘':destination ? {B:destination} : {}};
+            }},
             currentModelType:type, currentLive3dSubType:'vrm', currentModelInfo:{name:'first'},
             vrmModelSelect:{value:'first'}, live2dModel:{scale:{}}, live2DPreferencePath:()=>'/first',
             live2dPreviewStillCurrent:()=>true, getCharacterName:async()=>'B', rememberModelManagerCharacterNameFallback(){},
@@ -1727,7 +1739,10 @@ for (const type of ['live2d','live3d','pngtuber']) {
             saveModelToCharacter:async name=>{
                 writes.push(name);
                 server=name;
-                return {status:'ok',details:{characterName:'B',expectedBinding:{path:name}}};
+                return {status:'ok',details:{characterName:'B',expectedBinding:{
+                    characterName:'B', modelType:type, subType:'vrm', path:name,
+                    pngtuber:{idle_image:'same.png',talking_image:name}
+                }}};
             },
             loadCurrentCharacterModel:async binding=>{
                 reads.push(binding.path);
@@ -1740,7 +1755,8 @@ for (const type of ['live2d','live3d','pngtuber']) {
             },
             console:{error:(_,error)=>{throw error;}}
         };
-        vm.runInNewContext(section("savePositionBtn.addEventListener('click', async () => {",'// 情感配置伴生'),ctx);
+        vm.runInNewContext(section('function pngtuberBindingKey(', 'function pngtuberAssetReady(')
+            + section("savePositionBtn.addEventListener('click', async () => {",'// 情感配置伴生'),ctx);
         // A successful PUT can be followed by a conflict in local storage.
         staged.data.set('B','[]');
         await save();
@@ -1748,15 +1764,46 @@ for (const type of ['live2d','live3d','pngtuber']) {
         assert.equal(notices.at(-1),'wardrobe.transferConflict');
         assert.equal(ctx.linkedSaveReceipt.transferComplete,false);
         writes.length=0;
-        server='another-window';
         const sourceBefore=staged.data.get('A');
+        const receipt=ctx.linkedSaveReceipt;
+        // The picker still has the old UID. Do not move a collection into
+        // an orphaned partition if B was deleted or recreated elsewhere.
+        for (destination of [null,{}, {_reserved:{character_uid:'new-b',avatar:avatar()}}, new Error('offline')]) {
+            await save();
+            assert.equal(ctx.linkedSaveReceipt,receipt);
+            assert.equal(staged.data.get('A'),sourceBefore);
+            assert.equal(staged.data.get('B'),'[]');
+            assert.deepEqual(writes,[]);
+            assert.deepEqual(reads,[]);
+            assert.equal(notices.at(-1),destination instanceof Error
+                ? 'wardrobe.retry' : 'cloudsave.error.localCharacterChanged');
+        }
+        // An unchanged UID does not prove that the original binding is still current.
+        server='another-window';
+        destination={_reserved:{character_uid:'uid-b',avatar:avatar()}};
+        await save();
+        assert.equal(notices.at(-1),'cloudsave.error.localCharacterChanged');
+        assert.equal(staged.data.get('A'),sourceBefore);
+        assert.equal(staged.data.get('B'),'[]');
+        assert.deepEqual(writes,[]);
+        assert.equal(server,'another-window');
+        server='first';
+        destination={character_uid:'uid-b',...avatar()};
+        if(type==='live2d') {
+            fallback=true;
+            await save();
+            assert.deepEqual(writes,[]);
+            assert.equal(staged.data.get('A'),sourceBefore);
+            fallback=false;
+        }
         staged.data.set('A','[]');
         await save();
         assert.deepEqual(writes,['transfer']);
-        assert.equal(server,'another-window');
+        assert.equal(server,'first');
         assert.deepEqual(reads,[]);
         writes.length=0;
         staged.data.set('A',sourceBefore);
+        destination={_reserved:{character_uid:'uid-b',avatar:avatar()}};
         await save();
         assert.deepEqual(writes,['transfer','refresh']);
         assert.equal(ctx.linkedSaveReceipt.groupSaved,true);
@@ -1764,6 +1811,7 @@ for (const type of ['live2d','live3d','pngtuber']) {
         assert.equal(staged.data.get('A'),'[]');
         writes.length=0;
         available=true;
+        server='another-window';
         ctx.getCharacterName=async()=>'other';
         await save();
         assert.deepEqual(reads,['first']);
@@ -1795,6 +1843,9 @@ for (const type of ['live2d','live3d','pngtuber']) {
         server='second';
         await save();
         assert.deepEqual(reads,['first','first','second','second','second']);
+        const rosterReads=checks.filter(([url])=>url==='/api/characters');
+        assert.deepEqual(rosterReads,Array(type==='live2d'?8:7).fill(['/api/characters','no-store',undefined]));
+        assert.equal(checks.length-rosterReads.length,type==='live2d'?4:0);
         assert.deepEqual(writes,[]);
         assert.equal(ctx.linkedUid,null);
         assert.equal(ctx.linkedSaveReceipt,null);
