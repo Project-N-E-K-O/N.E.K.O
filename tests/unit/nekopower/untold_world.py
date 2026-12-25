@@ -50,7 +50,8 @@ class Turn(str):
     """What the agent does with what it is told next.
 
     ``works``, ``reports`` (that it is done: ``says``), ``fails``, ``acts`` (and then fails), ``asks``,
-    ``asks_with_a_tool`` (built in alone), ``asks_and_fails``, ``hands_over``.
+    ``asks_with_a_tool`` (built in alone), ``asks_and_fails``, ``hands_over``, ``cannot_reach`` its service (ACP alone;
+    it tries again by itself for a while, and then fails).
 
     ``held``: only once the test lets it go on (``World.let_go``); one that asks and fails asks before that.
     """
@@ -128,7 +129,8 @@ class World:
         from nekopower.acp.catalog import Detect, Kind
         from tests.unit.nekopower.fake_kinds import FakeKind
 
-        kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-acp",)), usage="none", resume=True)
+        kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-acp",)), usage="none", resume=True,
+                    says_retrying=("codex", "error", "willRetry"))
         driver = FakeKind(
             kind, self.tmp_path, FAKE_ACP_STEPS="[]", FAKE_ACP_TURNS=str(self._turns), **self._switches,
         )
@@ -204,6 +206,8 @@ class World:
         asks = f"host report {json.dumps({'status': 'waiting', 'summary': 'Which colour?'})}"
         if turn == "asks_and_fails":
             return ["say on it", asks, *waits, "fail out of sorts"]
+        if turn == "cannot_reach":
+            return [*waits, "offline 3", "fail offline"]
         steps = ["say on it", *waits]
         if turn == "acts":
             steps.append(

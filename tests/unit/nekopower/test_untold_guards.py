@@ -544,6 +544,24 @@ async def test_what_it_has_where_that_cannot_be_written_down(world: World, gone:
         await wait_until(lambda: not agents._settles, what="it being written down after all")
 
 
+@runtimes(ACP)
+async def test_one_that_only_tries_again_by_itself_has_taken_nothing(world: World) -> None:
+    """That it cannot reach its service is not its being at work on what it was sent: all of it is said once more, the commission itself too."""
+    world.script("cannot_reach")
+    commission_id = await world.dispatch()
+    await world.failed(commission_id)
+    world.script(held())
+    assert await world.host.tell(commission_id, A)
+    await world.at_turn(2)
+    await add(world, commission_id, B)
+    world.script("cannot_reach")
+    world.let_go()
+    await world.failed(commission_id)
+    await world.goes_on(commission_id)
+    as_said(world.heard(), A, B, "go on")
+    assert told_in(world.heard(), WORK)
+
+
 # -- its session is gone, or its place is another's ---------------------------
 
 
@@ -792,11 +810,12 @@ async def test_what_the_user_has_it_do_instead(world: World) -> None:
 def _unread_as_its_turn_fails(world: World, *, said_first: tuple[str, ...] = ()) -> None:
     """What the end of the first turn means cannot be made out; ``said_first``: said once it is over and before the host heard of that."""
     agents, ledger = world.host.task_agents, world.host.ledger
-    get, handles, broken = ledger.get, agents._handle, []
+    get, handles, broken, test = ledger.get, agents._handle, [], asyncio.current_task()
     world.monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.0,))
 
     async def once_unread(commission_id: str) -> Any:
-        if broken and len(broken) < 3:
+        # (By the host, and not by the test as it looks how the commission stands.)
+        if broken and len(broken) < 3 and asyncio.current_task() is not test:
             broken.append(commission_id)
             raise RuntimeError("the ledger cannot be read")
         return await get(commission_id)
