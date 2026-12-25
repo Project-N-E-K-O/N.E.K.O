@@ -489,11 +489,14 @@ def _within(parent: ET.Element, tag: str) -> Iterator[ET.Element]:
 
 # -- Excel and CSV -----------------------------------------------------------------------------------
 
+# The formats a cell names by number only. Of 5 to 8 and 41 to 44, which money it is goes by the country of the Excel
+# that shows them, and a file that means one of them in particular has it written out: here it is left unsaid.
 _BUILTIN_FORMATS = {
+    **dict.fromkeys((5, 6), "#,##0;-#,##0"), **dict.fromkeys((7, 8), "#,##0.00;-#,##0.00"),
     1: "0", 2: "0.00", 3: "#,##0", 4: "#,##0.00", 9: "0%", 10: "0.00%", 11: "0.00E+00",
     18: "h:mm", 19: "h:mm:ss", 20: "h:mm", 21: "h:mm:ss", 22: "yyyy-mm-dd h:mm",
-    37: "#,##0;-#,##0", 38: "#,##0;-#,##0", 39: "#,##0.00;-#,##0.00", 40: "#,##0.00;-#,##0.00",
-    41: "#,##0", 42: "#,##0", 43: "#,##0.00", 44: "#,##0.00", 45: "mm:ss", 46: "[h]:mm:ss", 47: "mm:ss", 48: "0.00E+00",
+    **dict.fromkeys((37, 38), "#,##0;(#,##0)"), **dict.fromkeys((39, 40), "#,##0.00;(#,##0.00)"),
+    **dict.fromkeys((41, 42), '#,##0;(#,##0);"-"'), **dict.fromkeys((43, 44), '#,##0.00;(#,##0.00);"-"'), 45: "mm:ss", 46: "[h]:mm:ss", 47: "mm:ss", 48: "0.00E+00",
     **dict.fromkeys((14, 15, 16, 17, *range(27, 32), 36, *range(50, 59)), "yyyy-mm-dd"),
     **dict.fromkeys(range(32, 36), "h:mm"),
 }
@@ -722,8 +725,13 @@ def _moment(value: Decimal, section: str, signs: set[str], since_1904: bool) -> 
     if not 0 <= value < 2_958_465:
         return ""
     seconds = int((value * 86_400).to_integral_value(rounding=ROUND_HALF_UP))
-    if re.search(r"\[[hms]+\]", section.lower()):
-        clock = f"{seconds // 3600}:{seconds // 60 % 60:02d}"
+    if elapsed := re.search(r"\[([hms])\1*\]", section.lower()):
+        # How long it took, all of it counted in what stands in brackets.
+        if elapsed[1] == "s":
+            return str(seconds)
+        clock = str(seconds // 60)
+        if elapsed[1] == "h":
+            clock = str(seconds // 3600) + (f":{seconds // 60 % 60:02d}" if signs & set("ms") else "")
         return clock + (f":{seconds % 60:02d}" if "s" in signs else "")
     # Excel has a 29 February 1900 that never was: what is before it counts from a day later.
     start = datetime(1904, 1, 1) if since_1904 else datetime(1899, 12, 31 if value < 60 else 30)
@@ -810,10 +818,31 @@ def _laid_out(value: Decimal, section: str) -> str | None:
     return f"{before}{number}{'.' if rest else ''}{rest}{after}".strip()
 
 
+def _between(text: str) -> str:
+    """Return what stands between the values of a table written as text: what has its first lines come out alike, in the most columns."""
+
+    def comes_out(sign: str) -> tuple[int, int]:
+        widths: list[int] = []
+        try:
+            for row in csv.reader(io.StringIO(text[:16_384], newline=""), delimiter=sign):
+                if any(value.strip() for value in row):
+                    widths.append(len(row))
+                if len(widths) == 6:
+                    break
+        except csv.Error:
+            # (Cut off in the middle of a value: what was read is what is gone by.)
+            pass
+        # (The last line may be cut off as well.)
+        whole = widths[:-1] if len(widths) > 1 and len(text) > 16_384 else widths
+        alike = len(set(whole)) == 1 and whole[0] > 1
+        return (whole[0] if alike else 0, widths[0] if widths else 0)
+
+    return max((",", ";", "\t"), key=comes_out)
+
+
 def view_table(text: str, *, tabs: bool = False) -> dict[str, Any]:
     """Return a table written as text as ``view_xlsx`` returns a file with one sheet that has no name."""
-    head = text[:4096].splitlines()[0] if text.strip() else ""
-    between = "\t" if tabs else max((",", ";", "\t"), key=head.count)
+    between = "\t" if tabs else _between(text)
     rows: list[list[Cell]] = []
     over = False
     room = _Room()

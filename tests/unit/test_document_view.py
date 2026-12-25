@@ -251,7 +251,7 @@ FORMS = {
     # days and times
     ("46374", "yyyy-mm-dd"): "2026-12-18", ("46374", "yyyy\"年\"m\"月\"d\"日\""): "2026-12-18", ("46374", "mmm-yy"): "2026-12",
     ("46374", "m/d"): "12-18", ("46374.395833333", "yyyy/m/d h:mm"): "2026-12-18 09:30", ("0.75", "h:mm AM/PM"): "18:00",
-    ("1.5", "[h]:mm"): "36:00", ("0.0423611111", "mm:ss"): "01:01:00", ("59", "yyyy-mm-dd"): "1900-02-28", ("61", "yyyy-mm-dd"): "1900-03-01",
+    ("1.5", "[h]:mm"): "36:00", ("1.5", "[h]:mm:ss"): "36:00:00", ("1.5", "[hh]"): "36", ("1.5", "[m]:ss"): "2160:00", ("1.5", "[mm]"): "2160", ("1.5", "[s]"): "129600", ("0.0423611111", "mm:ss"): "01:01:00", ("59", "yyyy-mm-dd"): "1900-02-28", ("61", "yyyy-mm-dd"): "1900-03-01",
     ("-1", "yyyy-mm-dd"): "-1", ("99999999", "yyyy-mm-dd"): "99999999",
 }
 
@@ -287,6 +287,18 @@ def test_a_sheet_has_its_cells_as_they_read_and_leaves_out_what_is_hidden():
         ]},
         {"name": "Empty", "truncated": False, "rows": []},
     ]}
+
+
+def test_a_format_that_is_named_by_its_number_only_reads_as_it_does_in_full():
+    looks = {5: ("-1,235", "0"), 8: ("-1,234.50", "0.00"), 37: ("(1,235)", "0"), 40: ("(1,234.50)", "0.00"), 41: ("(1,235)", "-"), 42: ("(1,235)", "-"), 44: ("(1,234.50)", "-")}
+    styles = "<cellXfs>" + "".join(f'<xf numFmtId="{number}"/>' for number in looks) + "</cellXfs>"
+    rows = "".join(f'<row><c r="A1" s="{at}"><v>-1234.5</v></c><c r="B1" s="{at}"><v>0</v></c></row>' for at in range(len(looks)))
+    [sheet] = view.view_xlsx(xlsx({"a": f"<sheetData>{rows}</sheetData>"}, styles=styles))["sheets"]
+    assert [tuple(cell["text"] for cell in row) for row in sheet["rows"]] == list(looks.values())
+    # One that is written out goes before that: there the money is said.
+    own = '<numFmts><numFmt numFmtId="44" formatCode="_ &quot;¥&quot;* #,##0.00_ ;_ &quot;¥&quot;* \\-#,##0.00_ "/></numFmts><cellXfs><xf numFmtId="44"/></cellXfs>'
+    [sheet] = view.view_xlsx(xlsx({"a": '<sheetData><row><c r="A1" s="0"><v>-5</v></c></row></sheetData>'}, styles=own))["sheets"]
+    assert sheet["rows"] == [[{"text": "¥-5.00", "number": True}]]
 
 
 def test_a_sheet_that_hides_the_same_columns_over_and_over_is_told_as_quickly():
@@ -330,6 +342,11 @@ def test_a_table_that_is_text():
     [sheet] = view.view_table('房间,箱数\n"客厅, 大",14\n\n厨房,"1,280.50"\n')["sheets"]
     assert sheet["rows"] == [["房间", "箱数"], ["客厅, 大", {"text": "14", "number": True}], ["厨房", {"text": "1,280.50", "number": True}]]
     assert view.view_table("a;b\n1;2")["sheets"][0]["rows"][0] == ["a", "b"]
+    # By how the lines come out, not by how often a sign stands in them.
+    assert view.view_table('"公司, 地点";数量\n"店铺, 上海";2')["sheets"][0]["rows"] == [["公司, 地点", "数量"], ["店铺, 上海", {"text": "2", "number": True}]]
+    assert view.view_table("名称;单价\n箱子;8,5\n胶带;12,0")["sheets"][0]["rows"][1] == ["箱子", "8,5"]
+    assert view.view_table("a,b,c\n1,2\n3")["sheets"][0]["rows"][0] == ["a", "b", "c"]
+    assert view.view_table("a,b\n" + "1,2\n" * 9_000)["sheets"][0]["rows"][0] == ["a", "b"]
     assert view.view_table("a,b\tc", tabs=True)["sheets"][0]["rows"] == [["a,b", "c"]]
     assert view.view_table("")["sheets"][0] == {"name": "", "rows": [], "truncated": False}
     assert view.view_table("x\n" * (view.MAX_VIEW_TABLE_ROWS + 1))["sheets"][0]["truncated"] is True
