@@ -416,6 +416,7 @@ class World:
                 return await sends(session_id, text, *args, serial=serial, **more)
             refused.append(text)
             getattr(runtime, "core", runtime)._reject(session_id, command, "it cannot take it now", serial)
+            return None
 
         self.monkeypatch.setattr(runtime, command, once)
         return lambda: len(refused) >= times
