@@ -19,7 +19,7 @@ import io
 import re
 import zipfile
 import zlib
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -34,6 +34,13 @@ MAX_VIEW_BLOCKS = 3_000
 MAX_VIEW_TABLE_ROWS = 500
 MAX_VIEW_TABLE_COLUMNS = 40
 MAX_VIEW_SHEETS = 12
+# What the programs themselves allow. A file that says more was made to be too much: a few bytes of it would be drawn out
+# to any length, before what is shown is counted.
+_MOST_LIST_START = 32_767
+_MOST_LEVEL_TEXT = 64
+_MOST_STYLE_DEPTH = 20
+_MOST_FORMAT = 255
+_MOST_POWER = 308
 
 _W = parser._WORD_NS
 _S = parser._SPREADSHEET_NS
@@ -93,6 +100,11 @@ class _Room:
         self.chars -= len(text)
         return text
 
+    def cell(self) -> None:
+        """A cell takes room too, also with nothing in it."""
+        self.chars = max(self.chars - 1, 0)
+        self.over = self.over or not self.chars
+
 
 @dataclass
 class _Lists:
@@ -127,7 +139,7 @@ _HAN = "零一二三四五六七八九"
 
 def _numeral(value: int, form: str) -> str:
     if form in ("lowerLetter", "upperLetter") and value > 0:
-        letters = chr(ord("a") + (value - 1) % 26) * ((value - 1) // 26 + 1)
+        letters = chr(ord("a") + (value - 1) % 26) * ((value - 1) // 26 + 1) if value <= 780 else str(value)
         return letters if form == "lowerLetter" else letters.upper()
     if form in ("lowerRoman", "upperRoman") and 0 < value < 4000:
         out, left = "", value
@@ -266,7 +278,7 @@ def _word_styles(archive: zipfile.ZipFile) -> dict[str, _Style]:
 def _style_line(styles: dict[str, _Style], style_id: str) -> Iterator[_Style]:
     """Yield a style and those it is based on."""
     seen: set[str] = set()
-    while style_id in styles and style_id not in seen:
+    while style_id in styles and style_id not in seen and len(seen) < _MOST_STYLE_DEPTH:
         seen.add(style_id)
         yield styles[style_id]
         style_id = styles[style_id].based_on
@@ -282,7 +294,7 @@ def _word_lists(archive: zipfile.ZipFile) -> dict[str, dict[int, _Level]]:
 
     def level_of(element: ET.Element) -> _Level:
         start = _whole(_value(element, "start"))
-        return _Level(1 if start is None else start, _value(element, "numFmt") or "decimal", _value(element, "lvlText") or "")
+        return _Level(_start(start), _value(element, "numFmt") or "decimal", (_value(element, "lvlText") or "")[:_MOST_LEVEL_TEXT])
 
     kinds = {
         kind.attrib.get(_W + "abstractNumId", ""): {
@@ -302,9 +314,13 @@ def _word_lists(archive: zipfile.ZipFile) -> dict[str, dict[int, _Level]]:
                 levels[at] = level_of(own)
             if start is not None:
                 was = levels.get(at, _Level())
-                levels[at] = _Level(start, was.form, was.text)
+                levels[at] = _Level(_start(start), was.form, was.text)
         lists[num.attrib.get(_W + "numId", "")] = levels
     return lists
+
+
+def _start(told: int | None) -> int:
+    return 1 if told is None else min(max(told, 0), _MOST_LIST_START)
 
 
 def _word_paragraph(
@@ -325,6 +341,7 @@ def _word_paragraph(
     marker = lists.marker(num_id, level) if num_id and num_id != "0" else ""
     if not any(run["text"].strip() for run in runs):
         return None
+    marker = room.take(marker)
     shown = []
     for run in runs:
         run["text"] = room.take(run["text"])
@@ -441,6 +458,9 @@ def _word_table(table: ET.Element, styles: dict[str, _Style], room: _Room) -> di
             if span and span > 1:
                 shown["span"] = min(span, MAX_VIEW_TABLE_COLUMNS)
             cells.append(shown)
+            room.cell()
+            if room.over:
+                break
         if cells:
             rows.append(cells)
     return {"type": "table", "rows": rows}
@@ -534,7 +554,7 @@ def _sheet_rows(
     room = _Room()
     if root is None:
         return {"rows": rows, "truncated": over}
-    hidden = [found for column in root.findall(f"{_S}cols/{_S}col") if (found := parser._xlsx_hidden_column_range(column))]
+    places = _places(found for column in root.findall(f"{_S}cols/{_S}col") if (found := parser._xlsx_hidden_column_range(column)))
     for row in root.findall(f"{_S}sheetData/{_S}row"):
         if str(row.attrib.get("hidden", "")).casefold() in {"1", "true"}:
             continue
@@ -543,13 +563,12 @@ def _sheet_rows(
         for element in row.findall(_S + "c"):
             told = parser._xlsx_cell_column_index(element.attrib.get("r", ""))
             at = at + 1 if told is None else told
-            if parser._xlsx_column_is_hidden(at, hidden):
+            shown_at = places[at] if at < len(places) else MAX_VIEW_TABLE_COLUMNS
+            if shown_at is None or (shown_at >= MAX_VIEW_TABLE_COLUMNS and over):
                 continue
             cell = _cell_of(element, words, looks, since_1904, room)
             if cell == "":
                 continue
-            # (What is hidden before it takes no room.)
-            shown_at = at - sum(min(end, at) - start + 1 for start, end in hidden if start <= at)
             if shown_at >= MAX_VIEW_TABLE_COLUMNS:
                 over = True
                 continue
@@ -561,6 +580,21 @@ def _sheet_rows(
             break
         rows.append([cells.get(column, "") for column in range(max(cells) + 1)])
     return {"rows": rows, "truncated": over or room.over}
+
+
+def _places(hidden: Iterable[tuple[int, int]]) -> list[int | None]:
+    """Return at which place each column of a sheet is shown, None for one that is hidden: what is hidden takes no room."""
+    edges = [0] * (parser.MAX_XLSX_COLUMNS + 1)
+    for start, end in hidden:
+        edges[start] += 1
+        edges[end + 1] -= 1
+    places: list[int | None] = []
+    depth = shown = 0
+    for edge in edges[:-1]:
+        depth += edge
+        places.append(None if depth else shown)
+        shown += not depth
+    return places
 
 
 def _cell_of(
@@ -607,7 +641,9 @@ def number_text(raw: str, form: str, *, since_1904: bool = False) -> str:
             return raw
     except InvalidOperation:
         return raw
-    sections = _sections_of(form)
+    if value and abs(value.adjusted()) > _MOST_POWER:
+        return raw
+    sections = _sections_of(form if len(form) <= _MOST_FORMAT else "")
     first = sections[0]
     if not first.strip() or "general" in first.lower() or "@" in first:
         return _plain_number(value, raw)
@@ -705,7 +741,8 @@ def _laid_out(value: Decimal, section: str, raw: str) -> str:
     before, after, pattern, percent = "", "", "", 0
     for quoted, escaped, symbol, _bracket, power, char in _FORMAT_PIECE_RE.findall(section):
         if power:
-            return (before + _power_of_ten(value, section, len(pattern.partition(".")[2]))).strip()
+            places = len(pattern.partition(".")[2])
+            return (before + _power_of_ten(value, section, places)).strip() if places <= 20 else raw
         if char == "/":
             # A fraction.
             return _plain_number(value, raw)

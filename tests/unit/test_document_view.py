@@ -146,6 +146,41 @@ def test_what_numbers_a_list(value, form, reads):
     assert view._numeral(value, form) == reads
 
 
+def test_a_few_bytes_are_not_drawn_out_to_any_length():
+    def numbered(start: str, form: str, text: str) -> bytes:
+        numbering = (
+            f'<w:numbering {W}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="{start}"/><w:numFmt w:val="{form}"/>'
+            f'<w:lvlText w:val="{text}"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'
+        )
+        return docx(p("x", of_list(1)) + p("y", of_list(1)), numbering=numbering)
+
+    for start in ("10000000000", "9" * 4_000, "9" * 9_000, "-5"):
+        for form in ("lowerLetter", "upperRoman", "decimal", "chineseCounting"):
+            for block in view.view_docx(numbered(start, form, "%1."))["blocks"]:
+                assert len(block["marker"]) < 40
+    [first, _second] = view.view_docx(numbered("1", "decimal", "%1" * 100_000))["blocks"]
+    assert len(first["marker"]) <= 64
+    # Styles that go on and on: a paragraph does not go through all of them.
+    chain = "".join(f'<w:style w:styleId="s{at}"><w:name w:val="n{at}"/><w:basedOn w:val="s{at + 1}"/></w:style>' for at in range(300))
+    styles = view._word_styles(zipfile.ZipFile(io.BytesIO(docx("", styles=f"<w:styles {W}>{chain}</w:styles>"))))
+    assert len(list(view._style_line(styles, "s0"))) == 20
+
+
+def test_cells_with_nothing_in_them_take_room_too(monkeypatch):
+    monkeypatch.setattr(view, "_Room", functools.partial(view._Room, chars=10))
+    row = "<w:tr>" + "<w:tc><w:p/></w:tc>" * 4 + "</w:tr>"
+    found = view.view_docx(docx(f"<w:tbl>{row * 9}</w:tbl>" * 5))
+    assert (sum(len(cells) for block in found["blocks"] for cells in block["rows"]), found["truncated"]) == (10, True)
+
+
+@pytest.mark.parametrize(("raw", "form"), [
+    ("5", "0" * 100_000), ("5", '"' + "x" * 100_000 + '"0'), ("5", "0.0E+" + "0" * 100_000), ("5", "0." + "0" * 240), ("5", "0." + "0" * 200 + "E+00"),
+    ("1e999999", "0%"), ("1e-999999", "0.0E+00"), ("1e999999999999", "0"), ("9" * 5_000, "#,##0.00"), ("1e300", "0.00"), ("1e300", "yyyy-mm-dd"),
+])
+def test_no_format_makes_much_of_a_number_or_fails_on_it(raw, form):
+    assert len(view.number_text(raw, form)) <= max(len(raw), 320)
+
+
 def test_a_table_of_a_document_has_its_cells_and_no_word_twice():
     def tc(text: str, properties: str = "", look: str = "") -> str:
         return f"<w:tc><w:tcPr>{properties}</w:tcPr>{p(text, look=look)}</w:tc>"
@@ -230,6 +265,12 @@ def test_a_sheet_has_its_cells_as_they_read_and_leaves_out_what_is_hidden():
         ]},
         {"name": "Empty", "truncated": False, "rows": []},
     ]}
+
+
+def test_a_sheet_that_hides_the_same_columns_over_and_over_is_told_as_quickly():
+    cols = '<cols><col min="1" max="2" hidden="1"/>' + '<col min="2" max="16384" hidden="1"/>' * 3 + '<col min="99999" max="99999" hidden="1"/></cols>'
+    assert view.view_xlsx(xlsx({"a": f'{cols}<sheetData><row><c r="A1"><v>1</v></c></row></sheetData>'}))["sheets"][0]["rows"] == []
+    assert view._places([(1, 2), (2, 3), (5, 5)])[:8] == [0, None, None, None, 1, None, 2, 3]
 
 
 def test_a_sheet_with_more_than_is_shown_says_so():
