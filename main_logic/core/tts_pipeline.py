@@ -915,7 +915,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
         # Fallback still needs a consumer even when there is nothing left to await.
         if not cleanup_tasks and fallback_stage is None:
             return
-        expected_session = getattr(host, "session", None)
+        owner = SessionOwner.capture(host)
         expected_use_tts = getattr(host, "use_tts", None)
         expected_runtime = getattr(host, "_tts_runtime", None)
         expected_thread = getattr(host, "tts_thread", None)
@@ -937,7 +937,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
                     await asyncio.sleep(remaining)
                 if (
                     asyncio.current_task() is not host._tts_respawn_task
-                    or getattr(host, "session", None) is not expected_session
+                    or not owner.is_current(host)
                     or getattr(host, "use_tts", None) != expected_use_tts
                     or getattr(host, "_tts_runtime", None) is not expected_runtime
                     or getattr(host, "tts_thread", None) is not expected_thread

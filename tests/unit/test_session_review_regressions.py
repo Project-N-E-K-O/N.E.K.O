@@ -233,12 +233,71 @@ async def test_timed_tts_respawn_survives_its_own_start_installing_the_session(m
         respawn = manager._tts_respawn_task
         respawn_due.set()
         await asyncio.wait_for(respawn, 10)
-        assert workers == ["first", "respawned"]
+        # The respawn only starts the thread; ready is what follows its record.
         await wait_until(lambda: manager.tts_ready, 10)
+        assert workers == ["first", "respawned"]
     finally:
         report_failure.set()
         respawn_due.set()
         await asyncio.wait_for(drain_manager(manager, clients, starting), 10)
+
+
+async def test_tts_fallback_left_to_recovery_survives_its_own_start_installing_the_session(monkeypatch):
+    manager, created, clients = await make_full_manager(monkeypatch)
+    manager._config_manager.core["DISABLE_TTS"] = False
+    monkeypatch.setattr(manager, "_resolve_session_use_tts", lambda *args: True)
+    release_old = Event()
+    workers = []
+
+    def configured_worker(requests, responses, *_):
+        workers.append("configured")
+        responses.put(("__ready__", False))
+        while requests.get()[0] != "__shutdown__":
+            pass
+        release_old.wait()
+
+    configured_worker.supports_runtime_overlap = False
+
+    def replacement_worker(requests, responses, *_):
+        workers.append("replacement")
+        responses.put(("__ready__", True))
+        while requests.get()[0] != "__shutdown__":
+            pass
+
+    def select_worker(**kwargs):
+        if "custom" in kwargs.get("excluded_provider_keys", ()):
+            return replacement_worker, "test", "qwen"
+        return configured_worker, "test", "custom"
+
+    monkeypatch.setattr(lifecycle._core_facade, "get_tts_worker", select_worker)
+    # The fallback gives up and hands over before the model has connected.
+    # Bring only its deadline forward; startup keeps the real one.
+    real_start_deadline = manager._current_start_deadline
+
+    def start_deadline():
+        if asyncio.current_task().get_coro().__name__ == "tts_response_handler":
+            return asyncio.get_running_loop().time() + 0.2
+        return real_start_deadline()
+
+    monkeypatch.setattr(manager, "_current_start_deadline", start_deadline)
+    starting = asyncio.create_task(manager.start_session(manager.websocket, request_id="tts-recovery"))
+    try:
+        client = await asyncio.wait_for(created.get(), 10)
+        await wait_until(lambda: manager._tts_respawn_task is not None, 10)
+        recovery = manager._tts_respawn_task
+        assert manager.session is None
+        client.allow_connect.set()
+        await asyncio.wait_for(starting, 10)
+        assert manager.is_active and manager.session is client
+        assert manager._tts_respawn_task is recovery
+        release_old.set()
+        await asyncio.wait_for(recovery, 10)
+        await wait_until(lambda: manager.tts_ready, 10)
+        assert workers == ["configured", "replacement"]
+    finally:
+        release_old.set()
+        await asyncio.wait_for(drain_manager(manager, clients, starting), 10)
+        await asyncio.wait_for(asyncio.gather(*manager._tts_cleanup_tasks), 10)
 
 
 @pytest.mark.parametrize(("change", "current"), [
