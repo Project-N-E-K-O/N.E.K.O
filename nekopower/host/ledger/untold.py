@@ -287,14 +287,15 @@ class UntoldMixin:
                 or was not in ("failed", "blocked") or ended.get("to") != was
             ):
                 return None
-            # (Or was taken up and that taken back before: from then on.)
+            # What it was taken up for is what was said between (or since it was last taken up and that taken back). Where
+            # that was nobody's sentence (the host has something for it to do), it is not to be taken back.
             since = conn.execute(
                 "SELECT MAX(seq) AS seq FROM events WHERE commission_id = ? AND seq < ? AND (type = 'status' OR "
                 "(type = 'taken_back' AND json_valid(payload) AND json_extract(payload, '$.to') IS NOT NULL))",
                 (commission_id, up),
             ).fetchone()["seq"]
             first = conn.execute(
-                "SELECT MIN(id) AS id FROM to_tell WHERE commission_id = ? AND event_seq > ?", (commission_id, since)
+                "SELECT MIN(id) AS id FROM to_tell WHERE commission_id = ? AND event_seq > ? AND event_seq < ?", (commission_id, since, up)
             ).fetchone()["id"]
             if first is None or conn.execute(
                 "SELECT 1 FROM to_tell WHERE commission_id = ? AND state = 'waiting' AND COALESCE(text, '') != '' AND id >= ? "

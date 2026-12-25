@@ -984,6 +984,53 @@ async def test_what_it_is_taken_up_again_for_is_taken_back_and_it_stands_as_befo
     assert "try the small ones" in heard and "try the other scales" not in heard
 
 
+async def test_what_the_host_has_it_go_on_for_is_not_given_up_with_a_sentence_said_besides(agency, monkeypatch):
+    """The user has what it changed merged, and it clashes: it is taken up again for that. What they say then and take back is all that goes."""
+    client, host, llm, sid, cid, gate, _before = await _taken_up_again(agency, monkeypatch, "try the other scales", ends="blocked")
+    agents = host.task_agents
+    said = lambda: [entry["id"] for entry in page if entry["type"] == "brief" and entry["turn"] is None]  # noqa: E731
+    page = await _briefs(client, sid)
+    assert await host.take_back(cid, int(said()[0].rpartition(":")[2]))
+    assert await agents._put_down(cid, "host", "what it changed clashes: merge it") and await agents._take_up_again(cid)
+    assert await host.tell(cid, "and the small ones")
+    page = await _briefs(client, sid)
+    assert await host.take_back(cid, int(said()[0].rpartition(":")[2]))
+    assert (await host.ledger.get(cid)).status == "queued" and list(agents._queue) == [cid]
+    llm.turns.extend([[say("ok"), finish()]])
+    gate.set()
+    await wait_status(host, cid, "done")
+    assert "what it changed clashes: merge it" in str(llm.requests[-1]) and "and the small ones" not in str(llm.requests[-1])
+
+
+async def test_what_was_not_said_before_is_shown_so_again_to_a_page_that_saw_it_wait(agency, monkeypatch):
+    """Taken up again it is to be said, and so shown no more as not said; that taken back, it is as it was, and newer than what the page has."""
+    client, host, _llm, sid, cid, gate, _before = await _taken_up_again(agency, monkeypatch, "try the other scales")
+    try:
+        (seq,) = [int(entry["id"].rpartition(":")[2]) for entry in await _briefs(client, sid) if entry["turn"] is None]
+        assert await host.take_back(cid, seq)
+        # Left over from a run that did not take it, by the end it came to.
+        left = await host.ledger.to_tell_add(cid, "said", "mind the glass", noted=("told", {"text": "mind the glass"}))
+        for status in ("queued", "failed"):
+            await host.ledger.transition(cid, status, reason="the scales are locked")
+
+        async def shown() -> tuple[int, bool]:
+            (entry,) = [each for each in await _briefs(client, sid) if each["text"] == "mind the glass"]
+            return entry["rev"], entry.get("unsaid") is True
+
+        ended, unsaid = await shown()
+        assert unsaid
+        assert await host.tell(cid, "try again")
+        await wait_until(lambda: cid in host.task_agents._queue, what="it waiting for a place")
+        waits, unsaid = await shown()
+        assert waits > ended and not unsaid
+        again = max(event.seq for event in await host.ledger.events(cid) if event.type == "told")
+        assert again != left.event_seq and await host.take_back(cid, again)
+        now, unsaid = await shown()
+        assert now > waits and unsaid
+    finally:
+        gate.set()
+
+
 async def test_one_that_has_more_to_go_on_with_waits_on_until_the_last_of_it_is_taken_back(agency, monkeypatch):
     client, host, _llm, sid, cid, gate, before = await _taken_up_again(agency, monkeypatch, "try the other scales", "and the small ones")
     try:

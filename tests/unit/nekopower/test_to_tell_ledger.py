@@ -414,6 +414,14 @@ async def test_one_taken_up_again_stands_as_before_once_what_it_was_for_is_taken
         # As if nobody had said anything: whoever reads how it went comes to its end.
         assert [event.payload["to"] for event in await ledger.events(commission.id) if event.type == "status"] == ["working", was]
         assert await ledger.take_back_going_on(commission.id, go_on) is None
+    # Nor what was said while it waits for something the host has for it to do: with that it goes on.
+    host = await ledger.to_tell_add(commission.id, "host", "what it changed clashes: merge it")
+    await ledger.transition(commission.id, "queued")
+    besides = await _said(ledger, commission.id, "try again")
+    assert await ledger.take_back_going_on(commission.id, besides) is None and await ledger.take_back_said(commission.id, besides)
+    assert (await ledger.get(commission.id)).status == "queued"
+    await ledger.to_tell_settle({host.id: ("void", "", None)})
+    await ledger.transition(commission.id, was, reason="the scales are locked")
     # Begun, it is not to be had back; nor is it where it was not over before (it had rested, say).
     for moves in (("queued", "working"), ("queued",)):
         go_on = await _said(ledger, commission.id, "try again")
