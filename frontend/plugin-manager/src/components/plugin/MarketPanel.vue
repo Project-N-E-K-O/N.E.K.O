@@ -174,10 +174,10 @@ import {
   confirmManualTakeover,
 } from '@/utils/confirmBuiltinOverride'
 import {
-  extractRepoPluginId,
   localPluginIdentityKeys,
   marketIdentityKeys,
   marketLocalIdentityKeys,
+  resolveExpectedTomlId,
 } from '@/utils/marketPluginIdentity'
 
 interface Props {
@@ -409,10 +409,6 @@ const yankCache = new Map<
   { fetchedAt: number; yankedVersions: Set<string> }
 >()
 const YANK_TTL_MS = 5 * 60 * 1000
-
-function resolveExpectedTomlId(plugin: Pick<MarketPlugin, 'slug' | 'github_repo'>): string | null {
-  return extractRepoPluginId(plugin.github_repo) || plugin.slug || null
-}
 
 // ─── 本地插件对比：slug / repo plugin_id / lock 三路配对 ───────────
 const localPluginKeys = computed(() => localPluginIdentityKeys(pluginStore.pluginSummariesWithStatus))
@@ -860,6 +856,7 @@ async function handleUpgrade(plugin: MarketWorkbenchItem) {
       if (action.kind === 'blocked') ElMessage.error(t('market.autoUpgradeBlocked'))
       return
     }
+    const installedId = action.kind === 'upgrade' ? getInstalledState(plugin)?.plugin_id : undefined
     const payload = await resolveInstallPayload(plugin)
     if (!payload) {
       ElMessage.warning(t('market.noDownloadUrl'))
@@ -887,8 +884,7 @@ async function handleUpgrade(plugin: MarketWorkbenchItem) {
       version: payload.version,
       channel: payload.channel,
       published_at: payload.published_at,
-      // v2 (Option C): 升级路径同样透传 slug 做身份对账
-      expected_plugin_toml_id: resolveExpectedTomlId(plugin),
+      expected_plugin_toml_id: resolveExpectedTomlId(plugin, installedId),
       mode: action.kind,
       on_conflict: 'fail',
     }

@@ -848,7 +848,8 @@ async def _fetch_market_release(payload: MarketInstallRequest) -> dict[str, Any]
     market_id = str(payload.plugin_id or "").strip()
     version = str(payload.version or "").strip()
     channel = str(payload.channel or "").strip() or None
-    # Bind the same historical release selected by the dashboard, even past page one.
+    # The public list supports both channels, unlike the desktop stable resolver.
+    # Older Markets ignore version. Always match the returned rows locally too.
     params = {"include_yanked": "false", "version": version}
     if channel is not None:
         params["channel"] = channel

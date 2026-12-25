@@ -6,9 +6,18 @@ import {
   marketIdentityKeys,
   marketLocalIdentityKeys,
   marketRecordIdentityKeys,
+  resolveExpectedTomlId,
 } from './marketPluginIdentity'
 
 describe('market plugin identity matching', () => {
+  it('prefers the installed ID on replacement and preserves first-install hints', () => {
+    const plugin = { slug: 'demo-slug', github_repo: 'owner/N.E.K.O_plugin_repo_id' }
+    expect(resolveExpectedTomlId(plugin, 'local_id')).toBe('local_id')
+    expect(resolveExpectedTomlId(plugin)).toBe('repo_id')
+    expect(resolveExpectedTomlId({ slug: plugin.slug })).toBe('demo-slug')
+    expect(resolveExpectedTomlId({})).toBeNull()
+  })
+
   it('uses stable Market identities and excludes the display name', () => {
     const plugin = {
       id: 42,

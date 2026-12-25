@@ -22,6 +22,14 @@ export function extractRepoPluginId(githubRepo?: string): string | undefined {
   return match?.[1]
 }
 
+/** Upgrades must target the installed manifest even when the repository or slug differs. */
+export function resolveExpectedTomlId(
+  plugin: Pick<MarketPluginIdentity, 'slug' | 'github_repo'>,
+  installedId?: string,
+): string | null {
+  return installedId || extractRepoPluginId(plugin.github_repo) || plugin.slug || null
+}
+
 export function marketIdentityKeys(plugin: MarketPluginIdentity): string[] {
   const keys = new Set<string>()
   for (const value of [

@@ -12,7 +12,7 @@ const consentLoader = vi.hoisted(() => ({ load: vi.fn() }))
 const push = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', () => ({
   useRoute: () => ({ path: '/plugins', query: {} }),
-  useRouter: () => ({ push, replace: vi.fn(), isReady: async () => {} }),
+  useRouter: () => ({ push, replace: vi.fn() }),
 }))
 vi.mock('./components/common/deferredPanel', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./components/common/deferredPanel')>()
@@ -39,7 +39,7 @@ afterEach(() => { apps.splice(0).forEach((app) => app.unmount()) })
 
 function mountConsentApp() {
   localeLoadState.pending = null
-  const app = createApp(App)
+  const app = createApp(App, { initialNavigation: Promise.resolve() })
   const pinia = createPinia()
   app.use(pinia)
   app.use(createI18n({ legacy: false, locale: 'en', messages: { en: {} }, missingWarn: false, fallbackWarn: false }))
@@ -77,7 +77,7 @@ it('rejects malformed desktop versions before navigation', async () => {
 
 it('gates initial locale loading but preserves route state on later language changes', async () => {
   const counts = reactive({ mounts: 0 })
-  const app = createApp(App)
+  const app = createApp(App, { initialNavigation: Promise.resolve() })
   app.use(createPinia())
   app.use(createI18n({ legacy: false, locale: 'en', messages: { en: {} }, missingWarn: false, fallbackWarn: false }))
   app.component('el-config-provider', defineComponent({ setup: (_, { slots }) => () => slots.default?.() }))

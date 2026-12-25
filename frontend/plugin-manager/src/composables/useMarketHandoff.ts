@@ -8,7 +8,7 @@ import { parseMarketHandoffQuery, type MarketHandoffRequest } from '@/utils/mark
 export const MarketHandoffDialog = deferredPanel(() => import('@/components/plugin/MarketHandoffDialog.vue'))
 
 /** Keep the head until its dialog has finished, including while the module loads. */
-export function useMarketHandoff() {
+export function useMarketHandoff(initialNavigation: Promise<void>) {
   const route = useRoute()
   const router = useRouter()
   const { t } = useI18n()
@@ -39,8 +39,6 @@ export function useMarketHandoff() {
 
   // A second push cancels an in-flight navigation. Wait for the previous leave
   // guard and query cleanup so rapid repeats also receive the right acknowledgement.
-  // Observe the initial URL once. Even a failed initial navigation must release later links.
-  const initialNavigation = router.isReady().catch(() => undefined)
   let navigation: Promise<boolean> | undefined
   let clearingQuery: Promise<unknown> | undefined
   function navigateToHandoff(query: Record<string, string>): Promise<boolean> {

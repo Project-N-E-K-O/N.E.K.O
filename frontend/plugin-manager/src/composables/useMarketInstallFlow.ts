@@ -14,7 +14,7 @@ import {
 import { useMarketInstalledStore, type InstalledMarketEntry } from '@/stores/marketInstalled'
 import { usePluginStore } from '@/stores/plugin'
 import { confirmBuiltinOverride, confirmManualTakeover } from '@/utils/confirmBuiltinOverride'
-import { extractRepoPluginId } from '@/utils/marketPluginIdentity'
+import { resolveExpectedTomlId } from '@/utils/marketPluginIdentity'
 import type { ResolvedInstallPayload } from '@/utils/marketHandoff'
 import { narrowMarketChannel } from '@/utils/narrowChannel'
 import { resolvePluginInstallErrorKey } from '@/utils/pluginInstallError'
@@ -27,10 +27,6 @@ interface UseMarketInstallFlowOptions {
 }
 
 const TRANSPORT_THROWS = { throwOnTransportError: true } as const
-
-function resolveExpectedTomlId(plugin: Pick<MarketPlugin, 'slug' | 'github_repo'>): string | null {
-  return extractRepoPluginId(plugin.github_repo) || plugin.slug || null
-}
 
 export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
   const owner = 'handoff'
@@ -185,7 +181,7 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
     const installed = marketInstalled.getInstalledState(plugin)
     const context = marketInstallContext(plugin, mode, installed)
     const replacing = mode === 'upgrade' || mode === 'reinstall'
-    const expectedId = (replacing && installed?.plugin_id) || resolveExpectedTomlId(plugin)
+    const expectedId = resolveExpectedTomlId(plugin, replacing ? installed?.plugin_id : undefined)
     const payload = release
     try {
       if (!payload.package_sha256) {

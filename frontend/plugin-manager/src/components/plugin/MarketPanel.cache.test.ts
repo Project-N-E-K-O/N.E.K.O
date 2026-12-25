@@ -26,7 +26,7 @@ const installTask = vi.hoisted(() => ({
   stored: vi.fn(() => null as unknown),
   reserve: vi.fn(() => true),
   release: vi.fn(),
-  stillKnown: vi.fn(async (_taskId: string) => true),
+  stillKnown: vi.fn<(taskId: string) => Promise<boolean>>(async () => true),
   events: [] as string[],
 }))
 vi.mock('@/stores/marketInstallTask', () => ({
@@ -83,8 +83,10 @@ vi.mock('@/components/plugin/console/MarketTile.vue', async () => {
   return {
     default: defineComponent({
       props: ['action'],
-      setup: (props) => () =>
-        h('span', { 'data-testid': 'market-action' }, `${props.action.installed}:${props.action.kind}`),
+      emits: ['upgrade'],
+      setup: (props, { emit }) => () =>
+        h('button', { 'data-testid': 'market-action', onClick: () => emit('upgrade') },
+          `${props.action.installed}:${props.action.kind}`),
     }),
   }
 })
@@ -186,6 +188,28 @@ afterEach(() => {
 })
 
 describe('market installed state across a page that is kept', () => {
+  it.each(['stable', 'beta'] as const)('upgrades the installed manifest on %s even when its repository and slug differ', async channel => {
+    userPref.channel = channel
+    vi.mocked(fetchMarketCatalog).mockResolvedValue([{
+      id: '1', rawId: 1, slug: 'demo-slug', github_repo: 'owner/N.E.K.O_plugin_repo_id',
+      name: 'Demo', version: '2.0.0', has_release: true, latest_channel: channel,
+      download_url: 'https://example/release.zip', latest_package_sha256: 'a'.repeat(64),
+    }] as never)
+    vi.mocked(fetchBridge).mockImplementation(async path => path === '/market/installed'
+      ? response([{ ...installed, latest_install_source: { ...installed.latest_install_source, channel } }])
+      : Response.json({ task_id: 'upgrade-demo' }))
+    const ui = mount()
+    await flush()
+    expect(ui.action()).toBe('true:upgrade')
+    ui.root.querySelector<HTMLButtonElement>('[data-testid="market-action"]')!.click()
+    await flush()
+    const posts = vi.mocked(fetchBridge).mock.calls.filter(([url]) => url === '/market/install')
+    expect(posts).toHaveLength(1)
+    expect(JSON.parse(String(posts[0]?.[1]?.body))).toMatchObject({
+      mode: 'upgrade', plugin_id: '1', expected_plugin_toml_id: 'demo', version: '2.0.0', channel,
+    })
+  })
+
   it('revalidates an invalidated installed projection when the populated drawer reopens', async () => {
     const ui = mount()
     await flush()
@@ -291,7 +315,7 @@ describe('market pagination', () => {
 
 describe('the market head', () => {
   it('is not changed by a page that left before it heard whether the market is set up', async () => {
-    let answerFirst = (_available: boolean) => {}
+    let answerFirst!: (available: boolean) => void
     vi.mocked(isMarketAvailable).mockImplementationOnce(() => new Promise((resolve) => { answerFirst = resolve }))
     mount()
     await flush()

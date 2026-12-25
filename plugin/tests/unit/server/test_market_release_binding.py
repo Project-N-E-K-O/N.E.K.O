@@ -289,6 +289,35 @@ async def test_endpoint_returns_task_before_catalog_and_cancellation_prevents_in
         await worker
 
 
+@pytest.mark.asyncio
+async def test_beta_upgrade_binds_exact_catalog_version_even_when_list_ignores_version(monkeypatch):
+    stable = release()
+    beta = dict(stable, channel="beta", package_sha256="b" * 64)
+    newer = dict(beta, version="2.0.0", package_sha256="c" * 64)
+    requests = catalog(monkeypatch, [newer, stable, beta])
+    request = payload(mode="upgrade", channel="beta", package_sha256="b" * 64)
+    bound, row = await market_bridge._bind_market_package_hash(request)
+    assert len(requests) == 1
+    assert requests[0].url.path == "/api/v1/plugins/42/versions"
+    assert dict(requests[0].url.params) == {
+        "channel": "beta", "version": "1.0.0", "include_yanked": "false",
+    }
+    assert row == beta
+    assert (bound.channel, bound.version, bound.package_sha256) == ("beta", "1.0.0", "b" * 64)
+
+
+@pytest.mark.parametrize("yanked", [False, True])
+@pytest.mark.asyncio
+async def test_missing_or_yanked_beta_never_falls_back_to_same_version_stable(monkeypatch, yanked):
+    releases = [release()]
+    if yanked:
+        releases.append(dict(release(), channel="beta", yanked_at=CATALOG_CREATED_AT))
+    requests = catalog(monkeypatch, releases)
+    with pytest.raises(market_bridge._TaskError, match="market_release_mismatch"):
+        await market_bridge._bind_market_package_hash(payload(mode="upgrade", channel="beta"))
+    assert [r.url.params.get("channel") for r in requests] == ["beta"]
+
+
 @pytest.mark.parametrize("channel,expected", [(None, "beta"), ("", "beta"), ("beta", "beta")])
 @pytest.mark.asyncio
 async def test_missing_channel_matches_release_on_either_channel(monkeypatch, channel, expected):

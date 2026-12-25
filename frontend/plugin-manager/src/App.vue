@@ -71,7 +71,8 @@ interface MarketHandoffWindow extends Window {
   __nekoMarketHandoffReady?: boolean
 }
 
-const { handoff, finishHandoff, navigateToHandoff } = useMarketHandoff()
+const props = defineProps<{ initialNavigation: Promise<void> }>()
+const { handoff, finishHandoff, navigateToHandoff } = useMarketHandoff(props.initialNavigation)
 function closeHandoffLoader() {
   if (handoff.value) finishHandoff(handoff.value.nonce)
 }
