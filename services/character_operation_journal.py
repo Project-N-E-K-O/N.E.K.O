@@ -108,8 +108,8 @@ STATE_ABANDONED = "abandoned"
 
 STEP_PREPARED = "prepared"
 # Noted when the in-process rollback starts. From then on characters.json no
-# longer tells how far the operation got (the rollback rewrites it last), so
-# a process that dies inside the rollback is rolled back at launch too.
+# longer tells how far the operation got (the rollback rewrites it), so a
+# process that dies inside the rollback is rolled back at launch too.
 STEP_ROLLING_BACK = "rolling_back"
 
 # A launch that could not finish a recovery leaves the marker for the next
@@ -337,20 +337,57 @@ def restore_from_backup(target: Path, backup: Path) -> None:
     _flush_directory(target.parent)
 
 
+def take_back(original: Path, moved: Path, moved_backup: Path | None) -> None:
+    """Move what a rename took from ``original`` to ``moved`` back, never over something.
+
+    Best effort, ahead of :func:`restore_from_backup`, which compares it all
+    with the backup and copies only what is still missing or differs. Copying
+    everything instead needs room for the memory a third time, next to the
+    backup and the moved files. ``moved_backup`` is what stood at ``moved``
+    before the rename; that stays there.
+    """
+    entries = [(moved, original)] if moved_backup is None else []
+    if moved.is_dir() and not moved.is_symlink():
+        try:
+            original.mkdir(parents=True, exist_ok=True)
+            names = os.listdir(moved)
+        except OSError as exc:
+            logger.warning("could not move %s back, copying the backup instead: %r", moved, exc)
+            return
+        entries = [
+            (moved / name, original / name) for name in names
+            if moved_backup is None or not os.path.lexists(moved_backup / name)
+        ]
+    for source, target in entries:
+        if os.path.lexists(source) and not os.path.lexists(target):
+            try:
+                replace_with_busy_retry(source, target)
+            except OSError as exc:
+                logger.warning("could not move %s back, copying the backup instead: %r", source, exc)
+
+
+def find_additions(target: Path, backup: Path | None) -> list[Path]:
+    """What stands at ``target`` but not in its backup, the topmost entry of each."""
+    if backup is None:
+        return [target] if os.path.lexists(target) else []
+    additions: list[Path] = []
+    if backup.is_dir() and not backup.is_symlink() and target.is_dir() and not target.is_symlink():
+        for name in os.listdir(target):
+            if os.path.lexists(backup / name):
+                additions += find_additions(target / name, backup / name)
+            else:
+                additions.append(target / name)
+    return additions
+
+
 def remove_additions(target: Path, backup: Path | None) -> None:
     """Remove what stands at ``target`` but not in its backup.
 
     Only for after every backup of the operation is back in place: until then
     what the operation created may be the only live copy.
     """
-    if backup is None:
-        _remove_path(target)
-    elif backup.is_dir() and not backup.is_symlink():
-        for name in os.listdir(target):
-            if not os.path.lexists(backup / name):
-                _remove_path(target / name)
-            elif (target / name).is_dir() and not (target / name).is_symlink():
-                remove_additions(target / name, backup / name)
+    for entry in find_additions(target, backup):
+        _remove_path(entry)
 
 
 def _deferred_note(directory: Path) -> Path:
@@ -662,8 +699,6 @@ class CharacterOperationJournal:
                 self.path = retired
             self._payload = None
             for index, entry in enumerate(created):
-                if not os.path.lexists(entry):
-                    continue
                 destination = self.path / "created" / f"{index:02d}" / entry.name
                 try:
                     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -1563,9 +1598,11 @@ __all__ = [
     "SET_ASIDE_DIR_PREFIX",
     "carry_pending_character_operations",
     "defer_pending_character_operations",
+    "find_additions",
     "flush_tree",
     "migrate_renamed_card_file",
     "recover_pending_character_operations",
     "remove_additions",
     "restore_from_backup",
+    "take_back",
 ]

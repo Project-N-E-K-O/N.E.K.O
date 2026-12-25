@@ -161,10 +161,12 @@ from services.character_operation_journal import (
     OPERATION_RENAME,
     STEP_ROLLING_BACK,
     CharacterOperationJournal,
+    find_additions,
     flush_tree as _flush_backup_to_disk_sync,
     migrate_renamed_card_file as _migrate_renamed_card_file_sync,
     remove_additions,
     restore_from_backup,
+    take_back,
 )
 from services.chat_sync import host as _chat_sync_host
 
@@ -1112,6 +1114,39 @@ def _restore_snapshot_paths(records) -> None:
         raise failures[0]
 
 
+def _take_back_moved_paths(records, moved_paths) -> None:
+    """Undo the moves of a rename where that needs no copy. Only once the roster has the old name."""
+    backups = {_snapshot_target_key(record["target"]): record.get("backup") for record in records}
+    for original, moved in moved_paths:
+        # Without a backup there was nothing at the original to move away.
+        if backups.get(_snapshot_target_key(original)) is not None:
+            take_back(original, moved, backups.get(_snapshot_target_key(moved)))
+
+
+def _find_leftovers_under_freed_names(records, moved_paths) -> list[Path]:
+    """What the operation left at paths that belong to nobody once it is undone."""
+    in_use = {_snapshot_target_key(original) for original, _moved in moved_paths}
+    freed = {_snapshot_target_key(moved) for _original, moved in moved_paths} - in_use
+    leftovers: list[Path] = []
+    for record in records:
+        if record.get("backup") is None or _snapshot_target_key(record["target"]) in freed:
+            try:
+                leftovers += find_additions(record["target"], record.get("backup"))
+            except OSError as exc:  # keeping the backups must not depend on this
+                logger.warning("角色回滚：读不了 %s，里面的残留留在原处: %s", record["target"], exc)
+    return leftovers
+
+
+def _roster_on_disk_has_names_of(config_manager, characters_snapshot: dict) -> bool:
+    """Whether characters.json already lists exactly the characters of the snapshot."""
+    try:
+        path = Path(config_manager.get_runtime_config_path("characters.json"))
+        names = json.loads(path.read_text(encoding="utf-8"))["猫娘"]
+        return set(names) == set(characters_snapshot["猫娘"])
+    except Exception:
+        return False
+
+
 def _remove_snapshot_additions(records) -> None:
     """Remove what the operation created. Only once every backup and the roster are back."""
     failures: list[Exception] = []
@@ -1179,6 +1214,8 @@ async def _rollback_character_operation(
     recent_delete_result: dict | None = None,
     recent_rename_result: dict | None = None,
     recent_transaction: dict | None = None,
+    # (original, moved) pairs of a rename, to undo by moving instead of copying.
+    moved_paths: tuple[tuple[Path, Path], ...] = (),
     resume_derived_task_names: tuple[str, ...] = (),
     release_derived_task_claims: dict[str, tuple[str, ...]] | None = None,
     restored_live_character_names: tuple[str, ...] = (),
@@ -1198,21 +1235,21 @@ async def _rollback_character_operation(
 
     if journal is not None:
         # From here characters.json no longer tells how far the operation got
-        # (it is restored after the files), so a process that dies inside this
-        # rollback has to be rolled back at launch as well, not completed.
+        # (it is restored below), so a process that dies inside this rollback
+        # has to be rolled back at launch as well, not completed.
         await asyncio.to_thread(journal.advance, STEP_ROLLING_BACK)
 
     # Retirement cannot cover this window, for the same reason a rename's
     # merge needs the fence: it refuses to CREATE a directory but permits a
     # write into one that already exists. The restore below recreates
-    # memory/<name>/ while the name is still retired, and the save that
+    # memory/<name>/ while the name is still retired, and the cleanup that
     # follows is a real await -- so a detached flush staged before the
     # delete lands on the freshly restored file and overwrites it with the
     # stale snapshot it was holding. Measured: three decisions restored,
     # one left on disk. The mirror on rename rollback is the orphan the
     # re-retirement below says it prevents, one await too late to do so.
     #
-    # In a finally, and around BOTH steps. Releasing inside the else instead
+    # In a finally, and around ALL steps. Releasing inside the else instead
     # leaks the fence whenever save_characters raises, and a fence left up
     # silences that character's sidecars for the life of the process --
     # worse than the write it was installed to stop.
@@ -1227,18 +1264,12 @@ async def _rollback_character_operation(
     )
     # Before the intent was on disk the operation had not touched any file.
     files_changed = journal is None or journal.started
-    files_restored = True
+    restore_error = ""
     fence_character_runtime_writes(*fenced_names)
     try:
-        if files_changed:
-            try:
-                await asyncio.to_thread(
-                    _restore_snapshot_paths, memory_snapshot_records,
-                )
-            except Exception as exc:
-                files_restored = False
-                rollback_errors.append(f"memory restore failed: {exc}")
-
+        # The roster first: it decides whose files the ones under the new name
+        # of a rename are. Back on the old name they are nobody's and can be
+        # moved back; still on the new name they are the ones in use.
         config_restored = True
         if characters_snapshot is not None:
             try:
@@ -1248,11 +1279,30 @@ async def _rollback_character_operation(
                     bypass_write_fence=True,
                 )
             except Exception as exc:
-                config_restored = False
-                rollback_errors.append(f"characters restore failed: {exc}")
-        if files_changed and files_restored and config_restored:
-            # Last: with an original missing, or the roster still on the new
-            # name, what the operation created is the copy in use.
+                # Often the write to be undone failed the same way before, and
+                # the file never changed.
+                config_restored = await asyncio.to_thread(
+                    _roster_on_disk_has_names_of, config_manager, characters_snapshot,
+                )
+                if config_restored:
+                    logger.warning("角色回滚：名册没能重写，但磁盘上本来就是原来的内容: %s", exc)
+                else:
+                    rollback_errors.append(f"characters restore failed: {exc}")
+        if files_changed:
+            try:
+                if config_restored:
+                    await asyncio.to_thread(
+                        _take_back_moved_paths, memory_snapshot_records, moved_paths,
+                    )
+                await asyncio.to_thread(
+                    _restore_snapshot_paths, memory_snapshot_records,
+                )
+            except Exception as exc:
+                restore_error = f"memory restore failed: {exc}"
+                rollback_errors.append(restore_error)
+        if files_changed and not restore_error and config_restored:
+            # Last: until every original is back, what the operation created
+            # may be the better copy.
             try:
                 await asyncio.to_thread(
                     _remove_snapshot_additions, memory_snapshot_records,
@@ -1292,14 +1342,12 @@ async def _rollback_character_operation(
         except Exception as exc:
             tombstone_errors.append(f"tombstones restore failed: {exc}")
 
-    if not files_restored and journal is not None:
+    if restore_error and journal is not None:
         # The only whole copy left: leaving the journal would delete it.
-        created = [
-            record["target"] for record in memory_snapshot_records
-            # With the roster still on the new name, what is there is in use.
-            if config_restored and record.get("backup") is None
-        ]
-        kept = await asyncio.to_thread(journal.keep_backups, rollback_errors[0], created)
+        leftovers = await asyncio.to_thread(
+            _find_leftovers_under_freed_names, memory_snapshot_records, moved_paths,
+        ) if config_restored else []
+        kept = await asyncio.to_thread(journal.keep_backups, restore_error, leftovers)
         rollback_errors.append(f"backups kept in {kept}")
 
     if recent_rename_result is not None:
@@ -1865,6 +1913,12 @@ async def _rename_catgirl_transaction(
     new_face = _config_manager.card_faces_dir / f"{new_name}.png"
     old_meta = _config_manager.card_face_meta_path(old_name)
     new_meta = _config_manager.card_face_meta_path(new_name)
+    memory_root = Path(_config_manager.memory_dir)
+    moved_paths = (
+        (memory_root / old_name, memory_root / new_name),
+        (old_face, new_face),
+        (old_meta, new_meta),
+    )
 
     def _snapshot_rename_paths_sync(backup_root: Path):
         # Release can flush the first accepted batch and create the source
@@ -2137,6 +2191,7 @@ async def _rename_catgirl_transaction(
                         },
                         restored_live_character_names=retired_names,
                         reretired_absent_character_names=reretire_names,
+                        moved_paths=moved_paths,
                         fenced_character_names=(old_name, new_name),
                         journal=journal,
                         reason=f"任务取消：角色重命名回滚 {old_name} -> {new_name}",
@@ -2157,6 +2212,7 @@ async def _rename_catgirl_transaction(
                         },
                         restored_live_character_names=retired_names,
                         reretired_absent_character_names=reretire_names,
+                        moved_paths=moved_paths,
                         fenced_character_names=(old_name, new_name),
                         journal=journal,
                         reason=f"维护模式：角色重命名回滚 {old_name} -> {new_name}",
@@ -2182,6 +2238,7 @@ async def _rename_catgirl_transaction(
                         },
                         restored_live_character_names=retired_names,
                         reretired_absent_character_names=reretire_names,
+                        moved_paths=moved_paths,
                         fenced_character_names=(old_name, new_name),
                         journal=journal,
                         reason=f"角色重命名回滚: {old_name} -> {new_name}",

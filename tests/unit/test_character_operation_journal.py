@@ -146,6 +146,19 @@ def _kill_on_save(cm, should_kill):
     return patch.object(cm, "save_characters", side_effect=save)
 
 
+def _kill_on_roster_rollback(cm, before=lambda: None):
+    """The process dies when the in-process rollback is about to rewrite characters.json."""
+    original_save = cm.save_characters
+
+    def save(data, character_json_path=None, *, bypass_write_fence=False):
+        if bypass_write_fence:
+            before()
+            raise _ProcessKilled
+        return original_save(data, character_json_path=character_json_path)
+
+    return patch.object(cm, "save_characters", side_effect=save)
+
+
 def _facts(cm, name: str) -> dict:
     return json.loads((Path(cm.memory_dir) / name / "facts.json").read_text(encoding="utf-8"))
 
@@ -229,13 +242,14 @@ async def test_delete_stopped_halfway_by_a_busy_file_loses_nothing(stage, new_na
     source = _add_character_with_database(cm, "Old")
     before = _files(source)
     removed_midway = []
-    real_restore = crud._restore_snapshot_paths
+    real_take_back = crud._take_back_moved_paths
 
-    def restore(records):
+    def take_back(records, moved_paths):
+        # The first step of the rollback that touches a file.
         removed_midway.extend(sorted(set(before) - set(_files(source))))
-        real_restore(records)
+        real_take_back(records, moved_paths)
 
-    with _in_use(source / "time_indexed.db"), patch.object(crud, "_restore_snapshot_paths", restore):
+    with _in_use(source / "time_indexed.db"), patch.object(crud, "_take_back_moved_paths", take_back):
         if new_name:
             response = await crud.rename_catgirl("Old", _DummyRequest({"new_name": new_name}))
         else:
@@ -315,47 +329,141 @@ async def test_case_only_rollback_preserves_original_spelling(stage, old, new):
     assert _journal_dirs(cm) == []
 
 
+@contextmanager
+def _no_room_for_copies():
+    """A full disk: moving entries still works, writing a new file does not."""
+    def refuse(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "disk full")
+
+    with patch.object(journal_module, "_copy_over", refuse):
+        yield
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_restore_that_fails_deletes_nothing_and_keeps_the_backups(stage):
-    """The memory has moved to the new name and cannot be put back: both copies left have to stay.
-
-    The one under the new name goes to the backups: that name is free again,
-    and a new character given it would start with somebody else's memory.
-    """
+@pytest.mark.parametrize("leftover", [False, True], ids=["free name", "directory left under the name"])
+async def test_renamed_memory_comes_back_without_room_for_another_copy(stage, leftover):
+    """Backup, new name and old name at once would need the space three times."""
     cm, crud = stage.cm, stage.crud
     _add_character(cm, "Old", memory="three years")
+    before = _files(Path(cm.memory_dir) / "Old")
+    stray = Path(cm.memory_dir) / "New" / "stray.txt"
+    if leftover:
+        stray.parent.mkdir()
+        stray.write_text("was there before", encoding="utf-8")
     crud.notify_memory_server_reload.side_effect = [False, True]
-    real_copytree = shutil.copytree
 
-    def disk_full_on_restore(source, destination, **kwargs):
-        if BACKUP_ROOT_DIRNAME in Path(source).parts:
-            raise OSError(errno.ENOSPC, "disk full")
-        return real_copytree(source, destination, **kwargs)
+    with _no_room_for_copies():
+        response = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
 
-    with patch.object(shutil, "copytree", disk_full_on_restore):
+    assert _files(Path(cm.memory_dir) / "Old") == before
+    assert (cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old"
+    assert response.status_code == 500 and "回滚失败" not in json.loads(response.body)["error"]
+    if leftover:
+        assert _files(stray.parent) == {"stray.txt": b"was there before"}
+    else:
+        assert not stray.parent.exists()
+    assert not (cm.card_faces_dir / "New.png").exists()
+    assert "Old" in _roster_on_disk(cm)["猫娘"]
+    assert _journal_dirs(cm) == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_restore_that_fails_keeps_the_backups_and_no_launch_replays_them(stage):
+    """One file the rename rewrote cannot be put back; everything else is."""
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Old", memory="three years")
+    recent = Path(cm.memory_dir) / "Old" / "recent.json"
+    original = json.dumps([{"speaker": "Old", "data": {"content": "hello"}}])
+    recent.write_text(original, encoding="utf-8")
+    crud.notify_memory_server_reload.side_effect = [False, True]
+
+    with _no_room_for_copies():
         response = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
 
     (kept,) = _journal_dirs(cm)
     error = json.loads(response.body)["error"]
     assert "disk full" in error and str(kept) in error, "the message has to say where the backups are"
-    (backup,), (moved,) = kept.glob("*/Old/facts.json"), kept.glob("created/*/New/facts.json")
-    for copy in (backup, moved):
-        assert json.loads(copy.read_text(encoding="utf-8")) == {"note": "three years"}
+    (backup,) = kept.glob("*/Old/recent.json")
+    assert backup.read_text(encoding="utf-8") == original
+    assert json.loads(recent.read_text(encoding="utf-8"))[0]["speaker"] == "New", "still the renamed one, whole"
+    assert _facts(cm, "Old") == {"note": "three years"}
     assert not (Path(cm.memory_dir) / "New").exists()
-    assert not (cm.card_faces_dir / "New.png").exists()
-    assert (cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old", "one failure does not stop the others"
+    assert (cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old"
     assert "Old" in _roster_on_disk(cm)["猫娘"]
 
     # The application ran on. No later launch puts the backups over that.
-    written = Path(cm.memory_dir) / "Old" / "facts.json"
-    written.parent.mkdir(exist_ok=True)
-    written.write_text('{"note": "since then"}', encoding="utf-8")
+    recent.write_text("[]", encoding="utf-8")
     for _ in range(MAX_RECOVERY_ATTEMPTS + 1):
         (report,) = recover_pending_character_operations(cm)
         assert report["outcome"] == "abandoned" and report["path"] == str(kept)
-    assert _facts(cm, "Old") == {"note": "since then"}
+    assert recent.read_text(encoding="utf-8") == "[]"
     assert backup.is_file()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("leftover", [False, True], ids=["free name", "directory left under the name"])
+async def test_memory_that_can_only_stay_under_the_new_name_goes_to_the_backups(stage, leftover):
+    """That name is free again: a new character given it would start with somebody else's memory."""
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Old", memory="three years")
+    stray = Path(cm.memory_dir) / "New" / "stray.txt"
+    if leftover:
+        stray.parent.mkdir()
+        stray.write_text("was there before", encoding="utf-8")
+    crud.notify_memory_server_reload.side_effect = [False, True]
+
+    with _no_room_for_copies(), patch.object(crud, "_take_back_moved_paths"):
+        await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+
+    (kept,) = _journal_dirs(cm)
+    (backup,), (moved,) = kept.glob("0*/Old/facts.json"), kept.glob("created/**/facts.json")
+    for copy in (backup, moved):
+        assert json.loads(copy.read_text(encoding="utf-8")) == {"note": "three years"}
+    assert not (cm.card_faces_dir / "New.png").exists()
+    if leftover:
+        assert _files(stray.parent) == {"stray.txt": b"was there before"}
+    else:
+        assert not stray.parent.exists()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_backups_stay_when_what_is_left_cannot_be_listed(stage):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Old", memory="three years")
+    crud.notify_memory_server_reload.side_effect = [False, True]
+    with (
+        _no_room_for_copies(),
+        patch.object(crud, "_take_back_moved_paths"),
+        patch.object(crud, "find_additions", side_effect=PermissionError("unreadable")),
+    ):
+        response = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+    (kept,) = _journal_dirs(cm)
+    assert str(kept) in json.loads(response.body)["error"]
+    assert len(list(kept.glob("*/Old/facts.json"))) == 1
+    assert _facts(cm, "New") == {"note": "three years"}
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_roster_that_was_never_written_leaves_nothing_under_the_new_name(stage):
+    """Both writes fail for the same reason, so characters.json has had the old name all along."""
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Old", memory="three years")
+    with patch.object(cm, "save_characters", side_effect=OSError("roster is locked")):
+        response = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+    error = json.loads(response.body)["error"]
+    assert "roster is locked" in error and "回滚失败" not in error
+    assert _facts(cm, "Old") == {"note": "three years"}
+    assert not (Path(cm.memory_dir) / "New").exists()
+    assert _journal_dirs(cm) == []
+
+    result = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+    assert result["success"], "the next attempt must not run into what the failed one left"
+    assert _facts(cm, "New") == {"note": "three years"}
 
 
 @pytest.mark.unit
@@ -672,8 +780,9 @@ async def test_rename_completed_at_launch_rebinds_theater_data(stage):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_rename_killed_inside_its_own_rollback_is_rolled_back_at_launch(stage):
-    """The roster already says "New", but the process had started undoing the rename."""
+@pytest.mark.parametrize("roster_is_back", [False, True])
+async def test_rename_killed_inside_its_own_rollback_is_rolled_back_at_launch(stage, roster_is_back):
+    """The process had started undoing the rename, and died before or after it rewrote the roster."""
     cm, crud = stage.cm, stage.crud
     _add_character(cm, "Before")
     _add_character(cm, "Old", memory="three years")
@@ -685,14 +794,16 @@ async def test_rename_killed_inside_its_own_rollback_is_rolled_back_at_launch(st
 
     with (
         patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=False)),
-        patch.object(crud, "_restore_snapshot_paths", side_effect=_ProcessKilled()),
+        patch.object(crud, "_restore_snapshot_paths", side_effect=_ProcessKilled())
+        if roster_is_back else _kill_on_roster_rollback(cm),
         pytest.raises(_ProcessKilled),
     ):
         await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
 
     on_disk = _roster_on_disk(cm)
-    assert "New" in on_disk["猫娘"] and on_disk["当前猫娘"] == "New"
-    assert (cm.card_faces_dir / "New.png").exists()
+    present = "Old" if roster_is_back else "New"
+    assert present in on_disk["猫娘"] and on_disk["当前猫娘"] == present
+    assert (cm.card_faces_dir / f"{present}.png").exists()
     assert _journal(cm)["step"] == "rolling_back"
 
     reports = recover_pending_character_operations(cm)
@@ -722,15 +833,14 @@ async def test_rename_rollback_whose_note_never_reached_the_disk_is_still_rolled
         if step != "rolling_back":
             real_advance(self, step, records)
 
-    def killed_between_clearing_the_new_name_and_restoring_the_old(_records):
-        # Older builds cleared memory/New before they put memory/Old back.
+    def clear_the_new_name():
+        # What older builds did first, before they put memory/Old back.
         shutil.rmtree(Path(cm.memory_dir) / "New")
-        raise _ProcessKilled
 
     with (
         patch.object(CharacterOperationJournal, "advance", advance_that_cannot_note_the_rollback),
         patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=False)),
-        patch.object(crud, "_restore_snapshot_paths", killed_between_clearing_the_new_name_and_restoring_the_old),
+        _kill_on_roster_rollback(cm, clear_the_new_name),
         pytest.raises(_ProcessKilled),
     ):
         await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
@@ -745,6 +855,35 @@ async def test_rename_rollback_whose_note_never_reached_the_disk_is_still_rolled
     roster = _roster_on_disk(cm)["猫娘"]
     assert "Old" in roster and "New" not in roster
     assert (cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_rename_rollback_without_its_note_is_finished_once_the_roster_is_back(stage):
+    """The roster goes back before any file, so on its own it tells a launch which way to go."""
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Old", memory="three years")
+    real_advance = CharacterOperationJournal.advance
+
+    def advance_that_cannot_note_the_rollback(self, step, records=None):
+        if step != "rolling_back":
+            real_advance(self, step, records)
+
+    with (
+        patch.object(CharacterOperationJournal, "advance", advance_that_cannot_note_the_rollback),
+        patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=False)),
+        patch.object(crud, "_remove_snapshot_additions", side_effect=_ProcessKilled()),
+        pytest.raises(_ProcessKilled),
+    ):
+        await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+    assert _journal(cm)["step"] != "rolling_back"
+    assert (Path(cm.memory_dir) / "Old").exists() and (Path(cm.memory_dir) / "New").exists()
+
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["rolled_back"]
+    assert _facts(cm, "Old") == {"note": "three years"}
+    assert not (Path(cm.memory_dir) / "New").exists()
+    roster = _roster_on_disk(cm)["猫娘"]
+    assert "Old" in roster and "New" not in roster
 
 
 # -- delete ---------------------------------------------------------------
@@ -983,7 +1122,8 @@ async def test_delete_killed_after_roster_write_is_completed_at_launch(stage):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_delete_killed_inside_its_own_rollback_is_rolled_back_at_launch(stage):
+@pytest.mark.parametrize("roster_is_back", [False, True])
+async def test_delete_killed_inside_its_own_rollback_is_rolled_back_at_launch(stage, roster_is_back):
     """The roster no longer lists her, but the process had started undoing the delete."""
     cm, crud = stage.cm, stage.crud
     _add_character(cm, "Before")
@@ -993,11 +1133,12 @@ async def test_delete_killed_inside_its_own_rollback_is_rolled_back_at_launch(st
 
     with (
         patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=False)),
-        patch.object(crud, "_restore_snapshot_paths", side_effect=_ProcessKilled()),
+        patch.object(crud, "_restore_snapshot_paths", side_effect=_ProcessKilled())
+        if roster_is_back else _kill_on_roster_rollback(cm),
         pytest.raises(_ProcessKilled),
     ):
         await crud.delete_catgirl("Gone")
-    assert "Gone" not in _roster_on_disk(cm)["猫娘"]
+    assert ("Gone" in _roster_on_disk(cm)["猫娘"]) is roster_is_back
     assert _journal(cm)["step"] == "rolling_back"
 
     reports = recover_pending_character_operations(cm)
