@@ -828,13 +828,30 @@
         const choice = currentChoice();
         const owned = ownedGroup();
         if (transfer.name !== name || transfer.uid !== uid || transfer.type !== family()
-            || groupSnapshot.key !== groupKey(name) || !owned || choice?.group !== owned
-            || !transfer.keys.includes(choice.key)) {
+            || groupSnapshot.key !== groupKey(name) || !owned || choice?.group !== owned) {
             pendingTransfer = null;
             loadGroups();
             return;
         }
         try {
+            if (!transfer.keys.includes(choice.key)) {
+                // Saving a destination skin cancels the move, not edits made
+                // independently in this preview. Never consume the source here.
+                const keys = transfer.keys.filter(key => !transfer.linkedKeys.has(key));
+                const hasAdditions = groups.some(group => !group.card &&
+                    group.keys.some(key => !transfer.initialKeys.get(group)?.has(key)));
+                if (keys.length || hasAdditions) {
+                    const latest = readGroups(name, true);
+                    if (!latest.entries.some(g => g.card === name && g.keys.includes(choice.key))) {
+                        throw new Error('Destination selection changed');
+                    }
+                    const edits = { ...transfer, keys, source: null };
+                    writeGroups(latest, retrySkins(latest.entries, edits, choice.key));
+                }
+                pendingTransfer = null;
+                loadGroups();
+                return true;
+            }
             if (!transfer.keys.every(key => owned.keys.includes(key))) throw new Error('Incomplete transfer');
             const source = transfer.source;
             if (source && localStorage.getItem(source.key) !== source.raw) {
@@ -855,6 +872,11 @@
             owned.last = choice.key;
             const before = dest.raw;
             writeGroups(dest, entries, true);
+            // Recheck just before cleanup. A lost destination write must leave
+            // the source intact and all pending keys available for retry.
+            if (source && localStorage.getItem(dest.key) !== dest.raw) {
+                throw new Error('Destination changed before source cleanup');
+            }
             try {
                 if (source) writeGroups(source, transfer.remaining);
             } catch (error) {
@@ -978,6 +1000,7 @@
             if (!await window.previewWardrobeCharacter(name, true, uid || null)) return;
             pendingTransfer = {
                 name, uid: uid || null, type: choice.type, keys, destination, originalOwners,
+                linkedKeys: new Set(keys),
                 // A second link must never flush the first link's unconfirmed preview.
                 source: name !== target && !choice.group.card && pendingTransfer?.destination !== source
                     ? { key: source.key, raw: source.raw, owner: target, keys: [...keys], group: JSON.stringify(choice.group) } : null,

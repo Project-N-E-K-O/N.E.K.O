@@ -4172,12 +4172,15 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // 加载新模型时重置动作列表状态，允许重新加载动作
                 animationsLoaded = false;
                 // 主动加载动作列表，解开下拉菜单的锁定状态
-                await loadVRMAnimations();
+                const restoring = isSuppressedModelManagerChangeEvent(e);
+                const settings = await loadCharacterLighting({
+                    restore: restoring, isSuperseded: () => !isCurrentSelection()
+                });
                 if (!isCurrentSelection()) return;
-
-                // 自动加载角色的打光配置
-                await loadCharacterLighting();
+                if (restoring && !settings) return false;
+                const animationsReady = await loadVRMAnimations(false, restoring ? settings : null);
                 if (!isCurrentSelection()) return;
+                if (restoring && !animationsReady) return false;
 
                 window.dispatchEvent(new Event('wardrobe:3d-ready'));
                 if (vrmModelSelect.value === modelPath) {
@@ -4404,7 +4407,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // 加载 VRM 动作列表：用户导入动作与结构化动作清单共用一个选择器。
-    async function loadVRMAnimations(autoPlaySaved = false) {
+    async function loadVRMAnimations(autoPlaySaved = false, restoreSettings = null) {
+        const request = Symbol();
+        loadVRMAnimations.latest = request;
         try {
             showStatus(t('live2d.vrmAnimation.loading', '正在加载动作列表...'));
             const data = await RequestHelper.fetchJson('/api/model/vrm/animations');
@@ -4414,13 +4419,15 @@ document.addEventListener('DOMContentLoaded', async () => {
             } catch (catalogError) {
                 console.warn('[VRM] 动作清单不可用，保留用户导入动作列表:', catalogError);
             }
+            if (loadVRMAnimations.latest !== request) return false;
             vrmAnimations = mergeVrmAnimationLists(
                 (data.success && data.animations) ? data.animations : [],
                 catalogAnimations
             );
 
             if (vrmAnimationSelect) {
-                const previousValue = vrmAnimationSelect.value;
+                // A character reload owns its selection. A catalog refresh keeps local edits.
+                const previousValue = restoreSettings ? null : vrmAnimationSelect.value;
                 vrmAnimationSelect.innerHTML = '';
                 const noMotionOption = document.createElement('option');
                 noMotionOption.value = '_no_motion_';
@@ -4473,8 +4480,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                     resolvedValue = previousValue;
                 } else {
                     // previousValue 是 _no_motion_ sentinel 或空（典型：首次进入页面）→ 回退到已保存动作
-                    const savedAnimation = await getSavedVrmAnimationUrl();
-                    if (savedAnimation) {
+                    const savedAnimation = restoreSettings
+                        ? restoreSettings.vrm_animation
+                        : await getSavedVrmAnimationUrl();
+                    if (loadVRMAnimations.latest !== request) return false;
+                    persistedVrmAnimationValue = (typeof savedAnimation === 'string' && savedAnimation) || null;
+                    if (persistedVrmAnimationValue) {
                         const availableValues = new Set(Array.from(vrmAnimationSelect.options)
                             .map(option => option.value));
                         const normalizedSavedAnimation = normalizeBundledVrmAnimationUrl(
@@ -4510,7 +4521,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 updateVRMAnimationSelectButtonText();
                 showStatus(t('live2d.vrmAnimation.animationListLoaded', '动作列表加载成功'), 2000);
             }
+            return true;
         } catch (error) {
+            if (loadVRMAnimations.latest !== request) return false;
             console.error('加载 VRM 动作列表失败:', error);
             if (vrmAnimationSelect) {
                 vrmAnimationSelect.innerHTML = `<option value="">${t('live2d.loadFailed', '加载失败')}</option>`;
@@ -5312,7 +5325,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                     console.warn('[MMD] 播放 wait03 待机动作失败:', e);
                 }
 
-                await loadCharacterLighting({ isMmdSuperseded: () => isMmdLoadSuperseded(true) });
+                const restoring = isSuppressedModelManagerChangeEvent(e);
+                const settings = await loadCharacterLighting({
+                    restore: restoring, isMmdSuperseded: () => isMmdLoadSuperseded(true)
+                });
                 if (isMmdLoadSuperseded(true)) {
                     abortSupersededMmdLoad();
                     return;
@@ -5331,7 +5347,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     window.MMDLoadingOverlay.end(loadingSessionId);
                 }
                 restoreMMDCanvasForLoadingSession(mmdCanvas, loadingSessionId);
-                return true;
+                return !restoring || Boolean(settings);
             } catch (error) {
                 if (isMmdLoadSuperseded(false)) {
                     abortSupersededMmdLoad();
@@ -5737,8 +5753,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const data = await RequestHelper.fetchJson('/api/characters');
             const charData = data['猫娘']?.[characterName];
             const saved = charData?.vrm_animation;
-            persistedVrmAnimationValue = (typeof saved === 'string' && saved) ? saved : null;
-            return persistedVrmAnimationValue;
+            return typeof saved === 'string' ? saved : null;
         } catch (error) {
             console.error('[VRM] 读取已保存动作失败:', error);
             return null;
@@ -5861,22 +5876,25 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 加载角色的打光配置并应用
     // 【保留但简化】只加载角色的”直接打光配置”，去掉了预设逻辑
     async function loadCharacterLighting(options = {}) {
-        const isMmdSuperseded = typeof options?.isMmdSuperseded === 'function' ? options.isMmdSuperseded : null;
+        const isSuperseded = options.isSuperseded || options.isMmdSuperseded || (() => false);
         try {
             const characterName = await getCharacterName();
             if (!characterName) return;
-            if (isMmdSuperseded && isMmdSuperseded()) return;
+            if (isSuperseded()) return false;
 
             // 使用 RequestHelper 确保统一的错误处理和超时
             const data = await RequestHelper.fetchJson('/api/characters');
-            if (isMmdSuperseded && isMmdSuperseded()) return;
+            if (isSuperseded()) return false;
             const charData = data['猫娘']?.[characterName];
-            const lighting = charData?.lighting;
-
-            // 只处理直接保存的 lighting 对象
-            if (lighting) {
-                applyLightingValues(lighting);
-            } else {
+            if (!charData) return false;
+            if (options.restore && linkedUid &&
+                (charData._reserved?.character_uid || charData.character_uid) !== linkedUid) return false;
+            if (options.restore && !options.isMmdSuperseded) {
+                // Missing or partial settings must not inherit the prior character's sliders.
+                const lighting = { outlineWidthScale: 1, ...window.VRM_DEFAULT_LIGHTING, ...charData.lighting };
+                if (applyLightingValues(lighting, { requireReady: true }) === false) return false;
+            } else if (charData.lighting) {
+                applyLightingValues(charData.lighting);
             }
 
             // 加载待机动作选项并恢复保存的选择（多选）
@@ -5884,8 +5902,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 再兼容历史的 `idleAnimations` / `idleAnimation`。与 restoreVrmIdleAnimation 保持一致，
             // 否则我的 loadModel bootstrap (wait03) 会在此后无法被用户保存的 idle 列表覆盖。
             await loadIdleAnimationOptions();
-            if (isMmdSuperseded && isMmdSuperseded()) return;
-            let vrmIdleAnims = charData?.idle_animation ?? charData?.idleAnimations ?? charData?.idleAnimation;
+            if (isSuperseded()) return false;
+            let vrmIdleAnims = charData.idle_animation ?? charData.idleAnimations ?? charData.idleAnimation
+                ?? (options.restore && !options.isMmdSuperseded ? [] : null);
             if (vrmIdleAnims != null) {
                 // 向前兼容: string -> array
                 if (typeof vrmIdleAnims === 'string') vrmIdleAnims = vrmIdleAnims ? [vrmIdleAnims] : [];
@@ -5914,8 +5933,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 : false;
             if (isMmdCharacter) {
                 await loadMmdIdleAnimationOptions();
-                if (isMmdSuperseded && isMmdSuperseded()) return;
-                let mmdIdleAnims = charData?.mmd_idle_animations ?? charData?.mmd_idle_animation;
+                if (isSuperseded()) return false;
+                let mmdIdleAnims = charData.mmd_idle_animations ?? charData.mmd_idle_animation ?? (options.restore ? [] : null);
                 if (mmdIdleAnims != null) {
                     // 向前兼容: string -> array
                     if (typeof mmdIdleAnims === 'string') mmdIdleAnims = mmdIdleAnims ? [mmdIdleAnims] : [];
@@ -5930,8 +5949,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                 }
             }
+            return charData;
         } catch (error) {
             console.error('加载打光配置失败:', error);
+            return false;
         }
     }
 

@@ -622,6 +622,33 @@ test('a competing new group with the same name still blocks a transfer retry', a
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
 });
 
+test('destination overwritten after publication leaves the source available for retry', async () => {
+    const { ctx, data, group } = await stageCollectionLink();
+    const write = ctx.localStorage.setItem;
+    const other = JSON.stringify([{name:'B',card:'B',keys:['external']}]);
+    ctx.localStorage.setItem = (key,value) => write(key,key==='B' ? other : value);
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.deepEqual(JSON.parse(data.get('A')), [group]);
+    assert.equal(data.get('B'),other);
+    ctx.localStorage.setItem = write;
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.deepEqual(JSON.parse(data.get('B'))[0].keys,['external','skin','alternate']);
+    assert.equal(data.get('A'),'[]');
+});
+
+test('choosing an original destination skin keeps separate edits without transferring the source', async () => {
+    const { ctx, data, group } = await stageCollectionLink();
+    ctx.commitChoice({key:'added'}, {owner:'B',family:'live2d',mode:'skin',group:ctx.ownedGroup()});
+    ctx.commitChoice({key:'independent',text:'C'}, {owner:'B',family:'live2d',mode:'manage'});
+    ctx.selected = 'original';
+    ctx.commitChoice({key:'original'}, {owner:'B',family:'live2d',mode:'skin',group:ctx.ownedGroup()});
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.deepEqual(JSON.parse(data.get('A')), [group]);
+    const saved = JSON.parse(data.get('B'));
+    assert.deepEqual(saved.map(g=>g.keys), [['original','added'],['skin'],['independent']]);
+    assert.equal(saved[0].last,'original');
+});
+
 test('preflight rejects source changes and retry preserves unrelated source edits', async () => {
     const { ctx, data, group, prior } = await stageCollectionLink();
     const other = {name:'unrelated',keys:['other']};
@@ -655,6 +682,52 @@ test('saving a pre-existing destination skin does not consume an unrelated sourc
     ctx.window.commitWardrobeTransfer('B','uid-b');
     assert.equal(data.get('B'),prior);
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
+});
+
+test('VRM reload requires target settings, replaces the prior motion and preserves same-card edits', async () => {
+    const select = {value:'a.vrma',options:[], set innerHTML(_) {this.options=[];}, appendChild(o){this.options.push(o);}};
+    const target = {character_uid:'uid-b',lighting:{ambient:0.4},vrm_animation:'b.vrma'};
+    const noop = () => {};
+    let failed = true, light, ready = true;
+    const ctx = vm.createContext({
+        linkedUid:'uid-b', document:{getElementById:()=>null,createElement:()=>({
+            setAttribute(k,v){this[k]=v;},getAttribute(k){return this[k];}
+        })}, console:{log:noop,error:noop}, t:k=>k, showStatus:noop, window:{VRM_DEFAULT_LIGHTING:{main:2}},
+        vrmAnimationSelect:select, vrmAnimationSelectBtn:null, getCharacterName:async ()=>'B',
+        loadIdleAnimationOptions:noop, setSelectedIdleAnimations:noop, stopIdleRotation:noop,
+        applyLightingValues(value){light=value;return ready;}, isCurrentSelection:()=>true,
+        isSuppressedModelManagerChangeEvent:()=>true,e:{},loadVrmMotionCatalog:async ()=>[],
+        ModelPathHelper:{vrmToUrl:path=>path},mergeVrmAnimationLists:list=>list,
+        updateVRMAnimationDropdown:noop, updateVRMAnimationSelectButtonText:noop,
+        normalizeBundledVrmAnimationUrl:path=>path,
+        RequestHelper:{fetchJson:async url=>{
+            if (url==='/api/model/vrm/animations') return {success:true,animations:['a.vrma','b.vrma']};
+            if (failed) throw new Error('settings unavailable');
+            return {猫娘:{B:target}};
+        }}
+    });
+    vm.runInContext(section('async function loadCharacterLighting(', '// 注意：VRM 模型列表')
+        + section('async function loadVRMAnimations(', 'function updateVRMAnimationDropdown('),ctx);
+    const reload = () => vm.runInContext('(async()=>{' +
+        section('const restoring = isSuppressedModelManagerChangeEvent(e);', "window.dispatchEvent(new Event('wardrobe:3d-ready'))") +
+        'return true;})()',ctx);
+    assert.equal(await reload(),false);
+    failed = false;
+    ready = false;
+    assert.equal(await reload(),false);
+    ready = true;
+    assert.equal(await reload(),true);
+    assert.equal(light.ambient,0.4);
+    assert.equal(light.main,2);
+    assert.equal(select.value,'b.vrma');
+    assert.equal(ctx.persistedVrmAnimationValue,'b.vrma');
+    select.value = 'a.vrma';
+    await ctx.loadVRMAnimations();
+    assert.equal(select.value,'a.vrma');
+    delete target.vrm_animation;
+    assert.equal(await reload(),true);
+    assert.equal(select.value,'_no_motion_');
+    assert.equal(ctx.persistedVrmAnimationValue,null);
 });
 
 test('transfer preserves the source until a confirmed matching link and successful reload ends link mode', async () => {

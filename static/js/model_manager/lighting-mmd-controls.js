@@ -436,7 +436,7 @@
         }
 
         // 应用打光值到UI和场景
-        function applyLightingValues(lighting) {
+        function applyLightingValues(lighting, { requireReady = false } = {}) {
             // 【修复】非 VRM 子类型不应用 VRM 打光配置：
             // MMD 子类型时 switchModelDisplay 会跳过 VRM 初始化（避免 sister1.0 闪现），
             // 此时 vrmManager.ambientLight 等永远不存在，若继续执行会陷入每 100ms 的
@@ -466,6 +466,7 @@
             const vrmManager = getVrmManager();
             // 确保光照已经初始化，如果没有则等待一小段时间
             if (!vrmManager?.ambientLight || !vrmManager?.mainLight || !vrmManager?.fillLight || !vrmManager?.rimLight) {
+                if (requireReady) return false;
                 // 如果光照未初始化，延迟重试
                 setTimer(() => {
                     applyLightingValues(lighting);
