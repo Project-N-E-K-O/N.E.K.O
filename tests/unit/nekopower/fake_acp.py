@@ -62,6 +62,7 @@ with ``!`` is a step, carried out in order::
     !mode <id>               it changed its mode by itself
     !usage <used> <size>     how full its context is
     !offline <times>         it cannot reach its service and tries again that often, saying so each time as Codex does
+    !offline-between <times>  the same as OpenCode does: which try comes next, gone again as it makes that one
     !gives-up                it says so of an error it does not try again after
     !sleep <seconds>         wait; a cancel ends it
     !until <file>            wait until that file is there (a minute at most); a cancel ends it
@@ -438,6 +439,11 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
                 update(session_id, _codex_error(f"Reconnecting... {tried}/{rest}", will_retry=True))
         elif verb == "gives-up":
             update(session_id, _codex_error("exceeded retry limit", will_retry=False))
+        elif verb == "offline-between":
+            for tried in range(1, int(rest) + 1):
+                update(session_id, _opencode_retry(tried))
+                # As it makes that try, and whatever comes of it.
+                update(session_id, _opencode_retry(None))
         elif verb == "sleep":
             cancel.wait(float(rest or "1"))
         elif verb == "until":
@@ -460,6 +466,13 @@ def _codex_error(message: str, *, will_retry: bool) -> dict[str, Any]:
         "message": message, "additionalDetails": "the service cannot be reached", "misalignment": None, "turnId": "turn-1",
         "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}}, "willRetry": will_retry,
     }}}}
+
+
+def _opencode_retry(attempt: int | None) -> dict[str, Any]:
+    """Which try comes next, or that none is waited for, as OpenCode tells it (2.6.7, 2026-12-25)."""
+    return {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": None if attempt is None else {
+        "attempt": attempt, "error": {"type": "unknown", "message": "the service cannot be reached"}, "nextRetryAt": "2026-12-25T00:00:00.000Z",
+    }}}
 
 
 def handle(message: dict[str, Any]) -> None:

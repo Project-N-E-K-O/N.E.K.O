@@ -290,7 +290,7 @@ Anthropic 的文档写明：未经批准，第三方产品不能提供 claude.ai
 | `capabilities` | 对握手读到的能力的覆盖，只能往少里改 |
 | `asks_before` | 真机验证过的填实际值，没验证的不填（按 `writes_and_commands` 对待） |
 | `config_home` | 乙档用：哪个环境变量指定它的配置目录 |
-| `says_retrying` | 它连不上自己的服务、正在自己重试时，在 `session_info_update` 的 `_meta` 里哪个开关上说。宿主只看这个开关是不是真，不读它说的话。现在只有 Codex 填（`codex` → `error` → `willRetry`，2026-12-24 真机断网时看到的）；别家没人见过它们说不说、怎么说，不填 |
+| `says_retrying` | 它连不上自己的服务、正在自己重试时，在 `session_info_update` 的 `_meta` 里哪个键上说。宿主只看这个键是不是真、或者有没有内容，不读它说的话。填了的有两家，都是真机断网时看到的：Codex（`codex` → `error` → `willRetry`，2026-12-24）；OpenCode（`opencode/retry`，2026-12-25，等下一次时是一个对象，到点去试时变成 `null`，`null` 不说明连上了，当没看见）。Claude Code 断网约 3 分钟里什么都不发，不填；别家没人见过它们说不说、怎么说，不填。以后给哪家填，先看一眼它会不会先报重试、再为重试之前的工具来问许可：会的话提示会提前收掉 |
 | `forward` | 乙档用：怎么把模型地址指到本机转发 |
 | `sessions_per_process` | 一个进程能不能带多个会话；要求「工作目录等于进程启动目录」的填一个 |
 | `tool_call_seconds` | 第 6.3 节 |
