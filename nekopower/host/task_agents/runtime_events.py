@@ -902,7 +902,9 @@ class RuntimeEventsMixin:
     def _note_what_became(self, session: _Session, event: dict[str, Any]) -> None:
         """Note what an event of a session says became of what it was sent (``what_became_of``). Nothing is awaited."""
         became = what_became_of(session, event)
-        if event.get("type") in _GOES_ON or event.get("type") == "ended" and event.get("reason") == "completed":
+        # (What a side question used is told under the session's name, and is not of its run.)
+        goes_on = event.get("type") in _GOES_ON or event.get("type") == "ended" and event.get("reason") == "completed"
+        if goes_on and event.get("ephemeral") is not True:
             # Its run stood still at the question until the tool that asked had the answer.
             handed = [word for word in self._untold.of(session.commission_id) if word.handed and word.given_to is session]
             self._settled(handed, "taken", session_id=session.session_id)

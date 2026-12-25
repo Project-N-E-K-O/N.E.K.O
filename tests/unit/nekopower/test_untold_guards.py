@@ -524,13 +524,24 @@ async def test_an_answer_the_tool_that_asked_never_got_is_said(world: World, gon
         world.monkeypatch.setattr(agents, "_note_tool_answer", cut_off)
     else:
         # The answer is on its way back to the tool, and the session has nothing of it.
-        moves = world.host.ledger.transition
+        moves, on_its_way = world.host.ledger.transition, asyncio.Event()
 
         async def until_then(of: str, status: str, **values: Any) -> Any:
-            return await cut_off() if status == "working" else await moves(of, status, **values)
+            if status != "working":
+                return await moves(of, status, **values)
+            on_its_way.set()
+            return await cut_off()
 
         world.monkeypatch.setattr(world.host.ledger, "transition", until_then)
     assert await world.host.answer(commission_id, A)
+    if gone != "the-host":
+        await wait_until(on_its_way.is_set, what="the answer being on its way back")
+        # A side question of the user's says nothing of the run that waits.
+        (session,) = agents._sessions.values()
+        for word in agents._untold.of(commission_id):
+            word.handed = True
+        agents._note_what_became(session, {"type": "usage", "ephemeral": True})
+        assert [word.text for word in agents._untold.of(commission_id)] != []
     await world.went_away(cleanly=False)
     await world.open()
     await world.status(commission_id, "failed")

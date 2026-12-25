@@ -98,6 +98,7 @@ class CallbacksMixin:
             session.question, session.at_answer, session.question_id, session.asks = future, at_answer, question["id"], question
             if direct is None and allow_unload and question.get("kind") == "questions":
                 self._schedule_wait_unload(commission_id, session, question["id"])
+            given: list[Any] = []
             try:
                 await self._reporter.question(moved.commission, question)
                 answer = await future
@@ -108,8 +109,7 @@ class CallbacksMixin:
                 if session.carries_on_for is None:
                     # Settled once the session goes on with it (``_note_what_became``): a host that is gone before
                     # that leaves it to be said.
-                    for word in has_it:
-                        word.handed = True
+                    given = has_it
                 else:
                     self._settled(has_it, "void", reason="given to the tool that asked")
                     await self._write_settled()
@@ -128,6 +128,9 @@ class CallbacksMixin:
                             commission_id, "working", reason="the user answered", only_from=("waiting_user",)
                         )
                     )
+                # (Nothing is awaited from here to where the tool has it.)
+                for word in given:
+                    word.handed = True
 
     def _schedule_wait_unload(self, commission_id: str, session: _Session, question_id: str) -> None:
         """Schedule unloading an idle waiting_user runtime session after AFK timeout (MULTI-09)."""
