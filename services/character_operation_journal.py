@@ -687,6 +687,15 @@ class CharacterOperationJournal:
             if self._payload is None:
                 return self.path
             self._keep_backups = True
+            # Ahead of the marker: a launch still undoes the operation for a
+            # process that dies here, and does nothing any more after it.
+            for index, entry in enumerate(created):
+                destination = self.path / "created" / f"{index:02d}" / entry.name
+                try:
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    replace_with_busy_retry(entry, destination)
+                except OSError:  # stays where it is, still whole
+                    logger.error("%s could not be moved to the kept backups in %s", entry, self.path, exc_info=True)
             payload = dict(self._payload, state=STATE_ABANDONED, last_error=reason[:500])
             try:
                 _write_journal(self.path, payload)
@@ -698,13 +707,6 @@ class CharacterOperationJournal:
                     _leave_deferred_note(self.path)
                 self.path = retired
             self._payload = None
-            for index, entry in enumerate(created):
-                destination = self.path / "created" / f"{index:02d}" / entry.name
-                try:
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    replace_with_busy_retry(entry, destination)
-                except OSError:  # stays where it is, still whole
-                    logger.error("%s could not be moved to the kept backups in %s", entry, self.path, exc_info=True)
             return self.path
 
     def settle(self) -> None:

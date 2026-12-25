@@ -567,6 +567,28 @@ def test_backups_that_cannot_be_marked_as_kept_leave_the_scan(tmp_path, monkeypa
 
 
 @pytest.mark.unit
+def test_freed_name_is_clear_before_the_backups_are_given_up(tmp_path, monkeypatch):
+    """A process dying in between is still rolled back at launch; after the marker nothing is."""
+    cm, journal, root = _interrupted_rename(tmp_path)
+    created = root / "memory" / "New"
+
+    def die(_directory, payload):
+        assert payload["state"] == "abandoned"
+        assert not created.exists()
+        raise _ProcessKilled
+
+    monkeypatch.setattr(journal_module, "_write_journal", die)
+    with pytest.raises(_ProcessKilled), journal:
+        journal.keep_backups("memory restore failed", [created])
+    monkeypatch.undo()
+
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["rolled_back"]
+    assert _files(root / "memory" / "Old") == {"facts.json": b"old"}
+    assert not created.exists()
+    assert _journal_dirs(cm) == []
+
+
+@pytest.mark.unit
 def test_what_the_operation_made_stays_whole_when_it_cannot_be_moved_to_the_backups(tmp_path):
     cm, journal, root = _interrupted_rename(tmp_path)
     created = root / "memory" / "New"
