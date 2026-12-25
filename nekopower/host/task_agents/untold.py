@@ -200,8 +200,11 @@ class Untold:
         waited, again = {word.id: word for word in words if word.id is not None}, []
         for word in words:
             if word.id is None:
-                # (Behind what was there as it came, as it was.)
-                word.order = (max((row.id for row in rows if (row.again_of or 0) <= word.order[0]), default=0), word.order[1])
+                # Before the first that waits and came after it, as it was; and so behind what a session had taken by then,
+                # which was not among these any more as it came.
+                after = min((known for known in waited if known > word.order[0]), default=None)
+                before = (row.id for row in rows if after is None or (row.again_of or 0) < after)
+                word.order = (max(before, default=0), word.order[1])
         for row in rows:
             word = waited.get(row.again_of)
             if word is None:

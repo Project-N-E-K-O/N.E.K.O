@@ -1361,7 +1361,8 @@ class SchedulingMixin:
                     # original dispatch is history. A restart or idle wake
                     # must not put a folded device back in the request.
                     summed_up = opened_at is not None and kept.compacted_at is not None and kept.compacted_at >= opened_at
-                    follow_up = "\n".join(word.text for word in opening if word.of_the_work)
+                    # (Nor does what is said again to a session begun anew: nobody asks for it now.)
+                    follow_up = "\n".join(word.text for word in opening if word.of_the_work and not word.heard)
                     if not summed_up:
                         groups, browser_context = classify_device_intent(
                             commission.dispatch_text + "\n" + follow_up, browser_context=None,

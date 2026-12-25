@@ -345,6 +345,40 @@ async def test_queued_instructions_choose_the_opening_tools_and_click_target(
     assert next_model.requests[0][-1]["content"].endswith(ending)
 
 
+async def test_what_is_said_again_to_a_session_begun_anew_chooses_no_opening_tools(hosts, tmp_path, monkeypatch):
+    """Nor as it is said with the next start, the first having come to nothing: nobody asks for them now."""
+    from nekopower.builtin.provider import BuiltinToolProvider
+    from nekopower.host.paths import TRANSCRIPT_NAMES
+
+    llm = ScriptedLLM([_report("blocked", "waiting"), _report("blocked", "waiting"), _report("ready", "done")])
+    host = _host(hosts, tmp_path, llm, Installation(), default=RUNTIME_BUILTIN,
+                 builtins=BuiltinToolProvider(state=lambda group: (True, "")))
+    agents = host.task_agents
+    monkeypatch.setattr(agents, "_sees_images", AsyncMock(return_value=True))
+    commission_id = await _dispatch(host, "Summarize the report.")
+    await wait_status(host, commission_id, "blocked")
+    await wait_until(lambda: agents.running == [], what="the session being released")
+    assert await agents.tell(commission_id, "Open the browser.")
+    await wait_until(lambda: len(llm.requests) == 2, what="it being taken")
+    await wait_status(host, commission_id, "blocked")
+    await wait_until(lambda: agents.running == [], what="the session being released")
+    # What was said there is gone, being old.
+    session = await host.ledger.get_session((await host.ledger.get(commission_id)).session_id)
+    for name in TRANSCRIPT_NAMES:
+        (Path(session.session_dir) / name).unlink(missing_ok=True)
+    await host.ledger.mark_session_cleared(session.id)
+    with monkeypatch.context() as patched:
+        patched.setattr(agents, "_pay_first_request", AsyncMock(return_value=False))
+        await agents.tell(commission_id, "Please continue.")
+        await wait_status(host, commission_id, "failed")
+        await wait_until(lambda: agents.running == [], what="the session being released")
+    assert await agents.tell(commission_id, "Go on.")
+    await wait_status(host, commission_id, "done")
+    assert "Open the browser.\n\nPlease continue.\n\nGo on." in llm.requests[-1][-1]["content"]
+    names = {tool["function"]["name"] for tool in llm.overrides[-1]["tools"]}
+    assert names.intersection({"browser_click", "computer"}) == set()
+
+
 @pytest.mark.parametrize("backend", [RUNTIME_BUILTIN, RUNTIME_DSH])
 @pytest.mark.parametrize(("follow_up", "compacted", "expected"), [
     ("点击登录按钮", False, {"browser_click"}), ("继续", False, {"browser_click"}),

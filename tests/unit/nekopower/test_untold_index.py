@@ -283,17 +283,22 @@ def test_what_waits_is_the_same_thing_yet_as_it_is_put_down_anew():
         )
 
     index = Untold()
-    index.woken("c1", "woken first", [7])
+    # (Its session had taken the first by then.)
+    index.woken("c1", "woken after one", [7])
     two = index.add(Word.of(row(2, "two")))
     woken = index.woken("c1", "woken after two", [8])
     index.add(Word.of(row(4, "four")))
     again = index.stand_anew("c1", [row(5, "one", 1), row(6, "two", 2), row(7, "three", 3), row(8, "four", 4)])
     assert [word.text for word in again] == ["one", "three"]
-    assert [word.text for word in index.of("c1")] == ["woken first", "one", "two", "woken after two", "three", "four"]
+    assert [word.text for word in index.of("c1")] == ["one", "woken after one", "two", "three", "woken after two", "four"]
     assert index.holds(two) and (two.id, two.again_of) == (6, 2) and index.holds(woken)
     # Said since, it is behind all of them.
     index.add(Word.of(row(9, "nine")))
     assert [word.text for word in index.of("c1")][-1] == "nine"
+    # Nothing else waits: behind all that was taken.
+    index.woken("c3", "woken", [9])
+    index.stand_anew("c3", [row(5, "one", 1), row(6, "two", 2)])
+    assert [word.text for word in index.of("c3")] == ["one", "two", "woken"]
     # Of a commission nothing waited for.
     assert [word.text for word in index.stand_anew("c2", [row(5, "one", 1)])] == ["one"] == [word.text for word in index.of("c2")]
 
