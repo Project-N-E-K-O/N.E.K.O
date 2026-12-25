@@ -273,7 +273,7 @@ watch([() => store.unstopped, hold], ([failed, held]) => {
 async function back(id: number) {
   store.takeBack(id)
   await nextTick()
-  composer.value?.focus()
+  composer.value?.focus(true)
 }
 /** What waits for its turn is being taken back: once at a time. */
 const taking = computed(() => store.taking.has(session))
@@ -284,7 +284,7 @@ async function backWaiting(entry: BriefEntry) {
   try {
     await store.takeBackWaiting(session, entry)
     await nextTick()
-    composer.value?.focus()
+    composer.value?.focus(true)
   } catch (failure) {
     if (failure === unsure.value) return
     // All of it is stopped with that: where it was not, it can be stopped once more, as after any other stop.

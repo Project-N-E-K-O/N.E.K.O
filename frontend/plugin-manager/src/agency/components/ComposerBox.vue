@@ -10,7 +10,7 @@
       <span v-else-if="long" class="box__way is-heed" role="status" data-testid="composer-long">{{ t('composer.maybeLong') }}</span>
       <span class="box__end">
         <button v-if="stoppable" type="button" class="round" :disabled="stopping" :aria-label="t('composer.stop')" :title="t('composer.stop')" data-testid="composer-stop" @click="emit('stop')"><NekoIcon :icon="iconMediaStop" class="round__stop" /></button>
-        <button ref="go" type="button" class="round round--send" :class="{ 'is-lit': ready }" :disabled="!ready" :aria-label="t('composer.send')" :title="t('composer.send')" data-testid="composer-send" @pointerdown="unseen = composed === null ? '' : came" @click="send(unseen)"><NekoIcon :icon="iconArrowUp" class="round__up" /></button>
+        <button ref="go" type="button" class="round round--send" :class="{ 'is-lit': ready }" :disabled="!ready" :aria-label="t('composer.send')" :title="t('composer.send')" data-testid="composer-send" @click="send"><NekoIcon :icon="iconArrowUp" class="round__up" /></button>
       </span>
     </div>
   </div>
@@ -59,32 +59,42 @@ const long = computed(() => !props.busy && measured(text.value.trim()) > MOST)
 let composed: string | null = null
 /** What was put behind that meanwhile: something the user took back may be here again at any time. */
 let came = ''
+/** Nobody has seen in less than this what turned up: a question that does is deaf to the keys for as long. */
+const SEEN_MS = 600
+/** What came last from elsewhere, behind what was there, and since when it stands there. */
+let fresh = { text: '', at: 0 }
+/** What of this nobody can have seen yet. They may be about to send what they wrote: this is not sent with it, and stays. */
+const unseen = (all: string) => (performance.now() - fresh.at < SEEN_MS && all.endsWith(fresh.text) ? fresh.text : '')
 watch(text, (now) => {
   const el = field.value
   if (!el || now === el.value) return
   if (composed !== null) {
     if (now.startsWith(composed)) came = now.slice(composed.length).replace(/^\n/, '')
-  } else if (document.activeElement === el && now.startsWith(el.value)) {
-    // Whoever writes goes on where they were, and not behind what came. (Something else in its place is gone on with at its end.)
-    const { selectionStart, selectionEnd } = el
-    void nextTick(() => el.setSelectionRange(selectionStart, selectionEnd))
+    return
   }
+  // What comes back has a line of its own. Something else in its place is gone on with at its end.
+  const before = el.value && `${el.value}\n`
+  if (!now.startsWith(before)) return
+  fresh = { text: [unseen(el.value), now.slice(before.length)].filter(Boolean).join('\n'), at: performance.now() }
+  if (document.activeElement !== el || !el.value) return
+  // Whoever writes goes on where they were, and not behind what came.
+  const { selectionStart, selectionEnd } = el
+  void nextTick(() => el.setSelectionRange(selectionStart, selectionEnd))
 })
 function whole() {
   composed = null
   if (came) text.value = [field.value?.value, came].filter(Boolean).join('\n')
   came = ''
 }
-/** The same as the button is pressed, which itself ends the word: not in the field by then, it is not what the user sends. */
-let unseen = ''
-function send(but = '') {
-  const back = but && text.value.endsWith(but) ? but : ''
+function send() {
+  const back = unseen(text.value)
   const words = text.value.slice(0, text.value.length - back.length).trim()
-  unseen = ''
   if (!words) return
   nkFlash(go.value)
   emit('send', words, props.busy ? way.value : 'start')
   text.value = back
+  // Pressed twice, that does not send it either.
+  fresh = { text: back, at: performance.now() }
   // The next word is a word in passing again: the other two are asked for each time.
   way.value = 'tell'
   field.value?.focus({ preventScroll: true })
@@ -95,7 +105,12 @@ function onDown(event: KeyboardEvent) {
   event.preventDefault()
   send()
 }
-defineExpose({ focus: () => field.value?.focus({ preventScroll: true }) })
+/** `asked`: the user wanted back what came just now. They look for it, unless they went on writing meanwhile. */
+function focus(asked = false) {
+  if (asked && document.activeElement !== field.value) fresh = { text: '', at: 0 }
+  field.value?.focus({ preventScroll: true })
+}
+defineExpose({ focus })
 </script>
 
 <style scoped>
