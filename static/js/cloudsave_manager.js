@@ -400,6 +400,8 @@
             type: CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE,
             source: 'cloudsave_manager',
             action: detail.action || '',
+            verifyRestore: detail.verifyRestore === true,
+            previousFingerprint: detail.previousFingerprint,
             character_name: detail.character_name || '',
             timestamp: Date.now(),
         };
@@ -1302,8 +1304,11 @@
         await loadSummary();
     }
 
-    function refreshDownloadedCharacter(name) {
-        notifyCharacterManagerSync({ action: 'download', character_name: name });
+    function refreshDownloadedCharacter(name, pendingItem = null) {
+        notifyCharacterManagerSync({
+            action: 'download', character_name: name, verifyRestore: !!pendingItem,
+            previousFingerprint: pendingItem?.local_fingerprint,
+        });
         window.dispatchEvent(new CustomEvent('neko-cloudsave-character-reloaded', {
             detail: { character_name: name },
         }));
@@ -1318,16 +1323,17 @@
                 body: JSON.stringify(payload),
             });
         } catch (error) {
-            if (error.payload) throw error;
+            const failure = error.payload;
+            if (failure?.success === false || failure?.code || failure?.error) throw error;
             // No definitive reply: the server may already have applied the write.
             throw Object.assign(new Error('Cloud save result unconfirmed', { cause: error }), { unconfirmed: true });
         }
     }
 
-    async function _handleDownloadError(error, action, characterName) {
+    async function _handleDownloadError(error, action, latestItem) {
         if (error.unconfirmed) {
             // Do not retry a write whose result is unknown. Re-read both sides.
-            if (action === 'download') refreshDownloadedCharacter(characterName);
+            if (action === 'download') refreshDownloadedCharacter(latestItem.character_name, latestItem);
             await loadSummary({ silent: true }).catch(refreshError => {
                 console.warn('Could not verify cloud save status', refreshError);
             });
@@ -1506,12 +1512,12 @@
                         const retryResult = await submitCloudSave(endpoint, { ...payload, force: true });
                         await _handleDownloadSuccess(retryResult, action, latestItem, item);
                     } catch (retryError) {
-                        await _handleDownloadError(retryError, action, latestItem.character_name);
+                        await _handleDownloadError(retryError, action, latestItem);
                     }
                     return;
                 }
 
-                await _handleDownloadError(error, action, latestItem.character_name);
+                await _handleDownloadError(error, action, latestItem);
             }
         } finally {
             inflightActions.delete(actionKey);

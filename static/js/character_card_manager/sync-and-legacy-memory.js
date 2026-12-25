@@ -4,8 +4,58 @@ const CLOUDSAVE_CHARACTER_SYNC_EVENT_KEY = 'neko_cloudsave_character_sync';
 const CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE = 'cloudsave_character_changed';
 const CLOUDSAVE_CHARACTER_SYNC_CHANNEL_NAME = 'neko_cloudsave_character_sync';
 
+// The cloud iframe can close after a timeout while the server is still restoring.
+// Let the card list own the follow-up reads. Never replay a download.
+const pendingRestoreChecks = new Map();
+
+async function verifyCloudsaveRestore(name, ticket) {
+    const delays = [2000, 5000, 10000, 20000, 40000, 60000, 120000, 180000];
+    try {
+        for (const delay of delays) {
+            await new Promise(resolve => setTimeout(resolve, delay));
+            if (pendingRestoreChecks.get(name) !== ticket) return;
+            try {
+                const response = await fetch('/api/cloudsave/character/' + encodeURIComponent(name), {
+                    cache: 'no-store', signal: AbortSignal.timeout(15000),
+                });
+                const item = response.ok && (await response.json()).item;
+                if (item?.relation_state === 'matched') break;
+                // Normalization can change the local fingerprint without an exact
+                // match. Refresh on change but keep checking for a final match.
+                if (item?.local_fingerprint && item.local_fingerprint !== ticket.previousFingerprint &&
+                    pendingRestoreChecks.get(name) === ticket && !hasUnsavedNewCatgirlDraft()) {
+                    await loadCharacterCards();
+                    ticket.previousFingerprint = item.local_fingerprint;
+                }
+            } catch (error) {
+                // A transient read failure says nothing about the original write.
+                console.warn('Cloudsave restore check failed:', error);
+            }
+        }
+        // Re-read once at the limit too: local normalization can leave a
+        // restored snapshot diverged. A refresh does not assert success.
+        if (pendingRestoreChecks.get(name) === ticket && !hasUnsavedNewCatgirlDraft()) {
+            await loadCharacterCards();
+        }
+    } finally {
+        if (pendingRestoreChecks.get(name) === ticket) pendingRestoreChecks.delete(name);
+    }
+}
+
 function handleCloudsaveCharacterSync(data) {
     if (!data || data.type !== CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE) return;
+    const name = data.character_name;
+    if (data.action === 'download' && typeof name === 'string' && name) {
+        if (data.verifyRestore === true) {
+            // The storage event and BroadcastChannel deliver the same signal.
+            if (pendingRestoreChecks.has(name)) return;
+            const ticket = { previousFingerprint: data.previousFingerprint };
+            pendingRestoreChecks.set(name, ticket);
+            verifyCloudsaveRestore(name, ticket).catch(e => console.warn('Cloudsave refresh failed:', e));
+        } else {
+            pendingRestoreChecks.delete(name);
+        }
+    }
     if (hasUnsavedNewCatgirlDraft()) {
         console.log('[CharacterCardManager] Unsaved draft detected, deferring sync refresh');
         return;

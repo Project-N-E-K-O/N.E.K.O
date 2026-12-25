@@ -348,17 +348,38 @@ async def test_linked_card_face_checks_uid_after_image_decode(monkeypatch, repla
     from fastapi import UploadFile
     from PIL import Image
     from starlette.datastructures import Headers
+
+    from utils import screenshot_utils
     from utils.config_manager import assign_new_character_uid
 
     cards = importlib.import_module('main_routers.characters_router.cards')
     original = _build_characters_fixture()
     uid = assign_new_character_uid(original['猫娘']['测试角色'])
-    latest = copy.deepcopy(original)
-    if replaced:
-        assign_new_character_uid(latest['猫娘']['测试角色'])
-    manager = SimpleNamespace(aload_characters=AsyncMock(side_effect=[original, latest]))
+    validate = screenshot_utils._validate_image_data
+    decoded = False
+
+    def decode(image):
+        nonlocal decoded
+        result = validate(image)
+        if replaced:
+            assign_new_character_uid(original['猫娘']['测试角色'])
+        decoded = True
+        return result
+
+    reads = []
+
+    async def read_characters():
+        reads.append((decoded, cards.character_config_mutation_lock.locked()))
+        return copy.deepcopy(original)
+
+    async def store_face(*args):
+        assert decoded and cards.character_config_mutation_lock.locked()
+        return SimpleNamespace(status_code=200)
+
+    manager = SimpleNamespace(aload_characters=read_characters)
+    monkeypatch.setattr(screenshot_utils, '_validate_image_data', decode)
     monkeypatch.setattr(cards, 'get_config_manager', lambda: manager)
-    store = AsyncMock(return_value=SimpleNamespace(status_code=200))
+    store = AsyncMock(side_effect=store_face)
     monkeypatch.setattr(cards, '_store_card_face', store)
     data = io.BytesIO()
     Image.new('RGB', (16, 16)).save(data, format='PNG')
@@ -366,6 +387,7 @@ async def test_linked_card_face_checks_uid_after_image_decode(monkeypatch, repla
     image = UploadFile(data, headers=Headers({'content-type': 'image/png'}))
     response = await cards.put_card_face('测试角色', image, expected_character_uid=uid)
     assert response.status_code == (409 if replaced else 200)
+    assert reads == [(False, False), (True, True)]
     assert store.await_count == (0 if replaced else 1)
 
 

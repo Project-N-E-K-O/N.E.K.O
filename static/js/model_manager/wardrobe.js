@@ -138,6 +138,7 @@
     const groupKey = (name, mode = family()) => 'neko.wardrobe.' + mode +
         (cardUid(name) ? '.v2:' + cardUid(name) : '.v1:' + name);
     let groupSnapshot = null;
+    let pendingTransfer = null;
     function modelKey(option) {
         if (!option) return;
         if (option.dataset.subType) return option.dataset.subType + ':' + option.value;
@@ -149,19 +150,24 @@
             (is3D() ? ['vrm','mmd'].includes(o.dataset.subType) :
                 o.dataset.modelType === family() && o.dataset.optionalUnavailable !== 'true'));
     }
-    function readGroups(owner) {
+    function readGroups(owner, previewOnly = false) {
         const key = groupKey(owner);
         const legacy = 'neko.wardrobe.' + family() + '.v1:' + owner;
         let raw = localStorage.getItem(key);
+        let migration = null;
         if (raw === null && key !== legacy) {
             const old = localStorage.getItem(legacy);
             if (old !== null) {
-                localStorage.setItem(key, old);
-                localStorage.removeItem(legacy);
-                raw = old;
+                if (previewOnly) {
+                    migration = { key: legacy, raw: old };
+                } else {
+                    localStorage.setItem(key, old);
+                    localStorage.removeItem(legacy);
+                    raw = old;
+                }
             }
         }
-        const entries = raw === null ? [] : JSON.parse(raw);
+        const entries = JSON.parse(migration?.raw ?? raw ?? '[]');
         if (!Array.isArray(entries) || !entries.every(g => typeof g?.name === 'string' &&
             Array.isArray(g.keys) && g.keys.every(k => typeof k === 'string'))) {
             throw new Error('Invalid wardrobe');
@@ -172,11 +178,11 @@
             if (entry.name === entry.card) entry.name = owner;
             entry.card = owner;
         }
-        return { key, raw, entries };
+        return { key, raw, entries, migration };
     }
-    function loadGroups() {
+    function loadGroups(preview = null) {
         try {
-            groupSnapshot = readGroups(target);
+            groupSnapshot = preview || readGroups(target);
             groups = groupSnapshot.entries;
         } catch (error) {
             groupSnapshot = null;
@@ -190,12 +196,17 @@
         forms.replaceChildren();
     }
     function writeGroups(snapshot, entries) {
-        if (!snapshot || localStorage.getItem(snapshot.key) !== snapshot.raw) {
+        if (!snapshot || localStorage.getItem(snapshot.key) !== snapshot.raw ||
+            (snapshot.migration && localStorage.getItem(snapshot.migration.key) !== snapshot.migration.raw)) {
             throw new Error('Wardrobe changed in another window');
         }
         const raw = JSON.stringify(entries);
         localStorage.setItem(snapshot.key, raw);
         snapshot.raw = raw;
+        if (snapshot.migration) {
+            localStorage.removeItem(snapshot.migration.key);
+            snapshot.migration = null;
+        }
     }
     function groupWriteFailed(error) {
         console.warn('Cannot store wardrobe', error);
@@ -205,7 +216,9 @@
     function persistGroups() {
         try {
             if (groupSnapshot?.key !== groupKey(target)) throw new Error('Wardrobe owner changed');
-            writeGroups(groupSnapshot, groups);
+            // Selecting a different skin can also persist groups while linking.
+            // Keep all edits to this staged snapshot local until the model PUT succeeds.
+            if (pendingTransfer?.destination !== groupSnapshot) writeGroups(groupSnapshot, groups);
             return true;
         } catch (error) {
             groupWriteFailed(error);
@@ -795,17 +808,20 @@
         return {key, group:activeGroup, owner:target, type:family()};
     }
 
-    // Linking previews the destination before the server accepts its UID. Until
-    // the model write succeeds, keep the original group available in its owner.
-    let pendingTransfer = null;
+    // Commit only the preview that was saved. Never remove the source before
+    // the destination has been written with its original storage revision.
     window.commitWardrobeTransfer = (name, uid) => {
         const transfer = pendingTransfer;
         pendingTransfer = null;
-        if (!transfer || transfer.name !== name || transfer.uid !== uid || transfer.type !== family()
-            || transfer.key !== currentChoice()?.key || transfer.destination !== groupKey(name)) return;
+        if (!transfer || transfer.destination !== groupSnapshot) return;
+        if (transfer.name !== name || transfer.uid !== uid || transfer.type !== family()
+            || transfer.key !== currentChoice()?.key || groupSnapshot.key !== groupKey(name)) {
+            loadGroups();
+            return;
+        }
         try {
-            const owned = readGroups(name).entries.find(group => group.card === name);
-            if (transfer.keys.every(key => owned?.keys.includes(key))) {
+            writeGroups(groupSnapshot, groups);
+            if (transfer.source && transfer.keys.every(key => ownedGroup()?.keys.includes(key))) {
                 writeGroups(transfer.source, transfer.remaining);
             }
         } catch (error) {
@@ -826,24 +842,27 @@
             if (!source || source.key !== groupKey(target) || localStorage.getItem(source.key) !== source.raw) {
                 throw new Error('Wardrobe owner or groups changed');
             }
-            const destination = name === target ? source : readGroups(name);
-            const entries = name === target ? groups : destination.entries;
+            const destination = name === target
+                ? { ...source, entries: groups.map(group => ({ ...group, keys: [...group.keys] })) }
+                : readGroups(name, true);
+            const entries = destination.entries;
             let owned = entries.find(group => group.card === name);
             if (!owned) {
                 owned = {name, card:name, keys:[]};
                 entries.unshift(owned);
             }
             owned.last = choice.key;
-            const merged = mergeInto(entries, owned, keys);
-            writeGroups(destination, merged);
+            destination.entries = mergeInto(entries, owned, keys);
             if (!await window.previewWardrobeCharacter(name, true, uid || null)) return;
-            pendingTransfer = name !== target && !choice.group.card ? {
-                name, uid: uid || null, type: choice.type, key: choice.key, keys,
-                source: { key: source.key, raw: source.raw }, destination: destination.key,
+            pendingTransfer = {
+                name, uid: uid || null, type: choice.type, key: choice.key, keys, destination,
+                // A second link must never flush the first link's unconfirmed preview.
+                source: name !== target && !choice.group.card && pendingTransfer?.destination !== source
+                    ? { key: source.key, raw: source.raw } : null,
                 remaining: groups.filter(group => group !== choice.group)
-            } : null;
+            };
             target = name;
-            loadGroups();
+            loadGroups(destination);
             initGroups(catalog());
             activeGroup = ownedGroup();
         } catch (error) {

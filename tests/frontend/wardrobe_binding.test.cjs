@@ -226,7 +226,12 @@ test('wardrobe storage follows UID across renames and rejects a stale write', ()
     const ctx = {roster:{A:{character_uid:'u1'}}, family:()=> 'live2d',
         localStorage:{getItem:key=>values.get(key) ?? null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)}};
     vm.runInNewContext(src.slice(src.indexOf('const cardUid ='),src.indexOf('function thumbnail(')),ctx);
+    const preview = ctx.readGroups('A', true);
+    assert.equal(preview.entries[0].name, 'A');
+    assert.equal(values.has('neko.wardrobe.live2d.v1:A'), true);
+    assert.equal(values.has('neko.wardrobe.live2d.v2:u1'), false);
     const old = ctx.readGroups('A');
+    assert.throws(()=>ctx.writeGroups(preview,preview.entries), /another window/);
     ctx.roster = {B:{character_uid:'u1'},A:{character_uid:'u2'}};
     assert.equal(ctx.readGroups('B').entries[0].card,'B');
     assert.equal(ctx.readGroups('A').entries.length,0);
@@ -244,7 +249,7 @@ test('unconfirmed cloud writes refresh cards without a blind retry or a false fa
             return {ok: true, json: async () => { throw new Error('broken response'); }};
         },
         AbortSignal: {timeout: ms => ms}, translate: key => key,
-        notifyCharacterManagerSync: data => events.push(data.character_name),
+        notifyCharacterManagerSync: data => events.push(data.character_name, data.verifyRestore),
         CustomEvent: class { constructor(type) { this.type = type; } },
         window: {dispatchEvent: event => events.push(event.type)},
         loadSummary: async () => events.push('refresh'), showAlert: async msg => events.push(msg)
@@ -254,12 +259,48 @@ test('unconfirmed cloud writes refresh cards without a blind retry or a false fa
     for (const force of [false, true]) {
         const error = await ctx.submitCloudSave('/download', {force}).catch(e => e);
         assert.equal(error.unconfirmed, true);
-        await ctx._handleDownloadError(error, 'download', 'B');
-        assert.deepEqual(events.splice(0), [60000, 'B', 'neko-cloudsave-character-reloaded', 'refresh',
+        await ctx._handleDownloadError(error, 'download', {character_name:'B'});
+        assert.deepEqual(events.splice(0), [60000, 'B', true, 'neko-cloudsave-character-reloaded', 'refresh',
             'cloudsave.dialog.resultUnconfirmed']);
     }
+    ctx.fetch = async () => ({ok:false, status:502, json:async () => { throw new SyntaxError('not JSON'); }});
+    await assert.rejects(ctx.submitCloudSave('/download', {}), e => e.unconfirmed === true);
     ctx.fetch = async () => ({ok:false, json:async () => ({code:'ACTIVE_SESSION_BLOCKED'})});
     await assert.rejects(ctx.submitCloudSave('/download', {}), e => e.payload.code === 'ACTIVE_SESSION_BLOCKED');
+});
+
+test('card list rechecks a slow restore after the cloud iframe closes and deduplicates sync events', async () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../static/js/character_card_manager/sync-and-legacy-memory.js'), 'utf8');
+    const timers = [], reads = [], cards = [];
+    const ctx = {console, AbortSignal, setTimeout: fn => timers.push(fn),
+        hasUnsavedNewCatgirlDraft: () => false,
+        fetch: async (url, options) => {
+            assert.equal(options.method, undefined);
+            reads.push(url);
+            return {ok:true, json:async () => ({item:{
+                local_fingerprint: reads.length === 1 ? 'old' : 'new',
+                relation_state: reads.length < 3 ? 'diverged' : 'matched'
+            }})};
+        },
+        loadCharacterCards:async () => cards.push(reads.length)
+    };
+    vm.runInNewContext(src.slice(0,src.indexOf('(function initCloudsaveSync()')), ctx);
+    const signal = {type:'cloudsave_character_changed', action:'download', character_name:'A B', verifyRestore:true, previousFingerprint:'old'};
+    ctx.handleCloudsaveCharacterSync(signal);
+    ctx.handleCloudsaveCharacterSync(signal);
+    assert.equal(timers.length, 1);
+    for (let i=0; i<3; i++) {
+        timers.shift()();
+        await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.deepEqual(reads, Array(3).fill('/api/cloudsave/character/A%20B'));
+    assert.deepEqual(cards, [0,2,3]);
+    assert.equal(timers.length, 0);
+    ctx.handleCloudsaveCharacterSync(signal);
+    ctx.handleCloudsaveCharacterSync({...signal, verifyRestore:false});
+    timers.shift()();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads.length, 3);
 });
 
 test('MMD preview and its timer never write to a different host model', () => {
@@ -292,19 +333,26 @@ test('MMD preview and its timer never write to a different host model', () => {
 test('transfer preserves the source until a confirmed matching link and successful reload ends link mode', async () => {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/wardrobe.js'), 'utf8');
     const group = {name:'skin',keys:['skin']};
-    const data = new Map([['A',JSON.stringify([group])]]);
+    const prior = JSON.stringify([{name:'custom', keys:['skin']}]);
+    const data = new Map([['A',JSON.stringify([group])],['B',prior]]);
     const ctx = {target:'A', switching:false, panel:{}, family:()=> 'live2d', groups:[group], roster:{B:{}},
         currentChoice:()=>({key:'skin'}), groupKey:name=>name, cardUid:()=> 'uid-b',
         groupSnapshot:{key:'A', raw:data.get('A')}, localStorage:{getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)},
         window:{previewWardrobeCharacter:async()=>true}, groupWriteFailed:e=>{throw e;},
         readGroups:key=>({key, raw:data.get(key), entries:JSON.parse(data.get(key) || '[]')}),
-        loadGroups(){}, initGroups(){}, catalog(){}, ownedGroup(){}, view(){}, sync(){}};
-    vm.runInNewContext(src.slice(src.indexOf('function writeGroups('),src.indexOf('function groupWriteFailed('))
+        loadGroups(snapshot){ ctx.groupSnapshot = snapshot; ctx.groups = snapshot.entries; },
+        initGroups(){}, catalog(){}, ownedGroup:()=>ctx.groups.find(g=>g.card===ctx.target), view(){}, sync(){}};
+    vm.runInNewContext('let pendingTransfer = null;' +
+        src.slice(src.indexOf('function writeGroups('),src.indexOf('function groupWriteFailed('))
+        + src.slice(src.indexOf('function persistGroups('),src.indexOf('function thumbnail('))
         + src.slice(src.indexOf('function mergeInto('),src.indexOf('window.wardrobePreferredOption ='))
-        + src.slice(src.indexOf('let pendingTransfer ='),src.indexOf('function showBinding(')), ctx);
+        + src.slice(src.indexOf('window.commitWardrobeTransfer ='),src.indexOf('function showBinding(')), ctx);
     await ctx.linkCard('B', {key:'skin',owner:'A',type:'live2d',group});
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
-    assert.deepEqual(JSON.parse(data.get('B'))[0].keys, ['skin']);
+    assert.equal(data.get('B'),prior);
+    assert.equal(ctx.ownedGroup().card,'B');
+    assert.equal(ctx.persistGroups(),true);
+    assert.equal(data.get('B'),prior);
     Object.assign(ctx, {modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
         linkedTarget:'B',linkedUid:'uid-b',saveContext:{characterName:'B',modelKey:'catalog'}, isCurrentPreview:()=>true,
         modelSaveResult:{details:{workshopEntry:'entry'}}, shouldOfferCardFace:true,markModelChangedForCardFacePrompt(){},
@@ -314,7 +362,13 @@ test('transfer preserves the source until a confirmed matching link and successf
         ctx.loadCurrentCharacterModel = async () => success;
         await vm.runInNewContext('(async () => {' + code + '})()',ctx);
     };
+    ctx.modelSavedAtLeastPartially = false;
     await reload(false);
+    assert.equal(data.get('B'),prior);
+    assert.deepEqual(JSON.parse(data.get('A')), [group]);
+    ctx.modelSavedAtLeastPartially = true;
+    await reload(false);
+    assert.equal(JSON.parse(data.get('B'))[0].card, 'B');
     assert.equal(data.get('A'), '[]');
     assert.equal(ctx.linkedUid,'uid-b');
     ctx.window.live2dManager = {_lastLoadedModelPath:'entry'};
