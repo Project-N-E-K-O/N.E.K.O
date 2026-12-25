@@ -1484,5 +1484,6 @@ async function closeCatgirlPanel() {
     await new Promise(resolve => setTimeout(resolve, 400));
     overlay.remove();
     _catgirlPanelOpen = false;
+    if (typeof flushPendingCloudsaveCardRefresh === 'function') flushPendingCloudsaveCardRefresh();
 }
 window.closeCatgirlPanel = closeCatgirlPanel;

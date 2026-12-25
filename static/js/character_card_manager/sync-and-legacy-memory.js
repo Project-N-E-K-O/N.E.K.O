@@ -7,9 +7,26 @@ const CLOUDSAVE_CHARACTER_SYNC_CHANNEL_NAME = 'neko_cloudsave_character_sync';
 // The cloud iframe can close after a timeout while the server is still restoring.
 // Let the card list own the follow-up reads. Never replay a download.
 const pendingRestoreChecks = new Map();
+let cloudsaveCardRefreshPending = false;
+
+function requestCloudsaveCardRefresh() {
+    if (hasUnsavedNewCatgirlDraft()) {
+        cloudsaveCardRefreshPending = true;
+        return;
+    }
+    cloudsaveCardRefreshPending = false;
+    // List loads have their own sequence guard. A stalled load must not
+    // block verification of the restore or cleanup of its ticket.
+    loadCharacterCards().catch(e => console.warn('Cloudsave sync refresh failed:', e));
+}
+
+function flushPendingCloudsaveCardRefresh() {
+    if (cloudsaveCardRefreshPending) requestCloudsaveCardRefresh();
+}
 
 async function verifyCloudsaveRestore(name, ticket) {
     const delays = [2000, 5000, 10000, 20000, 40000, 60000, 120000, 180000];
+    let sawPendingApply = false;
     try {
         for (const delay of delays) {
             await new Promise(resolve => setTimeout(resolve, delay));
@@ -18,13 +35,21 @@ async function verifyCloudsaveRestore(name, ticket) {
                 const response = await fetch('/api/cloudsave/character/' + encodeURIComponent(name), {
                     cache: 'no-store', signal: AbortSignal.timeout(15000),
                 });
-                const item = response.ok && (await response.json()).item;
+                const detail = response.ok && await response.json();
+                if (pendingRestoreChecks.get(name) !== ticket) return;
+                // A reload failure can still roll back a matching snapshot.
+                if (detail?.download_in_progress) {
+                    sawPendingApply = true;
+                    continue;
+                }
+                const item = detail?.item;
                 if (item?.relation_state === 'matched') break;
                 // Normalization can change the local fingerprint without an exact
                 // match. Refresh on change but keep checking for a final match.
-                if (item?.local_fingerprint && item.local_fingerprint !== ticket.previousFingerprint &&
-                    pendingRestoreChecks.get(name) === ticket && !hasUnsavedNewCatgirlDraft()) {
-                    await loadCharacterCards();
+                if (item && (sawPendingApply ||
+                    (item.local_fingerprint && item.local_fingerprint !== ticket.previousFingerprint))) {
+                    requestCloudsaveCardRefresh();
+                    sawPendingApply = false;
                     ticket.previousFingerprint = item.local_fingerprint;
                 }
             } catch (error) {
@@ -34,9 +59,7 @@ async function verifyCloudsaveRestore(name, ticket) {
         }
         // Re-read once at the limit too: local normalization can leave a
         // restored snapshot diverged. A refresh does not assert success.
-        if (pendingRestoreChecks.get(name) === ticket && !hasUnsavedNewCatgirlDraft()) {
-            await loadCharacterCards();
-        }
+        if (pendingRestoreChecks.get(name) === ticket) requestCloudsaveCardRefresh();
     } finally {
         if (pendingRestoreChecks.get(name) === ticket) pendingRestoreChecks.delete(name);
     }
@@ -56,12 +79,7 @@ function handleCloudsaveCharacterSync(data) {
             pendingRestoreChecks.delete(name);
         }
     }
-    if (hasUnsavedNewCatgirlDraft()) {
-        console.log('[CharacterCardManager] Unsaved draft detected, deferring sync refresh');
-        return;
-    }
-    console.log('[CharacterCardManager] Received cloudsave sync:', data.action);
-    loadCharacterCards().catch(e => console.warn('Cloudsave sync refresh failed:', e));
+    requestCloudsaveCardRefresh();
 }
 
 (function initCloudsaveSync() {

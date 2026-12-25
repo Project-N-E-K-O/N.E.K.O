@@ -282,7 +282,8 @@ test('card list rechecks a slow restore after the cloud iframe closes and dedupl
                 relation_state: reads.length < 3 ? 'diverged' : 'matched'
             }})};
         },
-        loadCharacterCards:async () => cards.push(reads.length)
+        // A stalled card fetch must not block the next check or leak its ticket.
+        loadCharacterCards:() => { cards.push(reads.length); return new Promise(() => {}); }
     };
     vm.runInNewContext(src.slice(0,src.indexOf('(function initCloudsaveSync()')), ctx);
     const signal = {type:'cloudsave_character_changed', action:'download', character_name:'A B', verifyRestore:true, previousFingerprint:'old'};
@@ -295,12 +296,50 @@ test('card list rechecks a slow restore after the cloud iframe closes and dedupl
     }
     assert.deepEqual(reads, Array(3).fill('/api/cloudsave/character/A%20B'));
     assert.deepEqual(cards, [0,2,3]);
+    assert.equal(vm.runInNewContext('pendingRestoreChecks.size',ctx), 0);
     assert.equal(timers.length, 0);
     ctx.handleCloudsaveCharacterSync(signal);
     ctx.handleCloudsaveCharacterSync({...signal, verifyRestore:false});
     timers.shift()();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(reads.length, 3);
+});
+
+test('a temporary match cannot hide a rollback and closing a draft flushes the deferred refresh once', async () => {
+    const dir = path.join(__dirname, '../../static/js/character_card_manager');
+    const src = fs.readFileSync(path.join(dir, 'sync-and-legacy-memory.js'), 'utf8');
+    const panel = fs.readFileSync(path.join(dir, 'card-list-and-panel.js'), 'utf8');
+    const timers = [], cards = [];
+    let draft = false, applying = true;
+    const overlay = {dataset:{}, querySelector:()=>null, classList:{remove(){}}, remove(){ draft = false; }};
+    const ctx = {console, AbortSignal, setTimeout:fn=>timers.push(fn), _catgirlPanelOpen:true,
+        window:{}, document:{querySelector:()=>overlay}, hasUnsavedNewCatgirlDraft:()=>draft,
+        fetch:async () => ({ok:true, json:async () => ({download_in_progress:applying, item:{
+            relation_state:applying ? 'matched' : 'diverged', local_fingerprint:applying ? 'new' : 'old'
+        }})}),
+        loadCharacterCards:async () => cards.push(applying ? 'new' : 'old')
+    };
+    vm.runInNewContext(src.slice(0,src.indexOf('(function initCloudsaveSync()')) +
+        panel.slice(panel.indexOf('async function closeCatgirlPanel()'),panel.indexOf('window.closeCatgirlPanel =')),ctx);
+    ctx.handleCloudsaveCharacterSync({type:'cloudsave_character_changed', action:'download',
+        character_name:'A', verifyRestore:true, previousFingerprint:'old'});
+    for (let i=0; i<8 && timers.length; i++) {
+        timers.shift()();
+        await new Promise(resolve=>setImmediate(resolve));
+        if (i === 0) {
+            assert.equal(timers.length, 1);
+            applying = false;
+        } else if (i === 1) {
+            // The rollback restored the original fingerprint. Refresh anyway.
+            assert.deepEqual(cards, ['new', 'old']);
+            draft = true;
+        }
+    }
+    assert.equal(vm.runInNewContext('pendingRestoreChecks.size',ctx), 0);
+    assert.deepEqual(cards, ['new', 'old']);
+    ctx.setTimeout = fn=>fn();
+    await ctx.closeCatgirlPanel();
+    assert.deepEqual(cards, ['new', 'old', 'old']);
 });
 
 test('MMD preview and its timer never write to a different host model', () => {
@@ -336,7 +375,7 @@ async function stageCollectionLink() {
     const prior = JSON.stringify([{name:'B', card:'B', keys:['original']}, {name:'custom', keys:['skin']}]);
     const data = new Map([['A',JSON.stringify([group])],['B',prior]]);
     const ctx = {target:'A', switching:false, panel:{}, family:()=> 'live2d', groups:[group], roster:{B:{}},
-        selected:'skin', currentChoice:()=>({key:ctx.selected, group:ctx.activeGroup}),
+        modelKey:option=>option.key, addMode:'', selected:'skin', currentChoice:()=>({key:ctx.selected, group:ctx.activeGroup}),
         groupKey:name=>name, cardUid:()=> 'uid-b',
         groupSnapshot:{key:'A', raw:data.get('A')}, localStorage:{getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)},
         window:{previewWardrobeCharacter:async()=>true}, groupWriteFailed:e=>{throw e;},
@@ -346,7 +385,8 @@ async function stageCollectionLink() {
     vm.runInNewContext('let pendingTransfer = null;' +
         src.slice(src.indexOf('function writeGroups('),src.indexOf('function groupWriteFailed('))
         + src.slice(src.indexOf('function persistGroups('),src.indexOf('function thumbnail('))
-        + src.slice(src.indexOf('function mergeInto('),src.indexOf('window.wardrobePreferredOption ='))
+        + src.slice(src.indexOf('function commitChoice('),src.indexOf('function binding(name)'))
+        + src.slice(src.indexOf('function mergeKeys('),src.indexOf('window.wardrobePreferredOption ='))
         + src.slice(src.indexOf('window.commitWardrobeTransfer ='),src.indexOf('function showBinding(')), ctx);
     await ctx.linkCard('B', {key:'skin',owner:'A',type:'live2d',group});
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
@@ -367,9 +407,23 @@ test('saving a different skin in a linked collection commits the whole collectio
     assert.equal(data.get('A'), '[]');
 });
 
+test('an explicitly added skin is saved with the pending collection after confirmation', async () => {
+    const { ctx, data, prior, group } = await stageCollectionLink();
+    ctx.selected = 'added';
+    ctx.commitChoice({key:ctx.selected}, {owner:'B', family:'live2d', mode:'skin', group:ctx.ownedGroup()});
+    assert.equal(data.get('B'),prior);
+    assert.deepEqual(JSON.parse(data.get('A')), [group]);
+    ctx.window.commitWardrobeTransfer('B','uid-b');
+    const [saved] = JSON.parse(data.get('B'));
+    assert.deepEqual(saved.keys, ['original','skin','alternate','added']);
+    assert.equal(saved.last, 'added');
+    assert.equal(data.get('A'), '[]');
+});
+
 test('saving a pre-existing destination skin does not consume an unrelated source collection', async () => {
     const { ctx, data, prior, group } = await stageCollectionLink();
     ctx.selected = 'original';
+    ctx.commitChoice({key:ctx.selected}, {owner:'B', family:'live2d', mode:'skin', group:ctx.ownedGroup()});
     ctx.window.commitWardrobeTransfer('B','uid-b');
     assert.equal(data.get('B'),prior);
     assert.deepEqual(JSON.parse(data.get('A')), [group]);

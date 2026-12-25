@@ -1060,7 +1060,13 @@ async def test_cloudsave_router_download_reload_failure_rolls_back():
 
             cloudsave_router_module = importlib.import_module("main_routers.cloudsave_router")
 
-            with patch.object(cloudsave_router_module, "_reload_after_character_download", AsyncMock(return_value=(False, "forced reload failure"))), \
+            snapshots = []
+
+            async def fail_reload(name, *_):
+                snapshots.append(await cloudsave_router_module.get_cloudsave_character_detail(name))
+                return False, "forced reload failure"
+
+            with patch.object(cloudsave_router_module, "_reload_after_character_download", fail_reload), \
                  patch.object(cloudsave_router_module, "release_memory_server_character", AsyncMock(return_value=True)), \
                  patch.object(cloudsave_router_module, "notify_memory_server_reload", AsyncMock(return_value=True)):
                 failed = await cloudsave_router_module.post_cloudsave_character_download(
@@ -1073,6 +1079,11 @@ async def test_cloudsave_router_download_reload_failure_rolls_back():
             assert failed_payload["code"] == "LOCAL_RELOAD_FAILED_ROLLED_BACK"
             _assert_localized_error_payload(failed_payload, "cloudsave.error.localReloadFailedRolledBack")
             assert failed_payload["rolled_back"] is True
+            assert snapshots[0]["item"]["relation_state"] == "matched"
+            assert snapshots[0]["download_in_progress"] is True
+            restored = await cloudsave_router_module.get_cloudsave_character_detail("小满")
+            assert restored["item"]["relation_state"] == "diverged"
+            assert not restored.get("download_in_progress")
             assert target_cm.load_characters() == original_characters
             assert target_recent.read_text(encoding="utf-8") == original_recent
             assert recent_file.capture_recent_generation(target_recent) == admitted_generation

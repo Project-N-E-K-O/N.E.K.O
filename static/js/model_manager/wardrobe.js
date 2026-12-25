@@ -359,8 +359,15 @@
             activeGroup = {name:option.text, keys:[]};
             groups.push(activeGroup);
         }
-        if (choice.mode === 'skin' && activeGroup === ownedGroup()) mergeKeys(activeGroup, [key]);
-        else if (!activeGroup.keys.includes(key)) activeGroup.keys.push(key);
+        if (choice.mode === 'skin' && activeGroup === ownedGroup()) {
+            // Only explicit additions extend a staged transfer. Re-selecting a
+            // skin already owned by the destination must not consume the source.
+            if (pendingTransfer && pendingTransfer.destination === groupSnapshot &&
+                choice.group === activeGroup && !activeGroup.keys.includes(key) && !pendingTransfer.keys.includes(key)) {
+                pendingTransfer.keys.push(key);
+            }
+            mergeKeys(activeGroup, [key]);
+        } else if (!activeGroup.keys.includes(key)) activeGroup.keys.push(key);
         activeGroup.last = key;
         if (!persistGroups()) return sync();
         if (choice.mode && addMode === choice.mode && choice.mode !== 'manage') view('looks');

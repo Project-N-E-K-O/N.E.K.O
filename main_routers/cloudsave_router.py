@@ -488,6 +488,10 @@ async def get_cloudsave_character_detail(name: str):
             status_code=404,
             character_name=name,
         )
+    # Sample before yielding. An imported snapshot can already match here
+    # while the runtime reload is still able to roll it back.
+    if _character_download_apply_lock.locked():
+        detail["download_in_progress"] = True
     detail["sync_backend"] = STEAM_AUTO_CLOUD_SYNC_BACKEND
     detail["steam_autocloud"] = await asyncio.to_thread(_build_steam_autocloud_payload, config_manager)
     return await _enrich_cloudsave_payload_with_workshop_status(detail)
