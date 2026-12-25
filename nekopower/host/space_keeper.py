@@ -55,7 +55,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 import re
 import shutil
 import sqlite3
@@ -3174,7 +3173,7 @@ class SpaceKeeper:
         is removed, and all that is, and ``cleaned`` and ``skipped`` count
         those files instead of the sessions.
         """
-        from nekopower.host.storage import _classify_path_safety, measure_dir, remove_dir_safely
+        from nekopower.host.storage import _classify_path_safety, handed_there, nothing_but_handed, remove_dir_safely
         from utils.asyncio_executor import to_thread_through_cancellation
 
         if self._session_dir_of is None:
@@ -3252,11 +3251,12 @@ class SpaceKeeper:
                     if not await asyncio.to_thread(lambda p=outputs: p.is_dir() and not p.is_symlink()):
                         continue
                     stays = await self._handed_in(outputs, session.id, handed)
-                    count = 1
-                    if stays:
-                        there = await asyncio.to_thread(measure_dir, outputs, math.inf, handed=stays)
-                        count = there.handed_count if only_handed else int(not there.only_handed)
-                    if not count or (only_handed and not stays):
+                    before, _size = await asyncio.to_thread(handed_there, outputs, stays)
+                    if only_handed:
+                        nothing = not before
+                    else:
+                        nothing = bool(before) and await asyncio.to_thread(nothing_but_handed, outputs, stays)
+                    if nothing:
                         # Nothing here of what is to be removed.
                         continue
                     try:
@@ -3264,13 +3264,16 @@ class SpaceKeeper:
                             remove_dir_safely, outputs, storage_root, handed=stays, only_handed=only_handed
                         )
                     except ValueError:
-                        skipped += count
-                        continue
+                        removed, item_freed = False, 0
                     freed += item_freed
-                    if removed:
-                        cleaned += count
+                    if only_handed:
+                        left, _size = await asyncio.to_thread(handed_there, outputs, stays)
+                        cleaned += before - left
+                        skipped += left
+                    elif removed:
+                        cleaned += 1
                     else:
-                        skipped += count
+                        skipped += 1
                 finally:
                     if self._release_files is not None:
                         self._release_files(session_id)

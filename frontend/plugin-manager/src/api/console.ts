@@ -1477,7 +1477,6 @@ export interface StorageTranscripts {
 export interface StorageHanded {
   count: number
   bytes: number
-  bytes_whole: boolean
 }
 
 export type TranscriptCleanMode = 'expired' | 'outputs' | 'handed'

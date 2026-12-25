@@ -109,7 +109,7 @@ async def test_the_contract_stays_and_the_tool_output_goes(world, way):
     session, done = await world.worked("合同.pdf", outputs__合同_pdf=PDF, outputs__1_txt=SPILLED, outputs__2_txt=SPILLED)
     outputs = Path(done.session_dir) / "outputs"
     before = await world.host.storage_overview()
-    assert before["handed"] == {"count": 1, "bytes": len(PDF), "bytes_whole": True}
+    assert before["handed"] == {"count": 1, "bytes": len(PDF)}
     # (The 100 are what was said in it.)
     assert (before["transcripts"]["outputs_count"], before["transcripts"]["outputs_bytes"]) == (1, 10_000)
     assert (before["transcripts"]["expired_count"], before["transcripts"]["expired_bytes"]) == (1, 10_100)
@@ -236,7 +236,7 @@ async def test_they_go_when_that_is_asked_for_and_nothing_else_does(world):
     _three, users = await world.worked("e.pdf", workdir=own, work__e_pdf=PDF)
 
     size = 3 * len(PDF) + 3
-    assert (await world.host.storage_overview())["handed"] == {"count": 3, "bytes": size, "bytes_whole": True}
+    assert (await world.host.storage_overview())["handed"] == {"count": 3, "bytes": size}
     assert await world.host.clean_transcripts("handed") == {"cleaned": 3, "freed_bytes": size, "skipped": 0}
 
     directory = Path(done.session_dir)
@@ -250,20 +250,88 @@ async def test_they_go_when_that_is_asked_for_and_nothing_else_does(world):
     assert await world.host.clean_transcripts("handed") == {"cleaned": 0, "freed_bytes": 0, "skipped": 0}
 
 
+@pytest.mark.parametrize("place", ["outputs", "work"])
+async def test_of_two_files_the_one_that_is_held_open_is_said_to_be_left(world, monkeypatch, place):
+    _session, done = await world.worked("a.pdf", "b.pdf", **{f"{place}__a_pdf": PDF, f"{place}__b_pdf": PDF})
+    remove = os.unlink
+
+    def held(path: Any, *args: Any, **kwargs: Any) -> None:
+        if str(path).endswith("b.pdf"):
+            raise PermissionError(13, "in use")
+        remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", held)
+    assert await world.host.clean_transcripts("handed") == {"cleaned": 1, "freed_bytes": len(PDF), "skipped": 1}
+    assert world.left(Path(done.session_dir) / place) == {"b.pdf"}
+
+
+async def test_they_are_counted_where_there_is_no_time_to_measure_the_rest(world, monkeypatch):
+    from config import nekopower_settings
+
+    await world.worked("a.pdf", "b.pdf", outputs__a_pdf=PDF, outputs__a_txt=SPILLED, work__b_pdf=PDF)
+    monkeypatch.setattr(nekopower_settings, "STORAGE_SCAN_BUDGET_SECONDS", -1.0)
+    seen = await world.host.storage_overview()
+    assert not seen["total_whole"] and seen["handed"] == {"count": 2, "bytes": 2 * len(PDF)}
+
+
 # -- which files it is ---------------------------------------------------------------------------------
 
 
-def test_a_file_is_told_by_where_it_lies_from_the_session_on():
-    directory = Path("/data/new place/task_agents/projects/p/sessions/s1/outputs")
-    # As the data folder was called before it was moved, in other letters, and with an accent written in two signs.
-    record = HandedPaths(["/data/old/task_agents/projects/p/Sessions/S1/outputs/Cafe\u0301/a.pdf", "/data/old/sessions/s2/outputs/b.pdf"])
-    assert record.under(directory) == {parts_of(("Caf\u00e9", "A.pdf"))}
-    assert record.under(directory.parent.parent / "s2" / "outputs") == {("b.pdf",)}
-    assert record.under(directory.parent / "work") == frozenset() == HandedPaths().under(directory)
+NEW = Path("/data/new place")
+
+
+@pytest.mark.parametrize("place", [
+    "task_agents/projects/p/sessions/s1/outputs", "task_agents/projects/p/sessions/s1/work", "task_agents/projects/p/work",
+    "task_agents/dialogue/main/sessions/s1/outputs", "task_agents/dialogue/s1/outputs", "workspaces/_default/tasks/20260101-t--c1",
+])
+def test_a_file_is_told_by_its_place_in_the_data_folder_wherever_that_is_now(place):
+    record = HandedPaths([f"/data/old/{place}/Cafe\u0301/a.pdf"])
+    # (With an accent written in one sign or in two.)
+    assert set(record.under(NEW / place)) == {parts_of(("Caf\u00e9", "a.pdf"))}
+    assert not record.under(NEW / place.replace("s1", "s2").replace("projects/p/", "projects/q/").replace("c1", "c2").replace("dialogue/", "projects/"))
+    assert not HandedPaths().under(NEW / place)
+
+
+def test_a_file_of_the_users_is_not_taken_for_one_of_the_hosts_that_is_called_the_same():
+    record = HandedPaths(["/home/me/p/work/report.pdf", "/home/me/s1/outputs/report.pdf", "/home/me/tasks/t1/report.pdf"])
+    for place in ("task_agents/projects/p/work", "task_agents/projects/p/sessions/s1/outputs", "workspaces/_default/tasks/t1"):
+        assert not record.under(NEW / place)
+    assert set(record.under(Path("/home/me/p/work"))) == {("report.pdf",)}
+
+
+@pytest.mark.parametrize(("folds", "found"), [(True, 1), (False, 0)])
+def test_two_names_are_one_file_only_where_capitals_do_not_count(monkeypatch, folds, found):
+    monkeypatch.setattr(handed_paths, "_FOLDS", folds)
+    outputs = NEW / "task_agents/projects/p/sessions/s1/outputs"
+    record = HandedPaths([str(outputs / "Report.pdf")])
+    assert sum(handed_paths.is_handed(outputs / name, outputs, record.under(outputs)) for name in ("report.pdf", "Report.pdf")) == 1 + found
+
+
+async def test_what_a_session_handed_over_since_is_asked_for_without_going_through_everything(world):
+    asked: list[str] = []
+
+    class Watched:
+        async def run(self, work: Any) -> Any:
+            def watched(conn: sqlite3.Connection) -> Any:
+                conn.set_trace_callback(asked.append)
+                try:
+                    return work(conn)
+                finally:
+                    conn.set_trace_callback(None)
+            return await world.host.ledger.run(watched)
+
+    await handed_paths.read_handed_paths(Watched(), ["s1"])
+    asked = [each for each in asked if each.startswith("SELECT")]
+    plans = await world.host.ledger.run(lambda conn: [row[3] for each in asked for row in conn.execute("EXPLAIN QUERY PLAN " + each)])
+    assert plans and not [step for step in plans if step.startswith("SCAN")]
 
 
 async def test_where_there_is_no_record_nothing_was_handed_over():
-    assert await HandedRecord(None).under(Path("s1/outputs"), ["s1"]) == frozenset()
+    assert not await HandedRecord(None).under(Path("s1/outputs"), ["s1"])
+
+
+def given(*paths: tuple[str, ...]) -> dict[tuple[str, ...], tuple[str, ...]]:
+    return {parts_of(path): path for path in paths}
 
 
 def test_removing_around_what_stays_and_the_other_way_round(tmp_path):
@@ -275,7 +343,7 @@ def test_removing_around_what_stays_and_the_other_way_round(tmp_path):
         (target / "empty").mkdir()
         return target
 
-    target, handed = tree(), frozenset({("deep", "er", "keep.pdf"), ("missing.pdf",)})
+    target, handed = tree(), given(("deep", "er", "keep.pdf"), ("missing.pdf",))
     assert remove_dir_safely(target, tmp_path / "root", handed=handed) == (True, 12)
     assert {each.relative_to(target).as_posix() for each in target.rglob("*")} == {"deep", "deep/er", "deep/er/keep.pdf"}
     tree()
@@ -295,7 +363,7 @@ def test_a_link_that_took_the_place_of_a_file_is_no_file_that_was_handed_over(tm
         (target / "a.pdf").symlink_to(elsewhere)
     except OSError:
         pytest.skip("links cannot be made here")
-    handed = frozenset({("a.pdf",)})
+    handed = given(("a.pdf",))
     assert storage.measure_dir(target, float("inf"), handed=handed).handed_count == 0
     assert remove_dir_safely(target, tmp_path / "root", handed=handed, only_handed=True) == (True, 0)
     assert (target / "a.pdf").is_symlink()
@@ -316,4 +384,4 @@ def test_what_cannot_be_removed_is_still_said_not_to_be(tmp_path, monkeypatch):
         remove(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "unlink", held)
-    assert remove_dir_safely(target, tmp_path / "root", handed=frozenset({("keep.pdf",)})) == (False, 0)
+    assert remove_dir_safely(target, tmp_path / "root", handed=given(("keep.pdf",))) == (False, 0)

@@ -351,7 +351,7 @@ describe('the folders tab', () => {
         expired_count: 2, expired_bytes: 40 * 1024 * 1024,
         outputs_count: 1, outputs_bytes: 10 * 1024 * 1024,
       },
-      handed: { count: 3, bytes: 5 * 1024 * 1024, bytes_whole: true },
+      handed: { count: 3, bytes: 5 * 1024 * 1024 },
       settings: {
         auto_clean_work_dirs: true, work_dir_kept_days: 30,
         auto_clean_worktrees: true, worktree_kept_days: 14,
@@ -387,7 +387,7 @@ describe('the folders tab', () => {
   })
 
   it('has nothing to clean where nothing was handed over', async () => {
-    api.getStorage.mockResolvedValue(storageSample({ handed: { count: 0, bytes: 0, bytes_whole: true } }))
+    api.getStorage.mockResolvedValue(storageSample({ handed: { count: 0, bytes: 0 } }))
     await mount(PlacesTab)
     expect((byTest('clean-handed-files') as HTMLButtonElement).disabled).toBe(true)
   })

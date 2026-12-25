@@ -515,6 +515,23 @@ def remove_dir_safely(
     return (not still_there and not failed), freed
 
 
+def handed_there(directory: Path, handed: Handed) -> tuple[int, int]:
+    """Blocking: return how many of the files handed over are in a directory still, and their size; the rest of it is not gone through."""
+    count = size = 0
+    for parts in handed.values():
+        path = directory.joinpath(*parts)
+        if _classify_path_safety(path, directory) != "ok":
+            continue
+        try:
+            st = os.lstat(_fs(path))
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode):
+            count += 1
+            size += int(st.st_size)
+    return count, size
+
+
 def nothing_but_handed(directory: Path, handed: Handed) -> bool:
     """Blocking: whether there are files in a directory and all of them were handed over; False where that cannot be told."""
     return measure_dir(directory, math.inf, handed=handed).only_handed
@@ -1652,7 +1669,14 @@ class StorageManager:
             transcript_reclaimable = 0
             handed_count = 0
             handed_bytes = 0
-            handed_whole = True
+
+            def count_handed(directory: Path) -> None:
+                # (However little time is left to measure the rest: it takes a look at each of them, and no more.)
+                nonlocal handed_count, handed_bytes
+                count, size = handed_there(directory, handed.under(directory))
+                handed_count += count
+                handed_bytes += size
+
             ta_other_bytes = 0
             ta_other_whole = True
             try:
@@ -1816,9 +1840,7 @@ class StorageManager:
                         can_clean = not in_use and not referenced_proj and projects_readable
                         if can_clean:
                             work_dirs_reclaimable += stats.bytes - stats.handed_bytes
-                            handed_count += stats.handed_count
-                            handed_bytes += stats.handed_bytes
-                            handed_whole = handed_whole and stats.whole
+                            count_handed(proj_work)
                         last_at = max(
                             (
                                 t
@@ -1946,9 +1968,7 @@ class StorageManager:
                             )
                             if can_clean:
                                 work_dirs_reclaimable += stats.bytes - stats.handed_bytes
-                                handed_count += stats.handed_count
-                                handed_bytes += stats.handed_bytes
-                                handed_whole = handed_whole and stats.whole
+                                count_handed(work_path)
                             work_dir_items.append(
                                 {
                                     "id": format_work_dir_id("session", proj_name, sess_id),
@@ -2067,9 +2087,7 @@ class StorageManager:
                                 outputs_count += 1
                                 outputs_bytes += sess_outputs_bytes - sess_handed_bytes
                             if outputs_free:
-                                handed_count += ostats.handed_count if ostats is not None else 0
-                                handed_bytes += sess_handed_bytes
-                                handed_whole = handed_whole and ostats is not None and ostats.whole
+                                count_handed(out_dir)
                             if is_expired:
                                 transcript_reclaimable += combined - sess_handed_bytes
                             elif is_cleanable_outputs:
@@ -2084,7 +2102,6 @@ class StorageManager:
                     nonlocal transcript_sessions, transcript_bytes, ta_transcript_bytes
                     nonlocal expired_transcript_count, expired_transcript_bytes
                     nonlocal outputs_count, outputs_bytes, transcript_reclaimable
-                    nonlocal handed_count, handed_bytes, handed_whole
                     sess_meta = all_sessions_meta.get(sess_id)
                     in_ledger = sess_meta is not None
                     sess_status = sess_meta[0] if sess_meta is not None else "unknown"
@@ -2177,9 +2194,7 @@ class StorageManager:
                             outputs_count += 1
                             outputs_bytes += sess_outputs_bytes - sess_handed_bytes
                         if outputs_free:
-                            handed_count += ostats.handed_count if ostats is not None else 0
-                            handed_bytes += sess_handed_bytes
-                            handed_whole = handed_whole and ostats is not None and ostats.whole
+                            count_handed(out_dir)
                         if is_expired:
                             transcript_reclaimable += combined - sess_handed_bytes
                         elif is_cleanable_outputs:
@@ -2348,9 +2363,7 @@ class StorageManager:
                         outputs_count += 1
                         outputs_bytes += ext_outputs_bytes - ext_handed_bytes
                     if ext_stats is not None and outputs_free:
-                        handed_count += ext_stats.handed_count
-                        handed_bytes += ext_handed_bytes
-                        handed_whole = handed_whole and ext_stats.whole
+                        count_handed(ext_out)
                     if is_expired:
                         transcript_reclaimable += ext_combined - ext_handed_bytes
                     elif is_cleanable_outputs:
@@ -2477,9 +2490,7 @@ class StorageManager:
                     )
                     if can_clean:
                         work_dirs_reclaimable += stats.bytes - stats.handed_bytes
-                        handed_count += stats.handed_count
-                        handed_bytes += stats.handed_bytes
-                        handed_whole = handed_whole and stats.whole
+                        count_handed(task_path)
                     work_dir_items.append(
                         {
                             "id": format_work_dir_id("task", DEFAULT_PROJECT, dir_name),
@@ -2670,7 +2681,7 @@ class StorageManager:
                     "outputs_bytes": outputs_bytes,
                 },
                 # What the task agents handed over, of what may be cleaned now: no other cleaning removes it.
-                "handed": {"count": handed_count, "bytes": handed_bytes, "bytes_whole": handed_whole},
+                "handed": {"count": handed_count, "bytes": handed_bytes},
                 "settings": policy,
             }
 
@@ -3198,8 +3209,8 @@ class StorageManager:
         session_index = _SessionWorkdirIndex()
         await self._refresh_session_index(session_index)
         for scope, project, name, directory in await asyncio.to_thread(find):
-            there = await asyncio.to_thread(measure_dir, directory, math.inf, handed=handed.under(directory))
-            if not there.handed_count:
+            before, _size = await asyncio.to_thread(handed_there, directory, handed.under(directory))
+            if not before:
                 continue
             outcome, freed = await self._clean_one_work_dir(
                 scope,
@@ -3211,11 +3222,11 @@ class StorageManager:
                 session_index=session_index,
             )
             freed_total += freed
-            if outcome == "cleaned":
-                cleaned += there.handed_count
-            elif outcome not in ("in_use", "not_found"):
+            left, _size = await asyncio.to_thread(handed_there, directory, handed.under(directory))
+            cleaned += before - left
+            if outcome not in ("in_use", "not_found"):
                 # (One that is worked in is not counted among those that can be cleaned, and is no failure.)
-                skipped += there.handed_count
+                skipped += left
         return {"cleaned": cleaned, "freed_bytes": freed_total, "skipped": skipped}
 
     # -- automatic cleanup (called from SpaceKeeper.tidy) -----------------

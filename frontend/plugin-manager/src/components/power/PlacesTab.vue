@@ -491,7 +491,7 @@
           <SettingRow
             compact
             class="handed"
-            :name="`${t('power.runtime.storage.transcripts.handedTitle')} · ${formatMaybeBound(overview.handed.bytes, overview.handed.bytes_whole)}`"
+            :name="`${t('power.runtime.storage.transcripts.handedTitle')} · ${formatBytes(overview.handed.bytes)}`"
             :hint="t('power.runtime.storage.transcripts.handedHint', { count: overview.handed.count })"
             data-testid="handed-files-card"
           >
@@ -1220,7 +1220,7 @@ function askCleanHanded() {
     title: t('power.runtime.storage.confirm.handedTitle'),
     description: t('power.runtime.storage.confirm.handedText', {
       count: handed.count,
-      size: formatMaybeBound(handed.bytes, handed.bytes_whole),
+      size: formatBytes(handed.bytes),
     }),
     warnings: [t('power.runtime.storage.confirm.handedWarn')],
     items: [],
