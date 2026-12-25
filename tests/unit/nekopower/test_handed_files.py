@@ -333,6 +333,8 @@ async def test_the_same_file_from_two_places_is_had_from_the_one_that_is_there(d
     assert [each["artifact_id"] for each in await desk.listed()] == [item]
     (desk.outputs / "a.docx").unlink()
     assert (await desk.get(item, "view")).json()["kind"] == "document"
+    # The list says the same of it.
+    assert [each["exists"] for each in await desk.listed()] == [True]
     assert (await desk.client.post(f"/console/commissions/{desk.at}/artifacts/{item}/open-folder")).status_code == 200
     assert desk.shown == [desk.work.resolve()]
 

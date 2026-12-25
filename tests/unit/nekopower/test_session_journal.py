@@ -132,7 +132,7 @@ async def test_what_was_handed_over_is_read_back_by_the_ids_its_files_are_asked_
     assert set(report["artifacts"][0]) == {"id", "name", "mime", "bytes"}
 
 
-async def test_what_was_handed_over_with_each_end_can_be_had_as_long_as_its_file_is_there(hosts, tmp_path):
+async def test_what_was_handed_over_with_each_end_can_be_had_as_long_as_its_file_is_there(hosts, tmp_path, monkeypatch):
     from PIL import Image
 
     from nekopower.host.media_artifacts import acollect_media_artifacts
@@ -167,9 +167,31 @@ async def test_what_was_handed_over_with_each_end_can_be_had_as_long_as_its_file
     # What it handed over, asked for as such, is the last of it; and what never was is not made up.
     assert [item["name"] for item in (await host.commission_artifacts(commission.id))["items"]] == ["chart.png"]
     assert await host.commission_artifact_content(commission.id, "a0-0000000000000000") is None
+    # The same picture once more, from another place: it is had from where it is still.
+    (outputs / "again.png").write_bytes(drawn["map.png"])
+    made = await acollect_media_artifacts(text="", explicit_paths=[str(outputs / "again.png")], allowed_roots=[outputs])
+    await host.ledger.save_commission_full_result(commission.id, "x", artifacts=made.to_payload_list())
+    # What it handed over last has it: the ends before are not gone through for every picture.
+    with monkeypatch.context() as patched:
+        patched.setattr(host, "_handed_over_before", None)
+        assert (await host.commission_artifact_content(commission.id, shown[0]["id"]))[2] == "again.png"
+    (outputs / "again.png").unlink()
+    assert (await host.commission_artifact_content(commission.id, shown[0]["id"]))[2] == "map.png"
+    # And the list says what the link in it comes to.
+    assert [item["exists"] for item in (await host.commission_artifacts(commission.id))["items"]] == [True]
     # Another picture where the first one was: that is not what was handed over then.
     Image.new("RGB", (8, 8), "green").save(outputs / "map.png")
     assert await host.commission_artifact_content(commission.id, shown[0]["id"]) is None
+    assert [item["exists"] for item in (await host.commission_artifacts(commission.id))["items"]] == [False]
+    # However many of them are gone, the ends before are gone through once for a list.
+    made = await acollect_media_artifacts(text="", explicit_paths=[str(outputs / name) for name in drawn], allowed_roots=[outputs])
+    await host.ledger.save_commission_full_result(commission.id, "x", artifacts=made.to_payload_list())
+    for name in drawn:
+        (outputs / name).unlink()
+    asked, look = [], host._handed_over_before
+    monkeypatch.setattr(host, "_handed_over_before", lambda of: asked.append(of) or look(of))
+    assert [item["exists"] for item in (await host.commission_artifacts(commission.id))["items"]] == [False, False]
+    assert asked == [commission.id]
 
 
 async def test_the_rows_of_the_sessions_have_the_fields_of_the_fixture_and_say_how_new_they_are(hosts, tmp_path):

@@ -425,6 +425,17 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         return json({ success: true })
       }
     }
+    const asked = /^\/console\/commissions\/([^/]+)$/.exec(path)
+    if (asked && request.method === 'GET') {
+      const row = holding(asked[1])
+      return row ? json({ success: true, ...row.commission, session_id: row.id }) : refuse('no_commission', 404)
+    }
+    if (commission && commission[2] === 'events') {
+      if (!holding(commission[1])) return refuse('no_commission', 404)
+      const from = Number(url.searchParams.get('after') ?? 0)
+      const rows = [...state.journals.values()].flat().filter((each) => each.type === 'brief' && each.id.startsWith(`${commission[1]}:`)).map((each) => Number(each.id.split(':').pop()))
+      return json({ items: rows.filter((seq) => seq > from).sort((a, b) => a - b).slice(0, Number(url.searchParams.get('limit') ?? 200)).map((seq) => ({ seq, kind: 'told', ts: 0, payload: {} })), next_after: null, has_more: false })
+    }
     if (commission && commission[2] === 'plan') return json({ available: false, content: '' })
     if (commission && commission[2] === 'diff') return json({ available: false, reason: 'no_worktree_baseline', files: [] })
     if (commission && commission[2] === 'artifacts') {

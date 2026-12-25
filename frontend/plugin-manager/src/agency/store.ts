@@ -13,7 +13,7 @@ import type { Journal } from './journal/journal'
 import type { AskEvent, BriefEntry, KindAbilities, SessionRow } from './journal/types'
 import { useOutsideStore } from './outside/store'
 import { HOLD_MS } from './sessions/groups'
-import { askEphemeralCommission, consoleErrorCode, redirectCommission, takeBackCommission, tellCommission } from '@/api/console'
+import { askEphemeralCommission, consoleErrorCode, getCommissionDetail, getCommissionEvents, redirectCommission, takeBackCommission, tellCommission } from '@/api/console'
 
 const POLL_MS = 3000
 const DRAFTS_KEY = 'neko-agency-drafts'
@@ -83,6 +83,8 @@ export const useAgencyStore = defineStore('agency', () => {
   const aside = ref<Aside | null>(null)
   /** Something the user took back that could not be stopped: whoever shows what is in hand says so. */
   const unstopped = shallowRef<{ commission: string; run: number | null; failure: unknown } | null>(null)
+  /** The sessions in which something that waits for its turn is being taken back just now. */
+  const taking = shallowReactive(new Set<string>())
   /** What became of a question, as it was pushed: the last one of each session. */
   const settled = shallowReactive(new Map<string, AskEvent>())
 
@@ -426,8 +428,19 @@ export const useAgencyStore = defineStore('agency', () => {
   /**
    * The same of what waits for its turn. All that was said to the commission where it is what that was given: it is stopped then,
    * and nobody hears the rest either. Fails where its familiar may have it by now: then it stays where it is.
+   * Once at a time in a session, whichever page of it began it, and until it is read what became of it: what stands there still
+   * could be taken back twice, and would be in the input twice.
    */
   async function takeBackWaiting(session: string, entry: BriefEntry) {
+    if (taking.has(session)) return
+    taking.add(session)
+    try {
+      await takeOut(session, entry)
+    } finally {
+      void readOn(session).finally(() => taking.delete(session))
+    }
+  }
+  async function takeOut(session: string, entry: BriefEntry) {
     const commission = entry.commission
     if (!commission) return
     const words = entry.given ? journal.value?.said().filter((each) => each.commission === commission && each.turn === null) ?? [entry] : [entry]
@@ -438,24 +451,41 @@ export const useAgencyStore = defineStore('agency', () => {
       // Over before that came, it was done: there is nothing to say again.
       if (stopped !== false) back()
     } catch (failure) {
-      if (consoleErrorCode(failure) === 'stop_unclosed') {
+      const code = consoleErrorCode(failure)
+      if (code === 'stop_unclosed') {
         // Down as stopped, though something of it is still to be closed: nobody goes on with it. Where not even that was written, it goes on.
         if (standsAs(failure) === 'cancelled') back()
-      // The answer was lost: it was taken back where it is gone.
-      } else if (!refused(failure) && await isGone(session, words)) return back()
-      throw failure
+        throw failure
+      }
+      const lost = !refused(failure)
+      // That there is nothing to take back is said as well where that was done before, and the answer to that was lost.
+      if (!lost && code !== 'begun' && code !== 'no_commission') throw failure
+      const gone = await isTakenBack(commission, entry)
+      // (What is shown may be of before: it would go with the next reading, and be nowhere.)
+      if (gone === null) await readOn(session)
+      // Where nobody can say, what stands here still can be taken back once more; given back as well, there would be one more of it each
+      // time. What does not is not to be lost, and that it may go on is said.
+      const stands = journal.value?.session === session && journal.value.said().some((each) => each.id === entry.id)
+      if (gone || (gone === null && lost && !stands)) back()
+      if (!gone) throw failure
     }
-    // It is pushed that they are gone, where anything is.
-    if (!live.value) await readOn(session)
   }
-  /** Read anew, nothing of it is in what is shown any more; nor did it go to another conversation, where it goes on. */
-  async function isGone(session: string, words: readonly BriefEntry[]): Promise<boolean> {
-    const at = journal.value
-    if (at?.session !== session) return false
-    await readOn(session)
-    if ([...rows.values()].some((row) => row.id !== session && row.commission?.id === words[0]?.commission)) return false
-    const there = new Set(at.said().map((each) => each.id))
-    return !words.some((each) => there.has(each.id))
+  /**
+   * Whether nobody goes on with what was to be taken back, by what is on record of its commission. What is shown does not tell:
+   * a commission goes from one session to another, and no two things are read at the same moment. Null: that cannot be told.
+   */
+  async function isTakenBack(commission: string, entry: BriefEntry): Promise<boolean | null> {
+    try {
+      const { status } = await getCommissionDetail(commission)
+      // What it was given is taken back by stopping it, and of one that is stopped nobody hears a word.
+      if (status === 'cancelled' || entry.given) return status === 'cancelled'
+      const seq = Number(entry.id.slice(entry.id.lastIndexOf(':') + 1))
+      // The row of a word that was taken back is not among them any more.
+      const { items } = await getCommissionEvents(commission, { after: seq - 1, limit: 1 })
+      return items[0]?.seq !== seq
+    } catch (failure) {
+      return consoleErrorCode(failure) === 'no_commission' ? true : null
+    }
   }
   /** `run`: the one that began with what is taken back, where its reply told. Gone on with elsewhere since, it is another one. */
   async function callOff(session: string, commission: string, run?: number | null) {
@@ -490,7 +520,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
 
   return {
-    rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, unstopped, settled, abilitiesOf, several, handing, handingOver,
+    rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, unstopped, taking, settled, abilitiesOf, several, handing, handingOver,
     again, readOn, start, stop, show, loadSessions, loadKinds, say, takeBack, takeBackWaiting, forget, seen,
   }
 })

@@ -1,5 +1,5 @@
 <template>
-  <span class="wait">{{ word }}<button v-if="back" type="button" class="wait__back" :disabled="busy" @click="emit('back')">{{ t('composer.takeBack') }}</button></span>
+  <span class="wait">{{ word }}<button v-if="back" type="button" class="wait__back" :disabled="busy" @click="press">{{ t('composer.takeBack') }}</button></span>
 </template>
 
 <script setup lang="ts">
@@ -9,6 +9,10 @@ import { useWords } from '../words'
 defineProps<{ word: string; back: boolean; busy?: boolean }>()
 const emit = defineEmits<{ back: [] }>()
 const { t } = useWords()
+/** A double click is one: what it takes back is gone at the first, and by the second what stood above it is under the pointer. */
+function press(event: MouseEvent) {
+  if (event.detail < 2) emit('back')
+}
 </script>
 
 <style scoped>

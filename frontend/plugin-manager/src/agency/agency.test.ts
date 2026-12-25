@@ -558,6 +558,8 @@ it('what the user said to one that waits for its turn is there meanwhile', () =>
   return set({ queued: true }).then(async () => {
     expect(get(host, 'brief-queued')!.textContent).toBe('在排队放回输入框')
     get(host, 'brief-queued')!.querySelector('button')!.click()
+    // The second of a double click: by then it may be on another one.
+    get(host, 'brief-queued')!.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }))
     expect(back.mock.calls).toEqual([[expect.objectContaining({ id: 'b1' })]])
     await set({ taking: true })
     expect(get(host, 'brief-queued')!.querySelector('button')!.disabled).toBe(true)
