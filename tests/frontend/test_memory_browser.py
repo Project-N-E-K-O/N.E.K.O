@@ -16490,14 +16490,57 @@ def test_history_orbit_uses_undated_records_until_leaving_history(
 
     wave = mock_page.locator(".memory-wave")
     expect(wave).to_be_visible()
-    snapshot = wave.evaluate_handle("el => new Promise(resolve => requestAnimationFrame(() => resolve(el.toDataURL())))")
+    next_wave = "el => new Promise(resolve => requestAnimationFrame(() => resolve(el.toDataURL())))"
+    snapshot = wave.evaluate_handle(next_wave)
     mock_page.locator("#memory-tab-recent").click()
     assert mock_page.evaluate("window.lastOrbitDay") == {"inHistory": False, "day": "", "ids": []}
-    mock_page.wait_for_function("image => document.querySelector('.memory-wave').toDataURL() !== image", arg=snapshot)
+    recent = wave.evaluate_handle(next_wave)
+    assert recent.evaluate("(image, other) => image !== other", snapshot)
     mock_page.locator("#memory-tab-history").click()
     expect(_current_day(mock_page)).to_have_attribute("data-day", "")
     assert mock_page.evaluate("window.lastOrbitDay") == undated
-    mock_page.wait_for_function("image => document.querySelector('.memory-wave').toDataURL() === image", arg=snapshot)
+    assert snapshot.evaluate("(image, other) => image === other", wave.evaluate_handle(next_wave))
+
+    mock_page.locator("#memory-history-jump-btn").click()
+    mock_page.locator("#memory-history-calendar [data-date='2026-12-03']").click()
+    expect(mock_page.locator("#memory-history-note")).to_contain_text("这一天没有聊过")
+    expect(_current_day(mock_page)).to_have_count(0)
+    assert recent.evaluate("(image, other) => image === other", wave.evaluate_handle(next_wave))
+
+
+@pytest.mark.frontend
+def test_history_pending_day_after_empty_jump_never_selects_the_first_day(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    rows = _history_days(*[(f"2026-11-{day:02d}", 30) for day in range(1, 13)], ("2026-12-09", 10))
+    server = _serve_history(mock_page, {"测试猫娘": rows})
+    _open_history(mock_page, running_server)
+    expect(mock_page.locator(HISTORY_CHAPTERS)).to_have_count(10)
+    mock_page.locator("#memory-history-jump-btn").click()
+    mock_page.locator("#memory-history-calendar [data-date='2026-12-03']").click()
+    expect(mock_page.locator("#memory-history-note")).to_contain_text("这一天没有聊过")
+    expect(_current_day(mock_page)).to_have_count(0)
+
+    server["hold"] = lambda query: "cursor" in query
+    mock_page.evaluate("""() => {
+        window.orbitDays = [];
+        window.addEventListener('neko:memory-orbit-day', event => window.orbitDays.push(event.detail));
+    }""")
+    pending = "2026-11-03"
+    mock_page.locator(f"{HISTORY_DAYS}[data-day='{pending}']").click()
+    _wait_until(mock_page, lambda: server["held"])
+    expect(_current_day(mock_page)).to_have_attribute("data-day", pending)
+    events = mock_page.evaluate("window.orbitDays")
+    assert events and all(event["day"] == pending and not event["ids"] for event in events)
+
+    server["hold"] = lambda query: False
+    for route, query in server["held"]:
+        server["answer"](route, query)
+    expect(mock_page.locator(f"{HISTORY_CHAPTERS}[data-day='{pending}'] .history-head")).to_be_in_viewport()
+    expect(_current_day(mock_page)).to_have_attribute("data-day", pending)
+    assert sorted(mock_page.evaluate("window.orbitDays.at(-1).ids")) == list(range(61, 91))
 
 
 @pytest.mark.frontend

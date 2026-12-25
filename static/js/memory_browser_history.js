@@ -865,7 +865,9 @@
             onClick: function () {
                 stopJump();
                 missedDay = '';
-                paintDays();
+                // 先选中点到的日期，避免补取记录时重绘目录误选第一天并切换声纹。
+                currentDay = day;
+                paintDays({ revealCurrent: true });
                 goToDay(day, null, true);
             },
         }, [
@@ -919,6 +921,7 @@
             // 目录最底下那天还没取全：先记着要去，取全了再过去
             if (feed.pending.has(day)) {
                 feed.wanted = day;
+                spyHeld = true;
                 readOnIfNear();
             }
             return;
