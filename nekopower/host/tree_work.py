@@ -1797,7 +1797,7 @@ class TreeWork:
         if self._dones.get(commission_id) is not done:
             return True
         live = self._sessions.get(commission_id)
-        return live is not None and (not live.idle or live.sent != done.sent)
+        return live is not None and (not live.idle or live.sent != done.sent or self._more_to_say(live))
 
     async def _land_once(self, commission_id: str, done: _Done) -> str:
         """Land what a commission changed, as it stands; returns ``again`` when it went on working meanwhile.

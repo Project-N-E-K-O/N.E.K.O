@@ -1,0 +1,42 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""What a task agent reported done and that was not told as a report, put together with what it reports next."""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+def together(before: dict[str, Any] | None, now: dict[str, Any]) -> dict[str, Any]:
+    """Return a report with what was reported before it, and not told as one.
+
+    Not that a pull request be opened: more was said since, that there be
+    none maybe. Whether it is wanted, and allowed, is as the last one says.
+    Nor that it be told quietly, where it ends stuck: that was wished for
+    work that was done.
+    """
+    if before is None:
+        return now
+
+    def joined(key: str) -> str | None:
+        return "\n\n".join(text for text in (before.get(key), now.get(key)) if text) or None
+
+    return {
+        **now,
+        "summary": joined("summary"),
+        "details": joined("details"),
+        "delivery": now.get("delivery") or (before.get("delivery") if now.get("status") == "ready" else None),
+        "artifacts": list(dict.fromkeys([*(before.get("artifacts") or ()), *(now.get("artifacts") or ())])) or None,
+    }

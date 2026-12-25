@@ -293,9 +293,11 @@ def what_became_of(session: Any, event: dict[str, Any]) -> Became:
     says of each text that it took it, before its model is asked. A driver
     says so once the agent answered the turn it was in, and with a turn that
     failed, which texts were in it (``open_inputs``) and which of those the
-    agent had begun to act on (``worked_on``). An event that is not named
-    here says nothing: what a runtime tells of itself (``work``,
-    ``context``) is no sign that it took anything.
+    agent had begun to act on (``worked_on``). The end of a run that went well
+    says nothing: what it took was said before, and what came as it ended is
+    in a run that follows. Nor does an event that is not named
+    here: what a runtime tells of itself (``work``, ``context``) is no sign
+    that it took anything.
 
     What was refused is told by ``refusal_of``. Nothing is changed here.
     """
@@ -323,14 +325,10 @@ def what_became_of(session: Any, event: dict[str, Any]) -> Became:
     elif kind in _ACTS:
         became.acted = words(1)
     elif kind == "ended":
-        inputs, still_open = _whole(event.get("inputs")), named("open_inputs")
-        if event.get("reason") == "completed":
-            upto = len(sent) if inputs is None else min(inputs, len(sent))
-            became.taken = words(*(number for number in range(1, upto + 1) if number not in still_open))
-        elif event.get("reason") in ("error", "aborted"):
-            acted = named("worked_on")
+        if event.get("reason") in ("error", "aborted"):
+            still_open, acted = named("open_inputs"), named("worked_on")
             became.acted = words(*acted)
-            if inputs is None and event.get("error") != PROCESS_EXITED_ERROR:
+            if event.get("inputs") is None and event.get("error") != PROCESS_EXITED_ERROR:
                 # It says nothing of what it was given: taken to have what it was given first.
                 became.taken = words(1)
             reached = _whole(event.get("given"))

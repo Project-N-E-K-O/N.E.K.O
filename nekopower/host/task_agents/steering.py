@@ -471,23 +471,26 @@ class SteeringMixin:
             or texts.TASK_AGENT_FORK_FOUND_NOTHING,
             nonce,
         )
-        await self._moved_out_of_copy(commission.id, copy_id, main, found, noted=("back_from_copy", {"copy": copy_id, "to": main}))
+        await self._moved_to(
+            commission.id, main, found, tainted=self._holds_outside(commission.id, copy_id), taken_too=True,
+            noted=("back_from_copy", {"copy": copy_id, "to": main}),
+        )
 
-    async def _moved_out_of_copy(
-        self, commission_id: str, copy_id: str, main: str, found: str, *, noted: tuple[str, dict[str, Any]] | None = None
-    ) -> None:
-        """Give a commission back to the session a copy of which it was in, and have what it is to be told wait for that one."""
-        tainted = copy_id in self._tainted_sessions or commission_id in self._tainted_commissions
+    def _holds_outside(self, commission_id: str, session_id: str) -> bool:
+        """Whether what was read outside is known to be in a session, or with the commission in it."""
+        return session_id in self._tainted_sessions or commission_id in self._tainted_commissions
+
+    async def _moved_to(self, commission_id: str, session_id: str, first: str, *, tainted: bool, **more: Any) -> None:
+        """Give a commission to another session, and have what that one is to be told wait for it (``Ledger.to_tell_move``)."""
         await self._write_settled()
-        moved = await self._ledger.to_tell_move(commission_id, main, found, noted=noted, tainted=tainted)
+        moved = await self._ledger.to_tell_move(commission_id, session_id, first, tainted=tainted, **more)
         self._untold.forget(commission_id)
         for row in moved:
             self._untold.add(Word.of(row))
-        # The session itself's here too, now that the ledger has it so.
-        self._session_of[commission_id] = main
+        # That session's here too, now that the ledger has it so.
+        self._session_of[commission_id] = session_id
         if tainted:
-            self._mark_tainted(commission_id, session_id=main)
-
+            self._mark_tainted(commission_id, session_id=session_id)
 
     async def _take_up_again(
         self,
@@ -777,6 +780,20 @@ class SteeringMixin:
             )
         if question_id is not None and question_id != session.question_id:
             return False
+        answered: Word | None = None
+        if session.question is not None and session.asks.get("kind") in QUESTIONS_ANSWERED_IN_WORDS:
+            # On record before the tool that asked is given it, and until that has it (``_ask``): should the session go
+            # before then, it is told with the next start.
+            asked, (words, shown) = session.question_id, self._in_words(session.asks, text, selected, replied_in_chat)
+            answered = await self._put_down_answer(
+                commission_id, asked, words, raw={"text": text, "selected": selected, "replied_in_chat": replied_in_chat, "shown": shown},
+            )
+            if answered is None:
+                return False
+            if session.question is None or session.question.done() or session.question_id != asked:
+                # Its session went meanwhile.
+                return await self._answer_said(answered)
+            answered.give_to(session)
         if session.question is not None and not session.question.done():
             if session.at_answer is not None:
                 # With nothing awaited between this and the answer being
@@ -801,11 +818,25 @@ class SteeringMixin:
             # On record in the place it has had since the question was asked. (One answer: a second
             # finds that place taken.) Given to the session at once, or the moment the run that
             # asked has ended.
-            answered = await self._ledger.to_tell_answer(commission_id, session.question_id, text)
-            if answered is None:
-                return False
-            return await self._answer_said(self._untold.add(Word.of(answered)))
+            answered = await self._put_down_answer(commission_id, session.question_id, text)
+            return answered is not None and await self._answer_said(answered)
         return False
+
+    async def _put_down_answer(self, commission_id: str, question_id: str, text: str, *, raw: dict[str, Any] | None = None, **more: Any) -> Word | None:
+        """Put the user's answer on record (``Ledger.to_tell_answer``); None where the question took one already, or is gone."""
+        row = await self._ledger.to_tell_answer(commission_id, question_id, text, more={"raw": raw} if raw else None, **more)
+        return self._untold.add(Word.of(row)) if row is not None else None
+
+    @staticmethod
+    def _in_words(question: dict[str, Any], text: str, selected: Any, replied_in_chat: bool) -> tuple[str, dict[str, Any]]:
+        """Return the user's answer as a task agent is told it that asked with a tool and did not get it from that, and what a page shows of it."""
+        from nekopower.runtime.tools.host_tools import render_answers
+
+        built = build_answers(list(question.get("questions") or []), text, selected)
+        if replied_in_chat:
+            built["replied_in_chat"] = True
+        # What the user said, for the journal (the text is what its runtime is given).
+        return render_answers(built), {"resumed": True, "said": answered_words(built, text, selected)}
 
     async def _answer_said(self, answer: Word) -> bool:
         """Say the user's answer, which is on record. Returns whether it is said, or will be: not to one that was stopped this moment."""
@@ -843,26 +874,16 @@ class SteeringMixin:
         resumed_text = text
         shown: dict[str, Any] = {"resumed": True}
         if qkind == "questions":
-            from nekopower.runtime.tools.host_tools import render_answers
-
-            qs = list(question.get("questions") or [])
-            built = build_answers(qs, text, selected)
-            if replied_in_chat:
-                built["replied_in_chat"] = True
-            resumed_text = render_answers(built)
-            # What the user said, for the journal (the text is what its runtime is given).
-            shown["said"] = answered_words(built, text, selected)
-        answered = await self._ledger.to_tell_answer(
+            resumed_text, shown = self._in_words(question, text, selected, replied_in_chat)
+        answered = await self._put_down_answer(
             commission_id, str(question.get("id") or ""), resumed_text,
             # Its session not gone yet, it may be the tool that asked which takes the answer after all: as that
             # reads it, and shown as answered once it takes the commission up.
             noted=("answered", {"text": resumed_text, **shown}) if closed else None,
-            more=None if closed else {"raw": {"text": text, "selected": selected, "replied_in_chat": replied_in_chat, "shown": shown}},
+            raw=None if closed else {"text": text, "selected": selected, "replied_in_chat": replied_in_chat, "shown": shown},
         )
-        if answered is None:
-            # Another answer is taking it up again: that one is its next work.
-            return False
-        return await self._answer_said(self._untold.add(Word.of(answered)))
+        # (None: another answer is taking it up again. That one is its next work.)
+        return answered is not None and await self._answer_said(answered)
 
 
     async def redirect(

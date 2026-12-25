@@ -810,8 +810,10 @@ class ForksBesideMixin:
                 nonce,
             )
             # With whatever was said to it so far, which the session itself never saw.
+            tainted = self._holds_outside(commission_id, copy_id)
             await self._looked(
-                lambda: self._moved_out_of_copy(commission_id, copy_id, main, found), what="to give a commission back to its session",
+                lambda: self._moved_to(commission_id, main, found, tainted=tainted, taken_too=True),
+                what="to give a commission back to its session",
             )
         except Exception as exc:  # noqa: BLE001 - the commission fails with the reason
             logger.warning("handing commission %s back to its session failed: %s", commission_id, exc)

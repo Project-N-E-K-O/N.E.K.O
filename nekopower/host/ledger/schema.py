@@ -86,6 +86,9 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
     "cancelled": frozenset(),
 }
 
+# The statuses nothing leads out of: a commission that is stuck (``ENDED_STATUSES`` has that too) may be taken up again.
+FINAL_STATUSES: frozenset[str] = frozenset(status for status, onward in ALLOWED_TRANSITIONS.items() if not onward)
+
 SESSION_STATUSES: tuple[str, ...] = ("idle", "running", "waiting", "compacting", "closed", "cleared")
 # Open in a runtime, or kept for an answer: only a host process that runs
 # can have a session so. What an earlier one left so is closed on opening.

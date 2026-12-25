@@ -96,6 +96,7 @@ from nekopower.acp.standing import (
 from nekopower.runtime import protocol
 from nekopower.runtime.host import HostBridge, NoHost
 from nekopower.runtime.protocol import EventSink
+from nekopower.runtime.reported import together
 from utils.asyncio_executor import to_thread_through_cancellation
 
 if TYPE_CHECKING:
@@ -237,31 +238,8 @@ class _Given(str):
         return made
 
 
-def _together(before: dict[str, Any] | None, now: dict[str, Any]) -> dict[str, Any]:
-    """Return a report with what was reported before it, and not told as one.
-
-    Not that a pull request be opened: more was said since, that there be
-    none maybe. Whether it is wanted, and allowed, is as the last one says.
-    Nor that it be told quietly, where it ends stuck: that was wished for
-    work that was done.
-    """
-    if before is None:
-        return now
-
-    def joined(key: str) -> str | None:
-        return "\n\n".join(text for text in (before.get(key), now.get(key)) if text) or None
-
-    return {
-        **now,
-        "summary": joined("summary"),
-        "details": joined("details"),
-        "delivery": now.get("delivery") or (before.get("delivery") if now.get("status") == "ready" else None),
-        "artifacts": list(dict.fromkeys([*(before.get("artifacts") or ()), *(now.get("artifacts") or ())])) or None,
-    }
-
-
 def _untold(report: Any) -> dict[str, Any] | None:
-    """Return what is kept of a report that is told later (``_together``), as it is noted; None where there is none, or it cannot be read."""
+    """Return what is kept of a report that is told later (``together``), as it is noted; None where there is none, or it cannot be read."""
     if not isinstance(report, dict):
         return None
     texts = {key: report[key] for key in ("summary", "details", "delivery") if isinstance(report.get(key), str)}
@@ -1062,12 +1040,12 @@ class AcpRuntime:
         if status == "ready" and self._goes_on_with_more(session):
             # It has not seen yet what was said since. Told as done, its commission would be
             # over, and what it reports of the rest heard by nobody.
-            self._keep_reported(session, _together(session.reported, payload))
+            self._keep_reported(session, together(session.reported, payload))
             payload = {
                 "status": "progress", "summary": payload.get("summary"), "details": payload.get("details"), "done_so_far": True,
             }
         elif status not in ("progress", "waiting"):
-            payload = _together(session.reported, payload)
+            payload = together(session.reported, payload)
             if session.reported is not None:
                 # Kept, where it is done, till the next commission opens: the host does not take
                 # this one for over if more was said to it just then, and what is told next is all there is.
@@ -1083,6 +1061,8 @@ class AcpRuntime:
                 artifacts=payload.get("artifacts"),
                 create_pr=payload.get("create_pr") is True,
                 done_so_far=payload.get("done_so_far") is True,
+                # (Where something else waits for its turn it is not told as done, above.)
+                given=session.given,
             ),
         )
 

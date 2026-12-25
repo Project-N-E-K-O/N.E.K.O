@@ -95,17 +95,25 @@ class CallbacksMixin:
             )
             if not moved.applied or moved.commission is None:
                 raise RuntimeError(f"the commission cannot wait for the user ({moved.refusal})")
-            session.question, session.at_answer, session.question_id = future, at_answer, question["id"]
+            session.question, session.at_answer, session.question_id, session.asks = future, at_answer, question["id"], question
             if direct is None and allow_unload and question.get("kind") == "questions":
                 self._schedule_wait_unload(commission_id, session, question["id"])
             try:
                 await self._reporter.question(moved.commission, question)
                 answer = await future
                 await self._note_tool_answer(commission_id, question, answer)
+                # Whoever asked has it now. (Of a copy, what the user said there is told to the session it goes
+                # back to as it was said, ``_cb_ask_user``.)
+                has_it = [word for word in self._untold.of(commission_id) if word.kind == "answer" and word.given_to is session]
+                if session.carries_on_for is None:
+                    self._settled(has_it, "taken", session_id=session.session_id)
+                else:
+                    self._settled(has_it, "void", reason="given to the tool that asked")
+                await self._write_settled()
                 return answer
             finally:
                 self._cancel_wait_unload(commission_id)
-                session.question, session.at_answer = None, None
+                session.question, session.at_answer, session.asks = None, None, {}
                 if session.question_id == question["id"]:
                     # (Not what a report asked meanwhile, should there be one.)
                     session.question_id = ""

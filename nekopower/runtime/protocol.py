@@ -648,6 +648,9 @@ class ReportEvent(_SessionEvent):
     # Of a ``progress``: the session said it is done, and more waits for it. What it
     # asked the user before that needs no answer any more.
     done_so_far: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Up to which of the texts the session was given it knew of as it reported this. One with a higher
+    # number it has not looked at: a session that says it is done is not through with that. None says nothing.
+    given: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class UsageEvent(_SessionEvent):

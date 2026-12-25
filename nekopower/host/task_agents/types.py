@@ -409,6 +409,8 @@ class _Session:
     # ledger has of it), asked through a tool call or by a report: an
     # answer that was read against another one is not this one's.
     question_id: str = ""
+    # What a host callback asks while it waits for the answer (``question``), as the ledger has it.
+    asks: dict[str, Any] = field(default_factory=dict)
     ask_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # True after a ``waiting`` report: the answer becomes the session's next work.
     awaiting_prompt: bool = False
@@ -450,6 +452,8 @@ class _Session:
     # nothing.
     given: list[Given] = field(default_factory=list)
     held_end: dict[str, Any] | None = None
+    # What it reported done while more was to be said to it: told with how that ends (``_reported_too_soon``).
+    reported: dict[str, Any] | None = None
     # Counts what was sent to it, refused or not: every text goes under a number of its own.
     serial: int = 0
     # The word to wrap up, where the task agent that started it sent it that (``_graceful_wind_up``).

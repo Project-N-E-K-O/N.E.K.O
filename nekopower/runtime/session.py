@@ -1744,7 +1744,11 @@ class TaskAgentSession(SessionInbox):
         return True
 
     def _emit_report(self, payload: dict[str, Any]) -> None:
-        self._emit(protocol.ReportEvent(session_id=self.session_id, **payload))
+        unread = [number for number, _message in self._given]
+        if self._pending_redirect is not None:
+            unread.append(self._pending_redirect[2])
+        given = min(unread) - 1 if unread else self._inputs
+        self._emit(protocol.ReportEvent(session_id=self.session_id, given=given, **payload))
 
     def _save_todos(self) -> None:
         self._recorder.link(CustomEntry(namespace=TODO_NAMESPACE, data={"items": self.todos.items}))
@@ -6194,6 +6198,12 @@ class TaskAgentSession(SessionInbox):
                             ),
                             turns_taken=requests,
                         )
+                        continue
+                    if self.harness.has_queued_messages():
+                        # Given while the goal was looked at: read before the run ends (as above). From here to
+                        # where that is told nothing is awaited: a run that ends well leaves nothing unread.
+                        requests = 0
+                        stream = self.harness.continue_()
                         continue
                     break
                 prompt, goal_round = following

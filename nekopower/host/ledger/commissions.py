@@ -33,6 +33,7 @@ from .schema import (
     ANOTHER_RUN_REFUSAL,
     COMMISSION_OVER_REASON,
     ENDED_STATUSES,
+    FINAL_STATUSES,
     PRESET_OF_KIND,
     QUESTIONS_ANSWERED_IN_WORDS,
     SESSION_KIND_DIALOGUE,
@@ -760,7 +761,7 @@ class CommissionsMixin:
             # it is: the session may have taken it, and say so in a moment.
             # Where it did not, it is dropped as it would be made pending
             # again: ``_unfire``.)
-        if status in ("done", "cancelled"):
+        if status in FINAL_STATUSES:
             # What was said to it and it is not known to have is for nobody now. (Of one that is
             # stuck it stays: it is told once the user takes it up again.)
             self._settle_to_tell(conn, "commission_id = ?", (commission_id,), state="void", reason=COMMISSION_OVER_REASON, now=now)

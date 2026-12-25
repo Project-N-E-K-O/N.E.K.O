@@ -2636,7 +2636,7 @@ class SchedulingMixin:
         if session is not None:
             if session.handing_back is not None and session.session_id in self._tainted_sessions:
                 # Preserve commission-level taint: the session it goes back to is known to hold what came from
-                # outside only if the commission actually goes back to it (``_moved_out_of_copy``).
+                # outside only if the commission actually goes back to it (``_moved_to``).
                 self._tainted_commissions.add(commission_id)
             session.first_output.set()
             self._close_answer_receipts(session)

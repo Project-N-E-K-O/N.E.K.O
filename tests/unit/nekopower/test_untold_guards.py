@@ -35,13 +35,15 @@ from typing import Any
 import pytest
 
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
-from tests.unit.nekopower.host_fakes import scripted_runtime, scripts_by_commission, wait_until
-from tests.unit.nekopower.untold_world import ACP, BUILTIN, DSH, OUTSIDE, WORK, World, held, text_of, told_in
+from tests.unit.nekopower.host_fakes import outbox, scripted_runtime, scripts_by_commission, wait_status, wait_until
+from tests.unit.nekopower.untold_world import ACP, BUILTIN, DSH, OUTSIDE, WORK, Turn, World, held, text_of, told_in
 
 pytestmark = pytest.mark.integration_serial
 
 A, B, C = "make it blue", "keep the logo", "mind the margins"
 FOUND = "the old footer is in base.html"
+# What it reports: of what it was handed, and of what was said to it after that.
+FIXED, BLUE = "the footer is fixed", "the footer is blue now"
 
 
 def as_said(heard: list[str], *said: str) -> None:
@@ -85,6 +87,8 @@ async def test_what_is_said_to_one_that_waits_its_turn(world: World) -> None:
     commission_id = await world.dispatch()
     # The same words twice are two things said.
     await add(world, commission_id, A, A, B)
+    await world.host.brain.settle()
+    await world.read_anew()
     world.room()
     await world.status(commission_id, "done")
     as_said(world.heard(), A, A, B)
@@ -208,16 +212,83 @@ async def test_what_its_runtime_turned_away_is_said_as_it_is_taken_up_again(worl
 
 
 @runtimes()
-async def test_what_its_runtime_turned_away_is_said_before_it_is_done(world: World) -> None:
-    world.script(held())
+@pytest.mark.parametrize("reports", [False, True], ids=["its-last-words", "a-report"])
+async def test_what_its_runtime_turned_away_is_said_before_it_is_done(world: World, reports: bool) -> None:
+    """And the user is told once that it is done, with that in it; what it reported before it heard of that is told with it."""
+    if world.name == OUTSIDE and reports:
+        pytest.skip("a session the user began elsewhere is offered no tool to report with")
+    world.script(*([held("reports", says=FIXED), Turn("reports", says=BLUE)] if reports else [held()]))
     commission_id = await world.dispatch()
     await world.at_turn(1)
     refused = world.refuses_next()
     await add(world, commission_id, A)
     await wait_until(refused, what="it being turned away")
     world.let_go()
+    done = await world.status(commission_id, "done")
+    as_said(world.heard(), A)
+    if reports:
+        (told,) = [row.payload["text"] for row in await outbox(world.host, "task_result")]
+        assert told_in([told], FIXED, BLUE) == [FIXED, BLUE] and BLUE in done.result_summary
+
+
+@runtimes(BUILTIN, DSH, ACP)
+async def test_what_is_said_as_it_reports_that_it_is_done_is_in_what_the_user_is_told(world: World) -> None:
+    """In its runtime by then, and not looked at by the agent: told once, of all of it."""
+    agents = world.host.task_agents
+    acts, said = agents._on_report, []
+
+    async def told_first(session: Any, event: dict[str, Any]) -> None:
+        if not said and event.get("status") == "ready":
+            said.append(A)
+            await add(world, session.commission_id, A)
+        await acts(session, event)
+
+    world.monkeypatch.setattr(agents, "_on_report", told_first)
+    world.script(Turn("reports", says=FIXED), Turn("reports", says=BLUE))
+    commission_id = await world.dispatch()
     await world.status(commission_id, "done")
     as_said(world.heard(), A)
+    (told,) = [row.payload["text"] for row in await outbox(world.host, "task_result")]
+    assert told_in([told], FIXED, BLUE) == [FIXED, BLUE]
+
+
+@runtimes()
+@pytest.mark.parametrize("when", ["as-its-end-is-looked-at", "as-it-is-written-down"])
+async def test_what_is_said_as_it_is_put_down_as_done(world: World, when: str) -> None:
+    """Whoever said it is told that it is passed on, and then it is before the commission is done; or that it is not."""
+    agents, answers, held_up = world.host.task_agents, [], []
+    ends, writes, waits = agents._act_on_end, agents._reporter.transition, agents._landing_end_written
+
+    async def tell() -> None:
+        answers.append(await world.host.tell(commission_id, A))
+
+    async def looked_at(session: Any, event: dict[str, Any]) -> None:
+        if when == "as-its-end-is-looked-at" and not saying:
+            saying.append(asyncio.ensure_future(tell()))
+            await wait_until(lambda: answers, what="it being answered")
+        await ends(session, event)
+
+    async def written(of: str, status: str, **values: Any) -> Any:
+        if when == "as-it-is-written-down" and status == "done" and not saying:
+            saying.append(asyncio.ensure_future(tell()))
+            await wait_until(lambda: held_up, what="whoever says it being held up by that")
+        return await writes(of, status, **values)
+
+    async def waited(of: str) -> None:
+        held_up.append(of)
+        await waits(of)
+
+    saying: list[Any] = []
+    world.monkeypatch.setattr(agents, "_act_on_end", looked_at)
+    world.monkeypatch.setattr(agents._reporter, "transition", written)
+    world.monkeypatch.setattr(agents, "_landing_end_written", waited)
+    world.script(held())
+    commission_id = await world.dispatch()
+    world.let_go()
+    await world.status(commission_id, "done")
+    await asyncio.gather(*saying)
+    assert answers == [when == "as-its-end-is-looked-at"]
+    assert told_in(world.heard(), A) == ([A] if answers[0] else [])
 
 
 # -- it waits for the user ---------------------------------------------------
@@ -246,9 +317,55 @@ async def test_an_answer_to_one_whose_session_was_closed_as_it_waited(world: Wor
     await world.host.task_agents._runtime_of(session).close(session.session_id)
     await world.released()
     assert await world.host.task_agents.tell(commission_id, C, human=False)
+    await world.read_anew()
     assert await world.host.answer(commission_id, A)
     await world.status(commission_id, "done")
     as_said(world.heard(), A, C)
+
+
+@runtimes(BUILTIN)
+async def test_an_answer_the_tool_that_asked_was_given_is_not_said_again(world: World) -> None:
+    world.script("asks_with_a_tool", "fails")
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "waiting_user")
+    assert await world.host.answer(commission_id, A)
+    # One question takes one answer.
+    assert not await world.host.answer(commission_id, B)
+    await world.failed(commission_id)
+    await world.goes_on(commission_id)
+    as_said(world.heard(), "go on")
+    (model,) = world.models.values()
+    assert A in str([message for message in model.requests[-1] if message["role"] == "tool"])
+
+
+@runtimes(BUILTIN)
+@pytest.mark.parametrize("gone", ["its-session", "the-host"])
+async def test_an_answer_the_tool_that_asked_never_got_is_said(world: World, gone: str) -> None:
+    """Its session was closed to give its place back as it waited; or the host is gone with the answer in its hand."""
+    agents = world.host.task_agents
+    world.script("asks_with_a_tool")
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "waiting_user")
+    if gone == "its-session":
+        (session,) = agents._sessions.values()
+        await agents._unload_idle_waiter(commission_id, session, session.question_id)
+        await world.released()
+        assert await world.host.answer(commission_id, A)
+        await world.status(commission_id, "done")
+        as_said(world.heard(), A)
+        return
+    never = asyncio.Event()
+
+    async def cut_off(*_args: Any) -> None:
+        await never.wait()
+
+    world.monkeypatch.setattr(agents, "_note_tool_answer", cut_off)
+    assert await world.host.answer(commission_id, A)
+    await world.went_away(cleanly=False)
+    await world.open()
+    await world.status(commission_id, "failed")
+    await world.goes_on(commission_id)
+    as_said(world.heard(), A, "go on")
 
 
 @runtimes(BUILTIN, DSH, ACP, )
@@ -356,6 +473,40 @@ async def test_what_came_from_outside_is_known_for_it_where_the_turn_before_it_f
     await world.goes_on(commission_id)
     as_said(world.heard(), FOUND, "go on")
     assert await world.host.ledger.commission_is_space_tainted(commission_id)
+
+
+@runtimes(BUILTIN, DSH, ACP)
+@pytest.mark.parametrize("gone", [False, True], ids=["written-later", "host-gone"])
+async def test_what_it_has_where_that_cannot_be_written_down(world: World, gone: bool) -> None:
+    """Known for as long as the host is up, and written once it can be; said once more, and no oftener, by a host that comes after that one."""
+    agents, ledger = world.host.task_agents, world.host.ledger
+    settles, broken = ledger.to_tell_settle, [True]
+
+    async def full(settled: Any) -> None:
+        if broken:
+            raise OSError("the disk is full")
+        await settles(settled)
+
+    world.monkeypatch.setattr(ledger, "to_tell_settle", full)
+    world.script(held())
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    await add(world, commission_id, A)
+    world.let_go()
+    world.script(held(), "fails")
+    await world.at_turn(2)
+    await add(world, commission_id, B)
+    world.let_go()
+    await wait_status(world.host, commission_id, "failed", timeout=30)
+    await world.released()
+    assert agents._settles
+    if gone:
+        await world.went_away(cleanly=False)
+        await world.open()
+    else:
+        broken.clear()
+    await world.goes_on(commission_id)
+    assert told_in(world.heard(), A) == ([A, A] if gone else [A])
 
 
 # -- its session is gone, or its place is another's ---------------------------
@@ -472,13 +623,13 @@ async def test_what_is_said_as_its_leader_hands_it_over_comes_after_the_brief(le
 
 
 @leaders
-async def test_what_its_leader_had_not_taken_as_it_hands_it_over_is_said_to_the_member(led: Any) -> None:
+async def test_what_its_leader_had_not_taken_as_it_hands_it_over_is_said_to_the_member_after_the_brief(led: Any) -> None:
     await add(led.world, led.id, A, B)
     led.world.let_go()
     await led.world.status(led.id, "done")
     member = await led.world.session_of(led.id)
     assert member != led.leader
-    as_said(led.world.heard(member), A, B)
+    as_said(led.world.heard(member), BRIEF, A, B)
 
 
 EXPORT, RENAME = "add the export", "rename the chart"
@@ -572,7 +723,8 @@ async def test_what_was_said_to_a_copy_that_got_stuck_is_said_as_it_is_taken_up_
     await copied.world.released()
     await add(copied.world, copied.id, "go on")
     await copied.world.status(copied.id, "done")
-    as_said(conversation(copied.model), A, B, "go on")
+    # (Told of the copy as of any that is over, too, before the commission is opened there.)
+    as_said(conversation(copied.model)[-1:], "It is in chart.py.", A, B, "go on")
 
 
 # -- the user has it do something else instead --------------------------------
@@ -585,12 +737,14 @@ async def test_what_the_user_has_it_do_instead(world: World) -> None:
     commission_id = await world.dispatch()
     await world.at_turn(1)
     await add(world, commission_id, A)
+    await hands_back(world, commission_id, FOUND)
     assert await world.host.task_agents.redirect(commission_id, C)
     await add(world, commission_id, B)
     await world.at_turn(2)
     world.let_go()
     await world.status(commission_id, "done")
-    as_said(world.heard(), C, B)
+    # What nobody but a task agent of its said is not taken back by that.
+    as_said(world.heard(), C, FOUND, B)
     assert told_in(world.heard(), A) == []
 
 

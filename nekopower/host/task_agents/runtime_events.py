@@ -44,6 +44,7 @@ from nekopower.host.ledger import (
 )
 from nekopower.host.reports import CHANNEL_TASK_AGENT
 from nekopower.host.runtimes import ACCOUNT_REFUSALS, RuntimeUnavailable, Said
+from nekopower.runtime.reported import together
 from nekopower.runtime_drivers import AccountRefused, accounts_of
 from .types import (
     logger,
@@ -1087,6 +1088,11 @@ class RuntimeEventsMixin:
         target = _REPORT_TO_STATUS.get(status)
         if target is None:
             return
+        if session.reported is not None and session.reported["summary"] not in summary:
+            # What it reported done before, and was not told as more was to be said to it then (``_reported_too_soon``):
+            # told now, with this. (A driver puts such reports together itself where it knew of more: they are in this one.)
+            event = together(session.reported, event)
+            summary, details = str(event.get("summary") or ""), str(event.get("details") or "")
         text = f"{summary}\n{details}" if details else summary
         if session.carries_on_for is not None and (session.hand_back is not None or session.handing_back is not None):
             # A copy that called a tool which changes something, and reports
@@ -1108,14 +1114,20 @@ class RuntimeEventsMixin:
         )
         sent_before = session.sent
 
+        # What it was sent and did not know of as it said this (it was on its way, or is not read yet) is still to be
+        # done. Not by one that hands over what it has: nothing more is done there.
+        upto = event.get("given")
+        unread = isinstance(upto, int) and len(session.given) > upto and session.wind_up_left is None
+
         def told_more() -> bool:
-            return session.sent != sent_before or self._more_to_say(session)
+            return unread or session.sent != sent_before or self._more_to_say(session)
 
         pr_permit = session.pr_permit if event.get("create_pr") is True else None
         session.pr_permit = None
         await self._takes_its_question_back(session, status)
         if target == "done" and told_more():
             # It is not the last of it: what it is still to be told is said once this run is over, or was said just now.
+            self._reported_too_soon(session, event)
             return
         if target == "done" and await self._lands_first(
             session,
@@ -1129,7 +1141,7 @@ class RuntimeEventsMixin:
             # Worked on in a git worktree: what it changed is landed in its
             # project's directory first, and the commission is done then.
             return
-        await self._end(
+        ended = await self._end(
             commission_id,
             target,
             reason=f"the task agent reported {status}",
@@ -1140,6 +1152,16 @@ class RuntimeEventsMixin:
             unless=told_more if target == "done" else None,
             hold=target == "done",
         )
+        if not ended and target == "done" and told_more():
+            self._reported_too_soon(session, event)
+
+    @staticmethod
+    def _reported_too_soon(session: _Session, event: dict[str, Any]) -> None:
+        """Keep what a session reported done though more is to be said to it, for how it ends: the user is told once, of all of it."""
+        session.reported = {
+            "summary": str(event.get("summary") or ""), "details": event.get("details"),
+            "delivery": event.get("delivery"), "artifacts": event.get("artifacts"),
+        }
 
     async def _takes_its_question_back(self, session: _Session, status: str) -> None:
         """A session that stands at a question it put to the user reports its commission over: the question is taken back.
@@ -1565,9 +1587,16 @@ class RuntimeEventsMixin:
                     # seen at the outset.
                     session.held_end = event
                     return
-                # The run ended without a closing report: its last words are the result.
+                # The run ended without a closing report: its last words are the result, after what it reported
+                # done before that was not told (``_reported_too_soon``; a driver may have put them there itself).
                 text = str(event.get("text") or "")
                 artifacts = event.get("artifacts") or ()
+                delivery = event.get("delivery")
+                before = session.reported
+                if before is not None and before["summary"] not in text:
+                    text = "\n\n".join(part for part in (before["summary"], before["details"], text.strip()) if part)
+                    artifacts = tuple(dict.fromkeys([*(before["artifacts"] or ()), *artifacts]))
+                    delivery = delivery or before["delivery"]
 
                 def went_on() -> bool:
                     # (Or something is still to be said to it, turned away as the run went on or said as it
@@ -1576,7 +1605,7 @@ class RuntimeEventsMixin:
 
                 if not went_on() and await self._lands_first(
                     session, text=text, reason="the run completed", run_over=True, artifacts=artifacts,
-                    delivery=event.get("delivery"),
+                    delivery=delivery,
                 ):
                     # Worked on in a git worktree: done once what it changed is landed.
                     session.idle = True
@@ -1592,7 +1621,7 @@ class RuntimeEventsMixin:
                     text=text,
                     result_summary=self._summary(text),
                     report_artifacts=artifacts,
-                    suggested_delivery=event.get("delivery"),
+                    suggested_delivery=delivery,
                     unless=went_on,
                     hold=True,
                 )

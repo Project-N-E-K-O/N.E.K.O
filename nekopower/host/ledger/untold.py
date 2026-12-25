@@ -35,6 +35,7 @@ from typing import Any
 from nekopower.host import ledger as _ledger_facade  # noqa: F401 - what a test patches is read through it, as in the other modules
 from .schema import (
     COMMISSION_OVER_REASON,
+    FINAL_STATUSES,
     TO_TELL_KINDS,
     TO_TELL_STATES,
     ToTell,
@@ -86,7 +87,7 @@ class UntoldMixin:
 
         def work(conn: sqlite3.Connection) -> ToTell | None:
             stands = conn.execute("SELECT status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
-            if stands is None or stands["status"] in ("done", "cancelled"):
+            if stands is None or stands["status"] in FINAL_STATUSES:
                 return None
             seq = self._event(conn, commission_id, *noted) if noted is not None else None
             settled = {"state": "taken", "session_id": has_it, "settled_at": self._clock()} if has_it is not None else {}
@@ -136,32 +137,43 @@ class UntoldMixin:
         return await self.run(work)
 
     async def to_tell_move(
-        self, commission_id: str, session_id: str, found: str, *, noted: tuple[str, dict[str, Any]] | None = None, tainted: bool = False,
+        self,
+        commission_id: str,
+        session_id: str,
+        first: str,
+        *,
+        noted: tuple[str, dict[str, Any]] | None = None,
+        tainted: bool = False,
+        taken_too: bool = False,
+        **values: Any,
     ) -> list[ToTell]:
-        """Give a commission back to the session a copy of which it was carried on in, with what that one is to be told; returns that.
+        """Give a commission to another session, with what that one is to be told; returns that. ``values`` are further columns of the commission.
 
-        What came of it in the copy (``found``) first, then what the user and
-        others said to it, in the order it was said: the session heard none
-        of it, whatever the copy took. Each is a row of its own, since what is
-        said is known by its row and so by whom it was taken (``again_of``
-        names the one it says again). Not what a task agent of its handed
-        back and the copy took: that is in what the copy found.
+        Told ``first`` what it needs to know of it (what came of it in the copy it was
+        carried on in, or the brief of the leader that hands it over), then what the
+        session it was in had not taken, in the order it was said. With
+        ``taken_too``, also what the user and others said there and that one
+        took: it goes back from a copy to the session that was made of, which
+        heard none of it. (Not what a task agent of its handed back and the
+        copy took: that is in what the copy found.) Each is a row of its
+        own: what is said is known by its row, and so by whom it was
+        taken (``again_of`` names the one it says again).
         """
 
         def work(conn: sqlite3.Connection) -> list[ToTell]:
             if noted is not None:
                 self._event(conn, commission_id, *noted)
-            self._write(conn, commission_id, {"session_id": session_id})
+            self._write(conn, commission_id, {"session_id": session_id, **values})
+            also = "OR (state IN ('taken', 'acted') AND kind IN ('said', 'answer', 'redirect', 'note'))" if taken_too else ""
             said = conn.execute(
-                "SELECT * FROM to_tell WHERE commission_id = ? AND COALESCE(text, '') != '' "
-                "AND (state = 'waiting' OR (state IN ('taken', 'acted') AND kind IN ('said', 'answer', 'redirect', 'note'))) "
+                f"SELECT * FROM to_tell WHERE commission_id = ? AND COALESCE(text, '') != '' AND (state = 'waiting' {also}) "
                 "AND id NOT IN (SELECT again_of FROM to_tell WHERE commission_id = ? AND again_of IS NOT NULL) ORDER BY id",
                 (commission_id, commission_id),
             ).fetchall()
             self._settle_to_tell(
                 conn, "commission_id = ?", (commission_id,), state="void", reason="said to another session", now=self._clock(),
             )
-            moved = [self._to_tell(conn, commission_id, "host", found, tainted=tainted)]
+            moved = [self._to_tell(conn, commission_id, "host", first, tainted=tainted)]
             for row in map(_to_tell_row, said):
                 moved.append(self._to_tell(
                     conn, commission_id, row.kind, row.text, tainted=row.tainted, more=row.more, question_id=row.question_id,
@@ -210,19 +222,21 @@ class UntoldMixin:
 
         That ledger did not keep whether the task agent had what the user
         said. Where the commission was opened in the session it is in, it is
-        taken to have it: said again, it would be there twice. Where it never
-        was, that session has nothing of it, and it waits to be said. Only
-        for what has no row: a ledger that went back to an earlier build has
-        some, and this is done again for what was said there.
+        taken to have it: said again, it would be there twice. Not what was
+        said after the last sign of a run there: nothing took that. Where it
+        never was opened, that session has nothing of it, and it waits to be
+        said. Only for what has no row: a ledger that went back to an earlier
+        build has some, and this is done again for what was said there.
         """
         now = self._clock()
+        over, signs = sorted(FINAL_STATUSES), ("opened", "usage", "text", "thinking", "tool_start", "tool_end", "report", "ended")
         # Over, by a build that knew nothing of these rows.
         self._settle_to_tell(
-            conn, "commission_id IN (SELECT id FROM commissions WHERE status IN ('done', 'cancelled'))", (),
+            conn, f"commission_id IN (SELECT id FROM commissions WHERE status IN ({', '.join('?' for _ in over)}))", tuple(over),
             state="void", reason=COMMISSION_OVER_REASON, now=now,
         )
         for commission in conn.execute(
-            "SELECT id, session_id FROM commissions WHERE route = 'task_agent' AND status NOT IN ('done', 'cancelled')"
+            f"SELECT id, session_id FROM commissions WHERE route = 'task_agent' AND status NOT IN ({', '.join('?' for _ in over)})", over
         ).fetchall():
             said = conn.execute(
                 "SELECT seq, ts, type, payload FROM events WHERE commission_id = ? AND type IN ('told', 'answered') "
@@ -236,11 +250,15 @@ class UntoldMixin:
                 f"WHERE events.commission_id = ? AND events.type = 'opened' AND {_OPENED_IN} = ? LIMIT 1",
                 (commission["id"], commission["session_id"]),
             ).fetchone()
+            last = conn.execute(
+                f"SELECT MAX(seq) AS seq FROM events WHERE commission_id = ? AND type IN ({', '.join('?' for _ in signs)})",
+                (commission["id"], *signs),
+            ).fetchone()["seq"] or 0
             for event in said:
                 payload = _load(event["payload"])
                 text = str(payload.get("text") or "")
                 if not text.strip():
                     continue
                 kind = "answer" if event["type"] == "answered" else "note" if payload.get("human") is False else "said"
-                has_it = {"state": "taken", "session_id": commission["session_id"], "settled_at": now} if opened else {}
+                has_it = {"state": "taken", "session_id": commission["session_id"], "settled_at": now} if opened and event["seq"] < last else {}
                 self._to_tell(conn, commission["id"], kind, text, event_seq=event["seq"], created_at=event["ts"], **has_it)

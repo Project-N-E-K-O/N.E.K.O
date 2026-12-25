@@ -47,21 +47,28 @@ HAND_OVER = {"description": "fixes the pages", "brief": "Fix the footer only.", 
 
 
 class Turn(str):
-    """What the agent does with what it is told next: ``works``, ``fails``, ``acts`` (and then fails), ``asks``, ``asks_and_fails``, ``hands_over``.
+    """What the agent does with what it is told next.
+
+    ``works``, ``reports`` (that it is done: ``says``), ``fails``, ``acts`` (and then fails), ``asks``,
+    ``asks_with_a_tool`` (built in alone), ``asks_and_fails``, ``hands_over``.
 
     ``held``: only once the test lets it go on (``World.let_go``); one that asks and fails asks before that.
     """
 
     held: bool
+    says: str
 
-    def __new__(cls, does: str, *, held: bool = False) -> "Turn":
+    def __new__(cls, does: str, *, held: bool = False, says: str = "") -> "Turn":
         made = super().__new__(cls, does)
-        made.held = held
+        made.held, made.says = held, says
         return made
 
 
-def held(does: str = "works") -> Turn:
-    return Turn(does, held=True)
+def held(does: str = "works", **more: str) -> Turn:
+    return Turn(does, held=True, **more)
+
+
+QUESTIONS = {"questions": [{"id": "colour", "question": "Which colour?", "options": [{"label": "Red"}, {"label": "Green"}]}]}
 
 
 class Model(ScriptedLLM):
@@ -81,6 +88,12 @@ class Model(ScriptedLLM):
             raise RuntimeError("the model went away")
         if turn == "asks":
             yield call("report", {"status": "waiting", "summary": "Which colour?"}, f"call-{len(self.requests)}")
+            yield finish("tool_calls")
+        elif turn == "reports":
+            yield call("report", {"status": "ready", "summary": turn.says}, f"call-{len(self.requests)}")
+            yield finish("tool_calls")
+        elif turn == "asks_with_a_tool":
+            yield call("ask_user_question", QUESTIONS, f"call-{len(self.requests)}")
             yield finish("tool_calls")
         elif turn == "hands_over":
             yield call("hand_over", HAND_OVER, f"call-{len(self.requests)}")
@@ -201,6 +214,8 @@ class World:
             steps.append("fail out of sorts")
         if turn == "asks":
             steps.append(asks)
+        if turn == "reports":
+            steps.append(f"host report {json.dumps({'status': 'ready', 'summary': turn.says})}")
         if turn == "hands_over":
             steps.append(f"host hand_over {json.dumps(HAND_OVER)}")
         return steps
@@ -337,7 +352,8 @@ class World:
         for commission in await self.host.ledger.select():
             kept = [(word.id, word.kind, word.text, word.tainted) for word in agents._untold.of(commission.id)]
             rows = await self.host.ledger.to_tell_waiting(commission.id)
-            assert kept == [(row.id, row.kind, row.text, row.tainted) for row in rows], commission.status
+            # (The place an answer is to have among them says nothing yet.)
+            assert kept == [(row.id, row.kind, row.text, row.tainted) for row in rows if row.text is not None], commission.status
 
     async def released(self) -> None:
         """Every session is gone from its runtime, and what its end left to be done is through."""
