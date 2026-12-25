@@ -107,10 +107,11 @@ async def add(world: World, commission_id: str, *said: str) -> None:
 async def test_what_is_said_to_one_that_waits_its_turn(world: World) -> None:
     world.full()
     commission_id = await world.dispatch()
-    await add(world, commission_id, A, B, A)
+    # The same words twice are two things said.
+    await add(world, commission_id, A, A, B)
     world.room()
     await world.status(commission_id, "done")
-    as_said(world.heard(), A, B, A)
+    as_said(world.heard(), A, A, B)
 
 
 @runtimes()
@@ -181,6 +182,22 @@ async def test_what_is_said_as_its_failure_is_written_down(world: World) -> None
     await world.failed(commission_id)
     await world.goes_on(commission_id)
     as_said(world.heard(), A, "go on")
+
+
+@runtimes()
+async def test_what_it_took_in_an_earlier_turn_is_not_said_again(world: World) -> None:
+    world.script(held())
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    await add(world, commission_id, A)
+    world.let_go()
+    world.script(held(), "fails")
+    await world.at_turn(2)
+    await add(world, commission_id, B)
+    world.let_go()
+    await world.failed(commission_id)
+    await world.goes_on(commission_id)
+    as_said(world.heard(), A, B, "go on")
 
 
 @runtimes(DSH, ACP)
@@ -547,14 +564,14 @@ async def copied(request: Any, tmp_path: Path, monkeypatch: Any) -> Any:
 
 
 async def test_what_was_said_to_a_copy_is_said_to_the_session_it_comes_back_to(copied: Any) -> None:
-    await add(copied.world, copied.id, A, B, A)
+    await add(copied.world, copied.id, A, A, B)
     copied.hands_back()
     await copied.world.status(copied.id, "queued")
     await add(copied.world, copied.id, C)
     copied.frees()
     await copied.world.status(copied.id, "done")
     # After what the copy found, in the order it was said.
-    as_said(conversation(copied.model), "It is in chart.py.", A, B, A, C)
+    as_said(conversation(copied.model), "It is in chart.py.", A, A, B, C)
 
 
 @lost(6, "handed back by a task agent and not taken by the copy as that hands the commission back")
