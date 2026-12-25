@@ -173,6 +173,21 @@ def test_the_tool_that_asked_has_the_answer_once_that_very_call_is_over_and_by_n
     assert not has_it({"type": "tool_end"})
 
 
+@pytest.mark.parametrize(("text", "before"), [("how it ended", ""), ("", "done before"), ("how it ended", "done before"),
+                                              ("ended " * 300, "done"), ("ended", "done " * 300), ("ended " * 300, "done " * 300)])
+def test_both_what_was_done_before_and_how_it_ended_have_their_room(text: str, before: str):
+    from nekopower.runtime.reported import within
+    from utils.tokenize import count_tokens, truncate_to_tokens
+
+    told = within(60, text, before)
+    assert count_tokens(told) <= 61 and all(part.split()[0] in told for part in (text, before) if part)
+    if not before:
+        # Nothing else is there: as it ever was.
+        assert told == truncate_to_tokens(text, 60)
+    if text and before:
+        assert told.index(before.split()[0]) < told.index(text.split()[0])
+
+
 def _calls(*names: str) -> set[tuple[str, str, str]]:
     """Where these are called in all that runs in the host's process or beside it: the call, the file, and the function it is in."""
     root, found = Path(nekopower.__file__).parent.parent, set()

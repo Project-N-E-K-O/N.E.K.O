@@ -45,7 +45,7 @@ from nekopower.host.ledger import (
 )
 from nekopower.host.reports import CHANNEL_TASK_AGENT
 from nekopower.host.runtimes import ACCOUNT_REFUSALS, RuntimeUnavailable, Said
-from nekopower.runtime.reported import after, together
+from nekopower.runtime.reported import after, together, within
 from nekopower.runtime_drivers import AccountRefused, accounts_of
 from .types import (
     logger,
@@ -1051,11 +1051,10 @@ class RuntimeEventsMixin:
             session.started_on = ident
             logger.warning("noting the model a session was started on failed", exc_info=True)
 
-    def _summary(self, text: str) -> str:
+    def _summary(self, text: str, before: str = "") -> str:
         from config.nekopower_settings import TASK_AGENT_RESULT_SUMMARY_MAX_TOKENS
-        from utils.tokenize import truncate_to_tokens
 
-        return truncate_to_tokens(text, TASK_AGENT_RESULT_SUMMARY_MAX_TOKENS)
+        return within(TASK_AGENT_RESULT_SUMMARY_MAX_TOKENS, text, before)
 
     def _push_milestone(self, session: _Session, summary: str) -> None:
         """Tell the HUD the milestone a task agent reported while it goes on working.
@@ -2433,16 +2432,14 @@ class RuntimeEventsMixin:
             return False
         if unless is not None and unless():
             return False
-        kept = self._reported_before(commission)
+        kept, said, before = self._reported_before(commission), text, ""
         if kept is not None and target != "cancelled":
             told, before = after(kept, text, artifacts=report_artifacts, delivery=suggested_delivery), after(kept, "")["text"]
+            values["result_summary"] = self._summary(text, before)
             text, report_artifacts = told["text"], told["artifacts"]
-            values["result_summary"] = self._summary(text)
             if target == "done":
                 # (Not one that is stuck: that it be told quietly was wished for work that was done.)
                 suggested_delivery = told["delivery"]
-            if shown is not None:
-                shown = after(kept, shown)["text"]
             if ui_notice is not None and before:
                 prefix = "\n\n".join(part for part in (before, ui_notice.get("prefix_text")) if part)
                 ui_notice = {**ui_notice, "prefix_text": prefix, "joiner": "\n\n"}
@@ -2497,11 +2494,12 @@ class RuntimeEventsMixin:
                 commission,
                 channel=CHANNEL_TASK_AGENT,
                 success=target == "done",
-                summary=text,
+                summary=said,
+                before=before,
                 shown=shown,
                 ui_notice=ui_notice,
-                detail=text,
-                error_message=text if target == "failed" else "",
+                detail=said,
+                error_message=said if target == "failed" else "",
                 status=_STATUS_TO_REPORT.get(target, target),
                 source_kind="task_agent",
                 source_name=commission.title,

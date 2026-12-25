@@ -471,6 +471,33 @@ async def test_what_it_reported_done_is_told_where_the_host_ends_it_but_not_wher
 
 
 @runtimes(BUILTIN)
+async def test_why_it_stopped_is_told_however_much_it_reported_before(world: World) -> None:
+    """What was done and why it stopped are both in each thing that is made of it, and none is longer than it may be."""
+    from config import TASK_LARGE_DETAIL_MAX_TOKENS, TASK_SUMMARY_MAX_TOKENS
+    from config.nekopower_settings import TASK_AGENT_RESULT_SUMMARY_MAX_TOKENS, TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
+    from utils.tokenize import count_tokens
+
+    agents = world.host.task_agents
+    world.script(held())
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    session = agents._sessions[commission_id]
+    much = " ".join(f"page {number} is done" for number in range(TASK_AGENT_RESULT_SUMMARY_MAX_TOKENS))
+    await agents._reported_too_soon(session, {"status": "ready", "summary": FIXED, "details": much})
+    await agents.interrupt(commission_id, "its runtime is started again")
+    (row,) = await outbox(world.host, "task_result")
+    told, summary = row.payload, (await world.host.ledger.get(commission_id)).result_summary
+    for part, limit in (
+        (told["summary"], TASK_SUMMARY_MAX_TOKENS), (told["text"], TASK_SUMMARY_MAX_TOKENS), (told["detail"], TASK_LARGE_DETAIL_MAX_TOKENS),
+        (told["spoken_brief"], TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS), (summary, TASK_AGENT_RESULT_SUMMARY_MAX_TOKENS),
+    ):
+        # (Said once, and last: why it stopped begins a paragraph of its own.)
+        done, why = part.split("\n\n", 1)
+        assert done.startswith(FIXED) and "page 0 is done" in done and "page" not in why and len(why) > 40
+        assert count_tokens(part) <= limit + 1
+
+
+@runtimes(BUILTIN)
 async def test_whoever_waits_to_hear_of_a_turn_is_told_what_it_reported_before_it_ended_with_nothing_said(world: World) -> None:
     from nekopower.host.task_agents.untold import Given
     from nekopower.host.tree_work import _Done

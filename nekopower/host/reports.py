@@ -565,12 +565,15 @@ class Reporter:
         has_diff: bool = False,
         has_plan: bool = False,
         landed_files_count: int = 0,
+        before: str = "",
     ) -> tuple[str, dict[str, Any]] | None:
         """Build the ``(kind, payload)`` row that reports how a commission ended.
 
         Stores nothing. Returns None for a silent commission and for one
         started by another task agent, which are not reported to her.
         ``shown`` is what the HUD shows, when that is not ``summary``.
+        ``before`` is what its task agent reported done before that and nobody
+        was told: ahead of each of these, within the room each has (``within``).
         ``ui_notice``, when given, carries structured frontend i18n keys so the
         HUD renders the notice in the active UI language while keeping ``text``
         as fallback.
@@ -592,6 +595,7 @@ class Reporter:
             build_spoken_brief,
             extract_outcome_brief,
         )
+        from nekopower.runtime.reported import within
         from utils.tokenize import truncate_to_tokens
 
         raw_summary = str(summary or "")
@@ -607,9 +611,9 @@ class Reporter:
                 max_tokens=TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
             )
         elif channel == "task_agent":
-            resolved_spoken_brief = build_spoken_brief(
-                raw_summary,
-                max_tokens=TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
+            resolved_spoken_brief = within(
+                TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
+                *(build_spoken_brief(part, max_tokens=TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS) for part in (raw_summary, before)),
             )
         resolved_outcome_brief = extract_outcome_brief(
             outcome_brief if outcome_brief is not None else (raw_shown or raw_summary or raw_error),
@@ -626,7 +630,7 @@ class Reporter:
             )
         )
 
-        summary = truncate_to_tokens(raw_summary, TASK_SUMMARY_MAX_TOKENS)
+        summary = within(TASK_SUMMARY_MAX_TOKENS, raw_summary, before)
         payload: dict[str, Any] = {
             "lanlan_name": commission.lanlan_name,
             "task_id": commission.id,
@@ -634,9 +638,9 @@ class Reporter:
             "status": status,
             "success": success,
             # The HUD uses the summary when no separate display text was supplied.
-            "text": truncate_to_tokens(raw_shown, TASK_SUMMARY_MAX_TOKENS) if raw_shown else summary,
+            "text": within(TASK_SUMMARY_MAX_TOKENS, raw_shown, before) if raw_shown else summary,
             "summary": summary,
-            "detail": truncate_to_tokens(detail, TASK_LARGE_DETAIL_MAX_TOKENS) if detail else "",
+            "detail": within(TASK_LARGE_DETAIL_MAX_TOKENS, detail, before) if detail or before else "",
             "outcome_brief": resolved_outcome_brief,
             "commission_ref": resolved_ref,
             "error_message": truncate_to_tokens(raw_error, TASK_ERROR_MAX_TOKENS) if raw_error else "",

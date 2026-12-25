@@ -61,3 +61,21 @@ def after(before: dict[str, Any] | None, text: str, *, artifacts: Iterable[str] 
         "artifacts": list(dict.fromkeys([*(before.get("artifacts") or ()), *artifacts])),
         "delivery": delivery or before.get("delivery"),
     }
+
+
+def within(limit: int, text: str, before: str = "") -> str:
+    """Return ``text`` cut to so many tokens, with what was reported ``before`` that ahead of it, where there was anything.
+
+    Both are in it, however long either is: how it ended is not what gives
+    way to what was done before, nor the other way round. What was before
+    has a third of the room, and what the other leaves.
+    """
+    from utils.tokenize import count_tokens, truncate_to_tokens
+
+    if not before.strip():
+        return truncate_to_tokens(text, limit)
+    if not text.strip():
+        return truncate_to_tokens(before, limit)
+    room = max(0, limit - count_tokens("\n\n"))
+    last = truncate_to_tokens(text, room - min(count_tokens(before), room // 3))
+    return f"{truncate_to_tokens(before, max(0, room - count_tokens(last)))}\n\n{last}"

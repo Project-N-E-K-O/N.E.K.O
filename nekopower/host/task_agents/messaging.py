@@ -444,7 +444,7 @@ class MessagingMixin:
             # (After what it reported before that and nobody was told, as the user is.)
             landing = self._dones.get(commission_id)
             if landing is not None:
-                said = self._summary(after(self._reported.get(commission_id), landing.text)["text"])
+                said = self._summary(landing.text, after(self._reported.get(commission_id), "")["text"])
 
         def told(commission: Commission | None) -> tuple[str, str]:
             # ``as_told``: what was kept of a run that is over, for a text
