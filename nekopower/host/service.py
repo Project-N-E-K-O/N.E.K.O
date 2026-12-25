@@ -1838,6 +1838,22 @@ class NekoPowerHost:
             return [dict(item) for item in archive.artifacts if isinstance(item, dict)]
         return await self.ledger.get_commission_outbox_artifacts(commission_id)
 
+    async def _handed_over_before(self, commission_id: str, artifact_id: str) -> dict[str, Any] | None:
+        """Return what a commission handed over by that id with an end of its that is not its last one, as it was put on record then."""
+
+        def work(conn: Any) -> dict[str, Any] | None:
+            for (made,) in conn.execute(
+                "SELECT json_extract(payload, '$._made') FROM events WHERE commission_id = ? AND type = 'status' "
+                "AND json_valid(payload) AND json_extract(payload, '$._made') IS NOT NULL ORDER BY seq DESC",
+                (commission_id,),
+            ):
+                for at, item in enumerate(json.loads(made)):
+                    if isinstance(item, dict) and self._artifact_id_for(at, item) == artifact_id:
+                        return item
+            return None
+
+        return await self.ledger.run(work)
+
     def _commission_artifact_roots_sync(self, commission: Commission, session: Any | None) -> list[Path]:
         """Build explicit approved filesystem roots for reading a commission's media artifacts."""
         roots: list[Path] = []
@@ -2163,6 +2179,9 @@ class NekoPowerHost:
             if self._artifact_id_for(idx, entry) == artifact_id:
                 matched = entry
                 break
+        else:
+            # The journal shows it with the end it came with, whatever was handed over since.
+            matched = await self._handed_over_before(commission_id, artifact_id)
         if matched is None:
             return None
         session = await self.ledger.get_session(commission.session_id) if commission.session_id else None

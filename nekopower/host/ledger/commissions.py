@@ -726,8 +726,8 @@ class CommissionsMixin:
             self._moved_to_session(conn, commission_id, current.session_id, str(changes["session_id"]))
         moved: dict[str, Any] = {"from": current.status, "to": status, "reason": reason}
         if made:
-            # What it handed over with this end: its archive has only what it handed over last. (Never where that is.)
-            moved["_made"] = [{key: item.get(key) for key in ("filename", "mime", "size_bytes", "sha256")} for item in made]
+            # What it handed over with this end, as its archive has it: that keeps only what it handed over last.
+            moved["_made"] = [dict(item) for item in made if isinstance(item, dict)]
         # The question it waits on: the one given with the move, or else the
         # one it has (written before, with ``update``).
         asked = changes["pending_question"] if "pending_question" in changes else current.pending_question
@@ -898,8 +898,9 @@ class CommissionsMixin:
 
         ``archive_full_result`` and ``archive_artifacts``, when given, are
         written into ``commission_archives`` in the same transaction as an
-        accepted move and skipped if the move is refused. What the latter
-        were is kept with the move as well, for the journal.
+        accepted move and skipped if the move is refused. The latter are
+        kept with the move as well: the journal shows them with that end,
+        and they can be had after another end handed over something else.
         """
         reports = [(kind, dict(payload)) for kind, payload in outbox]
         sources = None if only_from is None else frozenset(only_from)

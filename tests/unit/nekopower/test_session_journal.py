@@ -127,9 +127,45 @@ async def test_what_was_handed_over_is_read_back_by_the_ids_its_files_are_asked_
         (item["artifact_id"], item["name"], item["mime"], item["size_bytes"]) for item in listed
     ]
     assert len(listed) == 1
-    # Nobody else is told, and where the file is not even the journal's rows say.
+    # Nobody else is told, and a page is not told where the file is.
     assert all("_made" not in event.payload for event in await host.ledger.events(commission.id))
-    assert not await host.ledger.run(lambda conn: conn.execute("SELECT 1 FROM events WHERE instr(payload, 'map.png') AND instr(payload, '\"path\"')").fetchone())
+    assert set(report["artifacts"][0]) == {"id", "name", "mime", "bytes"}
+
+
+async def test_what_was_handed_over_with_each_end_can_be_had_as_long_as_its_file_is_there(hosts, tmp_path):
+    from PIL import Image
+
+    from nekopower.host.media_artifacts import acollect_media_artifacts
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    commission, _created = await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", route="task_agent", session_id=sid)
+    outputs = Path(host.task_agents.session_dir_of(await host.ledger.get_session(sid))) / "outputs"
+    outputs.mkdir(parents=True, exist_ok=True)
+    # As it is noted when its task agent is started.
+    await host.ledger.update(commission.id, session_dir=str(outputs.parent))
+    drawn: dict[str, bytes] = {}
+    for name, became, color in (("map.png", "blocked", "red"), ("chart.png", "done", "blue")):
+        Image.new("RGB", (8, 8), color).save(outputs / name)
+        drawn[name] = (outputs / name).read_bytes()
+        made = await acollect_media_artifacts(text="", explicit_paths=[str(outputs / name)], allowed_roots=[outputs])
+        await host.ledger.transition(commission.id, "working")
+        await host.ledger.append_event(commission.id, "turn_start", {})
+        await host.ledger.append_event(commission.id, "report", {"status": "blocked" if became == "blocked" else "ready", "summary": name})
+        await host.ledger.append_event(commission.id, "ended", {"reason": "done"})
+        await host.ledger.transition(commission.id, became, archive_artifacts=made.to_payload_list())
+    page = (await host.journal.page(sid, before=None, limit=80))["entries"]
+    shown = [item for entry in page if entry["type"] == "report" for item in entry["artifacts"]]
+    assert [item["name"] for item in shown] == ["map.png", "chart.png"]
+    for item in shown:
+        found = await host.commission_artifact_content(commission.id, item["id"])
+        assert found is not None and (found[0], found[1], found[2]) == (drawn[item["name"]], "image/png", item["name"]), item["name"]
+    # What it handed over, asked for as such, is the last of it; and what never was is not made up.
+    assert [item["name"] for item in (await host.commission_artifacts(commission.id))["items"]] == ["chart.png"]
+    assert await host.commission_artifact_content(commission.id, "a0-0000000000000000") is None
+    # Another picture where the first one was: that is not what was handed over then.
+    Image.new("RGB", (8, 8), "green").save(outputs / "map.png")
+    assert await host.commission_artifact_content(commission.id, shown[0]["id"]) is None
 
 
 async def test_the_rows_of_the_sessions_have_the_fields_of_the_fixture_and_say_how_new_they_are(hosts, tmp_path):
