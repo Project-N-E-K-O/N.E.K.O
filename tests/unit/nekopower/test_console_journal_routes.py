@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -1064,6 +1065,16 @@ async def test_what_happens_as_what_it_is_taken_up_again_for_is_taken_back(agenc
     (word,) = [entry for entry in await _briefs(client, sid) if entry["turn"] is None]
     seq = int(word["id"].rpartition(":")[2])
 
+    async def woken() -> None:
+        # As one that is due is handed to what waits for a place (``_hand_over``).
+        wake, _refusal = await host.ledger.wake_add(
+            session_id=sid, commission_id=next(iter(agents._sessions)), note="the time has come", due_at=time.time() + 3600, pending_max=9, daily_max=9,
+        )
+        agents._untold.woken(cid, "the time has come", await host.ledger.wakes_fire([wake.id], into=cid))
+
+    async def pending() -> list[str]:
+        return [wake.note for wake in await host.ledger.wakes_pending(session_id=sid)]
+
     async def writing(*args: Any, **more: Any) -> Any:
         assert list(agents._queue) == [cid]
         if meanwhile == "said-before":
@@ -1076,14 +1087,14 @@ async def test_what_happens_as_what_it_is_taken_up_again_for_is_taken_back(agenc
             gate.set()
             await wait_until(lambda: not agents.running, what="the other being done")
         elif meanwhile == "woken-late":
-            agents._untold.woken(cid, "the time has come", [99])
+            await woken()
         return await writes(*args, **more)
 
     monkeypatch.setattr(host.ledger, "take_back_going_on", writing)
     llm.turns.extend([[say("ok"), finish()], [say("ok"), finish()]])
     if meanwhile == "woken":
         # What a wake request brought goes along with it: there is that to go on with.
-        agents._untold.woken(cid, "the time has come", [99])
+        await woken()
     if meanwhile == "not-written":
         with pytest.raises(OSError):
             await host.take_back(cid, seq)
@@ -1095,7 +1106,16 @@ async def test_what_happens_as_what_it_is_taken_up_again_for_is_taken_back(agenc
         assert cid not in agents._queue and (await host.ledger.get(cid)).status == ("cancelled" if meanwhile == "stopped" else "failed")
         assert not any("try the other scales" in str(request) for request in llm.requests) and untold(host, cid) == []
         if meanwhile != "stopped":
-            assert await _as_it_stands(client, host, sid, cid) == before
+            entries, *stands = await _as_it_stands(client, host, sid, cid)
+            # (That it was handed something is told as it is of any other that something was handed to.)
+            assert ([entry for entry in entries if entry.get("code") != "woken"], *stands) == before
+        if meanwhile == "woken-late":
+            # Too late to go along with it: it is for whatever the session is at next, as one that is due right after is.
+            for _ in range(200):
+                if await pending():
+                    break
+                await asyncio.sleep(0.01)
+            assert await pending() == ["the time has come"]
         return
     assert list(agents._queue) == [cid]
     gate.set()
@@ -1104,7 +1124,39 @@ async def test_what_happens_as_what_it_is_taken_up_again_for_is_taken_back(agenc
     left = {"not-written": "try the other scales", "woken": "the time has come"}.get(meanwhile, "and the small ones")
     assert heard.count(left) == 1 and (meanwhile == "not-written" or "try the other scales" not in heard)
     # Gone on with, and not told once more what it is.
-    assert heard.count(f"Commission {cid}") == 1
+    assert heard.count(f"Commission {cid}") == 1 and await pending() == []
+
+
+async def test_nothing_of_its_session_goes_ahead_of_one_whose_sentence_is_being_taken_back(agency, monkeypatch):
+    """It may keep its turn: what could not be written is still to be said."""
+    client, host, llm, sid, cid, gate, _before = await _taken_up_again(agency, monkeypatch, "try the other scales")
+    agents, other = host.task_agents, next(iter(host.task_agents._sessions))
+    seq = int(next(entry for entry in await _briefs(client, sid) if entry["turn"] is None)["id"].rpartition(":")[2])
+    # As a time that is set for a session files one (``_run_cron_job``).
+    filed, _made = await host.ledger.create(
+        lanlan_name="Neko", title="the pans", dispatch_text="weigh the pans", source="cron", route="task_agent", session_id=sid,
+    )
+    behind = filed.id
+    assert await agents.submit(filed)
+    await wait_until(lambda: list(agents._queue) == [cid, behind], what="both waiting for a place")
+    asked = len(llm.requests)
+    llm.turns.extend([[say("ok"), finish()], [say("ok"), finish()]])
+
+    async def writing(*_args: Any, **_more: Any) -> Any:
+        gate.set()
+        await wait_status(host, other, "done")
+        await wait_until(lambda: other not in agents._sessions, what="the place being free")
+        await asyncio.sleep(0.1)
+        assert list(agents._queue) == [cid, behind] and not agents._sessions
+        raise OSError("disk full")
+
+    monkeypatch.setattr(host.ledger, "take_back_going_on", writing)
+    with pytest.raises(OSError):
+        await host.take_back(cid, seq)
+    await wait_status(host, cid, "done")
+    await wait_status(host, behind, "done")
+    first, second = (str(request) for request in llm.requests[asked:])
+    assert "try the other scales" in first and "weigh the pans" not in first and "weigh the pans" in second
 
 
 async def test_what_is_said_right_after_what_it_is_taken_up_again_for_was_taken_back_takes_it_up_anew(agency, monkeypatch):
@@ -1120,7 +1172,7 @@ async def test_what_is_said_right_after_what_it_is_taken_up_again_for_was_taken_
     async def held(work: Any, **more: Any) -> Any:
         def on_its_thread(conn: Any) -> Any:
             begun.set()
-            going_on.wait(10)
+            assert going_on.wait(10), "it was to be written once more had been said"
             return work(conn)
 
         monkeypatch.setattr(host.ledger, "run", plain)
