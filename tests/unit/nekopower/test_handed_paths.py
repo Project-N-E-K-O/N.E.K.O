@@ -433,12 +433,35 @@ def test_a_file_of_the_users_is_not_taken_for_one_of_the_hosts_that_is_called_th
     assert set(record.under(Path("/home/me/p/work"))) == {("report.pdf",)}
 
 
-def test_what_goes_lies_in_the_data_folder_itself_where_it_is_or_was():
+def test_what_goes_lies_at_the_very_path_on_record():
     place = "task_agents/projects/p/sessions/s1/outputs"
     made_alike = [f"/home/me/{place}/a.pdf", f"/data/old/task_agents/projects/p/sessions/s2/work/{place}/b.pdf"]
-    record = HandedPaths([*made_alike, f"/data/old/{place}/c.pdf", str(NEW / place / "d.pdf")], ["/data/old/task_agents/projects/q/sessions/s9"])
+    # (The data folder was set to a new place, and the old one is left where it was.)
+    record = HandedPaths([*made_alike, f"/data/old/{place}/c.pdf", str(NEW / place / "d.pdf")])
     assert set(record.under(NEW / place)) == {("a.pdf",), ("b.pdf",), ("c.pdf",), ("d.pdf",)}
-    assert set(record.surely_under(NEW / place)) == {("c.pdf",), ("d.pdf",)}
+    assert set(record.surely_under(NEW / place)) == {("d.pdf",)}
+    assert set(record.surely_under(Path("/data/old") / place)) == {("c.pdf",)}
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="the two names are one directory there")
+def test_a_directory_that_is_called_the_same_in_other_signs_is_another():
+    ours, other = (NEW / f"task_agents/projects/{name}/work" for name in ("caf\u00e9", "cafe\u0301"))
+    record = HandedPaths([str(ours / "report.pdf")])
+    assert set(record.surely_under(ours)) == {("report.pdf",)} and not record.surely_under(other)
+    assert record.under(ours) == record.under(other)
+
+
+def test_a_file_that_is_on_record_by_two_names_is_one(tmp_path):
+    outputs = tmp_path / "task_agents" / "projects" / "p" / "sessions" / "s1" / "outputs"
+    outputs.mkdir(parents=True)
+    (outputs / "Report.pdf").write_bytes(b"1")
+    both = HandedPaths([str(outputs / "Report.pdf"), str(outputs / "report.pdf")]).surely_under(outputs)
+    assert len(both) == 2 and storage.handed_there(outputs, both) == (1, 1)
+    if not (outputs / "report.pdf").exists():
+        # Where capitals count, the two are two.
+        (outputs / "report.pdf").write_bytes(b"22")
+        assert storage.handed_there(outputs, both) == (2, 3)
+    assert remove_handed(outputs, tmp_path, both)[1] == 0 and not outputs.exists()
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="the two names are one file there")
@@ -482,6 +505,23 @@ async def test_they_can_be_cleaned_where_the_data_folder_is_reached_by_a_link(wo
     outputs = link / Path(done.session_dir).relative_to(world.host.paths.root()) / "outputs"
     record = await handed_paths.read_handed_paths(world.host.ledger)
     assert set(record.under(outputs)) == set(record.surely_under(outputs)) == {("a.pdf",)}
+
+
+async def test_what_went_is_counted_as_it_goes(world, monkeypatch):
+    """Files come and go while they are cleaned: how many there were before and after is not how many went."""
+    task = world.host.paths.ad_hoc_work_dir("c0ffee", "t", created_at=world.now)
+    _session, done = await world.worked("a.pdf", "b.pdf", workdir=task, work__a_pdf=PDF, work__b_pdf=PDF)
+    (task / "a.pdf").unlink()
+    seen, clean = await world.counted(), world.host.storage._clean_one_work_dir
+
+    async def and_one_is_back(*args: Any, **more: Any) -> tuple[str, int]:
+        found = await clean(*args, **more)
+        task.mkdir(parents=True, exist_ok=True)
+        (task / "a.pdf").write_bytes(PDF)
+        return found
+
+    monkeypatch.setattr(world.host.storage, "_clean_one_work_dir", and_one_is_back)
+    assert await world.clean_handed(seen) == {"cleaned": 1, "freed_bytes": len(PDF), "skipped": 0, "newer": 1}
 
 
 @pytest.mark.parametrize(("folds", "found"), [(True, 1), (False, 0)])

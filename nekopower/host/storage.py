@@ -510,8 +510,10 @@ def remove_dir_safely(
 def _each_handed(directory: Path, handed: Handed) -> Iterable[tuple[tuple[str, ...], Path, int]]:
     """Blocking: yield the files handed over that are in a directory still, each as ``handed`` has it, with its path and size.
 
-    The rest of the directory is not gone through.
+    The rest of the directory is not gone through. One file that is on record
+    by two spellings of its name is yielded once.
     """
+    known: set[tuple[int, int]] = set()
     for parts in handed.values():
         path = directory.joinpath(*parts)
         if ".." in parts:
@@ -523,7 +525,9 @@ def _each_handed(directory: Path, handed: Handed) -> Iterable[tuple[tuple[str, .
             st = os.lstat(_fs(path))
         except OSError:
             continue
-        if stat.S_ISREG(st.st_mode):
+        if stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) not in known:
+            if st.st_ino:
+                known.add((st.st_dev, st.st_ino))
             yield parts, path, int(st.st_size)
 
 
@@ -2848,19 +2852,20 @@ class StorageManager:
         session_id: str | None,
         *,
         handed: HandedRecord | None = None,
-        only_handed: bool = False,
+        handed_done: dict[str, Any] | None = None,
         until: float | None = None,
         skip_project_referenced: bool = False,
         session_index: _SessionWorkdirIndex | None = None,
         expected_kept_days: int | None = None,
     ) -> tuple[str, int]:
-        """Remove one validated host-owned ``work/`` directory, but for what was handed over; or that alone (``only_handed``).
+        """Remove one validated host-owned ``work/`` directory, but for what was handed over; or that alone (``handed_done``).
 
         Returns ``(outcome, freed_bytes)`` where ``outcome`` is ``cleaned``,
         ``not_found``, ``in_use``, ``recent``, ``scan_incomplete``,
         ``not_removed``, ``unsafe_path``, or ``nothing_else`` (all that is in
-        it was handed over, and stays). With ``only_handed`` it is ``cleaned``
-        when none of those files is left.
+        it was handed over, and stays). With ``handed_done`` it is ``cleaned``
+        when none of the files that were to go is left, and how many went and
+        how many did not is added to its ``cleaned`` and ``skipped``.
         """
         from utils.asyncio_executor import to_thread_through_cancellation
 
@@ -2872,12 +2877,14 @@ class StorageManager:
             handed = HandedRecord(self._ledger if has_record else None)
 
         async def concerned() -> Handed:
-            return (await handed.chosen(target))[0] if only_handed else await handed.under(target)
+            return await handed.under(target) if handed_done is None else (await handed.chosen(target))[0]
 
         def remove(directory: Path, root: Path, *, handed: Handed, **guards: Any) -> tuple[bool, int]:
-            if not only_handed:
+            if handed_done is None:
                 return remove_dir_safely(directory, root, handed=handed, **guards)
-            _removed, left, freed_here = remove_handed(directory, root, handed, **guards)
+            gone, left, freed_here = remove_handed(directory, root, handed, **guards)
+            handed_done["cleaned"] += gone
+            handed_done["skipped"] += left
             return not left, freed_here
 
         if scope == "project":
@@ -2937,7 +2944,7 @@ class StorageManager:
                         if veto_check is not None and await asyncio.to_thread(veto_check):
                             return "in_use", 0
                     keep = await concerned()
-                    if not only_handed and keep and await asyncio.to_thread(nothing_but_handed, target, keep):
+                    if handed_done is None and keep and await asyncio.to_thread(nothing_but_handed, target, keep):
                         return "nothing_else", 0
                     try:
                         removed, freed = await to_thread_through_cancellation(
@@ -3085,7 +3092,7 @@ class StorageManager:
                         or live_policy["work_dir_kept_days"] != expected_kept_days
                     ):
                         return "policy_changed", 0
-            if not only_handed and keep:
+            if handed_done is None and keep:
                 # By itself, this look too has only the time there is for one.
                 by = math.inf if until is None else time.monotonic() + STORAGE_AUTO_CLEAN_SCAN_SECONDS
                 there = await asyncio.to_thread(measure_dir, target, by, handed=keep)
@@ -3281,25 +3288,20 @@ class StorageManager:
         session_index = _SessionWorkdirIndex()
         await self._refresh_session_index(session_index)
         for scope, project, name, directory in await asyncio.to_thread(find):
-            goes, others = await record.chosen(directory)
-            before, _size = await asyncio.to_thread(handed_there, directory, goes)
             outcome, freed = await self._clean_one_work_dir(
                 scope,
                 project,
                 name,
                 handed=record,
-                only_handed=True,
+                handed_done=done,
                 skip_project_referenced=True,
                 session_index=session_index,
             )
-            left, _size = await asyncio.to_thread(handed_there, directory, goes)
             done["freed_bytes"] += freed
-            done["cleaned"] += before - left
-            if outcome in ("in_use", "not_found"):
-                # (One that is worked in is not counted among those that can be cleaned, and is no failure.)
-                continue
-            done["skipped"] += left
-            done["newer"] += (await asyncio.to_thread(handed_there, directory, others))[0]
+            if outcome in ("cleaned", "not_removed"):
+                # (Of one that is worked in none is counted among those that can be cleaned, before as after.)
+                _goes, others = await record.chosen(directory)
+                done["newer"] += (await asyncio.to_thread(handed_there, directory, others))[0]
 
     # -- automatic cleanup (called from SpaceKeeper.tidy) -----------------
 

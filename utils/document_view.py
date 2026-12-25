@@ -828,6 +828,13 @@ def _laid_out(value: Decimal, section: str) -> str | None:
 _IN_QUOTES_RE = re.compile(r'(?:^|(?<=[,;\t]))"(?:[^"]|"")*"(?=[,;\t\r]|$)', re.MULTILINE)
 
 
+def _has_values(text: str, sign: str) -> bool:
+    try:
+        return any(value.strip() for row in csv.reader(io.StringIO(text, newline=""), delimiter=sign) for value in row)
+    except csv.Error:
+        return True
+
+
 def _between(text: str) -> str:
     """Return what stands between the values of a table written as text.
 
@@ -838,7 +845,7 @@ def _between(text: str) -> str:
     columns. What stands in a value in quotes is no such sign, whichever it is.
     """
     for sign in (",", ";", "\t"):
-        if not text.strip(f'{sign}" \r\n'):
+        if not text.strip(f'{sign}" \r\n') and not _has_values(text, sign):
             # There is nothing in all of it but this one and empty quotes. By another they would be read as values.
             return sign
     # (One with nothing in it stays that: a line of such has nothing to tell.)

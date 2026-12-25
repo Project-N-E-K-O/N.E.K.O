@@ -22,16 +22,15 @@ here first what in it was handed over, and leaves that where it is.
 A file is told by its place alone. One that was changed since is as much the
 user's, and so is one whose directory was moved along with the data folder:
 it is looked for by its place in that folder (``task_agents/projects/<project>/
-sessions/<session id>/outputs/...``), wherever the folder is now. Any other
-directory has to be the very one on record. What is told here is what stays
-(``HandedPaths.under``, in doubt more), and also what goes when the user is
-done with those files (``surely_under``, in doubt less).
+sessions/<session id>/outputs/...``), wherever the folder is now. That is for
+what stays (``HandedPaths.under``), in doubt more. What goes when the user is
+done with those files (``surely_under``), in doubt less, is only what lies at
+the very path on record.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import json
 import sqlite3
@@ -65,44 +64,37 @@ def parts_of(parts: Iterable[str]) -> tuple[str, ...]:
     return tuple(part.casefold() for part in same) if _FOLDS else tuple(same)
 
 
-def _one_file(parts: tuple[str, ...]) -> tuple[str, ...]:
-    """Return the parts of a path the same only for what the system takes for the same file."""
+def _as_named(parts: tuple[str, ...]) -> tuple[str, ...]:
+    """Return the parts of a directory's path the same only for what the system takes for the same directory."""
     return parts_of(parts) if sys.platform == "darwin" else tuple(part.casefold() for part in parts) if _FOLDS else parts
 
 
-def _place_of(parts: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Return ``(root, place)`` of a directory the host keeps files in: the data folder it is in, and where in it. Of any other, ``((), parts)``."""
+def _place_of(parts: tuple[str, ...]) -> tuple[str, ...]:
+    """Return where in the data folder a directory is that the host keeps files in; of any other, all of its path."""
     if len(parts) >= 6 and parts[-6] == "task_agents" and parts[-5] in ("projects", "dialogue") and parts[-3] == "sessions":
-        return parts[:-6], parts[-6:]
+        return parts[-6:]
     if len(parts) >= 4:
         top, kind, _name, last = parts[-4:]
         if (top == "task_agents" and (kind, last) in (("projects", "work"), ("dialogue", "outputs"))) or (
             parts[-4:-1] == ("workspaces", "_default", "tasks")
         ):
-            return parts[:-4], parts[-4:]
-    return (), parts
+            return parts[-4:]
+    return parts
 
 
 class HandedPaths:
-    """The files that were handed over, by the directories they may lie in.
+    """The files that were handed over, by the directories they may lie in. ``upto`` is how far the record was read."""
 
-    ``session_dirs`` are the directories sessions are kept in, as the host has
-    them on record: what tells the data folder, where it is and where it was,
-    from a directory a task agent made that looks like it. ``upto`` is how far
-    the record was read.
-    """
-
-    def __init__(self, paths: Iterable[str] = (), session_dirs: Iterable[str] = (), upto: int = 0) -> None:
+    def __init__(self, paths: Iterable[str] = (), upto: int = 0) -> None:
         self.upto = upto
+        # By the place of a directory: the directory as it is on record, and what is in it, to compare and as it is written.
         self._under: defaultdict[tuple[str, ...], list[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]]]
         self._under = defaultdict(list)
-        for path in set(paths):
+        for path in sorted(set(paths)):
             written = PurePath(path).parts
             parts = parts_of(written)
-            for upto in range(1, len(parts)):
-                root, place = _place_of(parts[:upto])
-                self._under[place].append((root, parts[upto:], written[upto:]))
-        self._roots = {_place_of(parts_of((*PurePath(each).parts, "outputs")))[0] for each in session_dirs}
+            for upto_here in range(1, len(parts)):
+                self._under[_place_of(parts[:upto_here])].append((written[:upto_here], parts[upto_here:], written[upto_here:]))
 
     def under(self, directory: Path) -> Handed:
         """Return what was handed over that lies in a directory, or did before the data folder was moved: what stays when it is cleaned.
@@ -110,27 +102,28 @@ class HandedPaths:
         In doubt a file is one of them. It may lie by another name of the
         data folder than the one it is on record with (a link to it).
         """
-        _root, place = _place_of(parts_of(directory.parts))
-        return {parts: written for _was, parts, written in self._under.get(place, ())}
+        return {parts: written for _at, parts, written in self._under.get(_place_of(parts_of(directory.parts)), ())}
 
     def surely_under(self, directory: Path) -> Handed:
-        """Return the same without what may be another file: what goes when the user is done with what was handed over.
+        """Return those that lie in this very directory: what goes when the user is done with what was handed over. Blocking.
 
-        A task agent names what it hands over, and may make a directory in
-        its own that is called like one of another session's. Two files whose
-        names are written differently are two here.
+        By the path on record alone, that is the one without a link on the
+        way. A task agent may make a directory in its own that is called like
+        one of another session's, the data folder may have been set to a new
+        place with the old one left as it was, and two files whose names are
+        written differently may be two.
         """
-        root, place = _place_of(parts_of(directory.parts))
-        return {
-            _one_file(written): written
-            for was, _parts, written in self._under.get(place, ()) if was == root or was in self._roots
-        }
+        listed = self._under.get(_place_of(parts_of(directory.parts)), ())
+        if not listed:
+            return NOTHING_HANDED
+        itself = {_as_named(directory.parts), _as_named(directory.resolve().parts)}
+        return {written: written for at, _parts, written in listed if _as_named(at) in itself}
 
 
 def file_id(directory: Path, written: tuple[str, ...]) -> str:
     """Return what a page calls a file that was handed over: the same each time, and no path."""
-    _root, place = _place_of(parts_of(directory.parts))
-    return hashlib.sha256("\0".join((*place, *_one_file(written))).encode("utf-8", "surrogatepass")).hexdigest()[:24]
+    place = _as_named(directory.parts)[-len(_place_of(parts_of(directory.parts))) :]
+    return hashlib.sha256("\0".join((*place, *written)).encode("utf-8", "surrogatepass")).hexdigest()[:24]
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,20 +139,10 @@ def is_handed(path: Path, base: Path, handed: Handed) -> bool:
     return bool(handed) and parts_of(path.relative_to(base).parts) in handed
 
 
-def _as_they_are(session_dirs: Iterable[str]) -> list[str]:
-    """Blocking: return those directories without a link on the way, as the files in them are on record; one look for each data folder."""
-    each_root = {_place_of(parts_of((*PurePath(each).parts, "outputs")))[0]: each for each in session_dirs}
-    found = []
-    for each in each_root.values():
-        with contextlib.suppress(OSError, ValueError, RuntimeError):
-            found.append(str(Path(each).resolve()))
-    return found
-
-
 async def read_handed_paths(ledger: Any, *, after: int | None = None) -> HandedPaths:
     """Return what is on record as handed over: all of it, or with the ends that came ``after`` an ``upto``."""
 
-    def work(conn: sqlite3.Connection) -> tuple[list[str], list[str], int]:
+    def work(conn: sqlite3.Connection) -> tuple[list[str], int]:
         paths: list[str] = []
         for table, column, where in _RECORDS if after is None else _RECORDS[:1]:
             query = f"SELECT {column} FROM {table} WHERE {where} AND {column} IS NOT NULL"
@@ -169,14 +152,10 @@ async def read_handed_paths(ledger: Any, *, after: int | None = None) -> HandedP
                     path = entry.get("path") if isinstance(entry, dict) else None
                     if isinstance(path, str) and path:
                         paths.append(path)
-        kept_in: list[str] = []
-        if after is None:
-            for table in ("sessions", "commissions"):
-                kept_in += [str(each) for (each,) in conn.execute(f"SELECT DISTINCT session_dir FROM {table} WHERE session_dir != ''")]
-        return paths, kept_in, int(conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0] or 0)
+        return paths, int(conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0] or 0)
 
-    paths, kept_in, upto = await ledger.run(work)
-    return await asyncio.to_thread(lambda: HandedPaths(paths, [*kept_in, *_as_they_are(kept_in)], upto))
+    paths, upto = await ledger.run(work)
+    return await asyncio.to_thread(HandedPaths, paths, upto)
 
 
 class HandedRecord:
@@ -221,7 +200,7 @@ class HandedRecord:
         One that was handed over again since is among the others: what lies
         there now is not what the user was told of.
         """
-        everything = (await self.all()).surely_under(directory)
+        everything = await asyncio.to_thread((await self.all()).surely_under, directory)
         if self._ledger is None or self._seen is None:
             return NOTHING_HANDED, everything
         since = (await read_handed_paths(self._ledger, after=self._seen.upto)).under(directory)

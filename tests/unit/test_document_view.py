@@ -396,6 +396,7 @@ TABLES = {
     "commas, nothing but empty quotes": ('"",""\n"",""', None, []),
     "tabs, nothing but empty quotes": ('""\t""', None, []),
     "commas, more semicolons than are looked at in a line before them": (";" * 16_384 + "\na,b\n1,2", 2, ["1", "2"]),
+    "one column, a semicolon for a value": ('";"\n;', 1, [";"]),
     "semicolons, nothing but empty quotes at first": ('"";""\na;b', 0, ["a", "b"]),
 }
 
