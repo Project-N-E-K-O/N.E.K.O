@@ -8,10 +8,12 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from main_logic.core import lifecycle
+from main_logic.core import lifecycle, tts_runtime
 from main_logic.core.session_lifecycle import SessionOwnershipMixin
+from main_logic.core.session_records import SessionOwner
 from main_logic.omni_realtime_client._response_arbiter import RealtimeResponseArbiter
 
+from tests.support.loop_waits import wait_until
 from tests.unit.session_handoff_harness import drain_manager, make_full_manager
 from tests.unit.test_realtime_close_ownership import _make_client
 from tests.unit.test_session_handoff_lifecycle import make_manager
@@ -19,18 +21,27 @@ from tests.unit.test_session_handoff_lifecycle import make_manager
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
-@pytest.mark.parametrize("outcome", ["recover", "timeout", "cancel", "handler_exit"])
-async def test_start_waits_for_owned_configured_tts_fallback(monkeypatch, outcome):
+@pytest.mark.parametrize(("outcome", "model_connects"), [
+    ("recover", "before_fallback"),
+    ("recover", "during_fallback"),
+    ("timeout", "before_fallback"),
+    ("cancel", "before_fallback"),
+    ("handler_exit", "before_fallback"),
+])
+async def test_start_waits_for_owned_configured_tts_fallback(monkeypatch, outcome, model_connects):
     manager, created, clients = await make_full_manager(monkeypatch)
     manager._config_manager.core["DISABLE_TTS"] = False
     monkeypatch.setattr(manager, "_resolve_session_use_tts", lambda *args: True)
     socket = manager.websocket
+    report_failure = Event()
     release_old = Event()
     retired_poll = asyncio.Event()
     workers = []
 
     def configured_worker(requests, responses, *_):
         workers.append("configured")
+        # The model and the worker start side by side; the test picks the order.
+        report_failure.wait()
         responses.put(("__ready__", False))
         while requests.get()[0] != "__shutdown__":
             pass
@@ -100,9 +111,16 @@ async def test_start_waits_for_owned_configured_tts_fallback(monkeypatch, outcom
     ))
     try:
         client = await asyncio.wait_for(created.get(), 10)
-        client.allow_connect.set()
+        if model_connects == "before_fallback":
+            client.allow_connect.set()
+            await wait_until(lambda: manager.session is client, 10)
+        report_failure.set()
         await asyncio.wait_for(retired_poll.wait(), 10)
         old = manager._tts_runtime
+        if model_connects == "during_fallback":
+            assert manager.session is None
+            client.allow_connect.set()
+            await wait_until(lambda: manager.session is client, 10)
         assert old.retired and old.thread.is_alive()
         assert not old.cleanup_complete.is_set()
         assert old.fallback_task is manager.tts_handler_task
@@ -150,10 +168,127 @@ async def test_start_waits_for_owned_configured_tts_fallback(monkeypatch, outcom
         if failed:
             assert failed[0]["request_id"] == "tts-fallback"
     finally:
+        report_failure.set()
         release_old.set()
         await asyncio.wait_for(drain_manager(manager, clients, starting), 4)
         await asyncio.wait_for(asyncio.gather(*manager._tts_cleanup_tasks), 3)
     assert old.fallback_task is None
+
+
+@pytest.mark.parametrize("model_connects", ["before_failure", "after_failure"])
+async def test_timed_tts_respawn_survives_its_own_start_installing_the_session(monkeypatch, model_connects):
+    manager, created, clients = await make_full_manager(monkeypatch)
+    manager._config_manager.core["DISABLE_TTS"] = False
+    monkeypatch.setattr(manager, "_resolve_session_use_tts", lambda *args: True)
+    report_failure = Event()
+    respawn_due = asyncio.Event()
+    workers = []
+
+    def worker(requests, responses, *_):
+        workers.append("first" if not workers else "respawned")
+        if len(workers) == 1:
+            report_failure.wait()
+            responses.put(("__ready__", False))
+            return
+        responses.put(("__ready__", True))
+        while requests.get()[0] != "__shutdown__":
+            pass
+
+    # A provider without a configured fallback: only the timed respawn recovers it.
+    monkeypatch.setattr(lifecycle._core_facade, "get_tts_worker", lambda **kwargs: (worker, "test", "qwen"))
+    real_sleep = asyncio.sleep
+
+    async def sleep(delay, *args, **kwargs):
+        if delay == tts_runtime.TTS_RESPAWN_DELAY_SECONDS:
+            await respawn_due.wait()
+        else:
+            await real_sleep(delay, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    # Startup gives up on speech long before the respawn is due. Bring only
+    # that moment forward; every other step keeps the real startup deadline.
+    real_start_deadline = manager._current_start_deadline
+
+    def start_deadline():
+        if asyncio.current_task().get_coro().__name__ == "_start_session_start_tts_if_needed":
+            return asyncio.get_running_loop().time() + 0.5
+        return real_start_deadline()
+
+    monkeypatch.setattr(manager, "_current_start_deadline", start_deadline)
+    starting = asyncio.create_task(manager.start_session(manager.websocket, request_id="tts-respawn"))
+    try:
+        client = await asyncio.wait_for(created.get(), 10)
+        if model_connects == "before_failure":
+            client.allow_connect.set()
+            await wait_until(lambda: manager.session is client, 10)
+        report_failure.set()
+        await wait_until(lambda: manager._tts_respawn_task is not None, 10)
+        if model_connects == "after_failure":
+            assert manager.session is None
+            client.allow_connect.set()
+        await asyncio.wait_for(starting, 10)
+        assert manager.is_active and manager.session is client and not manager.tts_ready
+        await wait_until(lambda: not manager.tts_thread.is_alive(), 10)
+        assert workers == ["first"]
+        respawn = manager._tts_respawn_task
+        respawn_due.set()
+        await asyncio.wait_for(respawn, 10)
+        assert workers == ["first", "respawned"]
+        await wait_until(lambda: manager.tts_ready, 10)
+    finally:
+        report_failure.set()
+        respawn_due.set()
+        await asyncio.wait_for(drain_manager(manager, clients, starting), 10)
+
+
+@pytest.mark.parametrize(("change", "current"), [
+    ("installed_by_start", True),
+    ("installed_then_start_finished", True),
+    ("installed_by_another_start", False),
+    ("installed_without_a_start", False),
+    ("unregistered", False),
+    ("connection_retired", False),
+    ("start_revoked", False),
+    ("newer_start", False),
+])
+async def test_session_owner_follows_only_the_connection_of_its_own_start(change, current):
+    manager = make_manager()
+    manager._init_session_lifecycle_state()
+    installed = manager.session
+    manager.session = None
+    websocket = manager.websocket
+
+    def claim():
+        return manager._claim_start_operation(
+            websocket, "owner", "text", asyncio.get_running_loop().time() + 10,
+        )
+
+    start, token = claim()
+    owner = SessionOwner.capture(manager)
+    assert owner.is_current(manager)
+    if change != "unregistered":
+        record = manager._register_connection(installed)
+        assert record.operation is start
+        if change == "installed_by_another_start":
+            record.operation = SimpleNamespace(valid=True)
+        elif change == "installed_without_a_start":
+            record.operation = None
+        elif change == "connection_retired":
+            record.retired = True
+    manager.session = installed
+    if change == "start_revoked":
+        start.valid = False
+    elif change == "installed_then_start_finished":
+        manager._finish_start_operation(start, token)
+    elif change == "newer_start":
+        claim()
+    assert owner.is_current(manager) is current
+    # Work that began with a session installed never moves to another one.
+    settled = SessionOwner.capture(manager)
+    assert settled.is_current(manager)
+    manager.session = object()
+    assert not settled.is_current(manager)
+    assert not owner.is_current(manager)
 
 
 @pytest.mark.parametrize("cancel_start", [False, True])
