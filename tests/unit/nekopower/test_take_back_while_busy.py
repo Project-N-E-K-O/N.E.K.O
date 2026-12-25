@@ -404,6 +404,39 @@ async def test_what_is_taken_back_as_a_session_is_begun_in_place_of_another_is_n
     assert told_in(world.heard(), B) == []
 
 
+async def test_what_is_taken_back_as_its_commission_goes_to_another_session_does_not_go_along(tmp_path, monkeypatch) -> None:
+    """What waits is put down anew for that one, this as well where that is written first: it is not said there."""
+    made = World(BUILTIN, tmp_path, monkeypatch)
+    await made.open()
+    try:
+        agents, ledger = made.host.task_agents, made.host.ledger
+        made.full()
+        commission_id = await made.dispatch()
+        await wait_until(lambda: agents.queued, what="it waiting for a place")
+        await add(made, commission_id, A, B)
+        takes_back, moved = ledger.take_back_said, asyncio.Event()
+
+        async def after_that(*args: Any) -> bool:
+            await moved.wait()
+            return await takes_back(*args)
+
+        monkeypatch.setattr(ledger, "take_back_said", after_that)
+        taking = asyncio.ensure_future(take_back(made, commission_id, A))
+        await wait_until(lambda: agents._taking_back, what="it being taken back")
+        session_id = (await ledger.get(commission_id)).session_id
+        assert await agents._moved_to(commission_id, session_id, "what came of it there", out_of=session_id, tainted=False)
+        moved.set()
+        assert await taking
+        assert [word.text for word in agents._untold.of(commission_id)] == ["what came of it there", B]
+        await made.read_anew()
+        made.room()
+        await made.status(commission_id, "done")
+        as_said(made.heard(), B)
+        assert told_in(made.heard(), A) == []
+    finally:
+        await made.aclose()
+
+
 # -- what a text brings, and where it stood ---------------------------------------
 
 
