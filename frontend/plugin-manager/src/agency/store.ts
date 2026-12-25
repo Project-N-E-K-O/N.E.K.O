@@ -428,7 +428,8 @@ export const useAgencyStore = defineStore('agency', () => {
   /**
    * The same of what waits for its turn. All that was said to the commission where it is what that was given: it is stopped then,
    * and nobody hears the rest either. Fails where its familiar may have it by now: then it stays where it is.
-   * Once at a time in a session, whichever page of it began it: taken back twice, it would be in the input twice.
+   * Once at a time in a session, whichever page of it began it, and until it is read what became of it: what stands there still
+   * could be taken back twice, and would be in the input twice.
    */
   async function takeBackWaiting(session: string, entry: BriefEntry) {
     if (taking.has(session)) return
@@ -436,7 +437,7 @@ export const useAgencyStore = defineStore('agency', () => {
     try {
       await takeOut(session, entry)
     } finally {
-      taking.delete(session)
+      void readOn(session).finally(() => taking.delete(session))
     }
   }
   async function takeOut(session: string, entry: BriefEntry) {
@@ -466,8 +467,6 @@ export const useAgencyStore = defineStore('agency', () => {
       if (gone || (gone === null && lost && !stands)) back()
       if (!gone) throw failure
     }
-    // It is pushed that they are gone, where anything is.
-    if (!live.value) await readOn(session)
   }
   /**
    * Whether nobody goes on with what was to be taken back, by what is on record of its commission. What is shown does not tell:

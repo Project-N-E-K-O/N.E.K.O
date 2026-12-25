@@ -538,7 +538,7 @@ describe('what the user said', () => {
       }
       const taken = (what: BriefEntry, failure: unknown, shown: keyof typeof shows = 'it here still') => {
         vi.mocked(takeBackCommission).mockImplementationOnce(async () => { shows[shown](); await settle(); throw failure })
-        return store.takeBackWaiting('a', what).then(() => 'quiet', (told) => { expect(told).toBe(failure); return 'told' })
+        return store.takeBackWaiting('a', what).then(() => 'quiet', (told) => { expect(told).toBe(failure); return 'told' }).finally(settle)
       }
       beforeEach(() => {
         pushed.sessions({ sessions: [inHand('c-q')] })
@@ -607,11 +607,29 @@ describe('what the user said', () => {
         await first
         expect(takeBackCommission).toHaveBeenCalledTimes(1)
         expect(store.drafts.a).toBe('先称厨房')
+      })
+      it('not once more before it is gone from what is shown: it is back once', async () => {
+        onRecord('queued', [30])
+        const read = later<Awaited<ReturnType<typeof getOutline>>>()
+        vi.mocked(getOutline).mockReturnValueOnce(read.answer)
+        await store.takeBackWaiting('a', word)
+        // Nothing was pushed of that yet, and it stands there still.
+        expect(store.journal!.said().map((each) => each.id)).toContain(word.id)
+        vi.mocked(takeBackCommission).mockRejectedValueOnce(no('begun'))
+        await store.takeBackWaiting('a', word)
+        expect(store.taking.has('a')).toBe(true)
+        read.give({ turns: [], between: [given], cursor: 50 })
+        await settle()
         expect(store.taking.has('a')).toBe(false)
+        expect(store.journal!.said().map((each) => each.id)).not.toContain(word.id)
+        expect(takeBackCommission).toHaveBeenCalledTimes(1)
+        expect(store.drafts.a).toBe('先称厨房')
+        vi.mocked(takeBackCommission).mockReset().mockResolvedValue({})
       })
       it('where the host says how it stands, that is not looked up', async () => {
         vi.mocked(takeBackCommission).mockResolvedValueOnce({ stopped: false })
         await store.takeBackWaiting('a', given)
+        await settle()
         expect(store.drafts.a).toBeUndefined()
         // Not stopped, and not even down as that: it goes on. Down as stopped, and not all of it closed: nobody goes on with it.
         for (const [status, back] of [['queued', undefined], ['cancelled', all]] as const) {
@@ -628,8 +646,10 @@ describe('what the user said', () => {
       for (const entry of [given, first, second, waits(34, '她说的', { from: 'character' })]) pushed.item({ session: 'a', entry })
       vi.mocked(takeBackCommission).mockRejectedValueOnce(new Error('begun'))
       await expect(store.takeBackWaiting('a', first)).rejects.toThrow('begun')
+      await settle()
       expect(store.drafts.a).toBeUndefined()
       await store.takeBackWaiting('a', first)
+      await settle()
       expect(vi.mocked(takeBackCommission).mock.lastCall).toEqual(['c-q', { entry: 'c-q:32' }])
       expect(store.drafts.a).toBe('先称厨房')
       store.drafts.a = ''
