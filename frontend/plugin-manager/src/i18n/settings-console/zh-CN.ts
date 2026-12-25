@@ -193,6 +193,7 @@ const messages: SettingsMessages = {
         cleaned: '已清理 {count} 项，释放 {size}。',
         deferred: '有 {count} 份副本正被占用，后续会自动重试清理。',
         failed: '有 {count} 项未能清理（可能正在使用或文件被占用）。',
+        newer: '数过之后又多出 {count} 件使魔交的文件，没有动。',
       },
     },
   },

@@ -32,12 +32,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import sqlite3
 import sys
 import unicodedata
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any
 
@@ -125,6 +127,20 @@ class HandedPaths:
         }
 
 
+def file_id(directory: Path, written: tuple[str, ...]) -> str:
+    """Return what a page calls a file that was handed over: the same each time, and no path."""
+    _root, place = _place_of(parts_of(directory.parts))
+    return hashlib.sha256("\0".join((*place, *_one_file(written))).encode("utf-8", "surrogatepass")).hexdigest()[:24]
+
+
+@dataclass(frozen=True, slots=True)
+class HandedSeen:
+    """What the user was told would go: the files a page counted (``file_id``), and how far the record was read for that (``upto``)."""
+
+    upto: int
+    ids: frozenset[str]
+
+
 def is_handed(path: Path, base: Path, handed: Handed) -> bool:
     """Whether a file in the directory ``base`` is one of those in it that were handed over."""
     return bool(handed) and parts_of(path.relative_to(base).parts) in handed
@@ -140,26 +156,21 @@ def _as_they_are(session_dirs: Iterable[str]) -> list[str]:
     return found
 
 
-async def read_handed_paths(ledger: Any, session_ids: Sequence[str] | None = None, *, after: int = 0) -> HandedPaths:
-    """Return what is on record as handed over: by every commission, or with any end of those of some sessions (``after`` an ``upto``)."""
+async def read_handed_paths(ledger: Any, *, after: int | None = None) -> HandedPaths:
+    """Return what is on record as handed over: all of it, or with the ends that came ``after`` an ``upto``."""
 
     def work(conn: sqlite3.Connection) -> tuple[list[str], list[str], int]:
         paths: list[str] = []
-        for table, column, where in _RECORDS if session_ids is None else _RECORDS[:1]:
+        for table, column, where in _RECORDS if after is None else _RECORDS[:1]:
             query = f"SELECT {column} FROM {table} WHERE {where} AND {column} IS NOT NULL"
-            asked: list[tuple[Any, ...]] = [()]
-            if session_ids is not None:
-                query += " AND commission_id IN (SELECT id FROM commissions WHERE session_id = ?) AND +rowid > ?"  # (By the commission: ``+`` keeps it from going by the row.)
-                asked = [(session_id, after) for session_id in session_ids]
-            for given in asked:
-                for (listed,) in conn.execute(query, given):
-                    entries = json.loads(listed)
-                    for entry in entries if isinstance(entries, list) else ():
-                        path = entry.get("path") if isinstance(entry, dict) else None
-                        if isinstance(path, str) and path:
-                            paths.append(path)
+            for (listed,) in conn.execute(query) if after is None else conn.execute(f"{query} AND rowid > ?", (after,)):
+                entries = json.loads(listed)
+                for entry in entries if isinstance(entries, list) else ():
+                    path = entry.get("path") if isinstance(entry, dict) else None
+                    if isinstance(path, str) and path:
+                        paths.append(path)
         kept_in: list[str] = []
-        if session_ids is None:
+        if after is None:
             for table in ("sessions", "commissions"):
                 kept_in += [str(each) for (each,) in conn.execute(f"SELECT DISTINCT session_dir FROM {table} WHERE session_dir != ''")]
         return paths, kept_in, int(conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0] or 0)
@@ -172,14 +183,15 @@ class HandedRecord:
     """What is on record as handed over, for one round of cleaning.
 
     All of it takes going through the whole record, so that is done once a
-    round, when it is first asked for. What a session has handed over since
-    is asked for by the session, once nothing can be started in it any more.
+    round, when it is first asked for. What was handed over since is asked for
+    with each directory, once nothing can be started any more that works in it.
     Where the record cannot be read this raises, and nothing may be removed.
     """
 
-    def __init__(self, ledger: Any | None) -> None:
-        """``ledger`` is None where there is none yet: nothing was handed over then."""
+    def __init__(self, ledger: Any | None, seen: HandedSeen | None = None) -> None:
+        """``ledger`` is None where there is none yet: nothing was handed over then. ``seen`` is for a round that removes the files themselves."""
         self._ledger = ledger
+        self._seen = seen
         self._all: HandedPaths | None = None
 
     async def all(self) -> HandedPaths:
@@ -187,18 +199,35 @@ class HandedRecord:
             self._all = HandedPaths() if self._ledger is None else await read_handed_paths(self._ledger)
         return self._all
 
-    async def under(self, directory: Path, session_ids: Sequence[str], *, to_remove: bool = False) -> Handed:
-        """Return what was handed over that lies in a directory, with what these sessions have handed over by now.
+    async def under(self, directory: Path) -> Handed:
+        """Return what was handed over by now that lies in a directory, and stays when it is cleaned.
 
-        To remove those files themselves (``to_remove``), only what surely is
-        one of them, and nothing that was handed over since the round began,
-        also where it took the place of one that was before.
+        Also by where the directory really is: a part of the data folder may
+        be elsewhere, with a link in its place, and a file in it is on record
+        by the path without the link.
         """
         everything = await self.all()
-        found = everything.surely_under(directory) if to_remove else everything.under(directory)
-        if self._ledger is None or not session_ids:
-            return found
-        since = (await read_handed_paths(self._ledger, session_ids, after=everything.upto)).under(directory)
-        if to_remove:
-            return {parts: written for parts, written in found.items() if parts_of(written) not in since}
-        return {**found, **since}
+        if self._ledger is None:
+            return NOTHING_HANDED
+        since = await read_handed_paths(self._ledger, after=everything.upto)
+        found: dict[tuple[str, ...], tuple[str, ...]] = {}
+        for each in (directory, await asyncio.to_thread(directory.resolve)):
+            found |= {**everything.under(each), **since.under(each)}
+        return found
+
+    async def chosen(self, directory: Path) -> tuple[Handed, Handed]:
+        """Return the files in a directory that go, being those the user was told of (``seen``), and the others that were handed over.
+
+        One that was handed over again since is among the others: what lies
+        there now is not what the user was told of.
+        """
+        everything = (await self.all()).surely_under(directory)
+        if self._ledger is None or self._seen is None:
+            return NOTHING_HANDED, everything
+        since = (await read_handed_paths(self._ledger, after=self._seen.upto)).under(directory)
+        goes = {
+            parts: written
+            for parts, written in everything.items()
+            if file_id(directory, written) in self._seen.ids and parts_of(written) not in since
+        }
+        return goes, {parts: written for parts, written in everything.items() if parts not in goes}

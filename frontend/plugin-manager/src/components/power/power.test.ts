@@ -351,7 +351,7 @@ describe('the folders tab', () => {
         expired_count: 2, expired_bytes: 40 * 1024 * 1024,
         outputs_count: 1, outputs_bytes: 10 * 1024 * 1024,
       },
-      handed: { count: 3, bytes: 5 * 1024 * 1024 },
+      handed: { count: 2, bytes: 5 * 1024 * 1024, upto: 71, files: [{ id: 'f1', name: 'offer.pdf', bytes: 4 * 1024 * 1024 }, { id: 'f2', name: 'list.xlsx', bytes: 1024 * 1024 }] },
       settings: {
         auto_clean_work_dirs: true, work_dir_kept_days: 30,
         auto_clean_worktrees: true, worktree_kept_days: 14,
@@ -370,7 +370,7 @@ describe('the folders tab', () => {
 
   it('counts what the familiars handed over apart, whichever tab is open, and cleans it only when asked to', async () => {
     api.getStorage.mockResolvedValue(storageSample())
-    api.cleanTranscripts.mockResolvedValue({ cleaned: 3, freed_bytes: 5 * 1024 * 1024, skipped: 0 })
+    api.cleanTranscripts.mockResolvedValue({ cleaned: 2, freed_bytes: 5 * 1024 * 1024, skipped: 0, newer: 1 })
     await mount(PlacesTab)
     for (const tab of ['worktrees', 'transcripts']) {
       await click(document.querySelector(`.section-tabs [data-tab="${tab}"]`))
@@ -382,12 +382,15 @@ describe('the folders tab', () => {
     expect(document.querySelector('.confirm-desc')?.textContent).toContain('5.0 MB')
     expect(warned()).toEqual([settings.storage.list.confirm.handedWarn])
     await click(byTest('storage-confirm-submit'))
-    expect(api.cleanTranscripts.mock.calls).toEqual([['handed']])
+    // Those it was told of, and no others: another one came since, which is said, and the page counts anew.
+    expect(api.cleanTranscripts.mock.calls).toEqual([['handed', { upto: 71, ids: ['f1', 'f2'] }]])
     expect(byTest('storage-banner')?.textContent).toContain('5.0 MB')
+    expect(byTest('storage-banner')?.textContent).toContain(settings.storage.list.result.newer.replace('{count}', '1'))
+    expect(api.getStorage).toHaveBeenCalledTimes(2)
   })
 
   it('has nothing to clean where nothing was handed over', async () => {
-    api.getStorage.mockResolvedValue(storageSample({ handed: { count: 0, bytes: 0 } }))
+    api.getStorage.mockResolvedValue(storageSample({ handed: { count: 0, bytes: 0, upto: 0, files: [] } }))
     await mount(PlacesTab)
     expect((byTest('clean-handed-files') as HTMLButtonElement).disabled).toBe(true)
   })

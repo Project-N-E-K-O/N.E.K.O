@@ -193,6 +193,7 @@ const messages: SettingsMessages = {
         cleaned: '{count}개 항목을 정리해 {size}를 확보했어요.',
         deferred: '사본 {count}개가 사용 중이라 보류되었어요. 다음에 자동으로 다시 정리해요.',
         failed: '{count}개 항목은 사용 중이거나 잠겨 있어 정리하지 못했어요.',
+        newer: '집계한 뒤에 늘어난 사역마의 파일 {count}개는 그대로 뒀어요.',
       },
     },
   },

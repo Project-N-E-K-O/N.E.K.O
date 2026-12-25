@@ -1477,6 +1477,9 @@ export interface StorageTranscripts {
 export interface StorageHanded {
   count: number
   bytes: number
+  /** How far the record was read for this. With the ids it says which files the user was told of: those go, and no newer one. */
+  upto: number
+  files: Array<{ id: string; name: string; bytes: number }>
 }
 
 export type TranscriptCleanMode = 'expired' | 'outputs' | 'handed'
@@ -1528,6 +1531,8 @@ export interface TranscriptCleanResult {
   cleaned: number
   freed_bytes: number
   skipped: number
+  /** Of what was handed over: how many there are by now that the user was not told of. They stay. */
+  newer?: number
 }
 
 export type StorageOpenKind = 'place' | 'work_dir' | 'worktree'
@@ -1542,8 +1547,8 @@ export const cleanWorkDirs = (ids: string[]) =>
   send<WorkDirCleanResult>('post', '/console/storage/work-dirs/clean', { ids }, undefined, CLEAN_TIMEOUT_MS)
 export const cleanWorktrees = (ids: string[]) =>
   send<WorktreeCleanResult>('post', '/console/storage/worktrees/clean', { ids }, undefined, CLEAN_TIMEOUT_MS)
-export const cleanTranscripts = (mode: TranscriptCleanMode = 'expired') =>
-  send<TranscriptCleanResult>('post', '/console/storage/transcripts/clean', { mode }, undefined, CLEAN_TIMEOUT_MS)
+export const cleanTranscripts = (mode: TranscriptCleanMode = 'expired', seen?: { upto: number; ids: string[] }) =>
+  send<TranscriptCleanResult>('post', '/console/storage/transcripts/clean', { mode, ...seen }, undefined, CLEAN_TIMEOUT_MS)
 export const openStorageItem = (kind: StorageOpenKind, id: string) =>
   send<{ success: boolean }>('post', '/console/storage/open', { kind, id })
 

@@ -193,6 +193,7 @@ const messages: SettingsMessages = {
         cleaned: '{count} 件を整理し、{size} を解放しました。',
         deferred: '{count} 件のコピーは使用中のため保留しました。次回自動で再試行されます。',
         failed: '{count} 件は使用中またはロックされているため整理できませんでした。',
+        newer: '数えたあとに増えた使い魔のファイル {count} 件には触れていません。',
       },
     },
   },

@@ -904,12 +904,24 @@ def build_console_router(
 
     @router.post("/storage/transcripts/clean")
     async def clean_storage_transcripts(payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Clean expired session transcripts, inactive tool output caches, or the files that were handed over, right away."""
-        mode = (payload or {}).get("mode", "expired")
+        """Clean expired session transcripts, inactive tool output caches, or the files that were handed over, right away.
+
+        Of those files (``handed``) only the ones the page told the user of:
+        ``upto`` and the ``ids`` are what the overview gave with them.
+        """
+        from nekopower.host.handed_paths import HandedSeen
+
+        given = payload or {}
+        mode, seen = given.get("mode", "expired"), None
         if mode not in ("expired", "outputs", "handed"):
             raise _refuse(400, "bad_mode")
+        if mode == "handed":
+            upto, ids = given.get("upto"), given.get("ids")
+            if type(upto) is not int or upto < 0 or not isinstance(ids, list) or not ids or not all(isinstance(each, str) for each in ids):
+                raise _refuse(400, "bad_ids")
+            seen = HandedSeen(upto, frozenset(ids))
         host = await get_host()
-        result = await host.clean_transcripts(mode)
+        result = await host.clean_transcripts(mode, seen)
         return {"success": True, **result}
 
     @router.post("/storage/open")

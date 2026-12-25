@@ -2720,13 +2720,13 @@ class SpaceKeeper:
         outcome, _freed = await self._clean_one_result(session_id, until, handed=handed)
         return outcome
 
-    async def _handed_in(self, outputs: Path, session_id: str, record: HandedRecord, *, to_remove: bool = False) -> Handed:
+    async def _handed_in(self, outputs: Path, record: HandedRecord) -> Handed:
         """Return what of the ``outputs/`` of a session that is held was handed over."""
         if not await asyncio.to_thread(outputs.is_dir):
             # (Read all the same: where it cannot be, nothing is removed in this round, not even of this one.)
             await record.all()
             return NOTHING_HANDED
-        return await record.under(outputs, [session_id], to_remove=to_remove)
+        return await record.under(outputs)
 
     async def _clean_one_result(
         self, session_id: str, until: float, *, measure_fn: Any = None, handed: HandedRecord | None = None
@@ -2776,7 +2776,7 @@ class SpaceKeeper:
                 # its commissions: one that became another session's before it takes its long texts
                 # along on that same thread, and they are not removed here on their way.
                 await self._written_out()
-            stays = await self._handed_in(directory / _OUTPUTS_NAME, current.id, handed)
+            stays = await self._handed_in(directory / _OUTPUTS_NAME, handed)
             use_direct_bytes = (
                 measure_fn is not None
                 and self._clean_session is SpaceKeeper._clean_session
@@ -3168,19 +3168,25 @@ class SpaceKeeper:
             return directory.parent.parent
         return None
 
-    async def clean_inactive_outputs_now(self, *, handed_files: HandedRecord | None = None) -> dict[str, Any]:
+    async def clean_inactive_outputs_now(
+        self, *, handed_files: HandedRecord | None = None, done: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         """Remove spilled tool output caches (``outputs/``) of inactive sessions, keeping transcripts and ``work/``.
 
         What of them was handed over stays. With ``handed_files`` (what is on
-        record of those) that is what is removed, and all that is, and
-        ``cleaned`` and ``skipped`` count those files instead of the sessions.
+        record of those) it is those the user was told of that are removed,
+        and nothing else; ``cleaned`` and ``skipped`` count them instead of
+        the sessions, and ``newer`` the others that there are by now. What is
+        returned is ``done``, where one is given: added to as it goes on, so
+        that it says what is gone also when this ends with an error.
         """
-        from nekopower.host.storage import _classify_path_safety, nothing_but_handed, remove_dir_safely, remove_handed
+        from nekopower.host.storage import _classify_path_safety, handed_there, nothing_but_handed, remove_dir_safely, remove_handed
         from utils.asyncio_executor import to_thread_through_cancellation
 
+        if done is None:
+            done = {"cleaned": 0, "freed_bytes": 0, "skipped": 0}
         if self._session_dir_of is None:
-            return {"cleaned": 0, "freed_bytes": 0, "skipped": 0}
-        cleaned = skipped = freed = 0
+            return done
         handed = handed_files or HandedRecord(self._ledger)
         after_rowid = 0
         page_size = 500
@@ -3210,7 +3216,7 @@ class SpaceKeeper:
                 try:
                     pre_dir = Path(await asyncio.to_thread(self._session_dir_of, pre_session))
                 except (OSError, ValueError):
-                    skipped += 1
+                    done["skipped"] += 1
                     continue
                 pre_root = self._session_storage_root(pre_dir, pre_session.id)
                 if pre_root is None:
@@ -3220,7 +3226,7 @@ class SpaceKeeper:
                 if pre_safety == "missing":
                     continue
                 if pre_safety != "ok":
-                    skipped += 1
+                    done["skipped"] += 1
                     continue
                 if not await asyncio.to_thread(lambda p=pre_outputs: p.is_dir() and not p.is_symlink()):
                     continue
@@ -3238,7 +3244,7 @@ class SpaceKeeper:
                     try:
                         directory = Path(await asyncio.to_thread(self._session_dir_of, session))
                     except (OSError, ValueError):
-                        skipped += 1
+                        done["skipped"] += 1
                         continue
                     storage_root = self._session_storage_root(directory, session.id)
                     if storage_root is None:
@@ -3248,18 +3254,22 @@ class SpaceKeeper:
                     if safety == "missing":
                         continue
                     if safety != "ok":
-                        skipped += 1
+                        done["skipped"] += 1
                         continue
                     if not await asyncio.to_thread(lambda p=outputs: p.is_dir() and not p.is_symlink()):
                         continue
-                    stays = await self._handed_in(outputs, session.id, handed, to_remove=handed_files is not None)
                     if handed_files is not None:
+                        goes, others = await handed_files.chosen(outputs)
                         try:
-                            gone, left, item_freed = await to_thread_through_cancellation(remove_handed, outputs, storage_root, stays)
+                            gone, left, item_freed = await to_thread_through_cancellation(remove_handed, outputs, storage_root, goes)
                         except ValueError:
                             continue
-                        cleaned, skipped, freed = cleaned + gone, skipped + left, freed + item_freed
+                        done["cleaned"] += gone
+                        done["skipped"] += left
+                        done["freed_bytes"] += item_freed
+                        done["newer"] += (await asyncio.to_thread(handed_there, outputs, others))[0]
                         continue
+                    stays = await self._handed_in(outputs, handed)
                     if stays and await asyncio.to_thread(nothing_but_handed, outputs, stays):
                         continue
                     try:
@@ -3268,14 +3278,11 @@ class SpaceKeeper:
                         )
                     except ValueError:
                         removed, item_freed = False, 0
-                    freed += item_freed
-                    if removed:
-                        cleaned += 1
-                    else:
-                        skipped += 1
+                    done["freed_bytes"] += item_freed
+                    done["cleaned" if removed else "skipped"] += 1
                 finally:
                     if self._release_files is not None:
                         self._release_files(session_id)
             if len(batch) < page_size:
                 break
-        return {"cleaned": cleaned, "freed_bytes": freed, "skipped": skipped}
+        return done

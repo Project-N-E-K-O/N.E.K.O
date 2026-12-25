@@ -616,6 +616,8 @@ interface PendingClean {
   wtIds: string[]
   wdIds: string[]
   transcriptMode: TranscriptCleanMode | null
+  /** What was handed over, as it was counted for this dialog: only that goes, whatever came since. */
+  handed?: { upto: number; ids: string[] }
   wtBytes?: number
   wdBytes?: number
   trBytes?: number
@@ -1227,6 +1229,7 @@ function askCleanHanded() {
     wtIds: [],
     wdIds: [],
     transcriptMode: 'handed',
+    handed: { upto: handed.upto, ids: handed.files.map(file => file.id) },
   }
   confirmOpen.value = true
 }
@@ -1292,6 +1295,7 @@ async function runConfirmedClean() {
   let cleanedCount = 0
   let deferredCount = 0
   let failedCount = 0
+  let newerCount = 0
   let freedBytes = 0
   let wtDone = false
   let wdDone = false
@@ -1306,6 +1310,9 @@ async function runConfirmedClean() {
     }
     if (failedCount > 0) {
       parts.push(w('storage.list.result.failed', { count: failedCount }))
+    }
+    if (newerCount > 0) {
+      parts.push(w('storage.list.result.newer', { count: newerCount }))
     }
     return parts.join(' ')
   }
@@ -1327,11 +1334,12 @@ async function runConfirmedClean() {
       freedBytes += res.freed_bytes
     }
     if (job.transcriptMode) {
-      const res = await cleanTranscripts(job.transcriptMode)
+      const res = await (job.handed ? cleanTranscripts('handed', job.handed) : cleanTranscripts(job.transcriptMode))
       trDone = true
       cleanedCount += res.cleaned
       failedCount += res.skipped
       freedBytes += res.freed_bytes
+      newerCount += res.newer ?? 0
     }
     banner.value = {
       type: deferredCount > 0 || failedCount > 0 ? 'warning' : 'success',

@@ -193,6 +193,7 @@ const messages: SettingsMessages = {
         cleaned: '{count} item(ns) limpo(s), {size} liberados.',
         deferred: '{count} cópia(s) estão bloqueadas por outro processo e serão tentadas de novo automaticamente.',
         failed: '{count} item(ns) não puderam ser limpos (em uso ou bloqueados).',
+        newer: 'Depois da contagem surgiram mais {count} arquivo(s) dos seus familiares, que não foram tocados.',
       },
     },
   },

@@ -196,6 +196,7 @@ const messages = {
         cleaned: 'Cleaned {count} item(s), freed {size}.',
         deferred: '{count} copy/copies are locked by another process and will be retried automatically.',
         failed: '{count} item(s) could not be cleaned (in use or locked).',
+        newer: '{count} more file(s) from your familiars turned up after the count and were left alone.',
       },
     },
   },

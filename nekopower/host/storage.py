@@ -66,7 +66,16 @@ from types import SimpleNamespace
 from typing import Any
 
 from nekopower.host.disk_space import disk_level
-from nekopower.host.handed_paths import NOTHING_HANDED, Handed, HandedPaths, HandedRecord, is_handed, read_handed_paths
+from nekopower.host.handed_paths import (
+    NOTHING_HANDED,
+    Handed,
+    HandedPaths,
+    HandedRecord,
+    HandedSeen,
+    file_id,
+    is_handed,
+    read_handed_paths,
+)
 from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
 from nekopower.host.ledger import ACTIVE_STATUSES, TREE_STATES_LEFT
 from nekopower.host.paths import (
@@ -498,10 +507,16 @@ def remove_dir_safely(
     return (not still_there and not failed), freed
 
 
-def _each_handed(directory: Path, handed: Handed) -> Iterable[tuple[Path, int]]:
-    """Blocking: yield the files handed over that are in a directory still, each with its size; the rest of it is not gone through."""
+def _each_handed(directory: Path, handed: Handed) -> Iterable[tuple[tuple[str, ...], Path, int]]:
+    """Blocking: yield the files handed over that are in a directory still, each as ``handed`` has it, with its path and size.
+
+    The rest of the directory is not gone through.
+    """
     for parts in handed.values():
         path = directory.joinpath(*parts)
+        if ".." in parts:
+            # None is on record so: it would lead out of a directory that is taken away with the last file in it.
+            continue
         if _classify_path_safety(path, directory) != "ok":
             continue
         try:
@@ -509,12 +524,12 @@ def _each_handed(directory: Path, handed: Handed) -> Iterable[tuple[Path, int]]:
         except OSError:
             continue
         if stat.S_ISREG(st.st_mode):
-            yield path, int(st.st_size)
+            yield parts, path, int(st.st_size)
 
 
 def handed_there(directory: Path, handed: Handed) -> tuple[int, int]:
     """Blocking: return how many of the files handed over are in a directory still, and their size."""
-    sizes = [size for _path, size in _each_handed(directory, handed)]
+    sizes = [size for _parts, _path, size in _each_handed(directory, handed)]
     return len(sizes), sum(sizes)
 
 
@@ -538,7 +553,7 @@ def remove_handed(
     if safety != "ok":
         raise ValueError("unsafe_path")
     removed = left = freed = 0
-    for path, size in list(_each_handed(directory, handed)):
+    for parts, path, size in list(_each_handed(directory, handed)):
         with op_lock if op_lock is not None else contextlib.nullcontext():
             if should_abort is not None and should_abort():
                 left += 1
@@ -554,13 +569,11 @@ def remove_handed(
                     continue
             removed += 1
             freed += size
-            for each in path.parents:
+            for each in list(path.parents)[: len(parts)]:
                 try:
                     os.rmdir(_fs(each))
                 except OSError:
                     # There is something else in it.
-                    break
-                if each == directory:
                     break
     return removed, left, freed
 
@@ -1700,15 +1713,14 @@ class StorageManager:
             outputs_count = 0
             outputs_bytes = 0
             transcript_reclaimable = 0
-            handed_count = 0
-            handed_bytes = 0
+            handed_files: list[dict[str, Any]] = []
 
             def count_handed(directory: Path) -> None:
                 # (However little time is left to measure the rest: it takes a look at each of them, and no more.)
-                nonlocal handed_count, handed_bytes
-                count, size = handed_there(directory, handed.surely_under(directory))
-                handed_count += count
-                handed_bytes += size
+                handed_files.extend(
+                    {"id": file_id(directory, parts), "name": path.name, "bytes": size}
+                    for parts, path, size in _each_handed(directory, handed.surely_under(directory))
+                )
 
             ta_other_bytes = 0
             ta_other_whole = True
@@ -2714,7 +2726,13 @@ class StorageManager:
                     "outputs_bytes": outputs_bytes,
                 },
                 # What the task agents handed over, of what may be cleaned now: no other cleaning removes it.
-                "handed": {"count": handed_count, "bytes": handed_bytes},
+                # To have it removed, ``upto`` and the ids are given back (``HandedSeen``).
+                "handed": {
+                    "count": len(handed_files),
+                    "bytes": sum(each["bytes"] for each in handed_files),
+                    "upto": handed.upto,
+                    "files": sorted(handed_files, key=lambda each: (-each["bytes"], each["name"], each["id"])),
+                },
                 "settings": policy,
             }
 
@@ -2853,6 +2871,9 @@ class StorageManager:
             has_record = await asyncio.to_thread(self._paths.ledger_db().is_file)
             handed = HandedRecord(self._ledger if has_record else None)
 
+        async def concerned() -> Handed:
+            return (await handed.chosen(target))[0] if only_handed else await handed.under(target)
+
         def remove(directory: Path, root: Path, *, handed: Handed, **guards: Any) -> tuple[bool, int]:
             if not only_handed:
                 return remove_dir_safely(directory, root, handed=handed, **guards)
@@ -2915,7 +2936,7 @@ class StorageManager:
                         veto_check = (lambda: bool(is_vetoed(workdir_hold))) if callable(is_vetoed) else None
                         if veto_check is not None and await asyncio.to_thread(veto_check):
                             return "in_use", 0
-                    keep = await handed.under(target, held_sids, to_remove=only_handed)
+                    keep = await concerned()
                     if not only_handed and keep and await asyncio.to_thread(nothing_but_handed, target, keep):
                         return "nothing_else", 0
                     try:
@@ -3048,7 +3069,7 @@ class StorageManager:
                 return "not_found", 0
             if safety != "ok":
                 return "unsafe_path", 0
-            keep = await handed.under(target, held_sids, to_remove=only_handed)
+            keep = await concerned()
             if until is not None:
                 from config.nekopower_settings import STORAGE_AUTO_CLEAN_SCAN_SECONDS
 
@@ -3203,26 +3224,30 @@ class StorageManager:
 
     # -- manual cleanup: transcripts & outputs ----------------------------
 
-    async def clean_transcripts(self, mode: str = "expired") -> dict[str, Any]:
+    async def clean_transcripts(self, mode: str = "expired", seen: HandedSeen | None = None) -> dict[str, Any]:
         """Clean expired session transcripts (``expired``), inactive tool output caches (``outputs``), or the files handed over (``handed``).
 
         The first two leave the files that were handed over where they are.
-        The last removes those and nothing else, wherever the overview counts
-        them, and says how many files it was.
+        The last removes those the overview counted and the user was told of
+        (``seen``), and nothing else. It says how many files it was, and how
+        many others there are by now (``newer``), which stay.
         """
         if mode not in ("expired", "outputs", "handed"):
             raise ValueError("bad_mode")
+        if mode == "handed" and seen is None:
+            raise ValueError("bad_ids")
         if self._space_keeper is None:
             return {"cleaned": 0, "freed_bytes": 0, "skipped": 0}
         if mode == "expired":
             return await self._space_keeper.clean_expired_sessions_now()
         if mode == "outputs":
             return await self._space_keeper.clean_inactive_outputs_now()
+        done: dict[str, Any] = {"cleaned": 0, "freed_bytes": 0, "skipped": 0, "newer": 0}
         if not await asyncio.to_thread(self._paths.ledger_db().is_file):
-            return {"cleaned": 0, "freed_bytes": 0, "skipped": 0}
-        record = HandedRecord(self._ledger)
-        done = await self._space_keeper.clean_inactive_outputs_now(handed_files=record)
+            return done
+        record = HandedRecord(self._ledger, seen)
         try:
+            await self._space_keeper.clean_inactive_outputs_now(handed_files=record, done=done)
             await self._clean_handed_in_work_dirs(record, done)
         except (OSError, sqlite3.Error):
             if not done["cleaned"]:
@@ -3256,9 +3281,8 @@ class StorageManager:
         session_index = _SessionWorkdirIndex()
         await self._refresh_session_index(session_index)
         for scope, project, name, directory in await asyncio.to_thread(find):
-            before, _size = await asyncio.to_thread(handed_there, directory, handed.surely_under(directory))
-            if not before:
-                continue
+            goes, others = await record.chosen(directory)
+            before, _size = await asyncio.to_thread(handed_there, directory, goes)
             outcome, freed = await self._clean_one_work_dir(
                 scope,
                 project,
@@ -3268,12 +3292,14 @@ class StorageManager:
                 skip_project_referenced=True,
                 session_index=session_index,
             )
-            left, _size = await asyncio.to_thread(handed_there, directory, handed.surely_under(directory))
+            left, _size = await asyncio.to_thread(handed_there, directory, goes)
             done["freed_bytes"] += freed
             done["cleaned"] += before - left
-            if outcome not in ("in_use", "not_found", "cleaned"):
+            if outcome in ("in_use", "not_found"):
                 # (One that is worked in is not counted among those that can be cleaned, and is no failure.)
-                done["skipped"] += left
+                continue
+            done["skipped"] += left
+            done["newer"] += (await asyncio.to_thread(handed_there, directory, others))[0]
 
     # -- automatic cleanup (called from SpaceKeeper.tidy) -----------------
 

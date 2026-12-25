@@ -3888,9 +3888,9 @@ class NekoPowerHost:
         """Clean tracked left-over worktrees, retry ``discarding`` ones, or remove orphans."""
         return await self.storage.clean_worktrees(ids)
 
-    async def clean_transcripts(self, mode: str = "expired") -> dict[str, Any]:
-        """Clean expired session transcripts (``expired``), inactive tool output caches (``outputs``) or the files handed over (``handed``)."""
-        return await self.storage.clean_transcripts(mode)
+    async def clean_transcripts(self, mode: str = "expired", seen: Any = None) -> dict[str, Any]:
+        """Clean expired session transcripts (``expired``), inactive tool output caches (``outputs``) or the files handed over that the user was told of (``handed``, ``seen``)."""
+        return await self.storage.clean_transcripts(mode, seen)
 
     async def resolve_storage_open_path(self, kind: str, item_id: str) -> Path:
         """Resolve a storage item id to a directory path that may be opened in the file manager."""
