@@ -120,6 +120,8 @@ test('a familiar let go in the gate is drawn in, asks to put its project away, a
   await colonySettled(page)
   await expect(cat).toHaveCSS('opacity', '1')
   await expect(gate).not.toHaveClass(/(^|\s)on(\s|$)/)
+  // Closed, it stands still: nothing goes on turning where nobody sees it.
+  await expect(gate.locator('.gate__sky')).toHaveCSS('animation-play-state', 'paused')
   expect((await colonyDebug(page)).manual).toBe(false)
 })
 

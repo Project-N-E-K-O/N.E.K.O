@@ -91,6 +91,8 @@ watch(() => props.near, (near) => {
 }
 </style>
 <style>
+/* Nobody in the hand, no gate shown: nothing turns behind it. */
+.cc-gate:not(.on) .gate__sky { animation-play-state: paused; }
 /* By night the frame is of the dark room and the sky is the one outside; only what is lit is of the light's colour. */
 [data-theme="dark"] .gate {
   --line: color-mix(in srgb, var(--nk-sky-a) 55%, black);
