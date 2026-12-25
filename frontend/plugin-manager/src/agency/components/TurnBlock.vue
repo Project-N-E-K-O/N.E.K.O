@@ -83,6 +83,9 @@ function fromWords(brief: BriefEntry): string {
 .turn__aside, .turn__again { margin-left: -44px; }
 .turn__writing { display: inline-flex; align-items: center; gap: 8px; margin: 0; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-3); }
 .turn__writing .nk-star { width: 10px; height: 10px; color: var(--nk-primary); }
+/* Not what it does every day: it stands out from the steps, and is one line still. */
+.turn__retrying { color: var(--nk-warn); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.turn__retrying .nk-star { color: inherit; }
 .turn__wait { display: grid; row-gap: 10px; padding: 6px 0; }
 .turn__wait i { height: 10px; border-radius: 5px; background: var(--nk-groove); opacity: .5; }
 .turn__wait i:last-child { width: 62%; }

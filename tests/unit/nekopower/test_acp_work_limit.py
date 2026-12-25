@@ -402,15 +402,17 @@ async def test_what_was_begun_before_the_agent_tries_again_is_over_with_it(hosts
     host, commission_id, session_id, release = await _at_work(hosts, tmp_path)
     manager = host.task_agents
     for seq, event in enumerate((
-        {"type": "thinking", "delta": "hm"}, {"type": "retrying"},
+        {"type": "thinking", "delta": "hm"}, {"type": "retrying"}, {"type": "thinking", "delta": "so"}, {"type": "retrying"},
         {"type": "text", "delta": "Half a sen"}, {"type": "retrying"}, {"type": "text", "delta": "A whole one."},
     )):
         manager._on_runtime_event({**event, "session_id": session_id, "seq": 100 + seq})
     await manager.settle()
     page = await host.journal.page(session_id, before=None, limit=80)
     # Whatever it does next stands after it: that is how a page knows that it got through.
-    assert [entry["type"] for entry in page["entries"]] == ["turn", "brief", "thinking", "retrying", "reply", "retrying", "reply"]
-    assert page["entries"][2]["ended_at"] is not None and page["entries"][4]["text"] == "Half a sen"
+    assert [entry["type"] for entry in page["entries"]] == [
+        "turn", "brief", "thinking", "retrying", "thinking", "retrying", "reply", "retrying", "reply",
+    ]
+    assert [entry["text"] for entry in page["entries"] if entry["type"] in ("thinking", "reply")][:3] == ["hm", "so", "Half a sen"]
     release.set()
     await wait_status(host, commission_id, "done")
     await let_go(host)

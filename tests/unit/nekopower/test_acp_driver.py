@@ -996,10 +996,13 @@ async def test_an_agent_that_tries_again_by_itself_is_told_of_once_until_it_does
     told = [event["type"] for event in driver.events.events if event["type"] in ("retrying", "text", "ended")]
     assert told == ["retrying", "text", "retrying", "text", "ended"]
     assert ended["reason"] == "error" and ended["worked_on"] == []
-    # In the next turn anew, though it is at nothing else.
-    await driver.run("s1", "!offline 3")
-    await driver.run("s1", "!offline 3")
+    # Taken up again it went on so, six more: told of four times in all, of the fifteen.
+    await driver.run("s1", "!offline 4\n!say another way\n!offline 2")
     assert len(driver.events.of("retrying")) == 4
+    # In the next turn anew, though it did nothing else in the one before.
+    await driver.run("s1", "!offline 3")
+    await driver.run("s1", "!offline 3")
+    assert len(driver.events.of("retrying")) == 6
 
 
 async def test_an_agent_is_not_told_to_try_again_where_it_gave_up_or_where_nobody_knows_how_it_says_so(tmp_path: Path, agent) -> None:
