@@ -1890,7 +1890,7 @@ class SteeringMixin:
             return
         answer.noted = True
         try:
-            await self._ledger.to_tell_noted(answer.commission_id, answer.id, "answered", {"text": answer.text, **shown})
+            await self._ledger.to_tell_noted(answer.commission_id, answer.id, "answered", {"text": answer.text, **shown, "_question": answer.question_id})
         except BaseException:
             answer.noted = False
             raise

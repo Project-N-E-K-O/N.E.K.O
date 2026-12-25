@@ -177,6 +177,13 @@ def test_what_the_user_said_and_it_was_not_told_as_it_ended_is_marked_until_it_g
     rows = _rows(*asked, ("status", {"from": "failed", "to": "queued", "reason": "again"}))
     assert [(ask["answer"], ask.get("unsaid")) for ask in _by_type(normalize(_facts(), rows[:6]), "ask")] == [("blue", True)]
     assert [(ask["answer"], ask.get("unsaid")) for ask in _by_type(normalize(_facts(), rows), "ask")] == [("blue", None)]
+    # Given to the tool that asked, which came to nothing with it: it is the answer it was, and no second thing the user said.
+    given = [
+        *asked[:3], ("tool_answered", {"text": "blue", "choice": ""}), ("status", {"from": "waiting_user", "to": "working", "reason": "answered"}),
+        ("answered", {"text": "blue", "resumed": True, "_question": "q1"}), ("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [6]}),
+    ]
+    made = normalize(_facts(), _rows(*given))
+    assert [(ask["answer"], ask.get("unsaid")) for ask in _by_type(made, "ask")] == [("blue", True)] and said(made) == []
     # Done, nobody is told it any more.
     done = normalize(_facts(), _rows(*started, ("status", {"from": "working", "to": "done", "reason": "ok", "_untold": [2, 3]}), ("ended", {"reason": "completed"})))
     assert [unsaid for _text, unsaid, _rev in said(done)] == [True, True]

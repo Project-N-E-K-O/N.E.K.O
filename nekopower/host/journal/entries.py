@@ -461,6 +461,13 @@ class _Builder:
             self.answers[f"{self.facts.id}:{row.seq}"] = ask
             _bump(ask, row.rowid)
             return
+        asked = payload.get("_question")
+        shown = next((each for each in self.entries if asked and each["type"] == "ask" and each["question_id"] == asked), None)
+        if shown is not None:
+            # Shown with its question already, as the tool that asked was given it (``tool_answered``): it was not
+            # told after all, and is told the session as the user's words.
+            self.answers[f"{self.facts.id}:{row.seq}"] = shown
+            return
         if payload.get("asked_by_tool") is True:
             # What a copy was answered, put on record to go back with the commission: the question
             # it answers says so already (``tool_answered``); nothing the user said besides.

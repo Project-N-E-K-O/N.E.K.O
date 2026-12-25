@@ -244,7 +244,7 @@ class UntoldMixin:
         if row.event_seq is not None:
             return row.event_seq
         shown = (row.more.get("raw") or {}).get("shown") or {"resumed": True}
-        seq = self._event(conn, row.commission_id, "answered", {"text": row.text, **shown})
+        seq = self._event(conn, row.commission_id, "answered", {"text": row.text, **shown, "_question": row.question_id})
         conn.execute("UPDATE to_tell SET event_seq = ? WHERE id = ?", (seq, row.id))
         return seq
 
