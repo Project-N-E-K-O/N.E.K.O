@@ -225,7 +225,7 @@ class UntoldMixin:
     ) -> None:
         """Settle rows, each with what became of it: its state, why, and the session that has it. One that is settled stays as it is.
 
-        ``refused``: how often more each of these was turned away.
+        ``refused``: how often each of these was turned away by now, in all: written twice, it is the same.
         """
         unknown = {state for state, _reason, _session in settled.values()} - (TO_TELL_STATES - {"waiting"})
         if unknown:
@@ -236,7 +236,7 @@ class UntoldMixin:
         def work(conn: sqlite3.Connection) -> None:
             now = self._clock()
             for row_id, times in (refused or {}).items():
-                conn.execute("UPDATE to_tell SET refused = refused + ? WHERE id = ?", (times, row_id))
+                conn.execute("UPDATE to_tell SET refused = MAX(refused, ?) WHERE id = ?", (times, row_id))
             for row_id, (state, reason, session_id) in settled.items():
                 self._settle_to_tell(conn, "id = ?", (row_id,), state=state, reason=reason, session_id=session_id, now=now)
 

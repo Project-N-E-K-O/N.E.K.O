@@ -115,7 +115,9 @@ async def test_how_it_ended_says_what_the_user_said_and_it_was_not_told_and_only
     second = await ledger.to_tell_add(commission.id, "said", "keep the logo", noted=("told", {"text": "keep the logo"}))
     await ledger.to_tell_add(commission.id, "note", "mind the margins", noted=("told", {"text": "mind the margins", "human": False}))
     await ledger.to_tell_settle({first.id: ("taken", "", commission.session_id)}, {second.id: 1})
-    await ledger.to_tell_settle({}, {second.id: 1})
+    # (In all: written once more, for not knowing whether it was, it counts no further.)
+    for _time in range(2):
+        await ledger.to_tell_settle({}, {second.id: 2})
 
     async def ends(status: str) -> Any:
         await ledger.transition(commission.id, status, reason="as it ends")

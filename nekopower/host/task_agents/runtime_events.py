@@ -886,8 +886,9 @@ class RuntimeEventsMixin:
             return None
         for word in given.words:
             word.back = True
+            word.refused += 1
             if word.id is not None:
-                self._refusals[word.id] = self._refusals.get(word.id, 0) + 1
+                self._refusals[word.id] = word.refused
         if self._refusals and not self._closed:
             self._spawn(self._write_settled())
         if given.receipt is not None:

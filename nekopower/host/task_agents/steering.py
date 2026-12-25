@@ -1665,23 +1665,24 @@ class SteeringMixin:
         (``_return_later``), and before any of a commission is read again. A
         process that ends before that says it once more, at worst.
         """
-        settles, refused, self._refusals = dict(self._settles), self._refusals, {}
+        settles, refused = dict(self._settles), dict(self._refusals)
         if not settles and not refused:
             return True
         try:
             await self._ledger.to_tell_settle(settles, refused)
-        except BaseException as exc:
-            # Kept, and tried again. (Taken out before, for no two of these to count the same one.)
-            for row_id, times in refused.items():
-                self._refusals[row_id] = self._refusals.get(row_id, 0) + times
-            if not isinstance(exc, Exception):
-                raise
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - kept, and tried again
             logger.warning("putting on record what became of what was said failed; it is tried again", exc_info=True)
             if self._returning is None or self._returning.done():
                 self._returning = self._spawn(self._return_later())
             return False
         for row_id in settles:
             self._settles.pop(row_id, None)
+        for row_id, times in refused.items():
+            if self._refusals.get(row_id) == times:
+                # (Else it was turned away once more meanwhile.)
+                del self._refusals[row_id]
         return True
 
     async def _not_told_after_all(self, words: list[Word], reason: str) -> None:

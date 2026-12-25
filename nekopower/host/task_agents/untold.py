@@ -82,6 +82,8 @@ class Word:
     # or failed over it.
     given_to: Any = None
     back: bool = False
+    # How often it was turned away, by any session.
+    refused: int = 0
     # How often the session it was sent to last was sent it.
     sent_to: Any = None
     times: int = 0
@@ -92,7 +94,7 @@ class Word:
         return cls(
             row.commission_id, row.kind, row.text or "", (row.id, 0), id=row.id, tainted=row.tainted,
             from_dialogue=bool(row.more.get("from_dialogue")), noted=row.event_seq is not None,
-            raw=row.more.get("raw") or {}, again_of=row.again_of,
+            raw=row.more.get("raw") or {}, again_of=row.again_of, refused=row.refused,
         )
 
     @property
