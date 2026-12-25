@@ -651,6 +651,9 @@ class ReportEvent(_SessionEvent):
     # Of a ``progress``: the session said it is done, and more waits for it. What it
     # asked the user before that needs no answer any more.
     done_so_far: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Up to which of the texts the session was given it knew of as it reported this. One with a higher
+    # number it has not looked at: a session that says it is done is not through with that. None says nothing.
+    given: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class UsageEvent(_SessionEvent):
@@ -880,6 +883,10 @@ class EndedEvent(_SessionEvent):
     # by nothing else: one whose answer never got there counts here, and is
     # given again. None for ``closed``.
     inputs: int | None = None
+    # How many texts the session had been given in all as the run ended. A text with a higher number
+    # came after that and is in a run of its own by now; of those up to it that no ``taken`` was said
+    # of, none is with the runtime any more once a run went wrong or was stopped. None says neither.
+    given: int | None = Field(default=None, exclude_if=lambda value: value is None)
     # A number for this run among the session's runs, where the runtime
     # counts them: what a ``taken`` event that comes late names (its ``run``).
     run: int | None = None

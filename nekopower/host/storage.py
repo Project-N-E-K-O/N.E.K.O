@@ -1438,7 +1438,7 @@ class StorageManager:
                 can_land = (
                     wt_safety == "ok"
                     and row.state in TREE_STATES_LEFT
-                    and not row.pr_repository
+                    and not row.by_pr
                     and row.reason != "skipped"
                     and stats.exists
                     and not in_use

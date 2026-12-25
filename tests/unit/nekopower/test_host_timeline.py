@@ -211,7 +211,7 @@ async def test_every_question_asked_is_shown_and_no_more_than_what_it_asks(ledge
 
 
 async def test_back_to_waiting_for_the_user_with_nothing_asked_is_no_question(ledger):
-    # As ``_answer_untaken`` hands an answer that was not taken over again.
+    # As an earlier build handed an answer over again that was not taken.
     main = await _session(ledger, "main")
     commission = await _working(ledger, main)
     assert (await ledger.transition(commission.id, "waiting_user")).applied

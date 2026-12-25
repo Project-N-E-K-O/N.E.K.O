@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import hashlib
 import io
 import os
@@ -761,12 +762,14 @@ async def test_end_to_end_task_agent_media_loop_and_callback_hint(tmp_path: Path
 
         # Exercise TaskAgentManager._end directly on real Ledger + Reporter.
         manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._reported = {}
         manager._ledger = ledger
         manager._reporter = reporter
         manager._paths = paths
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn: fn()
+        manager._settles, manager._refusals = {}, {}
 
         ended = await manager._end(
             commission.id,
@@ -959,12 +962,14 @@ async def test_collect_report_media_retries_transient_ledger_read_and_fails_open
         monkeypatch.setattr(ledger, "get_session", _flaky_get_session)
 
         manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._reported = {}
         manager._ledger = ledger
         manager._reporter = reporter
         manager._paths = paths
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn: fn()
+        manager._settles, manager._refusals = {}, {}
 
         artifacts, hint = await manager._collect_report_media_artifacts(
             comm_retry,
@@ -1019,7 +1024,7 @@ def test_tree_work_run_over_in_tree_preserves_or_clears_artifacts() -> None:
 
     class _DummyTreeHost(TreeWork):
         def __init__(self) -> None:
-            self._dones = {}
+            self._dones, self._reported = {}, {}
 
     host = _DummyTreeHost()
     initial = _Done(
@@ -1032,7 +1037,7 @@ def test_tree_work_run_over_in_tree_preserves_or_clears_artifacts() -> None:
     host._dones["comm-1"] = initial
 
     # Case 1: Follow-up run ended without new text -> falls back to done.text AND keeps done.artifacts.
-    sess_empty = types.SimpleNamespace(commission_id="comm-1", sent=2, idle=False)
+    sess_empty = types.SimpleNamespace(commission_id="comm-1", sent=2, idle=False, reported=None)
     assert host._run_over_in_tree(sess_empty, {"text": ""}) is True
     kept = host._dones["comm-1"]
     assert kept.text == "Initial chart ready."
@@ -1040,7 +1045,7 @@ def test_tree_work_run_over_in_tree_preserves_or_clears_artifacts() -> None:
     assert kept.sent == 2
 
     # Case 2: Follow-up run produced replacement text -> replaces text AND clears stale artifacts.
-    sess_replaced = types.SimpleNamespace(commission_id="comm-1", sent=3, idle=False)
+    sess_replaced = types.SimpleNamespace(commission_id="comm-1", sent=3, idle=False, reported=None)
     assert host._run_over_in_tree(sess_replaced, {"text": "Updated outcome without old image."}) is True
     updated = host._dones["comm-1"]
     assert updated.text == "Updated outcome without old image."
@@ -1088,12 +1093,14 @@ async def test_worktree_artifacts_staged_durably_survive_worktree_removal(
         await ledger.transition(commission.id, "working", reason="started")
 
         manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._reported = {}
         manager._ledger = ledger
         manager._reporter = reporter
         manager._paths = paths
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn: fn()
+        manager._settles, manager._refusals = {}, {}
 
         ended = await manager._end(
             commission.id,
@@ -1186,12 +1193,14 @@ async def test_collect_report_media_skips_derived_fallback_when_ledger_dirs_pres
         (derived_work / "stale.png").write_bytes(_make_image_bytes("PNG", (16, 16), (255, 0, 0)))
 
         manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._reported = {}
         manager._ledger = ledger
         manager._reporter = reporter
         manager._paths = paths
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn: fn()
+        manager._settles, manager._refusals = {}, {}
 
         # Actual session_dir & workdir were provided -> stale fallback images MUST NOT be picked up.
         artifacts, hint = await manager._collect_report_media_artifacts(
@@ -1333,12 +1342,14 @@ async def test_end_bounds_hung_media_collector_with_timeout(
         await ledger.transition(commission.id, "working", reason="started")
 
         manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._reported = {}
         manager._ledger = ledger
         manager._reporter = reporter
         manager._paths = paths
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn: fn()
+        manager._settles, manager._refusals = {}, {}
 
         async def _hung_collect(*args: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], str]:
             await asyncio.sleep(5.0)
@@ -1415,6 +1426,8 @@ async def test_on_report_guards_done_against_redirect_during_media_collection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """_on_report aborts target='done' if session.sent advances while awaiting media collection, but still ends blocked."""
+    from nekopower.host.task_agents.untold import Untold
+
     host_root = tmp_path / "nekopower"
     paths = HostPaths(host_root)
     ledger = Ledger(paths.ledger_db())
@@ -1438,6 +1451,7 @@ async def test_on_report_guards_done_against_redirect_during_media_collection(
         await ledger.transition(comm_done.id, "working", reason="started")
 
         manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._reported = {}
         manager._ledger = ledger
         manager._reporter = reporter
         manager._paths = paths
@@ -1446,6 +1460,8 @@ async def test_on_report_guards_done_against_redirect_during_media_collection(
         manager._tree_of = {}
         manager._closed = False
         manager._looked = lambda fn: fn()
+        manager._settles, manager._refusals = {}, {}
+        manager._untold, manager._results_to_come = Untold(), collections.Counter()
 
         session = types.SimpleNamespace(
             commission_id=comm_done.id,
@@ -1454,8 +1470,9 @@ async def test_on_report_guards_done_against_redirect_during_media_collection(
             carries_on_for=None,
             handing_back=None,
             awaiting_prompt=False,
-            held_answer=None,
-            untaken_answer=None,
+            wind_up_left=None,
+            sent_to=None,
+            reported=None,
         )
 
         async def _collect_with_concurrent_redirect(*args: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], str]:
@@ -1518,12 +1535,14 @@ async def test_resumed_commission_emits_distinct_per_report_request_ids(
         await ledger.transition(commission.id, "working", reason="started")
 
         manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._reported = {}
         manager._ledger = ledger
         manager._reporter = reporter
         manager._paths = paths
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn: fn()
+        manager._settles, manager._refusals = {}, {}
 
         # First report: commission blocks with draft image.
         assert await manager._end(

@@ -230,7 +230,8 @@ def build_host_tools(
             active_jobs = len(ctx.jobs.running()) + (
                 len(ctx.monitors.active_monitors()) if ctx.monitors is not None else 0
             )
-            ask_payload: dict[str, Any] = {"questions": questions}
+            # (By the number of this call its end tells that it has the answer.)
+            ask_payload: dict[str, Any] = {"questions": questions, "tool_call_id": call.id}
             if active_jobs > 0:
                 ask_payload["active_jobs"] = active_jobs
             reply = await ask_host("ask_user", ask_payload, call)
@@ -241,6 +242,8 @@ def build_host_tools(
     if "report" in capabilities:
 
         async def report(args: dict[str, Any], call: ToolCallInfo) -> AgentToolResult:
+            # As it says so, not as that goes through: the user may be asked first, and say more meanwhile.
+            knew = ctx.knows() if ctx.knows is not None else None
             status = str(args["status"])
             summary = str(args["summary"]).strip()
             if not summary:
@@ -288,7 +291,7 @@ def build_host_tools(
                 # which keeps the session's card. No part of the report itself.
                 told["duty"] = str(args["duty"]).strip()
             reply = await ask_host("report", told, call)
-            ctx.emit_report(payload)
+            ctx.emit_report(payload if knew is None else {**payload, "given": knew})
             terminal = status in TERMINAL_REPORT_STATUSES
             text = f"report delivered ({status}).{_host_note(reply)}"
             return text_result(text, terminate=True if terminal else None)
