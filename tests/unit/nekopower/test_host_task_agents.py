@@ -3913,7 +3913,9 @@ async def test_a_retry_queued_while_shutting_down_is_failed_not_left_queued(host
 
     monkeypatch.setattr(host.ledger, "transition", shut_down_meanwhile)
 
-    assert await host.task_agents.tell(commission.id, "the drive is E: now") is False
+    # On record by then, and said once the commission is taken up again.
+    assert await host.task_agents.tell(commission.id, "the drive is E: now") is True
+    assert untold(host, commission.id) == ["the drive is E: now"]
 
     await asyncio.wait_for(shutting[0], 5)
     after = await host.ledger.get(commission.id)
@@ -4712,7 +4714,8 @@ async def test_what_waited_behind_a_failed_turn_goes_on_where_the_end_cannot_be_
     monkeypatch.setattr(agents, "_put_back", noted)
     if not sends:
         monkeypatch.setattr(RecordingRuntime, "steer", goes_away)
-        monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01,))
+        # (Long enough for the ledger to be let go of below, before all tries are through.)
+        monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.3,))
     # "one" is what the agent was handed, and refused.
     runtime.say(
         commission.id, "ended", reason="error", error="the service is busy",

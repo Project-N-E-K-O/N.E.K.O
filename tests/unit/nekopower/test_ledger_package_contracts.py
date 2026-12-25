@@ -69,7 +69,8 @@ EXPECTED_MIXIN_BASES = (
 # 250: what is to be said to a task agent (to_tell_add, to_tell_answer, to_tell_move, to_tell_waiting, to_tell_settle, _to_tell,
 # _settle_to_tell, _fill_to_tell). 252: what of it a page shows as not told (to_tell_unsaid, _unsaid).
 # 253: the event that shows an answer, written once it is given (to_tell_noted).
-EXPECTED_TOTAL_LEDGER_METHODS = 253
+# 254: the event that shows what the user said as a commission ends, written where there is none yet (_shown_by).
+EXPECTED_TOTAL_LEDGER_METHODS = 254
 
 # Minimum baseline of configurable/hookable facade symbols routed through
 # ``_ledger_facade.<attr>`` across all five domain submodules. Any additional
