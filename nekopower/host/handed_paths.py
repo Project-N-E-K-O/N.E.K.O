@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import sqlite3
 import sys
 import unicodedata
@@ -65,9 +66,14 @@ def parts_of(parts: Iterable[str]) -> tuple[str, ...]:
     return tuple(part.casefold() for part in same) if _FOLDS else tuple(same)
 
 
-def _as_named(parts: tuple[str, ...]) -> tuple[str, ...]:
-    """Return the parts of a directory's path the same only for what the system takes for the same directory."""
-    return parts_of(parts) if sys.platform == "darwin" else tuple(part.casefold() for part in parts) if _FOLDS else parts
+def _same_directory(at: tuple[str, ...], directory: Path) -> bool:
+    """Whether a directory on record is this one: by its path, or by one that differs from it in capitals or signs alone where that is no other. Blocking."""
+    if at == directory.parts:
+        return True
+    try:
+        return parts_of(at) == parts_of(directory.parts) and os.path.samefile(Path(*at), directory)
+    except OSError:
+        return False
 
 
 def _place_of(parts: tuple[str, ...]) -> tuple[str, ...]:
@@ -126,8 +132,8 @@ class HandedPaths:
         through = self._through(directory)
         if not through:
             return NOTHING_HANDED
-        itself = {_as_named(directory.parts), _as_named(directory.resolve().parts)}
-        return {file_id(path): written for path, at, written in through if _as_named(at) in itself}
+        itself = {directory, directory.resolve()}
+        return {file_id(path): written for path, at, written in through if any(_same_directory(at, each) for each in itself)}
 
 
 @dataclass(frozen=True, slots=True)

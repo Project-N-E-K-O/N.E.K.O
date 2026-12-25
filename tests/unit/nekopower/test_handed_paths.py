@@ -513,6 +513,16 @@ def test_also_where_their_names_look_the_same(tmp_path):
     assert remove_handed(outputs, tmp_path, both)[:2] == (2, 0) and not outputs.exists()
 
 
+@pytest.mark.parametrize("one", [True, False])
+def test_a_data_folder_whose_name_differs_in_capitals_alone_may_be_another(monkeypatch, one):
+    monkeypatch.setattr(handed_paths, "_FOLDS", True)
+    monkeypatch.setattr(os.path, "samefile", lambda _a, _b: one)
+    place = "task_agents/projects/p/work"
+    record = HandedPaths([f"/data/Neko/{place}/report.pdf"])
+    assert len(record.surely_under(Path("/data/neko") / place)) == one
+    assert record.under(Path("/data/neko") / place)
+
+
 @pytest.mark.skipif(sys.platform == "darwin", reason="the two names are one directory there")
 def test_a_directory_that_is_called_the_same_in_other_signs_is_another():
     ours, other = (NEW / f"task_agents/projects/{name}/work" for name in ("caf\u00e9", "cafe\u0301"))
