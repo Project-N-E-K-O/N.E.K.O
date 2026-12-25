@@ -1271,7 +1271,7 @@ function queue(...said: string[]) {
   const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
   write({ type: 'brief', id: 'c-q:1', turn: null, from: 'user', human: true, given: true, text: '把厨房再称一遍' })
   write({ type: 'notice', id: 'c-q:2', turn: null, code: 'queued', level: 'info' })
-  said.forEach((text, at) => write({ type: 'brief', id: `c-q:${3 + at}`, turn: null, from: 'user', human: true, text }))
+  said.forEach((text, at) => write({ type: 'brief', id: `c-q:${3 + at}`, turn: null, from: 'user', human: true, unheard: true, text }))
   Object.assign(row, { state: 'working', commission: { ...row.commission, id: 'c-q', status: 'queued', run: 9 }, rev: mock.state.cursor += 1 })
   mock.push('sessions', { sessions: [row] })
   return row

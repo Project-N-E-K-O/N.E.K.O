@@ -3,9 +3,9 @@
     <template v-if="between">
       <template v-for="entry in hold.entries.value" :key="entry.id">
         <LineNote v-if="(entry.type === 'notice' || entry.type === 'compacted') && !isQueued(entry)" :entry="entry" />
-        <!-- It waits for its turn, and goes into that as it begins. -->
+        <!-- It waits for its turn, and goes into that as it begins. (What its familiar may have by now is told once more, and is not to be had back.) -->
         <BriefBubble v-else-if="entry.type === 'brief'" :from="fromWords(entry)" :time="momentWords(entry.at, now, locale)" :text="entry.text">
-          <WaitLine v-if="queued" :word="t('notice.queued')" :back="entry.from === 'user'" :busy="taking" data-testid="brief-queued" @back="emit('back', entry)" />
+          <WaitLine v-if="queued" :word="t('notice.queued')" :back="entry.from === 'user' && (entry.given === true || isUnheard(entry))" :busy="taking" data-testid="brief-queued" @back="emit('back', entry)" />
           <WaitLine v-else-if="isUnheard(entry)" :word="t('turn.unheard')" back :busy="taking" data-testid="brief-unheard" @back="emit('back', entry)" />
         </BriefBubble>
       </template>

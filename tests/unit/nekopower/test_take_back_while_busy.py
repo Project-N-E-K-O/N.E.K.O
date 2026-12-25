@@ -58,9 +58,14 @@ async def take_back(world: World, commission_id: str, text: str) -> bool:
 async def shown(world: World, commission_id: str) -> list[str]:
     """What a page shows as not heard yet: by the journal the same as by the ledger, which what can be had back goes by."""
     session_id = (await world.host.ledger.get(commission_id)).session_id
-    page = await world.host.journal.page(session_id, before=None, limit=200)
+    while True:
+        # (Read one after the other: what is put down in between is in one of them alone. What stands so on both sides of it is of one moment.)
+        before = await world.host.ledger.unheard(commission_id)
+        page = await world.host.journal.page(session_id, before=None, limit=200)
+        unheard = await world.host.ledger.unheard(commission_id)
+        if before == unheard:
+            break
     marked = [entry for entry in page["entries"] if entry.get("unheard")]
-    unheard = await world.host.ledger.unheard(commission_id)
     assert sorted(int(entry["id"].rpartition(":")[2]) for entry in marked) == sorted(unheard)
     return [entry["text"] for entry in marked]
 
@@ -478,6 +483,26 @@ async def test_asked_for_once_more_meanwhile_it_is_the_same_request_whatever_the
     go_on.set()
     assert await asyncio.gather(second, third, other) == [took, took, not took]
     assert asked == [("one", 1), ("one", 2)] and agents._takes_back == {}
+
+
+@runtimes(BUILTIN, ACP)
+async def test_what_is_said_to_one_at_rest_with_no_session_can_be_had_back_until_it_has_a_place(world: World) -> None:
+    """Nobody was sent it: that it goes from being at work to waiting for its turn says nothing of that."""
+    commission_id = await world.dispatch_and_wait_for_a_child()
+    await world.at_rest(commission_id)
+    agents, of = world.host.task_agents, session(world)
+    await agents._runtime_of(of).close(of.session_id)
+    await world.released()
+    world.full()
+    await add(world, commission_id, A, B)
+    await wait_until(lambda: agents.queued, what="it waiting for a place")
+    assert await shown(world, commission_id) == [A, B]
+    # (The last of them stays: it is all there is to go on with.)
+    assert (await answer(world, commission_id, A), await answer(world, commission_id, B)) == ("back", "kept")
+    world.room()
+    await world.child_is_done(commission_id)
+    await world.status(commission_id, "done")
+    assert told_in(world.heard(), A, B) == [B]
 
 
 @runtimes()

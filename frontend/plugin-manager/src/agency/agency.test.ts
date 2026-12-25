@@ -550,12 +550,13 @@ describe('between two turns', () => {
 
 it('what the user said to one that waits for its turn is there meanwhile', () => {
   const journal = openJournal('s')
-  journal.put({ type: 'brief', id: 'b1', cursor: 9, rev: 9, at: 1, turn: null, commission: 'c', from: 'user', human: true, text: '先称厨房那几箱' })
+  const word = { type: 'brief', id: 'b1', cursor: 9, rev: 9, at: 1, turn: null, commission: 'c', from: 'user', human: true, unheard: true, text: '先称厨房那几箱' } as const
+  journal.put(word)
   const back = vi.fn()
-  const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row, latest: false, fresh: false, onBack: back })
+  const waits = { ...row, commission: { ...row.commission!, id: 'c', status: 'queued' } }
+  const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row: waits, latest: false, fresh: false, onBack: back })
   expect(get(host, 'brief')!.textContent).toMatch(/你.*先称厨房那几箱/s)
   expect(get(host, 'brief-queued')).toBeNull()
-  journal.close()
   return set({ queued: true }).then(async () => {
     expect(get(host, 'brief-queued')!.textContent).toBe('在排队放回输入框')
     get(host, 'brief-queued')!.querySelector('button')!.click()
@@ -564,6 +565,16 @@ it('what the user said to one that waits for its turn is there meanwhile', () =>
     expect(back.mock.calls).toEqual([[expect.objectContaining({ id: 'b1' })]])
     await set({ taking: true })
     expect(get(host, 'brief-queued')!.querySelector('button')!.disabled).toBe(true)
+    // Said before it was at work last, its familiar may have it: it waits as well, and nothing is offered that the host would refuse.
+    const { unheard: _heard, ...had } = word
+    journal.put({ ...had, rev: 10 })
+    await set({ taking: false })
+    expect(get(host, 'brief-queued')!.textContent).toBe('在排队')
+    // What it was given is another matter: that is all of it, which is stopped.
+    journal.put({ ...had, given: true, rev: 11 })
+    await set({ taking: false })
+    expect(get(host, 'brief-queued')!.textContent).toBe('在排队放回输入框')
+    journal.close()
   })
 })
 it('what the user said to one at work and it did not hear yet says so where it stands, and can be taken back', async () => {

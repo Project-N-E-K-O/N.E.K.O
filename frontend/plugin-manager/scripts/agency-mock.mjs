@@ -403,7 +403,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       if (what === 'take-back') {
         // One sentence of those that wait or are not heard yet, or all of what never began: nothing of it is left.
         const list = state.journals.get(row.id) ?? []
-        const word = body.entry ? list.find((each) => each.id === body.entry && (each.turn === null || each.unheard)) : null
+        const word = body.entry ? list.find((each) => each.id === body.entry && each.unheard) : null
         if (body.entry && !word) return refuse('begun')
         if (!word && body.run !== undefined && body.run !== row.commission.run) return refuse('not_taken')
         if (!word && over) return json({ status: 'done', stopped: false })
