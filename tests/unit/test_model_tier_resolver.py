@@ -200,3 +200,82 @@ def test_resolver_representation_omits_the_snapshot(manager):
     assert resolver.resolve("image") == {"enabled": False}
     with pytest.raises(ValueError, match="Unknown model_type"):
         resolver.resolve("not_a_tier")
+
+
+@pytest.mark.parametrize("provider", ["custom", " custom "])
+@pytest.mark.parametrize("missing", ["CONVERSATION_MODEL", "CONVERSATION_MODEL_URL"])
+@pytest.mark.parametrize("window", [2048, -1, "4096"])
+def test_incomplete_custom_conversation_fallback_does_not_inherit_window(manager, provider, missing, window):
+    snapshot = _snapshot(
+        ENABLE_CUSTOM_API=True, conversationModelProvider=provider,
+        CONVERSATION_MODEL="local-test", CONVERSATION_MODEL_URL="http://localhost:1234/v1",
+        CONVERSATION_MODEL_CONTEXT_WINDOW=window,
+    )
+    snapshot[missing] = ""
+    resolved = manager.get_model_api_config("conversation", _core_config=snapshot)
+    assert resolved["is_custom"] is False
+    assert resolved["base_url"] == snapshot["OPENROUTER_URL"]
+    assert "context_window" not in resolved
+
+
+@pytest.mark.parametrize("missing", ["GAME_MAIN_MODEL", "GAME_MAIN_MODEL_URL"])
+@pytest.mark.parametrize("window", [2048, -1, "4096"])
+def test_incomplete_game_main_custom_fallback_does_not_inherit_window(manager, missing, window):
+    snapshot = _snapshot(
+        ENABLE_CUSTOM_API=True, conversationModelProvider="custom",
+        CONVERSATION_MODEL="local-test", CONVERSATION_MODEL_URL="http://localhost:1234/v1",
+        CONVERSATION_MODEL_CONTEXT_WINDOW=window, gameMainModelProvider="custom",
+        GAME_MAIN_MODEL="game-test", GAME_MAIN_MODEL_URL="http://localhost:5678/v1",
+    )
+    # Supply the resolved snapshot directly: the file loader fills missing
+    # fields from defaults, which would otherwise bypass this fallback branch.
+    snapshot[missing] = ""
+    before = deepcopy(snapshot)
+    conversation = manager.get_model_api_config("conversation", _core_config=snapshot)
+    resolved = manager.get_model_api_config("game_main", _core_config=snapshot)
+    assert conversation["context_window"] == window
+    assert resolved == {key: value for key, value in conversation.items() if key != "context_window"}
+    assert snapshot == before
+
+
+@pytest.mark.parametrize("with_window", [False, True])
+@pytest.mark.parametrize(
+    "tier, prefix, provider, target, subscription",
+    [
+        ("game_main", "gameMain", "follow_conversation", "conversation", False),
+        ("game_summary", "gameSummary", "follow_memory", "memory", False),
+        ("game_main", "gameMain", "follow_memory", "memory", True),
+        ("game_summary", "gameSummary", "follow_conversation", "conversation", True),
+        ("game_main", "gameMain", "custom", "conversation", False),
+        ("game_summary", "gameSummary", "custom", "memory", False),
+        ("agent_small", "agentSmall", "follow_recognition", "recognition", False),
+        ("agent_small", "agentSmall", "follow_agent", "agent", False),
+        ("agent_advanced", "agentAdvanced", "follow_agent", "agent", False),
+        ("game_recognition", "gameRecognition", "follow_recognition", "recognition", False),
+    ],
+)
+def test_cross_slot_delegation_preserves_source_config(
+    manager, monkeypatch, tier, prefix, provider, target, subscription, with_window
+):
+    snapshot = _snapshot(ENABLE_CUSTOM_API=True, **{f"{prefix}ModelProvider": provider})
+    source = {
+        "model": "source-model", "base_url": "https://source.example.test/v1",
+        "api_key": "demo-source", "provider_type": "anthropic", "api_protocol": "claude",
+        "is_custom": True,
+    }
+    if subscription:
+        source["subscription"] = "claude"
+    if with_window:
+        source["context_window"] = "4096"
+    before = deepcopy(source)
+    lookup = Mock(return_value=source)
+    monkeypatch.setattr(manager, "get_model_api_config", lookup)
+    resolver = TierResolver(manager, snapshot, lambda: {}, lambda: {}, same_endpoint)
+
+    resolved = resolver.resolve(tier)
+
+    lookup.assert_called_once_with(target, _core_config=snapshot)
+    assert resolved == {key: value for key, value in before.items() if key != "context_window"}
+    assert source == before
+    if with_window:
+        assert resolved is not source

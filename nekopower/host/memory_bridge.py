@@ -423,11 +423,13 @@ class MemoryBridge(Protocol):
         self,
         lanlan_name: str,
         *,
+        platform: str,
+        sender_id: str,
         idempotency_key: str,
         memo_text: str,
         language: str | None = None,
     ) -> dict[str, Any]:
-        """Write one idempotent ``owner-dm-memo:<id>`` assistant memo via ``POST /cache/{name}``."""
+        """Write an idempotent owner memo via ``/cache``, verifying the live global-owner account."""
 
     async def extract_owner_dm_facts(
         self,
@@ -567,11 +569,13 @@ class NullMemoryBridge:
         self,
         lanlan_name: str,
         *,
+        platform: str,
+        sender_id: str,
         idempotency_key: str,
         memo_text: str,
         language: str | None = None,
     ) -> dict[str, Any]:
-        del lanlan_name, idempotency_key, memo_text, language
+        del lanlan_name, platform, sender_id, idempotency_key, memo_text, language
         return {"ok": False, "status": "unavailable"}
 
     async def extract_owner_dm_facts(

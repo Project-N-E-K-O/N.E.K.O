@@ -365,6 +365,8 @@ async def test_channel_consolidation_owner_dm_decision_1c_three_writes_and_fail_
         # Recover and consolidate -> all 3 Decision 1C writes succeed and ONLY owner inbound messages extracted!
         # Memo was already checkpointed on the failed attempt, so retry skips re-writing memo (zero 422 conflict!).
         assert len(bridge.memo_calls) == 1
+        assert bridge.memo_calls[0]["platform"] == "qq"
+        assert bridge.memo_calls[0]["sender_id"] == "owner1"
         bridge.extract_ok = True
         bridge.exp_calls.clear()
         bridge.memo_calls.clear()
@@ -1668,7 +1670,7 @@ async def test_consolidation_pending_memo_pins_original_window_when_new_messages
         # Attempt 1: memo write fails (simulating lost response after remote accepted idem_key).
         orig_write_memo = bridge.write_owner_dm_memo
 
-        async def _fail_once(lanlan_name: str, *, idempotency_key: str, memo_text: str):
+        async def _fail_once(lanlan_name: str, *, platform: str, sender_id: str, idempotency_key: str, memo_text: str):
             bridge.memo_calls.append(
                 {"lanlan_name": lanlan_name, "idempotency_key": idempotency_key, "memo_text": memo_text}
             )
@@ -1835,7 +1837,7 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
         consolidator = ChannelConsolidator(ledger, bridge, governance=gov, enabled=lambda: True, llm_fn=_ok_llm, clock=clock)
         orig_memo = bridge.write_owner_dm_memo
 
-        async def _fail_memo(lanlan_name: str, *, idempotency_key: str, memo_text: str):
+        async def _fail_memo(lanlan_name: str, *, platform: str, sender_id: str, idempotency_key: str, memo_text: str):
             bridge.memo_calls.append({"lanlan_name": lanlan_name, "idempotency_key": idempotency_key, "memo_text": memo_text})
             return {"ok": False, "error": "timeout"}
 
