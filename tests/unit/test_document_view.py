@@ -240,7 +240,7 @@ FORMS = {
     ("1280", "#,##0.00"): "1,280.00", ("0.3", "0%"): "30%", ("0.12345", "0.00%"): "12.35%", ("7", "000"): "007",
     ("-5", "#,##0.00;(#,##0.00)"): "(5.00)", ("-5", "0.0"): "-5.0", ("0", '0;-0;"-"'): "-", ("1234567", "#,##0,"): "1,235",
     ("1280.5", '"¥"#,##0.0"元"'): "¥1,280.5元", ("99", "[$¥-804]#,##0"): "¥99", ("3.10", "0.##"): "3.1", ("3", "0.##"): "3",
-    ("0.5", "#.00"): ".50", ("2", "[Red]0"): "2", ("12", "_(* #,##0_)"): "12", ("12000", "0.00E+00"): "1.20E+04", ("12345.6789", "0.00000E+00"): "1.23457E+04", ("0.00099996", "0.0E-0"): "1.0E-3", ("0", "0.0E+0"): "0.0E+0", ("0.12", "0.0E+00%"): "1.2E+01%", ("1200", '0.0E+00" kg"'): "1.2E+03 kg", ("1200", "0.0E+0.0"): "1200", ("-12000", "0E+00"): "-1E+04",
+    ("0.5", "#.00"): ".50", ("2", "[Red]0"): "2", ("12", "_(* #,##0_)"): "12", ("12000", "0.00E+00"): "1.20E+04", ("12345.6789", "0.00000E+00"): "1.23457E+04", ("0.00099996", "0.0E-0"): "1.0E-3", ("0", "0.0E+0"): "0.0E+0", ("0.12", "0.0E+00%"): "1.2E+01%", ("1200", '0.0E+00" kg"'): "1.2E+03 kg", ("0.12", '"$"0.0E+00/'): "$1.2E-01/", ("1200", "0.0E+0.0"): "1200", ("-12000", "0E+00"): "-1E+04",
     ("1234567890.1", "General"): "1234567890", ("1234567890.1", ""): "1234567890", ("100.50", ""): "100.5", ("-1e300", "0.00"): "-1e300", ("-0.75", "# ?/?"): "-0.75", ("-1e300", "0;(0)"): "-1e300",
     # The money formats Excel has of its own, in full.
     ("0", '_(* #,##0.00_);_(* \\(#,##0.00\\);_(* "-"??_);_(@_)'): "-", ("0", '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)'): "$-",
@@ -309,6 +309,14 @@ def test_a_sheet_that_hides_the_same_columns_over_and_over_is_told_as_quickly():
     assert view._places([(1, 2), (2, 3), (5, 5)])[:8] == [0, None, None, None, 1, None, 2, 3]
 
 
+def test_rows_that_were_taken_out_do_not_make_a_table_too_long(monkeypatch):
+    monkeypatch.setattr(view, "MAX_VIEW_TABLE_ROWS", 2)
+    kept, gone = f"<w:tr><w:tc>{p('x')}</w:tc></w:tr>", f'<w:tr><w:trPr><w:del w:id="1"/></w:trPr><w:tc>{p("y")}</w:tc></w:tr>'
+    found = view.view_docx(docx(f"<w:tbl>{kept * 2}{gone}</w:tbl>{p('after')}"))
+    assert (len(found["blocks"][0]["rows"]), len(found["blocks"]), found["truncated"]) == (2, 2, False)
+    assert view.view_docx(docx(f"<w:tbl>{kept * 2}{gone}{kept}</w:tbl>"))["truncated"] is True
+
+
 def test_where_a_cell_stands_is_not_reckoned_out_to_any_length():
     from utils import document_parser as parser
 
@@ -368,8 +376,12 @@ TABLES = {
     "commas, a list with semicolons in all, no heading": ("张三,数学;英语,90\n李四,语文;物理,85", 0, ["张三", "数学;英语", "90"]),
     "commas, styles of a page": ("box,color:red;width:1px,3\ntape,color:blue;width:2px,4", 1, ["tape", "color:blue;width:2px", "4"]),
     "commas, semicolons within quotes": ('a,"x;y"\nb,"z;w"', 1, ["b", "z;w"]),
+    "commas, tabs within quotes": ('id,"notes\talias",amount\n1,"a\tb",10\n2,"c\td",20', 1, ["1", "a\tb", "10"]),
+    "commas, inches": ('name,size,room\nboard,5",hall\nplank,3",attic', 1, ["board", '5"', "hall"]),
+    "commas, a value in quotes over two lines": ('a,b\n"x;\ny;",1\n"z;",2', 1, ["x;\ny;", "1"]),
     "semicolons": ("a;b\n1;2", 1, ["1", "2"]),
     "semicolons, commas within quotes": ('"公司, 地点";数量\n"店铺, 上海";2', 1, ["店铺, 上海", "2"]),
+    "semicolons, commas within quotes, the heading too": ('Nr;"Ort, Land"\n1;"Berlin, DE"\n2;"Wien, ""AT"""', 2, ["2", 'Wien, "AT"']),
     "semicolons, a comma for the point": ("名称;单价\n箱子;8,5\n胶带;12,0", 1, ["箱子", "8,5"]),
     "semicolons, a comma for the point and one in the heading": ("Name;Preis, EUR\nBox;8,5\nTape;12,0", 0, ["Name", "Preis, EUR"]),
     "semicolons, the same with a line cut short": ("Name;Preis, EUR;Notiz\nBox;8,5\nTape;12,0;neu", 2, ["Tape", "12,0", "neu"]),

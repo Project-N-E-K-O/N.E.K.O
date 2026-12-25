@@ -441,12 +441,12 @@ def _style_look(styles: dict[str, _Style], style_id: str) -> tuple[bool, bool]:
 def _word_table(table: ET.Element, styles: dict[str, _Style], room: _Room) -> dict[str, Any]:
     rows: list[list[dict[str, Any]]] = []
     for row in _within(table, "tr"):
-        if len(rows) >= MAX_VIEW_TABLE_ROWS or room.over:
-            room.over = True
-            break
         if row.find(f"{_W}trPr/{_W}del") is not None:
             # Taken out with changes tracked: that is said of the row, and not of the words in it.
             continue
+        if len(rows) >= MAX_VIEW_TABLE_ROWS or room.over:
+            room.over = True
+            break
         heads = row.find(f"{_W}trPr/{_W}tblHeader") is not None
         cells: list[dict[str, Any]] = []
         for cell in _within(row, "tc"):
@@ -788,7 +788,7 @@ def _laid_out(value: Decimal, section: str) -> str | None:
         if power:
             powered = True
             continue
-        if char == "/":
+        if char == "/" and not powered:
             # A fraction.
             return None
         if char and char in "0#?.,":
@@ -825,6 +825,9 @@ def _laid_out(value: Decimal, section: str) -> str | None:
     return f"{before}{number}{'.' if rest else ''}{rest}{after}".strip()
 
 
+_IN_QUOTES_RE = re.compile(r'(?:^|(?<=[,;\t]))"(?:[^"]|"")*"(?=[,;\t\r]|$)', re.MULTILINE)
+
+
 def _between(text: str) -> str:
     """Return what stands between the values of a table written as text.
 
@@ -832,9 +835,9 @@ def _between(text: str) -> str:
     where the commas are not what does: those that stand for the point of a
     number (``8,5``) are not counted, and what is left of them does not part
     every line. Else it is what has those lines come out alike, in the most
-    columns.
+    columns. What stands in a value in quotes is no such sign, whichever it is.
     """
-    head = text[:16_384]
+    head = _IN_QUOTES_RE.sub("x", text[:16_384])
 
     def widths_by(sign: str, head: str = head) -> list[int]:
         widths: list[int] = []
@@ -848,7 +851,7 @@ def _between(text: str) -> str:
             # (Cut off in the middle of a value: what was read is what is gone by.)
             pass
         # (The last line may be cut off as well.)
-        return widths[:-1] if len(widths) > 1 and len(text) > len(head) else widths
+        return widths[:-1] if len(widths) > 1 and len(text) > 16_384 else widths
 
     def parts_all(widths: list[int]) -> bool:
         return bool(widths) and min(widths) > 1
