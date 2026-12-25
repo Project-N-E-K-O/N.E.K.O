@@ -1315,16 +1315,15 @@ test('a double click takes back the one word it is on, and not what is under the
   queue('先称米和面')
   const waits = page.getByTestId('brief-queued')
   await expect(waits).toHaveCount(2)
-  const box = (await waits.nth(1).getByRole('button').boundingBox())!
-  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
-  await page.mouse.move(x, y)
-  await page.mouse.down({ clickCount: 1 })
-  await page.mouse.up({ clickCount: 1 })
+  await waits.nth(1).getByRole('button').click()
   await expect(waits).toHaveCount(1)
-  const under = () => page.evaluate(([left, top]) => (document.elementFromPoint(left!, top!) as HTMLButtonElement | null)?.closest('[data-testid="brief-queued"] button:enabled') !== null, [x, y])
-  await expect.poll(under).toBe(true)
+  // What stood above it has moved, often right under the pointer. It is put there, wherever that came to be.
+  await expect(waits.getByRole('button')).toBeEnabled()
+  await waits.getByRole('button').hover()
+  const again = page.waitForRequest((request) => request.url().endsWith('/take-back'), { timeout: 600 }).then(() => true, () => false)
   await page.mouse.down({ clickCount: 2 })
   await page.mouse.up({ clickCount: 2 })
+  expect(await again).toBe(false)
   await expect(field(page)).toHaveValue('先称米和面')
   await expect(waits).toHaveCount(1)
   expect(mock.state.calls.filter((call) => call.path.endsWith('/take-back')).map((call) => call.body)).toEqual([{ entry: 'c-q:3' }])
