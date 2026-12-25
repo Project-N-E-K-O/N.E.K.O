@@ -38,8 +38,8 @@ describe('a turn', () => {
     const [head, told, tries] = [{ ...put('turn', { ended_at: null, end: null }), id: 't' } as JournalEntry, put('brief', { from: 'user', human: true, text: '收拾' }), put('retrying')]
     const shown = (entries: JournalEntry[], drafts: Parameters<typeof turnView>[2] = []) => turnView('t', entries, drafts, null, true)
     expect(shown([head, told, tries])).toMatchObject({ retrying: true, pieces: [], briefs: [{ text: '收拾' }] })
-    // What the user adds meanwhile, or the house says, is nothing it did.
-    const meanwhile = [head, told, tries, put('brief', { from: 'user', human: true, text: '先做客厅' }), put('notice', { code: 'child_result', level: 'info' })]
+    // What the user adds meanwhile is nothing it did; a notice, the house's or its own, does not say that it got through.
+    const meanwhile = [head, told, tries, put('brief', { from: 'user', human: true, text: '先做客厅' }), put('notice', { code: 'child_result', level: 'info' }), put('notice', { code: 'agent_notice', level: 'info', detail: 'Trying another way' })]
     expect(shown(meanwhile).retrying).toBe(true)
     // Nor is that a call from before gives something, or ends: that needs no service.
     const ran = (more = {}) => ({ ...put('tool', { call_id: 'a', state: 'running', ended_at: null, tool_kind: 'shell', subject: 'x', result: '', result_size: 0, ...more }), id: 'x:ran', cursor: tries.cursor - .5 }) as JournalEntry
@@ -52,7 +52,7 @@ describe('a turn', () => {
     expect(shown([...meanwhile, put('tool', { state: 'running', ended_at: null, tool_kind: 'read', subject: 'a.md', result: '' })]).retrying).toBe(false)
     // Cut off again; what came before is there still. Over, it tries no more.
     const again = put('retrying')
-    expect(shown([...meanwhile, reply, again])).toMatchObject({ retrying: true, pieces: [{ kind: 'line' }, { kind: 'reply', text: '好' }] })
+    expect(shown([...meanwhile, reply, again])).toMatchObject({ retrying: true, pieces: [{ kind: 'line' }, { kind: 'line' }, { kind: 'reply', text: '好' }] })
     expect(shown([{ ...head, end: 'failed', ended_at: 99 } as JournalEntry, told, tries]).retrying).toBe(false)
   })
 

@@ -85,8 +85,9 @@ export function filesOf(entries: readonly JournalEntry[]): FileChange[] {
 }
 
 /**
- * What it began last itself, whatever it was told and whatever the house had to say meanwhile. By where that begins, not by how
- * new it is: a call from before that gives more, or ends, goes on without its service, and does not say that it got through to that.
+ * What it began last itself, whatever it was told meanwhile, and whatever a notice says: one of its own (that it tries another way,
+ * say) no more tells that it got through to its service than one of the house. By where it begins, not by how new it is: a call from
+ * before that gives more, or ends, goes on without that service.
  */
 const NOT_ITS_OWN = new Set<JournalEntry['type']>(['turn', 'brief', 'notice'])
 const lastOwn = (entries: readonly JournalEntry[]) => entries.filter((entry) => !NOT_ITS_OWN.has(entry.type)).pop()
