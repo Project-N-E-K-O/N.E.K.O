@@ -553,6 +553,33 @@ describe('what the user said', () => {
       await expect(store.takeBackWaiting('a', word)).rejects.toBe(lost)
       expect(store.drafts.a).toBe('再称一遍')
     })
+    it('from the queue, it is not lost where the user looks at another one by the time nobody can say', async () => {
+      const word: BriefEntry = { ...brief(30, '再称一遍'), id: 'c-q:30', turn: null, commission: 'c-q', given: true }
+      pushed.item({ session: 'a', entry: word })
+      const reply = later<{ stopped: boolean }>()
+      vi.mocked(takeBackCommission).mockReturnValueOnce(reply.answer)
+      const taken = store.takeBackWaiting('a', word)
+      store.show('b')
+      reply.fail(lost)
+      await expect(taken).rejects.toBe(lost)
+      expect(store.drafts.a).toBe('再称一遍')
+    })
+    it('from the queue, where all of it was written anew meanwhile, by what it says now', async () => {
+      const word: BriefEntry = { ...brief(30, '再称一遍'), id: 'c-q:30', turn: null, commission: 'c-q', given: true }
+      const written = (epoch: number, between: BriefEntry[]) => {
+        vi.mocked(getOutline).mockResolvedValue({ turns: [], between, cursor: 50, epoch })
+        vi.mocked(getJournal).mockResolvedValue({ entries: [], before: null, epoch })
+        vi.mocked(getChanges).mockResolvedValue({ entries: [], next: null, epoch })
+        vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
+      }
+      pushed.item({ session: 'a', entry: word })
+      written(1, [word])
+      await expect(store.takeBackWaiting('a', word)).rejects.toBe(lost)
+      expect(store.drafts.a).toBeUndefined()
+      written(2, [])
+      await store.takeBackWaiting('a', word)
+      expect(store.drafts.a).toBe('再称一遍')
+    })
     it('from the queue, it is back in the input where nobody could say, and it is gone', async () => {
       const waits = (cursor: number, text: string, more: Partial<BriefEntry> = {}): BriefEntry => ({ ...brief(cursor, text), id: `c-q:${cursor}`, turn: null, commission: 'c-q', ...more })
       const [given, word] = [waits(30, '再称一遍', { given: true }), waits(32, '先称厨房')]

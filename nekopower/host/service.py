@@ -1851,12 +1851,16 @@ class NekoPowerHost:
                 )
             ]
 
-        found: dict[str, dict[str, dict[str, Any]]] = {}
-        for made in await self.ledger.run(work):
-            for at, item in enumerate(json.loads(made)):
-                if isinstance(item, dict):
-                    found.setdefault(self._artifact_id_for(at, item), {}).setdefault(str(item.get("path")), item)
-        return {artifact_id: list(places.values()) for artifact_id, places in found.items()}
+        def by_id(ends: list[str]) -> dict[str, list[dict[str, Any]]]:
+            found: dict[str, dict[str, dict[str, Any]]] = {}
+            for made in ends:
+                for at, item in enumerate(json.loads(made)):
+                    if isinstance(item, dict):
+                        found.setdefault(self._artifact_id_for(at, item), {}).setdefault(str(item.get("path")), item)
+            return {artifact_id: list(places.values()) for artifact_id, places in found.items()}
+
+        # Neither the ledger nor the loop waits while a long history is taken apart.
+        return await asyncio.to_thread(by_id, await self.ledger.run(work))
 
     async def _artifact_there(self, places: list[dict[str, Any]], allowed_roots: list[Path]) -> tuple[bytes, Any] | None:
         """Read what a commission handed over from the first of these places it is still at; None where it is at none.

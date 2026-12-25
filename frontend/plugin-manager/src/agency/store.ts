@@ -313,10 +313,13 @@ export const useAgencyStore = defineStore('agency', () => {
       void readOn(session)
     })
   }
-  /** There is more to read of a session, if it is the one that is shown. */
-  async function readOn(session: string) {
+  /** There is more to read of a session, if it is the one that is shown. Whether it was read. */
+  async function readOn(session: string): Promise<boolean> {
     const at = journal.value
-    if (at?.session === session && !(await at.load()) && journal.value === at) poll()
+    if (at?.session !== session) return false
+    const read = await at.load()
+    if (!read && journal.value === at) poll()
+    return read
   }
   /** Show one session (null: none), and listen to what happens in it. */
   function show(session: string | null) {
@@ -456,8 +459,11 @@ export const useAgencyStore = defineStore('agency', () => {
   /** Read anew, nothing of it is in what is shown any more; nor did it go to another familiar, that goes on with it. Null: whether it did cannot be told. */
   async function isGone(session: string, words: readonly BriefEntry[]): Promise<boolean | null> {
     const at = journal.value
-    if (at?.session !== session) return false
-    await readOn(session)
+    // Nobody looks at it any more: it is not read then.
+    if (at?.session !== session) return null
+    const read = await readOn(session)
+    // It was written anew meanwhile, and what was here is of before: that tells nothing.
+    if (journal.value !== at) return isGone(session, words)
     const there = new Set(at.said().map((each) => each.id))
     if (words.some((each) => there.has(each.id))) return false
     // Where it went may not have been pushed yet. After that, not beside it: a list from before it went would not say so.
@@ -466,7 +472,7 @@ export const useAgencyStore = defineStore('agency', () => {
     // Whoever goes on with a commission goes on with what that was given; a word to it may have been taken back before it went.
     if (elsewhere && words.some((each) => each.given)) return false
     // One that is listed no more may have been merged into another, that has all that waited for it.
-    return (listed && !elsewhere && rows.has(session)) || null
+    return (read && listed && !elsewhere && rows.has(session)) || null
   }
   /** `run`: the one that began with what is taken back, where its reply told. Gone on with elsewhere since, it is another one. */
   async function callOff(session: string, commission: string, run?: number | null) {
