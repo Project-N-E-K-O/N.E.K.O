@@ -225,6 +225,29 @@ async def test_f0016_maintenance_mode_and_cancellation_retirement(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_mmd_settings_keep_card_specific_fields_and_report_uid(monkeypatch):
+    chars = _base_characters()
+    name = "测试猫娘"
+    card = chars["猫娘"][name]
+    set_reserved(card, "avatar", "mmd", "rendering", {"pixelRatio": 1.5, "exposure": 2})
+    set_reserved(card, "avatar", "mmd", "physics", {"enabled": False})
+    set_reserved(card, "avatar", "mmd", "cursor_follow", {"enabled": True})
+    cm = DummyConfigManager(chars)
+    monkeypatch.setattr(live2d_models_module, "get_config_manager", lambda: cm)
+    monkeypatch.setattr(live2d_models_module, "character_config_mutation_lock", asyncio.Lock())
+    response = await live2d_models_module.update_catgirl_mmd_settings(
+        name, DummyRequest({"rendering": {"exposure": 1.2}})
+    )
+    assert response.status_code == 200
+    result = json.loads((await live2d_models_module.get_catgirl_mmd_settings(name)).body)
+    assert result["character_uid"] == card["_reserved"]["character_uid"]
+    assert result["settings"]["rendering"]["pixelRatio"] == 1.5
+    assert result["settings"]["rendering"]["exposure"] == 1.2
+    assert result["settings"]["physics"]["enabled"] is False
+    assert result["settings"]["cursorFollow"]["enabled"] is True
+
+
+@pytest.mark.asyncio
 async def test_f0190_update_master_and_set_microphone_serialize_with_lock(monkeypatch):
     lock = asyncio.Lock()
     monkeypatch.setattr(crud_module, "character_config_mutation_lock", lock)

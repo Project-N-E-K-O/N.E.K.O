@@ -903,12 +903,7 @@
                         rolledBack = true;
                     }
                 } finally {
-                    if (!rolledBack) {
-                        // These edits reached storage. Only later additions are
-                        // pending, even if another window has since removed them.
-                        transfer.initialKeys = snapshotGroupKeys();
-                        transfer.publishedKeys = new Set(transfer.keys);
-                    }
+                    if (!rolledBack) recordPublishedEdits(transfer);
                 }
                 throw error;
             }
@@ -918,6 +913,7 @@
                         throw new Error('Destination changed during source cleanup');
                     }
                 } catch (error) {
+                    recordPublishedEdits(transfer);
                     // Compensate only our cleanup. Never overwrite a newer revision on either side.
                     if (localStorage.getItem(cleaned.key) === cleaned.raw) {
                         localStorage.setItem(cleaned.key, source.raw ?? JSON.stringify([
@@ -946,6 +942,13 @@
 
     function snapshotGroupKeys() {
         return new Map(groups.map(group => [group, new Set(group.keys)]));
+    }
+
+    function recordPublishedEdits(transfer) {
+        // Once a destination write is confirmed and not rolled back, only later
+        // additions are pending. Restoring the source does not undo publication.
+        transfer.initialKeys = snapshotGroupKeys();
+        transfer.publishedKeys = new Set(transfer.keys);
     }
 
     function retrySkins(entries, transfer, selected) {

@@ -389,11 +389,12 @@
             }
         }
 
-        async function fetchMmdSettings(characterName) {
+        async function fetchMmdSettings(characterName, expectedUid) {
             const result = await requestHelper.fetchJson(
                 `/api/characters/catgirl/${encodeURIComponent(characterName)}/mmd_settings`
             );
-            return result?.success && result.settings ? { characterName, settings: result.settings } : null;
+            if (!result?.success || !result.settings || (expectedUid && result.character_uid !== expectedUid)) return null;
+            return { characterName, uid: result.character_uid, settings: result.settings };
         }
 
         /**
@@ -401,13 +402,13 @@
          * 在切换到MMD模式时调用
          * @returns {Promise} 设置加载完成的 Promise
          */
-        function loadMmdSettingsFromServer({ restoreFor, isSuperseded = () => false, mmdSnapshot } = {}) {
+        function loadMmdSettingsFromServer({ restoreFor, isSuperseded = () => false, mmdSnapshot, expectedUid } = {}) {
             const existingPromise = getMmdSettingsLoadPromise();
             if (existingPromise) {
                 // 普通加载可复用请求，角色恢复必须在旧请求结束后读取目标卡。
                 if (!restoreFor) return existingPromise;
                 return existingPromise.then(() => isSuperseded() ? false :
-                    loadMmdSettingsFromServer({ restoreFor, isSuperseded, mmdSnapshot }));
+                    loadMmdSettingsFromServer({ restoreFor, isSuperseded, mmdSnapshot, expectedUid }));
             }
             const nextPromise = (async () => {
                 try {
@@ -423,8 +424,12 @@
                         setTimer(() => applyMmdSettings(), 100);
                         return;
                     }
-                    const result = mmdSnapshot || await fetchMmdSettings(characterName);
-                    if (isSuperseded() || result?.characterName !== characterName || !result.settings) return false;
+                    const result = await fetchMmdSettings(characterName, expectedUid);
+                    if (isSuperseded() || !result) return false;
+                    if (mmdSnapshot && (mmdSnapshot.characterName !== characterName || mmdSnapshot.uid !== result.uid ||
+                        (mmdSnapshot.settings.physics?.enabled ?? true) !== (result.settings.physics?.enabled ?? true))) {
+                        return false;
+                    }
                     if (restoreFor) {
                         const settings = result.settings;
                         if (!settings.lighting || !settings.rendering) return false;

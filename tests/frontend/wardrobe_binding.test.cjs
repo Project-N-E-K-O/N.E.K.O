@@ -654,10 +654,40 @@ test('losing the destination during source cleanup restores the exact source and
     assert.equal(data.get('A'),before);
     assert.equal(data.get('B'),'[]');
     ctx.localStorage.setItem = write;
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
-    assert.deepEqual(JSON.parse(data.get('A')),[other]);
-    assert.deepEqual(JSON.parse(data.get('B'))[0].keys,group.keys);
+    // The destination was confirmed before cleanup. Retrying must not undo its deletion.
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(data.get('A'),before);
+    assert.equal(data.get('B'),'[]');
 });
+
+for (const removed of ['added','alternate']) {
+    test('retry after successful cleanup respects concurrent deletions: ' + removed, async () => {
+        const {ctx, data, group} = await stageCollectionLink();
+        const skin = {owner:'B',family:'live2d',mode:'skin',group:ctx.ownedGroup()};
+        ctx.commitChoice({key:'added'},skin);
+        ctx.commitChoice({key:'independent',text:'C'}, {owner:'B',family:'live2d',mode:'manage'});
+        ctx.activeGroup = ctx.ownedGroup();
+        const write = ctx.localStorage.setItem;
+        ctx.localStorage.setItem = (key,value) => {
+            write(key,value);
+            if (key !== 'A') return;
+            const changed = JSON.parse(data.get('B')).filter(g=>g.name!=='C');
+            changed[0].keys = changed[0].keys.filter(k=>k!==removed);
+            write('B',JSON.stringify(changed));
+        };
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+        assert.deepEqual(JSON.parse(data.get('A')),[group]);
+        ctx.localStorage.setItem = write;
+        ctx.commitChoice({key:'later'},skin);
+        const canFinish = removed === 'added';
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),canFinish);
+        const saved = JSON.parse(data.get('B'));
+        assert.equal(saved[0].keys.includes(removed),false);
+        assert.equal(saved[0].keys.includes('later'),canFinish);
+        assert.equal(saved.some(g=>g.name==='C'),false);
+        assert.deepEqual(JSON.parse(data.get('A')),canFinish ? [] : [group]);
+    });
+}
 
 test('a cleanup conflict does not roll back a newer source edit', async () => {
     const {ctx, data, group} = await stageCollectionLink();
@@ -782,6 +812,18 @@ function vrmReloadFixture() {
         set failed(value){failed=value;}, set ready(value){ready=value;}};
 }
 
+test('MMD save sends only local controls despite a different card in shared storage', async () => {
+    const collected = {lighting:{ambientIntensity:1},rendering:{exposure:1.2}};
+    let sent;
+    const ctx = {characterName:'B',saveMmdSettings:true,settingsSkipped:false,_mmdSettingsLoadPromise:null,
+        collectMmdSettings:()=>collected,captureMmdLightingSnapshot:()=>({}),submittedSettings:{},
+        localStorage:{getItem:()=>JSON.stringify({physics:{enabled:false},rendering:{pixelRatio:2}})},
+        RequestHelper:{fetchJson:async (url,options)=>{sent=JSON.parse(options.body);return {success:true};}}};
+    await vm.runInNewContext('(async()=>{' +
+        section('let mmdSettingsResult = null;', 'const modelDisplayName =')+'})()',ctx);
+    assert.deepEqual(sent,collected);
+});
+
 test('MMD restore fetches the target after an older request and refuses failed or stale cache fallback', async () => {
     const {createModelManagerLightingMmdControls} = require('../../static/js/model_manager/lighting-mmd-controls.js');
     const {ctx, target} = vrmReloadFixture();
@@ -797,7 +839,7 @@ test('MMD restore fetches the target after an older request and refuses failed o
             urls.push(url);
             if (failed) throw new Error('offline');
             const old = url.includes('/A/');
-            return {success:true, settings:{lighting:{ambientIntensity:old ? 9 : 2},
+            return {success:true,character_uid:old ? 'uid-a' : 'uid-b',settings:{lighting:{ambientIntensity:old ? 9 : 2},
                 rendering:{pixelRatio:old ? 2 : 1},physics:{enabled:old}}};
         }}
     });
@@ -831,22 +873,22 @@ test('MMD restores target physics before loading and verifies the engine before 
     const {createModelManagerLightingMmdControls} = require('../../static/js/model_manager/lighting-mmd-controls.js');
     const {ctx, target} = vrmReloadFixture();
     const calls = [];
-    let enabled = true;
+    let enabled = true, uid = 'uid-b', ambient = 3, cached;
     const manager = {
         enablePhysics:false,
-        applySettings(s){this.enablePhysics=s.physics.enabled;},
+        applySettings(s){this.enablePhysics=s.physics.enabled; this.ambient=s.lighting.ambientIntensity;},
         loadModel() {this.currentModel = {physics:this.enablePhysics ? {} : null}; return this.currentModel;}
     };
-    const storage = {getItem:()=>JSON.stringify({physics:{enabled:false}}),setItem(){}};
+    const storage = {getItem:()=>JSON.stringify({physics:{enabled:false}}),setItem(k,v){cached=JSON.parse(v);}};
     const controls = createModelManagerLightingMmdControls({
         window:{mmdManager:manager},document:{getElementById:()=>null},localStorage:storage,setTimeout(){},
         requestHelper:{async fetchJson(url){
             calls.push(url);
-            return {success:true,settings:{physics:{enabled},lighting:{},rendering:{}}};
+            return {success:true,character_uid:uid,settings:{physics:{enabled},lighting:{ambientIntensity:ambient},rendering:{}}};
         }}
     });
     Object.assign(ctx,{...controls,localStorage:storage,modelPath:'B.pmx',loadingSessionId:1,
-        _mmdSettingsLoadPromise:null,isMmdLoadSuperseded:()=>false,loadMmdIdleAnimationOptions:async()=>true});
+        _mmdSettingsLoadPromise:null,isMmdLoadSuperseded:()=>false,abortSupersededMmdLoad(){},loadMmdIdleAnimationOptions:async()=>true});
     ctx.window.mmdManager = manager;
     ctx.RequestHelper.fetchJson = async()=>({猫娘:{B:target}});
     const load = ()=>vm.runInContext('(async()=>{' +
@@ -855,8 +897,20 @@ test('MMD restores target physics before loading and verifies the engine before 
     const restore = mmdSnapshot=>ctx.loadCharacterLighting({restore:true,isMmdSuperseded:()=>false,mmdSnapshot});
     const snapshot = await load();
     assert.ok(manager.currentModel.physics);
+    ambient = 1;
     assert.equal(await restore(snapshot),target);
-    assert.deepEqual(calls,['/api/characters/catgirl/B/mmd_settings']);
+    assert.deepEqual(calls,Array(2).fill('/api/characters/catgirl/B/mmd_settings'));
+    assert.equal(manager.ambient,1);
+    assert.equal(cached.lighting.ambientIntensity,1);
+    ambient = 4;
+    uid = 'replacement';
+    assert.equal(await restore(snapshot),false);
+    uid = 'uid-b';
+    enabled = false;
+    assert.equal(await restore(snapshot),false);
+    assert.equal(cached.lighting.ambientIntensity,1);
+    assert.equal(manager.ambient,1);
+    enabled = true;
     manager.currentModel.physics = null;
     assert.equal(await restore(snapshot),false);
     enabled = false;
@@ -864,6 +918,12 @@ test('MMD restores target physics before loading and verifies the engine before 
     assert.equal(manager.enablePhysics,false);
     assert.equal(await restore(disabled),target);
     assert.equal(await restore({...disabled,characterName:'A'}),false);
+    enabled = true;
+    uid = 'replacement';
+    const priorModel = manager.currentModel;
+    assert.equal(await load(),false);
+    assert.equal(manager.enablePhysics,false);
+    assert.equal(manager.currentModel,priorModel);
 });
 
 test('failed idle catalogs block VRM and MMD restore while successful empty lists are valid', async () => {

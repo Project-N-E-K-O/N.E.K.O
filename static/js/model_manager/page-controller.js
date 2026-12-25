@@ -2208,18 +2208,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                     if (!settingsSkipped) {
                         const collected = collectMmdSettings();
-                        const existing = JSON.parse(localStorage.getItem('mmdSettings') || '{}');
-                        if (collected.lighting) existing.lighting = collected.lighting;
-                        if (collected.rendering) {
-                            existing.rendering = Object.assign(existing.rendering || {}, collected.rendering);
-                        }
+                        // The shared cache may belong to another card. Only submit this editor's controls.
                         Object.assign(submittedSettings, captureMmdLightingSnapshot());
                         mmdSettingsResult = await RequestHelper.fetchJson(
                             `/api/characters/catgirl/${encodeURIComponent(characterName)}/mmd_settings`,
                             {
                                 method: 'PUT',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify(existing)
+                                body: JSON.stringify(collected)
                             }
                         );
                     }
@@ -5303,7 +5299,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // Physics is created inside loadModel. Use the target card, never the source cache.
                     const characterName = await getCharacterName();
                     if (characterName && !isMmdLoadSuperseded(true)) {
-                        mmdSnapshot = await fetchMmdSettings(characterName);
+                        mmdSnapshot = await fetchMmdSettings(characterName, linkedUid);
                     }
                     if (isMmdLoadSuperseded(true) || !mmdSnapshot) {
                         abortSupersededMmdLoad();
@@ -5928,9 +5924,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 (charData._reserved?.character_uid || charData.character_uid) !== linkedUid) return false;
             const restoringMmd = options.restore && !!options.isMmdSuperseded;
             if (restoringMmd) {
-                // Apply the same target settings that initialized this model's physics.
+                // Recheck the target after loading; the physics engine was built from the earlier snapshot.
                 const restored = await loadMmdSettingsFromServer({
-                    restoreFor: characterName, isSuperseded, mmdSnapshot: options.mmdSnapshot
+                    restoreFor: characterName, isSuperseded, mmdSnapshot: options.mmdSnapshot,
+                    expectedUid: linkedUid || charData._reserved?.character_uid || charData.character_uid
                 });
                 if (!restored || isSuperseded()) return false;
             } else if (options.restore) {

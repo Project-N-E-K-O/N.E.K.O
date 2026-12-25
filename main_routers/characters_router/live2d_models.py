@@ -1507,7 +1507,10 @@ async def update_catgirl_mmd_settings(name: str, request: Request):
 
             # --- Rendering ---
             if 'rendering' in data and isinstance(data['rendering'], dict):
-                rendering = {**defaults['rendering'], **data['rendering']}
+                # The model editor only sends the rendering controls it owns.
+                # Preserve this card's other fields (e.g. pixelRatio) under the mutation lock.
+                existing = get_reserved(characters['猫娘'][name], 'avatar', 'mmd', 'rendering', default=None)
+                rendering = {**defaults['rendering'], **(existing if isinstance(existing, dict) else {}), **data['rendering']}
                 for key, (min_val, max_val) in MMD_RENDERING_RANGES.items():
                     if key in rendering:
                         val = rendering[key]
@@ -1584,6 +1587,7 @@ async def get_catgirl_mmd_settings(name: str):
 
         return JSONResponse(content={
             'success': True,
+            'character_uid': get_character_uid(characters['猫娘'][name]),
             'settings': {
                 'lighting': lighting if isinstance(lighting, dict) else defaults['lighting'],
                 'rendering': rendering if isinstance(rendering, dict) else defaults['rendering'],
