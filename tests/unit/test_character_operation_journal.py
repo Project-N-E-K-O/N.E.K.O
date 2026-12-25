@@ -15,7 +15,7 @@ import shutil
 import sqlite3
 import stat
 import threading
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -153,66 +153,148 @@ def _facts(cm, name: str) -> dict:
 # -- rename ---------------------------------------------------------------
 
 
-@pytest.mark.unit
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("old_name", "new_name"), [("Yui", "YUI"), ("YUI", "Yui"), ("YUI", "Other")])
-@pytest.mark.skipif(os.name != "nt", reason="Windows refuses to move a directory with an open SQLite handle")
-async def test_locked_database_keeps_every_memory_file_on_failed_rename(stage, old_name, new_name):
-    cm, crud = stage.cm, stage.crud
-    _add_character(cm, old_name)
-    source = Path(cm.memory_dir) / old_name
-    (source / "cursors.json").write_text("{}", encoding="utf-8")
-    (source / "persona.json").write_text("[]", encoding="utf-8")
-    with closing(sqlite3.connect(source / "time_indexed.db")) as conn:
+MEMORY_FILES = {
+    "cursors.json": b"{}",
+    "facts.json": b'{"note": "three years"}',
+    "persona.json": b"[]",
+    "recent.json": b"[]",
+}
+
+
+def _files(directory: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in directory.rglob("*") if path.is_file()
+    }
+
+
+def _add_character_with_database(cm, name: str) -> Path:
+    _add_character(cm, name)
+    directory = Path(cm.memory_dir) / name
+    for filename, content in MEMORY_FILES.items():
+        (directory / filename).write_bytes(content)
+    with closing(sqlite3.connect(directory / "time_indexed.db")) as conn:
         conn.execute("CREATE TABLE notes (i INTEGER)")
         conn.commit()
-        original = {p.name: p.read_bytes() for p in source.iterdir()}
-        response = await crud.rename_catgirl(old_name, _DummyRequest({"new_name": new_name}))
-        assert response.status_code == 500
-        assert "WinError 32" in json.loads(response.body)["error"]
-        assert _journal_dirs(cm) == []
-        assert old_name in _roster_on_disk(cm)["猫娘"]
-        assert {p.name: p.read_bytes() for p in source.iterdir()} == original
-        assert not any(p.name == new_name for p in source.parent.iterdir())
-        faces = {p.name for p in cm.card_faces_dir.iterdir()}
-        assert {f"{old_name}.png", f"{old_name}.json"} <= faces
-    assert recover_pending_character_operations(cm) == []
-    assert {p.name: p.read_bytes() for p in source.iterdir()} == original
+    return directory
+
+
+@contextmanager
+def _in_use(busy: Path):
+    """What Windows does with a file another program keeps open, on every platform.
+
+    Its directory cannot be moved, the file can be neither deleted nor
+    replaced, and a recursive delete has removed what comes before it by the
+    time it finds out.
+    """
+    real_rename, real_replace, real_rmtree = os.rename, os.replace, shutil.rmtree
+
+    def refuse():
+        raise PermissionError(errno.EACCES, "in use by another program", str(busy))
+
+    def rename(source, destination, *args, **kwargs):
+        if Path(source) in (busy, *busy.parents) or Path(destination) == busy:
+            refuse()
+        return real_rename(source, destination, *args, **kwargs)
+
+    def replace(source, destination, *args, **kwargs):
+        if Path(source) in (busy, *busy.parents) or Path(destination) == busy:
+            refuse()
+        return real_replace(source, destination, *args, **kwargs)
+
+    def rmtree(path, *args, **kwargs):
+        if Path(path) != busy.parent:
+            return real_rmtree(path, *args, **kwargs)
+        for entry in sorted(busy.parent.iterdir()):
+            if entry == busy:
+                refuse()
+            entry.unlink()
+
+    with (
+        patch.object(os, "rename", rename),
+        patch.object(os, "replace", replace),
+        patch.object(shutil, "rmtree", rmtree),
+    ):
+        yield
 
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.skipif(os.name != "nt", reason="SQLite locks directory moves on Windows")
-@pytest.mark.parametrize("new_name", ["NEKO", "Other", pytest.param(None, id="delete")])
-async def test_database_opened_after_snapshot_prevents_partial_deletion(stage, new_name):
+@pytest.mark.parametrize("new_name", ["New", pytest.param(None, id="delete")])
+async def test_delete_stopped_halfway_by_a_busy_file_loses_nothing(stage, new_name):
+    """The reported loss: every file ahead of the busy one was gone, and so was its backup."""
     cm, crud = stage.cm, stage.crud
     _add_character(cm, "Keep")
-    _add_character(cm, "Neko")
-    source = Path(cm.memory_dir) / "Neko"
-    db = source / "time_indexed.db"
-    with closing(sqlite3.connect(db)) as conn:
-        conn.execute("CREATE TABLE notes (i INTEGER)")
-    original = {p.name: p.read_bytes() for p in source.iterdir()}
+    source = _add_character_with_database(cm, "Old")
+    before = _files(source)
+    removed_midway = []
+    real_restore = crud._restore_snapshot_paths
+
+    def restore(records):
+        removed_midway.extend(sorted(set(before) - set(_files(source))))
+        real_restore(records)
+
+    with _in_use(source / "time_indexed.db"), patch.object(crud, "_restore_snapshot_paths", restore):
+        if new_name:
+            response = await crud.rename_catgirl("Old", _DummyRequest({"new_name": new_name}))
+        else:
+            response = await crud.delete_catgirl("Old")
+
+    assert removed_midway == sorted(MEMORY_FILES), "the operation did not get far enough to prove anything"
+    assert _files(source) == before
+    assert response.status_code == 500
+    error = json.loads(response.body)["error"]
+    assert "in use by another program" in error and "回滚失败" not in error
+    assert {entry.name for entry in source.parent.iterdir() if entry.is_dir()} >= {"Keep", "Old"}
+    assert not (source.parent / "New").exists()
+    assert "Old" in _roster_on_disk(cm)["猫娘"]
+    assert (cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old"
+    assert _journal_dirs(cm) == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to move or delete a file that is open")
+@pytest.mark.parametrize(
+    ("old_name", "new_name"),
+    [("Yui", "YUI"), ("YUI", "Yui"), ("YUI", "Other"), pytest.param("YUI", None, id="delete")],
+)
+@pytest.mark.parametrize("opened", ["before the snapshot", "after the snapshot"])
+async def test_open_database_keeps_every_memory_file(stage, old_name, new_name, opened):
+    """The same with a real SQLite connection, opened at either side of the snapshot."""
+    cm, crud = stage.cm, stage.crud
+    source = _add_character_with_database(cm, old_name)
+    database = source / "time_indexed.db"
+    before = _files(source)
     operation = "rename_character_memory_storage" if new_name else "delete_character_memory_storage"
     mutate = getattr(crud, operation)
     with ExitStack() as stack:
+        def open_database():
+            # Closed on the event loop after the rollback, idle until then.
+            stack.enter_context(closing(sqlite3.connect(database, check_same_thread=False)))
+
         def open_before_mutation(*args, **kwargs):
-            # The storage operation runs on a worker. The test closes this
-            # otherwise idle handle on the event loop after rollback.
-            stack.enter_context(closing(sqlite3.connect(db, check_same_thread=False)))
+            open_database()
             return mutate(*args, **kwargs)
 
-        stack.enter_context(patch.object(crud, operation, open_before_mutation))
-        if new_name:
-            response = await crud.rename_catgirl("Neko", _DummyRequest({"new_name": new_name}))
+        if opened == "before the snapshot":
+            open_database()
         else:
-            response = await crud.delete_catgirl("Neko")
-        assert "memory restore failed" in json.loads(response.body)["error"]
-        assert {p.name: p.read_bytes() for p in source.iterdir()} == original
-        assert {p.name for p in source.parent.iterdir()} == {"Keep", "Neko"}
-        assert _journal(cm)["step"] == "rolling_back"
-    assert [r["outcome"] for r in recover_pending_character_operations(cm)] == ["rolled_back"]
-    assert {p.name: p.read_bytes() for p in source.iterdir()} == original
+            stack.enter_context(patch.object(crud, operation, open_before_mutation))
+        if new_name:
+            response = await crud.rename_catgirl(old_name, _DummyRequest({"new_name": new_name}))
+        else:
+            response = await crud.delete_catgirl(old_name)
+
+        assert _files(source) == before
+        assert response.status_code == 500
+        error = json.loads(response.body)["error"]
+        assert "WinError" in error and "回滚失败" not in error
+        names = {entry.name for entry in source.parent.iterdir()}
+        assert old_name in names and new_name not in names
+        assert old_name in _roster_on_disk(cm)["猫娘"]
+        assert {f"{old_name}.png", f"{old_name}.json"} <= {entry.name for entry in cm.card_faces_dir.iterdir()}
+        assert _journal_dirs(cm) == []
 
 
 @pytest.mark.unit
@@ -234,104 +316,115 @@ async def test_case_only_rollback_preserves_original_spelling(stage, old, new):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_failed_live_restore_keeps_original_and_retries_at_launch(stage):
+async def test_restore_that_fails_deletes_nothing_and_keeps_the_backups(stage):
+    """The memory has moved to the new name and cannot be put back: both copies left have to stay."""
     cm, crud = stage.cm, stage.crud
-    _add_character(cm, "Old")
-    source = Path(cm.memory_dir) / "Old"
-    real_copy = shutil.copytree
+    _add_character(cm, "Old", memory="three years")
+    crud.notify_memory_server_reload.side_effect = [False, True]
+    real_copytree = shutil.copytree
 
-    def fail_restore(src, dst, **kwargs):
-        if BACKUP_ROOT_DIRNAME in Path(src).parts:
-            Path(dst).mkdir(parents=True, exist_ok=True)
-            raise OSError("incomplete restore")
-        return real_copy(src, dst, **kwargs)
+    def disk_full_on_restore(source, destination, **kwargs):
+        if BACKUP_ROOT_DIRNAME in Path(source).parts:
+            raise OSError(errno.ENOSPC, "disk full")
+        return real_copytree(source, destination, **kwargs)
 
-    with (
-        patch.object(shutil, "copytree", fail_restore),
-        patch.object(crud, "rename_character_memory_storage", side_effect=OSError("busy")),
-    ):
+    with patch.object(shutil, "copytree", disk_full_on_restore):
         response = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
-    assert "incomplete restore" in json.loads(response.body)["error"]
-    assert _facts(cm, "Old") == {"note": "history"}
-    assert _journal(cm)["step"] == "rolling_back"
-    assert _journal(cm)["deferred"]
-    (cm.card_faces_dir / "Old.png").write_bytes(b"newer face")
-    (source / "newer.txt").write_text("after rollback", encoding="utf-8")
-    assert [r["outcome"] for r in recover_pending_character_operations(cm)] == ["rolled_back"]
-    assert _facts(cm, "Old") == {"note": "history"}
-    assert (cm.card_faces_dir / "Old.png").read_bytes() == b"newer face"
-    kept = list((stage.root / BACKUP_ROOT_DIRNAME).glob("set-aside-*/memory/Old/newer.txt"))
-    assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == "after rollback"
-    assert _journal_dirs(cm) == []
+
+    (kept,) = _journal_dirs(cm)
+    error = json.loads(response.body)["error"]
+    assert "disk full" in error and str(kept) in error, "the message has to say where the backups are"
+    assert _facts(cm, "New") == {"note": "three years"}, "the only live copy"
+    (backup,) = kept.glob("*/Old/facts.json")
+    assert json.loads(backup.read_text(encoding="utf-8")) == {"note": "three years"}
+    assert (cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old", "one failure does not stop the others"
+    assert "Old" in _roster_on_disk(cm)["猫娘"]
+
+    # The application ran on. No later launch puts the backups over that.
+    written = Path(cm.memory_dir) / "Old" / "facts.json"
+    written.parent.mkdir(exist_ok=True)
+    written.write_text('{"note": "since then"}', encoding="utf-8")
+    for _ in range(MAX_RECOVERY_ATTEMPTS + 1):
+        (report,) = recover_pending_character_operations(cm)
+        assert report["outcome"] == "abandoned" and report["path"] == str(kept)
+    assert _facts(cm, "Old") == {"note": "since then"}
+    assert backup.is_file()
 
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_deferred_rollback_does_not_undo_a_subsequent_rename(stage):
+async def test_roster_that_cannot_be_put_back_keeps_the_memory_it_names(stage):
+    """characters.json still says "New", so the memory under that name is the one in use."""
     cm, crud = stage.cm, stage.crud
-    _add_character(cm, "Old")
-    with (
-        patch.object(crud, "rename_character_memory_storage", side_effect=OSError("busy")),
-        patch.object(crud, "_restore_snapshot_paths", side_effect=OSError("still busy")),
-    ):
+    _add_character(cm, "Old", memory="three years")
+    crud.notify_memory_server_reload.side_effect = [False, True]
+    real_save = cm.save_characters
+
+    def save(data, character_json_path=None, *, bypass_write_fence=False):
+        if bypass_write_fence:
+            raise OSError("roster is locked")
+        return real_save(data, character_json_path=character_json_path)
+
+    with patch.object(cm, "save_characters", side_effect=save):
         response = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
-    assert "memory restore failed" in json.loads(response.body)["error"]
-    result = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
-    assert result["success"]
-    assert [r["outcome"] for r in recover_pending_character_operations(cm)] == ["abandoned"]
-    assert "Old" not in _roster_on_disk(cm)["猫娘"]
-    assert _facts(cm, "New") == {"note": "history"}
-    assert _journal_dirs(cm), "the previous backup is kept for manual recovery"
+
+    assert "roster is locked" in json.loads(response.body)["error"]
+    assert "New" in _roster_on_disk(cm)["猫娘"]
+    assert _facts(cm, "New") == {"note": "three years"}
+    assert (cm.card_faces_dir / "New.png").read_bytes() == b"face-of-Old"
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("busy", [False, True])
-def test_cross_volume_memory_move_detaches_source_before_cleanup(tmp_path, monkeypatch, busy):
-    from utils.character_memory import _merge_directories
+def test_backups_that_cannot_be_marked_as_kept_leave_the_scan(tmp_path, monkeypatch):
+    cm, journal, root = _interrupted_rename(tmp_path)
 
-    source, target = tmp_path / "source", tmp_path / "target"
-    source.mkdir()
-    (source / "facts.json").write_bytes(b"original")
-    rename = os.rename
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("locked")
 
-    def cross_volume(src, dst):
-        if Path(src) == source:
-            if Path(dst) == target:
-                raise OSError(errno.EXDEV, "different volumes")
-            if busy:
-                raise PermissionError("busy")
-        rename(src, dst)
+    monkeypatch.setattr(journal_module, "atomic_write_json", refuse)
+    with journal:
+        kept = journal.keep_backups("memory restore failed")
+    monkeypatch.undo()
 
-    monkeypatch.setattr(os, "rename", cross_volume)
-    if busy:
-        with pytest.raises(PermissionError, match="busy"):
-            _merge_directories(source, target)
-        assert (source / "facts.json").read_bytes() == b"original"
-    else:
-        assert _merge_directories(source, target)
-        assert not source.exists()
-    assert (target / "facts.json").read_bytes() == b"original"
+    assert (kept / "00" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+    assert recover_pending_character_operations(cm) == []
+    assert (root / "memory" / "New" / "facts.json").read_text(encoding="utf-8") == "old"
 
 
 @pytest.mark.unit
-def test_failed_snapshot_publish_puts_original_directory_back(tmp_path, monkeypatch):
+def test_restore_touches_only_what_differs_and_replaces_it_whole(tmp_path, monkeypatch):
     live, backup = tmp_path / "live", tmp_path / "backup"
     for folder in (live, backup):
-        folder.mkdir()
-        (folder / "facts.json").write_text(folder.name, encoding="utf-8")
-    rename = os.rename
+        (folder / "nested").mkdir(parents=True)
+        (folder / "same.json").write_text("same", encoding="utf-8")
+    (backup / "missing.json").write_text("missing", encoding="utf-8")
+    (backup / "nested" / "changed.json").write_text("original", encoding="utf-8")
+    (live / "nested" / "changed.json").write_text("rewritten", encoding="utf-8")
+    (live / "nested" / "added.json").write_text("added", encoding="utf-8")
+    replaced = []
+    real_replace = journal_module.replace_with_busy_retry
 
-    def block_publish(src, dst):
-        if Path(dst) == live and (Path(src) / "facts.json").read_text(encoding="utf-8") == "backup":
-            raise PermissionError("publish blocked")
-        rename(src, dst)
+    def replace(staged, target):
+        replaced.append(Path(target).name)
+        if Path(target).name == "changed.json":
+            raise PermissionError("in use")
+        real_replace(staged, target)
 
-    monkeypatch.setattr(os, "rename", block_publish)
-    with pytest.raises(PermissionError, match="publish blocked"):
-        journal_module.restore_character_path(live, backup)
-    assert (live / "facts.json").read_text(encoding="utf-8") == "live"
-    assert (backup / "facts.json").read_text(encoding="utf-8") == "backup"
-    assert set(tmp_path.iterdir()) == {live, backup}
+    monkeypatch.setattr(journal_module, "replace_with_busy_retry", replace)
+    with pytest.raises(OSError, match="in use"):
+        journal_module.restore_from_backup(live, backup)
+    assert sorted(replaced) == ["changed.json", "missing.json"]
+    expected = {
+        "same.json": b"same", "missing.json": b"missing",
+        "nested/changed.json": b"rewritten", "nested/added.json": b"added",
+    }
+    assert _files(live) == expected, "a failure leaves the entry as it was, and no half-written copy"
+
+    monkeypatch.undo()
+    journal_module.restore_from_backup(live, backup)
+    assert _files(live) == {**expected, "nested/changed.json": b"original"}
+    journal_module.remove_additions(live, backup)
+    assert _files(live) == _files(backup)
 
 
 @pytest.mark.unit
@@ -550,7 +643,7 @@ async def test_rename_rollback_whose_note_never_reached_the_disk_is_still_rolled
             real_advance(self, step, records)
 
     def killed_between_clearing_the_new_name_and_restoring_the_old(_records):
-        # The in-process restore clears memory/New before it puts memory/Old back.
+        # Older builds cleared memory/New before they put memory/Old back.
         shutil.rmtree(Path(cm.memory_dir) / "New")
         raise _ProcessKilled
 

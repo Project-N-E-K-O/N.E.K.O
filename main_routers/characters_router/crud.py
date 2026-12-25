@@ -163,7 +163,8 @@ from services.character_operation_journal import (
     CharacterOperationJournal,
     flush_tree as _flush_backup_to_disk_sync,
     migrate_renamed_card_file as _migrate_renamed_card_file_sync,
-    restore_character_path,
+    remove_additions,
+    restore_from_backup,
 )
 from services.chat_sync import host as _chat_sync_host
 
@@ -690,15 +691,6 @@ def _snapshot_existing_paths(targets: list[Path], backup_root: Path):
     for index, target_path in enumerate(sorted(unique, key=lambda item: (len(item.parts), str(item)))):
         backup_path = None
         if os.path.lexists(target_path):
-            # The memory server released its own handles. Another process
-            # may still hold the database. Abort before starting a journal
-            # that could replay an unchanged snapshot over later messages.
-            if os.name == "nt" and target_path.is_dir() and not target_path.is_symlink():
-                from utils.storage.file_metadata import check_windows_delete_access
-
-                database = target_path / "time_indexed.db"
-                if database.is_file():
-                    check_windows_delete_access(database)
             backup_path = backup_root / f"{index:02d}" / target_path.name
             _copy_path_to_backup_sync(target_path, backup_path)
 
@@ -1107,14 +1099,29 @@ async def _resume_released_character_admission(
 
 
 def _restore_snapshot_paths(records) -> None:
-    # Restore originals before removing anything created by the operation.
-    # The latter may still contain the only live copy if a restore fails.
+    """Put every backed-up entry back; deletes nothing (see ``_remove_snapshot_additions``)."""
+    failures: list[Exception] = []
     for record in records:
-        if record.get("backup") is not None:
-            os.lstat(record["backup"])
-    for record in sorted(records, key=lambda item: (item.get("backup") is None, -len(item["target"].parts))):
-        restore_character_path(record["target"], record.get("backup"))
-        record["restored"] = True
+        if record.get("backup") is None:
+            continue
+        try:
+            restore_from_backup(record["target"], record["backup"])
+        except Exception as exc:  # one busy entry must not keep the others from coming back
+            failures.append(exc)
+    if failures:
+        raise failures[0]
+
+
+def _remove_snapshot_additions(records) -> None:
+    """Remove what the operation created. Only once every backup and the roster are back."""
+    failures: list[Exception] = []
+    for record in sorted(records, key=lambda item: len(item["target"].parts), reverse=True):
+        try:
+            remove_additions(record["target"], record.get("backup"))
+        except Exception as exc:
+            failures.append(exc)
+    if failures:
+        raise failures[0]
 
 
 def _build_character_tombstones_state(config_manager, character_name: str) -> dict:
@@ -1218,15 +1225,19 @@ async def _rollback_character_operation(
             )
         )
     )
+    # Before the intent was on disk the operation had not touched any file.
+    files_changed = journal is None or journal.started
+    files_restored = True
     fence_character_runtime_writes(*fenced_names)
     try:
-        try:
-            if journal is None or journal.started:
+        if files_changed:
+            try:
                 await asyncio.to_thread(
                     _restore_snapshot_paths, memory_snapshot_records,
                 )
-        except Exception as exc:
-            rollback_errors.append(f"memory restore failed: {exc}")
+            except Exception as exc:
+                files_restored = False
+                rollback_errors.append(f"memory restore failed: {exc}")
 
         config_restored = True
         if characters_snapshot is not None:
@@ -1239,6 +1250,15 @@ async def _rollback_character_operation(
             except Exception as exc:
                 config_restored = False
                 rollback_errors.append(f"characters restore failed: {exc}")
+        if files_changed and files_restored and config_restored:
+            # Last: with an original missing, or the roster still on the new
+            # name, what the operation created is the copy in use.
+            try:
+                await asyncio.to_thread(
+                    _remove_snapshot_additions, memory_snapshot_records,
+                )
+            except Exception as exc:
+                rollback_errors.append(f"cleanup after memory restore failed: {exc}")
         if config_restored:
             # The name is back in characters.json, so it is a LIVE identity again.
             # The delete path retired it in every sidecar store before removing
@@ -1262,7 +1282,11 @@ async def _rollback_character_operation(
     finally:
         unfence_character_runtime_writes(*fenced_names)
 
-    disk_restore_failed = bool(rollback_errors)
+    if not files_restored and journal is not None:
+        # The only whole copy left: leaving the journal would delete it.
+        kept = await asyncio.to_thread(journal.keep_backups, rollback_errors[0])
+        rollback_errors.append(f"backups kept in {kept}")
+
     if recent_rename_result is not None:
         try:
             await asyncio.to_thread(
@@ -1289,12 +1313,6 @@ async def _rollback_character_operation(
             )
         except Exception as exc:
             rollback_errors.append(f"tombstones restore failed: {exc}")
-            disk_restore_failed = True
-
-    if disk_restore_failed and journal is not None:
-        await asyncio.to_thread(
-            journal.defer_rollback, memory_snapshot_records, roster_restored=config_restored,
-        )
 
     try:
         initialize_character_data = get_initialize_character_data()
@@ -2046,36 +2064,10 @@ async def _rename_catgirl_transaction(
                 resume_derived_task_names=(new_name,),
             )
             if not memory_server_reloaded:
-                rollback_error = await _rollback_character_operation(
-                    _config_manager,
-                    characters_snapshot=characters_snapshot if characters_save_attempted else None,
-                    memory_snapshot_records=memory_snapshot_records,
-                    recent_rename_result=memory_rename_result,
-                    recent_transaction=recent_transaction,
-                    release_derived_task_claims={
-                        old_name: (release_claim_token,),
-                    },
-                    restored_live_character_names=retired_names,
-                    reretired_absent_character_names=reretire_names,
-                    fenced_character_names=(old_name, new_name),
-                    journal=journal,
-                    reason=f"角色重命名回滚（memory_server 重载失败）: {old_name} -> {new_name}",
-                )
-                logger.error(
-                    "重命名角色后 notify_memory_server_reload 返回 False，已尝试回滚: %s -> %s",
-                    old_name,
-                    new_name,
-                )
-                error_message = "重命名角色失败: notify_memory_server_reload returned False"
-                if rollback_error:
-                    error_message = f"{error_message}; 回滚失败: {rollback_error}"
-                return JSONResponse(
-                    {
-                        "success": False,
-                        "error": error_message,
-                    },
-                    status_code=500,
-                )
+                # Rolled back below like every other failure, where a
+                # cancellation cannot cut the rollback short and start a
+                # second one next to it.
+                raise RuntimeError("notify_memory_server_reload returned False")
 
             if sync_commit is not None:
                 # A pause/logout during awaited reload or asset migration must
