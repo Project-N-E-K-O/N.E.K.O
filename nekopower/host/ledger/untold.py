@@ -35,7 +35,9 @@ from typing import Any
 from nekopower.host import ledger as _ledger_facade  # noqa: F401 - what a test patches is read through it, as in the other modules
 from .schema import (
     COMMISSION_OVER_REASON,
+    ENDED_STATUSES,
     FINAL_STATUSES,
+    TO_TELL_BY_THE_USER,
     TO_TELL_KINDS,
     TO_TELL_STATES,
     ToTell,
@@ -177,22 +179,56 @@ class UntoldMixin:
             for row in map(_to_tell_row, said):
                 moved.append(self._to_tell(
                     conn, commission_id, row.kind, row.text, tainted=row.tainted, more=row.more, question_id=row.question_id,
-                    again_of=row.id, event_seq=row.event_seq,
+                    again_of=row.id, event_seq=row.event_seq, refused=row.refused,
                 ))
             return moved
 
         return await self.run(work)
 
-    async def to_tell_settle(self, settled: Mapping[int, tuple[str, str, str | None]]) -> None:
-        """Settle rows, each with what became of it: its state, why, and the session that has it. One that is settled stays as it is."""
+    async def to_tell_unsaid(self, commission_id: str) -> list[ToTell]:
+        """Return what the user said to a commission that is over or stuck and its task agent is not known to have, in the order it was said.
+
+        Of one that is stuck it waits, and is told as that is taken up
+        again. Of one that is done nobody is told it any more. (Of one that
+        was stopped nothing is returned: the user did that.)
+        """
+
+        def work(conn: sqlite3.Connection) -> list[ToTell]:
+            stands = conn.execute("SELECT status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+            if stands is None or stands["status"] not in ENDED_STATUSES or stands["status"] == "cancelled":
+                return []
+            return self._unsaid(conn, commission_id, "void" if stands["status"] in FINAL_STATUSES else "waiting")
+
+        return await self.run(work)
+
+    @staticmethod
+    def _unsaid(conn: sqlite3.Connection, commission_id: str, state: str) -> list[ToTell]:
+        """Return what the user said to a commission that ends, or did: what waits, or what was given up (``void``) with its end."""
+        users = sorted(TO_TELL_BY_THE_USER)
+        rows = conn.execute(
+            f"SELECT * FROM to_tell WHERE commission_id = ? AND state = ? AND reason = ? AND kind IN ({', '.join('?' for _ in users)}) "
+            "AND COALESCE(text, '') != '' ORDER BY id",
+            (commission_id, state, COMMISSION_OVER_REASON if state == "void" else "", *users),
+        ).fetchall()
+        return [item for item in map(_to_tell_row, rows) if item is not None]
+
+    async def to_tell_settle(
+        self, settled: Mapping[int, tuple[str, str, str | None]], refused: Mapping[int, int] | None = None
+    ) -> None:
+        """Settle rows, each with what became of it: its state, why, and the session that has it. One that is settled stays as it is.
+
+        ``refused``: how often more each of these was turned away.
+        """
         unknown = {state for state, _reason, _session in settled.values()} - (TO_TELL_STATES - {"waiting"})
         if unknown:
             raise ValueError(f"not a state a row is settled in: {sorted(unknown)}")
-        if not settled:
+        if not settled and not refused:
             return
 
         def work(conn: sqlite3.Connection) -> None:
             now = self._clock()
+            for row_id, times in (refused or {}).items():
+                conn.execute("UPDATE to_tell SET refused = refused + ? WHERE id = ?", (times, row_id))
             for row_id, (state, reason, session_id) in settled.items():
                 self._settle_to_tell(conn, "id = ?", (row_id,), state=state, reason=reason, session_id=session_id, now=now)
 

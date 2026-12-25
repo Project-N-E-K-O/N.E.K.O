@@ -290,7 +290,8 @@ class RuntimeEventsMixin:
             if cap_target:
                 compact["capability_target"] = cap_target[:256]
         for key, value in event.items():
-            if key in ("type", "session_id", "_taint_tracked"):
+            if key in ("type", "session_id", "_taint_tracked", "given", "with_before"):
+                # (The last two are said to the host, of what it sent and was told: nothing of the work.)
                 continue
             if key == "steps" and isinstance(value, list):
                 # A runtime's plan, step by step: each step cut, the list kept a list.
@@ -723,6 +724,8 @@ class RuntimeEventsMixin:
             session.updates.setdefault(call_id, []).append(piece)
             session.update_names[call_id] = str(event.get("tool_name") or "")
             return
+        if kind == "report":
+            event = self._as_it_goes_on(session, event)
         try:
             await self._flush(session)
             payload = self._compact(event)
@@ -883,6 +886,10 @@ class RuntimeEventsMixin:
             return None
         for word in given.words:
             word.back = True
+            if word.id is not None:
+                self._refusals[word.id] = self._refusals.get(word.id, 0) + 1
+        if self._refusals and not self._closed:
+            self._spawn(self._write_settled())
         if given.receipt is not None:
             self._settle_call_soon(given.receipt, "failed")
         return given
@@ -1101,10 +1108,10 @@ class RuntimeEventsMixin:
         target = _REPORT_TO_STATUS.get(status)
         if target is None:
             return
-        if session.reported is not None and session.reported["summary"] not in summary:
+        if session.reported is not None and event.get("with_before") is not True:
             # What it reported done before, and was not told as more was to be said to it then (``_reported_too_soon``):
-            # told now, with this. (A driver puts such reports together itself where it knew of more: they are in this one.)
-            event = together(session.reported, event)
+            # told now, with this. (A driver that kept it as well has it in this one, and says so.)
+            event = {**together(session.reported, event), "with_before": True}
             summary, details = str(event.get("summary") or ""), str(event.get("details") or "")
         text = f"{summary}\n{details}" if details else summary
         if session.carries_on_for is not None and (session.hand_back is not None or session.handing_back is not None):
@@ -1127,22 +1134,16 @@ class RuntimeEventsMixin:
         )
         sent_before = session.sent
 
-        # What the user said that it was sent and did not know of as it said this (it was on its way, or is not read
-        # yet) is still to be done. Not what anybody else has for it: it says itself that it is done without that.
-        # Nor by one that hands over what it has: nothing more is done there.
-        upto = event.get("given")
-        unread = isinstance(upto, int) and session.wind_up_left is None and any(
-            word.by_the_user and self._untold.holds(word) for given in session.given[upto:] for word in given.words
-        )
 
         def told_more() -> bool:
-            return unread or session.sent != sent_before or self._more_to_say(session)
+            return session.sent != sent_before or self._more_to_say(session) or self._not_known_of(session, event)
 
         pr_permit = session.pr_permit if event.get("create_pr") is True else None
         session.pr_permit = None
         await self._takes_its_question_back(session, status)
         if target == "done" and told_more():
-            # It is not the last of it: what it is still to be told is said once this run is over, or was said just now.
+            # It is not the last of it: what it is still to be told is said once this run is over, or was said just
+            # now, after this was put on record as it came (``_as_it_goes_on``).
             self._reported_too_soon(session, event)
             return
         if target == "done" and await self._lands_first(
@@ -1171,13 +1172,41 @@ class RuntimeEventsMixin:
         if not ended and target == "done" and told_more():
             self._reported_too_soon(session, event)
 
+    def _not_known_of(self, session: _Session, event: dict[str, Any]) -> bool:
+        """Whether the user said something that a session was sent and did not know of as it reported this: it was on its way, or is not read yet.
+
+        Not what anybody else has for it: it says itself that it is done
+        without that. Nor of one that hands over what it has: nothing more
+        is done there.
+        """
+        upto = event.get("given")
+        return isinstance(upto, int) and session.wind_up_left is None and any(
+            word.by_the_user and self._untold.holds(word) for given in session.given[upto:] for word in given.words
+        )
+
+    def _as_it_goes_on(self, session: _Session, event: dict[str, Any]) -> dict[str, Any]:
+        """Return a report as it is put on record and acted on: one that says done, where more is to be said to the session, as a step on the way.
+
+        That is what a driver makes of it itself (``done_so_far``) where it
+        has more to say, which is in its queue; the host does where it knows
+        of more. What was done so far is told with what comes of that. (Not
+        of a copy: what that reports may be for it to hand back.)
+        """
+        if (
+            event.get("status") != "ready" or session.handing_over is not None or session.carries_on_for is not None
+            or not (self._more_to_say(session) or self._not_known_of(session, event))
+        ):
+            return event
+        self._reported_too_soon(session, event)
+        kept = {name: event[name] for name in ("type", "session_id", "seq", "given") if name in event}
+        return {**kept, "status": "progress", "summary": event.get("summary"), "details": event.get("details"), "done_so_far": True}
+
     @staticmethod
     def _reported_too_soon(session: _Session, event: dict[str, Any]) -> None:
         """Keep what a session reported done though more is to be said to it, for how it ends: the user is told once, of all of it."""
-        session.reported = {
-            "summary": str(event.get("summary") or ""), "details": event.get("details"),
-            "delivery": event.get("delivery"), "artifacts": event.get("artifacts"),
-        }
+        report = {name: event.get(name) for name in ("status", "summary", "details", "delivery", "artifacts")}
+        # (A driver that kept what came before has it in this one.)
+        session.reported = together(None if event.get("with_before") is True else session.reported, report)
 
     async def _takes_its_question_back(self, session: _Session, status: str) -> None:
         """A session that stands at a question it put to the user reports its commission over: the question is taken back.
@@ -1609,7 +1638,7 @@ class RuntimeEventsMixin:
                 artifacts = event.get("artifacts") or ()
                 delivery = event.get("delivery")
                 before = session.reported
-                if before is not None and before["summary"] not in text:
+                if before is not None and event.get("with_before") is not True:
                     text = "\n\n".join(part for part in (before["summary"], before["details"], text.strip()) if part)
                     artifacts = tuple(dict.fromkeys([*(before["artifacts"] or ()), *artifacts]))
                     delivery = delivery or before["delivery"]
@@ -2362,6 +2391,8 @@ class RuntimeEventsMixin:
         already and are not given one; held again within it, it is let go
         once both are through.
         """
+        # What the user said that it has is not to be put down as not told (``_untold`` of the move).
+        await self._write_settled()
         # Asked again where it cannot be read this moment: given up on at
         # once, a run that is over would leave its commission at work.
         commission = await self._looked(lambda: self._ledger.get(commission_id))

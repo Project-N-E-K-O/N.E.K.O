@@ -1645,14 +1645,17 @@ class SteeringMixin:
         (``_return_later``), and before any of a commission is read again. A
         process that ends before that says it once more, at worst.
         """
-        settles = dict(self._settles)
-        if not settles:
+        settles, refused, self._refusals = dict(self._settles), self._refusals, {}
+        if not settles and not refused:
             return True
         try:
-            await self._ledger.to_tell_settle(settles)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - kept, and tried again
+            await self._ledger.to_tell_settle(settles, refused)
+        except BaseException as exc:
+            # Kept, and tried again. (Taken out before, for no two of these to count the same one.)
+            for row_id, times in refused.items():
+                self._refusals[row_id] = self._refusals.get(row_id, 0) + times
+            if not isinstance(exc, Exception):
+                raise
             logger.warning("putting on record what became of what was said failed; it is tried again", exc_info=True)
             if self._returning is None or self._returning.done():
                 self._returning = self._spawn(self._return_later())
@@ -1714,8 +1717,11 @@ class SteeringMixin:
         that look until it is marked as with the session (``Word.give_to``) and
         handed to its runtime, which takes texts in the order they are handed to
         it. One that cannot be sent waits again, first in line, and this sends
-        nothing after it. So the order is that of the rows, but for one that is
-        turned away after a later one got through: it comes after that then.
+        nothing after it. So the order is that of the rows, with two exceptions.
+        One that is turned away after a later one got through comes after that.
+        And the answer of another session (``asked``) is authorized first, which
+        may be for the user to do: what else is said meanwhile, by the user above
+        all, does not wait for that.
         """
         try:
             return await self._say_what_waits(commission_id, reason)

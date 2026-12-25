@@ -1038,7 +1038,7 @@ class AcpRuntime:
             # From a call of a session that is gone: under its id there may be
             # another session by now, whose report this is not.
             return
-        status = payload["status"]
+        status, before = payload["status"], session.reported is not None
         if status == "ready" and self._goes_on_with_more(session):
             # It has not seen yet what was said since. Told as done, its commission would be
             # over, and what it reports of the rest heard by nobody.
@@ -1063,6 +1063,7 @@ class AcpRuntime:
                 artifacts=payload.get("artifacts"),
                 create_pr=payload.get("create_pr") is True,
                 done_so_far=payload.get("done_so_far") is True,
+                with_before=before and status != "progress" and status != "waiting",
                 # (Where something else waits for its turn it is not told as done, above.)
                 given=session.given,
             ),
@@ -1106,7 +1107,7 @@ class AcpRuntime:
         done = "\n".join(text for text in (before.get("summary"), before.get("details")) if text)
         return {
             "text": "\n\n".join(text for text in (done, session.last_text.strip()) if text),
-            "artifacts": list(before.get("artifacts") or ()), "delivery": before.get("delivery"),
+            "artifacts": list(before.get("artifacts") or ()), "delivery": before.get("delivery"), "with_before": True,
         }
 
     def _own_tools(self, session: AcpSession) -> dict[str, frozenset[str]]:

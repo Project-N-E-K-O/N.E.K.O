@@ -734,6 +734,12 @@ class CommissionsMixin:
             # question only while it waits, and a replay shows it after.
             # Never what it would do or with what (``question_text``).
             moved["question"], moved["question_kind"] = _ledger_facade.question_text(asked)
+        if status in ENDED_STATUSES and status != "cancelled":
+            # What the user said, was told would be passed on, and the task agent is not known to have:
+            # which rows show it, for a page to mark. With the move, so that no end is without it.
+            unsaid = [row.event_seq for row in self._unsaid(conn, commission_id, "waiting") if row.event_seq is not None]
+            if unsaid:
+                moved["_untold"] = unsaid
         self._event(conn, commission_id, "status", moved)
         if status == "waiting_user" and asked:
             # The question as the journal shows it, as it is put: what it is about, and its id. The

@@ -305,6 +305,8 @@ class TaskAgentManager(
         # What became of rows that wait to be written so (``_write_settled``): of each its state, why, and
         # the session that has it.
         self._settles: dict[int, tuple[str, str, str | None]] = {}
+        # And how often more a row was turned away than it says yet.
+        self._refusals: dict[int, int] = {}
         # Those queued that were begun before, and go on from where their transcript ends.
         self._again: set[str] = set()
         # Commissions whose task agent is being started again right now.

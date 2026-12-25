@@ -232,6 +232,9 @@ class _Builder:
         # Taken up again after it ended, with no turn since: ending again before it gets to work is
         # a turn of its own.
         self.reopened = False
+        # What the user said and it was not told as it ended (``status``), by the entry that shows it: marked so
+        # until the commission goes on, which it is told it with. Of one that is done it stays so.
+        self.unsaid: set[str] = set()
         # What the user redirected it with: it begins the next turn, and is shown from there on (its
         # runtime may still refuse it, ``_on_error``: what was shown could not be taken back).
         self.redirects: list[Row] = []
@@ -262,6 +265,8 @@ class _Builder:
         if name:
             values["name"] = name
         entry = self._entry("brief", row, **values)
+        if entry["id"] in self.unsaid:
+            entry["unsaid"] = True
         if self.turn is None:
             self.waiting.append(entry)
         return entry
@@ -494,6 +499,21 @@ class _Builder:
         )
 
     def _on_status(self, row: Row, payload: Mapping[str, Any]) -> None:
+        self._stands(row, payload)
+        untold = payload.get("_untold")
+        unsaid = {f"{self.facts.id}:{seq}" for seq in untold} if isinstance(untold, list) else set()
+        if unsaid == self.unsaid:
+            return
+        for entry in self.entries:
+            if entry["type"] == "brief" and (entry["id"] in unsaid) != (entry["id"] in self.unsaid):
+                if entry["id"] in unsaid:
+                    entry["unsaid"] = True
+                else:
+                    entry.pop("unsaid", None)
+                _bump(entry, row.rowid)
+        self.unsaid = unsaid
+
+    def _stands(self, row: Row, payload: Mapping[str, Any]) -> None:
         became = str(payload.get("to") or "")
         if payload.get("from") == "waiting_user" and became != "waiting_user":
             self.left_waiting = row.rowid

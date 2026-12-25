@@ -2845,6 +2845,12 @@ class SchedulingMixin:
             if session is not None:
                 session.first_output.set()
                 self._close_answer_receipts(session)
+            for word in self._untold.of(commission_id):
+                # What is still to be said outlasts the session, and does not keep it, with all it was sent.
+                if word.given_to is session:
+                    word.given_to = None
+                if word.sent_to is session:
+                    word.sent_to = None
             self._sessions.pop(commission_id, None)
             cleanup_commission_state(self, commission_id, CleanupScope.SLOT_EPHEMERAL)
             if (

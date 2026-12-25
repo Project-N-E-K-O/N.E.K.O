@@ -1922,6 +1922,11 @@ class NekoPowerHost:
                 "allowed": commission.usage_allowed,
             },
             "ask": page_question(pending_question, commission.lang or "en") if pending_question is not None else None,
+            # What the user said to it and its task agent was not told, of one that is over or stuck: told as that
+            # goes on, or (done) not any more.
+            "untold": [
+                {"text": row.text, "said_at": row.created_at} for row in await self.ledger.to_tell_unsaid(commission_id)
+            ],
             "has_plan": has_plan,
             "has_diff": has_diff,
             "landed_files": landed_files,

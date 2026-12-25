@@ -767,6 +767,7 @@ async def test_end_to_end_task_agent_media_loop_and_callback_hint(tmp_path: Path
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn: fn()
+        manager._settles, manager._refusals = {}, {}
 
         ended = await manager._end(
             commission.id,
@@ -965,6 +966,7 @@ async def test_collect_report_media_retries_transient_ledger_read_and_fails_open
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn: fn()
+        manager._settles, manager._refusals = {}, {}
 
         artifacts, hint = await manager._collect_report_media_artifacts(
             comm_retry,
@@ -1094,6 +1096,7 @@ async def test_worktree_artifacts_staged_durably_survive_worktree_removal(
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn: fn()
+        manager._settles, manager._refusals = {}, {}
 
         ended = await manager._end(
             commission.id,
@@ -1192,6 +1195,7 @@ async def test_collect_report_media_skips_derived_fallback_when_ledger_dirs_pres
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn: fn()
+        manager._settles, manager._refusals = {}, {}
 
         # Actual session_dir & workdir were provided -> stale fallback images MUST NOT be picked up.
         artifacts, hint = await manager._collect_report_media_artifacts(
@@ -1339,6 +1343,7 @@ async def test_end_bounds_hung_media_collector_with_timeout(
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn: fn()
+        manager._settles, manager._refusals = {}, {}
 
         async def _hung_collect(*args: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], str]:
             await asyncio.sleep(5.0)
@@ -1448,6 +1453,7 @@ async def test_on_report_guards_done_against_redirect_during_media_collection(
         manager._tree_of = {}
         manager._closed = False
         manager._looked = lambda fn: fn()
+        manager._settles, manager._refusals = {}, {}
         manager._untold = Untold()
 
         session = types.SimpleNamespace(
@@ -1528,6 +1534,7 @@ async def test_resumed_commission_emits_distinct_per_report_request_ids(
         manager._tainted_commissions = set()
         manager._tainted_sessions = set()
         manager._looked = lambda fn: fn()
+        manager._settles, manager._refusals = {}, {}
 
         # First report: commission blocks with draft image.
         assert await manager._end(

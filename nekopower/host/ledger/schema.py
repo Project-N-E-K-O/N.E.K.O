@@ -152,8 +152,11 @@ JOURNAL_ONLY_EVENT_TYPES: tuple[str, ...] = (
     "moved_to_session", "work", "retrying",
 )
 # What only the journal reads of a row others read as well (of a call: what it was on, how its output
-# ends, what of it is kept whole, how much came before a piece). Left out by ``Ledger.events`` likewise.
-JOURNAL_ONLY_PAYLOAD_KEYS: frozenset[str] = frozenset({"_tail", "_full", "_subject", "_detail", "_steps", "_after"})
+# ends, what of it is kept whole, how much came before a piece; of the end of a commission: which
+# rows are of what the user said and it was not told). Left out by ``Ledger.events`` likewise.
+JOURNAL_ONLY_PAYLOAD_KEYS: frozenset[str] = frozenset(
+    {"_tail", "_full", "_subject", "_detail", "_steps", "_after", "_untold"}
+)
 # What the rows of a session itself are put under, in place of a commission (``events.commission_id``):
 # that it changed (``session_changed``), a summary of it made while no commission was under way, and
 # how full its context is, as a runtime tells that says nothing of its requests (``context``).
@@ -534,7 +537,8 @@ CREATE TABLE IF NOT EXISTS to_tell (
     reason TEXT NOT NULL DEFAULT '',
     session_id TEXT,
     created_at REAL NOT NULL,
-    settled_at REAL
+    settled_at REAL,
+    refused INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS to_tell_waiting ON to_tell (commission_id, state);
 CREATE TABLE IF NOT EXISTS worktrees (
@@ -1353,6 +1357,8 @@ class ToTell:
     session_id: str | None
     created_at: float
     settled_at: float | None
+    # How often a runtime turned it away, in whichever session.
+    refused: int
 
 
 @dataclass(frozen=True, slots=True)

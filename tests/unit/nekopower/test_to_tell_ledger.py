@@ -17,13 +17,14 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from nekopower.host.ledger import Ledger
+from nekopower.host.ledger import Ledger, schema
 
 
 @pytest.fixture
@@ -107,6 +108,48 @@ async def test_what_was_said_waits_through_the_end_of_the_process(tmp_path):
         await again.close()
 
 
+async def test_how_it_ended_says_what_the_user_said_and_it_was_not_told_and_only_the_journal_is_shown_it(ledger):
+    commission = await _commission(ledger)
+    await ledger.transition(commission.id, "working")
+    first = await ledger.to_tell_add(commission.id, "said", "use blue", noted=("told", {"text": "use blue"}))
+    second = await ledger.to_tell_add(commission.id, "said", "keep the logo", noted=("told", {"text": "keep the logo"}))
+    await ledger.to_tell_add(commission.id, "note", "mind the margins", noted=("told", {"text": "mind the margins", "human": False}))
+    await ledger.to_tell_settle({first.id: ("taken", "", commission.session_id)}, {second.id: 1})
+    await ledger.to_tell_settle({}, {second.id: 1})
+
+    async def ends(status: str) -> Any:
+        await ledger.transition(commission.id, status, reason="as it ends")
+        # Whatever else reads the events of a commission is handed what it always was.
+        assert not any("_untold" in event.payload for event in await ledger.events(commission.id))
+        payload = await ledger.run(lambda conn: conn.execute(
+            "SELECT payload FROM events WHERE commission_id = ? AND type = 'status' ORDER BY seq DESC", (commission.id,)
+        ).fetchone()["payload"])
+        return json.loads(payload).get("_untold"), [(row.text, row.refused) for row in await ledger.to_tell_unsaid(commission.id)]
+
+    assert await ledger.to_tell_unsaid(commission.id) == []
+    assert await ends("failed") == ([second.event_seq], [("keep the logo", 2)])
+    await ledger.transition(commission.id, "queued", reason="taken up again")
+    await ledger.transition(commission.id, "working")
+    assert await ledger.to_tell_unsaid(commission.id) == []
+    assert await ends("done") == ([second.event_seq], [("keep the logo", 2)])
+
+
+async def test_what_the_user_stopped_is_not_shown_as_not_said(ledger):
+    commission = await _commission(ledger)
+    await ledger.transition(commission.id, "working")
+    await ledger.to_tell_add(commission.id, "said", "use blue", noted=("told", {"text": "use blue"}))
+    await ledger.transition(commission.id, "cancelled", reason="the user stopped it")
+    assert await ledger.to_tell_unsaid(commission.id) == []
+
+
+def test_what_was_said_goes_wherever_the_events_that_show_it_go():
+    """It is what the user said, written down a second time: whatever removes the one removes the other, in one statement or the next."""
+    sources = {path.name: path.read_text(encoding="utf-8") for path in Path(schema.__file__).parent.glob("*.py")}
+    removes = {name: re.findall(r"(?:DELETE FROM|UPDATE) events\b|DELETE FROM commissions\b", source) for name, source in sources.items()}
+    # Nothing does yet. (What does is to see to ``to_tell`` as well, by the commission; and is then to be named here.)
+    assert {name: found for name, found in removes.items() if found} == {}
+
+
 @pytest.mark.parametrize("taken_too", [False, True], ids=["handed-over", "back-from-a-copy"])
 async def test_a_commission_goes_to_another_session_with_what_that_one_is_to_be_told(ledger, taken_too):
     commission = await _commission(ledger)
@@ -114,7 +157,7 @@ async def test_a_commission_goes_to_another_session_with_what_that_one_is_to_be_
     await ledger.transition(commission.id, "working")
     says = [("said", "use blue"), ("child", "the drafts are listed"), ("note", "mind the margins"), ("child", "the logo is found"), ("said", "keep the logo")]
     rows = [await ledger.to_tell_add(commission.id, kind, text, tainted=kind == "child") for kind, text in says]
-    await ledger.to_tell_settle({rows[0].id: ("taken", "", was_in), rows[1].id: ("taken", "", was_in)})
+    await ledger.to_tell_settle({rows[0].id: ("taken", "", was_in), rows[1].id: ("taken", "", was_in)}, {rows[4].id: 1})
     other, _new = await ledger.create(lanlan_name="Lan", title="b", dispatch_text="b", source="dispatch", route="task_agent")
     other, _session = await ledger.give_session(other.id, kind="single", name="b", duty="b")
 
@@ -128,6 +171,8 @@ async def test_a_commission_goes_to_another_session_with_what_that_one_is_to_be_
     assert await moves(other.session_id, "it is about the shop") == [("host", "it is about the shop", False), *heard, *left]
     stands = await ledger.get(commission.id)
     assert (stands.session_id, stands.handed_by) == (other.session_id, was_in)
+    # How often it was turned away goes with it.
+    assert [row.refused for row in await ledger.to_tell_waiting(commission.id)][-2:] == [0, 1]
     # It goes on to the next with nothing in it twice, though each is said there by a second row of its own.
     assert await moves(was_in, "it is about the site") == [
         ("host", "it is about the site", False), ("host", "it is about the shop", False), *heard, *left,

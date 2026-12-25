@@ -51,7 +51,7 @@ class Turn(str):
 
     ``works``, ``reports`` (that it is done: ``says``), ``fails``, ``acts`` (and then fails), ``asks``,
     ``asks_with_a_tool`` (built in alone), ``asks_and_fails``, ``hands_over``, ``cannot_reach`` its service (ACP alone;
-    it tries again by itself for a while, and then fails).
+    it tries again by itself for a while, and then fails), ``goes_away`` (not built in: its process does).
 
     ``held``: only once the test lets it go on (``World.let_go``); one that asks and fails asks before that.
     """
@@ -209,6 +209,8 @@ class World:
         if turn == "cannot_reach":
             return [*waits, "offline 3", "fail offline"]
         steps = ["say on it", *waits]
+        if turn == "goes_away":
+            return [*steps, "crash"]
         if turn == "acts":
             steps.append(
                 "tool read {}" if self.name == DSH else
@@ -277,6 +279,10 @@ class World:
             elif row["kind"] == "prompt-failed" and not self.acted:
                 told.remove(next(item for item in reversed(told) if item[0] == row["session"]))
         return [text for of, text in told if session in ("", of)]
+
+    def last_session(self) -> str:
+        """The session the agent was last given something in, by the id it has for it."""
+        return next(row["session"] for row in reversed(self._record()) if row["kind"] == "session/prompt")
 
     # Whether a turn that failed had acted on what it was given.
     acted = False
@@ -391,20 +397,28 @@ class World:
         self.host.task_agents._max_concurrent = 10
         self.host.task_agents.poke_queue()
 
-    def refuses_next(self, command: str = "steer") -> Callable[[], bool]:
-        """Have the runtime turn away the next text it is sent by ``command``, as it does one it cannot take; returns whether it did."""
+    async def unsaid(self, commission_id: str) -> list[str]:
+        """What a page shows the user of what they said that the task agent was not told: the same by the commission and by its journal."""
+        told = [item["text"] for item in (await self.host.commission_detail(commission_id))["untold"]]
+        session_id = (await self.host.ledger.get(commission_id)).session_id
+        page = await self.host.journal.page(session_id, before=None, limit=200)
+        assert [entry["text"] for entry in page["entries"] if entry.get("unsaid")] == told
+        return told
+
+    def refuses_next(self, command: str = "steer", *, times: int = 1) -> Callable[[], bool]:
+        """Have the runtime turn away the next text (or ``times`` of them) it is sent by ``command``, as it does one it cannot take; returns whether it did."""
         (session,) = self.host.task_agents._sessions.values()
         runtime = self.host.task_agents._runtime_of(session)
         sends, refused = getattr(runtime, command), []
 
         async def once(session_id: str, text: str, *args: Any, serial: int | None = None, **more: Any) -> Any:
-            if refused:
+            if len(refused) >= times:
                 return await sends(session_id, text, *args, serial=serial, **more)
             refused.append(text)
             getattr(runtime, "core", runtime)._reject(session_id, command, "it cannot take it now", serial)
 
         self.monkeypatch.setattr(runtime, command, once)
-        return lambda: bool(refused)
+        return lambda: len(refused) >= times
 
     def given(self) -> list[tuple[str, str, bool, bool]]:
         """Every text the host gives the runtime from here on, as the runtime gets it: how, what, whether a person's, whether it opens a commission."""

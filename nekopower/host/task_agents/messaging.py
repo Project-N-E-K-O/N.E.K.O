@@ -231,7 +231,7 @@ class MessagingMixin:
         # Looked at again after every pause, and after the last write: what
         # was added while one of them was awaited is not left behind.
         while (
-            self._unreturned or self._unconfirmed or self._turns_owed or self._ended_unlooked or self._settles
+            self._unreturned or self._unconfirmed or self._turns_owed or self._ended_unlooked or self._settles or self._refusals
         ) and not self._closed:
             await asyncio.sleep(retry_delay(failures))
             written = await self._return_unreturned()

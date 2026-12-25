@@ -144,6 +144,12 @@ def test_what_is_to_be_said_is_kept_nowhere_else():
     assert re.findall(rf"self\.({'|'.join(gone)})\b", source) == []
 
 
+def test_the_host_never_looks_into_what_a_runtime_has_waiting():
+    """What is there is with the session, by the host's own index, and what becomes of it the runtime says (``ended``)."""
+    source = "\n".join(path.read_text(encoding="utf-8") for path in Path(untold.__file__).parent.glob("*.py"))
+    assert re.findall(r"has_queued\w*|queued_messages|has_pending_input|\.harness\b|runtime\w*\._sessions", source) == []
+
+
 def test_what_a_session_still_takes_once_it_handed_the_commission_over_is_not_told_to_the_other_one():
     session = _given()
     session.handing_over = ("s2", "worker", "fix the footer", "general", False, False)
