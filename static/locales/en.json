@@ -4654,6 +4654,7 @@
             "uploadTitle": "Upload Cloud Save",
             "downloadTitle": "Download Cloud Save",
             "uploadSuccess": "Upload completed.",
+            "resultUnconfirmed": "The result is unknown. Check the refreshed status before trying again.",
             "downloadSuccess": "Download completed.",
             "uploadTitleSteamAutoCloud": "Prepare Steam Cloud Snapshot",
             "downloadTitleSteamAutoCloud": "Apply Steam Cloud Snapshot",

@@ -55,6 +55,7 @@ import asyncio
 import copy
 import struct
 import zlib
+from typing import Annotated
 from datetime import datetime
 from pathlib import Path
 from fastapi import APIRouter, Request, File, UploadFile, Form
@@ -1735,7 +1736,11 @@ async def get_card_face(name: str):
 
 
 @mutation_router.put('/catgirl/{name}/card-face')
-async def put_card_face(name: str, image: UploadFile = File(...)):
+async def put_card_face(
+    name: str,
+    image: UploadFile = File(...),
+    expected_character_uid: Annotated[str | None, Form()] = None,
+):
     """Save the character's custom card-face image."""
     _config_manager = get_config_manager()
     name_error = _validate_existing_character_path_name(name)
@@ -1781,6 +1786,19 @@ async def put_card_face(name: str, image: UploadFile = File(...)):
     if len(png_bytes) > MAX_CARD_FACE_SIZE:
         return JSONResponse({'success': False, 'error': '文件过大（重编码后超过10MB）'}, status_code=413)
 
+    # Image decoding can outlive a delete/recreate. Check the card under the
+    # same lock as character mutations until both face and metadata are written.
+    async with character_config_mutation_lock:
+        characters = await _config_manager.aload_characters()
+        target = characters.get('猫娘', {}).get(name)
+        if target is None:
+            return JSONResponse({'success': False, 'error': '猫娘不存在'}, status_code=404)
+        if expected_character_uid is not None and expected_character_uid != get_character_uid(target):
+            return JSONResponse({'success': False, 'error': '角色已变更，请刷新后重试'}, status_code=409)
+        return await _store_card_face(_config_manager, name, png_bytes)
+
+
+async def _store_card_face(_config_manager, name: str, png_bytes: bytes):
     # Ensure the directory exists
     _config_manager.ensure_card_faces_directory()
 

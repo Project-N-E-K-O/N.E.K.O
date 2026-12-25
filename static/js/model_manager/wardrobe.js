@@ -780,6 +780,7 @@
                 return;
             }
             if (!await window.previewWardrobeCharacter(name)) return;
+            pendingTransfer = null;
             view('looks');
             await characters();
         } finally {
@@ -793,6 +794,25 @@
         if (!target || !key || !activeGroup?.keys.includes(key)) return null;
         return {key, group:activeGroup, owner:target, type:family()};
     }
+
+    // Linking previews the destination before the server accepts its UID. Until
+    // the model write succeeds, keep the original group available in its owner.
+    let pendingTransfer = null;
+    window.commitWardrobeTransfer = (name, uid) => {
+        const transfer = pendingTransfer;
+        pendingTransfer = null;
+        if (!transfer || transfer.name !== name || transfer.uid !== uid || transfer.type !== family()
+            || transfer.key !== currentChoice()?.key || transfer.destination !== groupKey(name)) return;
+        try {
+            const owned = readGroups(name).entries.find(group => group.card === name);
+            if (transfer.keys.every(key => owned?.keys.includes(key))) {
+                writeGroups(transfer.source, transfer.remaining);
+            }
+        } catch (error) {
+            // Concurrent edits win. Keeping both copies is safer than losing a group.
+            groupWriteFailed(error);
+        }
+    };
 
     async function linkCard(name, choice) {
         if (switching || window.wardrobeSaving?.() || !Object.hasOwn(roster, name)
@@ -815,21 +835,13 @@
             }
             owned.last = choice.key;
             const merged = mergeInto(entries, owned, keys);
-            // Write the destination first. Never remove the only copy on quota failure.
-            const original = destination.raw;
             writeGroups(destination, merged);
-            try {
-                if (name !== target && !choice.group.card) {
-                    writeGroups(source, groups.filter(g => g !== choice.group));
-                }
-            } catch (error) {
-                if (localStorage.getItem(destination.key) === destination.raw) {
-                    if (original === null) localStorage.removeItem(destination.key);
-                    else localStorage.setItem(destination.key, original);
-                }
-                throw error;
-            }
             if (!await window.previewWardrobeCharacter(name, true, uid || null)) return;
+            pendingTransfer = name !== target && !choice.group.card ? {
+                name, uid: uid || null, type: choice.type, key: choice.key, keys,
+                source: { key: source.key, raw: source.raw }, destination: destination.key,
+                remaining: groups.filter(group => group !== choice.group)
+            } : null;
             target = name;
             loadGroups();
             initGroups(catalog());

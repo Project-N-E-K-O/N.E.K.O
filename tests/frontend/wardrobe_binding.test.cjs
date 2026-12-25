@@ -68,6 +68,8 @@ test('cross-card binding writes identity only, preserving destination PNG placem
             },
         };
         assert.equal(await vm.runInNewContext('(async () => {' + code + '})()', ctx), 'ok');
+        assert.equal(ctx.linkedTarget, 'B', 'retain model-only save until destination controls load');
+        assert.equal(ctx.linkedUid, 'uid-b');
         assert.deepEqual(writes, [['/api/characters/catgirl/l2d/B', { expected_character_uid:'uid-b',
             ...(identity.pngtuber ? {pngtuber: {idle_image:'new.png', scale:3}, preserve_pngtuber_placement:true} : identity) }]]);
     }
@@ -183,6 +185,24 @@ test('a superseded VRM job does not block the active selection', () => {
     assert.equal(ctx.window.wardrobeSaving(), false);
 });
 
+test('a VRM upload taking over during the card-face prompt cancels the capture', async () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/card-face.js'), 'utf8');
+    let current = true, prompted = false, captured = false;
+    const ctx = {
+        window: {}, cleanupCardMakerCloseFallbackWatcher() {}, modelManagerText: key => key,
+        resolveModelManagerCharacterName: async () => 'A',
+        showDecisionPrompt: async () => { prompted = true; current = false; return 'default'; },
+        generateDefaultCardFaceFromModelManager: async () => { captured = true; },
+        notifyMainPageModelReload() {}
+    };
+    const start = src.indexOf('async function offerCardFaceAfterModelSave(');
+    vm.runInNewContext(src.slice(start, src.indexOf('\n}', start) + 2), ctx);
+    await ctx.offerCardFaceAfterModelSave({ saveContext: {}, isCurrentPreview: () => current });
+    assert.equal(prompted, true);
+    assert.equal(captured, false);
+    assert.equal(ctx.window._modelManagerCardFacePromptActive, false);
+});
+
 test('a timeout reading a cloud summary cannot commit an empty result', async () => {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/cloudsave_manager.js'), 'utf8');
     const ctx = {fetch:async () => ({ok:true, json:async () => { throw new Error('timeout'); }})};
@@ -213,4 +233,92 @@ test('wardrobe storage follows UID across renames and rejects a stale write', ()
     values.set(old.key,'[]');
     assert.throws(()=>ctx.writeGroups(old,old.entries), /another window/);
     assert.equal(values.get(old.key),'[]');
+});
+
+test('unconfirmed cloud writes refresh cards without a blind retry or a false failure', async () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../static/js/cloudsave_manager.js'), 'utf8');
+    const events = [];
+    const ctx = {
+        fetch: async (url, options) => {
+            events.push(options.signal);
+            return {ok: true, json: async () => { throw new Error('broken response'); }};
+        },
+        AbortSignal: {timeout: ms => ms}, translate: key => key,
+        notifyCharacterManagerSync: data => events.push(data.character_name),
+        CustomEvent: class { constructor(type) { this.type = type; } },
+        window: {dispatchEvent: event => events.push(event.type)},
+        loadSummary: async () => events.push('refresh'), showAlert: async msg => events.push(msg)
+    };
+    vm.runInNewContext(src.slice(src.indexOf('async function requestJson('), src.indexOf('async function fetchCharacterDetail('))
+        + src.slice(src.indexOf('function refreshDownloadedCharacter('), src.indexOf('async function performCharacterAction(')), ctx);
+    for (const force of [false, true]) {
+        const error = await ctx.submitCloudSave('/download', {force}).catch(e => e);
+        assert.equal(error.unconfirmed, true);
+        await ctx._handleDownloadError(error, 'download', 'B');
+        assert.deepEqual(events.splice(0), [60000, 'B', 'neko-cloudsave-character-reloaded', 'refresh',
+            'cloudsave.dialog.resultUnconfirmed']);
+    }
+    ctx.fetch = async () => ({ok:false, json:async () => ({code:'ACTIVE_SESSION_BLOCKED'})});
+    await assert.rejects(ctx.submitCloudSave('/download', {}), e => e.payload.code === 'ACTIVE_SESSION_BLOCKED');
+});
+
+test('MMD preview and its timer never write to a different host model', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../static/js/mmd_emotion_manager.js'), 'utf8');
+    const writes = [];
+    const host = {mmdManager:{currentModel:{url:'/b'}, expression:{
+        _clearEmotionMorphs: () => writes.push('clear'), setMorphWeight: (_, w) => { writes.push(w); return true; }
+    }}};
+    let click, timer;
+    const ctx = {URL, window:{location:{href:'https://example.test/'}}, inlineFrame:{},
+        currentModelInfo:{path:'/a'}, getHost:()=>host, showStatus:()=>writes.push('warning'),
+        _activePreviewMorph:null, _previewTimer:null, availableMorphs:['smile'],
+        getCurrentMorphLabelMap:()=>({}), formatExpressionLabel:x=>x,
+        document:{querySelectorAll:()=>[],createElement:()=>({dataset:{},classList:{add(){},remove(){}},
+            setAttribute(){},addEventListener:(_,handler)=>{ click=handler; }})},
+        previewButtons:{appendChild(){}}, setTimeout:fn=>{ timer=fn; return 1; }, clearTimeout(){}};
+    vm.runInNewContext(src.slice(src.indexOf('function resetActivePreviewMorph('),src.indexOf('function computeDropdownPlacement('))
+        + src.slice(src.indexOf('function hostMatchesSelection('),src.indexOf('function getMorphsFromParentWindow('))
+        + src.slice(src.indexOf('function populatePreviewButtons('),src.indexOf('function toggleDropdown(')),ctx);
+    ctx.populatePreviewButtons();
+    click();
+    assert.deepEqual(writes, ['warning']);
+    host.mmdManager.currentModel = {url:'/a'};
+    click();
+    host.mmdManager.currentModel = {url:'/b'};
+    timer();
+    assert.deepEqual(writes, ['warning','clear',1]);
+});
+
+test('transfer preserves the source until a confirmed matching link and successful reload ends link mode', async () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/wardrobe.js'), 'utf8');
+    const group = {name:'skin',keys:['skin']};
+    const data = new Map([['A',JSON.stringify([group])]]);
+    const ctx = {target:'A', switching:false, panel:{}, family:()=> 'live2d', groups:[group], roster:{B:{}},
+        currentChoice:()=>({key:'skin'}), groupKey:name=>name, cardUid:()=> 'uid-b',
+        groupSnapshot:{key:'A', raw:data.get('A')}, localStorage:{getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)},
+        window:{previewWardrobeCharacter:async()=>true}, groupWriteFailed:e=>{throw e;},
+        readGroups:key=>({key, raw:data.get(key), entries:JSON.parse(data.get(key) || '[]')}),
+        loadGroups(){}, initGroups(){}, catalog(){}, ownedGroup(){}, view(){}, sync(){}};
+    vm.runInNewContext(src.slice(src.indexOf('function writeGroups('),src.indexOf('function groupWriteFailed('))
+        + src.slice(src.indexOf('function mergeInto('),src.indexOf('window.wardrobePreferredOption ='))
+        + src.slice(src.indexOf('let pendingTransfer ='),src.indexOf('function showBinding(')), ctx);
+    await ctx.linkCard('B', {key:'skin',owner:'A',type:'live2d',group});
+    assert.deepEqual(JSON.parse(data.get('A')), [group]);
+    assert.deepEqual(JSON.parse(data.get('B'))[0].keys, ['skin']);
+    Object.assign(ctx, {modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
+        linkedTarget:'B',linkedUid:'uid-b',saveContext:{characterName:'B',modelKey:'catalog'}, isCurrentPreview:()=>true,
+        modelSaveResult:{details:{workshopEntry:'entry'}}, shouldOfferCardFace:true,markModelChangedForCardFacePrompt(){},
+        showStatus(){}, t:key=>key, captureSettingsSnapshot:()=>({}), currentModelInfo:{path:'entry'}});
+    const code = section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
+    const reload = async success => {
+        ctx.loadCurrentCharacterModel = async () => success;
+        await vm.runInNewContext('(async () => {' + code + '})()',ctx);
+    };
+    await reload(false);
+    assert.equal(data.get('A'), '[]');
+    assert.equal(ctx.linkedUid,'uid-b');
+    ctx.window.live2dManager = {_lastLoadedModelPath:'entry'};
+    await reload(true);
+    assert.equal(ctx.linkedUid,null);
+    assert.equal(ctx.saveContext.modelKey,'entry');
 });

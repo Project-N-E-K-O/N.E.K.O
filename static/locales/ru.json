@@ -4654,6 +4654,7 @@
             "uploadTitle": "Загрузить в облако",
             "downloadTitle": "Скачать из облака",
             "uploadSuccess": "Загрузка завершена.",
+            "resultUnconfirmed": "Не удалось подтвердить результат. Обновите данные и проверьте состояние сохранения перед повтором.",
             "downloadSuccess": "Скачивание завершено.",
             "uploadTitleSteamAutoCloud": "Подготовить снимок Steam Cloud",
             "downloadTitleSteamAutoCloud": "Применить снимок Steam Cloud",

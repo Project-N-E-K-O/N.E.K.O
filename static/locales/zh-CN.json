@@ -4654,6 +4654,7 @@
             "uploadTitle": "上传云存档",
             "downloadTitle": "下载云存档",
             "uploadSuccess": "上传成功。",
+            "resultUnconfirmed": "暂时无法确认操作结果，请先刷新并核对存档状态，避免重复操作。",
             "downloadSuccess": "下载成功。",
             "uploadTitleSteamAutoCloud": "生成 Steam Cloud 快照",
             "downloadTitleSteamAutoCloud": "应用 Steam Cloud 快照",

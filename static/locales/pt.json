@@ -4654,6 +4654,7 @@
             "uploadTitle": "Carregar salvamento na nuvem",
             "downloadTitle": "Baixe o salvamento na nuvem",
             "uploadSuccess": "Carregamento concluído.",
+            "resultUnconfirmed": "Não foi possível confirmar o resultado. Atualize e confira o estado do salvamento antes de tentar novamente.",
             "downloadSuccess": "Download concluído.",
             "uploadTitleSteamAutoCloud": "Prepare o instantâneo da nuvem Steam",
             "downloadTitleSteamAutoCloud": "Aplicar instantâneo da nuvem Steam",

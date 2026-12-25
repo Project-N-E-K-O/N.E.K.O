@@ -4654,6 +4654,7 @@
             "uploadTitle": "クラウドセーブをアップロード",
             "downloadTitle": "クラウドセーブをダウンロード",
             "uploadSuccess": "アップロードが完了しました。",
+            "resultUnconfirmed": "処理結果を確認できません。再試行する前に更新してセーブの状態を確認してください。",
             "downloadSuccess": "ダウンロードが完了しました。",
             "uploadTitleSteamAutoCloud": "Steam Cloud スナップショットを準備",
             "downloadTitleSteamAutoCloud": "Steam Cloud スナップショットを適用",

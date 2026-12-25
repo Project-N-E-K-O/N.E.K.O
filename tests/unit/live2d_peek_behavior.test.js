@@ -1551,6 +1551,7 @@ function installModelSaveHandler(context) {
     const exit = source.indexOf('async function prepareModelManagerExit(');
     context.userModelSelectionGeneration = context.modelDisplaySwitchGeneration = 0;
     context.vrmSelectionLoad = null;
+    context.isVrmUploadPreview = () => false;
     context.characterLoading = false;
     context.linkedTarget = null;
     vm.runInNewContext(bridge.slice(resolveRole, bridge.indexOf('\n}', resolveRole) + 2)

@@ -47,10 +47,11 @@
             _previewTimer = null;
         }
         if (_activePreviewMorph !== null) {
-            const prevMorph = _activePreviewMorph;
+            const { model, expression, morphName } = _activePreviewMorph;
             _activePreviewMorph = null;
-            if (getHost() && !getHost().closed && getHost().mmdManager && getHost().mmdManager.expression) {
-                getHost().mmdManager.expression.setMorphWeight(prevMorph, 0);
+            const manager = getHost()?.mmdManager;
+            if (manager?.currentModel === model && manager?.expression === expression) {
+                expression.setMorphWeight(morphName, 0);
             }
         }
     }
@@ -634,6 +635,10 @@
             btn.setAttribute('aria-pressed', 'false');
 
             btn.addEventListener('click', () => {
+                if (!hostMatchesSelection()) {
+                    showStatus(() => t('live2d.pleaseLoadModel', '请先加载模型'), 'warning');
+                    return;
+                }
                 // 移除其他按钮的 playing 状态，并重置上一个仍在预览的自定义 morph，避免未绑定到 moodMap 的 morph 卡在 1.0
                 document.querySelectorAll('.preview-btn').forEach(b => {
                     b.classList.remove('playing');
@@ -651,7 +656,8 @@
                     getHost().mmdManager.expression._clearEmotionMorphs();
                     // 设置预览的 morph
                     if (getHost().mmdManager.expression.setMorphWeight(morphName, 1.0) === true) {
-                        _activePreviewMorph = morphName;
+                        const { currentModel: model, expression } = getHost().mmdManager;
+                        _activePreviewMorph = { model, expression, morphName };
                         previewStarted = true;
                     }
                 } else if (getHost() && !getHost().closed && typeof getHost().postMessage === 'function') {
@@ -680,12 +686,7 @@
                     if (window.NekoUI && typeof window.NekoUI.cancelFlash === 'function') {
                         window.NekoUI.cancelFlash(btn);
                     }
-                    if (_activePreviewMorph === morphName) {
-                        _activePreviewMorph = null;
-                    }
-                    if (getHost() && !getHost().closed && getHost().mmdManager && getHost().mmdManager.expression) {
-                        getHost().mmdManager.expression.setMorphWeight(morphName, 0);
-                    }
+                    resetActivePreviewMorph();
                 }, 3000);
             });
 

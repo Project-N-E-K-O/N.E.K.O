@@ -2139,9 +2139,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             if (linking) {
-                linkedTarget = null;
-                linkedUid = null;
-                return createModelSaveResult('ok', '', { characterName, effectiveLive3dSubType });
+                // Keep the link guard through destination reload. A retry must not
+                // send the source's controls if the target could not be restored.
+                return createModelSaveResult('ok', '', {
+                    characterName, effectiveLive3dSubType, expectedCharacterUid: modelData.expected_character_uid,
+                    workshopEntry: modelData.live2d?.startsWith('/workshop/') ? modelData.live2d : null
+                });
             }
             let lightingResult = null;
             let settingsSkipped = (saveLighting || saveMmdSettings) && !isCurrentPreview();
@@ -3728,6 +3731,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // VRM 模型选择事件
     let vrmSelectionLoad = null;
+    // An upload owns the canvas through orientation checks and the empty interval
+    // before auto-selection. A newer load supersedes it even if parsing is unfinished.
+    const vrmUploadTokens = new WeakMap();
+    function isVrmUploadPreview() {
+        const manager = window.vrmManager;
+        return currentModelType === 'live3d' && currentLive3dSubType !== 'mmd'
+            && vrmUploadTokens.has(manager) && vrmUploadTokens.get(manager) === manager._activeLoadToken;
+    }
     // A pending voice check cannot revoke initialization owned by an admitted load.
     let vrmAdmittedSelectionLoad = null;
     // Selection, editor recovery and upload probes share two unfinished slots;
@@ -4292,9 +4303,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!isAlive()) return null;
         }
         // The manager increments its token synchronously when this call starts.
+        const previousToken = manager._activeLoadToken;
         const loading = loadVrmModelWithCatalogReset(vrmMotionCatalogPlayer, manager, modelUrl,
             { autoPlay: false, addShadow: false });
         const loadToken = manager._activeLoadToken;
+        // A rejected admission (both slots busy) never took over the canvas.
+        if (loadToken !== previousToken) vrmUploadTokens.set(manager, loadToken);
         let result;
         try {
             result = await loading;
@@ -6729,6 +6743,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     let savingInProgress = false;
     let pendingModelReload = null;
 
+    function modelSaveBlocked() {
+        return savingInProgress || characterLoading || (currentModelType === 'live3d' && Boolean(vrmSelectionLoad))
+            || isVrmUploadPreview();
+    }
+
     function recordModelManagerSave(characterName, positionPath) {
         window._modelManagerHasSaved = true;
         if (characterName?.trim()) {
@@ -6763,11 +6782,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     savePositionBtn.addEventListener('click', async () => {
-        if (savingInProgress || characterLoading || (currentModelType === 'live3d' && vrmSelectionLoad)) return;
+        if (modelSaveBlocked()) return;
         if (window.wardrobeCanSave) {
             const allowed = await window.wardrobeCanSave(currentModelType);
             if (allowed == null) showStatus(t('live2d.pleaseSelectModel', '请先选择模型'), 2000);
-            if (allowed !== true || savingInProgress || characterLoading || (currentModelType === 'live3d' && vrmSelectionLoad)) return;
+            if (allowed !== true || modelSaveBlocked()) return;
         }
         if(currentModelType === 'pngtuber' && !optionalPNGTuberSelectionReadyToSave()) {
             showStatus(t('live2d.pngtuberDownload.saveBlocked','请先下载并选中模型，等待加载完成后再保存设置。'),3000);
@@ -6782,7 +6801,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         const selectionGeneration = userModelSelectionGeneration;
         const displayGeneration = modelDisplaySwitchGeneration;
         const loadGeneration = live2dModelLoadGeneration;
-        const isCurrentPreview = () => currentModelType === previewType && currentModelInfo === previewInfo
+        const isCurrentPreview = () => !isVrmUploadPreview()
+            && currentModelType === previewType && currentModelInfo === previewInfo
             && currentLive3dSubType === previewSubType && userModelSelectionGeneration === selectionGeneration
             && modelDisplaySwitchGeneration === displayGeneration
             && (previewType !== 'live2d' || live2dPreviewStillCurrent(loadGeneration));
@@ -7018,17 +7038,24 @@ document.addEventListener('DOMContentLoaded', async () => {
                     || modelSelectionChanged(beforeSaveSnapshot, captureSettingsSnapshot())
             );
             if (modelSavedAtLeastPartially && saveContextStillCurrent) {
+                if (bindingOnly && modelFullySaved) {
+                    window.commitWardrobeTransfer?.(saveContext.characterName, linkedUid);
+                }
                 await window.refreshWardrobeBindings?.();
-                if (bindingOnly) {
-                    if (await loadCurrentCharacterModel() !== true) {
+                if (bindingOnly && modelFullySaved) {
+                    const entry = modelSaveResult.details?.workshopEntry;
+                    if (!isCurrentPreview() || await loadCurrentCharacterModel() !== true
+                        || (entry && window.live2dManager?._lastLoadedModelPath !== entry)) {
                         if (shouldOfferCardFace) markModelChangedForCardFacePrompt();
                         showStatus(t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
                         return;
                     }
                     window.hasUnsavedChanges = false;
                     window._savedModelSnapshot = captureSettingsSnapshot();
-                    // The destination's settings deliberately differ from the source.
-                    // Keep the committed identity, and compare against its restored controls.
+                    linkedTarget = null;
+                    linkedUid = null;
+                    // A Workshop catalog row and its verified loaded entry can have different keys.
+                    if (entry) saveContext.modelKey = currentModelInfo.path || currentModelInfo.url || currentModelInfo.name;
                     saveContext.settingsSnapshot = window._savedModelSnapshot;
                 }
             }
@@ -7041,6 +7068,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                     currentModelType: savingModelType,
                     currentLive3dSubType: savedLive3dSubType,
                     saveContext,
+                    expectedCharacterUid: modelSaveResult?.details?.expectedCharacterUid,
+                    isCurrentPreview: savingModelType === 'live3d' && savedLive3dSubType !== 'mmd'
+                        ? () => !isVrmUploadPreview() : undefined,
                     getCurrentSaveContext: () => captureModelManagerSaveContext({
                         modelType: currentModelType,
                         live3dSubType: currentLive3dSubType,
@@ -9073,6 +9103,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!catgirlConfig) {
                 return;
             }
+            if (linkedTarget === characterName && linkedUid &&
+                (catgirlConfig._reserved?.character_uid || catgirlConfig.character_uid) !== linkedUid) return false;
 
             // 手动选择世代号复查（在 catgirlConfig 提取之后）：用户已手动选过模型，
             // 自动加载链整体让位——但休眠 Live2D 绑定仍须记录。当前类型不是 live2d

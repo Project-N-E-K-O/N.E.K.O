@@ -460,6 +460,7 @@ async function generateDefaultCardFaceFromModelManager(characterName, state = {}
         throwIfCancelled();
         const formData = new FormData();
         formData.append('image', cardBlob, 'card_face.png');
+        if (state.expectedCharacterUid) formData.append('expected_character_uid', state.expectedCharacterUid);
 
         const controller = new AbortController();
         const abortFallbackUpload = () => controller.abort();
@@ -537,6 +538,7 @@ async function offerCardFaceAfterModelSave(state = {}) {
     cleanupCardMakerCloseFallbackWatcher();
     window._modelManagerCardFacePromptActive = true;
     const saveContextIsCurrent = () => {
+        if (state.isCurrentPreview?.() === false) return false;
         if (!state.saveContext) return true;
         if (typeof isModelManagerSaveContextCurrent !== 'function') return true;
         const currentContext = typeof state.getCurrentSaveContext === 'function'
@@ -573,6 +575,7 @@ async function offerCardFaceAfterModelSave(state = {}) {
         if (cardFaceChoice === 'edit') {
             const fallbackToken = createCardMakerFallbackToken();
             const makerWindow = openCardMakerFromModelManager(characterName, {
+                expectedCharacterUid: state.expectedCharacterUid,
                 fallbackDefaultOnClose: true,
                 fallbackToken
             });

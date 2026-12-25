@@ -339,6 +339,37 @@ async def test_live2d_idle_only_update_skips_current_live3d_model(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('replaced', [False, True])
+async def test_linked_card_face_checks_uid_after_image_decode(monkeypatch, replaced):
+    import io
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from fastapi import UploadFile
+    from PIL import Image
+    from starlette.datastructures import Headers
+    from utils.config_manager import assign_new_character_uid
+
+    cards = importlib.import_module('main_routers.characters_router.cards')
+    original = _build_characters_fixture()
+    uid = assign_new_character_uid(original['猫娘']['测试角色'])
+    latest = copy.deepcopy(original)
+    if replaced:
+        assign_new_character_uid(latest['猫娘']['测试角色'])
+    manager = SimpleNamespace(aload_characters=AsyncMock(side_effect=[original, latest]))
+    monkeypatch.setattr(cards, 'get_config_manager', lambda: manager)
+    store = AsyncMock(return_value=SimpleNamespace(status_code=200))
+    monkeypatch.setattr(cards, '_store_card_face', store)
+    data = io.BytesIO()
+    Image.new('RGB', (16, 16)).save(data, format='PNG')
+    data.seek(0)
+    image = UploadFile(data, headers=Headers({'content-type': 'image/png'}))
+    response = await cards.put_card_face('测试角色', image, expected_character_uid=uid)
+    assert response.status_code == (409 if replaced else 200)
+    assert store.await_count == (0 if replaced else 1)
+
+
+@pytest.mark.asyncio
 async def test_link_only_preserves_latest_placement_and_checks_card_uid(monkeypatch):
     from utils.config_manager import assign_new_character_uid
 

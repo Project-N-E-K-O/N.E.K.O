@@ -1297,18 +1297,44 @@
             state.preferredCharacterName = latestItem.character_name;
         }
         if (action === 'download') {
-            notifyCharacterManagerSync({
-                action,
-                character_name: state.preferredCharacterName || latestItem.character_name || item.character_name,
-            });
-            window.dispatchEvent(new CustomEvent('neko-cloudsave-character-reloaded', {
-                detail: { character_name: state.preferredCharacterName || latestItem.character_name },
-            }));
+            refreshDownloadedCharacter(state.preferredCharacterName || item.character_name);
         }
         await loadSummary();
     }
 
-    async function _handleDownloadError(error) {
+    function refreshDownloadedCharacter(name) {
+        notifyCharacterManagerSync({ action: 'download', character_name: name });
+        window.dispatchEvent(new CustomEvent('neko-cloudsave-character-reloaded', {
+            detail: { character_name: name },
+        }));
+    }
+
+    async function submitCloudSave(endpoint, payload) {
+        try {
+            return await requestJson(endpoint, {
+                method: 'POST',
+                signal: AbortSignal.timeout(60000),
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+        } catch (error) {
+            if (error.payload) throw error;
+            // No definitive reply: the server may already have applied the write.
+            throw Object.assign(new Error('Cloud save result unconfirmed', { cause: error }), { unconfirmed: true });
+        }
+    }
+
+    async function _handleDownloadError(error, action, characterName) {
+        if (error.unconfirmed) {
+            // Do not retry a write whose result is unknown. Re-read both sides.
+            if (action === 'download') refreshDownloadedCharacter(characterName);
+            await loadSummary({ silent: true }).catch(refreshError => {
+                console.warn('Could not verify cloud save status', refreshError);
+            });
+            await showAlert(translate('cloudsave.dialog.resultUnconfirmed',
+                'The result is unknown. Check the refreshed status before trying again.'));
+            return;
+        }
         const payloadError = error.payload || {};
         const message = translateErrorPayload(
             payloadError,
@@ -1458,11 +1484,7 @@
                 : { overwrite: isOverwrite, backup_before_overwrite: true };
 
             try {
-                const result = await requestJson(endpoint, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload),
-                });
+                const result = await submitCloudSave(endpoint, payload);
                 await _handleDownloadSuccess(result, action, latestItem, item);
             } catch (error) {
                 const payloadError = error.payload || {};
@@ -1481,19 +1503,15 @@
                         return;
                     }
                     try {
-                        const retryResult = await requestJson(endpoint, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ ...payload, force: true }),
-                        });
+                        const retryResult = await submitCloudSave(endpoint, { ...payload, force: true });
                         await _handleDownloadSuccess(retryResult, action, latestItem, item);
                     } catch (retryError) {
-                        await _handleDownloadError(retryError);
+                        await _handleDownloadError(retryError, action, latestItem.character_name);
                     }
                     return;
                 }
 
-                await _handleDownloadError(error);
+                await _handleDownloadError(error, action, latestItem.character_name);
             }
         } finally {
             inflightActions.delete(actionKey);

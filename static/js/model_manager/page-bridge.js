@@ -532,6 +532,7 @@ function openCardMakerFromModelManager(characterName, options = {}) {
         mode: 'maker',
         source: 'model_manager'
     });
+    if (options.expectedCharacterUid) params.set('expected_character_uid', options.expectedCharacterUid);
     if (options.fallbackDefaultOnClose) {
         params.set('fallback_default_on_close', '1');
     }

@@ -4654,6 +4654,7 @@
             "uploadTitle": "클라우드 저장 업로드",
             "downloadTitle": "클라우드 저장 다운로드",
             "uploadSuccess": "업로드가 완료되었습니다.",
+            "resultUnconfirmed": "작업 결과를 확인할 수 없습니다. 다시 시도하기 전에 새로고침하여 저장 상태를 확인하세요.",
             "downloadSuccess": "다운로드가 완료되었습니다.",
             "uploadTitleSteamAutoCloud": "Steam Cloud 스냅샷 준비",
             "downloadTitleSteamAutoCloud": "Steam Cloud 스냅샷 적용",

@@ -4654,6 +4654,7 @@
             "uploadTitle": "Subir Guardar en la nube",
             "downloadTitle": "Descargar Guardar en la nube",
             "uploadSuccess": "Carga completada.",
+            "resultUnconfirmed": "No se pudo confirmar el resultado. Actualiza y comprueba el estado del guardado antes de volver a intentarlo.",
             "downloadSuccess": "Descarga completada.",
             "uploadTitleSteamAutoCloud": "Preparar una instantánea de Steam Cloud",
             "downloadTitleSteamAutoCloud": "Aplicar instantánea de Steam Cloud",
