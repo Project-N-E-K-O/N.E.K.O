@@ -2069,11 +2069,13 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
     # 2. Opening prompt delivered + post-prompt steer throws -> settle as dispatched, never re-dispatch (4730450047).
     wall_st = [1_760_310_000.0]
     mono_st = [10.0]
+    # (Set once there is something waiting: it is not done before that.)
+    on_record = asyncio.Event()
     host_steer = make_host(
         tmp_path / "r8_steer",
         None,
         runtime_factory=scripted_runtime(
-            lambda _spec: ScriptedLLM([[call("report", {"status": "ready", "summary": "done"}), finish("tool_calls")]])
+            lambda _spec: ScriptedLLM([[on_record.wait, call("report", {"status": "ready", "summary": "done"}), finish("tool_calls")]])
         ),
         task_agent_model=fake_model,
         decision_llm=FakeDecisionLLM(),
@@ -2094,6 +2096,7 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
                 await orig_send(runtime, session, command, text, **kw)
                 # Have something waiting that will be steered right after the opening prompt succeeds.
                 await to_be_said(host_steer, session.commission_id, "late steer")
+                on_record.set()
                 return
             if command == "steer":
                 steer_failed[0] = True

@@ -2279,11 +2279,11 @@ async def test_r3_hardening_regression_guards(monkeypatch: Any, tmp_path: Path) 
 
         # R3B-05: told again as it goes back to its session, what nobody but another session said stays so.
         c_copy, _ = await host2.ledger.create(
-            lanlan_name="Lan", title="copy", dispatch_text="go", source="dispatch", route="task_agent"
+            lanlan_name="Lan", title="copy", dispatch_text="go", source="dispatch", route="task_agent", session_id="the-copy"
         )
         await to_be_said(host2, c_copy.id, "peer msg", kind="note")
         await to_be_said(host2, c_copy.id, "user msg")
-        await host2.task_agents._moved_to(c_copy.id, "the-session", "found", tainted=False, taken_too=True)
+        assert await host2.task_agents._moved_to(c_copy.id, "the-session", "found", out_of="the-copy", tainted=False, taken_too=True)
         restored = host2.task_agents._untold.of(c_copy.id)
         assert [(word.text, word.by_the_user) for word in restored] == [("found", False), ("peer msg", False), ("user msg", True)]
 

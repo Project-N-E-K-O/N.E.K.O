@@ -144,11 +144,12 @@ class UntoldMixin:
         session_id: str,
         first: str,
         *,
+        out_of: str,
         noted: tuple[str, dict[str, Any]] | None = None,
         tainted: bool = False,
         taken_too: bool = False,
         **values: Any,
-    ) -> list[ToTell]:
+    ) -> list[ToTell] | None:
         """Give a commission to another session, with what that one is to be told; returns that. ``values`` are further columns of the commission.
 
         Told ``first`` what it needs to know of it (what came of it in the copy it was
@@ -160,9 +161,16 @@ class UntoldMixin:
         copy took: that is in what the copy found.) Each is a row of its
         own: what is said is known by its row, and so by whom it was
         taken (``again_of`` names the one it says again).
+
+        None, with nothing written, for a commission that was done or
+        stopped meanwhile, or is not in the session it is to go from
+        (``out_of``) any more: whoever moved it did all this.
         """
 
-        def work(conn: sqlite3.Connection) -> list[ToTell]:
+        def work(conn: sqlite3.Connection) -> list[ToTell] | None:
+            stands = conn.execute("SELECT status, session_id FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+            if stands is None or stands["status"] in FINAL_STATUSES or stands["session_id"] != out_of:
+                return None
             if noted is not None:
                 self._event(conn, commission_id, *noted)
             self._write(conn, commission_id, {"session_id": session_id, **values})

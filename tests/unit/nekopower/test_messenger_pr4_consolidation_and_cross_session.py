@@ -1950,6 +1950,7 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
         # 3. _answer_delivery blocks an answer from a dialogue if recipient became tainted before final render.
         from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision
         from nekopower.host.task_agents.manager import TaskAgentManager
+        from nekopower.host.task_agents.untold import Word
 
         s_parent = await ledger.create_session(name="parent-t0", lanlan_name="小满", kind="single", runtime="builtin")
         c_parent, _ = await ledger.create(
@@ -2001,6 +2002,11 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
         async with mgr._answer_delivery(live_sess, [env, tainted_env]) as render2:
             rendered2, _receipt, _tainted = render2([env, tainted_env])
         assert "PRIVATE_DIALOGUE_ANSWER" not in rendered2
+        # And so does what a task agent of its handed back, which is told all the same.
+        handed_back = Word(c_parent.id, "child", "EXTERNAL_CHILD_RESULT", (2, 0), id=2, tainted=True)
+        async with mgr._answer_delivery(live_sess, [env, handed_back]) as render3:
+            rendered3, _receipt, _tainted = render3([env, handed_back])
+        assert "PRIVATE_DIALOGUE_ANSWER" not in rendered3 and "EXTERNAL_CHILD_RESULT" in rendered3
 
         # 5. Oversized dialogue note batch splits at DIALOGUE_PROMPT_TEXT_MAX_TOKENS and keeps overflow wakes pending!
         from nekopower.host.ledger import MessageLimits

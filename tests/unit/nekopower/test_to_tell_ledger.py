@@ -162,7 +162,10 @@ async def test_a_commission_goes_to_another_session_with_what_that_one_is_to_be_
     other, _session = await ledger.give_session(other.id, kind="single", name="b", duty="b")
 
     async def moves(to: str, first: str) -> list[tuple[str, str, bool]]:
-        moved = await ledger.to_tell_move(commission.id, to, first, noted=("moved", {"to": to}), taken_too=taken_too, handed_by=was_in)
+        stands = (await ledger.get(commission.id)).session_id
+        moved = await ledger.to_tell_move(
+            commission.id, to, first, out_of=stands, noted=("moved", {"to": to}), taken_too=taken_too, handed_by=was_in,
+        )
         assert [(row.id, row.text) for row in moved] == [(row.id, row.text) for row in await ledger.to_tell_waiting(commission.id)]
         return [(row.kind, row.text, row.tainted) for row in moved]
 
@@ -181,6 +184,20 @@ async def test_a_commission_goes_to_another_session_with_what_that_one_is_to_be_
     assert _rows(ledger.path, "text", "state").count(("the logo is found", "waiting")) == 1
     assert "the logo is found" not in [text for text, state in _rows(ledger.path, "text", "state") if state != "waiting"]
     assert [item.type for item in await ledger.events(commission.id)].count("moved") == 2
+
+
+async def test_a_commission_that_is_over_or_was_moved_already_is_not_moved(ledger):
+    commission = await _commission(ledger)
+    await ledger.transition(commission.id, "working")
+    await ledger.to_tell_add(commission.id, "said", "use blue")
+    was_in, before = commission.session_id, len(await ledger.events(commission.id))
+    # Somebody who looked before it was moved comes by after that.
+    assert await ledger.to_tell_move(commission.id, "the-other", "it is about the shop", out_of="a-copy", noted=("moved", {})) is None
+    assert ((await ledger.get(commission.id)).session_id, len(await ledger.events(commission.id))) == (was_in, before)
+    await ledger.transition(commission.id, "cancelled", reason="the user stopped it")
+    assert await ledger.to_tell_move(commission.id, "the-other", "it is about the shop", out_of=was_in) is None
+    assert _rows(ledger.path, "text", "state") == [("use blue", "void")]
+    assert (await ledger.get(commission.id)).session_id == was_in
 
 
 async def _ledger_of_24(path: Path) -> dict[str, Any]:

@@ -584,9 +584,9 @@ async def test_what_came_from_outside_is_known_for_it_where_the_turn_before_it_f
 
 
 @runtimes(BUILTIN, DSH, ACP)
-@pytest.mark.parametrize("gone", [False, True], ids=["written-later", "host-gone"])
-async def test_what_it_has_where_that_cannot_be_written_down(world: World, gone: bool) -> None:
-    """Known for as long as the host is up, and written once it can be; said once more, and no oftener, by a host that comes after that one."""
+@pytest.mark.parametrize("gone", ["", "closed", "cut-off"], ids=["written-later", "host-closed", "host-gone"])
+async def test_what_it_has_where_that_cannot_be_written_down(world: World, gone: str) -> None:
+    """Known for as long as the host is up, and written once it can be, as it is closed at the latest; said once more, and no oftener, by one that comes after a host that was cut off."""
     agents, ledger = world.host.task_agents, world.host.ledger
     settles, broken = ledger.to_tell_settle, [True]
 
@@ -596,7 +596,7 @@ async def test_what_it_has_where_that_cannot_be_written_down(world: World, gone:
         await settles(*settled)
 
     world.monkeypatch.setattr(ledger, "to_tell_settle", full)
-    world.monkeypatch.setattr("nekopower.host.outbox.retry_delay", lambda _failures: 0.05)
+    world.monkeypatch.setattr("nekopower.host.outbox.retry_delay", lambda _failures: 600 if gone else 0.05)
     world.script(held())
     commission_id = await world.dispatch()
     await world.at_turn(1)
@@ -610,14 +610,55 @@ async def test_what_it_has_where_that_cannot_be_written_down(world: World, gone:
     await world.released()
     assert agents._settles
     if gone:
-        await world.went_away(cleanly=False)
+        if gone == "closed":
+            broken.clear()
+        await world.went_away(cleanly=gone == "closed")
         await world.open()
     # (Else it cannot be written yet as it is taken up again.)
     await world.goes_on(commission_id)
-    assert told_in(world.heard(), A) == ([A, A] if gone else [A])
+    assert told_in(world.heard(), A) == ([A, A] if gone == "cut-off" else [A])
     if not gone:
         broken.clear()
         await wait_until(lambda: not agents._settles, what="it being written down after all")
+
+
+@runtimes(BUILTIN)
+async def test_a_commission_stays_where_it_is_while_what_became_of_what_was_said_cannot_be_written(world: World) -> None:
+    """The user took it back: by the ledger, which does not know of that yet, the next session would be told it."""
+    agents, ledger = world.host.task_agents, world.host.ledger
+
+    async def full(*_settled: Any) -> None:
+        raise OSError("the disk is full")
+
+    world.script(held())
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    await add(world, commission_id, A)
+    agents._settled(agents._untold.of(commission_id), "void", reason="the user had it do something else")
+    is_in = (await ledger.get(commission_id)).session_id
+    with world.monkeypatch.context() as broken:
+        broken.setattr(ledger, "to_tell_settle", full)
+        with pytest.raises(RuntimeError):
+            await agents._moved_to(commission_id, "the-other", FOUND, out_of=is_in, tainted=False, taken_too=True)
+    assert (await ledger.get(commission_id)).session_id == is_in
+    assert await agents._moved_to(commission_id, "the-other", FOUND, out_of=is_in, tainted=False, taken_too=True)
+    assert [word.text for word in agents._untold.of(commission_id)] == [FOUND]
+
+
+@runtimes(BUILTIN)
+async def test_what_a_wake_request_brings_is_there_once_where_its_taking_up_failed(world: World) -> None:
+    agents = world.host.task_agents
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "done")
+
+    async def fails(*_args: Any) -> bool:
+        raise OSError("the disk is full")
+
+    world.monkeypatch.setattr(agents, "_say_what_waits", fails)
+    for _time in range(2):
+        with pytest.raises(OSError):
+            await agents._woken(commission_id, "a time has come", [7])
+    assert agents._untold.of(commission_id) == ()
 
 
 @runtimes(ACP)

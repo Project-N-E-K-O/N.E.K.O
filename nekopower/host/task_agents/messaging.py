@@ -756,10 +756,14 @@ class MessagingMixin:
         if self._being_handed_over(commission_id):
             return False
         word = self._untold.woken(commission_id, text, wakes)
-        if await self._say_what_waits(commission_id):
-            return True
-        self._untold.drop([word])
-        return False
+        woken = False
+        try:
+            woken = await self._say_what_waits(commission_id)
+        finally:
+            if not woken and word.given_to is None:
+                # Not on its way: whoever calls has the wake requests wait, and brings it anew.
+                self._untold.drop([word])
+        return woken
 
     async def _may_start(
         self, key: str, *, mark: str | None = None, session: Session | None = None

@@ -2172,7 +2172,7 @@ class TaskAgentManager(
             # waits for, and what it holds would be seen by nobody.
             returning.cancel()
             await asyncio.wait({returning}, timeout=max(0.0, limit - loop.time()))
-        if self._turns_owed or self._unconfirmed:
+        if self._turns_owed or self._unconfirmed or self._settles or self._refusals:
             # Tried once more, a bounded while, with the ledger still open:
             # the notes were taken and are not handed over anew, so what
             # is not written now is told to nobody (a sender that still

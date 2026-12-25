@@ -474,7 +474,7 @@ class SteeringMixin:
             nonce,
         )
         await self._moved_to(
-            commission.id, main, found, tainted=self._holds_outside(commission.id, copy_id), taken_too=True,
+            commission.id, main, found, out_of=copy_id, tainted=self._holds_outside(commission.id, copy_id), taken_too=True,
             noted=("back_from_copy", {"copy": copy_id, "to": main}),
         )
 
@@ -482,10 +482,19 @@ class SteeringMixin:
         """Whether what was read outside is known to be in a session, or with the commission in it."""
         return session_id in self._tainted_sessions or commission_id in self._tainted_commissions
 
-    async def _moved_to(self, commission_id: str, session_id: str, first: str, *, tainted: bool, **more: Any) -> None:
-        """Give a commission to another session, and have what that one is to be told wait for it (``Ledger.to_tell_move``)."""
-        await self._write_settled()
-        moved = await self._ledger.to_tell_move(commission_id, session_id, first, tainted=tainted, **more)
+    async def _moved_to(self, commission_id: str, session_id: str, first: str, *, out_of: str, tainted: bool, **more: Any) -> bool:
+        """Give a commission to another session, and have what that one is to be told wait for it (``Ledger.to_tell_move``).
+
+        False, with nothing changed, where it is over by now, or not in the
+        session ``out_of`` any more. Raises where what became of what was
+        said cannot be written: by the ledger it would all be said again,
+        what the user took back as well.
+        """
+        if not await self._write_settled():
+            raise RuntimeError("what became of what was said to it could not be put on record")
+        moved = await self._ledger.to_tell_move(commission_id, session_id, first, out_of=out_of, tainted=tainted, **more)
+        if moved is None:
+            return False
         self._untold.forget(commission_id)
         for row in moved:
             self._untold.add(Word.of(row))
@@ -493,6 +502,7 @@ class SteeringMixin:
         self._session_of[commission_id] = session_id
         if tainted:
             self._mark_tainted(commission_id, session_id=session_id)
+        return True
 
     async def _take_up_again(
         self,

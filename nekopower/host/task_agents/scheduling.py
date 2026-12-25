@@ -2430,7 +2430,8 @@ class SchedulingMixin:
             def render(texts: Sequence["str | Word"]) -> tuple[str, Any, bool]:
                 if not live():
                     return withheld(texts, unavailable)  # The unsubmitted receipt stays cancelled.
-                has_tainted = any(part.tainted for part in answers(texts))
+                # (Of all it goes with: what a task agent of its handed back is in the same message.)
+                has_tainted = any(part.tainted for part in texts if isinstance(part, Word))
                 dialogue_in_texts = any(part.from_dialogue for part in answers(texts))
                 recipient_tainted = False
                 if dialogue_in_texts:

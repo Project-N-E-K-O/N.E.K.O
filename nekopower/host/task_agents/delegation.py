@@ -1284,11 +1284,13 @@ class DelegationMixin:
             )
             if stands is not None and stands.status == "working":
                 nonce = secrets.token_hex(8)
-                await self._moved_to(
+                if not await self._moved_to(
                     commission_id, to, frame(texts.TASK_AGENT_HANDED_OVER.format(nonce=nonce), brief, nonce),
                     # (What the leader wrote it wrote knowing what the commission had read.)
-                    tainted=commission_id in self._tainted_commissions, handed_by=leader_id,
-                )
+                    out_of=str(stands.session_id), tainted=commission_id in self._tainted_commissions, handed_by=leader_id,
+                ):
+                    # Done or stopped since that look.
+                    return
                 if made:
                     # How the member was made, on record before it starts: for where it starts
                     # with other tools than it had then.
