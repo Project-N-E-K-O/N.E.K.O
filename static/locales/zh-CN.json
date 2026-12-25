@@ -2252,6 +2252,12 @@
         "noMotionFiles": "没有动作文件",
         "noExpressionFiles": "没有表情文件",
         "touchAnim": {
+            "previewTest": "测试",
+            "previewTitle": "测试触摸效果",
+            "previewRetry": "重试",
+            "drawHint": "在角色上拖动鼠标框选区域。拖动选区可移动，拖动控制点可调整大小。",
+            "redraw": "重新框选",
+            "grid": "辅助网格",
             "title": "触摸动画配置",
             "selectMotion": "绑定动作",
             "selectExpression": "绑定表情",

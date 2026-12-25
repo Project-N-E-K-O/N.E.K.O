@@ -26,6 +26,19 @@ function interpolateTouchAnimText(text, options) {
     })
 }
 
+function translateTouchPreview(test) {
+    test.textContent = test.dataset.retry ? touchAnimText('previewRetry', 'Retry') : '▷ ' + touchAnimText('previewTest', 'Test')
+    test.title = touchAnimText('previewTitle', 'Test touch') + ' · ' + test.dataset.areaTitle
+    test.setAttribute('aria-label', test.title)
+}
+
+window.addEventListener?.('localechange', () => {
+    document.querySelectorAll('.touch-try').forEach(translateTouchPreview)
+    document.querySelectorAll('[data-touch-label]').forEach(el => {
+        el.textContent = touchAnimText(el.dataset.touchLabel, el.textContent)
+    })
+})
+
 function touchAnimText(key, fallback, options) {
     const fullKey = key.startsWith('live2d.') ? key : `live2d.touchAnim.${key}`
     let text = fallback
@@ -791,10 +804,8 @@ function createTouchAreaConfigItem(hitArea, options) {
         const test = document.createElement('button')
         test.type = 'button'
         test.className = 'touch-try nk-btn nk-btn--secondary nk-btn--sm'
-        const zh = !document.documentElement.lang || document.documentElement.lang.startsWith('zh')
-        test.textContent = zh ? '▷ 测试' : '▷ Test'
-        test.title = (zh ? '测试触摸效果 · ' : 'Test touch · ') + titleDiv.textContent
-        test.setAttribute('aria-label', test.title)
+        test.dataset.areaTitle = titleDiv.textContent
+        translateTouchPreview(test)
         test.onclick = async () => {
             const manager = window.live2dManager
             if (!manager?._playTouchSetWithFallback) return
@@ -803,7 +814,8 @@ function createTouchAreaConfigItem(hitArea, options) {
                 await manager._playTouchSetWithFallback(hitAreaId)
             } catch (error) {
                 console.warn('[TouchSet] Preview failed', error)
-                test.textContent = zh ? '重试' : 'Retry'
+                test.dataset.retry = 'true'
+                translateTouchPreview(test)
             } finally {
                 test.disabled = false
             }
@@ -1037,17 +1049,19 @@ function openCustomTouchAreaWindow(options = {}) {
 
     if (inline) {
         floatingWindow.layer.append(previewWrap)
-        const zh = document.documentElement.lang.startsWith('zh') || !document.documentElement.lang
         const hint = document.createElement('p')
-        hint.textContent = zh ? '在角色上拖动鼠标框选区域。拖动选区可移动，拖动控制点可调整大小。' : 'Drag on the model to draw. Drag inside to move or use the handles to resize.'
+        hint.dataset.touchLabel = 'drawHint'
+        hint.textContent = touchAnimText('drawHint', 'Drag on the model to draw. Drag inside to move or use the handles to resize.')
         const tools = document.createElement('div')
         tools.className = 'area-tools'
         const reset = document.createElement('button')
         const grid = document.createElement('button')
         reset.type = grid.type = 'button'
         reset.className = grid.className = 'nk-btn nk-btn--secondary nk-btn--sm'
-        reset.textContent = zh ? '重新框选' : 'Redraw'
-        grid.textContent = zh ? '辅助网格' : 'Grid'
+        reset.dataset.touchLabel = 'redraw'
+        reset.textContent = touchAnimText('redraw', 'Redraw')
+        grid.dataset.touchLabel = 'grid'
+        grid.textContent = touchAnimText('grid', 'Grid')
         grid.setAttribute('aria-pressed', 'false')
         grid.onclick = () => {
             const enabled = previewWrap.classList.toggle('with-grid')

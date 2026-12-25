@@ -1851,6 +1851,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     let wardrobeInitialLayout = null;
     let linkedTarget = null;
+    let characterLoading = true;
+    let characterRevision = 0;
     async function saveModelToCharacter(modelName, itemId, { characterName, positionPath, isCurrentPreview }) {
         const savingModelType = currentModelType;
         let effectiveLive3dSubType = currentLive3dSubType || '';
@@ -3745,7 +3747,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         window.removeEventListener('pagehide', disposeVrmSelectionLoads);
     }
     window.addEventListener('pagehide', disposeVrmSelectionLoads);
-    async function loadSelectedVrmModel(e, previousValue = vrmAdmittedSelectionLoad?.modelUrl || currentModelInfo?.url || vrmManager?.currentModel?.url || '') {
+    function loadSelectedVrmModel(e, previousValue) {
+        e.modelLoad = runVrmSelection(e, previousValue);
+        return e.modelLoad;
+    }
+    async function runVrmSelection(e, previousValue = vrmAdmittedSelectionLoad?.modelUrl || currentModelInfo?.url || vrmManager?.currentModel?.url || '') {
         if (vrmSelectionLoadsDisposed) return {
             error: t('vrmEmotionManager.sourceUnavailable', '请从模型管理窗口打开此页面，并保持该窗口开启'),
             errorCode: 'sourceUnavailable'
@@ -3851,9 +3857,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                         mmdModelSelect.value = mmdPath;
                     }
                     // 触发 MMD 模型选择的 change 事件来加载模型
-                    dispatchModelManagerChange(mmdModelSelect, {
-                        suppress: isSuppressedModelManagerChangeEvent(e)
+                    const loaded = await dispatchModelManagerChange(mmdModelSelect, {
+                        suppress: isSuppressedModelManagerChangeEvent(e), waitForLoad: true
                     });
+                    if (!loaded || !isCurrentSelection()) return false;
+                } else {
+                    return false;
                 }
 
                 // 保存 currentModelInfo 用于保存配置
@@ -3874,7 +3883,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     window.hasUnsavedChanges = true;
                     markModelChangedForCardFacePrompt();
                 }
-                return;
+                return true;
             }
 
             // 确保切换到Live3D模式（VRM子类型）
@@ -4150,6 +4159,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     reportWardrobePreview(vrmModelSelect.selectedOptions[0], !isSuppressedModelManagerChangeEvent(e));
                 }
                 showStatus(t('live2d.vrmModelLoaded', `VRM 模型 ${modelPath} 加载成功`, { model: modelPath }));
+                return true;
             } catch (error) {
                 if (!isCurrentSelection()) return;
                 console.error('加载 VRM 模型失败:', error);
@@ -5025,6 +5035,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (mmdOption) {
                 vrmModelSelect.value = mmdOption.value;
                 window._modelManagerLoadedFallbackModel = true;
+                if (options.waitForLoad) return dispatchModelManagerChange(vrmModelSelect, { suppress: true, waitForLoad: true });
                 if (options.suppressChange) {
                     suppressModelManagerChange(() => dispatchModelManagerChange(vrmModelSelect));
                 } else {
@@ -5043,6 +5054,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (matchedOption) {
             vrmModelSelect.value = matchedOption.value;
             window._modelManagerLoadedFallbackModel = true;
+            if (options.waitForLoad) return dispatchModelManagerChange(vrmModelSelect, { suppress: true, waitForLoad: true });
             if (options.suppressChange) {
                 suppressModelManagerChange(() => dispatchModelManagerChange(vrmModelSelect));
             } else {
@@ -5057,7 +5069,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     // MMD 模型选择事件
     let mmdModelLoadGeneration = 0;
     if (mmdModelSelect) {
-        mmdModelSelect.addEventListener('change', async (e) => {
+        mmdModelSelect.addEventListener('change', e => {
+            e.modelLoad = loadSelectedMmdModel(e);
+            return e.modelLoad;
+        });
+        async function loadSelectedMmdModel(e) {
             const modelPath = e.target.value;
             updateMMDModelSelectButtonText();
             if (!modelPath) return;
@@ -5284,6 +5300,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     window.MMDLoadingOverlay.end(loadingSessionId);
                 }
                 restoreMMDCanvasForLoadingSession(mmdCanvas, loadingSessionId);
+                return true;
             } catch (error) {
                 if (isMmdLoadSuperseded(false)) {
                     abortSupersededMmdLoad();
@@ -5302,7 +5319,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     3000
                 );
             }
-        });
+        }
     }
 
     // MMD 动画选择事件
@@ -6727,11 +6744,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     savePositionBtn.addEventListener('click', async () => {
-        if (savingInProgress) return;
+        if (savingInProgress || characterLoading) return;
         if (window.wardrobeCanSave) {
             const allowed = await window.wardrobeCanSave(currentModelType);
             if (allowed == null) showStatus(t('live2d.pleaseSelectModel', '请先选择模型'), 2000);
-            if (allowed !== true || savingInProgress) return;
+            if (allowed !== true || savingInProgress || characterLoading) return;
         }
         if(currentModelType === 'pngtuber' && !optionalPNGTuberSelectionReadyToSave()) {
             showStatus(t('live2d.pngtuberDownload.saveBlocked','请先下载并选中模型，等待加载完成后再保存设置。'),3000);
@@ -6984,7 +7001,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (modelSavedAtLeastPartially && saveContextStillCurrent) {
                 await window.refreshWardrobeBindings?.();
                 if (bindingOnly) {
-                    await loadCurrentCharacterModel();
+                    if (await loadCurrentCharacterModel() !== true) {
+                        showStatus(t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
+                        return;
+                    }
                     window.hasUnsavedChanges = false;
                     window._savedModelSnapshot = captureSettingsSnapshot();
                 }
@@ -8950,9 +8970,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                 : ModelPathHelper.findVrmOption(vrmModelSelect.options, path(key));
         });
     };
-    window.wardrobeSaving = () => savingInProgress;
+    window.addEventListener('wardrobe:error', event => showModelManagerToast(event.detail, 2600, 'error'));
+    window.wardrobeSaving = () => savingInProgress || characterLoading;
     window.previewWardrobeCharacter = async function (name, keepPreview = false) {
-        if (savingInProgress) return false;
+        if (savingInProgress || characterLoading) return false;
+        if (keepPreview && name === window._modelManagerCharacterName) {
+            linkedTarget = name;
+            return true;
+        }
         const dirty = window.hasUnsavedChanges && (!window._savedModelSnapshot ||
             window._modelManagerParameterEditedSinceSave || !snapshotsEqual(window._savedModelSnapshot, captureSettingsSnapshot()));
         if (!keepPreview && dirty &&
@@ -8961,6 +8986,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (window._modelManagerHasSaved && window._modelManagerCharacterName) {
             sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerCharacterName });
         }
+        const previous = { url: location.href, name: window._modelManagerCharacterName, linkedTarget };
+        characterRevision++;
         linkedTarget = keepPreview ? name : null;
         window.hasUnsavedChanges = false;
         const url = new URL(location.href);
@@ -8976,8 +9003,23 @@ document.addEventListener('DOMContentLoaded', async () => {
             window.hasUnsavedChanges = true;
             markModelChangedForCardFacePrompt();
         } else {
-            await loadCurrentCharacterModel();
-            window._savedModelSnapshot = captureSettingsSnapshot();
+            characterLoading = true;
+            try {
+                if (await loadCurrentCharacterModel() !== true) {
+                    history.replaceState(history.state, '', previous.url);
+                    window._modelManagerCharacterName = previous.name;
+                    linkedTarget = previous.linkedTarget;
+                    rememberModelManagerCharacterNameFallback(previous.name);
+                    if (link) link.href = '/live2d_parameter_editor?lanlan_name=' + encodeURIComponent(previous.name);
+                    const restored = await loadCurrentCharacterModel();
+                    if (!restored && savePositionBtn) savePositionBtn.disabled = true;
+                    showStatus(t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
+                    return false;
+                }
+                window._savedModelSnapshot = captureSettingsSnapshot();
+            } finally {
+                characterLoading = false;
+            }
         }
         return true;
     };
@@ -9078,7 +9120,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (previewed && currentModelType === 'pngtuber') {
                     showStatus(t('live2d.pngtuberCharacterLoaded', `已加载角色 ${characterName} 的 PNGTuber 模型`, { name: characterName }), 2000);
                 }
-                return;
+                return previewed && currentModelType === 'pngtuber';
             }
 
             // 如果模型类型是 Live3D 但没有任何有效模型路径（VRM/MMD），自动修复配置
@@ -9147,10 +9189,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const matchedOption = ModelPathHelper.findMmdOption(vrmModelSelect.options, mmdPath);
                     if (matchedOption) {
                         vrmModelSelect.value = matchedOption.value;
-                        await suppressModelManagerChange(() => dispatchModelManagerChange(vrmModelSelect));
+                        if (await dispatchModelManagerChange(vrmModelSelect, { suppress: true, waitForLoad: true }) !== true) return false;
                     } else {
                         console.warn('[模型管理] 未找到匹配的 MMD 选项:', mmdPath);
-                        selectDefaultLive3DModel({ suppressChange: true });
+                        if (await selectDefaultLive3DModel({ suppressChange: true, waitForLoad: true }) !== true) return false;
                     }
                 } else if (live3dSubType === 'vrm' && hasValidVRMPath && vrmModelSelect) {
                     // VRM 模型：安全获取路径并在合并列表中查找 [VRM] 选项
@@ -9248,16 +9290,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                     if (matchedOption) {
                         vrmModelSelect.value = matchedOption.value;
-                        await suppressModelManagerChange(() => dispatchModelManagerChange(vrmModelSelect));
+                        if (await dispatchModelManagerChange(vrmModelSelect, { suppress: true, waitForLoad: true }) !== true) return false;
                     } else {
                         console.warn('[模型管理] 未找到匹配的 VRM 选项:', vrmModelPath, '，尝试加载默认模型');
-                        selectDefaultLive3DModel({ suppressChange: true });
+                        if (await selectDefaultLive3DModel({ suppressChange: true, waitForLoad: true }) !== true) return false;
                     }
                 }
             } else if (modelType !== 'live2d') {
                 // Live3D 但无有效路径 → 尝试加载内置默认模型
                 console.warn(`[模型管理] 模型类型 ${modelType} 无有效路径，尝试加载默认模型`);
-                selectDefaultLive3DModel({ suppressChange: true });
+                if (await selectDefaultLive3DModel({ suppressChange: true, waitForLoad: true }) !== true) return false;
             } else {
                 // Live2D 模型
                 if (currentModelType !== 'live2d'
@@ -9301,7 +9343,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
 
                     // 加载模型
-                    await loadModel(model_name, model_info, model_info.item_id);
+                    const loaded = await loadModel(model_name, model_info, model_info.item_id);
+                    if (!loaded) return false;
                     if (currentModelType !== 'live2d'
                         || selectionGenerationAtStart !== userModelSelectionGeneration) return;
 
@@ -9311,14 +9354,15 @@ document.addEventListener('DOMContentLoaded', async () => {
                     showStatus(t('live2d.modelNotSet', `角色 ${catgirl_name} 未设置模型，请手动选择`, { name: catgirl_name }));
                 }
             }
+            if (selectionGenerationAtStart !== userModelSelectionGeneration) return false;
             InitializationTouchSet(catgirlConfig);
+            return true;
         } catch (error) {
             console.error('加载当前角色模型失败:', error);
             showStatus(t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
         }
     }
 
-    window.dispatchEvent(new Event('wardrobe:controller-ready'));
     // 所有事件监听器已注册，现在可以安全地加载当前角色模型
     // 这样 VRM 的 change 事件处理程序才能正确执行
     try {
@@ -9328,6 +9372,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         showStatus(t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
     }
 
+    characterLoading = false;
+    window.dispatchEvent(new Event('wardrobe:controller-ready'));
     // 如果已自动加载了一个模型，确保在下拉框中选中它
     // 这是双重保险：防止 loadCurrentCharacterModel() 内部设置失败
     if (currentModelType === 'live2d' && currentModelInfo && currentModelInfo.name) {
@@ -9385,7 +9431,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     // 等待异步设置（打光、待机动作等）加载完成后记录快照
+    const snapshotRevision = characterRevision;
     setTimeout(async () => {
+        if (characterLoading || snapshotRevision !== characterRevision || window.hasUnsavedChanges) return;
         window._savedModelSnapshot = captureSettingsSnapshot();
         await restorePendingParameterEditorSaveState(savePositionBtn, {
             currentModelInfo,

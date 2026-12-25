@@ -2252,6 +2252,12 @@
         "noMotionFiles": "No motion files",
         "noExpressionFiles": "No expression files",
         "touchAnim": {
+            "previewTest": "Test",
+            "previewTitle": "Test touch",
+            "previewRetry": "Retry",
+            "drawHint": "Drag on the model to draw. Drag inside to move or use the handles to resize.",
+            "redraw": "Redraw",
+            "grid": "Grid",
             "title": "Touch Anim Config",
             "selectMotion": "Bind Motion",
             "selectExpression": "Bind Expression",

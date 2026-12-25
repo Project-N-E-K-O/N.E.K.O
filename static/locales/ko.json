@@ -2252,6 +2252,12 @@
         "noMotionFiles": "모션 파일 없음",
         "noExpressionFiles": "표정 파일 없음",
         "touchAnim": {
+            "previewTest": "테스트",
+            "previewTitle": "터치 테스트",
+            "previewRetry": "다시 시도",
+            "drawHint": "모델 위에서 드래그해 영역을 지정하세요. 영역 안을 드래그해 이동하고 핸들로 크기를 조절하세요.",
+            "redraw": "다시 그리기",
+            "grid": "격자",
             "title": "터치 애니메이션 설정",
             "selectMotion": "모션 바인딩",
             "selectExpression": "표정 바인딩",

@@ -2252,6 +2252,12 @@
         "noMotionFiles": "Sin archivos de movimiento",
         "noExpressionFiles": "No hay archivos de expresión",
         "touchAnim": {
+            "previewTest": "Probar",
+            "previewTitle": "Probar el toque",
+            "previewRetry": "Reintentar",
+            "drawHint": "Arrastra sobre el modelo para dibujar. Arrastra dentro para mover o usa los controles para cambiar el tamaño.",
+            "redraw": "Redibujar",
+            "grid": "Cuadrícula",
             "title": "Toque Configuración de animación",
             "selectMotion": "Vincular movimiento",
             "selectExpression": "Enlazar expresión",

@@ -2252,6 +2252,12 @@
         "noMotionFiles": "Nenhum arquivo de movimento",
         "noExpressionFiles": "Nenhum arquivo de expressão",
         "touchAnim": {
+            "previewTest": "Testar",
+            "previewTitle": "Testar toque",
+            "previewRetry": "Tentar novamente",
+            "drawHint": "Arraste sobre o modelo para desenhar. Arraste dentro da área para mover ou use as alças para redimensionar.",
+            "redraw": "Redesenhar",
+            "grid": "Grade",
             "title": "Toque em Configuração do Anim",
             "selectMotion": "Vincular movimento",
             "selectExpression": "Vincular expressão",

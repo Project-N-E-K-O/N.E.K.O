@@ -2252,6 +2252,12 @@
         "noMotionFiles": "モーションファイルなし",
         "noExpressionFiles": "表情ファイルがありません",
         "touchAnim": {
+            "previewTest": "テスト",
+            "previewTitle": "タッチをテスト",
+            "previewRetry": "再試行",
+            "drawHint": "モデル上でドラッグして範囲を指定します。内側をドラッグして移動、ハンドルでサイズを変更できます。",
+            "redraw": "選択し直す",
+            "grid": "グリッド",
             "title": "タッチアニメ設定",
             "selectMotion": "モーション割り当て",
             "selectExpression": "表情割り当て",

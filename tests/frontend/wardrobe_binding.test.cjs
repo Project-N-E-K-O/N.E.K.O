@@ -16,7 +16,7 @@ test('cancel leaves the URL and pending reload intact, confirmation notifies A b
     const events = [];
     const window = { _modelManagerCharacterName: 'A', _modelManagerHasSaved: true, hasUnsavedChanges: true };
     const ctx = {
-        window, URL, savingInProgress: false, linkedTarget: null,
+        window, URL, savingInProgress: false, characterLoading: false, characterRevision: 0, linkedTarget: null,
         t: key => key, showConfirm: async () => false,
         location: { href: 'https://example.test/model_manager?lanlan_name=A' },
         history: { replaceState: (_, title, url) => events.push(url.search) },
@@ -24,7 +24,7 @@ test('cancel leaves the URL and pending reload intact, confirmation notifies A b
         sendMessageToMainPage: (event, data) => events.push([event, data.lanlan_name]),
         rememberModelManagerCharacterNameFallback: () => {},
         captureSettingsSnapshot: () => ({}),
-        loadCurrentCharacterModel: async () => events.push(window._modelManagerCharacterName),
+        loadCurrentCharacterModel: async () => { events.push(window._modelManagerCharacterName); return true; },
     };
     vm.runInNewContext(section('window.previewWardrobeCharacter =', 'async function loadCurrentCharacterModel'), ctx);
     assert.equal(await window.previewWardrobeCharacter('B'), false);
@@ -37,7 +37,7 @@ test('cancel leaves the URL and pending reload intact, confirmation notifies A b
 
 test('retained VRM does not displace active MMD', () => {
     const lookup = (_, key) => key;
-    const ctx = { window: {}, vrmModelSelect: { options: [] },
+    const ctx = { window: new EventTarget(), vrmModelSelect: { options: [] },
         ModelPathHelper: { findMmdOption: lookup, findVrmOption: lookup } };
     vm.runInNewContext(section('window.wardrobeSavedOptions =', 'window.wardrobeSaving ='), ctx);
     const avatar = { vrm: 'old.vrm', mmd: { model_path: 'active.pmx' }, live3d_sub_type: 'mmd' };
@@ -50,6 +50,9 @@ test('cross-card binding writes identity only, preserving destination PNG placem
     for (const identity of [{ mmd: 'a.pmx' }, { vrm: 'b.vrm' }, { live2d: 'c' }, { pngtuber: { idle_image:'new.png' } }]) {
         const writes = [];
         const ctx = {
+            document: {getElementById: () => null}, positionPath: '',
+            savingModelType: identity.pngtuber ? 'pngtuber' : identity.live2d ? 'live2d' : 'live3d',
+            captureSettingsSnapshot: () => ({}),
             linkedTarget: 'B', characterName: 'B', effectiveLive3dSubType: '',
             modelData: { ...identity, mmd_animation: 'A', mmd_idle_animation: ['A'],
                 idle_animation: ['A'], vrm_animation: 'A', live2d_idle_animation: 'A' },
@@ -65,4 +68,57 @@ test('cross-card binding writes identity only, preserving destination PNG placem
         assert.deepEqual(writes, [['/api/characters/catgirl/l2d/B', identity.pngtuber
             ? {pngtuber: {idle_image:'new.png', scale:2, offset_x:17}} : identity]]);
     }
+});
+
+test('startup gates card selection and same-card links preserve placement', async () => {
+    const window = { _modelManagerCharacterName: 'A' };
+    const ctx = { window, savingInProgress: false, characterLoading: true, linkedTarget: null };
+    vm.runInNewContext(section('window.previewWardrobeCharacter =', 'async function loadCurrentCharacterModel'), ctx);
+    assert.equal(await window.previewWardrobeCharacter('B'), false);
+    ctx.characterLoading = false;
+    assert.equal(await window.previewWardrobeCharacter('A', true), true);
+    assert.equal(ctx.linkedTarget, 'A');
+    assert.equal(window._modelManagerCharacterName, 'A');
+});
+
+test('change dispatch can await the actual model load instead of native cancellation status', async () => {
+    const bridge = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/page-bridge.js'), 'utf8');
+    const ctx = { window: {}, Event };
+    vm.runInNewContext(bridge.slice(bridge.indexOf('function dispatchModelManagerChange('),
+        bridge.indexOf('async function suppressModelManagerChange(')), ctx);
+    let finish;
+    const target = new EventTarget();
+    target.addEventListener('change', event => {
+        event.modelLoad = new Promise(resolve => { finish = resolve; });
+    });
+    const result = ctx.dispatchModelManagerChange(target, {waitForLoad: true, suppress: true});
+    assert.ok(result instanceof Promise);
+    finish(false);
+    assert.equal(await result, false);
+});
+
+test('reset lighting updates both renderers, controls and dirty state', () => {
+    const {createModelManagerLightingMmdControls} = require('../../static/js/model_manager/lighting-mmd-controls.js');
+    const fields = {};
+    for (const key of ['vrm-reset-lighting','mmd-reset-lighting','ambient-light-slider','ambient-light-value',
+        'vrm-outline-width-slider','vrm-outline-width-value','mmd-tonemapping-select','mmd-exposure-slider',
+        'mmd-exposure-value','mmd-ambient-intensity-slider','mmd-outline-toggle']) {
+        fields[key] = Object.assign(new EventTarget(), {style:{}});
+    }
+    const vrm = {ambientLight:{}, mainLight:{}, fillLight:{}, rimLight:{}};
+    const win = {VRM_DEFAULT_LIGHTING:{ambient:0.45}, mmdManager:{applySettings(s){ this.settings = s; }}};
+    const controls = createModelManagerLightingMmdControls({window:win, document:{getElementById:id=>fields[id]},
+        getVrmManager:()=>vrm, getCurrentModelType:()=>'live3d', getCurrentLive3dSubType:()=>'vrm',
+        localStorage:{getItem:()=>null,setItem(){}}, setTimeout:()=>assert.fail('unexpected retry')});
+    controls.bindVrmLightingControls();
+    controls.setupMmdControlBindings();
+    fields['vrm-reset-lighting'].dispatchEvent(new Event('click'));
+    assert.equal(vrm.ambientLight.intensity,0.45);
+    assert.equal(fields['vrm-outline-width-value'].textContent,'1.00');
+    assert.equal(win.hasUnsavedChanges,true);
+    win.hasUnsavedChanges = false;
+    fields['mmd-reset-lighting'].dispatchEvent(new Event('click'));
+    assert.deepEqual(win.mmdManager.settings.rendering,{toneMapping:7,exposure:1,outline:true});
+    assert.equal(fields['mmd-exposure-value'].textContent,'1.00');
+    assert.equal(win.hasUnsavedChanges,true);
 });

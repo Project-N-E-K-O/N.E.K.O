@@ -453,6 +453,9 @@
                 input.checked = checked.some(([emotion,value]) =>
                     input.value === value && input.closest('.emotion-morph-select').dataset.emotion === emotion);
             }
+            for (const select of document.querySelectorAll('.emotion-morph-select')) {
+                updateMultiselectHeader(select.closest('.custom-multiselect'));
+            }
             populatePreviewButtons();
         };
         window.parent.addEventListener('wardrobe:3d-ready', refreshMorphs);

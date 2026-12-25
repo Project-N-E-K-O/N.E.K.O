@@ -227,6 +227,13 @@
         return savedOptions(options)[0] || options.find(o => modelKey(o) === owned.last)
             || options.find(o => owned.keys.includes(modelKey(o)));
     };
+    function translateIntent() {
+        if (!addMode || intent.hidden) return;
+        const mode = addMode;
+        intent.querySelector('strong').textContent = mode === 'skin'
+            ? (tr('addSkin') + ' · ') + (activeGroup?.name || '')
+            : mode === 'manage' ? (is3D() ? '3D ' : '') + (tr('models')) : (tr('addRole'));
+    }
     function beginAdd(mode, expand = true) {
         if (family() === 'live2d') view('settings');
         else {
@@ -234,9 +241,7 @@
         }
         addMode = mode;
         intent.hidden = false;
-        intent.querySelector('strong').textContent = mode === 'skin'
-            ? (tr('addSkin') + ' · ') + activeGroup.name
-            : mode === 'manage' ? (is3D() ? '3D ' : '') + (tr('models')) : (tr('addRole'));
+        translateIntent();
         if (!expand) return;
         const prefix = is3D() ? 'vrm' : 'live2d';
         const trigger = document.getElementById(prefix + '-model-select-btn');
@@ -479,7 +484,7 @@
             if (target) loadGroups();
             view('looks');
             if (live) requestAnimationFrame(framePreview);
-            face.querySelector('span').textContent = is3D() ? (tr('light')) : (tr('face'));
+            translateFace();
             lightIcon.style.display = is3D() ? '' : 'none';
             faceIcon.style.display = is3D() ? 'none' : '';
         }
@@ -598,10 +603,15 @@
     });
 
 
+    function translateFace() {
+        const label = tr(is3D() ? 'light' : 'face');
+        if (label) face.querySelector('span').textContent = label;
+    }
     function syncTouchShortcut() {
         const target = document.getElementById('touch-anim-btn');
         const touch = panel.classList.contains('mode-live2d');
         touchShortcut.disabled = touch && (!target || target.disabled);
+        if (!window.i18next?.isInitialized) return;
         touchShortcut.querySelector('span').textContent = touch ? (tr('touch')) : (tr('pose'));
         touchShortcut.title = touch ? (tr('touch')) : (tr('preview'));
     }
@@ -735,7 +745,10 @@
         if (switching || window.wardrobeSaving?.() || !Object.hasOwn(roster, name)
             || choice.owner !== target || choice.type !== family() || choice.key !== currentChoice()?.key) return;
         const keys = choice.group.card ? [choice.key] : [...choice.group.keys];
-        if (name !== target) {
+        if (name === target) {
+            // Linking a loose model to the current card is also a model-only save.
+            if (!await window.previewWardrobeCharacter(name, true)) return;
+        } else {
             switching = true;
             panel.inert = true;
             try {
@@ -810,7 +823,7 @@
     }
     bindingButton.onclick = () => showBinding();
     window.wardrobeCanSave = async type => {
-        if (!target && !await refreshBindings()) return null;
+        if (!target && !await refreshBindings()) return false;
         const choice = currentChoice();
         if (switching || type !== family() || !choice || selector().disabled ||
             (new URLSearchParams(location.search).get('lanlan_name') || target) !== target) {
@@ -845,6 +858,23 @@
         let selected = '';
         frame.addEventListener('wardrobe-selection', event => {
             const { name, renamedFrom } = event.detail;
+            if (renamedFrom && renamedFrom !== name) {
+                for (const mode of ['live2d', 'live3d', 'pngtuber']) {
+                    const prefix = 'neko.wardrobe.' + mode + '.v1:';
+                    try {
+                        const raw = localStorage.getItem(prefix + renamedFrom);
+                        if (!raw) continue;
+                        const entries = JSON.parse(raw);
+                        for (const group of entries) {
+                            if (group.card !== renamedFrom) continue;
+                            group.card = name;
+                            if (group.name === renamedFrom) group.name = name;
+                        }
+                        localStorage.setItem(prefix + name, JSON.stringify(entries));
+                        localStorage.removeItem(prefix + renamedFrom);
+                    } catch (error) { console.warn('Cannot migrate wardrobe', error); }
+                }
+            }
             if (!renamedFrom || (selected || target) === renamedFrom) selected = name;
         });
         header.append(label, back);
@@ -1051,7 +1081,7 @@
             return !!target;
         } catch (error) {
             console.warn('Character portraits unavailable', error);
-            window.showToast?.(tr('retry'), 'error');
+            window.dispatchEvent(new CustomEvent('wardrobe:error', { detail: tr('retry') }));
             return false;
         }
     }
@@ -1094,6 +1124,8 @@
             arrow.title = arrow === list.previousElementSibling ? tr('previous') : tr('next');
             arrow.setAttribute('aria-label', arrow.title);
         }
+        translateFace();
+        translateIntent();
         syncTouchShortcut();
         stripSignature = '';
         sync();

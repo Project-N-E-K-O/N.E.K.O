@@ -402,7 +402,9 @@ function dispatchModelManagerChange(target, options = {}) {
     if (options.suppress || window._suppressModelManagerChange) {
         event._suppressModelManagerChange = true;
     }
-    return target.dispatchEvent(event);
+    const dispatched = target.dispatchEvent(event);
+    // Native dispatchEvent only reports cancellation, not async loader completion.
+    return options.waitForLoad ? event.modelLoad ?? false : dispatched;
 }
 
 async function suppressModelManagerChange(fn) {

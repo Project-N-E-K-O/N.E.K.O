@@ -1200,7 +1200,9 @@
     }
 
     async function fetchCharacterDetail(characterName) {
-        return requestJson(`/api/cloudsave/character/${encodeURIComponent(characterName)}`);
+        return requestJson(`/api/cloudsave/character/${encodeURIComponent(characterName)}`, {
+            signal: AbortSignal.timeout(15000),
+        });
     }
 
     function buildConfirmMessage(item, action) {

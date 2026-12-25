@@ -308,15 +308,18 @@ window.createLiveEditors = function (panel, tr, framePreview) {
         render();
         note(drafts.has(s.key) ? tr('unsaved') : '');
         reset.onclick = () => {
-            overrides.clear();
             s.draft = {};
             for (const p of groups.flat()) {
-                if (Object.hasOwn(saved,p.key)) {
-                    s.draft[p.key] = null;
-                    overrides.set(p.index,p.defaultValue ?? 0);
-                }
+                const persisted = Object.hasOwn(saved, p.key);
+                if (persisted || overrides.has(p.index)) overrides.set(p.index, p.defaultValue ?? 0);
+                if (persisted) s.draft[p.key] = null;
             }
-            changed(s);
+            if (Object.keys(s.draft).length) changed(s);
+            else {
+                drafts.delete(s.key);
+                save.disabled = true;
+                note('');
+            }
             render();
         };
         s.persist = async () => {

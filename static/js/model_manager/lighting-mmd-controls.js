@@ -70,6 +70,10 @@
         }
 
         function bindVrmLightingControls() {
+            doc.getElementById('vrm-reset-lighting')?.addEventListener('click', () => {
+                applyLightingValues({ outlineWidthScale: 1, ...win.VRM_DEFAULT_LIGHTING });
+                win.hasUnsavedChanges = true;
+            });
             // VRM 打光控制 (已简化)
             const ambientLightSlider = doc.getElementById('ambient-light-slider');
             const mainLightSlider = doc.getElementById('main-light-slider');
@@ -216,6 +220,15 @@
 
         // ==================== MMD 控件事件绑定 ====================
         function setupMmdControlBindings() {
+            doc.getElementById('mmd-reset-lighting')?.addEventListener('click', () => {
+                // Match config/character_defaults.py without changing physics or idle motions.
+                loadMmdSettingsToUI({
+                    lighting: { ambientIntensity: 3, ambientColor: '#aaaaaa', directionalIntensity: 2, directionalColor: '#ffffff' },
+                    rendering: { toneMapping: 7, exposure: 1, outline: true }
+                });
+                applyMmdSettings();
+                win.hasUnsavedChanges = true;
+            });
             // --- MMD 光照 ---
             const mmdLightSliders = [
                 { el: mmdAmbientIntensitySlider, valId: 'mmd-ambient-intensity-value', fmt: v => v.toFixed(1) },
@@ -315,11 +328,10 @@
             } catch (e) { /* ignore */ }
         }
 
-        function loadMmdSettingsToUI() {
+        function loadMmdSettingsToUI(settings) {
             try {
-                const saved = storage.getItem('mmdSettings');
-                if (!saved) return;
-                const s = JSON.parse(saved);
+                const s = settings ?? JSON.parse(storage.getItem('mmdSettings') || 'null');
+                if (!s) return;
                 if (s.lighting) {
                     if (mmdAmbientIntensitySlider && s.lighting.ambientIntensity != null) {
                         mmdAmbientIntensitySlider.value = s.lighting.ambientIntensity;
