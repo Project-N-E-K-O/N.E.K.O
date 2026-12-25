@@ -9,7 +9,7 @@
     data-testid="storage-panel"
   >
     <template #aside>
-      <el-button size="small" :loading="loading" data-testid="storage-refresh" @click="reloadFresh">{{ t('power.runtime.storage.rescan') }}</el-button>
+      <el-button size="small" :loading="loading" data-testid="storage-refresh" @click="reloadFresh">{{ w('storage.list.rescan') }}</el-button>
     </template>
 
     <el-alert v-if="error" :title="error" type="error" :closable="true" show-icon class="block" data-testid="storage-error" @close="error = ''" />
@@ -51,10 +51,10 @@
             : w('storage.cleanNone') }}
         </el-button>
       </div>
-      <p v-if="!overview.total_whole" class="say">{{ t('power.runtime.storage.partialScanNote') }}</p>
+      <p v-if="!overview.total_whole" class="say">{{ w('storage.list.partialScanNote') }}</p>
 
       <ConsoleFold :title="w('storage.auto')" :hint="w('storage.autoOn', { count: autoOn })" data-testid="storage-policy">
-        <SettingRow compact :name="w('storage.autoWorkDirs')" :hint="w('storage.autoWorkDirsHint')" :more="t('power.runtime.storage.policy.workDirsHint')" :more-label="w('more')">
+        <SettingRow compact :name="w('storage.autoWorkDirs')" :hint="w('storage.autoWorkDirsHint')" :more="w('storage.list.policy.workDirsHint')" :more-label="w('more')">
           <el-input-number
             v-model="policyDraft.work_dir_kept_days"
             class="days"
@@ -75,7 +75,7 @@
             data-testid="policy-workdirs-enabled"
           />
         </SettingRow>
-        <SettingRow compact :name="w('storage.autoWorktrees')" :hint="w('storage.autoWorktreesHint')" :more="t('power.runtime.storage.policy.worktreesHint')" :more-label="w('more')">
+        <SettingRow compact :name="w('storage.autoWorktrees')" :hint="w('storage.autoWorktreesHint')" :more="w('storage.list.policy.worktreesHint')" :more-label="w('more')">
           <el-input-number
             v-model="policyDraft.worktree_kept_days"
             class="days"
@@ -96,10 +96,10 @@
             data-testid="policy-worktrees-enabled"
           />
         </SettingRow>
-        <p class="say">{{ t('power.runtime.storage.policy.protectedNote', { days: overview.settings.transcript_kept_days }) }}</p>
+        <p class="say">{{ w('storage.list.policy.protectedNote', { days: overview.settings.transcript_kept_days }) }}</p>
         <div class="end">
-          <el-button type="primary" plain size="small" :loading="savingPolicy" :disabled="!policyDirty" data-testid="policy-save" @click="savePolicy">{{ t('power.runtime.storage.policy.save') }}</el-button>
-          <el-button size="small" :disabled="savingPolicy || policyIsDefault" data-testid="policy-reset" @click="resetPolicy">{{ t('power.runtime.storage.policy.reset') }}</el-button>
+          <el-button type="primary" plain size="small" :loading="savingPolicy" :disabled="!policyDirty" data-testid="policy-save" @click="savePolicy">{{ w('storage.list.policy.save') }}</el-button>
+          <el-button size="small" :disabled="savingPolicy || policyIsDefault" data-testid="policy-reset" @click="resetPolicy">{{ w('storage.list.policy.reset') }}</el-button>
           <span v-if="policyNote" class="say" role="status" data-testid="policy-note">{{ policyNote }}</span>
         </div>
       </ConsoleFold>
@@ -107,7 +107,7 @@
       <ConsoleFold :title="w('storage.items')" :hint="w('storage.itemsHint')" data-testid="storage-workspace">
         <!-- How the space is shared out; the parts that can be cleaned lead to their list. -->
         <div class="breakdown" data-testid="storage-breakdown">
-          <div class="bar-track" role="img" :aria-label="t('power.runtime.storage.breakdownLabel')">
+          <div class="bar-track" role="img" :aria-label="w('storage.list.breakdownLabel')">
             <div
               v-for="seg in barSegments"
               :key="seg.key"
@@ -139,7 +139,7 @@
           <MotionTransition preset="page" :side="listSide">
             <!-- Tab A: Worktrees -->
             <div v-if="section === 'worktrees'" key="worktrees" class="tab-body" data-testid="section-worktrees">
-              <p class="say">{{ t('power.runtime.storage.worktrees.hint') }}</p>
+              <p class="say">{{ w('storage.list.worktrees.hint') }}</p>
 
               <div class="toolbar">
                 <div class="filter-group" role="group">
@@ -158,8 +158,8 @@
 
                 <div class="toolbar-right">
                   <el-select v-model="wtSort" size="small" class="sort-select" data-testid="wt-sort">
-                    <el-option value="size" :label="t('power.runtime.storage.sort.size')" />
-                    <el-option value="oldest" :label="t('power.runtime.storage.sort.oldest')" />
+                    <el-option value="size" :label="w('storage.list.sort.size')" />
+                    <el-option value="oldest" :label="w('storage.list.sort.oldest')" />
                   </el-select>
                 </div>
               </div>
@@ -172,7 +172,7 @@
                   data-testid="wt-select-all"
                   @change="toggleSelectAllWorktrees"
                 >
-                  {{ t('power.runtime.storage.selectCleanable', { count: visibleCleanableWorktrees.length }) }}
+                  {{ w('storage.list.selectCleanable', { count: visibleCleanableWorktrees.length }) }}
                 </el-checkbox>
                 <div class="bulk-actions">
                   <el-button
@@ -183,7 +183,7 @@
                     data-testid="wt-clean-stale"
                     @click="askCleanWorktrees(staleWorktrees)"
                   >
-                    {{ t('power.runtime.storage.worktrees.cleanStale', { count: staleWorktrees.length }) }}
+                    {{ w('storage.list.worktrees.cleanStale', { count: staleWorktrees.length }) }}
                   </el-button>
                   <el-button
                     size="small"
@@ -193,16 +193,16 @@
                     @click="askCleanWorktrees(selectedWorktreeItems)"
                   >
                     {{ selectedWorktreeItems.length
-                      ? t('power.runtime.storage.cleanSelectedWithSize', { count: selectedWorktreeItems.length, size: formatBytes(selectedWorktreeBytes) })
-                      : t('power.runtime.storage.cleanSelected') }}
+                      ? w('storage.list.cleanSelectedWithSize', { count: selectedWorktreeItems.length, size: formatBytes(selectedWorktreeBytes) })
+                      : w('storage.list.cleanSelected') }}
                   </el-button>
                 </div>
               </div>
 
               <div v-if="!filteredWorktrees.length" class="empty-state" data-testid="wt-empty">
                 {{ overview.worktrees.length
-                  ? t('power.runtime.storage.noMatches')
-                  : t('power.runtime.storage.worktrees.empty') }}
+                  ? w('storage.list.noMatches')
+                  : w('storage.list.worktrees.empty') }}
               </div>
 
               <div v-else class="item-list">
@@ -226,7 +226,7 @@
                       </el-tag>
                       <el-tag v-if="item.project" size="small" effect="plain">{{ item.project }}</el-tag>
                       <el-tag v-if="item.stale" size="small" type="warning" effect="plain">
-                        {{ item.state === 'discarding' ? t('power.runtime.storage.badges.retryPending') : t('power.runtime.storage.badges.stale') }}
+                        {{ item.state === 'discarding' ? w('storage.list.badges.retryPending') : w('storage.list.badges.stale') }}
                       </el-tag>
                       <span class="item-title">{{ worktreeTitle(item) }}</span>
                     </div>
@@ -240,7 +240,7 @@
                           {{ t('power.trees.conflictsMore', { count: item.conflicts.length - 3 }) }}
                         </template>
                       </span>
-                      <span>{{ t('power.runtime.storage.updatedAt', { time: formatTime(item.updated_at) }) }}</span>
+                      <span>{{ w('storage.list.updatedAt', { time: formatTime(item.updated_at) }) }}</span>
                     </div>
                     <div class="item-path">{{ item.workdir || item.path }}</div>
                   </div>
@@ -268,7 +268,7 @@
                         :data-testid="`worktree-open-${item.id}`"
                         @click="openItem('worktree', item.id)"
                       >
-                        {{ t('power.runtime.storage.open') }}
+                        {{ w('storage.list.open') }}
                       </el-button>
                       <el-button
                         v-if="item.can_clean"
@@ -277,22 +277,22 @@
                         :data-testid="`worktree-clean-${item.id}`"
                         @click="askCleanWorktrees([item])"
                       >
-                        {{ item.state === 'discarding' ? t('power.runtime.storage.retryClean') : t('power.runtime.storage.clean') }}
+                        {{ item.state === 'discarding' ? w('storage.list.retryClean') : w('storage.list.clean') }}
                       </el-button>
-                      <span v-else class="in-use-label">{{ t('power.runtime.storage.badges.inUse') }}</span>
+                      <span v-else class="in-use-label">{{ w('storage.list.badges.inUse') }}</span>
                     </div>
                   </div>
                 </div>
               </div>
 
               <p v-if="overview.worktrees_more > 0" class="say">
-                {{ t('power.runtime.storage.moreHidden', { count: overview.worktrees_more }) }}
+                {{ w('storage.list.moreHidden', { count: overview.worktrees_more }) }}
               </p>
             </div>
 
             <!-- Tab B: Task Working Folders -->
             <div v-else-if="section === 'work_dirs'" key="work_dirs" class="tab-body" data-testid="section-workdirs">
-              <p class="say">{{ t('power.runtime.storage.workDirs.hint') }}</p>
+              <p class="say">{{ w('storage.list.workDirs.hint') }}</p>
 
               <div class="toolbar">
                 <div class="filter-group" role="group">
@@ -311,8 +311,8 @@
 
                 <div class="toolbar-right">
                   <el-select v-model="wdSort" size="small" class="sort-select" data-testid="wd-sort">
-                    <el-option value="size" :label="t('power.runtime.storage.sort.size')" />
-                    <el-option value="oldest" :label="t('power.runtime.storage.sort.oldest')" />
+                    <el-option value="size" :label="w('storage.list.sort.size')" />
+                    <el-option value="oldest" :label="w('storage.list.sort.oldest')" />
                   </el-select>
                 </div>
               </div>
@@ -325,7 +325,7 @@
                   data-testid="wd-select-all"
                   @change="toggleSelectAllWorkDirs"
                 >
-                  {{ t('power.runtime.storage.selectCleanable', { count: visibleCleanableWorkDirs.length }) }}
+                  {{ w('storage.list.selectCleanable', { count: visibleCleanableWorkDirs.length }) }}
                 </el-checkbox>
                 <div class="bulk-actions">
                   <el-button
@@ -336,7 +336,7 @@
                     data-testid="clean-empty-workdirs"
                     @click="askCleanWorkDirs(emptyCleanableWorkDirs)"
                   >
-                    {{ t('power.runtime.storage.workDirs.cleanEmpty', { count: emptyCleanableWorkDirs.length }) }}
+                    {{ w('storage.list.workDirs.cleanEmpty', { count: emptyCleanableWorkDirs.length }) }}
                   </el-button>
                   <el-button
                     v-if="staleWorkDirs.length"
@@ -346,7 +346,7 @@
                     data-testid="wd-clean-stale"
                     @click="askCleanWorkDirs(staleWorkDirs)"
                   >
-                    {{ t('power.runtime.storage.workDirs.cleanStale', { count: staleWorkDirs.length }) }}
+                    {{ w('storage.list.workDirs.cleanStale', { count: staleWorkDirs.length }) }}
                   </el-button>
                   <el-button
                     size="small"
@@ -356,16 +356,16 @@
                     @click="askCleanWorkDirs(selectedWorkDirItems)"
                   >
                     {{ selectedWorkDirItems.length
-                      ? t('power.runtime.storage.cleanSelectedWithSize', { count: selectedWorkDirItems.length, size: formatBytes(selectedWorkDirBytes) })
-                      : t('power.runtime.storage.cleanSelected') }}
+                      ? w('storage.list.cleanSelectedWithSize', { count: selectedWorkDirItems.length, size: formatBytes(selectedWorkDirBytes) })
+                      : w('storage.list.cleanSelected') }}
                   </el-button>
                 </div>
               </div>
 
               <div v-if="!filteredWorkDirs.length" class="empty-state" data-testid="wd-empty">
                 {{ overview.work_dirs.length
-                  ? t('power.runtime.storage.noMatches')
-                  : t('power.runtime.storage.workDirs.empty') }}
+                  ? w('storage.list.noMatches')
+                  : w('storage.list.workDirs.empty') }}
               </div>
 
               <div v-else class="item-list">
@@ -388,28 +388,28 @@
                         {{ item.project === '_daily' ? t('power.home.loose') : item.project }}
                       </el-tag>
                       <el-tag v-if="item.scope === 'project'" size="small" type="info" effect="light">
-                        {{ t('power.runtime.storage.badges.projectDefault') }}
+                        {{ w('storage.list.badges.projectDefault') }}
                       </el-tag>
                       <el-tag v-if="item.referenced_by_project" size="small" type="warning" effect="plain">
-                        {{ t('power.runtime.storage.badges.projectRef') }}
+                        {{ w('storage.list.badges.projectRef') }}
                       </el-tag>
                       <el-tag v-if="item.session_status === 'orphan'" size="small" type="danger" effect="light">
-                        {{ t('power.runtime.storage.badges.orphan') }}
+                        {{ w('storage.list.badges.orphan') }}
                       </el-tag>
                       <el-tag v-if="item.in_use" size="small" type="success" effect="light">
-                        {{ t('power.runtime.storage.badges.inUse') }}
+                        {{ w('storage.list.badges.inUse') }}
                       </el-tag>
                       <el-tag v-else-if="item.empty" size="small" type="info" effect="plain">
-                        {{ t('power.runtime.storage.badges.emptyDir') }}
+                        {{ w('storage.list.badges.emptyDir') }}
                       </el-tag>
                       <el-tag v-else-if="item.stale" size="small" type="warning" effect="plain">
-                        {{ t('power.runtime.storage.badges.stale') }}
+                        {{ w('storage.list.badges.stale') }}
                       </el-tag>
                       <span class="item-title">{{ workDirTitle(item) }}</span>
                     </div>
                     <div class="item-meta">
-                      <span>{{ t('power.runtime.storage.workDirs.fileCount', { count: item.file_count }) }}</span>
-                      <span>{{ t('power.runtime.storage.lastActiveAt', { time: formatTime(item.last_active_at) }) }}</span>
+                      <span>{{ w('storage.list.workDirs.fileCount', { count: item.file_count }) }}</span>
+                      <span>{{ w('storage.list.lastActiveAt', { time: formatTime(item.last_active_at) }) }}</span>
                     </div>
                     <div class="item-path">{{ item.path }}</div>
                   </div>
@@ -422,7 +422,7 @@
                         :data-testid="`workdir-open-${item.id}`"
                         @click="openItem('work_dir', item.id)"
                       >
-                        {{ t('power.runtime.storage.open') }}
+                        {{ w('storage.list.open') }}
                       </el-button>
                       <el-button
                         size="small"
@@ -430,7 +430,7 @@
                         :data-testid="`workdir-clean-${item.id}`"
                         @click="askCleanWorkDirs([item])"
                       >
-                        {{ t('power.runtime.storage.clean') }}
+                        {{ w('storage.list.clean') }}
                       </el-button>
                     </div>
                   </div>
@@ -438,14 +438,14 @@
               </div>
 
               <p v-if="overview.work_dirs_more > 0" class="say">
-                {{ t('power.runtime.storage.moreHidden', { count: overview.work_dirs_more }) }}
+                {{ w('storage.list.moreHidden', { count: overview.work_dirs_more }) }}
               </p>
             </div>
 
             <!-- Tab C: Transcripts & Tool Outputs -->
             <div v-else key="transcripts" class="tab-body" data-testid="section-transcripts">
               <p class="say">
-                {{ t('power.runtime.storage.transcripts.hint', {
+                {{ w('storage.list.transcripts.hint', {
                   sessions: overview.transcripts.sessions,
                   size: formatMaybeBound(overview.transcripts.bytes, overview.transcripts.bytes_whole),
                   days: overview.settings.transcript_kept_days,
@@ -453,8 +453,8 @@
               </p>
               <SettingRow
                 compact
-                :name="`${t('power.runtime.storage.transcripts.expiredTitle')} · ${formatBytes(overview.transcripts.expired_bytes)}`"
-                :hint="t('power.runtime.storage.transcripts.expiredHint', {
+                :name="`${w('storage.list.transcripts.expiredTitle')} · ${formatBytes(overview.transcripts.expired_bytes)}`"
+                :hint="w('storage.list.transcripts.expiredHint', {
                   count: overview.transcripts.expired_count,
                   days: overview.settings.transcript_kept_days,
                 })"
@@ -466,13 +466,13 @@
                   data-testid="clean-expired-transcripts"
                   @click="askCleanTranscripts('expired')"
                 >
-                  {{ t('power.runtime.storage.clean') }}
+                  {{ w('storage.list.clean') }}
                 </el-button>
               </SettingRow>
               <SettingRow
                 compact
-                :name="`${t('power.runtime.storage.transcripts.outputsTitle')} · ${formatBytes(overview.transcripts.outputs_bytes)}`"
-                :hint="t('power.runtime.storage.transcripts.outputsHint', { count: overview.transcripts.outputs_count })"
+                :name="`${w('storage.list.transcripts.outputsTitle')} · ${formatBytes(overview.transcripts.outputs_bytes)}`"
+                :hint="w('storage.list.transcripts.outputsHint', { count: overview.transcripts.outputs_count })"
                 data-testid="transcripts-outputs-card"
               >
                 <el-button
@@ -481,7 +481,7 @@
                   data-testid="clean-output-caches"
                   @click="askCleanTranscripts('outputs')"
                 >
-                  {{ t('power.runtime.storage.clean') }}
+                  {{ w('storage.list.clean') }}
                 </el-button>
               </SettingRow>
             </div>
@@ -491,8 +491,8 @@
           <SettingRow
             compact
             class="handed"
-            :name="`${t('power.runtime.storage.transcripts.handedTitle')} · ${formatBytes(overview.handed.bytes)}`"
-            :hint="t('power.runtime.storage.transcripts.handedHint', { count: overview.handed.count })"
+            :name="`${w('storage.list.transcripts.handedTitle')} · ${formatBytes(overview.handed.bytes)}`"
+            :hint="w('storage.list.transcripts.handedHint', { count: overview.handed.count })"
             data-testid="handed-files-card"
           >
             <el-button
@@ -501,7 +501,7 @@
               data-testid="clean-handed-files"
               @click="askCleanHanded"
             >
-              {{ t('power.runtime.storage.clean') }}
+              {{ w('storage.list.clean') }}
             </el-button>
           </SettingRow>
         </div>
@@ -549,7 +549,7 @@
           </li>
         </ul>
         <p v-if="pending.items.length > PREVIEW_LIMIT" class="muted">
-          {{ t('power.runtime.storage.confirm.andMore', { count: pending.items.length - PREVIEW_LIMIT }) }}
+          {{ w('storage.list.confirm.andMore', { count: pending.items.length - PREVIEW_LIMIT }) }}
         </p>
       </template>
       <template #footer>
@@ -560,7 +560,7 @@
           data-testid="storage-confirm-submit"
           @click="runConfirmedClean"
         >
-          {{ t('power.runtime.storage.confirm.proceed') }}
+          {{ w('storage.list.confirm.proceed') }}
         </el-button>
       </template>
     </el-dialog>
@@ -692,8 +692,8 @@ function categoryColor(key: StorageCategoryKey): string {
 }
 
 function categoryLabel(key: StorageCategoryKey): string {
-  const i18nKey = `power.runtime.storage.categories.${key}`
-  return te(i18nKey) ? t(i18nKey) : key
+  const said = w(`storage.list.categories.${key}`)
+  return said.startsWith('storage.') ? key : said
 }
 
 function isJumpableCategory(key: StorageCategoryKey): key is SectionTab {
@@ -712,8 +712,8 @@ function formatTime(ts: number | null | undefined): string {
 }
 
 function worktreeStateLabel(state: string): string {
-  if (state === 'orphan') return t('power.runtime.storage.worktrees.states.orphan')
-  if (state === 'discarding') return t('power.runtime.storage.worktrees.states.discarding')
+  if (state === 'orphan') return w('storage.list.worktrees.states.orphan')
+  if (state === 'discarding') return w('storage.list.worktrees.states.discarding')
   const key = `power.trees.states.${state}`
   return te(key) ? t(key) : state
 }
@@ -734,12 +734,12 @@ function worktreeReasonLabel(item: StorageWorktree): string {
 function worktreeTitle(item: StorageWorktree): string {
   const parts = [item.session_name, item.title].filter(Boolean)
   if (parts.length) return parts.join(' · ')
-  return item.kind === 'orphan' ? `${t('power.runtime.storage.worktrees.orphanPrefix')} ${item.id}` : item.id
+  return item.kind === 'orphan' ? `${w('storage.list.worktrees.orphanPrefix')} ${item.id}` : item.id
 }
 
 function workDirTitle(item: StorageWorkDir): string {
   if (item.scope === 'project') {
-    return item.title || t('power.runtime.storage.workDirs.projectDefaultName', { project: item.project })
+    return item.title || w('storage.list.workDirs.projectDefaultName', { project: item.project })
   }
   const parts = [item.session_name, item.title].filter(Boolean)
   return parts.length ? parts.join(' · ') : (item.session_id || item.id)
@@ -770,9 +770,9 @@ const autoOn = computed(() => {
 
 // The three lists of what can be cleaned, one shown at a time; the next one comes in from its tab's side.
 const sections = computed(() => [
-  { id: 'worktrees', label: t('power.runtime.storage.tabs.worktrees'), count: overview.value?.worktrees.length },
-  { id: 'work_dirs', label: t('power.runtime.storage.tabs.workDirs'), count: overview.value?.work_dirs.length },
-  { id: 'transcripts', label: t('power.runtime.storage.tabs.transcripts') },
+  { id: 'worktrees', label: w('storage.list.tabs.worktrees'), count: overview.value?.worktrees.length },
+  { id: 'work_dirs', label: w('storage.list.tabs.workDirs'), count: overview.value?.work_dirs.length },
+  { id: 'transcripts', label: w('storage.list.tabs.transcripts') },
 ])
 const listSide = ref(1)
 watch(section, (now, before) => {
@@ -807,18 +807,18 @@ const staleSummary = computed(() => {
 })
 
 const wtFilterOptions = computed<Array<{ value: WorktreeFilter; label: string; count: number }>>(() => [
-  { value: 'all', label: t('power.runtime.storage.filters.all'), count: allWorktrees.value.length },
-  { value: 'cleanable', label: t('power.runtime.storage.filters.cleanable'), count: cleanableWorktrees.value.length },
-  { value: 'stale', label: t('power.runtime.storage.filters.stale'), count: staleWorktrees.value.length },
-  { value: 'active', label: t('power.runtime.storage.filters.active'), count: activeWorktrees.value.length },
+  { value: 'all', label: w('storage.list.filters.all'), count: allWorktrees.value.length },
+  { value: 'cleanable', label: w('storage.list.filters.cleanable'), count: cleanableWorktrees.value.length },
+  { value: 'stale', label: w('storage.list.filters.stale'), count: staleWorktrees.value.length },
+  { value: 'active', label: w('storage.list.filters.active'), count: activeWorktrees.value.length },
 ])
 
 const wdFilterOptions = computed<Array<{ value: WorkDirFilter; label: string; count: number }>>(() => [
-  { value: 'all', label: t('power.runtime.storage.filters.all'), count: allWorkDirs.value.length },
-  { value: 'cleanable', label: t('power.runtime.storage.filters.cleanable'), count: cleanableWorkDirs.value.length },
-  { value: 'stale', label: t('power.runtime.storage.filters.stale'), count: staleWorkDirs.value.length },
-  { value: 'empty', label: t('power.runtime.storage.filters.empty'), count: emptyCleanableWorkDirs.value.length },
-  { value: 'in_use', label: t('power.runtime.storage.filters.inUse'), count: inUseWorkDirs.value.length },
+  { value: 'all', label: w('storage.list.filters.all'), count: allWorkDirs.value.length },
+  { value: 'cleanable', label: w('storage.list.filters.cleanable'), count: cleanableWorkDirs.value.length },
+  { value: 'stale', label: w('storage.list.filters.stale'), count: staleWorkDirs.value.length },
+  { value: 'empty', label: w('storage.list.filters.empty'), count: emptyCleanableWorkDirs.value.length },
+  { value: 'in_use', label: w('storage.list.filters.inUse'), count: inUseWorkDirs.value.length },
 ])
 
 const filteredWorktrees = computed(() => {
@@ -979,7 +979,7 @@ async function savePolicy() {
       syncPolicyDraft(res.settings)
       hasLoadedPolicy = true
     }
-    policyNote.value = t('power.runtime.storage.policy.saved')
+    policyNote.value = w('storage.list.policy.saved')
     await load({ preserveBanner: true, forceSyncPolicy: true })
   } catch (failure) {
     error.value = describeConsoleError(failure, t, te)
@@ -1137,15 +1137,15 @@ function askCleanWorktrees(items: StorageWorktree[]) {
   const totalBytes = targets.reduce((acc, w) => acc + (w.bytes || 0), 0)
   const warnings: string[] = []
   if (targets.some(w => w.state === 'held' || w.state === 'unlanded' || w.state === 'kept')) {
-    warnings.push(t('power.runtime.storage.confirm.worktreesUnmergedWarn'))
+    warnings.push(w('storage.list.confirm.worktreesUnmergedWarn'))
   }
   const skippedFiles = targets.filter(w => w.reason === 'skipped' && w.conflicts.length).flatMap(w => w.conflicts)
   if (skippedFiles.length) {
     warnings.push(t('power.trees.discardSkipped', { files: skippedFiles.slice(0, 5).join(', ') }))
   }
   pending.value = {
-    title: t('power.runtime.storage.confirm.worktreesTitle', { count: targets.length }),
-    description: t('power.runtime.storage.confirm.worktreesText', {
+    title: w('storage.list.confirm.worktreesTitle', { count: targets.length }),
+    description: w('storage.list.confirm.worktreesText', {
       count: targets.length,
       size: formatBytes(totalBytes),
     }),
@@ -1169,11 +1169,11 @@ function askCleanWorkDirs(items: StorageWorkDir[]) {
   const totalBytes = targets.reduce((acc, d) => acc + (d.bytes || 0), 0)
   const warnings: string[] = []
   if (targets.some(d => d.scope === 'project' || d.referenced_by_project)) {
-    warnings.push(t('power.runtime.storage.confirm.projectWorkDirWarn'))
+    warnings.push(w('storage.list.confirm.projectWorkDirWarn'))
   }
   pending.value = {
-    title: t('power.runtime.storage.confirm.workDirsTitle', { count: targets.length }),
-    description: t('power.runtime.storage.confirm.workDirsText', {
+    title: w('storage.list.confirm.workDirsTitle', { count: targets.length }),
+    description: w('storage.list.confirm.workDirsText', {
       count: targets.length,
       size: formatBytes(totalBytes),
     }),
@@ -1198,12 +1198,12 @@ function askCleanTranscripts(mode: 'expired' | 'outputs') {
   const bytes = mode === 'expired' ? tr.expired_bytes : tr.outputs_bytes
   if (count === 0) return
   pending.value = {
-    title: t(mode === 'expired'
-      ? 'power.runtime.storage.confirm.expiredTitle'
-      : 'power.runtime.storage.confirm.outputsTitle'),
-    description: t(mode === 'expired'
-      ? 'power.runtime.storage.confirm.expiredText'
-      : 'power.runtime.storage.confirm.outputsText', { count, size: formatBytes(bytes) }),
+    title: w(mode === 'expired'
+      ? 'storage.list.confirm.expiredTitle'
+      : 'storage.list.confirm.outputsTitle'),
+    description: w(mode === 'expired'
+      ? 'storage.list.confirm.expiredText'
+      : 'storage.list.confirm.outputsText', { count, size: formatBytes(bytes) }),
     warnings: [],
     items: [],
     wtIds: [],
@@ -1217,12 +1217,12 @@ function askCleanHanded() {
   const handed = overview.value?.handed
   if (!handed?.count) return
   pending.value = {
-    title: t('power.runtime.storage.confirm.handedTitle'),
-    description: t('power.runtime.storage.confirm.handedText', {
+    title: w('storage.list.confirm.handedTitle'),
+    description: w('storage.list.confirm.handedText', {
       count: handed.count,
       size: formatBytes(handed.bytes),
     }),
-    warnings: [t('power.runtime.storage.confirm.handedWarn')],
+    warnings: [w('storage.list.confirm.handedWarn')],
     items: [],
     wtIds: [],
     wdIds: [],
@@ -1236,18 +1236,18 @@ function askCleanAllStale() {
   if (s.totalCount === 0) return
   const warnings: string[] = []
   if (staleWorktrees.value.some(w => w.state === 'held' || w.state === 'unlanded' || w.state === 'kept')) {
-    warnings.push(t('power.runtime.storage.confirm.worktreesUnmergedWarn'))
+    warnings.push(w('storage.list.confirm.worktreesUnmergedWarn'))
   }
   const preview = [
-    ...staleWorktrees.value.map(w => ({
-      id: `wt:${w.id}`,
-      label: `${t('power.runtime.storage.tabs.worktrees')} · ${worktreeTitle(w)}`,
-      path: w.workdir || w.path,
-      size: formatMaybeBound(w.bytes, w.bytes_whole),
+    ...staleWorktrees.value.map(tree => ({
+      id: `wt:${tree.id}`,
+      label: `${w('storage.list.tabs.worktrees')} · ${worktreeTitle(tree)}`,
+      path: tree.workdir || tree.path,
+      size: formatMaybeBound(tree.bytes, tree.bytes_whole),
     })),
     ...staleWorkDirs.value.map(d => ({
       id: `wd:${d.id}`,
-      label: `${t('power.runtime.storage.tabs.workDirs')} · ${workDirTitle(d)}`,
+      label: `${w('storage.list.tabs.workDirs')} · ${workDirTitle(d)}`,
       path: d.path,
       size: formatMaybeBound(d.bytes, d.bytes_whole),
     })),
@@ -1255,7 +1255,7 @@ function askCleanAllStale() {
   if (s.expiredTranscripts > 0) {
     preview.push({
       id: 'tr:expired',
-      label: t('power.runtime.storage.transcripts.expiredSummaryItem', { count: s.expiredTranscripts }),
+      label: w('storage.list.transcripts.expiredSummaryItem', { count: s.expiredTranscripts }),
       path: '',
       size: formatBytes(overview.value?.transcripts.expired_bytes ?? 0),
     })
@@ -1264,8 +1264,8 @@ function askCleanAllStale() {
   const wdBytes = staleWorkDirs.value.reduce((acc, d) => acc + (d.bytes || 0), 0)
   const trBytes = overview.value?.transcripts.expired_bytes ?? 0
   pending.value = {
-    title: t('power.runtime.storage.confirm.staleAllTitle'),
-    description: t('power.runtime.storage.confirm.staleAllText', {
+    title: w('storage.list.confirm.staleAllTitle'),
+    description: w('storage.list.confirm.staleAllText', {
       worktrees: s.wtIds.length,
       workDirs: s.wdIds.length,
       transcripts: s.expiredTranscripts,
@@ -1299,13 +1299,13 @@ async function runConfirmedClean() {
 
   const buildSummaryText = () => {
     const parts: string[] = [
-      t('power.runtime.storage.result.cleaned', { count: cleanedCount, size: formatBytes(freedBytes) }),
+      w('storage.list.result.cleaned', { count: cleanedCount, size: formatBytes(freedBytes) }),
     ]
     if (deferredCount > 0) {
-      parts.push(t('power.runtime.storage.result.deferred', { count: deferredCount }))
+      parts.push(w('storage.list.result.deferred', { count: deferredCount }))
     }
     if (failedCount > 0) {
-      parts.push(t('power.runtime.storage.result.failed', { count: failedCount }))
+      parts.push(w('storage.list.result.failed', { count: failedCount }))
     }
     return parts.join(' ')
   }
@@ -1361,10 +1361,10 @@ async function runConfirmedClean() {
         const remainingBytes = (remainingWt.length ? (job.wtBytes ?? 0) : 0)
           + (remainingWd.length ? (job.wdBytes ?? 0) : 0)
           + (remainingTr ? (job.trBytes ?? 0) : 0)
-        const unmergedWarn = t('power.runtime.storage.confirm.worktreesUnmergedWarn')
+        const unmergedWarn = w('storage.list.confirm.worktreesUnmergedWarn')
         const remainingWarnings = wtDone ? job.warnings.filter(w => w !== unmergedWarn) : job.warnings
         const remainingDescription = (job.wtBytes !== undefined || job.wdBytes !== undefined || job.trBytes !== undefined)
-          ? t('power.runtime.storage.confirm.staleAllText', {
+          ? w('storage.list.confirm.staleAllText', {
               worktrees: remainingWt.length,
               workDirs: remainingWd.length,
               transcripts: remainingTrCount,

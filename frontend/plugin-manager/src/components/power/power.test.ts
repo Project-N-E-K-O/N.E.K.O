@@ -374,13 +374,13 @@ describe('the folders tab', () => {
     await mount(PlacesTab)
     for (const tab of ['worktrees', 'transcripts']) {
       await click(document.querySelector(`.section-tabs [data-tab="${tab}"]`))
-      expect(byTest('handed-files-card')?.textContent).toContain(`${words.runtime.storage.transcripts.handedTitle} · 5.0 MB`)
+      expect(byTest('handed-files-card')?.textContent).toContain(`${settings.storage.list.transcripts.handedTitle} · 5.0 MB`)
     }
     // What can be cleaned without a thought has none of it.
     expect(byTest('kpi-reclaimable')?.textContent).toContain('420 MB')
     await click(byTest('clean-handed-files'))
     expect(document.querySelector('.confirm-desc')?.textContent).toContain('5.0 MB')
-    expect(warned()).toEqual([words.runtime.storage.confirm.handedWarn])
+    expect(warned()).toEqual([settings.storage.list.confirm.handedWarn])
     await click(byTest('storage-confirm-submit'))
     expect(api.cleanTranscripts.mock.calls).toEqual([['handed']])
     expect(byTest('storage-banner')?.textContent).toContain('5.0 MB')
@@ -409,7 +409,7 @@ describe('the folders tab', () => {
     expect(api.openStorageItem).toHaveBeenCalledWith('worktree', 'wt-stale')
 
     await click(byTest('worktree-clean-wt-stale'))
-    expect(byTest('storage-confirm-warn')?.textContent).toContain(words.runtime.storage.confirm.worktreesUnmergedWarn)
+    expect(byTest('storage-confirm-warn')?.textContent).toContain(settings.storage.list.confirm.worktreesUnmergedWarn)
     await click(byTest('storage-confirm-submit'))
     expect(api.cleanWorktrees).toHaveBeenCalledWith(['wt-stale'])
     expect(byTest('storage-banner')?.textContent).toContain('250 MB')
@@ -471,7 +471,7 @@ describe('the folders tab', () => {
     expect((byTest('policy-save') as HTMLButtonElement).disabled).toBe(false)
     await click(byTest('policy-save'))
     expect(api.setStorageSettings).toHaveBeenCalledWith({ auto_clean_work_dirs: false })
-    expect(byTest('policy-note')?.textContent).toContain(words.runtime.storage.policy.saved)
+    expect(byTest('policy-note')?.textContent).toContain(settings.storage.list.policy.saved)
     // After refresh with persisted settings, switch stays off and save button returns to disabled.
     expect(toggle.checked).toBe(false)
     expect((byTest('policy-save') as HTMLButtonElement).disabled).toBe(true)
@@ -485,7 +485,7 @@ describe('the folders tab', () => {
 
     await mount(PlacesTab)
     await click(byTest('clean-all-stale'))
-    expect(warned()).toEqual([words.runtime.storage.confirm.worktreesUnmergedWarn])
+    expect(warned()).toEqual([settings.storage.list.confirm.worktreesUnmergedWarn])
     await click(byTest('storage-confirm-submit'))
     expect(api.cleanWorktrees).toHaveBeenCalledWith(['wt-stale'])
     expect(api.cleanWorkDirs).toHaveBeenCalledWith(['session:_daily/s-old'])
