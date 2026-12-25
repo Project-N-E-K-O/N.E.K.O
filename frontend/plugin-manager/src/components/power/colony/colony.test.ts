@@ -1610,6 +1610,31 @@ describe('the colony on the home page', () => {
     }
   })
 
+  it('keeps what the user was writing to one of a project that was put away and is there again by the time that is told', async () => {
+    sized()
+    await mount(FamiliarColony)
+    await engineThere()
+    ;(await toGate('lead'))()
+    await vi.waitFor(() => expect(byTest('colony-part-confirm')).toBeTruthy(), { timeout: 2000 })
+    let settle: () => void = () => {}
+    api.archiveProject.mockImplementationOnce(() => new Promise(resolve => { settle = () => resolve({ project: {} }) }))
+    byTest('colony-part-confirm')!.click()
+    await flush()
+    ;(byTest('colony-part-confirm')!.previousElementSibling as HTMLButtonElement).click()
+    await flush()
+    ;(document.querySelector('[data-ask-of="kid"] [data-testid="bubble-more"]') as HTMLElement).click()
+    await flush()
+    const note = () => { const at = byTest('familiar-note')!; return (at.matches('input') ? at : at.querySelector('input')) as HTMLInputElement }
+    note().value = 'Only on the test site'
+    note().dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    api.getBoard.mockResolvedValue(board({ revision: 'r2' }))
+    settle()
+    await flush()
+    expect(api.getBoard).toHaveBeenLastCalledWith('')
+    expect(note().value).toBe('Only on the test site')
+  })
+
   it('lets the familiars of the last project there is go through the gate before it says nobody is there', async () => {
     sized()
     const all = await api.getBoard()

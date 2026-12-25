@@ -501,7 +501,10 @@ async function part() {
   if (away) {
     // Put away: it goes at once, however long the board takes to be read again, and the gate is free for the next.
     // (With no revision: what it is read as next is taken whole, also where the same project came back meanwhile.)
-    if (board.value) board.value = { ...board.value, revision: '', projects: board.value.projects?.filter(each => each.name !== project) }
+    // One of it being answered in full stays until then: what is written there goes with it, and it may be there again.
+    const now = board.value
+    const written = now?.projects?.some(each => each.name === project && each.members.some(card => card.id === asking.value))
+    if (now) board.value = { ...now, revision: '', projects: written ? now.projects : now.projects?.filter(each => each.name !== project) }
     if (parting.value === project) parting.value = ''
     await nextTick()
     if (atGate.value === project) atGate.value = ''
