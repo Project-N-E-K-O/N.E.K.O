@@ -182,6 +182,31 @@ async def test_what_was_taken_back_is_not_said_again_with_what_a_failed_turn_lef
     as_said(world.heard(), A, C, "go on")
 
 
+@runtimes(DSH, ACP)
+async def test_what_an_agent_was_handed_in_a_turn_that_failed_is_to_be_had_back_as_it_goes_on(world: World) -> None:
+    """It is not known to have it, and is told it again: until then it waits as anything that was not said."""
+    commission_id = await busy(world, A)
+    world.let_go_to(held("fails"))
+    await world.at_turn(2)
+    await wait_until(lambda: heard_of(world, commission_id), what="it being on record that it was handed that")
+    world.let_go()
+    await world.failed(commission_id)
+    assert await world.unsaid(commission_id) == [A]
+    world.full()
+    await add(world, commission_id, B)
+    await wait_until(lambda: world.host.task_agents.queued, what="it waiting for a place")
+    assert await world.host.ledger.unheard(commission_id) == [await seq_of(world, commission_id, text) for text in (A, B)]
+    session_id = (await world.host.ledger.get(commission_id)).session_id
+    page = await world.host.journal.page(session_id, before=None, limit=200)
+    assert [entry["text"] for entry in page["entries"] if entry.get("unheard")] == [A, B]
+    before = len(world.heard())
+    assert await take_back(world, commission_id, A)
+    world.script()
+    world.room()
+    await world.status(commission_id, "done")
+    assert told_in(world.heard()[before:], A, B) == [B] and await world.host.ledger.unheard(commission_id) == []
+
+
 # -- what comes in between ------------------------------------------------------
 
 

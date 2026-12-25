@@ -243,10 +243,13 @@ QUESTIONS_ANSWERED_IN_WORDS = frozenset({"report", "questions"})
 TO_TELL_STATES = frozenset({"waiting", "taken", "acted", "void"})
 # Of these the words are on record elsewhere, in the conversation of whoever took them: kept only until then.
 _TO_TELL_KEPT_UNTIL_TAKEN = ("child", "asked", "host")
-# Whether it is on record that what the user said in the row ``seq`` waits no more to be heard (``waits_no_more``); of the commission given.
+# Whether it is on record that what the user said in the row ``seq`` waits no more to be heard (``waits_no_more``), and not that it was not
+# said after all since, as its commission failed or got stuck (``_untold``); of the commission given.
 _WAITS_NO_MORE = (
     "EXISTS (SELECT 1 FROM events AS later, json_each(later.payload, '$.of') AS one WHERE later.commission_id = ? "
-    "AND later.type = 'waits_no_more' AND later.seq > {seq} AND one.value = {seq})"
+    "AND later.type = 'waits_no_more' AND later.seq > {seq} AND one.value = {seq} AND NOT EXISTS ("
+    "SELECT 1 FROM events AS over, json_each(over.payload, '$._untold') AS each WHERE over.commission_id = later.commission_id "
+    "AND over.type = 'status' AND over.seq > later.seq AND each.value = {seq}))"
 )
 # Why what a commission asked to be woken for is dropped with it.
 COMMISSION_OVER_REASON = "its commission is over"
