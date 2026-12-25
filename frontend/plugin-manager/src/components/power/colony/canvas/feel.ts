@@ -99,6 +99,11 @@ export const FEEL = {
   GATE_IN: 1,
   /** Out again beyond this. A little more than GATE_IN, so a hand that trembles at the rim does not make it flicker. */
   GATE_OUT: 1.18,
+  /**
+   * Picked up right above the gate, it hangs in the mouth by that alone (it hangs below the hand): it counts as brought
+   * there once the hand went this far. Smaller: a nudge already sends it in; larger: it has to be taken further.
+   */
+  GATE_TAKEN: 0.5,
   /** The gate stirs once it comes within this. Larger: it answers from further away. */
   GATE_NEAR: 2.3,
   /** On the way to the gate, the small pad under one torn away shrinks from the second of these, and is gone at the first: the gate's frame would cut it in two. */
