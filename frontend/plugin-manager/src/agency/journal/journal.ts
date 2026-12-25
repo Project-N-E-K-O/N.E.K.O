@@ -17,7 +17,7 @@ export interface TurnHold {
   outline: ShallowRef<TurnOutline | null>
   entries: ShallowRef<JournalEntry[]>
   drafts: ShallowRef<Draft[]>
-  /** When a word of a reply or a thought was heard last: how far one still being written has come is on record only once it is whole. */
+  /** When something of a reply or a thought was heard last: an entry says when it began, and one still being written is on record only once it is whole. */
   lastWord: Ref<number>
   /** Everything it holds has been read, as far as its line in the table of contents tells. */
   loaded: ComputedRef<boolean>
@@ -153,7 +153,9 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
     }
   }
   function put(entry: JournalEntry) {
-    hold(homeOf(entry), true)
+    const mine = hold(homeOf(entry), true)
+    // More of a reply is on record now. When that was the entry does not say, and the words themselves may have been missed.
+    if (entry.type === 'reply') mine.lastWord.value = Date.now() / 1000
     place(entry)
     if (entry.type === 'brief' && entry.from === 'user') heard()
   }

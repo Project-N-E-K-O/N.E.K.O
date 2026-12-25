@@ -169,10 +169,11 @@ test('at work, and nothing is heard of it: how long is said, also before it bega
   // Sent to work two minutes ago, and not a word since: there is no turn yet.
   stands('working', 'working', 110)
   await open(page)
-  // What is being said just now the page may not have heard yet: it listens first.
-  await page.clock.runFor(8000)
+  // What is being said just now the page may not have heard yet: it listens first. (Its clock goes on by itself as well: it
+  // is not drawn while that stands still. Far from the ten seconds, a slow computer makes no difference.)
+  await page.clock.runFor(3000)
   await expect(line).toHaveCount(0)
-  await page.clock.runFor(4000)
+  await page.clock.runFor(9000)
   await expect(line).toHaveText('已经 2 分钟没有动静')
   await page.reload()
   await expect(page.locator('.stream__inner.is-drawn')).toBeVisible()
@@ -185,6 +186,13 @@ test('at work, and nothing is heard of it: how long is said, also before it bega
     stands('working', 'working', 240)
     await expect(line).toHaveText('已经 4 分钟没有动静')
   }
+  // A notice before its turn begins: that is something, whatever the user said to it is not.
+  const between = (type: string, id: string, more = {}) => mock.push('item', { session: 's-xiaodi', entry: { type, id, cursor: mock.state.cursor += 1, at: start / 1000 + 20, turn: null, commission: 'c-still', ...more } })
+  between('brief', 'c-still:a', { from: 'user', human: true, text: '先编书架上的' })
+  await expect(line).toHaveText('已经 4 分钟没有动静')
+  between('notice', 'c-still:b', { code: 'model_fallback', level: 'warn', params: { model: 'other' } })
+  await expect(page.locator('[data-notice="model_fallback"]')).toBeVisible()
+  await expect(line).toHaveCount(0)
   // The first sign of it: the turn begins, and says from now on itself how long nothing is heard.
   const of = { turn: 'c-still/1', commission: 'c-still' }
   const put = (type: string, id: string, more = {}) => mock.push('item', { session: 's-xiaodi', entry: { type, id, cursor: mock.state.cursor += 1, at: start / 1000 + 25, ...of, ...more } })

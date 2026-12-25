@@ -103,7 +103,9 @@ const since = computed(() => (props.row.state === 'working' && props.row.commiss
 const still = computed<Still | null>((was) => {
   const before = latest.value?.view.value
   if (since.value === null || (before && before.end === null)) return null
-  const is = stillOf([], { since: Math.max(since.value, before?.endedAt ?? 0), now: now.value })
+  // What was noted meanwhile belongs to no turn: something was heard all the same.
+  const noted = turns.value.filter((turn) => isBetween(turn.id)).flatMap((turn) => turn.entries.value)
+  const is = stillOf(noted, { since: Math.max(since.value, before?.endedAt ?? 0), now: now.value })
   return is && was?.minutes === is.minutes ? was : is
 })
 
