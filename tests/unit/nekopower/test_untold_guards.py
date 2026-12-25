@@ -427,7 +427,9 @@ async def test_what_it_reported_done_is_told_with_its_end_in_another_session(wor
     await world.status(commission_id, "waiting_user")
     session = await _has_reported(world, commission_id)
     if goes == "its-session-closed":
-        await world.host.task_agents._close_session(session)
+        # (As a runtime closes one that is idle for long, and not in the middle of its run.)
+        await world.at_rest(commission_id)
+        await world.host.task_agents._runtime_of(session).close(session.session_id)
         await world.released()
         world.script()
         assert await world.host.answer(commission_id, A)
@@ -1028,9 +1030,9 @@ async def test_a_commission_stays_where_it_is_while_what_became_of_what_was_said
     with world.monkeypatch.context() as broken:
         broken.setattr(ledger, "to_tell_settle", full)
         with pytest.raises(RuntimeError):
-            await agents._moved_to(commission_id, "the-other", FOUND, out_of=is_in, tainted=False, taken_too=("said",))
+            await agents._moved_to(commission_id, "the-other", FOUND, out_of=is_in, tainted=False, taken_too=True)
     assert (await ledger.get(commission_id)).session_id == is_in
-    assert await agents._moved_to(commission_id, "the-other", FOUND, out_of=is_in, tainted=False, taken_too=("said",))
+    assert await agents._moved_to(commission_id, "the-other", FOUND, out_of=is_in, tainted=False, taken_too=True)
     assert [word.text for word in agents._untold.of(commission_id)] == [FOUND]
 
 
@@ -1351,6 +1353,45 @@ async def copied(request: Any, tmp_path: Path, monkeypatch: Any) -> Any:
     await made.aclose()
 
 
+async def test_what_was_said_to_one_that_waits_goes_along_into_a_copy(tmp_path: Path, monkeypatch: Any) -> None:
+    """Only one that nobody was at yet is carried on in a copy: what waits then is what was added to it in the queue."""
+    held_up = asyncio.Event()
+
+    async def holds() -> None:
+        await held_up.wait()
+
+    def done(what: str) -> list[Any]:
+        return [call("report", {"status": "ready", "summary": what}, "call-1"), finish("tool_calls")]
+
+    first, second = ScriptedLLM([[holds, *done("exported")]]), ScriptedLLM([done("It is in chart.py.")])
+    world = World(BUILTIN, tmp_path, monkeypatch)
+    host = await world.open(runtime_factory=scripted_runtime(scripts_by_commission({EXPORT: first, RENAME: second})))
+    monkeypatch.setattr("config.nekopower_settings.TASK_AGENT_FORK_CONTINUE_HOT_SECONDS", 10**9)
+    agents, said = host.task_agents, []
+    judges = agents._is_side_question
+
+    async def added_first(commission_id: str, *still: Any) -> bool:
+        if not said:
+            said.append(A)
+            await add(world, commission_id, A, B)
+        return await judges(commission_id, *still)
+
+    monkeypatch.setattr(agents, "_is_side_question", added_first)
+    try:
+        await host.open_session("Lan", "Shop site")
+        holder = await world.dispatch(f"{EXPORT} in the shop site")
+        await wait_until(lambda: first.requests, what="the session being held")
+        main = (await host.ledger.get(holder)).session_id
+        agents._last_request_at[main] = asyncio.get_running_loop().time()
+        commission_id = await world.dispatch(f"{RENAME} in the shop site")
+        ended = await world.status(commission_id, "done")
+        assert (await host.ledger.get_session(ended.session_id)).forked_from == main
+        as_said(conversation(second), A, B)
+    finally:
+        held_up.set()
+        await world.aclose()
+
+
 async def test_what_a_copy_reported_done_is_told_with_how_it_ends_in_the_session(copied: Any) -> None:
     await _has_reported(copied.world, copied.id)
     copied.hands_back()
@@ -1363,11 +1404,10 @@ async def test_what_a_copy_reported_done_is_told_with_how_it_ends_in_the_session
 
 @pytest.mark.parametrize("copied", ["fails"], indirect=True)
 @pytest.mark.parametrize("cleared", [False, True], ids=["there", "cleared"])
-async def test_all_that_a_copy_that_failed_was_told_is_told_the_session(copied: Any, cleared: bool) -> None:
-    """It wrote nothing down of it, and what was said in the copy may be gone by then."""
+async def test_what_was_said_to_a_copy_that_failed_is_said_in_the_session(copied: Any, cleared: bool) -> None:
+    """Also where what was said in the copy is gone by then, being old."""
     world, copy = copied.world, (await copied.world.host.ledger.get(copied.id)).session_id
-    await add(world, copied.id, A)
-    await hands_back(world, copied.id, FOUND)
+    await add(world, copied.id, A, B)
     copied.hands_back()
     await world.status(copied.id, "failed")
     copied.frees()
@@ -1376,7 +1416,7 @@ async def test_all_that_a_copy_that_failed_was_told_is_told_the_session(copied: 
         await world.host.ledger.mark_session_cleared(copy)
     await add(world, copied.id, "go on")
     await world.status(copied.id, "done")
-    as_said(conversation(copied.model)[-1:], A, FOUND, "go on")
+    as_said(conversation(copied.model)[-1:], A, B, "go on")
 
 
 async def test_what_was_said_to_a_copy_is_said_to_the_session_it_comes_back_to(copied: Any) -> None:

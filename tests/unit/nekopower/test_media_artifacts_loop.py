@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import hashlib
 import io
 import os
@@ -761,6 +762,7 @@ async def test_end_to_end_task_agent_media_loop_and_callback_hint(tmp_path: Path
 
         # Exercise TaskAgentManager._end directly on real Ledger + Reporter.
         manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._reported = {}
         manager._ledger = ledger
         manager._reporter = reporter
         manager._paths = paths
@@ -960,6 +962,7 @@ async def test_collect_report_media_retries_transient_ledger_read_and_fails_open
         monkeypatch.setattr(ledger, "get_session", _flaky_get_session)
 
         manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._reported = {}
         manager._ledger = ledger
         manager._reporter = reporter
         manager._paths = paths
@@ -1021,7 +1024,7 @@ def test_tree_work_run_over_in_tree_preserves_or_clears_artifacts() -> None:
 
     class _DummyTreeHost(TreeWork):
         def __init__(self) -> None:
-            self._dones = {}
+            self._dones, self._reported = {}, {}
 
     host = _DummyTreeHost()
     initial = _Done(
@@ -1090,6 +1093,7 @@ async def test_worktree_artifacts_staged_durably_survive_worktree_removal(
         await ledger.transition(commission.id, "working", reason="started")
 
         manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._reported = {}
         manager._ledger = ledger
         manager._reporter = reporter
         manager._paths = paths
@@ -1189,6 +1193,7 @@ async def test_collect_report_media_skips_derived_fallback_when_ledger_dirs_pres
         (derived_work / "stale.png").write_bytes(_make_image_bytes("PNG", (16, 16), (255, 0, 0)))
 
         manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._reported = {}
         manager._ledger = ledger
         manager._reporter = reporter
         manager._paths = paths
@@ -1337,6 +1342,7 @@ async def test_end_bounds_hung_media_collector_with_timeout(
         await ledger.transition(commission.id, "working", reason="started")
 
         manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._reported = {}
         manager._ledger = ledger
         manager._reporter = reporter
         manager._paths = paths
@@ -1445,6 +1451,7 @@ async def test_on_report_guards_done_against_redirect_during_media_collection(
         await ledger.transition(comm_done.id, "working", reason="started")
 
         manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._reported = {}
         manager._ledger = ledger
         manager._reporter = reporter
         manager._paths = paths
@@ -1454,7 +1461,7 @@ async def test_on_report_guards_done_against_redirect_during_media_collection(
         manager._closed = False
         manager._looked = lambda fn: fn()
         manager._settles, manager._refusals = {}, {}
-        manager._untold = Untold()
+        manager._untold, manager._results_to_come = Untold(), collections.Counter()
 
         session = types.SimpleNamespace(
             commission_id=comm_done.id,
@@ -1528,6 +1535,7 @@ async def test_resumed_commission_emits_distinct_per_report_request_ids(
         await ledger.transition(commission.id, "working", reason="started")
 
         manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._reported = {}
         manager._ledger = ledger
         manager._reporter = reporter
         manager._paths = paths

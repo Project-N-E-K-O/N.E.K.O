@@ -39,19 +39,16 @@ from .lifecycle import ActiveSetFence
 from .types import (
     logger,
     _NOT_SAID,
-    _REFUSED_REASON,
     _SHUT_DOWN_REASON,
     _STOPPED_MEANWHILE_REASON,
-    _USAGE_REASON,
     _WOKEN_REASON,
-    _WORK_REASON,
     _STOPPABLE_CHILD_STATUSES,
     _Session,
     _carried_on,
     answered_words,
     build_answers,
 )
-from .untold import TOLD_AGAIN, TOLD_AGAIN_WITH_NOTHING_FOUND, Given, Word, turned_away
+from .untold import Given, Word, turned_away
 
 # Late-binding read point for symbols that tests rebind on
 # ``nekopower.host.task_agents`` via ``monkeypatch.setattr``. Do NOT
@@ -478,11 +475,7 @@ class SteeringMixin:
             nonce,
         )
         await self._moved_to(
-            commission.id, main, found, out_of=copy_id, tainted=self._holds_outside(commission.id, copy_id),
-            # (Failed, or stopped by the host, it wrote nothing down: what there is of it says why.)
-            taken_too=TOLD_AGAIN_WITH_NOTHING_FOUND
-            if commission.status == "failed" or commission.status_reason in (_REFUSED_REASON, _USAGE_REASON, _WORK_REASON)
-            else TOLD_AGAIN,
+            commission.id, main, found, out_of=copy_id, tainted=self._holds_outside(commission.id, copy_id), taken_too=True,
             noted=("back_from_copy", {"copy": copy_id, "to": main}),
         )
 

@@ -40,7 +40,7 @@ from .types import (
     _forked_work_text,
     _in_builtin,
 )
-from .untold import TOLD_AGAIN, TOLD_AGAIN_WITH_NOTHING_FOUND, Given, Word
+from .untold import Given, Word
 
 # Late-binding read point for symbols that tests rebind on
 # ``nekopower.host.task_agents`` via ``monkeypatch.setattr``. Do NOT
@@ -816,12 +816,8 @@ class ForksBesideMixin:
             )
             # With whatever was said to it so far, which the session itself never saw.
             tainted = self._holds_outside(commission_id, copy_id)
-            wrote = bool((session.handing_back or "").strip())
             await self._looked(
-                lambda: self._moved_to(
-                    commission_id, main, found, out_of=copy_id, tainted=tainted,
-                    taken_too=TOLD_AGAIN if wrote else TOLD_AGAIN_WITH_NOTHING_FOUND,
-                ),
+                lambda: self._moved_to(commission_id, main, found, out_of=copy_id, tainted=tainted, taken_too=True),
                 what="to give a commission back to its session",
             )
         except Exception as exc:  # noqa: BLE001 - the commission fails with the reason
