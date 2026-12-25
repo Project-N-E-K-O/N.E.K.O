@@ -157,6 +157,46 @@ test('cut off from its service it says that it tries again, until something else
   await expect(line).toHaveCount(0)
 })
 
+test('at work, and nothing is heard of it: how long is said, also before it began, and the same after the page is loaded anew', async ({ page }) => {
+  const start = Date.now()
+  await page.clock.install({ time: start })
+  const mine = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  const stands = (state: string, status: string, ago: number) => {
+    Object.assign(mine, { state, last_active_at: start / 1000 - ago, rev: mock.state.cursor += 1, commission: { id: 'c-still', title: '编号', status, started_at: start / 1000 - ago, stuck_on_runtime: null } })
+    mock.push('sessions', { sessions: [mine] })
+  }
+  const line = page.getByTestId('still')
+  // Sent to work two minutes ago, and not a word since: there is no turn yet.
+  stands('working', 'working', 110)
+  await open(page)
+  // What is being said just now the page may not have heard yet: it listens first.
+  await page.clock.runFor(8000)
+  await expect(line).toHaveCount(0)
+  await page.clock.runFor(4000)
+  await expect(line).toHaveText('已经 2 分钟没有动静')
+  await page.reload()
+  await expect(page.locator('.stream__inner.is-drawn')).toBeVisible()
+  await page.clock.runFor(12_000)
+  await expect(line).toHaveText('已经 2 分钟没有动静')
+  // It asks: it is the user's turn then, for as long as they like. Nor is one that waits for its turn, or is done, at work.
+  for (const [state, status] of [['waiting_user', 'waiting_user'], ['idle', 'queued'], ['idle', 'done']] as const) {
+    stands(state, status, 600)
+    await expect(line).toHaveCount(0)
+    stands('working', 'working', 600)
+    await expect(line).toHaveText(/^已经 1\d 分钟没有动静$/)
+  }
+  // The first sign of it: the turn begins, and says from now on itself how long nothing is heard.
+  const of = { turn: 'c-still/1', commission: 'c-still' }
+  const put = (type: string, id: string, more = {}) => mock.push('item', { session: 's-xiaodi', entry: { type, id, cursor: mock.state.cursor += 1, at: start / 1000 + 25, ...of, ...more } })
+  put('turn', of.turn, { ended_at: null, end: null })
+  put('reply', 'c-still:2', { text: '先看一眼书房。' })
+  await expect(page.getByText('先看一眼书房。')).toBeVisible()
+  await expect(line).toHaveCount(0)
+  await page.clock.runFor(95_000)
+  await expect(page.locator('.turn').last().getByTestId('still')).toHaveText('已经 1 分钟没有动静')
+  await expect(line).toHaveCount(1)
+})
+
 test('a question that comes while the user types takes no key meant for the input, and keeps what was typed', async ({ page }) => {
   mock.set('asking')
   const row = structuredClone(mock.state.sessions[0])
