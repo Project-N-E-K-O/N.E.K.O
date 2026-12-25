@@ -432,6 +432,8 @@ class _Session:
     # What was said in the session had been removed, being old, when this
     # start came to it (``_leave_cleared``).
     cleared_before: bool = False
+    # How often a runtime began it anew by now (``ledger.Session.begun_anew``).
+    begun_anew: int = 0
     # The runtime the session is in and its name (``runtimes.py``), from the
     # moment it is started there.
     runtime: Any = None

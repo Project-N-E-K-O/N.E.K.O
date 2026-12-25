@@ -973,6 +973,7 @@ class RuntimeEventsMixin:
         try:
             await self._ledger.append_event(session.commission_id, "opened", {
                 "session_id": session.session_id,
+                **({"begun_anew": session.begun_anew} if session.begun_anew else {}),
                 **({"partners": list(session.partners_told)} if session.partners_told else {}),
             })
         except asyncio.CancelledError:

@@ -259,6 +259,7 @@ from .schema import (  # noqa: F401
     body_hash,
     _hour_used,
     _OPENED_IN,
+    _OPENED_YET,
     _CARRIED_IN,
     _dump,
     _load,

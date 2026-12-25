@@ -112,6 +112,7 @@ class SessionsMixin:
         row["preset_told"] = ""
         row["model_was"] = ""
         row["space_tainted"] = 0
+        row["begun_anew"] = 0
         row["agent_id"] = None
         row["forked_event_rowid"] = None
         row["model_set"] = ""

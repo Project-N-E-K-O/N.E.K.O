@@ -188,8 +188,9 @@ class UntoldMixin:
 
         ``first`` None is for the very session it is in, whose runtime could
         not take it up and began it anew: with ``taken_too`` all it was told
-        waits once more, in its place among what waits. Where it had taken
-        nothing, nothing is written, and none returned.
+        waits once more, in its place among what waits. That it was told is
+        on record with it (``more``: ``heard``): nobody says it just now.
+        Where it had taken nothing, nothing is written, and none returned.
 
         None, with nothing written, for a commission that was done or
         stopped meanwhile, or is not in the session it is to go from
@@ -217,7 +218,8 @@ class UntoldMixin:
             moved = [self._to_tell(conn, commission_id, "host", first, tainted=tainted)] if first is not None else []
             for row in map(_to_tell_row, said):
                 moved.append(self._to_tell(
-                    conn, commission_id, row.kind, row.text, tainted=row.tainted, more=row.more, question_id=row.question_id,
+                    conn, commission_id, row.kind, row.text, tainted=row.tainted,
+                    more={**row.more, "heard": True} if first is None and row.state != "waiting" else row.more, question_id=row.question_id,
                     again_of=row.id, event_seq=row.event_seq, refused=row.refused, created_at=row.created_at,
                 ))
             return moved

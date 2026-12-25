@@ -423,6 +423,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     space_rules_mark TEXT,
     space_index_mark TEXT,
     space_tainted INTEGER NOT NULL DEFAULT 0,
+    begun_anew INTEGER NOT NULL DEFAULT 0,
     agent_id TEXT,
     forked_event_rowid INTEGER,
     model_set TEXT NOT NULL DEFAULT '',
@@ -980,6 +981,9 @@ class Session:
     # input (e.g. web search/fetch or cross-session notes); cleared when the
     # session history is cleared.
     space_tainted: int = 0
+    # How often a runtime could not take up what was said in it, and began it anew: which time it was is on
+    # record with each commission opened in it (``opened``), and what it took before is not there any more.
+    begun_anew: int = 0
     # The task agent it is a session of (``Agent``), for the kinds that are one's own
     # (``AGENT_KINDS``); None for a task agent another one started, and for a copy.
     agent_id: str | None = None
@@ -1128,6 +1132,7 @@ _ADDED_SESSION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("space_rules_mark", "TEXT"),
     ("space_index_mark", "TEXT"),
     ("space_tainted", "INTEGER NOT NULL DEFAULT 0"),
+    ("begun_anew", "INTEGER NOT NULL DEFAULT 0"),
     ("agent_id", "TEXT"),
     ("forked_event_rowid", "INTEGER"),
     ("model_set", "TEXT NOT NULL DEFAULT ''"),
@@ -1159,7 +1164,7 @@ _SESSION_UPDATABLE: frozenset[str] = (
 # column but which task agent it is a session of. One of a kind that has one is made with
 # its own, and only a recall gives a task agent a session more (``recall_agent``). Nor
 # which model the user set it to: that is set of one that is there (``set_model``).
-_SESSION_GIVEN: frozenset[str] = frozenset(_SESSION_COLUMNS) - {"agent_id", "model_set"}
+_SESSION_GIVEN: frozenset[str] = frozenset(_SESSION_COLUMNS) - {"agent_id", "model_set", "begun_anew"}
 # How long the name of a preset may be: that of a template (``templates.py``).
 _PRESET_NAME_MAX = 64
 
@@ -2029,6 +2034,11 @@ def _hour_used(conn: sqlite3.Connection, from_session: str, kind: str, now: floa
 _OPENED_IN = (
     "COALESCE(CASE WHEN json_valid(events.payload) THEN json_extract(events.payload, '$.session_id') END, "
     "commissions.session_id)"
+)
+# Whether that session has it yet: it was not begun anew since (``Session.begun_anew``).
+_OPENED_YET = (
+    "COALESCE(CASE WHEN json_valid(events.payload) THEN json_extract(events.payload, '$.begun_anew') END, 0) = "
+    f"COALESCE((SELECT begun_anew FROM sessions WHERE sessions.id = {_OPENED_IN}), 0)"
 )
 # Whether a session (``copy``, an SQL expression) is a copy the host made to
 # carry a commission on in: that commission's ``carried_on_in_copy`` event

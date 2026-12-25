@@ -1236,7 +1236,11 @@ class SchedulingMixin:
             # took its opening message there, which this one never saw.)
             opened_at = await self._ledger.opened_in(commission.id, session.session_id)
             opened = opened_at is not None
-            at_it = opened and await self._ledger.opened_last(session.session_id) == commission.id
+            # (And has it yet: where its runtime began the session anew since, which may have been
+            # for another commission, neither that message is in it nor anything else it was told.)
+            session.begun_anew = kept.begun_anew
+            there = opened and await self._ledger.opened_in(commission.id, session.session_id, yet=True) is not None
+            at_it = there and await self._ledger.opened_last(session.session_id, yet=True) == commission.id
 
             # A preset that withholds tools is held to in a runtime with tools of its own by
             # what its session is told (its role, and that those tools are not used:
@@ -1534,7 +1538,7 @@ class SchedulingMixin:
                 # keeps this message, not the other one's, through a summary.
                 # Otherwise it goes on from what the session holds, with
                 # what it is told now.
-                return not begun or not opened or begun_in != runtime_name or not at_it
+                return not begun or not there or begun_in != runtime_name or not at_it
 
             # Authorize space_brief and open the runtime session BEFORE preparing
             # space update notices or overflow prefetches so a denied or
@@ -1582,9 +1586,13 @@ class SchedulingMixin:
                 # a session that holds nothing, with what it is and, when
                 # it follows another up, what came of that one.
                 begun_in = None
-            again: list[Word] = []
-            if opened and begun_in != runtime_name:
-                # Nor is what it was told of the commission since then: that is said again with it.
+            if begun_in != runtime_name and kept.runtime:
+                # On record before anything is said there: nothing it took before is in it, of no commission.
+                session.begun_anew = kept.begun_anew + 1
+                await self._ledger.update_session(session.session_id, begun_anew=session.begun_anew)
+                there = at_it = False
+            if opened and not there:
+                # Nor is what it was told of the commission since: that is said again with it.
                 # (What is said from here on is sent once the session has this, as before.)
                 again = await self._say_anew(commission.id, session.session_id)
                 if again:
@@ -1692,7 +1700,7 @@ class SchedulingMixin:
                 if commission.continues or excerpt or past or space_updates
                 else onward
             )
-            back_at_it = await worded(cleared=False, back=True) if opened and not at_it else onward
+            back_at_it = await worded(cleared=False, back=True) if there and not at_it else onward
 
             theirs = await self._outside_of(kept) is not None
 
@@ -1708,7 +1716,7 @@ class SchedulingMixin:
                 # in a session that began in dsh and is taken by the
                 # built-in runtime finds nothing "above", and is told what
                 # came of the other instead.
-                said = anew if not here else back_at_it if opened else onward
+                said = anew if not here else back_at_it if there else onward
                 asks_in = self._partners_said(partners, runtime_name)
                 session.partners_told = tuple(item.runtime for item in self._partners_in(partners, runtime_name))
                 return [
@@ -1844,7 +1852,7 @@ class SchedulingMixin:
                         # Close its pending row and borrow as the current run once.
                         continue
                     said_first = opens and not opened and commission.source not in ("session", "ask", "cron")
-                    nobody = not said_first and not any(word.by_the_user for word in opening if word not in again)
+                    nobody = not said_first and not any(word.spoken_now for word in opening)
                     if told_as:
                         # On record as started under this preset once the session took the
                         # message, which tells it of the change (``_note_opened``).
@@ -2491,7 +2499,7 @@ class SchedulingMixin:
         word.give_to(session)
         if word.kind != "asked":
             await self._send(
-                runtime, session, command, word.text, words=(word,), wakes=word.wakes, human=word.by_the_user, tainted=word.tainted,
+                runtime, session, command, word.text, words=(word,), wakes=word.wakes, human=word.spoken_now, tainted=word.tainted,
             )
             if word.kind == "redirect" and refused:
                 # Refused as that, it is said as more of its work: what the pages show it was told, which its

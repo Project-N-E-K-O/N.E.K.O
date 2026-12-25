@@ -1483,41 +1483,77 @@ async def test_what_is_said_as_a_session_is_begun_in_place_of_another_comes_afte
     as_said(world.heard()[before:], A, "go on", B, C)
 
 
-@runtimes(ACP)
-@pytest.mark.xfail(strict=True, reason="that it was opened in the session is on record, though the agent began another in its place that took nothing yet")
-async def test_what_it_is_about_is_said_where_the_first_message_to_a_session_begun_anew_did_not_go_out(world: World) -> None:
-    agents = world.host.task_agents
-    pays = agents._pay_first_request
+async def _took_and_failed(world: World, *said: str) -> str:
+    """A commission whose session took what was said to it, and that failed; nothing of it is there any more."""
     world.script(held(), "fails")
     commission_id = await world.dispatch()
     await world.at_turn(1)
-    await add(world, commission_id, A)
+    await add(world, commission_id, *said)
     world.let_go()
-    await world.at_turn(2)
     await world.failed(commission_id)
+    # (What was in the turn that failed is not known to be with it: that is said again in any case.)
+    await world.host.ledger.to_tell_settle({
+        row.id: ("taken", "", (await world.host.ledger.get(commission_id)).session_id)
+        for row in await world.host.ledger.to_tell_waiting(commission_id)
+    })
+    world.host.task_agents._untold.forget(commission_id)
+    await world.begins_anew(commission_id)
+    return commission_id
+
+
+@runtimes(BUILTIN, DSH, ACP)
+async def test_what_it_is_about_is_said_where_the_first_message_to_a_session_begun_anew_did_not_go_out(world: World) -> None:
+    """The session is there the next time, and nothing was said in it."""
+    agents = world.host.task_agents
+    pays, commission_id = agents._pay_first_request, await _took_and_failed(world, A)
 
     async def pays_nothing(_session: Any) -> bool:
         return False
 
-    before = len(world.heard())
-    await world.begins_anew(commission_id)
+    before = 0 if world.name == BUILTIN else len(world.heard())
     world.monkeypatch.setattr(agents, "_pay_first_request", pays_nothing)
-    await world.host.tell(commission_id, "go on")
+    await world.host.tell(commission_id, B)
     await world.failed(commission_id)
     world.monkeypatch.setattr(agents, "_pay_first_request", pays)
-    await world.goes_on(commission_id, C)
-    assert WORK in "\n".join(world.heard()[before:])
+    await world.goes_on(commission_id)
+    said = "\n".join(world.heard()[before:])
+    as_said([said], A, B, "go on")
+    assert WORK in said and said.index(WORK) < said.index(A)
+
+
+@runtimes(BUILTIN, DSH, ACP)
+async def test_what_was_said_to_one_commission_is_said_again_where_the_session_was_begun_anew_for_another(world: World) -> None:
+    """Both are of the one session. The other is told only what is its own; and going on with that again, there is nothing more to say."""
+    commission_id = await _took_and_failed(world, A)
+    before = 0 if world.name == BUILTIN else len(world.heard())
+    world.script()
+    other = await world.host.commission_in_session((await world.host.ledger.get(commission_id)).session_id, "list the pages")
+    await world.status(other, "done")
+    await world.released()
+    assert told_in(world.heard()[before:], A) == []
+    world.script("fails")
+    await world.host.tell(commission_id, B)
+    await world.failed(commission_id)
+    await world.goes_on(commission_id)
+    said = "\n".join(world.heard()[before:])
+    assert said.index("list the pages") < said.index(WORK) < said.index(A)
+    # (What was in the turn that failed may be said once more: built in, it is known to be there.)
+    assert told_in([said], A, B, "go on")[-1] == "go on" and told_in([said], A) == [A]
 
 
 @runtimes(ACP)
-async def test_what_the_user_said_earlier_is_not_said_again_as_if_they_spoke_now(world: World) -> None:
+@pytest.mark.parametrize("comes_up", [True, False], ids=["comes-up", "comes-to-nothing-first"])
+async def test_what_the_user_said_earlier_is_not_said_again_as_if_they_spoke_now(world: World, comes_up: bool) -> None:
     """Its session was closed, idle, and is begun anew for what a task agent of its handed back: what they allow by speaking is not allowed."""
     agents, sent = world.host.task_agents, []
-    sends = agents._send
+    pays, sends = agents._pay_first_request, agents._send
 
     async def noted(runtime: Any, session: Any, command: str, text: str, **more: Any) -> None:
         sent.append((command, more["human"]))
         await sends(runtime, session, command, text, **more)
+
+    async def pays_nothing(_session: Any) -> bool:
+        return False
 
     world.script(held(), held())
     commission_id = await world.dispatch()
@@ -1536,9 +1572,17 @@ async def test_what_the_user_said_earlier_is_not_said_again_as_if_they_spoke_now
     await world.begins_anew(commission_id)
     world.monkeypatch.setattr(agents, "_send", noted)
     before = len(world.heard())
-    await world.child_is_done(commission_id, FOUND)
+    if not comes_up:
+        world.monkeypatch.setattr(agents, "_pay_first_request", pays_nothing)
+        await world.child_is_done(commission_id, FOUND)
+        await world.failed(commission_id)
+        world.monkeypatch.setattr(agents, "_pay_first_request", pays)
+        # (Another task agent has something for it.)
+        assert await agents.tell(commission_id, C, human=False)
+    else:
+        await world.child_is_done(commission_id, FOUND)
     await world.status(commission_id, "done")
-    as_said(world.heard()[before:], A, FOUND)
+    as_said(world.heard()[before:], A, FOUND, *([] if comes_up else [C]))
     assert sent == [("prompt", False)]
 
 

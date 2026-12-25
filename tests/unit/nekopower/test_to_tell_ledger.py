@@ -312,8 +312,43 @@ async def test_a_session_begun_anew_is_told_all_it_had_taken_and_what_waits(ledg
     assert await anew() == []
     await ledger.to_tell_settle({row.id: taken for row in await ledger.to_tell_waiting(commission.id)})
     assert await anew() == ["one", "three", "four", "five"]
+    # Those are on record as told before; what waited is not.
+    late = await ledger.to_tell_add(commission.id, "said", "seven")
+    assert [row.more.get("heard") is True for row in await ledger.to_tell_waiting(commission.id)] == [True] * 4 + [False]
+    await ledger.to_tell_settle({(await ledger.to_tell_waiting(commission.id))[0].id: taken})
+    assert (await anew())[-1] == "seven"
+    assert [(row.text, row.more.get("heard") is True) for row in await ledger.to_tell_waiting(commission.id)][-2:] == [("five", True), ("seven", False)]
+    assert late.id not in [row.id for row in await ledger.to_tell_waiting(commission.id)]
     # It is in another session by now.
     assert await anew("another") is None
+
+
+async def test_what_a_session_was_opened_with_is_not_there_once_it_was_begun_anew(ledger):
+    """Of every commission of it; and only of that session. A row from before that was counted is of the first time."""
+    one = await _commission(ledger)
+    session = one.session_id
+    two, _new = await ledger.create(lanlan_name="Lan", title="b", dispatch_text="b", source="dispatch", route="task_agent")
+    await ledger.update(two.id, session_id=session)
+
+    async def opened(commission_id: str, begun_anew: int) -> None:
+        await ledger.append_event(commission_id, "opened", {"session_id": session, **({"begun_anew": begun_anew} if begun_anew else {})})
+
+    async def there() -> tuple[bool, bool, str | None]:
+        return (
+            await ledger.opened_in(one.id, session, yet=True) is not None, await ledger.opened_in(two.id, session, yet=True) is not None,
+            await ledger.opened_last(session, yet=True),
+        )
+
+    await opened(one.id, 0)
+    assert await there() == (True, False, one.id)
+    await ledger.update_session(session, begun_anew=1)
+    assert await there() == (False, False, None)
+    # (That it was, once, is known yet.)
+    assert await ledger.opened_in(one.id, session) is not None and await ledger.opened_last(session) == one.id
+    await opened(two.id, 1)
+    assert await there() == (False, True, two.id)
+    await opened(one.id, 1)
+    assert await there() == (True, True, one.id)
 
 
 async def test_when_the_user_said_something_is_when_they_did(ledger, monkeypatch):
