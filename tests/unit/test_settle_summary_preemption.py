@@ -1221,6 +1221,8 @@ def backlog(runtime, monkeypatch, tmp_path):
     monkeypatch.setattr(signals, "MAX_AI_AWARE_WINDOW_MSGS", 5)
     monkeypatch.setattr(signals, "_run_signal_check_with_character_locale", lambda n, fn: fn(n))
     world.judge_pending = signals._judge_pending
+    # Module state too: a turn another test put off must not keep this one's start.
+    monkeypatch.setattr(extraction_backlog, "_latest_put_off", {})
     monkeypatch.setattr(signals, "_judge_pending", AsyncMock())
     monkeypatch.setattr(signals, "_organizes", lambda _: True)
     monkeypatch.setattr(review, "is_character_periodic_write_admitted", lambda _: True)
@@ -1678,7 +1680,7 @@ async def test_a_page_that_cannot_be_saved_is_not_sent_to_the_model_every_round(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unsaved", ["facts", "votes", "pending votes", "pending marks", "her own facts"])
+@pytest.mark.parametrize("unsaved", ["facts", "pending votes", "pending marks", "her own facts"])
 async def test_with_strong_memory_what_cannot_be_saved_is_not_asked_for_every_round(backlog, runtime, monkeypatch, unsaved):
     """The same full disk with strong memory on, whichever answer of the model it hits."""
     from datetime import timedelta
@@ -1704,9 +1706,6 @@ async def test_with_strong_memory_what_cannot_be_saved_is_not_asked_for_every_ro
                 raise OSError("disk full")
             return [], [], []
         w.user_pass.side_effect = answer
-    elif unsaved == "votes":
-        w.user_pass.return_value = ([], [{"source_fact_id": "f"}], ["f"])
-        commit.return_value = False
     elif unsaved in ("pending votes", "pending marks"):
         # Nobody talks: only a fact another device extracted waits to be judged.
         asked, state["turns_since"] = pending, 0
@@ -1863,7 +1862,8 @@ async def test_an_old_stretch_that_cannot_be_saved_is_not_asked_for_every_round(
     await w.kept.read_up_to(w.name, old, more=False, seen=None, own=(old - timedelta(minutes=1), old))
     w.own_pass.side_effect = OSError("disk full")
     await w.say(*[0] * 10)
-    assert w.own_pass.await_count == 1
+    # Once for the old stretch and once for the new lines, which wait by themselves.
+    assert w.own_pass.await_count == 2
     w.own_pass.reset_mock(side_effect=True)
     await w.silence(2, 3)
     assert set(w.lines(w.own_pass)) == set(range(11))
@@ -1871,18 +1871,15 @@ async def test_an_old_stretch_that_cannot_be_saved_is_not_asked_for_every_round(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unsaved", ["facts", "facts of a synced character", "votes"])
+@pytest.mark.parametrize("unsaved", ["facts", "facts of a synced character"])
 async def test_a_restart_during_the_pause_loses_no_messages(talk, runtime, monkeypatch, unsaved):
     """The disk was full, room was made, and the app was started again before the pause was over."""
     from datetime import datetime, timedelta
 
     w = talk
-    commit = AsyncMock(return_value=unsaved != "votes")
-    monkeypatch.setattr(w.signals, "_commit_fact_judgments", commit)
-    if unsaved != "votes":
-        w.user_pass.side_effect = (
-            OSError("disk full") if unsaved == "facts"
-            else w.handoff.ExtractionStorageDeferred("extraction_storage_unavailable"))
+    w.user_pass.side_effect = (
+        OSError("disk full") if unsaved == "facts"
+        else w.handoff.ExtractionStorageDeferred("extraction_storage_unavailable"))
 
     def full(*_args):
         raise OSError("disk full")
@@ -1892,7 +1889,6 @@ async def test_a_restart_during_the_pause_loses_no_messages(talk, runtime, monke
         await w.say(0)
     assert await w.unread_since() is None and w.user_pass.await_count == 1
     w.user_pass.reset_mock(side_effect=True)
-    commit.return_value = True
     # Nothing is asked for yet, but where to start is saved as soon as it can be.
     await w.silence(.7)
     w.user_pass.assert_not_awaited()
@@ -1942,6 +1938,7 @@ def test_only_an_answer_lost_to_storage_starts_a_pause():
         OSError("disk full"), OperationalError("insert", {}, Exception("disk full")),
         RuntimeError("Refusing to overwrite unreadable facts file"), TimeIndexUnavailableError("closed"),
         MaintenanceModeError("sync", operation="save", target="facts"), handoff.ExtractionStorageDeferred("full"),
+        UnicodeEncodeError("utf-8", "\ud83d", 0, 1, "surrogates not allowed"),
     ]
     others = [
         FactExtractionFailed("model"), FactEvidenceUnavailable("evidence"), handoff.ExtractionDeferred("version"),
@@ -1967,6 +1964,36 @@ def test_a_facts_file_that_cannot_be_read_is_an_unsaved_answer(tmp_path):
     with pytest.raises(RuntimeError, match="unreadable facts file") as refused:
         store.save_facts("Neko")
     assert _could_not_save(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_a_window_whose_votes_cannot_be_saved_gets_through_without_them(talk, monkeypatch):
+    """Its facts are saved. Only the file the votes go to cannot be written, for an hour of talking."""
+    w = talk
+    monkeypatch.setattr(w.signals, "_commit_fact_judgments", AsyncMock(side_effect=lambda _n, _s, batch, **_: not batch))
+
+    async def answer(*_args, judge, **_kwargs):
+        return ([], [{"source_fact_id": "f"}], ["f"]) if judge else ([], [], [])
+
+    w.user_pass.side_effect = answer
+    await w.say(0)
+    await w.silence(.5, .6, .7)
+    assert [call.kwargs["judge"] for call in w.user_pass.await_args_list] == [True, False]
+    assert await w.unread_since() is None
+    await w.say(*range(1, 60))
+    assert set(w.lines(w.user_pass)) == set(range(60))
+    assert sum(call.kwargs["judge"] for call in w.user_pass.await_args_list) <= 8
+
+
+@pytest.mark.asyncio
+async def test_an_old_stretch_the_model_cannot_read_is_not_tried_in_every_paused_round(owed):
+    from memory.facts import FactExtractionFailed
+
+    w = owed
+    w.own_pass.side_effect = FactExtractionFailed("retired_assertion_context_exceeds_budget")
+    await w.say(0)
+    await w.silence(*[.5] * 30)
+    assert w.own_pass.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -2139,6 +2166,7 @@ async def test_a_first_window_that_cannot_be_saved_does_not_slide_past_its_messa
     if unsaved == "facts":
         w.user_pass.side_effect = OSError("disk full")
     else:
+        w.user_pass.return_value = ([], [{"source_fact_id": "f"}], ["f"])
         commit.return_value = False
     await w.tick()
     # However long the pause, the next try starts where this one did.

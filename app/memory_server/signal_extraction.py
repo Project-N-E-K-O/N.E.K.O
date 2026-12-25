@@ -460,7 +460,7 @@ _monotonic = time.monotonic
 
 
 def _is_paused(state: dict, work: str) -> bool:
-    """``work`` is 'user', 'own' (path B) or 'judge'. One that cannot be saved does not hold up the others."""
+    """``work`` is 'user', 'judge', 'own' (path B) or 'owed' (B's stretch from before). None holds up the others."""
     return _monotonic() < state.get('pauses', {}).get(work, (0, 0))[1]
 
 
@@ -487,8 +487,9 @@ def _could_not_save(error: Exception) -> bool:
         return False
     if isinstance(error, ExtractionDeferred):
         return isinstance(error, ExtractionStorageDeferred)
-    # The stores raise a RuntimeError for a file they cannot read or refuse to overwrite.
-    return isinstance(error, (OSError, SQLAlchemyError, RuntimeError))
+    # The stores raise a RuntimeError for a file they cannot read or refuse to overwrite, and a
+    # ValueError for text that cannot be encoded.
+    return isinstance(error, (OSError, SQLAlchemyError, RuntimeError, ValueError))
 
 
 async def _judge_pending(name: str) -> None:
@@ -925,17 +926,17 @@ async def _run_path_b(name: str, state: dict) -> None:
     state['b_extract_failures'] = {}
 
 
-async def _read_path_b_to_the_end(name: str, state: dict, *, one_page: bool = False) -> bool:
+async def _read_path_b_to_the_end(name: str, state: dict, *, one_page: bool = False) -> Exception | None:
     """Run path B until it is level with ``last_a_msg_ts`` or stops moving (a failure keeps its cursor).
 
-    False when what it extracted could not be saved.
+    Returns the error that stopped it, if one did.
     """
     try:
         while True:
             before = state.get('last_b_check_ts')
             await _run_path_b(name, state)
             if one_page or not _path_b_is_behind(state) or state.get('last_b_check_ts') in (None, before):
-                return True
+                return None
     except Exception as e:
         # B failures must never affect A, already beyond mark_done;
         # warn only. B retries when b_tick_counter next reaches N;
@@ -944,17 +945,18 @@ async def _read_path_b_to_the_end(name: str, state: dict, *, one_page: bool = Fa
         logger.warning(
             f"[PathB] {name}: AI-aware Stage-1 失败 (skip 本轮，下次 B trigger 重试): {e}"
         )
-        return not _could_not_save(e)
+        return e
 
 
 async def _read_owed_path_b(name: str, state: dict) -> None:
     """The stretch left from before. It lies behind A already and needs nothing of A's round."""
-    if state.get('b_owed') is None or _is_paused(state, 'own'):
+    if state.get('b_owed') is None or _is_paused(state, 'owed'):
         return
     if _signal_check_state.get(name) is not state:
         return  # Another character took over the name, and this was not said to it.
-    if not await _read_path_b_to_the_end(name, state['b_owed']):
-        _pause(state, 'own')
+    if await _read_path_b_to_the_end(name, state['b_owed']) is not None:
+        # Whatever failed: nothing else limits how often this stretch is tried.
+        _pause(state, 'owed')
     if not _path_b_is_behind(state['b_owed']):
         state.pop('b_owed', None)
 
@@ -997,7 +999,8 @@ async def _run_path_b_after_a(name: str, rows: list, *, more: bool, extracted: b
         return
     if not _is_paused(state, 'own'):
         state['b_tick_counter'] = 0
-        if not await _read_path_b_to_the_end(name, state, one_page=more or not follows):
+        error = await _read_path_b_to_the_end(name, state, one_page=more or not follows)
+        if error is not None and _could_not_save(error):
             _pause(state, 'own')
     if _is_paused(state, 'own'):
         # It was B's turn and nothing is saved. Owed like a backlog, it is kept on disk and read
@@ -1163,9 +1166,8 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
             state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
 
             def _keep_unsaved_window():
-                if asked == 'judge':
-                    _pause(state, 'judge')
-                _pause(state, 'user')
+                # Only its votes failed: read once more without judging, the window gets through.
+                _pause(state, asked)
                 if _signal_check_state.get(name) is state:
                     _hold_window(name, start_time, processed_turns)
 
