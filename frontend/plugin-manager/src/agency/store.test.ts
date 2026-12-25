@@ -547,6 +547,10 @@ describe('what the user said', () => {
     it.each([
       ['who may have it now cannot be read', true, () => Promise.reject(new Error('busy'))],
       ['another one has the commission it was said to, with it or without', false, async () => list(row('a', { rev: 41 }), { ...inHand('c-q'), id: 'b' })],
+      ['it was called off with the one its familiar was merged into', true, async () => {
+        const at = inHand('c-q')
+        return { ...list({ ...at, id: 'b', commission: { ...at.commission!, status: 'cancelled' } }), cursor: 60 }
+      }],
       ['its familiar was merged into one that is at something else', true, async () => ({ ...list({ ...inHand('c-z'), id: 'b' }), cursor: 60 })],
     ])('from the queue, it is not lost where it is gone, and %s: that is said as well', async (_why, given, sessions) => {
       const word: BriefEntry = { ...brief(30, '再称一遍'), id: 'c-q:30', turn: null, commission: 'c-q', given }

@@ -470,7 +470,8 @@ export const useAgencyStore = defineStore('agency', () => {
     // Where it went may not have been pushed yet. After that, not beside it: a list from before it went would not say so.
     const listed = await loadSessions()
     if (journal.value !== at && journal.value?.session === session) return isGone(session, words)
-    const elsewhere = [...rows.values()].some((row) => row.id !== session && row.commission?.id === words[0]?.commission)
+    // Called off, a row has it still, as the last it had: nobody goes on with it.
+    const elsewhere = [...rows.values()].some((row) => row.id !== session && row.commission?.id === words[0]?.commission && row.commission?.status !== 'cancelled')
     // Whoever goes on with a commission goes on with what that was given; a word to it may have been taken back before it went.
     if (elsewhere && words.some((each) => each.given)) return false
     // One that is listed no more may have been merged into another, that has all that waited for it.
