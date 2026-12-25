@@ -432,10 +432,36 @@ test('MMD preview and its timer never write to a different host model', () => {
     assert.deepEqual(writes, ['warning','clear',1]);
 });
 
-async function stageCollectionLink() {
+for (const replaced of [false,true]) {
+    test('stale binding success dismisses only its own saving notice, replaced=' + replaced, () => {
+        const {createModelManagerStatusNotifications} = require('../../static/js/model_manager/status-notifications.js');
+        const text = {};
+        const classes = new Set();
+        const toast = {style:{}, classList:{add:c=>classes.add(c),remove:c=>classes.delete(c)}, querySelector:()=>text};
+        const document = {getElementById:id=>id==='model-manager-toast' ? toast : null};
+        const window = {document, hasUnsavedChanges:true, setTimeout(){}};
+        const controls = createModelManagerStatusNotifications({window,document});
+        const ctx = vm.createContext({...controls, window, t:key=>key, currentModelInfo:{name:'new'},
+            bindingOnly:true, modelStatus:'ok', saveContextStillCurrent:false});
+        vm.runInContext(section('const savingMessage =', 'const modelSaveResult = savingModelType'),ctx);
+        if (replaced) {
+            controls.showStatus('new preview');
+            controls.showModelManagerToast('new preview',0,'loading');
+        }
+        const seq = window._nekoModelManagerStatusSeq;
+        const code = section('if (bindingOnly) {', "} else if (savingModelType === 'pngtuber')");
+        vm.runInContext('(function(){' + code + '}})()',ctx);
+        assert.equal(classes.has('is-visible'), replaced);
+        if (replaced) assert.equal(text.textContent,'new preview');
+        assert.equal(window._nekoModelManagerStatusSeq, replaced ? seq : seq+1);
+        assert.equal(window.hasUnsavedChanges,true);
+    });
+}
+
+async function stageCollectionLink(extra = []) {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/wardrobe.js'), 'utf8');
     const group = {name:'skin',keys:['skin','alternate']};
-    const prior = JSON.stringify([{name:'B', card:'B', keys:['original']}, {name:'custom', keys:['skin']}]);
+    const prior = JSON.stringify([{name:'B', card:'B', keys:['original']}, {name:'custom', keys:['skin']}, ...extra]);
     const data = new Map([['A',JSON.stringify([group])],['B',prior]]);
     const ctx = {console:{warn(){}}, target:'A', switching:false, panel:{}, family:()=> 'live2d', groups:[group], roster:{B:{}},
         modelKey:option=>option.key, addMode:'', selected:'skin', currentChoice:()=>({key:ctx.selected, group:ctx.activeGroup}),
@@ -498,6 +524,32 @@ test('a destination conflict keeps added skins for retry without overwriting unr
     assert.deepEqual(saved.keys, ['original','other','skin','alternate','added']);
     assert.equal(saved.last,'added');
     assert.equal(data.get('A'),'[]');
+});
+
+test('retry preserves additions to other groups without reviving deleted skins', async () => {
+    const { ctx, data } = await stageCollectionLink([{name:'spare',keys:['kept','removed']}]);
+    const spare = ctx.groups.find(g=>g.name==='spare');
+    ctx.commitChoice({key:'new-skin'}, {owner:'B', family:'live2d', mode:'skin', group:spare});
+    ctx.commitChoice({key:'new-role',text:'C'}, {owner:'B', family:'live2d', mode:'manage'});
+    ctx.activeGroup = ctx.ownedGroup();
+    data.set('B',JSON.stringify([{name:'B',card:'B',keys:['other']}, {name:'spare',keys:['kept','external']}]));
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    const saved = JSON.parse(data.get('B'));
+    assert.deepEqual(saved.map(g=>g.keys), [['other','skin','alternate'],['kept','external','new-skin'],['new-role']]);
+    assert.equal(saved[2].name,'C');
+});
+
+test('retry does not steal a newly assigned skin from another group', async () => {
+    const { ctx, data, group } = await stageCollectionLink();
+    ctx.commitChoice({key:'added'}, {owner:'B', family:'live2d', mode:'skin', group:ctx.ownedGroup()});
+    const concurrent = JSON.stringify([{name:'other',keys:['added']}]);
+    data.set('B',concurrent);
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(data.get('B'),concurrent);
+    assert.deepEqual(JSON.parse(data.get('A')), [group]);
+    assert.ok(ctx.ownedGroup().keys.includes('added'));
 });
 
 test('preflight rejects source changes and retry preserves unrelated source edits', async () => {

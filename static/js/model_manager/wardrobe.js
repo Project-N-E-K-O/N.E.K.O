@@ -851,7 +851,7 @@
             // Keep the staged preview intact on failure. On retry merge only
             // explicitly transferred skins into the latest destination.
             const dest = transfer.retry ? readGroups(name, true) : groupSnapshot;
-            const entries = transfer.retry ? stageSkins(dest.entries, name, transfer.keys, choice.key) : groups;
+            const entries = transfer.retry ? retrySkins(dest.entries, transfer, choice.key) : groups;
             owned.last = choice.key;
             const before = dest.raw;
             writeGroups(dest, entries, true);
@@ -883,6 +883,46 @@
         }
     };
 
+    function retrySkins(entries, transfer, selected) {
+        // A concurrent reassignment must not be silently undone by mergeInto.
+        for (const entry of entries) {
+            if (entry.card === transfer.name) continue;
+            for (const key of entry.keys) {
+                if (!transfer.keys.includes(key)) continue;
+                const previous = transfer.originalOwners.get(key);
+                if (!previous || previous.name !== entry.name || previous.card !== entry.card) {
+                    throw new Error('Transferred skin was reassigned');
+                }
+            }
+        }
+        const merged = stageSkins(entries, transfer.name, transfer.keys, selected);
+        for (const group of groups) {
+            if (group.card) continue;
+            const initial = transfer.initialKeys.get(group);
+            const added = group.keys.filter(key => !initial?.has(key));
+            if (!added.length) continue;
+
+            // Unbound groups have no UID. A name alone is not enough to
+            // identify a group that was removed or replaced in another window.
+            const matches = merged.filter(g => !g.card && g.name === group.name);
+            const existing = matches[0];
+            if (initial && (matches.length !== 1 || !existing.keys.some(key => initial.has(key)))) {
+                throw new Error('Staged collection changed');
+            }
+            if (!initial && existing) throw new Error('New collection name already in use');
+            if (merged.some(g => g !== existing && g.keys.some(key => added.includes(key)))) {
+                throw new Error('Staged skin was reassigned');
+            }
+            if (existing) {
+                existing.keys = [...new Set([...existing.keys, ...added])];
+                if (added.includes(group.last)) existing.last = group.last;
+            } else {
+                merged.push({...group, keys:added});
+            }
+        }
+        return merged;
+    }
+
     function stageSkins(entries, name, keys, selected) {
         let owned = entries.find(group => group.card === name);
         if (!owned) {
@@ -908,10 +948,11 @@
             const destination = name === target
                 ? { ...source, entries: groups.map(group => ({ ...group, keys: [...group.keys] })) }
                 : readGroups(name, true);
+            const originalOwners = new Map(destination.entries.flatMap(g => g.keys.map(key => [key, g])));
             destination.entries = stageSkins(destination.entries, name, keys, choice.key);
             if (!await window.previewWardrobeCharacter(name, true, uid || null)) return;
             pendingTransfer = {
-                name, uid: uid || null, type: choice.type, keys, destination,
+                name, uid: uid || null, type: choice.type, keys, destination, originalOwners,
                 // A second link must never flush the first link's unconfirmed preview.
                 source: name !== target && !choice.group.card && pendingTransfer?.destination !== source
                     ? { key: source.key, raw: source.raw, owner: target, group: JSON.stringify(choice.group) } : null,
@@ -920,6 +961,7 @@
             target = name;
             loadGroups(destination);
             initGroups(catalog());
+            pendingTransfer.initialKeys = new Map(groups.map(group => [group, new Set(group.keys)]));
             activeGroup = ownedGroup();
         } catch (error) {
             groupWriteFailed(error);

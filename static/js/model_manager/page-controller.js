@@ -6899,7 +6899,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             const savingMessage = t('live2d.savingSettings', '正在保存设置...');
             showStatus(savingMessage);
-            showModelManagerToast(savingMessage, 0, 'loading');
+            const savingStatusSeq = window._nekoModelManagerStatusSeq;
+            const dismissSavingToast = showModelManagerToast(savingMessage, 0, 'loading');
 
             const modelSaveResult = savingModelType === 'live2d'
                 ? await saveModelToCharacter(previewInfo.name, previewInfo.item_id, saveTarget)
@@ -6949,6 +6950,15 @@ document.addEventListener('DOMContentLoaded', async () => {
                 settingsSnapshot: captureSettingsSnapshot()
             }) && isCurrentPreview();
             if (bindingOnly) {
+                if (modelStatus === 'ok' && !saveContextStillCurrent) {
+                    // The saved request belongs to the previous preview.
+                    dismissSavingToast?.();
+                    if (window._nekoModelManagerStatusSeq === savingStatusSeq) {
+                        const model = currentModelInfo?.name;
+                        showStatus(model ? t('live2d.currentModel', `当前模型: ${model}`, {model}) : '');
+                    }
+                    return;
+                }
                 if (modelStatus !== 'ok') {
                     const message = modelMessage || t('live2d.saveFailedGeneral', '保存失败!');
                     showStatus(message, 2000);
