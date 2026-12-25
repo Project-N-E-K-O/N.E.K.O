@@ -16116,6 +16116,33 @@ def test_recent_save_conflict_stays_on_the_bar_until_it_is_settled(mock_page: Pa
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("start", ["narrow", "dark"])
+def test_recent_memo_stays_open_when_entering_orbit(
+    mock_page: Page, running_server: str, seed_memory_file: Path, start: str,
+):
+    wide = {"width": 1280, "height": 720}
+    mock_page.set_viewport_size({"width": 1000, "height": 720} if start == "narrow" else wide)
+    if start == "dark":
+        _use_classic_layout(mock_page)
+    _open_recent_talk(mock_page, running_server, seed_memory_file)
+    switch = mock_page.locator('.recent-orbit-switch [aria-controls="memory-recent-note"]')
+    expect(switch).to_be_hidden()
+    box = _edit_memo(mock_page)
+    box.fill("还没写完的备忘录")
+
+    if start == "narrow":
+        mock_page.set_viewport_size(wide)
+    else:
+        mock_page.evaluate("document.documentElement.removeAttribute('data-theme')")
+    expect(switch).to_be_visible()
+    expect(box).to_be_visible()
+    expect(box).to_be_focused()
+    expect(box).to_have_value("还没写完的备忘录")
+    expect(mock_page.locator('[data-recent-focus="memo:done"]')).to_be_visible()
+    expect(mock_page.locator('[data-recent-focus="memo:cancel"]')).to_be_visible()
+
+
+@pytest.mark.frontend
 def test_recent_memo_folds_into_one_row_in_a_narrow_window(mock_page: Page, running_server: str, seed_memory_file: Path):
     mock_page.set_viewport_size({"width": 720, "height": 440})
     _open_recent_talk(mock_page, running_server, seed_memory_file)
@@ -16271,6 +16298,33 @@ def _pick_history_option(page: Page, control: str, label: str) -> None:
     expect(page.locator(".nk-select__menu")).to_have_count(0)
     page.locator(f"#memory-history-{control}-select").click()
     page.locator(".nk-select__option", has_text=re.compile(f"^{re.escape(label)}$")).click()
+
+
+@pytest.mark.frontend
+def test_history_date_strip_keeps_its_place_when_loading_older_days(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    # Leave a fourth page for the older-days button after the initial three pages.
+    rows = _history_days(*[(f"2026-11-{day:02d}", 14) for day in range(1, 29)])
+    _serve_history(mock_page, {"测试猫娘": rows})
+    _open_history(mock_page, running_server)
+
+    toc = mock_page.locator("#memory-history-toc")
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-11-28")
+    expect(toc.locator('.history-older[aria-busy="false"]')).to_be_visible()
+    toc.evaluate("el => el.scrollLeft = el.scrollWidth")
+    # The strip snaps to date slots, so track the day next to the button rather than exact pixels.
+    oldest = toc.locator(".history-day").last.get_attribute("data-day")
+    anchor = toc.locator(f'.history-day[data-day="{oldest}"]')
+    expect(anchor).to_be_in_viewport(ratio=0.9)
+    expect(_current_day(mock_page)).not_to_be_in_viewport()
+    toc.locator(".history-older").click()
+    expect(mock_page.locator(HISTORY_DAYS)).to_have_count(28)
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-11-28")
+    expect(anchor).to_be_in_viewport(ratio=0.9)
+    expect(_current_day(mock_page)).not_to_be_in_viewport()
 
 
 @pytest.mark.frontend

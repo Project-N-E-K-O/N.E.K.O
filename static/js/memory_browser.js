@@ -5143,6 +5143,12 @@
         }
     }
 
+    function selectRecentView(targetId) {
+        for (const button of document.querySelectorAll('.recent-orbit-switch button')) {
+            button.setAttribute('aria-pressed', String(button.getAttribute('aria-controls') === targetId));
+        }
+    }
+
     function beginMemoEdit(msg, part) {
         if (recentReloading) return;
         finishMemoEdit(true, false);
@@ -5152,6 +5158,8 @@
             before: msg ? msg.text : null,
             parts: msg ? recentMemoParts(msg.text) : { body: '', older: '' },
         };
+        // 旧布局里也同步页签，免得编辑中拉宽窗口或切到日间时把输入框藏起来。
+        selectRecentView('memory-recent-note');
         if (isRecentNarrow()) recentNoteOpen = true;
         renderRecentNote();
         focusRecentInput('memo:input');
@@ -6302,7 +6310,7 @@
                 'data-i18n': key, textContent: translate(key, label),
                 onClick: function () {
                     if (target === host && recentMemoEdit) finishMemoEdit(true, false);
-                    for (const item of tabs.children) item.setAttribute('aria-pressed', String(item === button));
+                    selectRecentView(target.id);
                 },
             });
             tabs.appendChild(button);

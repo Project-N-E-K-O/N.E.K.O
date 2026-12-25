@@ -872,6 +872,7 @@
     }
 
     function markCurrentDay(day) {
+        const previous = currentDay;
         currentDay = missedDay ? '' : day;
         let current = null;
         refs.toc.querySelectorAll('.history-day').forEach(function (node) {
@@ -880,7 +881,8 @@
             else node.removeAttribute('aria-current');
             if (on) current = node;
         });
-        if (current) revealIn(refs.toc, current);
+        // 加载更早的日期会重绘目录，阅读位置没变时保留用户翻到的地方。
+        if (current && previous !== currentDay) revealIn(refs.toc, current);
         if (activeTab === 'history') syncOrbitDay();
     }
 
