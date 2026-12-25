@@ -460,14 +460,15 @@ class _Builder:
 
     def _on_waits_no_more(self, row: Row, payload: Mapping[str, Any]) -> None:
         of = payload.get("of")
-        self.waits -= {f"{self.facts.id}:{seq}" for seq in (of if isinstance(of, list) else ())}
-        self._show_what_waits(row, True)
+        ids = {f"{self.facts.id}:{seq}" for seq in (of if isinstance(of, list) else ())}
+        self.waits -= ids
+        # (Those alone: this may be written once the commission is over, or stuck, and says nothing of the rest.)
+        self._show_as_waiting(row, ids, False)
 
-    def _show_what_waits(self, row: Row, at_it: bool) -> None:
-        """Show of what the user said what is still to be heard, and of that nothing where nobody is about to hear it (not ``at_it``)."""
+    def _show_as_waiting(self, row: Row, ids: set[str], waits: bool) -> None:
+        """Show these of what the user said as still to be heard, or not any more."""
         for entry in self.entries:
-            waits = at_it and entry["id"] in self.waits
-            if waits == ("unheard" in entry):
+            if entry["id"] not in ids or waits == ("unheard" in entry):
                 continue
             if waits:
                 entry["unheard"] = True
@@ -578,10 +579,10 @@ class _Builder:
 
     def _on_status(self, row: Row, payload: Mapping[str, Any]) -> None:
         self._stands(row, payload)
+        # Over, or stuck, nobody is about to hear it: what was not said is told by ``unsaid``. Taken up again, it is.
+        self._show_as_waiting(row, self.waits, payload.get("to") not in _ENDED)
         if payload.get("to") in ("done", "cancelled"):
             self.waits.clear()
-        # Over, or stuck, nobody is about to hear it: what was not said is told by ``unsaid``. Taken up again, it is.
-        self._show_what_waits(row, payload.get("to") not in _ENDED)
         untold = payload.get("_untold")
         unsaid = {f"{self.facts.id}:{seq}" for seq in untold} if isinstance(untold, list) else set()
         for changed in unsaid ^ self.unsaid:

@@ -97,7 +97,7 @@ from .opening import OpeningMixin
 from .scheduling import SchedulingMixin
 from .runtime_events import RuntimeEventsMixin
 from .steering import SteeringMixin
-from .untold import Untold, Word
+from .untold import Untold, Word, withdrawn
 
 # Late-binding read point for symbols that tests rebind on
 # ``nekopower.host.task_agents`` via ``monkeypatch.setattr``. Do NOT
@@ -2132,6 +2132,12 @@ class TaskAgentManager(
                 # one. What the refused text brought stays on record as on
                 # its way, which the next process puts right.
                 self._text_refused(session, event)
+            elif event.get("type") == "withdrawn" and event.get("done") is True:
+                # Its runtime gave it back, and that it was taken back is not on record: it waits
+                # for the next process, and nothing that was said after this is of it.
+                serial = _number(event.get("serial"))
+                if serial is not None:
+                    withdrawn(session, serial)
             elif event.get("type") == "taken" and number is not None:
                 given = self._text_taken(session, number)
                 self._pr_repair_prompt_taken(session, number)

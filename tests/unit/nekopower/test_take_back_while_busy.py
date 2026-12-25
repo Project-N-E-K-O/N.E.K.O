@@ -278,6 +278,24 @@ async def test_one_that_is_stopped_as_its_runtime_is_asked_gives_nothing_back(wo
     assert (await states(world, commission_id))[A] == ("void", "its commission is over") and told_in(world.heard(), A) == []
 
 
+@runtimes(BUILTIN)
+async def test_what_a_runtime_gave_back_as_the_host_shuts_down_is_not_taken_for_acted_on(world: World) -> None:
+    """Nobody put it on record as taken back any more: it waits for the next process, whatever the session reported after that."""
+    commission_id = await busy(world, A, B)
+    agents, of = world.host.task_agents, session(world)
+    agents._pump.cancel()
+    await asyncio.wait([agents._pump])
+    ids = {word.text: word.id for word in agents._untold.of(commission_id)}
+    # As the runtime said it, and nobody got to it before the host shut down.
+    for event in (
+        {"type": "withdrawn", "serial": of.given[1].serial, "done": True},
+        {"type": "report", "status": "ready", "summary": FIXED, "given": 3},
+    ):
+        agents._events.put_nowait({"session_id": of.session_id, **event})
+    agents._owe_what_is_left()
+    assert ids[A] not in agents._settles and agents._settles[ids[B]][0] == "acted"
+
+
 @runtimes(DSH, ACP)
 async def test_what_it_reported_done_before_the_rest_was_taken_back_is_how_it_ends(world: World) -> None:
     """More was waiting as it said so: a step on the way then. With that taken back it was the last of it, and the user is told once."""
@@ -437,7 +455,9 @@ async def test_what_is_taken_back_as_its_commission_goes_to_another_session_does
         taking = asyncio.ensure_future(take_back(made, commission_id, A))
         await wait_until(lambda: agents._taking_back, what="it being taken back")
         session_id = (await ledger.get(commission_id)).session_id
-        assert await agents._moved_to(commission_id, session_id, "what came of it there", out_of=session_id, tainted=False)
+        other = (await made.host.open_session("Lan", "Another"))["session_id"]
+        assert other != session_id
+        assert await agents._moved_to(commission_id, other, "what came of it there", out_of=session_id, tainted=False)
         # (Also read anew meanwhile, by the row it has now.)
         await agents._read_untold(commission_id)
         assert [word.text for word in agents._untold.of(commission_id)] == ["what came of it there", B]
@@ -449,8 +469,8 @@ async def test_what_is_taken_back_as_its_commission_goes_to_another_session_does
                 await taking
         await made.read_anew()
         made.room()
-        await made.status(commission_id, "done")
-        assert told_in(made.heard(), A, B) == ([B] if written else [A, B])
+        done = await made.status(commission_id, "done")
+        assert done.session_id == other and told_in(made.heard(other), A, B) == ([B] if written else [A, B])
     finally:
         await made.aclose()
 
