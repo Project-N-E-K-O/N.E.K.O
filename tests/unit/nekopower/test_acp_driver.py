@@ -1112,6 +1112,23 @@ async def test_a_pull_request_is_opened_only_if_what_was_added_leaves_it_wanted(
     assert [event["create_pr"] for event in driver.events.of("report")] == [False, again]
 
 
+async def test_a_report_knows_of_no_text_that_waits_behind_its_turn(tmp_path: Path, agent) -> None:
+    """Allowed no more, it hands over what it has, and is given nothing else: what waits it never saw."""
+    driver = agent(HostCallbacks(report=_reporting()[1]))
+    await driver.started(make_spec(tmp_path))
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", f"!until {gate}\n!host report " + json.dumps({"status": "ready", "summary": "drew it"}))
+    await _with_the_agent(driver)
+    await driver.runtime.steer("s1", "make it blue")
+    driver.runtime._sessions["s1"].winding_up = True
+    gate.touch()
+    async with asyncio.timeout(20):
+        while not driver.events.of("report"):
+            await asyncio.sleep(0.01)
+    (report,) = driver.events.of("report")
+    assert (report["status"], report["given"]) == ("ready", 1)
+
+
 _DREW = "drew it\non paper"
 
 

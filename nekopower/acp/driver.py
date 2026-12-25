@@ -1062,8 +1062,8 @@ class AcpRuntime:
                 artifacts=payload.get("artifacts"),
                 create_pr=payload.get("create_pr") is True,
                 done_so_far=payload.get("done_so_far") is True,
-                # (Where something else waits for its turn it is not told as done, above.)
-                given=session.given,
+                # (Not of what waits for its turn yet. Where that is to come, it is not told as done, above.)
+                given=min((text.number for text in session.queue if isinstance(text, _Given)), default=session.given + 1) - 1,
             ),
         )
 

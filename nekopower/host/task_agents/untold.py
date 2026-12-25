@@ -345,7 +345,10 @@ def what_became_of(session: Any, event: dict[str, Any]) -> Became:
             # (And the first with it: it is at no later one without that.)
             became.taken = words(*sorted({1, number}))
     elif kind in _ACTS:
-        became.acted = words(1)
+        # (And with a report that it is done, all it knew of as it said so (``given``): it answers the turn that brought
+        # them only after that. One that says anything else may know of what it did not come to.)
+        knew = _whole(event.get("given")) if kind == "report" and event.get("status") == "ready" else None
+        became.acted = words(*range(1, max(1, knew or 1) + 1))
     elif kind == "ended":
         if event.get("reason") in ("error", "aborted"):
             still_open, acted = named("open_inputs"), named("worked_on")

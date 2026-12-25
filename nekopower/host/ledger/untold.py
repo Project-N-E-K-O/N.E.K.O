@@ -232,14 +232,16 @@ class UntoldMixin:
             ).fetchone()
             if row is None:
                 return False
-            self._settle_to_tell(conn, "id = ?", (row["id"],), state="void", reason="the user took it back", now=self._clock())
             taken = conn.execute(
                 "UPDATE events SET type = 'taken_back' WHERE commission_id = ? AND seq = ? AND type = 'told'",
                 (commission_id, seq),
             ).rowcount
-            if taken:
-                self._event(conn, commission_id, "taken_back", {"of": seq})
-            return bool(taken)
+            if not taken:
+                # (No such sentence of theirs: nothing is written.)
+                return False
+            self._settle_to_tell(conn, "id = ?", (row["id"],), state="void", reason="the user took it back", now=self._clock())
+            self._event(conn, commission_id, "taken_back", {"of": seq})
+            return True
 
         return await self.run(work)
 

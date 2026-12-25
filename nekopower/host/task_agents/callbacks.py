@@ -1320,12 +1320,14 @@ class CallbacksMixin:
         """
         commission_id = self._held_by.get(session_id)
         session, tree_id = self._sessions.get(commission_id), self._tree_of.get(commission_id)
-        if session is None or not session.pr_repository or tree_id is None:
+        if session is None or tree_id is None or asked and not session.pr_repository:
+            # (That one is not wanted any more is noted also where this session was never offered any: it went on
+            # after its worktree could go by none.)
             return
         try:
             row = await self._ledger.get_tree(tree_id)
-            if row is None or row.pr_url or not (row.pr_optional or row.pr_asked or not row.pr_repository):
-                # Gone by one already, or to, as its project or the user has it.
+            if row is None or row.commission_id not in (None, commission_id) or row.pr_url or not (row.pr_optional or row.pr_asked or not row.pr_repository):
+                # Another's (of the one that started this task agent), or gone by one already, or to, as its project has it.
                 return
             # (One that can go by none any more is noted to have asked all the same: the user is told, ``_no_pr_any_more``.)
             await self._ledger.update_tree(tree_id, pr_optional=int(bool(row.pr_repository) and not asked), pr_asked=int(asked))

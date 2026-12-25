@@ -1939,6 +1939,43 @@ async def test_what_a_worktree_holds_goes_the_way_its_task_agent_last_asked_for(
         await agents.land_tree(tree.id)
 
 
+@pytest.mark.parametrize("gone", ["its-session", "the-host"])
+async def test_that_a_pull_request_was_asked_for_outlasts_whom_it_was_said_to(hosts, tmp_path, monkeypatch, gone: str):
+    """It goes on in another session, or under the next host, and ends with nothing reported: left for the user, not merged."""
+    target, held = "github.com/example/project", asyncio.Event()
+
+    async def waits() -> None:
+        await held.wait()
+
+    host, trees, workdir, _one, two, members = await _two_members(
+        hosts, tmp_path, [_write("links.txt", "repaired"), [waits, say("never said"), finish()]],
+    )
+    agents, cid = host.task_agents, two.commission_id
+    await wait_until(lambda: len(members["broken links"].requests) >= 2, what="it being at its next request")
+    session = agents._sessions[cid]
+    session.pr_repository = target
+    await host.ledger.update_tree(agents._tree_of[cid], pr_repository=target, pr_remote="origin", pr_base_branch="main", pr_optional=1)
+    # What it reported so was kept back, as more was to be said to it.
+    await agents._note_pr_asked(session.session_id, True)
+    await agents._reported_too_soon(session, {"status": "ready", "summary": "links repaired"})
+    if gone == "the-host":
+        await host.shutdown()
+        host, _others = _host(hosts, tmp_path, ScriptedLLM([[say("tidied"), finish()]]))
+        host.task_agents.worktrees = host.task_agents.families._worktrees = trees
+        await host.ledger.open()
+        assert (await host.ledger.get(cid)).status == "failed"
+    else:
+        members["broken links"].turns[:] = [[say("tidied"), finish()]]
+        await agents.interrupt(cid, "its runtime is started again")
+        await wait_until(lambda: cid not in agents._sessions, what="its session being gone")
+        host.release.set()
+    assert await host.tell(cid, "go on")
+    await wait_status(host, cid, "blocked")
+    (tree,) = await host.ledger.trees()
+    assert trees.merged == [] and not (workdir / "links.txt").exists()
+    assert (tree.state, tree.reason, tree.pr_target()["repository"]) == ("held", "pr_approval", target)
+
+
 @pytest.mark.parametrize(("opened", "goes_on"), [(True, "opened"), (False, "merged"), (False, "opened")])
 async def test_a_pull_request_the_user_opens_where_none_was_asked_for_is_their_own(hosts, tmp_path, monkeypatch, opened, goes_on):
     """By what they filled in; and where it cannot be opened, all they could do before they can do yet."""
@@ -1985,6 +2022,8 @@ async def test_a_pull_request_the_user_opens_where_none_was_asked_for_is_their_o
     (("there", 0, 0), True, ("there", 0, 0)), (("there", 0, 0), False, ("there", 0, 0)),
     # One that can go by none any more: that it was asked for is noted, for the user to be told.
     (("", 0, 0), True, ("", 0, 1)), (("", 0, 0), False, ("", 0, 0)), (("", 0, 1), False, ("", 0, 0)),
+    # That it is not wanted after all is noted also by a session that was offered none, going on after that.
+    (("", 0, 1), None, ("", 0, 0)), (("", 0, 0), None, ("", 0, 0)),
 ])
 async def test_what_a_report_says_of_a_pull_request_changes_only_what_a_report_may(hosts, tmp_path, stands, asked, then):
     host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
@@ -1993,9 +2032,9 @@ async def test_what_a_report_says_of_a_pull_request_changes_only_what_a_report_m
         id="t1", project_dir="p", path="w", workdir="w", pr_repository=stands[0], pr_optional=stands[1], pr_asked=stands[2],
     )
     agents._held_by["s1"], agents._tree_of["c1"] = "c1", row.id
-    agents._sessions["c1"] = types.SimpleNamespace(pr_repository="there")
+    agents._sessions["c1"] = types.SimpleNamespace(pr_repository="there" if asked is not None else "")
     try:
-        await agents._note_pr_asked("s1", asked)
+        await agents._note_pr_asked("s1", bool(asked))
     finally:
         agents._sessions.pop("c1"), agents._held_by.pop("s1"), agents._tree_of.pop("c1")
     row = await ledger.get_tree("t1")

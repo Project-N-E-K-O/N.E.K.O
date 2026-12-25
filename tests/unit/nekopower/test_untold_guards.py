@@ -469,6 +469,39 @@ async def test_what_the_user_takes_back_before_it_began_is_not_said_but_is_where
     assert told_in(world.heard(), A, B, C) == ([C] if written else [C, B])
 
 
+@runtimes(BUILTIN, DSH, ACP)
+async def test_what_it_was_at_as_it_reported_done_is_not_shown_as_not_told(world: World) -> None:
+    """An agent of a kind of its own says that it has a text only once it answered the turn, which is after it reported in it."""
+    world.script(held(), Turn("reports", says=FIXED))
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    await add(world, commission_id, A)
+    world.let_go()
+    await world.status(commission_id, "done")
+    as_said(world.heard(), A)
+    assert await world.unsaid(commission_id) == []
+    assert [state for (state,) in await _rows(world, commission_id, "state")] in (["taken"], ["acted"])
+
+
+@runtimes(BUILTIN)
+async def test_what_it_reports_once_its_commission_failed_waits_for_that_to_go_on(world: World) -> None:
+    """The next host says of what failed as the last one was shut down that it was not finished; this failed of something else."""
+    world.script(held())
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    session = world.host.task_agents._sessions[commission_id]
+    await world.host.task_agents.interrupt(commission_id, "its runtime is started again")
+    await world.host.task_agents._reported_too_soon(session, {"status": "ready", "summary": FIXED})
+    await world.released()
+    before = len(await outbox(world.host, "task_result"))
+    await world.went_away(cleanly=True)
+    await world.open()
+    assert len(await outbox(world.host, "task_result")) == before
+    await world.goes_on(commission_id)
+    told = [row.payload["text"] for row in await outbox(world.host, "task_result")]
+    assert [FIXED in text for text in told] == [False] * before + [True]
+
+
 # Each way a run ends after a report the host kept back (design 02, 10.1): all of that is told with how the commission ends.
 
 
@@ -498,7 +531,21 @@ async def test_what_it_reported_done_is_told_with_its_end_in_another_session(wor
         await world.went_away(cleanly=True)
         await world.open()
         assert len(await outbox(world.host, "task_result")) == 1
-        await world.goes_on(commission_id)
+        if goes == "the-host-gone":
+            await world.goes_on(commission_id)
+        else:
+            # It reports once more with more to be said to it: that is told, and not what was.
+            world.script(held())
+            assert await world.host.tell(commission_id, "go on")
+            await wait_until(lambda: any(each.ready for each in world.host.task_agents._sessions.values()), what="it going on")
+            await world.host.task_agents._reported_too_soon(
+                world.host.task_agents._sessions[commission_id], {"status": "ready", "summary": BLUE},
+            )
+            world.let_go()
+            await world.status(commission_id, "done")
+            (last,) = [row.payload["text"] for row in (await outbox(world.host, "task_result"))[1:]]
+            assert told_in([last], FIXED, BLUE) == [BLUE]
+            assert BLUE in (await world.host.ledger.get_commission_archive(commission_id)).full_result
     await world.status(commission_id, "done")
     (row,) = [row for row in await outbox(world.host, "task_result") if FIXED in row.payload["text"]]
     assert row.payload["text"].startswith(FIXED) and row.payload["delivery_mode"] == "passive" and shown == ["footer.png"]

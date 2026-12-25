@@ -46,7 +46,7 @@ from nekopower.host.ledger import (
 )
 from nekopower.host.reports import CHANNEL_TASK_AGENT
 from nekopower.host.runtimes import ACCOUNT_REFUSALS, RuntimeUnavailable, Said
-from nekopower.runtime.reported import after, kept_of, together, within
+from nekopower.runtime.reported import after, kept_of, together, whole_of, within
 from nekopower.runtime_drivers import AccountRefused, accounts_of
 from .types import (
     logger,
@@ -1136,7 +1136,7 @@ class RuntimeEventsMixin:
                 # What it wrote since it was told to write down what it found
                 # came in pieces as it was streamed: joined as it came.
                 found = "".join(session.findings).strip()
-                text = after(self._reported.get(session.commission_id), text)["text"]
+                text = after(whole_of(self._reported.get(session.commission_id)), text)["text"]
                 await self._hand_back_or_later(session, said=f"{found}\n{text}".strip() if found else text)
             return
         raw_artifacts = event.get("artifacts")
@@ -2445,11 +2445,11 @@ class RuntimeEventsMixin:
         while True:
             kept, before = self._reported_before(commission), ""
             if kept is not None and target != "cancelled":
-                told, before = after(kept, said, artifacts=files, delivery=wished), after(kept, "")["text"]
-                values["result_summary"] = self._summary(said, before)
-                if kept.get("told") is True:
-                    # (With the notice that the host had gone, as it started again: kept with the commission, and not said twice.)
-                    before = ""
+                # (All of it is kept with the commission. Not said twice: what was said with the notice that the host
+                # had gone, as it started again.)
+                whole, before = whole_of(kept), after(kept, "")["text"]
+                told = after(whole, said, artifacts=files, delivery=wished)
+                values["result_summary"] = self._summary(said, after(whole, "")["text"])
                 text, report_artifacts = told["text"], told["artifacts"]
                 if target == "done":
                     # (Not one that is stuck: that it be told quietly was wished for work that was done.)

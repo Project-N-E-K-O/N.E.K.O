@@ -308,7 +308,8 @@ class TaskAgentManager(
         # What the user is taking back this moment, by its row (``take_back``): not read back in from the ledger meanwhile.
         self._taking_back: set[int] = set()
         # What a commission's task agent reported done while more was to be said to it, and nobody was told yet, as
-        # the ledger has it (``commissions.reported``): told with how the commission ends (``_end``).
+        # the ledger has it (``commissions.reported``): told with how the commission ends (``_end``). (Of one that was
+        # started by this process: that reads it in, ``_reported_before``. Of any other only the ledger has it.)
         self._reported: dict[str, dict[str, Any]] = {}
         # How many results of task agents it started a commission is still to be told that could not be put on record yet.
         self._results_to_come: Counter[str] = Counter()

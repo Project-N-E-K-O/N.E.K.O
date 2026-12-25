@@ -37,7 +37,7 @@ from typing import Any, TypeVar
 
 from nekopower.host import ledger as _ledger_facade
 from nekopower.host.inbound_state import INBOUND_STATE_COLUMNS, INBOUND_STATE_INDEXES
-from nekopower.runtime.reported import after, kept_of, told_by_now
+from nekopower.runtime.reported import after, kept_of, told_by_now, whole_of
 
 logger = logging.getLogger("nekopower.host.ledger")
 
@@ -248,6 +248,8 @@ COMMISSION_OVER_REASON = "its commission is over"
 
 # Why a commission left unfinished by an earlier host process failed.
 HOST_ENDED_REASON = "the host process ended before this finished"
+# And as one was shut down, which it did itself.
+HOST_SHUT_DOWN_REASON = "the host was shut down"
 
 # (5: the notes sessions write to one another and what a session asked to be
 # woken for have tables of their own, and a commission may rest. 7: a session
@@ -2465,13 +2467,15 @@ class SchemaLifecycleMixin:
                 kept = kept_of(commission.reported)
                 if kept is not None:
                     # Said by that, as far as there is room; whole, it is kept as what came of the commission.
-                    if whole := after(kept, "")["text"]:
+                    if whole := after(whole_of(kept), "")["text"]:
                         self._save_archive_full_result_conn(conn, commission.id, full_result=whole)
                     self._write(conn, commission.id, {"reported": told_by_now(kept)})
 
-            for item in map(_commission, conn.execute("SELECT * FROM commissions WHERE status = 'failed' AND reported <> ''").fetchall()):
+            for item in map(_commission, conn.execute(
+                "SELECT * FROM commissions WHERE status = 'failed' AND status_reason = ? AND reported <> ''", (HOST_SHUT_DOWN_REASON,)
+            ).fetchall()):
                 kept = kept_of(item.reported) if item is not None else None
-                if kept is not None and kept.get("told") is not True and after(kept, "")["text"]:
+                if after(kept, "")["text"]:
                     told(item)
             for row in rows:
                 moved = self._transition(conn, row["id"], "failed", HOST_ENDED_REASON, {})

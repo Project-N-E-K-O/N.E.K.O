@@ -38,7 +38,7 @@ from nekopower.host.ledger import (
 )
 from nekopower.host.paths import ACP_SESSION_NAME, DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision
-from nekopower.runtime.reported import after
+from nekopower.runtime.reported import after, whole_of
 from .types import (
     _NOT_HANDED_OVER,
     logger,
@@ -444,7 +444,7 @@ class MessagingMixin:
             # (After what it reported before that and nobody was told, as the user is.)
             landing, kept = self._dones.get(commission_id), self._reported.get(commission_id)
             if landing is not None:
-                before = after(kept, "")["text"]
+                before = after(whole_of(kept), "")["text"]
                 # (Or it reported once more since, which takes the place of what is being landed: ``_run_over_in_tree``.)
                 said = self._summary(landing.text, before) if kept is landing.reported else self._summary(before)
 

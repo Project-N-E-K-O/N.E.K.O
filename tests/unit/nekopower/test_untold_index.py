@@ -20,6 +20,7 @@ import ast
 import dataclasses
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, get_args
 
 import pytest
@@ -186,6 +187,34 @@ def test_both_what_was_done_before_and_how_it_ended_have_their_room(text: str, b
         assert told == truncate_to_tokens(text, 60)
     if text and before:
         assert told.index(before.split()[0]) < told.index(text.split()[0])
+
+
+@pytest.mark.parametrize(("status", "given", "acted"), [
+    ("ready", 2, 2), ("ready", None, 1), ("ready", 0, 1), ("ready", 9, 3),
+    # It may know of what it did not come to.
+    ("progress", 2, 1), ("blocked", 2, 1), ("failed", 2, 1), ("waiting", 2, 1),
+])
+def test_only_a_report_that_all_is_done_says_so_of_all_it_knew_of(status: str, given: int | None, acted: int):
+    words = [Word("c1", "said", f"text {number}", (number, 0), id=number) for number in range(1, 4)]
+    session = SimpleNamespace(given=[Given(number, words=(word,)) for number, word in enumerate(words, 1)], handed=[], handing_over=None)
+    event = {"type": "report", "status": status, **({} if given is None else {"given": given})}
+    assert what_became_of(session, event).acted == words[:acted]
+
+
+def test_what_the_user_was_told_of_already_is_kept_and_not_told_again_whatever_is_reported_after():
+    from nekopower.runtime.reported import after, kept_of, together, told_by_now, whole_of
+
+    first = {"status": "ready", "summary": "drew it", "details": "on paper", "delivery": "passive", "artifacts": ["a.png"]}
+    kept = kept_of(told_by_now(first))
+    assert after(kept, "")["text"] == "" and after(whole_of(kept), "") == {"text": "drew it\non paper", "artifacts": ["a.png"], "delivery": "passive"}
+    more = together(kept, {"status": "ready", "summary": "and in blue", "artifacts": ["b.png"]})
+    assert after(more, "")["text"] == "and in blue"
+    assert after(whole_of(more), "it is done") == {
+        "text": "drew it\n\nand in blue\non paper\n\nit is done", "artifacts": ["a.png", "b.png"], "delivery": "passive",
+    }
+    # And once more, that told as well.
+    again = kept_of(told_by_now(more))
+    assert after(again, "")["text"] == "" and after(whole_of(again), "")["artifacts"] == ["a.png", "b.png"]
 
 
 def _calls(*names: str) -> set[tuple[str, str, str]]:

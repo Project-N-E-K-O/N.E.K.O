@@ -49,6 +49,8 @@ def together(before: dict[str, Any] | None, now: dict[str, Any]) -> dict[str, An
         "details": joined("details"),
         "delivery": now.get("delivery") or (before.get("delivery") if now.get("status") == "ready" else None),
         "artifacts": list(dict.fromkeys([*(before.get("artifacts") or ()), *(now.get("artifacts") or ())])) or None,
+        # (What the user was told of already stays apart from what they are yet to be, ``told_by_now``.)
+        **({"told": before["told"]} if before.get("told") else {}),
     }
 
 
@@ -92,5 +94,17 @@ def kept_of(noted: str | None) -> dict[str, Any] | None:
 
 
 def told_by_now(kept: dict[str, Any]) -> str:
-    """Return a report as it is put on record once the user was told its words, though the work goes on maybe: with how it ends, its files are shown, and it is kept with what came of it."""
-    return json.dumps({**kept, "told": True}, ensure_ascii=False)
+    """Return a report as it is put on record once the user was told its words, though the work goes on maybe.
+
+    Apart (``told``) from what is reported after that, which they are told
+    alone. All of it is kept with what comes of the work, and its files are
+    shown then (``whole_of``).
+    """
+    return json.dumps({"status": kept.get("status"), "told": whole_of(kept)}, ensure_ascii=False)
+
+
+def whole_of(kept: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return all of what is kept of what was reported, with what the user was told of it already (``told_by_now``)."""
+    if kept is None or not isinstance(kept.get("told"), dict):
+        return kept
+    return together(kept["told"], {name: value for name, value in kept.items() if name != "told"})

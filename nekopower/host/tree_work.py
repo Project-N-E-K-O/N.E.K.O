@@ -72,6 +72,7 @@ from nekopower.host.ledger import (
 )
 from nekopower.host.paths import is_stray_scope, same_directory
 from nekopower.host.permissions import OPEN_SESSION
+from nekopower.runtime.reported import whole_of
 
 if TYPE_CHECKING:
     from nekopower.host.space import ProjectPRDelivery
@@ -1667,7 +1668,7 @@ class TreeWork:
         done = _Done(
             text=text,
             reason=reason,
-            delivery=delivery or (kept or {}).get("delivery"),
+            delivery=delivery or (whole_of(kept) or {}).get("delivery"),
             sent=session.sent,
             artifacts=tuple(artifacts or ()),
             pr_repository=pr_repository,
@@ -1718,7 +1719,7 @@ class TreeWork:
             done = _Done(
                 text=last_words if told_since else done.text,
                 reason=done.reason,
-                delivery=event.get("delivery") or (kept or {}).get("delivery") or done.delivery,
+                delivery=event.get("delivery") or (whole_of(kept) or {}).get("delivery") or done.delivery,
                 sent=session.sent,
                 artifacts=handed_over or (() if told_since else done.artifacts),
                 # (Not that a pull request was asked for: that is on record with the worktree, by the last report there

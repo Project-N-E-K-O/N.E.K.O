@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from nekopower.host import call_audit
-from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Ledger
+from nekopower.host.ledger import ACTIVE_STATUSES, HOST_SHUT_DOWN_REASON, Commission, Ledger
 from nekopower.host.paths import ACP_SESSION_NAME, DSH_SESSION_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS
 from nekopower.runtime_drivers import BUILTIN_CAPABILITIES, legacy_transcript_reason, recorded_capabilities
@@ -86,7 +86,7 @@ _REACHED = "nekopower/reached"
 # What is to be done at that point, by whoever handles the events.
 _THEN = "nekopower/then"
 _CAUGHT_UP_SECONDS = 10.0
-_SHUT_DOWN_REASON = "the host was shut down"
+_SHUT_DOWN_REASON = HOST_SHUT_DOWN_REASON
 # She reads them when she asks how the commission went: they name no period,
 # price or plan (``TASK_AGENT_FAILED_WHY``). The first is before a task agent
 # was ever at work on the commission, the second once one was (in this run,
