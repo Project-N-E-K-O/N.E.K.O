@@ -16,6 +16,7 @@
               <LineNote v-else :entry="piece.entry" :under="view.pieces[index - 1]?.kind === 'process'" />
             </template>
           <p v-if="writing" class="turn__writing"><i class="nk-star" /><span>{{ t('turn.writing') }}</span></p>
+          <p v-else-if="view.retrying" class="turn__writing turn__retrying" role="status" data-testid="turn-retrying"><i class="nk-star" /><span>{{ t('turn.retrying', { kind: kindOf(row.runtime).full ?? t('kind.house') }) }}</span></p>
           <!-- What came of it: once it is over, or stopped at something. While it goes on the steps say it. -->
           <TurnTail v-if="view.end !== null" :view="view" :row="row" :latest="latest" />
         </template>
@@ -44,6 +45,7 @@ import { isBetween } from '../journal/journal'
 import type { TurnHold } from '../journal/journal'
 import { countedOfOutline } from '../journal/turns'
 import type { BriefEntry, CompactedEntry, NoticeEntry, SessionRow } from '../journal/types'
+import { kindOf } from '../kinds'
 import { useNow } from '../useNow'
 import { useWords } from '../words'
 
@@ -82,6 +84,9 @@ function fromWords(brief: BriefEntry): string {
 .turn__aside, .turn__again { margin-left: -44px; }
 .turn__writing { display: inline-flex; align-items: center; gap: 8px; margin: 0; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-3); }
 .turn__writing .nk-star { width: 10px; height: 10px; color: var(--nk-primary); }
+/* Not what it does every day: it stands out from the steps, and is one line still. */
+.turn__retrying { color: var(--nk-warn); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.turn__retrying .nk-star { color: inherit; }
 .turn__wait { display: grid; row-gap: 10px; padding: 6px 0; }
 .turn__wait i { height: 10px; border-radius: 5px; background: var(--nk-groove); opacity: .5; }
 .turn__wait i:last-child { width: 62%; }

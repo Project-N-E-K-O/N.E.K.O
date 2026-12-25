@@ -139,13 +139,14 @@ SHELVED: tuple[str, ...] = ("", "idle", "dismissed")
 AGENT_EVENT_KINDS: tuple[str, ...] = ("duty_changed", "dismissed", "recalled", "model_set", "merged", "level_up", "renamed")
 # Rows of ``events`` that only the journal of a session reads (``nekopower.host.journal``):
 # where a turn and a reply begin, a thought, a question as it is put, a runtime's plan and
-# notices, and that a session changed; and one that is asked for by name: how much work the
+# notices, that it cannot reach its service and tries again (``retrying``), and that a session
+# changed; and one that is asked for by name: how much work the
 # commission took so far (``work``), as a runtime tells that says nothing of its requests.
 # Whatever else reads the events of a commission reads them without these (``Ledger.events``,
 # ``_read_latest_tool_calls_conn``), and is handed what it was handed before they were written.
 JOURNAL_ONLY_EVENT_TYPES: tuple[str, ...] = (
     "turn_start", "reply_start", "thinking", "thinking_end", "asked", "plan", "notice", "session_changed",
-    "moved_to_session", "work",
+    "moved_to_session", "work", "retrying",
 )
 # What only the journal reads of a row others read as well (of a call: what it was on, how its output
 # ends, what of it is kept whole, how much came before a piece). Left out by ``Ledger.events`` likewise.

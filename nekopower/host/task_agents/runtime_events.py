@@ -158,6 +158,13 @@ class RuntimeEventsMixin:
             logger.warning("a row of the journal (%s) could not be written", kind, exc_info=True)
             return None
 
+    async def _begin_turn(self, session: _Session) -> None:
+        """Begin a turn of the journal, where none is under way."""
+        if session.turn_id is None:
+            begun = await self._journal_row(session, "turn_start", {})
+            if begun is not None:
+                session.turn_id = f"{session.commission_id}/{begun}"
+
     def _journal_delta(self, session: _Session, entry: str, kind: str, offset: int, text: str) -> None:
         """Tell whoever shows the journal a piece of text as it is said; it is on record once its row is."""
         hub = self.journal_hub
@@ -461,6 +468,14 @@ class RuntimeEventsMixin:
             except Exception:  # noqa: BLE001 - what was told before stands; what comes next is acted on all the same
                 logger.warning("what a runtime told of commission %s (%s) could not be put down", session.commission_id, kind, exc_info=True)
             return
+        if kind == "retrying":
+            # For a page alone. It is no sign either that the run is at work or took what it was sent; but it is
+            # under way, and what was begun is over: whatever comes next has a row of its own after this one.
+            await self._end_thought(session)
+            await self._flush(session)
+            await self._begin_turn(session)
+            await self._journal_row(session, "retrying", {})
+            return
         if kind in ("text", "thinking", "tool_start", "usage", "ended", "error") and not (
             kind == "error" and event.get("command") == "start" and session.refused_runtime
         ):
@@ -607,12 +622,10 @@ class RuntimeEventsMixin:
         if kind in _ENDS_A_THOUGHT and kind != "thinking":
             # The session puts out something else: the thought it was having is over.
             await self._end_thought(session)
-        if working and session.turn_id is None and not event.get("ephemeral"):
+        if working and not event.get("ephemeral"):
             # The first sign of a run at work: a turn of the journal begins (before its opening is noted).
             # Not what a side question used (``ask_ephemeral``): that is no run of its work.
-            begun = await self._journal_row(session, "turn_start", {})
-            if begun is not None:
-                session.turn_id = f"{session.commission_id}/{begun}"
+            await self._begin_turn(session)
         if at_work:
             if kind in ("tool_start", "tool_update", "tool_end", "report", "ended"):
                 session.carried = []
