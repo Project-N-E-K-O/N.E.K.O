@@ -157,9 +157,13 @@ async def test_what_was_handed_over_with_each_end_can_be_had_as_long_as_its_file
     page = (await host.journal.page(sid, before=None, limit=80))["entries"]
     shown = [item for entry in page if entry["type"] == "report" for item in entry["artifacts"]]
     assert [item["name"] for item in shown] == ["map.png", "chart.png"]
-    for item in shown:
-        found = await host.commission_artifact_content(commission.id, item["id"])
-        assert found is not None and (found[0], found[1], found[2]) == (drawn[item["name"]], "image/png", item["name"]), item["name"]
+    # Also once it was given to another session.
+    other = await host.ledger.get_session((await host.open_session("Lan", "Packing"))["session_id"])
+    for _ in range(2):
+        for item in shown:
+            found = await host.commission_artifact_content(commission.id, item["id"])
+            assert found is not None and (found[0], found[1], found[2]) == (drawn[item["name"]], "image/png", item["name"]), item["name"]
+        await host.ledger.update(commission.id, session_id=other.id, session_dir=str(host.task_agents.session_dir_of(other)))
     # What it handed over, asked for as such, is the last of it; and what never was is not made up.
     assert [item["name"] for item in (await host.commission_artifacts(commission.id))["items"]] == ["chart.png"]
     assert await host.commission_artifact_content(commission.id, "a0-0000000000000000") is None

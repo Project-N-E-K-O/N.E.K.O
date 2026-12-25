@@ -522,8 +522,11 @@ describe('what the user said', () => {
       expect(store.drafts.a).toBeUndefined()
       // Not stopped, and not even down as that: it goes on.
       const kept = { response: { status: 500, data: { detail: { code: 'stop_unclosed', status: 'queued' } } } }
+      vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 0 }).mockClear()
       vi.mocked(takeBackCommission).mockRejectedValueOnce(kept)
       await expect(store.takeBackWaiting('a', given)).rejects.toBe(kept)
+      // The host has said so: that is not looked up.
+      expect(getOutline).not.toHaveBeenCalled()
       expect(store.drafts.a).toBeUndefined()
       // Gone from here because another familiar has it now.
       vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 50 })

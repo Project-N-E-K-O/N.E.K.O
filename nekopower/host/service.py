@@ -1883,6 +1883,29 @@ class NekoPowerHost:
                 logger.debug("commission %s: skipping derived artifact roots due to invalid path segments", commission.id)
         return roots
 
+    async def _commission_artifact_roots(self, commission: Commission) -> list[Path]:
+        """``_commission_artifact_roots_sync``, with where the sessions it was with before put what they hand over."""
+
+        def before(conn: Any) -> list[str]:
+            return [str(was) for (was,) in conn.execute(
+                "SELECT DISTINCT json_extract(payload, '$.from') FROM events WHERE commission_id = ? "
+                "AND type = 'moved_to_session' AND json_valid(payload)", (commission.id,),
+            )]
+
+        session = await self.ledger.get_session(commission.session_id) if commission.session_id else None
+        earlier = [await self.ledger.get_session(was) for was in await self.ledger.run(before)]
+
+        def work() -> list[Path]:
+            roots = self._commission_artifact_roots_sync(commission, session)
+            for kept in earlier:
+                # One whose directory cannot be told has none to read from.
+                with contextlib.suppress(OSError, ValueError):
+                    if kept is not None:
+                        roots.append(Path(self.task_agents.session_dir_of(kept)) / "outputs")
+            return roots
+
+        return await asyncio.to_thread(work)
+
     @staticmethod
     def _artifact_id_for(index: int, entry: dict[str, Any]) -> str:
         """``media_artifacts.artifact_id``."""
@@ -2138,8 +2161,7 @@ class NekoPowerHost:
         entries = await self._commission_artifact_entries(commission_id, archive)
         if not entries:
             return {"items": []}
-        session = await self.ledger.get_session(commission.session_id) if commission.session_id else None
-        allowed_roots = await asyncio.to_thread(self._commission_artifact_roots_sync, commission, session)
+        allowed_roots = await self._commission_artifact_roots(commission)
         items: list[dict[str, Any]] = []
         for idx, entry in enumerate(entries):
             artifact_id = self._artifact_id_for(idx, entry)
@@ -2184,8 +2206,7 @@ class NekoPowerHost:
             matched = await self._handed_over_before(commission_id, artifact_id)
         if matched is None:
             return None
-        session = await self.ledger.get_session(commission.session_id) if commission.session_id else None
-        allowed_roots = await asyncio.to_thread(self._commission_artifact_roots_sync, commission, session)
+        allowed_roots = await self._commission_artifact_roots(commission)
         loaded = await aread_validated_media_artifact(matched, allowed_roots=allowed_roots)
         if loaded is None:
             return None

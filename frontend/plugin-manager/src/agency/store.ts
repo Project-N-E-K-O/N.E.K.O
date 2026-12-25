@@ -438,10 +438,11 @@ export const useAgencyStore = defineStore('agency', () => {
       // Over before that came, it was done: there is nothing to say again.
       if (stopped !== false) back()
     } catch (failure) {
-      // Down as stopped, though something of it is still to be closed: nobody goes on with it. Where not even that was written, it goes on.
-      if (consoleErrorCode(failure) === 'stop_unclosed' && standsAs(failure) === 'cancelled') back()
+      if (consoleErrorCode(failure) === 'stop_unclosed') {
+        // Down as stopped, though something of it is still to be closed: nobody goes on with it. Where not even that was written, it goes on.
+        if (standsAs(failure) === 'cancelled') back()
       // The answer was lost: it was taken back where it is gone.
-      else if (!refused(failure) && await isGone(session, words)) return back()
+      } else if (!refused(failure) && await isGone(session, words)) return back()
       throw failure
     }
     // It is pushed that they are gone, where anything is.
