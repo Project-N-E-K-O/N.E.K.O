@@ -11,7 +11,7 @@
       </li>
       <li v-if="view.files.length > SHOWN && !all"><button type="button" class="textlink" @click="all = true">{{ n('tail.moreFiles', view.files.length - SHOWN) }}</button></li>
     </ul>
-    <MadeList v-if="view.artifacts.length" look="talk" :commission="view.commission ?? ''" :made="view.artifacts" data-testid="turn-made" @open="look?.({ commission: view.commission ?? '', made: view.artifacts, at: $event })" />
+    <MadeList v-if="view.artifacts.length" look="talk" :commission="view.commission ?? ''" :made="view.artifacts" data-testid="turn-made" @open="(at, file) => look?.({ commission: view.commission ?? '', made: view.artifacts, at, file })" />
     <!-- What went wrong, why, and what can be done about it. -->
     <div v-if="trouble" class="trouble" :data-trouble="trouble.kind" data-testid="turn-trouble">
       <strong><span v-if="trouble.kind !== 'stopped'" class="nk-fam__mark nk-fam__mark--bad trouble__mark" aria-hidden="true"><NekoIcon :icon="iconExclaim" class="nk-icon--bold" /></span>{{ trouble.what }}</strong>

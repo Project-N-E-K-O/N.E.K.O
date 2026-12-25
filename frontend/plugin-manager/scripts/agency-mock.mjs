@@ -29,6 +29,8 @@ const FIXTURES = resolve(HERE, '../src/agency/fixtures')
 /** The moment the fixtures are counted from (their "now"). */
 const FIXTURES_NOW = 1_766_300_000
 
+/** One page that has nothing on it. */
+const PDF = '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF'
 const read = (name) => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8'))
 const clone = (value) => JSON.parse(JSON.stringify(value))
 const TIMES = new Set(['at', 'ended_at', 'started_at', 'last_active_at', 'created_at', 'updated_at', 'asked_at'])
@@ -44,7 +46,7 @@ const RM_ASK = read('stream').find((each) => each.event === 'ask' && each.data.s
 const REFUSED = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080])
 
 export function createMock({ scene = 'working', pace = 260 } = {}) {
-  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], log: [], written: new Map(), timers: new Set(), waiting: new Map(), pace: 0.8, left: { trees: [], pullRequest: null } }
+  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], log: [], written: new Map(), timers: new Set(), waiting: new Map(), pace: 0.8, left: { trees: [], pullRequest: null }, files: new Map(), folders: [], pdf: PDF }
   const nowSeconds = () => Date.now() / 1000
 
   function set(name) {
@@ -345,6 +347,16 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         const made = actOut(id, body.text)
         return json({ commission_id: made, run: holding(made)?.commission.run ?? null })
       }
+    }
+    // Something that was handed over, by itself: what is to be seen of a file is told first (`state.files`).
+    const handed = /^\/console\/commissions\/[^/]+\/artifacts\/([^/]+)\/(view|content|open-folder)$/.exec(path)
+    const file = handed ? state.files.get(handed[1]) : null
+    if (handed?.[2] === 'open-folder') { state.folders.push(handed[1]); return json({ success: true }) }
+    if (handed?.[2] === 'view') return file ? json({ success: true, ...file }) : json({ detail: { code: 'no_artifact' } }, 404)
+    if (file?.kind === 'pdf') {
+      response.writeHead(200, { 'content-type': 'application/pdf', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox" })
+      response.end(state.pdf)
+      return undefined
     }
     const commission = /^\/console\/commissions\/([^/]+)\/(.+)$/.exec(path)
     if (commission && request.method === 'POST') {

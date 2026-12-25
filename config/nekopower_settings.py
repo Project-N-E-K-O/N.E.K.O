@@ -2908,9 +2908,21 @@ guarding against decompression bombs."""
 TASK_AGENT_MEDIA_ARTIFACT_MAX_ANIMATION_FRAMES = 300
 """Maximum frame count accepted for animated GIF or WebP artifacts."""
 
+TASK_AGENT_HANDED_MAX_COUNT = 8
+"""Maximum number of things one report hands over, its images (at most
+``TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT``) and its other files together."""
+
+TASK_AGENT_HANDED_FILE_MAX_BYTES = 20 * 1024 * 1024
+"""Maximum size in bytes of a single file, other than an image, that a report
+hands over."""
+
+TASK_AGENT_HANDED_FILE_VIEW_MAX_CHARS = 200_000
+"""Maximum number of characters a page is given of a text file that was handed
+over; it is told where there is more."""
+
 TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS = 5.0
-"""Maximum seconds ``_end`` waits for local media artifact collection before
-falling back to the text report without blocking event pumping."""
+"""Maximum seconds ``_end`` waits for what a report hands over to be collected
+before falling back to the text report without blocking event pumping."""
 
 TASK_AGENT_MEDIA_STORE_MAX_BYTES = 64 * 1024 * 1024
 """Total in-memory byte ceiling of the main server's read-only task-agent

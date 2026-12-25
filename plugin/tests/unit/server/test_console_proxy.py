@@ -690,6 +690,22 @@ async def test_console_proxy_streams_raster_artifact_with_nosniff(monkeypatch: p
         await upstream.aclose()
 
 
+async def test_a_pdf_goes_through_with_the_same_headers_and_a_file_read_out_as_data(app, agent):
+    agent.answer = httpx.Response(200, content=b"%PDF-1.7", headers={"Content-Type": "application/pdf"})
+    async with _client(app, _page_reads()) as client:
+        given = await client.get("/console/commissions/c_1/artifacts/a0-1/content")
+    assert (given.status_code, given.content, given.headers["content-type"]) == (200, b"%PDF-1.7", "application/pdf")
+    assert given.headers["x-content-type-options"] == "nosniff"
+    assert given.headers["content-security-policy"] == "default-src 'none'; sandbox"
+    agent.answer = httpx.Response(200, json={"success": True, "kind": "text", "text": "<b>x</b>", "truncated": False})
+    async with _client(app, _page_reads()) as client:
+        seen = await client.get("/console/commissions/c_1/artifacts/a0-1/view")
+        # Showing its directory does something on this machine: a page that only reads may not.
+        opened = await client.post("/console/commissions/c_1/artifacts/a0-1/open-folder")
+    assert seen.headers["content-type"] == "application/json" and seen.json()["kind"] == "text"
+    assert opened.status_code == 403
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bad_mime", ["image/svg+xml", "text/html; charset=utf-8", "application/javascript"])
 async def test_console_proxy_blocks_scriptable_mime_types(monkeypatch: pytest.MonkeyPatch, bad_mime: str) -> None:

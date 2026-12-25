@@ -33,7 +33,7 @@
       </QuietPart>
 
       <QuietPart v-if="task?.made.length" v-model:open="opened.made" :icon="iconGift" :title="t('board.overview.made')" :said="n('board.overview.pieces', task.made.length)" :tone="fresh ? 'new' : 'plain'" data-testid="board-made">
-        <MadeList :commission="commission" :made="task.made.slice(0, ROOM)" look="small" @open="emit('view', $event)" />
+        <MadeList :commission="commission" :made="task.made.slice(0, ROOM)" look="small" @open="(at, file) => emit('view', at, file)" />
         <button type="button" class="cards__all" data-testid="board-made-all" @click="emit('panel', 'made')">{{ t('board.overview.all') }}</button>
       </QuietPart>
 
@@ -83,7 +83,7 @@ import { useWords } from '../words'
 
 /** What came of its work so far, part by part. A part with nothing in it is not there, and one that has said all it has does not open. `planned`: the user agreed to a plan of it. `fresh`: it handed over something the user has not looked at. */
 const props = defineProps<{ row: SessionRow; task: TaskView | null; meter: SessionMeter | null; planned: boolean; fresh: boolean }>()
-const emit = defineEmits<{ panel: [which: 'task' | 'changes' | 'made']; go: [session: string]; usage: []; view: [item: string] }>()
+const emit = defineEmits<{ panel: [which: 'task' | 'changes' | 'made']; go: [session: string]; usage: []; view: [item: string, file: boolean] }>()
 const words = useWords()
 const { t, n, has } = words
 const { locale } = useI18n()
