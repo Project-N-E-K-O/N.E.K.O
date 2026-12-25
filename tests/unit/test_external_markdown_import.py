@@ -88,14 +88,29 @@ def test_profile_labels_with_colon_inside_bold_are_clean(path):
     ]
 
 
-def test_profile_label_that_looks_like_a_heading_is_not_lost():
-    analysis = build_import_candidates([
-        MarkdownSourceFile("USER.md", "**Name:** Alice\n\n**# of pets:** 2\n"),
-    ])
+@pytest.mark.parametrize(("content", "expected"), [
+    # A label that looks like a heading or a fence stays an entry.
+    ("**# of pets:** 2\n\n- z\n", ["# of pets: 2", "z"]),
+    ("- a\n\n**#\u3000pets:** 2\n\n- b\n", ["a", "#\u3000pets: 2", "b"]),
+    ("- a\n\n**~~~x:** y\n\n- b\n", ["a", "~~~x: y", "b"]),
+    # A list bullet is not an emphasis marker.
+    ("* Name:**Alice**\n* Editor:**Vim**\n", ["Name: **Alice**", "Editor: **Vim**"]),
+    ("* Files:*.md\n", ["Files: *.md"]),
+    # An empty label does not take the next line as its value.
+    ("**Name:**\n**Zone:** x\n", ["**Name:**\nZone: x"]),
+])
+def test_cleaning_profile_labels_keeps_the_entries(content, expected):
+    analysis = build_import_candidates([MarkdownSourceFile("USER.md", content)])
 
-    texts = [item["text"] for item in analysis["candidates"]]
-    assert texts[0] == "Name: Alice"
-    assert "# of pets" in texts[1] and texts[1].endswith("2")
+    assert [item["text"] for item in analysis["candidates"]] == expected
+
+
+def test_labels_in_facts_and_daily_files_are_not_changed():
+    content = "- **Name:** Alice\n\n**Zone:** x\n"
+
+    for path in ("MEMORY.md", "memory/2026-01-02.md"):
+        analysis = build_import_candidates([MarkdownSourceFile(path, content)])
+        assert [item["text"] for item in analysis["candidates"]] == ["Name: ** Alice", "Zone: ** x"]
 
 
 def test_hermes_section_delimiter_and_security_warning():
