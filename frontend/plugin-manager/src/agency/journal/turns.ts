@@ -220,7 +220,7 @@ function briefFrom(outline: TurnOutline): BriefEntry {
 export interface Counted { kind: CountedKind; count: number }
 /** How many kinds are named before the rest is "and more". */
 const NAMED = 3
-/** Of a file read twice, one file was read; of a command run twice, two were run. */
+/** Of a file read twice, one file was read; of a command run twice, two were run; of a team, all were sent. */
 const BY_SUBJECT = new Set<CountedKind>(['read', 'edit', 'write'])
 
 export function countSteps(steps: readonly StepEntry[]): Counted[] {
@@ -231,12 +231,13 @@ export function countSteps(steps: readonly StepEntry[]): Counted[] {
       : entry.type === 'tool' ? entry.tool_kind
         : entry.type === 'plan' ? 'todo'
           : entry.type === 'ask' ? 'ask' : null
-    if (!kind) continue
+    // A file that could not be changed was not.
+    if (!kind || (entry.type === 'tool' && (kind === 'edit' || kind === 'write') && (entry.state === 'failed' || entry.state === 'denied'))) continue
     if (BY_SUBJECT.has(kind) && entry.type === 'tool') {
       const seen = subjects.get(kind) ?? new Set<string>()
       subjects.set(kind, seen.add(entry.subject || entry.id))
       count.set(kind, seen.size)
-    } else count.set(kind, (count.get(kind) ?? 0) + 1)
+    } else count.set(kind, (count.get(kind) ?? 0) + (kind === 'agent' && entry.type === 'tool' ? Math.max(1, entry.children?.length ?? 0) : 1))
   }
   return [...count].map(([kind, number]) => ({ kind, count: number }))
 }

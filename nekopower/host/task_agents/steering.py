@@ -178,6 +178,42 @@ class SteeringMixin:
         # Closing stops the run, kills its background jobs and frees the place.
         await self._close_session(session)
 
+    async def take_back(self, commission_id: str, seq: int) -> bool:
+        """Take back what the user said (the row ``seq``) to a commission that waits for its turn. Returns whether it was.
+
+        Only while it is still among what goes along with the work once that
+        is given (``tell``): from the moment it is started, its task agent
+        may have it, and nothing is taken back.
+        """
+        rows = [
+            row for row in await self._ledger.events(commission_id, after=seq - 1)
+            if row.type == "told" and row.payload.get("human") is not False
+        ]
+        if not rows or rows[0].seq != seq:
+            return False
+        text = str(rows[0].payload.get("text") or "")
+        # From here to where it is taken out nothing is awaited: a start takes all of them in one go.
+        waits = self._notes.get(commission_id, []) if commission_id in self._queue else []
+        # (What is not the user's own is a kind of its own.)
+        same = [at for at, note in enumerate(waits) if type(note) is str and note == text]
+        # Said more than once in the same words, it is the one that as many of them come after as on record.
+        later = sum(str(row.payload.get("text") or "") == text for row in rows[1:])
+        if later >= len(same):
+            # Those that wait were all said after it: it went to an earlier run of it.
+            return False
+        at = same[len(same) - 1 - later]
+        note = waits.pop(at)
+        writing = asyncio.ensure_future(self._ledger.take_back_said(commission_id, seq))
+
+        def look(written: asyncio.Future[bool]) -> None:
+            if written.cancelled() or written.exception() is not None or not written.result():
+                # On record as said still (that could not be written, or another page was first): it is said.
+                self._notes.setdefault(commission_id, []).insert(at, note)
+
+        writing.add_done_callback(look)
+        # Whoever asks may leave; the ledger writes it all the same, and what is on record then is what counts.
+        return await asyncio.shield(writing)
+
     async def tell(
         self,
         commission_id: str,

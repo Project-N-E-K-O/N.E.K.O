@@ -1,7 +1,13 @@
 <template>
   <section class="turn" :data-turn="view.id" :data-end="view.end ?? 'open'">
     <template v-if="between">
-      <LineNote v-for="entry in lines" :key="entry.id" :entry="entry" />
+      <template v-for="entry in hold.entries.value" :key="entry.id">
+        <LineNote v-if="(entry.type === 'notice' || entry.type === 'compacted') && !isQueued(entry)" :entry="entry" />
+        <!-- It waits for its turn, and goes into that as it begins. -->
+        <BriefBubble v-else-if="entry.type === 'brief'" :from="fromWords(entry)" :time="momentWords(entry.at, now, locale)" :text="entry.text">
+          <WaitLine v-if="queued" :word="t('notice.queued')" :back="entry.from === 'user'" :busy="taking" data-testid="brief-queued" @back="emit('back', entry)" />
+        </BriefBubble>
+      </template>
     </template>
     <template v-else>
       <BriefBubble v-for="brief in view.briefs" :key="brief.id" :from="fromWords(brief)" :time="momentWords(brief.at, now, locale)" :text="brief.text" :fresh="fresh" />
@@ -42,27 +48,30 @@ import ReplyBlock from './ReplyBlock.vue'
 import SpeakerLine from './SpeakerLine.vue'
 import StillLine from './StillLine.vue'
 import TurnTail from './TurnTail.vue'
+import WaitLine from './WaitLine.vue'
 import { momentWords } from '../format'
-import { isBetween } from '../journal/journal'
+import { isBetween, isQueued } from '../journal/journal'
 import type { TurnHold } from '../journal/journal'
 import { stillOf } from '../journal/still'
 import { countedOfOutline } from '../journal/turns'
-import type { BriefEntry, CompactedEntry, NoticeEntry, SessionRow } from '../journal/types'
+import type { BriefEntry, SessionRow } from '../journal/types'
 import { kindOf } from '../kinds'
 import { useNow } from '../useNow'
 import { useWords } from '../words'
 
-/** One turn: what it was told, the process, what it said, and what came of it. `since`: it is at work, from then on, and listened to. */
-const props = defineProps<{ hold: TurnHold; row: SessionRow; latest: boolean; fresh: boolean; since?: number | null }>()
-const emit = defineEmits<{ again: [] }>()
+/**
+ * One turn: what it was told, the process, what it said, and what came of it. Or what stands between two.
+ * `queued`: what is said here waits for its turn. `taking`: it is being taken back. `since`: it is at work, from then on, and listened to.
+ */
+const props = defineProps<{ hold: TurnHold; row: SessionRow; latest: boolean; fresh: boolean; queued?: boolean; taking?: boolean; since?: number | null }>()
+const emit = defineEmits<{ again: []; back: [entry: BriefEntry] }>()
 const { t } = useWords()
 const { locale } = useI18n()
 const now = useNow()
 const view = computed(() => props.hold.view.value)
 const failed = computed(() => props.hold.failed.value && !props.hold.loaded.value)
+/** Between turns there is no process an error could be a step of: whatever is told there is a line. */
 const between = computed(() => isBetween(props.hold.id))
-/** Between turns there is no process an error could be a step of: whatever it is, it is a line. */
-const lines = computed(() => props.hold.entries.value.filter((entry): entry is NoticeEntry | CompactedEntry => entry.type === 'notice' || entry.type === 'compacted'))
 const waiting = computed(() => view.value.end === null && props.row.state === 'waiting_user')
 /** Of several lines with its name in one turn, the last is where it is now. */
 const lastWho = computed(() => view.value.pieces.map((piece) => piece.kind).lastIndexOf('who'))

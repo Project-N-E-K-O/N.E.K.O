@@ -37,6 +37,7 @@ is not written at all when the change is refused.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from nekopower.host.ledger import Commission, Ledger, Transition
@@ -531,9 +532,11 @@ class Reporter:
     def __init__(self, ledger: Ledger, sender: OutboxSender | None = None) -> None:
         self._ledger = ledger
         self._sender = sender
+        # Whether a page on the screen shows a session just now (``journal.stream.Hub.seen``); None: none can.
+        self.seen: Callable[[str], bool] | None = None
 
-    async def _add(self, commission: Commission | None, kind: str, payload: dict[str, Any]) -> int:
-        item_id = await self._ledger.outbox_add(commission.id if commission else None, kind, payload)
+    async def _add(self, commission: Commission | None, kind: str, payload: dict[str, Any], *, held: float = 0.0) -> int:
+        item_id = await self._ledger.outbox_add(commission.id if commission else None, kind, payload, held=held)
         if self._sender is not None:
             self._sender.kick()
         return item_id
@@ -785,7 +788,17 @@ class Reporter:
         ``text`` is the question as one sentence for her to pass on, in the
         commission's language; ``question`` keeps its parts, and ``card``
         is those as an interface shows them with buttons.
+
+        Of work the user handed over in the agency, while a page there is on
+        the screen that shows who asks (``_user_sees``), she is not told yet:
+        what is stored is held for ``QUESTION_HELD_WHILE_SEEN_SECONDS``.
+        Answered, taken back or stopped before that, it goes with the
+        question (``Ledger.transition``) and she never passes it on; it is
+        told her once in any other case, and at once where the page goes
+        (``nobody_sees``). That she has not said it yet is on record by that
+        row alone.
         """
+        from config.nekopower_settings import QUESTION_HELD_WHILE_SEEN_SECONDS
         from nekopower.host.commission_archive import build_commission_ref
 
         root = commission
@@ -806,7 +819,25 @@ class Reporter:
             ),
             "delivery_mode": "proactive",
         }
-        return await self._add(commission, KIND_QUESTION, payload)
+        if not self._user_sees(commission):
+            return await self._add(commission, KIND_QUESTION, payload)
+        item_id = await self._add(commission, KIND_QUESTION, payload, held=QUESTION_HELD_WHILE_SEEN_SECONDS)
+        if not self._user_sees(commission):
+            # The page went as it was being written, which found nothing to let go of yet.
+            await self.nobody_sees([str(commission.session_id)])
+        return item_id
+
+    def _user_sees(self, commission: Commission) -> bool:
+        """Whether the user, who handed this over in the agency, has the session that asks on the screen there."""
+        return (
+            commission.source == "console" and bool(commission.session_id)
+            and self.seen is not None and self.seen(str(commission.session_id))
+        )
+
+    async def nobody_sees(self, session_ids: Iterable[str]) -> None:
+        """No page on the screen shows these sessions any more: what they ask and she was not told yet, she is told."""
+        if await self._ledger.outbox_let_go(session_ids) and self._sender is not None:
+            self._sender.kick()
 
     async def correction(self, commission: Commission, *, reason: str, detail: str = "", text: str = "") -> int | None:
         """Report that what she was told about a dispatch turned out wrong.

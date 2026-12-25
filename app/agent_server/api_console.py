@@ -1428,6 +1428,8 @@ def build_console_router(
         while NekoPower or its task agents are off; ``no_room`` where a disk it
         would work on is too full (on record as failed); ``too_long`` for more than
         it is given whole (``AGENCY_COMMISSION_TEXT_MAX_TOKENS``; nothing is filed).
+        ``run`` is the run that begins with this, for a stop that means this
+        one however late the page hears of it.
         """
         text = text_of(payload or {}, "text", required=True)
         if not text.strip():
@@ -1441,7 +1443,7 @@ def build_console_router(
             code = str(exc)
             known = ("session_busy", "not_taking_work", "switched_off", "no_room", "too_long", "no_character")
             raise _refuse(409, code if code in known or code.startswith("outside_") else "not_taken") from None
-        return {"success": True, "commission_id": commission_id}
+        return {"success": True, "commission_id": commission_id, "run": await host.run_of(commission_id)}
 
     # -- the sessions the user has in other programs -----------------------------
     #
@@ -1592,14 +1594,19 @@ def build_console_router(
         return {"success": True, **(await board.requests(days, before=before, limit=limit, kind=kind, session_id=session))}
 
     @router.get("/stream")
-    async def stream(request: Request, session: list[str] = Query(default=[]), after: int | None = None) -> StreamingResponse:
+    async def stream(
+        request: Request, session: list[str] = Query(default=[]), after: int | None = None, visible: bool = False
+    ) -> StreamingResponse:
         """Push what changes in the journals and the sessions, as server-sent events, for as long as the page is there.
 
         ``session`` names the sessions whose entries it is told (any number
         up to ``_STREAM_SESSIONS_MAX``); every connection is told of the rows
         of the sessions and of the questions. Told first what came after
         the number it had last: ``Last-Event-ID`` as the browser sends it on
-        its own, or else ``after``.
+        its own, or else ``after``. ``visible``: its window is on the screen;
+        a page connects anew when that changes. A question of work the user
+        handed over there is theirs to read first then (``Reporter.question``):
+        not on another computer, where nothing can be answered.
         """
         if len(session) > _STREAM_SESSIONS_MAX:
             raise _refuse(400, "too_many_sessions")
@@ -1624,7 +1631,7 @@ def build_console_router(
             theirs = await host.outside.records.those(session)
             session = [each for each in session if each not in theirs]
         await host.outside.looked_at(session)
-        listener = await hub.connect(session, resume)
+        listener = await hub.connect(session, resume, visible=visible and nearby())
 
         async def told() -> Any:
             try:
@@ -2295,6 +2302,33 @@ def build_console_router(
         if not said["stopped"] and said.get("code"):
             raise HTTPException(500, {"code": said["code"], "status": said["status"]})
         return {"success": True, **said}
+
+    @router.post("/commissions/{commission_id}/take-back")
+    async def take_back(commission_id: str, payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
+        """Take back what the user said to a task agent, so that they have it to say again.
+
+        With ``entry``, one sentence of theirs to a commission that waits for
+        its turn (the id of its entry in the journal): 409 ``begun`` once the
+        task agent may have it. Without, all of the commission: it is stopped,
+        with ``run`` and refused as by ``/stop``; and of one that never began
+        its journal shows nothing any more.
+        """
+        payload = payload or {}
+        run, entry = payload.get("run"), payload.get("entry")
+        if run is not None and (isinstance(run, bool) or not isinstance(run, int)):
+            raise _refuse(400, "bad_number", field="run")
+        host = await get_host()
+        if entry is not None:
+            whose, _, seq = entry.rpartition(":") if isinstance(entry, str) else ("", "", "")
+            if whose != commission_id or not (seq.isascii() and seq.isdigit() and len(seq) <= 18):
+                raise _refuse(400, "bad_text", field="entry")
+            if not await host.take_back(commission_id, int(seq)):
+                raise _refuse(409, "begun")
+            return {"success": True}
+        said = await stop_commission(commission_id, {"run": run})
+        if said["stopped"]:
+            await host.was_taken_back(commission_id)
+        return said
 
     @router.post("/space/projects/archive")
     async def archive_project(payload: dict[str, Any]) -> dict[str, Any]:

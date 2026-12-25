@@ -22,6 +22,7 @@ work handed in the agency; and what the agency sends beside what it always did (
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +32,9 @@ from fastapi import FastAPI, HTTPException
 from starlette.requests import Request
 
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
+from config.nekopower_settings import QUESTION_HELD_WHILE_SEEN_SECONDS
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say, usage
-from tests.unit.nekopower.host_fakes import make_host, scripted_runtime, wait_status, wait_until
+from tests.unit.nekopower.host_fakes import make_host, outbox, scripted_runtime, wait_status, wait_until
 from tests.unit.nekopower.test_host_dsh_wiring import Installation
 
 TOKEN = "token-of-this-launch"
@@ -79,6 +81,9 @@ async def test_work_is_handed_in_the_agency_and_read_back_through_the_routes(age
     assert handed.status_code == 200, handed.text
     cid = handed.json()["commission_id"]
     await wait_status(host, cid, "done", "failed", "blocked")
+    # The run that began with it, as the row says it: what a stop that means this one goes by.
+    (row,) = [row for row in (await client.get("/console/sessions", headers=HEADERS)).json()["sessions"] if row["id"] == sid]
+    assert isinstance(handed.json()["run"], int) and row["commission"]["run"] == handed.json()["run"]
     await wait_until(lambda: not host.task_agents.running, what="the session being released")
     outline = (await client.get(f"/console/sessions/{sid}/journal/outline", headers=HEADERS)).json()
     assert [turn["commission"] for turn in outline["turns"]] == [cid] and outline["turns"][0]["from"] == "user"
@@ -602,3 +607,353 @@ async def test_what_was_used_is_read_through_the_routes(tmp_path):
         for wrong in ("usage?days=0", "usage?days=31", "usage/requests?days=0", "usage/requests?before=0", "usage/requests?limit=201"):
             await read(wrong, 400)
     await host.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# A question the user has before their eyes is not passed on by her as well
+# (03-session-journal-and-stream.md section 8.3)
+# ---------------------------------------------------------------------------
+
+
+def _asks() -> Any:
+    return call("ask_user_question", {"questions": [{"id": "q1", "question": "Which box?", "options": [{"label": "a"}, {"label": "b"}]}]})
+
+
+async def _asking(client: httpx.AsyncClient, host: Any, llm: Any, sid: str | None = None) -> tuple[str, str]:
+    """Work handed over in the agency whose task agent asks the user something; its session and its id."""
+    llm.turns.extend([[_asks(), finish("tool_calls")], [say("ok"), finish()]])
+    sid = sid or await _session(client)
+    handed = await client.post(f"/console/sessions/{sid}/commissions", json={"text": "tidy"}, headers=HEADERS)
+    cid = handed.json()["commission_id"]
+    await wait_status(host, cid, "waiting_user")
+    return sid, cid
+
+
+async def _stored(host: Any, cid: str) -> list[Any]:
+    """Her question that is on record and that she was not told yet."""
+    return [item for item in await outbox(host, "question") if item.commission_id == cid]
+
+
+def _told_her(host: Any) -> list[Any]:
+    """What she is told from here on."""
+    told: list[Any] = []
+
+    async def send(item: Any) -> bool:
+        told.append(item)
+        return True
+
+    host.outbox.attach(send)
+    return told
+
+
+async def _due_in(host: Any, cid: str) -> float:
+    await wait_until(lambda: _stored(host, cid), what="the question being stored")
+    (item,) = await _stored(host, cid)
+    return item.next_attempt_at - item.created_at
+
+
+async def test_a_question_the_user_sees_is_never_passed_on_by_her_where_it_is_answered_there(agency):
+    client, host, llm = agency
+    told = _told_her(host)
+    sid = await _session(client)
+    hub = await host.journal_hub()
+    page = await hub.connect([sid], None, visible=True)
+    _sid, cid = await _asking(client, host, llm, sid)
+    # The page has it at once; that she has not said it is on record, and lasts longer than this process.
+    assert await _due_in(host, cid) == QUESTION_HELD_WHILE_SEEN_SECONDS and not told
+    question = (await host.ledger.get(cid)).question()["id"]
+    answered = await client.post(
+        f"/console/commissions/{cid}/answer", json={"question_id": question, "text": "a"}, headers=HEADERS
+    )
+    assert answered.status_code == 200
+    await wait_status(host, cid, "done", "failed", "blocked")
+    assert await _stored(host, cid) == []
+    # Gone from the screen afterwards, there is nothing left to pass on.
+    hub.disconnect(page)
+    await asyncio.sleep(0)
+    await host.outbox.flush()
+    assert [item for item in told if item.kind == "question"] == []
+
+
+@pytest.mark.parametrize("how", ["nobody", "hidden", "another session", "her own work"])
+async def test_a_question_is_passed_on_at_once_wherever_it_is_not_sure_that_the_user_sees_it(agency, how):
+    client, host, llm = agency
+    told = _told_her(host)
+    sid = await _session(client)
+    hub = await host.journal_hub()
+    if how != "nobody":
+        await hub.connect(["elsewhere" if how == "another session" else sid], None, visible=how != "hidden")
+    if how == "her own work":
+        llm.turns.extend([[_asks(), finish("tool_calls")]])
+        # In the session that is on the screen, but not handed over there.
+        commission, _made = await host.ledger.create(
+            lanlan_name="Lan", title="tidy", dispatch_text="tidy", source="dispatch", route="task_agent", session_id=sid
+        )
+        await host.task_agents.submit(commission)
+        cid = commission.id
+        await wait_status(host, cid, "waiting_user")
+    else:
+        _sid, cid = await _asking(client, host, llm, sid)
+    await wait_until(lambda: [item for item in told if item.kind == "question"], what="her being told")
+    (item,) = [item for item in told if item.kind == "question"]
+    assert item.commission_id == cid and item.next_attempt_at == item.created_at
+
+
+async def test_a_question_on_no_screen_any_more_is_passed_on_then_and_once(agency):
+    client, host, llm = agency
+    told = _told_her(host)
+    questions = lambda: [item.commission_id for item in told if item.kind == "question"]  # noqa: E731
+    sid = await _session(client)
+    hub = await host.journal_hub()
+    one, other, asleep = [await hub.connect([sid], None, visible=seen) for seen in (True, True, False)]
+    _sid, cid = await _asking(client, host, llm, sid)
+    # Another window still has it.
+    hub.disconnect(one)
+    await asyncio.sleep(0.05)
+    assert hub.seen(sid) and questions() == [] and await _due_in(host, cid) == QUESTION_HELD_WHILE_SEEN_SECONDS
+    # Nor is it said twice where the connection is let go of twice, as it is.
+    hub.disconnect(other)
+    hub.disconnect(other)
+    await wait_until(questions, what="her being told")
+    hub.disconnect(asleep)
+    await asyncio.sleep(0.05)
+    await host.outbox.flush()
+    assert questions() == [cid]
+
+
+async def test_a_question_left_alone_on_the_screen_is_passed_on_after_a_while(agency, monkeypatch):
+    from config import nekopower_settings
+
+    monkeypatch.setattr(nekopower_settings, "QUESTION_HELD_WHILE_SEEN_SECONDS", 0.3)
+    client, host, llm = agency
+    told = _told_her(host)
+    sid = await _session(client)
+    await (await host.journal_hub()).connect([sid], None, visible=True)
+    _sid, cid = await _asking(client, host, llm, sid)
+    await wait_until(lambda: [item for item in told if item.kind == "question"], what="her being told")
+    assert (await host.ledger.get(cid)).status == "waiting_user"
+
+
+async def test_a_page_that_goes_as_a_question_is_put_has_it_passed_on(agency, monkeypatch):
+    client, host, llm = agency
+    told = _told_her(host)
+    sid = await _session(client)
+    hub = await host.journal_hub()
+    page = await hub.connect([sid], None, visible=True)
+    add = host.ledger.outbox_add
+
+    async def gone_meanwhile(*args: Any, **kwargs: Any) -> int:
+        if args[1] == "question":
+            # It finds nothing to let go of yet.
+            hub.disconnect(page)
+            await asyncio.sleep(0.05)
+        return await add(*args, **kwargs)
+
+    monkeypatch.setattr(host.ledger, "outbox_add", gone_meanwhile)
+    llm.turns.extend([[_asks(), finish("tool_calls")]])
+    await client.post(f"/console/sessions/{sid}/commissions", json={"text": "tidy"}, headers=HEADERS)
+    await wait_until(lambda: [item for item in told if item.kind == "question"], what="her being told")
+
+
+async def test_what_could_not_be_delivered_to_her_waits_as_it_did_when_the_page_goes(agency):
+    client, host, llm = agency
+    sid = await _session(client)
+    _sid, cid = await _asking(client, host, llm, sid)
+    assert await _due_in(host, cid) == 0
+    (item,) = await _stored(host, cid)
+    await host.ledger.outbox_mark_failed(item.id, "unreachable", item.created_at + 300)
+    assert await host.ledger.outbox_let_go([sid]) == 0
+    assert (await _stored(host, cid))[0].next_attempt_at == item.created_at + 300
+
+
+@pytest.mark.parametrize("remote", [False, True])
+async def test_a_page_says_that_its_window_is_on_the_screen_and_is_believed_only_where_it_can_answer(agency, monkeypatch, remote):
+    client, host, _llm = agency
+    monkeypatch.setattr("app.agent_server.api_console.is_remote_backend_deployment", lambda: remote)
+    hub = await host.journal_hub()
+    asked: list[bool] = []
+
+    async def connect(sessions: Any, after: Any, *, visible: bool = False) -> Any:
+        asked.append(visible)
+        raise HTTPException(503, "enough")
+
+    monkeypatch.setattr(hub, "connect", connect)
+    for said in ({"visible": "true"}, {"visible": "false"}, {}):
+        await client.get("/console/stream", params={"session": "s1", **said}, headers=HEADERS)
+    assert asked == [not remote, False, False]
+
+
+# ---------------------------------------------------------------------------
+# What waits for its turn can be taken back
+# ---------------------------------------------------------------------------
+
+
+async def _behind_another(client: httpx.AsyncClient, host: Any, llm: Any, monkeypatch: Any) -> tuple[str, str, asyncio.Event]:
+    """Work handed to one session while another has the only place: its session and its id, and what lets the other go."""
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    monkeypatch.setattr(host.task_agents, "_max_concurrent", 1)
+    llm.turns.extend([[held, say("ok"), finish()]])
+    first, sid = await _session(client), await _session(client, "Packing")
+    other = (await client.post(f"/console/sessions/{first}/commissions", json={"text": "one"}, headers=HEADERS)).json()["commission_id"]
+    await wait_status(host, other, "working")
+    cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "weigh them"}, headers=HEADERS)).json()["commission_id"]
+    await wait_until(lambda: cid in host.task_agents._queue, what="the other waiting for a place")
+    return sid, cid, gate
+
+
+async def _briefs(client: httpx.AsyncClient, sid: str) -> list[dict[str, Any]]:
+    page = (await client.get(f"/console/sessions/{sid}/journal", params={"limit": 80}, headers=HEADERS)).json()
+    return [entry for entry in page["entries"] if entry["type"] == "brief"]
+
+
+async def test_a_word_to_one_that_waits_is_taken_back_and_its_task_agent_never_hears_it(agency, monkeypatch):
+    client, host, llm = agency
+    sid, cid, gate = await _behind_another(client, host, llm, monkeypatch)
+    for text in ("the kitchen first", "and the study", "the kitchen first"):
+        assert (await client.post(f"/console/commissions/{cid}/tell", json={"text": text, "question_id": None}, headers=HEADERS)).status_code == 200
+    given, *said = await _briefs(client, sid)
+    assert given["given"] is True and [entry["text"] for entry in said] == ["the kitchen first", "and the study", "the kitchen first"]
+    hub = await host.journal_hub()
+    page = await hub.connect([sid], None)
+    take = lambda entry: client.post(f"/console/commissions/{cid}/take-back", json={"entry": entry}, headers=HEADERS)  # noqa: E731
+    assert (await take(said[0]["id"])).status_code == 200
+    await wait_until(lambda: [note for note in list(page.queue._queue) if note.event == "removed"], what="the page being told")
+    # Once is all there is to take back; nor is anything else a word of the user's.
+    for entry in (said[0]["id"], given["id"], f"{cid}:999"):
+        refused = await take(entry)
+        assert refused.status_code == 409 and refused.json()["detail"]["code"] == "begun", entry
+    for entry in ("x", f"other:{said[1]['id'].rpartition(':')[2]}", 7):
+        assert (await take(entry)).status_code == 400
+    assert [entry["text"] for entry in await _briefs(client, sid)] == ["weigh them", "and the study", "the kitchen first"]
+    llm.turns.extend([[say("ok"), finish()], [say("ok"), finish()]])
+    gate.set()
+    await wait_status(host, cid, "done", "failed", "blocked")
+    heard = next(str(request) for request in llm.requests if "weigh them" in str(request))
+    assert heard.count("and the study") == 1 and heard.count("the kitchen first") == 1
+    # In the order the journal has them: the first of the two went.
+    assert heard.index("and the study") < heard.index("the kitchen first")
+    # It has begun: what it was told is not to be had back.
+    late = await take(said[1]["id"])
+    assert late.status_code == 409 and late.json()["detail"]["code"] == "begun"
+
+
+async def test_a_word_that_could_not_be_put_on_record_as_taken_back_is_still_said(agency, monkeypatch):
+    client, host, llm = agency
+    sid, cid, gate = await _behind_another(client, host, llm, monkeypatch)
+    try:
+        for text in ("the kitchen first", "and the study"):
+            await client.post(f"/console/commissions/{cid}/tell", json={"text": text}, headers=HEADERS)
+        _given, word, _other = await _briefs(client, sid)
+
+        async def full(*_args: Any) -> bool:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(host.ledger, "take_back_said", full)
+        with pytest.raises(OSError):
+            await host.take_back(cid, int(word["id"].rpartition(":")[2]))
+        assert host.task_agents._notes[cid] == ["the kitchen first", "and the study"]
+    finally:
+        gate.set()
+
+
+async def test_a_word_said_to_an_earlier_run_is_not_taken_back_for_the_same_words_that_wait_now(agency, monkeypatch):
+    client, host, llm = agency
+    _sid, cid, gate = await _behind_another(client, host, llm, monkeypatch)
+    try:
+        # What that run was told is on record, and nothing of it waits any more.
+        await host.ledger.append_event(cid, "told", {"text": "the kitchen first"})
+        assert await host.tell(cid, "the kitchen first")
+        earlier, now = [event.seq for event in await host.ledger.events(cid) if event.type == "told"]
+        assert not await host.take_back(cid, earlier)
+        assert host.task_agents._notes[cid] == ["the kitchen first"]
+        assert await host.take_back(cid, now)
+        assert not host.task_agents._notes.get(cid)
+    finally:
+        gate.set()
+
+
+@pytest.mark.parametrize("on_record", [True, False])
+async def test_a_word_is_taken_back_as_it_is_on_record_though_who_asked_is_gone(agency, monkeypatch, on_record):
+    client, host, llm = agency
+    sid, cid, gate = await _behind_another(client, host, llm, monkeypatch)
+    try:
+        await client.post(f"/console/commissions/{cid}/tell", json={"text": "the kitchen first"}, headers=HEADERS)
+        _given, word = await _briefs(client, sid)
+        plain, write = host.ledger.run, host.ledger.take_back_said
+        begun, going_on = threading.Event(), threading.Event()
+
+        async def held(work: Any, **more: Any) -> Any:
+            def on_its_thread(conn: Any) -> Any:
+                begun.set()
+                going_on.wait(10)
+                if not on_record:
+                    raise OSError("disk full")
+                return work(conn)
+
+            return await plain(on_its_thread, **more)
+
+        async def slow(*args: Any) -> bool:
+            monkeypatch.setattr(host.ledger, "run", held)
+            return await write(*args)
+
+        monkeypatch.setattr(host.ledger, "take_back_said", slow)
+        asking = asyncio.ensure_future(host.take_back(cid, int(word["id"].rpartition(":")[2])))
+        try:
+            await wait_until(begun.is_set, what="the ledger writing it")
+            asking.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asking
+        finally:
+            monkeypatch.setattr(host.ledger, "run", plain)
+            going_on.set()
+        left = [] if on_record else ["the kitchen first"]
+        await wait_until(lambda: host.task_agents._notes.get(cid, []) == left, what="what is said to it still")
+        assert [entry["text"] for entry in await _briefs(client, sid)] == ["weigh them", *left]
+        # That is how it stays.
+        assert host.task_agents._notes.get(cid, []) == left
+    finally:
+        gate.set()
+
+
+async def test_a_commission_taken_back_before_it_began_is_stopped_and_gone_from_the_journal(agency, monkeypatch):
+    client, host, llm = agency
+    sid, cid, gate = await _behind_another(client, host, llm, monkeypatch)
+    try:
+        run = await host.run_of(cid)
+        other = await client.post(f"/console/commissions/{cid}/take-back", json={"run": run + 1}, headers=HEADERS)
+        assert other.status_code == 409 and other.json()["detail"]["code"] == "not_taken"
+        taken = await client.post(f"/console/commissions/{cid}/take-back", json={"run": run}, headers=HEADERS)
+        assert taken.status_code == 200 and taken.json()["stopped"] is True
+        assert (await host.ledger.get(cid)).status == "cancelled" and cid not in host.task_agents._queue
+        outline = (await client.get(f"/console/sessions/{sid}/journal/outline", headers=HEADERS)).json()
+        assert outline["turns"] == [] and outline["between"] == []
+        assert (await client.post("/console/commissions/nobody/take-back", headers=HEADERS)).status_code == 404
+    finally:
+        gate.set()
+
+
+async def test_a_commission_that_went_to_another_session_is_told_where_it_was_and_is_in_its_outline_no_more(agency):
+    client, host, llm = agency
+    llm.turns.extend([[say("On it."), finish()]])
+    was, now = await _session(client), await _session(client, "Packing")
+    cid = (await client.post(f"/console/sessions/{was}/commissions", json={"text": "tidy"}, headers=HEADERS)).json()["commission_id"]
+    await wait_status(host, cid, "done", "failed", "blocked")
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+    before = (await client.get(f"/console/sessions/{was}/journal/outline", headers=HEADERS)).json()
+    assert [turn["commission"] for turn in before["turns"]] == [cid] and before["cursor"] >= before["turns"][0]["rev"]
+    hub = await host.journal_hub()
+    there, here = await hub.connect([was], None), await hub.connect([now], None)
+    await host.ledger.update(cid, session_id=now)
+
+    def heard(listener: Any) -> list[Any]:
+        return [note for note in list(listener.queue._queue) if note.event == "removed"]
+
+    await wait_until(lambda: heard(there), what="the move being told")
+    assert [note.data for note in heard(there)] == [{"session": was}] and heard(here) == []
+    after = (await client.get(f"/console/sessions/{was}/journal/outline", headers=HEADERS)).json()
+    # As of a row that is newer than all a page has of it: it is known to be gone, and not only not there yet.
+    assert after["turns"] == [] and after["cursor"] > before["cursor"]

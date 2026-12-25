@@ -65,7 +65,8 @@ EXPECTED_MIXIN_BASES = (
 # _moved_to_session). 236: subscribe_moves, _tell_moved, _run_of.
 # 239: the partners of a session (partners_told, partner_ruling), and the accounts sessions work with (note_shown_changed).
 # 240: read. 241: last_event_of. 242: one column of a session written out of what is in it (rewrite_session).
-EXPECTED_TOTAL_LEDGER_METHODS = 242
+# 243: a question that is held let go of (outbox_let_go). 244: what the user said taken back (take_back_said).
+EXPECTED_TOTAL_LEDGER_METHODS = 244
 
 # Minimum baseline of configurable/hookable facade symbols routed through
 # ``_ledger_facade.<attr>`` across all four domain submodules. Any additional

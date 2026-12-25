@@ -217,10 +217,14 @@ class Journal:
 
     async def _commissions(self, session_id: str) -> tuple[list[_Mark], dict[str, Normalized], list[dict[str, Any]]]:
         """The commissions of a session with what each comes to, and the entries of the session itself."""
+        return (await self._as_of(session_id))[:3]
+
+    async def _as_of(self, session_id: str) -> tuple[list[_Mark], dict[str, Normalized], list[dict[str, Any]], int]:
+        """``_commissions``, and the last row there was when they were read."""
         marks, between, upto = await self._ledger.run(
             lambda conn: (_marks(conn, session_id), _between(conn, session_id), _last_row(conn))
         )
-        return marks, await self._ensure(marks, upto), between
+        return marks, await self._ensure(marks, upto), between, upto
 
     async def _ensure(self, marks: list[_Mark], upto: int) -> dict[str, Normalized]:
         """What each of these commissions comes to: as kept, or read and made anew where something newer is on record.
@@ -296,13 +300,17 @@ class Journal:
     # -- what a page reads -------------------------------------------------
 
     async def outline(self, session_id: str) -> dict[str, Any]:
-        """Return ``{"turns", "between"}``: an outline of every turn, and whatever belongs to no turn, whole."""
-        marks, made, between = await self._commissions(session_id)
+        """Return ``{"turns", "between", "cursor"}``: an outline of every turn, and whatever belongs to no turn, whole.
+
+        ``cursor`` is the last row there was then: what a page has that is no
+        newer and is not in it is not of this session any more.
+        """
+        marks, made, between, upto = await self._as_of(session_id)
         turns = sorted((outline for mark in marks for outline in made[mark.facts.id].outlines), key=lambda each: each["first"])
         loose = [entry for mark in marks for entry in made[mark.facts.id].entries if entry["turn"] is None]
         loose.extend(between)
         loose.sort(key=_order)
-        return {"turns": turns, "between": loose}
+        return {"turns": turns, "between": loose, "cursor": upto}
 
     async def page(self, session_id: str, *, before: int | None, limit: int) -> dict[str, Any]:
         """Return ``{"entries", "before"}``: the latest ``limit`` entries that begin before ``before``, the first first.

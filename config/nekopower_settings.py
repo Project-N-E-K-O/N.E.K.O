@@ -2517,6 +2517,12 @@ and the plugin server and the runtime are shut down right afterwards."""
 # Outbox
 # ---------------------------------------------------------------------------
 
+QUESTION_HELD_WHILE_SEEN_SECONDS = 60.0
+"""How long a question of work handed in the agency waits before she passes it
+on, while a page on the screen shows the session that asks: the user reads it
+there. Not answered by then, she tells them all the same (a window on the
+screen is not somebody in front of it); no page showing it any more, at once."""
+
 OUTBOX_RETRY_BASE_SECONDS = 1.0
 OUTBOX_RETRY_MAX_SECONDS = 300.0
 """Reports that could not be delivered are retried after 1 s, 2 s, 4 s ...,

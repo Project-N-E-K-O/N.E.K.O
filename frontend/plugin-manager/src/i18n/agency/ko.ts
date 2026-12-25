@@ -105,6 +105,7 @@ const messages: AgencyMessages = {
     doing: {
       read: '읽는 중', search: '검색 중', edit: '변경 중', write: '쓰는 중', shell: '실행 중', web: '조회 중', plugin: '사용 중', agent: '하위 사역마 파견 중', ask: '질문 중', todo: '계획 갱신 중', other: '작업 중',
     },
+    didNot: { edit: '변경 못 함', write: '쓰지 못함' },
     thinking: '생각하는 중',
     thought: '잠시 생각함',
     planned: '계획 갱신',
@@ -166,6 +167,8 @@ const messages: AgencyMessages = {
     lesson: '다음을 위해 메모를 남겼어요',
     helpers: '스스로 도우미를 불렀어요',
     mode_changed: '전보다 덜 물어보게 됐어요',
+    runtime_error: '프로그램이 받아들이지 않은 일이 있어요',
+    late_result_held: '늦게 온 결과가 있어요. 다음에 말을 걸 때 함께 전해요',
     other: '무슨 일이 있었어요',
   },
   ask: {
@@ -240,6 +243,17 @@ const messages: AgencyMessages = {
     quoted: '“{text}”',
     archived: '보관된 사역마라 읽기만 할 수 있어요',
     recall: '다시 부르기',
+    going: '아직 대답이 없어요',
+    maybeLong: '너무 길 수 있어요. 나눠서 말하는 게 확실해요',
+    refused: {
+      no_room: '디스크 공간이 부족해서 시작할 수 없어요',
+      switched_off: '냥파워가 꺼져 있어서 새 일을 맡길 수 없어요',
+      too_long: '너무 길어요. 나눠서 말해 주세요',
+      session_busy: '아직 앞의 일을 하고 있어요. 조금 뒤에 맡겨 주세요',
+      begun: '이미 시작해서 되돌릴 수 없어요',
+      not_taking_work: '이 대화는 새 일을 받지 않아요',
+      stop_unclosed: '멈춘 것으로 기록됐지만 아직 닫히지 않은 게 있어요. 한 번 더 멈출 수 있어요',
+    },
   },
   board: {
     of: '{used} / {limit}',
@@ -304,6 +318,7 @@ const messages: AgencyMessages = {
       changes: '변경',
       helpers: '하위 사역마',
       made: '결과물',
+      enlarge: '{name} 크게 보기',
       usage: '사용량',
       steps: '작업 {count}번',
       moreSteps: '{count}단계 더',
