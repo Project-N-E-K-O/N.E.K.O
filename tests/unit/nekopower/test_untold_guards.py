@@ -174,8 +174,7 @@ async def test_what_it_took_in_an_earlier_turn_is_not_said_again(world: World) -
     commission_id = await world.dispatch()
     await world.at_turn(1)
     await add(world, commission_id, A)
-    world.let_go()
-    world.script(held(), "fails")
+    world.let_go_to(held(), "fails")
     await world.at_turn(2)
     await add(world, commission_id, B)
     world.let_go()
@@ -1252,8 +1251,7 @@ async def test_what_it_has_where_that_cannot_be_written_down(world: World, gone:
     commission_id = await world.dispatch()
     await world.at_turn(1)
     await add(world, commission_id, A)
-    world.let_go()
-    world.script(held(), "fails")
+    world.let_go_to(held(), "fails")
     await world.at_turn(2)
     await add(world, commission_id, B)
     world.let_go()
@@ -1417,8 +1415,7 @@ async def test_what_an_earlier_session_took_is_said_to_the_one_the_agent_begins_
     commission_id = await world.dispatch()
     await world.at_turn(1)
     await add(world, commission_id, A)
-    world.let_go()
-    world.script(held(), "fails")
+    world.let_go_to(held(), "fails")
     await world.at_turn(2)
     await add(world, commission_id, B)
     world.let_go()
@@ -1526,6 +1523,36 @@ async def test_what_a_session_begun_anew_is_told_again_is_said_to_be_of_before_w
     assert f"    You asked: Which colour?\n    The user answered: {A}\n" in told
     # (Of what was in the turn that failed it is not known whether it was told.)
     assert "go on" in now and A not in now and told_in([told, now], B) == [B]
+
+
+@runtimes(BUILTIN, DSH, ACP)
+async def test_an_answer_that_comes_once_the_session_that_asked_is_gone_comes_with_the_question(world: World) -> None:
+    """It is said now, and not of before."""
+    agents = world.host.task_agents
+    world.script(Turn("asks"))
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "waiting_user")
+    await world.at_rest(commission_id)
+    for session in list(agents._sessions.values()):
+        await agents._runtime_of(session).close(session.session_id)
+    await world.released()
+    await world.begins_anew(commission_id)
+    before = 0 if world.name == BUILTIN else len(world.heard())
+    world.script()
+    assert await agents.answer(commission_id, A)
+    await world.status(commission_id, "done")
+    said = "\n".join(world.heard()[before:])
+    assert WORK in said and f"You asked: Which colour?\nThe user answered: {A}" in said and "said then and not now" not in said
+
+
+@runtimes(OUTSIDE)
+async def test_a_session_of_another_program_is_not_told_that_it_is_gone_where_only_the_hosts_note_of_it_is(world: World) -> None:
+    """Removed, being old. The session is the user's own, and there: it has all that was said, and is told no word of the host's."""
+    commission_id = await _took_and_failed(world, A)
+    before = len(world.heard())
+    await world.goes_on(commission_id)
+    said = "\n".join(world.heard()[before:])
+    assert told_in([said], A, "go on") == ["go on"] and "session that is gone" not in said and "=====" not in said
 
 
 async def _took_and_failed(world: World, *said: str) -> str:

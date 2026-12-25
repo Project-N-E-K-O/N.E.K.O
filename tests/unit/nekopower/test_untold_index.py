@@ -309,6 +309,11 @@ def test_what_was_said_before_stands_apart_from_what_is_said_now():
     def word(text: str, *, heard: bool = True, kind: str = "said", **more: Any) -> Word:
         return Word("c1", kind, text, (1, 0), heard=heard, **more)
 
+    # An answer given now, to what this session did not ask.
+    late = word("B", heard=False, kind="answer", asked={"question": "Which one?", "details": "A: rebuild it. B: leave it."})
+    assert said_together([late]) == "B"
+    late.asked_elsewhere = True
+    assert said_together(["the work", late]) == "the work\n\nYou asked: Which one?\nA: rebuild it. B: leave it.\nThe user answered: B"
     # Nothing said before: as it always was.
     assert said_together(["the work", word("now", heard=False), "more"]) == "the work\n\nnow\n\nmore"
     colours = {"questions": [

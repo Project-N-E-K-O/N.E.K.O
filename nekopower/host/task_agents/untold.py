@@ -81,6 +81,8 @@ class Word:
     raw: dict[str, Any] = field(default_factory=dict)
     # And what was asked: ``question`` or ``questions``, as the commission asked it.
     asked: dict[str, Any] = field(default_factory=dict)
+    # The session it goes to did not ask that: it is told what was asked.
+    asked_elsewhere: bool = False
     # A session has it.
     said: bool = False
     # What it says again, in another session. And whether the one it is about was told that already, and has it no more.

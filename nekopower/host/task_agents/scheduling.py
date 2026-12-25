@@ -1588,12 +1588,14 @@ class SchedulingMixin:
                 # a session that holds nothing, with what it is and, when
                 # it follows another up, what came of that one.
                 begun_in = None
-            if begun_in != runtime_name and kept.runtime:
+            # (Not of a session the user began in another program: that one is gone on with, or none. What was
+            # removed of it here is the host's own note, and what was said there is there.)
+            if begun_in != runtime_name and kept.runtime and not outside:
                 # On record before anything is said there: nothing it took before is in it, of no commission.
                 session.begun_anew = kept.begun_anew + 1
                 await self._ledger.update_session(session.session_id, begun_anew=session.begun_anew)
                 there = at_it = False
-            if not there and (opened or begun and begun_in != runtime_name):
+            if not there and not outside and (opened or begun and begun_in != runtime_name):
                 # Nor is what it was told of the commission since: that is said again with it. (Begun anew just now, also
                 # where that it was opened could not be put on record: what it took is.)
                 # (What is said from here on is sent once the session has this, as before.)
@@ -1602,6 +1604,9 @@ class SchedulingMixin:
                     for word in again:
                         word.give_to(session)
                     opening = [word for word in self._untold.of(commission.id) if word in opening or word in again]
+            for word in opening:
+                # An answer the user gives only now is to what another session asked, or this one before that.
+                word.asked_elsewhere = word.kind == "answer" and not there and not outside
 
             # With each of them, what the repository it works in keeps for
             # agents: looked for once, where the session works. Not looked

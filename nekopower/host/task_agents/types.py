@@ -976,7 +976,7 @@ def asked_in_words(asked: dict[str, Any]) -> str:
     from config.prompts import prompts_nekopower_brain as texts
     from utils.tokenize import truncate_to_tokens
 
-    lines = [str(asked.get("question") or "").strip()]
+    lines = [str(asked.get(name) or "").strip() for name in ("question", "details")]
     for item in asked.get("questions") or ():
         if not isinstance(item, dict) or not str(item.get("question") or "").strip():
             continue
@@ -990,8 +990,9 @@ def said_together(parts: Iterable["str | Word"]) -> str:
     """Return the message that says these, in their order.
 
     What is said again to a session begun anew (``Word.heard``) stands apart
-    in it: that it was said before, and may have been done, is said with it,
-    and what the user answered comes with what they were asked.
+    in it: that it was said before, and may have been done, is said with it.
+    What the user answered comes with what they were asked, there and
+    wherever the session did not ask it (``Word.asked_elsewhere``).
     """
     import secrets
     from itertools import groupby
@@ -999,9 +1000,10 @@ def said_together(parts: Iterable["str | Word"]) -> str:
     from config.prompts import prompts_nekopower_brain as texts
     from config.prompts.prompts_nekopower_sessions import frame
 
-    def before(word: Word) -> str:
-        if word.kind != "answer":
-            return word.text
+    def told(part: "str | Word") -> str:
+        if not isinstance(part, Word) or part.kind != "answer" or not (part.heard or part.asked_elsewhere):
+            return part.text if isinstance(part, Word) else part
+        word = part
         asked = asked_in_words(word.asked)
         return (
             texts.TASK_AGENT_ANSWERED_BEFORE.format(question=asked, answer=word.text)
@@ -1012,9 +1014,9 @@ def said_together(parts: Iterable["str | Word"]) -> str:
     for heard, together in groupby(parts, lambda part: isinstance(part, Word) and part.heard):
         if heard:
             nonce = secrets.token_hex(8)
-            said.append(frame(texts.TASK_AGENT_TOLD_BEFORE.format(nonce=nonce), "\n\n".join(map(before, together)), nonce))
+            said.append(frame(texts.TASK_AGENT_TOLD_BEFORE.format(nonce=nonce), "\n\n".join(map(told, together)), nonce))
         else:
-            said += [part.text if isinstance(part, Word) else part for part in together]
+            said += map(told, together)
     return "\n\n".join(said)
 
 

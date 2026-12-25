@@ -352,7 +352,8 @@ async def test_what_a_session_was_opened_with_is_not_there_once_it_was_begun_ane
 
 
 @pytest.mark.parametrize(("question", "asked"), [
-    ({"kind": "report", "question": "Which colour?"}, {"question": "Which colour?"}),
+    ({"kind": "report", "question": "Which one?", "details": "A: red. B: blue."}, {"question": "Which one?", "details": "A: red. B: blue."}),
+    ({"kind": "report", "question": "Which one?", "details": None}, {"question": "Which one?"}),
     ({"kind": "questions", "questions": [{"id": "colour", "question": "Which colour?", "options": [{"label": "Red"}]}], "detail": {"tool": "x"}},
      {"questions": [{"id": "colour", "question": "Which colour?", "options": [{"label": "Red"}]}]}),
 ])
@@ -367,6 +368,22 @@ async def test_what_the_user_was_asked_is_kept_with_what_they_answered(ledger, q
     await ledger.to_tell_settle({row.id: ("taken", "", commission.session_id)})
     (again,) = await ledger.to_tell_move(commission.id, commission.session_id, None, out_of=commission.session_id, taken_too=True)
     assert (again.text, again.more["asked"], again.more["heard"]) == ("red", asked, True)
+
+
+@pytest.mark.parametrize("read_outside", [False, True])
+async def test_what_a_session_that_read_outside_asked_brings_that_along(ledger, read_outside):
+    """With the answer it is said to a session that read nothing: its own words may be what it read."""
+    commission = await _commission(ledger)
+    session = commission.session_id
+    await ledger.transition(commission.id, "working")
+    await ledger.update_session(session, space_tainted=int(read_outside))
+    await ledger.transition(commission.id, "waiting_user", pending_question=json.dumps({"kind": "report", "question": "Which one?", "id": "q1"}))
+    row = await ledger.to_tell_answer(commission.id, "q1", "red")
+    await ledger.transition(commission.id, "working")
+    await ledger.to_tell_settle({row.id: ("taken", "", session)})
+    await ledger.mark_session_cleared(session)
+    (again,) = await ledger.to_tell_move(commission.id, session, None, out_of=session, taken_too=True)
+    assert (row.tainted, again.tainted) == (read_outside, read_outside)
 
 
 async def test_when_the_user_said_something_is_when_they_did(ledger, monkeypatch):
