@@ -1885,9 +1885,20 @@ class Tree:
     # its task agent is done asked for one: until another report says otherwise.
     pr_asked: int = 0
 
+    @property
+    def by_pr(self) -> bool:
+        """Whether what was changed in it goes by a pull request, and not into its project's directory.
+
+        As its project or the user has it, or its task agent asked
+        (``pr_asked``). One that may go either way (``pr_optional``) does
+        not, until somebody says so; where that would go to stays on record
+        all the while.
+        """
+        return bool(self.pr_repository) and not self.pr_optional
+
     def pr_target(self) -> dict[str, str] | None:
-        """Return the destination fixed for this worktree when it was made."""
-        if not self.pr_repository or self.pr_optional:
+        """Return the destination of one that goes by a pull request."""
+        if not self.by_pr:
             return None
         return {"remote": self.pr_remote, "base_branch": self.pr_base_branch, "repository": self.pr_repository}
 

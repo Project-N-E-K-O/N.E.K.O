@@ -606,7 +606,7 @@ class CommissionsMixin:
         if not workdir:
             return False
         trees = conn.execute(
-            "SELECT workdir FROM worktrees WHERE commission_id = ? AND pr_repository <> '' "
+            "SELECT workdir FROM worktrees WHERE commission_id = ? AND pr_repository <> '' AND pr_optional = 0 "
             "AND state IN (?, ?)",
             (commission_id, "landing", TREE_WAITING_FOR_PR),
         )

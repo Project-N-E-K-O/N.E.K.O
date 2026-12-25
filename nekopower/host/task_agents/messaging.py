@@ -442,9 +442,11 @@ class MessagingMixin:
             # kept while what it changed is landed (``_dones``), and is not on the commission
             # yet. That is what the turn ended on, and what whoever waits to hear of it is told.
             # (After what it reported before that and nobody was told, as the user is.)
-            landing = self._dones.get(commission_id)
+            landing, kept = self._dones.get(commission_id), self._reported.get(commission_id)
             if landing is not None:
-                said = self._summary(landing.text, after(self._reported.get(commission_id), "")["text"])
+                before = after(kept, "")["text"]
+                # (Or it reported once more since, which takes the place of what is being landed: ``_run_over_in_tree``.)
+                said = self._summary(landing.text, before) if kept is landing.reported else self._summary(before)
 
         def told(commission: Commission | None) -> tuple[str, str]:
             # ``as_told``: what was kept of a run that is over, for a text

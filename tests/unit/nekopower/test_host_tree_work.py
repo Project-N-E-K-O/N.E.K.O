@@ -1817,71 +1817,128 @@ async def test_a_pull_request_nobody_allows_any_more_is_left_for_the_user(hosts,
     assert await manager._land_as_task_pr(row, None, types.SimpleNamespace(id="c1"), latest) == "retained"
 
 
-@pytest.mark.parametrize("ends", [
-    "its-words", "it-fails", "found-wanting", "another-report", "another-report-kept-back", "asks-again-after-that",
+# How what was changed in a worktree that may go either way is landed (design 02, 10.1), by what its task agent does run by run:
+# it reports that it is done and ``asks`` for a pull request, or asks for ``none``; it ends with ``words`` alone; it ``fails``, and
+# the user has it go on. ``!``: the user says more as it reports, which is kept back; ``~``: once it is being landed; ``?``: an
+# inspector sends it back.
+@pytest.mark.parametrize(("runs", "goes"), [
+    ("words", "merged"), ("none", "merged"), ("none! words", "merged"), ("none~ words", "merged"),
+    ("asks! words", "waits"), ("asks~ words", "waits"), ("asks! fails words", "waits"), ("asks? words", "waits"),
+    ("asks! none", "merged"), ("asks~ none! words", "merged"), ("asks~ none! asks! words", "waits"),
+    ("none~ asks! words", "waits"), ("none~ asks", "by-pr"), ("asks", "by-pr"),
 ])
-async def test_what_a_pull_request_was_asked_for_is_landed_by_one_or_as_the_user_says(hosts, tmp_path, monkeypatch, ends: str):
-    """However it ends after the report that asked; only another report that asks for none has it landed as ever."""
+async def test_what_a_worktree_holds_goes_the_way_its_task_agent_last_asked_for(hosts, tmp_path, monkeypatch, runs: str, goes: str):
+    """By a pull request only where that was allowed for what it brings; else the user is asked, and it is not merged, which nobody chose."""
+    from nekopower.host.ledger import TREE_WAITING_FOR_PR
     from nekopower.host.tree_work import CHECK_FAILED, CHECK_PASSED
+
+    target, made = "github.com/example/project", {}
 
     async def fails() -> None:
         raise RuntimeError("the service is busy")
 
-    asks = [call("report", {"status": "ready", "summary": "links repaired", "create_pr": True}), finish("tool_calls")]
-    then = {
-        "its-words": [[say("and in blue"), finish()]], "found-wanting": [[say("seen to"), finish()]],
-        "it-fails": [[fails], [say("and in blue"), finish()]], "another-report": [_report("and in blue")],
-        # More is said as it reports that, too, and it ends with no report at all.
-        "another-report-kept-back": [_report("and in blue"), [say("tidied"), finish()]],
-        "asks-again-after-that": [_report("and in blue"), asks, [say("tidied"), finish()]],
-    }[ends]
-    more = {"another-report-kept-back": 2, "asks-again-after-that": 3, "found-wanting": 0}.get(ends, 1)
-    host, trees, workdir, _one, two, members = await _two_members(hosts, tmp_path, [_write("links.txt", "repaired")])
-    agents, ledger, target = host.task_agents, host.ledger, "github.com/example/project"
-    acts, said = agents._on_report, []
+    async def may_go_either_way() -> None:
+        host, commission_id = await asyncio.wait_for(asyncio.shield(made["ready"]), 20)
+        host.task_agents._sessions[commission_id].pr_repository = target
+        await host.ledger.update_tree(
+            host.task_agents._tree_of[commission_id], pr_repository=target, pr_remote="origin", pr_base_branch="main", pr_optional=1,
+        )
+
+    def turn(run: str) -> list[Any]:
+        if run == "words":
+            return [say("tidied"), finish()]
+        if run == "fails":
+            return [fails]
+        return [call("report", {"status": "ready", "summary": run, **({"create_pr": True} if run.startswith("asks") else {})}), finish("tool_calls")]
+
+    steps = runs.split()
+    made["ready"] = asyncio.get_running_loop().create_future()
+    host, trees, workdir, _one, two, _members = await _two_members(
+        hosts, tmp_path, [[may_go_either_way, *_write("links.txt", "repaired")], *map(turn, steps)],
+    )
+    agents, ledger, cid = host.task_agents, host.ledger, two.commission_id
+    acts, reports, looks = agents._on_report, [step for step in steps if step[:4] in ("asks", "none")], []
 
     async def allowed(session_id: str, _payload: dict[str, Any]) -> None:
-        # (As where the user let it: in a worktree that may be landed either way.)
-        commission_id = agents._held_by[session_id]
-        agents._sessions[commission_id].pr_repository, agents._sessions[commission_id].pr_permit = target, lambda: True
-        await ledger.update_tree(agents._tree_of[commission_id], pr_repository=target, pr_remote="origin", pr_base_branch="main", pr_optional=1)
+        agents._sessions[agents._held_by[session_id]].pr_permit = lambda: True
 
-    async def told_first(session: Any, event: dict[str, Any]) -> None:
-        if session.commission_id == two.commission_id and event.get("status") == "ready" and len(said) < more:
-            said.append("more")
-            if len(said) == 1 and more > 1:
-                # (Taken for done by then, and about to be landed.)
-                await acts(session, event)
-                assert await host.tell(session.commission_id, "and more")
-                return
-            assert await host.tell(session.commission_id, "and more")
+    late: list[str] = []
+
+    def once_more_is_said(lands: Any) -> Any:
+        async def landed(*args: Any, **more: Any) -> Any:
+            # (Which way it goes is settled by then.)
+            if late:
+                late.clear()
+                assert await host.tell(cid, "and more")
+                host.release.set()
+            return await lands(*args, **more)
+
+        return landed
+
+    async def told_too(session: Any, event: dict[str, Any]) -> None:
+        said = reports.pop(0)[4:] if session.commission_id == cid and event.get("status") == "ready" else ""
+        if said == "!":
+            assert await host.tell(cid, "and more")
         await acts(session, event)
+        if said == "~":
+            late.append(said)
 
     async def looked_at(_row: Any, _commission: Any) -> tuple[str, str]:
-        said.append("looked at")
-        return (CHECK_FAILED, "one is broken still") if len(said) == 1 else (CHECK_PASSED, "")
+        looks.append(None)
+        return (CHECK_FAILED, "one is broken still") if len(looks) == 1 else (CHECK_PASSED, "")
 
-    if ends == "found-wanting":
+    if "?" in runs:
         monkeypatch.setattr(agents, "_inspect", looked_at)
         await host.set_landing_settings(inspect=True)
+    if goes == "by-pr":
+        trees.results = [MergeResult("landed", pr_url=f"https://{target}/pull/7")]
     monkeypatch.setattr(agents, "_authorize_pr_report", allowed)
-    monkeypatch.setattr(agents, "_on_report", told_first)
-    members["broken links"].turns += [asks, *then]
-    host.release.set()
-    if ends == "it-fails":
-        await wait_status(host, two.commission_id, "failed")
-        assert await host.tell(two.commission_id, "go on")
-    if ends.startswith("another-report"):
-        await wait_status(host, two.commission_id, "done")
+    for way in ("_merge_or_markers", "_land_as_task_pr"):
+        monkeypatch.setattr(agents, way, once_more_is_said(getattr(agents, way)))
+    monkeypatch.setattr(agents, "_on_report", told_too)
+    made["ready"].set_result((host, cid))
+    if "~" not in runs:
+        # (Nothing is merged while the other one is in the middle of a step.)
+        host.release.set()
+    if "fails" in runs:
+        await wait_status(host, cid, "failed")
+        assert await host.tell(cid, "go on")
+    if goes == "merged":
+        await wait_status(host, cid, "done")
         assert len(trees.merged) == 1 and (workdir / "links.txt").exists()
         return
-    await wait_status(host, two.commission_id, "blocked")
+    await wait_status(host, cid, "blocked")
     (tree,) = await ledger.trees()
-    assert trees.merged == [] and not (workdir / "links.txt").exists()
-    # Its card says where it would go, and landing it as ever is refused.
-    assert (tree.state, tree.reason, tree.pr_target()["repository"]) == ("held", "pr_approval", target)
+    assert not (workdir / "links.txt").exists()
+    if goes == "by-pr":
+        assert (tree.state, tree.pr_url) == (TREE_WAITING_FOR_PR, f"https://{target}/pull/7")
+        return
+    # Its card says where it would go, and merging it as ever is refused.
+    assert trees.merged == [] and (tree.state, tree.reason, tree.pr_target()["repository"]) == ("held", "pr_approval", target)
     with pytest.raises(ValueError, match="pr_confirmation_required"):
         await agents.land_tree(tree.id)
+
+
+@pytest.mark.parametrize(("stands", "asked", "then"), [
+    ((1, 0), True, (0, 1)), ((1, 0), False, (1, 0)),
+    ((0, 1), True, (0, 1)), ((0, 1), False, (1, 0)),
+    # As its project or the user has it: no report changes that.
+    ((0, 0), True, (0, 0)), ((0, 0), False, (0, 0)),
+])
+async def test_what_a_report_says_of_a_pull_request_changes_only_what_a_report_may(hosts, tmp_path, stands, asked, then):
+    host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
+    agents, ledger = host.task_agents, host.ledger
+    row = await ledger.add_tree(
+        id="t1", project_dir="p", path="w", workdir="w", pr_repository="github.com/example/project", pr_optional=stands[0], pr_asked=stands[1],
+    )
+    agents._held_by["s1"], agents._tree_of["c1"] = "c1", row.id
+    agents._sessions["c1"] = types.SimpleNamespace(pr_repository=row.pr_repository)
+    try:
+        await agents._note_pr_asked("s1", asked)
+    finally:
+        agents._sessions.pop("c1"), agents._held_by.pop("s1"), agents._tree_of.pop("c1")
+    row = await ledger.get_tree("t1")
+    assert (row.pr_optional, row.pr_asked) == then and row.by_pr is not bool(then[0]) and row.pr_repository
 
 
 def _slow_to_stop(hold: asyncio.Event, gone: asyncio.Event | None = None) -> Any:

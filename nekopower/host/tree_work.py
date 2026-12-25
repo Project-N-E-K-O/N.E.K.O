@@ -1879,17 +1879,12 @@ class TreeWork:
                 return "sent back"
         if done.pr_repository:
             return await self._land_as_task_pr(row, handle, commission, done)
-        if row.pr_optional:
-            if self._stale(commission_id, done):
-                return await self._at_work_again(row)
-            row = await self._ledger.update_tree(
-                row.id, pr_optional=0, pr_asked=0, pr_repository="", pr_remote="", pr_base_branch="",
-            ) or row
-        if row.pr_repository or chosen["mode"] == "ask":
+        # (One that may go either way is merged, and may yet go by a pull request should that come to nothing.)
+        if row.by_pr or chosen["mode"] == "ask":
             if self._stale(commission_id, done):
                 # More was said to it meanwhile: not held back under the run that does that.
                 return await self._at_work_again(row)
-            return await self._not_landed(row, commission, done, REASON_PR_APPROVAL if row.pr_repository else REASON_ASK)
+            return await self._not_landed(row, commission, done, REASON_PR_APPROVAL if row.by_pr else REASON_ASK)
         result = await self._merge_or_markers(row, handle, unless=lambda: self._stale(commission_id, done))
         if result is None:
             return await self._at_work_again(row)
@@ -2693,7 +2688,7 @@ class TreeWork:
                 }
             )
         choices_key = "choices"
-        if row.pr_repository:
+        if row.by_pr:
             choices_key = "choices_pr_approval"
         elif reason == REASON_ASK:
             choices_key = "choices_ask"
@@ -3139,7 +3134,7 @@ class TreeWork:
                     landing, url=row.pr_url, branch=f"nekopower/{row.id}", remote=row.pr_remote,
                     base_branch=row.pr_base_branch, repository=row.pr_repository,
                 )
-            elif row.pr_repository and (not row.pr_optional or isinstance(landing, PullRequest)):
+            elif row.by_pr or row.pr_repository and isinstance(landing, PullRequest):
                 if not isinstance(landing, PullRequest):
                     raise ValueError("pr_confirmation_required")
                 landing = dataclasses.replace(
@@ -3153,9 +3148,9 @@ class TreeWork:
                 gone = await self._tree_is_gone(row) or await self._repository_gone(row)
                 raise ValueError("gone" if gone else "not_opened")
             was = row
-            row = await self._ledger.update_tree(
-                row.id, state="landing", pr_optional=int(row.pr_optional and not isinstance(landing, PullRequest)),
-            ) or row
+            # (By a pull request because the user says so, whatever its task agent asks for after that.)
+            decided = {"pr_optional": 0, "pr_asked": 0} if isinstance(landing, PullRequest) else {}
+            row = await self._ledger.update_tree(row.id, state="landing", **decided) or row
             try:
                 if row.pr_repository and row.commission_id:
                     commission = await self._ledger.get(row.commission_id)
@@ -4479,7 +4474,7 @@ class TreeWork:
                     await self._ledger.drop_tree(row.id)
                     removed.append(row.id)
                     continue
-                if row.pr_repository and not row.pr_optional and row.state in ("landing", "unlanded", "kept"):
+                if row.by_pr and row.state in ("landing", "unlanded", "kept"):
                     try:
                         reviewing = await self._restore_reviewing_tree(row, handle)
                     except Exception:  # noqa: BLE001 - keep potential PR deliveries for recovery

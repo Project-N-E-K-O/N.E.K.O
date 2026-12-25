@@ -548,7 +548,19 @@ async def test_whoever_waits_to_hear_of_a_turn_is_told_what_it_reported_before_i
     given.took = [7]
     await agents._turn_over(session, "", only=given)
     assert heard and set(heard) == {FIXED}
+    # It reported once more while that is landed: what is being landed is not the last of it.
+    agents._dones[commission_id].text = "the first of it"
+    await agents._reported_too_soon(session, {"status": "ready", "summary": BLUE})
+    heard.clear()
+    given.took = [7]
+    await agents._turn_over(session, "", only=given)
+    assert heard and set(heard) == {f"{FIXED}\n\n{BLUE}"}
     agents._dones.pop(commission_id)
+    # And its card says what was done, though it ends with nothing said.
+    world.let_go()
+    await agents._end(commission_id, "done", reason="the run completed", text="")
+    (row,) = await outbox(world.host, "task_result")
+    assert row.payload["outcome_brief"] and row.payload["outcome_brief"] in FIXED
 
 
 @runtimes(BUILTIN)

@@ -619,7 +619,7 @@ class Reporter:
                 *(build_spoken_brief(part, max_tokens=TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS) for part in (raw_summary, before)),
             )
         resolved_outcome_brief = extract_outcome_brief(
-            outcome_brief if outcome_brief is not None else (raw_shown or raw_summary or raw_error),
+            outcome_brief if outcome_brief is not None else (raw_shown or raw_summary or raw_error or before),
             max_chars=TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS,
         )
         resolved_ref = (
