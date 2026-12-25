@@ -15,8 +15,8 @@
         <span v-if="asking.has(each.id) || waiting.has(each.id)" class="alist__state" role="status">{{ t(asking.has(each.id) ? 'kinds.page.asking' : 'kinds.page.waiting') }}</span>
         <span v-else-if="stateWords(each)" class="alist__state" :class="{ 'is-warn': isAmiss(each) }"><i class="nk-status-dot" :class="{ 'nk-status-dot--warn': isAmiss(each), 'nk-status-dot--ok': each.state === 'ok' && !spentUntil(each) }" />{{ stateWords(each) }}<button v-if="each.code === 'account_unconfirmed' && each.can.check" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" data-testid="account-check" @click="emit('act', 'check', each)"><span>{{ t('kinds.page.menu.check') }}</span></button></span>
         <div v-else class="alist__meters">
-          <span v-for="meter in metersOf(each)" :key="meter.id" class="alist__meter">
-            <small>{{ windowWords(meter, words) }}</small><LeftBar :left="leftIn(meter)" :low="meter.status === 'warning' || meter.status === 'exceeded'" /><b class="nk-num">{{ leftIn(meter) }}%</b>
+          <span v-for="meter in metersOf(each)" :key="meter.of + meter.id" class="alist__meter">
+            <small>{{ windowWords(meter, words) }}</small><LeftBar :left="leftIn(meter)" :low="isNearly(meter)" /><b class="nk-num">{{ leftIn(meter) }}%</b>
             <small class="alist__back">{{ meter.resets_at ? t('kinds.page.resets', { when: backWords(meter.resets_at, words) }) : '' }}</small>
           </span>
         </div>
@@ -35,7 +35,7 @@ import { iconEdit, iconInfo, iconKey, iconPlus, iconRefresh, iconTrash } from 'v
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import ActionMenu from '@/components/console/ActionMenu.vue'
 import LeftBar from '../components/LeftBar.vue'
-import { accountName, backWords, leftIn, metersOf, spentUntil, usingWords, windowWords } from '../summon/accounts'
+import { accountName, backWords, isNearly, leftIn, metersOf, spentUntil, usingWords, windowWords } from '../summon/accounts'
 import type { KindAccount } from '../summon/accounts'
 import type { KindRow } from '../summon/kindRow'
 import { useWords } from '../words'

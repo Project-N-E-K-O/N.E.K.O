@@ -37,7 +37,9 @@ export function dailyAllowance(now, { pace = 0.8 } = {}) {
 /** What each kind says of what it uses; one that is not here says nothing. */
 const REPORTS = { builtin: 'full', dsh: 'full', codex: 'context' }
 /** `reports`: what this kind says of itself. */
-export function meterOf(row, sessions, now, { daily = dailyAllowance(now) } = {}) {
+export function meterOf(row, sessions, now, { daily = dailyAllowance(now), accounts = {} } = {}) {
+  const account = row.account && accounts[row.runtime]?.find((each) => each.id === row.account.id)
+  const own = account?.quota ? { id: account.id, name: account.name, quota: account.quota } : null
   const reports = REPORTS[row.runtime] ?? 'none'
   const helpers = sessions.filter((each) => each.parent_id === row.id && each.commission).map((each) => ({
     commission_id: each.commission.id, session_id: each.id, name: each.name, kind: each.runtime, preset: each.preset, status: each.commission.status,
@@ -45,7 +47,7 @@ export function meterOf(row, sessions, now, { daily = dailyAllowance(now) } = {}
   }))
   if (reports !== 'full') {
     const context = reports === 'context' ? { used: 87_300, window: 258_400, compact_at: null, cached: null, fresh: null } : null
-    return { kind: row.runtime, reports, context, speed: null, allowance: null, helpers }
+    return { kind: row.runtime, reports, context, speed: null, allowance: own && { commission: null, own, daily: null }, helpers }
   }
   const house = row.runtime === 'builtin'
   const roll = dice(7)

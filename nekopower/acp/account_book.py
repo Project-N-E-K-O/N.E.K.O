@@ -101,7 +101,7 @@ _GONE = ".gone"
 # And while its account is being removed: put back or given over to be removed, by what becomes of the record.
 _LEAVING = ".leaving"
 # Where what was put aside of its sessions goes then (``sharing.py``), beside the directories of the others. Nobody removes that.
-_STAYED = "before-sharing"
+STAYED = "before-sharing"
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,7 +290,7 @@ def _carry_off(directory: Path) -> Stayed:
     Where it cannot even be looked for, there may be some.
     """
     account = _REGISTERED_ID.match(directory.name)
-    place = directory.parent / _STAYED / (account.group() if account else directory.name)
+    place = directory.parent / STAYED / (account.group() if account else directory.name)
     try:
         moved, left = sharing.carry_off(directory, place)
     except OSError as exc:
@@ -302,26 +302,38 @@ def _carry_off(directory: Path) -> Stayed:
 
 
 def _remove_set_aside(root: Path) -> None:
-    """Remove every directory that was set aside; one that cannot be is tried again next time. Blocking.
+    """Remove every directory that was set aside; what of it cannot be is tried again next time. Blocking.
 
     What a link in it leads to stays: ``rmtree`` removes a link, a junction as well, and does not follow it.
     So does what was put aside of its sessions, or nothing of it is removed.
+    One file that cannot be removed keeps none of the others: the user's sign-in is among them.
     """
+    left: list[str] = []
+
     def clear_read_only(function: Callable[[str], Any], path: str, _info: Any) -> None:
-        os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
-        function(path)
+        try:
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+            function(path)
+        except FileNotFoundError:
+            # Gone already, which is what was wanted.
+            pass
+        except OSError as exc:
+            left.append(type(exc).__name__)
 
     try:
         found = [entry.path for entry in os.scandir(root) if entry.name.endswith(_GONE)]
     except OSError:
         return
     for path in found:
+        left.clear()
         try:
             if _carry_off(Path(path)).later:
                 continue
-            shutil.rmtree(path, onerror=clear_read_only)
+            shutil.rmtree(sharing.fs_path(path), onerror=clear_read_only)
         except OSError as exc:
-            logger.info("what a removed account left cannot be removed yet (%s)", type(exc).__name__)
+            left.append(type(exc).__name__)
+        if left:
+            logger.warning("%d of what a removed account left cannot be removed yet (%s)", len(left), ", ".join(sorted(set(left))))
 
 
 def _user_environment() -> dict[str, str]:
@@ -959,14 +971,15 @@ class AccountBook:
                 os.rename(source, target)
 
         def clear() -> Stayed:
-            stayed = Stayed()
+            stayed, gone = Stayed(), None
             with contextlib.suppress(OSError):
                 # (Here, where nobody else clears it away: whoever removed it is to be told.)
                 if leaving.exists():
                     stayed = _carry_off(leaving)
-                _set_aside(leaving)
+                gone = _set_aside(leaving)
             _remove_set_aside(leaving.parent)
-            return stayed
+            rest = next((each for each in (gone, leaving) if each is not None and each.exists()), None)
+            return replace(stayed, undeleted=str(rest)) if rest is not None and not stayed.later else stayed
 
         async def see_through() -> Stayed:
             # The account is gone: what cannot be taken away now is as the host starts again (``_read_table``).

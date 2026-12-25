@@ -60,7 +60,7 @@ function changeAccounts(kinds, name, id, does, method, body, refuse) {
   if (method === 'DELETE') {
     kinds.accounts[name] = accounts.filter((each) => each !== account)
     ways.count = kinds.accounts[name].length
-    return [{ success: true, accounts: kinds.accounts[name], default: 'own', kept: kinds.kept ?? [] }]
+    return [{ success: true, accounts: kinds.accounts[name], default: 'own', kept: kinds.kept ?? [], undeleted: kinds.undeleted ?? null }]
   }
   if (method === 'PATCH') account.name = body.name || account.identity?.email || ''
   else if (does === 'login' && account.login !== 'key') return begun(account)
@@ -118,10 +118,10 @@ export function answerKinds(kinds, method, path, body) {
   const mates = (kinds.partners[session] ??= { partners: [], always: ['builtin'], may_have: true, why_not: null, applies: 'next_commission' })
   if (method === 'PATCH') {
     if (body.changes.some((each) => each.does !== 'remove' && !kinds.rows.some((row) => row.name === each.runtime))) return refuse('partner_unknown', 400)
-    for (const { runtime, does, note } of body.changes) {
+    for (const { runtime, does, note, was } of body.changes) {
       const there = mates.partners.find((each) => each.runtime === runtime)
       if (does === 'remove') mates.partners = mates.partners.filter((each) => each !== there)
-      else if (there) there.note = note
+      else if (there) there.note = does === 'note' && was && !was.includes(there.note) ? there.note : note
       else if (does === 'add') mates.partners.push({ runtime, note, available: true, code: null })
     }
   }

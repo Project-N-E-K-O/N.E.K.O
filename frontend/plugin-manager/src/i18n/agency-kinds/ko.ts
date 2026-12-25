@@ -22,6 +22,12 @@ const messages: KindsMessages = {
     windowHours: '{count}시간', windowDays: '{count}일', noQuota: '이 종류는 남은 양을 알려 주지 않아요', unknown: '확인 안 함', signedIn: '로그인됨', unread: '계정을 읽지 못했어요',
     inHours: '{count}시간 뒤', inDays: '{count}일 뒤',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: '{share} 남음', week: '{name}: 이번 주에 {left}만 남았어요', plain: '{name}: 한도가 {left}만 남았어요', out: '{name}: 한도를 다 썼어요', back: '{said}. {when} 다시 채워져요',
+    extra: '{name}: 요금제 한도를 다 써서 지금은 추가 사용량을 쓰고 있어요',
+    unknown: '지금은 얼마나 남았는지 알 수 없어요', full: '{when} 채워짐', stops: '다 쓰면 하던 일이 그 자리에서 멈춰요. 계정이 저절로 바뀌지는 않아요',
+  },
   her: {
     house: '잘 모르겠으면 우리 집 아이로 해요. 뭐든 조금씩 할 줄 알아요',
     account: '{busy} 계정은 {who} 쪽에서 쓰고 있어요. 이번엔 {free} 계정으로 해요', accountPlain: '바쁜 계정이 있어요. 이번엔 비어 있는 걸로 해요', first: '원래',
@@ -78,7 +84,7 @@ const messages: KindsMessages = {
   partners: {
     title: '도움을 청할 상대', about: '{name}: 일하는 중에 선택한 종류를 직접 부를 수 있어요',
     outside: '우리 샌드박스 밖에서 일하고, 그 회사 계정의 한도를 써요',
-    from: '선택하면 다음 일부터 적용돼요', note: '맡은 일', noteHint: '예: 코드 검토', entry: '도움을 청할 상대',
+    from: '선택하면 다음 일부터 적용돼요', note: '맡은 일', noteHint: '예: 코드 검토', noteElsewhere: '이 메모는 다른 창에서 바뀌어서 그쪽 걸 남겼어요', entry: '도움을 청할 상대',
     ours: '함께 온 종류', outsideTitle: '외부 프로그램',
   },
   runtime: {
@@ -103,6 +109,7 @@ const messages: KindsMessages = {
     keep: '추가', save: '저장', cancel: '취소', later: '나중에', signedIn: '로그인했어요',
     notYet: '아직 로그인이 안 보여요. 끝나면 다시 눌러 주세요', unanswered: '로그인됐는지 확인하지 못했어요. 그냥 한번 써 보세요',
     remove: '“{name}” 삭제', removeAbout: '이 컴퓨터에서 그 로그인과 그 계정의 대화가 함께 지워져요. 제공사에서 로그아웃하지는 않아요', waiting: '대화를 읽고 있는 프로그램이 끝나기를 기다리고 있어요. 길면 3분쯤 걸려요',
+    undeleted: '계정은 지웠지만 폴더가 남아 있어요', undeletedAbout: '마지막 폴더에 로그인 파일이 남아 있을 수 있어요. 다음에 시작할 때 마저 지워요. 급하면 그 폴더를 직접 지워도 돼요',
     removed: '지웠어요. 백업은 남아 있어요', kept: '대화를 같이 쓰기 전의 백업은 지우지 않았어요. 다른 곳에 없는 대화가 들어 있을 수 있어요. 지금은 여기에 있고, 필요 없으면 직접 지우면 돼요', keptLater: '대화를 같이 쓰기 전의 백업은 지우지 않았어요. 다른 곳에 없는 대화가 들어 있을 수 있어요. 일부를 다른 프로그램이 쓰고 있어서, 다음에 시작할 때 모두 여기로 옮겨지고, 로그인 파일도 그때 지워져요',
     removeUsed: '{names} 사용 중이에요. 지우면 원래 대화를 이어 갈 수 없고 다음 일이 막혀요', between: ', ',
   },
@@ -123,6 +130,7 @@ const messages: KindsMessages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: '계정에 다시 로그인해야 해요', row: '계정 로그인 필요', how: '로그인한 뒤 돌아와서 이어 가면 돼요' },
+    key: { what: '키를 쓸 수 없어요', row: '키를 쓸 수 없음', how: '키를 바꾼 뒤 돌아와서 이어 가면 돼요' },
     either: { what: '로그인이 필요하거나 네트워크에 연결되지 않아요', row: '로그인 또는 네트워크 문제', how: '어느 쪽인지 구분하지 못해요. 연결되면 이어서 하고, 그래도 안 되면 로그인해 주세요' },
     gone: { what: '쓰던 계정이 삭제됐어요', row: '계정이 삭제됨', how: '다른 아이를 불러 이 일을 맡길 수 있어요' },
     quota: { what: '계정 사용 한도를 다 썼어요', row: '사용 한도를 다 씀', how: '한도가 돌아올 때까지 기다렸다 이어 가거나, 다른 아이를 불러 이 일을 맡길 수 있어요' },

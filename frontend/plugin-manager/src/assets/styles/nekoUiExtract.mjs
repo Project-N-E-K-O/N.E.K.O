@@ -141,7 +141,7 @@ export const NEKO_UI_AGENCY_SECTIONS = [
 export const REQUIRED_AGENCY_TOKENS = [
   '--nk-cat-1:', '--nk-cat-5:', '--nk-code-word:', '--nk-code-note:', '--nk-font-voice-round:', '--nk-shell-fx: nk-sheen', '--nk-shell-fx: nk-edge-ignite', '.nk-shell-enter',
   '.nk-btn--primary', '.nk-guide__bubble', '.nk-fam__plate', '.nk-ktag--hollow', '.nk-code__body', '.nk-diff__line--add',
-  '.nk-statepill__seal', '.nk-screenhead__title', '.nk-quietlink', '.nk-tabs > button', '--nk-heat-5:', '.nk-ring', '.nk-gauge__pace', '.nk-split__part--main',
+  '.nk-statepill__seal', '.nk-screenhead__title', '.nk-quietlink', '.nk-tabs > button', '--nk-heat-5:', '--nk-boost:', '.nk-ring', '.nk-gauge__pace', '.nk-split__part--main',
 ]
 
 export const REQUIRED_CONTRACT_TOKENS = [
@@ -370,11 +370,11 @@ export function extractNekoUiIconMotion(sourceCss) {
 export function extractNekoUiAgency(sourceCss) {
   const parts = NEKO_UI_AGENCY_SECTIONS.map((spec) => sliceSection(sourceCss, spec, 'neko-ui-agency'))
   // Variables the core slice leaves out because nothing else in the console uses them: her round hand (for every
-  // language), and how a panel's shell comes in.
+  // language), how a panel's shell comes in, and the colour of what is running out.
   const own = [...sourceCss.matchAll(/^(:root|\[data-theme="dark"\]|:lang\()([^{}]*)\{/gm)].flatMap((head) => {
     const from = head.index + head[0].length
     const body = sourceCss.slice(from, sourceCss.indexOf('\n}', from))
-    const picked = body.match(/--nk-(?:font-voice-round|t-shell|shell-fx|sheen-w):[^;]+;/g)
+    const picked = body.match(/--nk-(?:font-voice-round|t-shell|shell-fx|sheen-w|boost):[^;]+;/g)
     return picked ? [`${head[0]} ${picked.join(' ')} }`] : []
   })
   const result = [...own, ...parts].join('\n\n').replace(/-webkit-mask\s*:[^;]+;\s*(?=mask\s*:)/g, '')

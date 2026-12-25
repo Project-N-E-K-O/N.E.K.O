@@ -314,6 +314,7 @@ const messages: PowerMessages = {
         dsh: 'DeepSeek Harness',
         browser_profile: '사역마의 브라우저 프로필 디렉터리',
         browser_headless_profile: '사역마의 헤드리스 브라우저 프로필 디렉터리',
+        account_backups: '삭제한 계정이 남긴 세션 백업',
       },
     },
     storage: {

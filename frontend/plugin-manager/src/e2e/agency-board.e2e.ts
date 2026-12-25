@@ -152,3 +152,29 @@ for (const locale of ['ja', 'pt']) {
     expect(labels).toEqual(Array(3).fill({ cut: false, lines: 1 }))
   })
 }
+
+test('that little is left of its account is said over the input until it is put away, and the number under it stays', async ({ page }) => {
+  const work = { id: 'acc_work', name: '公司那个号' }
+  for (const id of ['s-xiaodi', 's-dagong']) Object.assign(mock.state.sessions.find((row) => row.id === id)!, { runtime: 'codex', account: { id: work.id, name: work.name } })
+  await open(page, session)
+  const note = page.getByTestId('quota-note')
+  await expect(note).toContainText('公司那个号这一周只剩 9%')
+  await expect(page.getByTestId('number-allowance')).toHaveText('还剩 9%')
+  await page.getByTestId('number-allowance').click()
+  await expect(page.getByTestId('own-quota')).toContainText('7 天')
+  await expect(page.getByTestId('allowance-card')).toContainText('不会自己换号')
+  await page.keyboard.press('Escape')
+  await page.getByTestId('quota-seen').click()
+  await expect(note).toHaveCount(0)
+  await expect(page.getByTestId('number-allowance')).toHaveText('还剩 9%')
+  // Of the account: another that works with it says nothing of it either.
+  await page.goto(`${origin}/ui/agency/s/s-dagong`)
+  await expect(page.getByTestId('number-allowance')).toHaveText('还剩 9%')
+  await expect(note).toHaveCount(0)
+})
+test('from there another is summoned, of the same kind and with an account that has more left', async ({ page }) => {
+  Object.assign(mock.state.sessions.find((row) => row.id === 's-xiaodi')!, { runtime: 'codex', account: { id: 'acc_work', name: '公司那个号' } })
+  await open(page, session)
+  await page.getByTestId('quota-another').click()
+  await expect(page).toHaveURL(/\/agency\/summon\?kind=codex$/)
+})

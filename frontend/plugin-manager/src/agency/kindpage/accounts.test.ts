@@ -365,6 +365,26 @@ describe('looking after one', () => {
     expect(removeAccount).toHaveBeenLastCalledWith('claude-code', 'acc_twin')
     expect(dialog()).toBeNull()
   })
+  it('does not say that it is deleted where not all of it could be, and where the rest is', async () => {
+    const rest = 'C:/accounts/acc_work.leaving-0a1b2c.gone'
+    const left = { accounts: [ACCOUNTS.codex![0]!], default: 'own', kept: [] as string[], undeleted: rest }
+    vi.mocked(removeAccount).mockResolvedValueOnce(left)
+    await show('codex')
+    await choose('acc_work', '删除')
+    await go()
+    expect(dialog()!.textContent).toContain('文件夹还没删干净')
+    expect(dialog()!.textContent).toContain('登录文件可能还在')
+    expect(dialog()!.textContent).not.toContain('备份还在')
+    expect(document.querySelector('.desk__command')!.textContent).toBe(rest)
+    unmount!()
+    // With a backup besides, both are said, and the folder that was to be deleted is the last.
+    vi.mocked(removeAccount).mockResolvedValueOnce({ ...left, kept: ['C:/accounts/before-sharing/acc_work/projects.before-sharing'] })
+    await show('codex')
+    await choose('acc_work', '删除')
+    await go()
+    expect(dialog()!.textContent).toContain('可能有别处没有的对话')
+    expect(document.querySelector('.desk__command')!.textContent!.split('\n')).toEqual(['C:/accounts/before-sharing/acc_work/projects.before-sharing', rest])
+  })
   it('says where the backup is that was not removed with it, also to whoever put the dialog away', async () => {
     const gone = { accounts: [ACCOUNTS.codex![0]!, ACCOUNTS.codex![2]!], default: 'own', kept: ['C:/accounts/before-sharing/acc_work/projects.before-sharing'] }
     vi.mocked(removeAccount).mockResolvedValueOnce(gone)

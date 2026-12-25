@@ -23,7 +23,7 @@ describe('what a line shows', () => {
     const commission = { ...rows[0]!.commission!, status: 'blocked', stuck_on_runtime: { wanted: 'dsh', reason: 'gone' } }
     expect(statusOf(row('a', { commission }))).toBe('failed')
     // (As the host has them: `ACCOUNT_REFUSALS` in nekopower/host/runtimes.py.)
-    expect(['account_needs_login', 'account_or_network', 'account_gone', 'account_quota', 'gone'].map(accountStop)).toEqual(['login', 'either', 'gone', 'quota', null])
+    expect(['account_needs_login', 'account_or_network', 'account_gone', 'account_quota', 'gone'].map((code) => accountStop(code, null))).toEqual(['login', 'either', 'gone', 'quota', null])
     expect(statusOf(row('a', { commission, state: 'waiting_user' }))).toBe('waiting')
   })
   it('draws one whose changes wait to be merged as such, but not over a question', () => {

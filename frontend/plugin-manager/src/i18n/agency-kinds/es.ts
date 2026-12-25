@@ -22,6 +22,12 @@ const messages: KindsMessages = {
     windowHours: '{count} h', windowDays: '{count} d', noQuota: 'Este tipo no dice cuánto queda', unknown: 'Sin comprobar', signedIn: 'Sesión iniciada', unread: 'No se pudieron leer las cuentas',
     inHours: 'en {count} h', inDays: 'en {count} d',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: 'queda {share}', week: 'A {name} solo le queda {left} esta semana', plain: 'A {name} solo le queda {left}', out: '{name} está agotada', back: '{said}, vuelve completa {when}',
+    extra: '{name} agotó su plan y ahora usa consumo extra',
+    unknown: 'Ahora no se sabe cuánto queda', full: 'vuelve {when}', stops: 'Cuando se agota, el trabajo se detiene donde esté. La cuenta nunca se cambia sola',
+  },
   her: {
     house: '¿Dudas? Elige el de casa. Sabe hacer un poco de todo',
     account: '{who} está usando {busy}. Esta vez usa {free}', accountPlain: 'Hay una cuenta ocupada. Usa una libre esta vez', first: 'la primera',
@@ -78,7 +84,7 @@ const messages: KindsMessages = {
   partners: {
     title: 'Quién puede ayudar', about: 'Mientras trabaja, {name} puede llamar a los tipos marcados',
     outside: 'Están fuera de nuestro sandbox y gastan el cupo de tu cuenta con ese fabricante',
-    from: 'Cuenta desde la próxima tarea', note: 'Se encarga de', noteHint: 'Ej.: revisar código', entry: 'Quién puede ayudar',
+    from: 'Cuenta desde la próxima tarea', note: 'Se encarga de', noteHint: 'Ej.: revisar código', noteElsewhere: 'Esa nota se cambió en otra ventana, así que se queda la otra', entry: 'Quién puede ayudar',
     ours: 'Los nuestros', outsideTitle: 'Programas externos',
   },
   runtime: {
@@ -103,6 +109,7 @@ const messages: KindsMessages = {
     keep: 'Añadir', save: 'Guardar', cancel: 'Cancelar', later: 'Más tarde', signedIn: 'Ya inicié sesión',
     notYet: 'Aún no se ve la sesión. Pulsa otra vez cuando termines', unanswered: 'No hemos podido saber si has iniciado sesión. Pruébalo directamente',
     remove: 'Eliminar «{name}»', removeAbout: 'Se borran de este equipo su inicio de sesión y las conversaciones guardadas con ella. No cierra tu sesión con el proveedor', waiting: 'Esperando a que se cierre un programa que está leyendo sus conversaciones. Puede tardar unos tres minutos',
+    undeleted: 'Eliminada, pero su carpeta sigue ahí', undeletedAbout: 'Puede que sus archivos de inicio de sesión sigan en la última carpeta. El resto se borra en el próximo inicio, o puedes borrarla tú',
     removed: 'Eliminada. La copia sigue ahí', kept: 'No se borró la copia de seguridad de antes de compartir sus conversaciones: puede tener algunas que no están en otro sitio. Ahora está aquí, y puedes borrarla tú', keptLater: 'No se borró la copia de seguridad de antes de compartir sus conversaciones: puede tener algunas que no están en otro sitio. Otro programa aún usa una parte, así que estará toda aquí tras el próximo inicio, y solo entonces se borrarán sus archivos de inicio de sesión',
     removeUsed: 'La usa {names}. Sin ella no podrá seguir su conversación y su próxima tarea se atascará | La usan {names}. Sin ella no podrán seguir sus conversaciones y su próxima tarea se atascará', between: ', ',
   },
@@ -123,6 +130,7 @@ const messages: KindsMessages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: 'Hay que iniciar sesión otra vez en su cuenta', row: 'Falta iniciar sesión', how: 'Inicia sesión y vuelve para continuar' },
+    key: { what: 'Su clave no sirve', row: 'La clave no sirve', how: 'Cambia la clave y vuelve para continuar' },
     either: { what: 'Hay que iniciar sesión, o no tiene conexión a la red', row: 'Sesión o red', how: 'No distingue cuál de las dos. Continúa cuando haya conexión y, si no basta, inicia sesión' },
     gone: { what: 'Su cuenta se eliminó', row: 'Cuenta eliminada', how: 'Puedes invocar a otro y encargarle esto' },
     quota: { what: 'Se agotó el límite de su cuenta', row: 'Límite de la cuenta agotado', how: 'Puedes esperar a que vuelva el límite y continuar, o invocar a otro y encargarle esto' },

@@ -314,6 +314,7 @@ const messages: PowerMessages = {
         dsh: 'DeepSeek Harness',
         browser_profile: 'Perfil de navegador dos familiares',
         browser_headless_profile: 'Perfil do navegador sem interface dos familiares',
+        account_backups: 'Cópias das sessões de contas removidas',
       },
     },
     storage: {

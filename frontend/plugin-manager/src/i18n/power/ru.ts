@@ -314,6 +314,7 @@ const messages: PowerMessages = {
         dsh: 'DeepSeek Harness',
         browser_profile: 'Папка профиля браузера фамильяров',
         browser_headless_profile: 'Папка профиля безголового браузера фамильяров',
+        account_backups: 'Копии сеансов удалённых аккаунтов',
       },
     },
     storage: {
