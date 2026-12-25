@@ -2,7 +2,7 @@
   <div class="box" :class="{ 'is-in': inside }" data-testid="composer" @focusin="inside = true" @focusout="inside = false">
     <textarea
       ref="field" v-model="text" class="box__field" rows="1" :placeholder="placeholder" :aria-label="placeholder" data-testid="composer-field"
-      @keydown="onDown" @input="emit('typed')" @compositionstart="composed = text" @compositionend="whole"
+      @keydown="onDown" @input="emit('typed')" @compositionstart="begin" @compositionend="whole"
     />
     <div class="box__bar">
       <PickMenu v-if="busy && ways.length > 1" :word="wayWord" :label="t('composer.how')" :picked="way" :items="ways" testid="composer-way" @pick="way = $event as Say" />
@@ -81,6 +81,9 @@ watch(text, (now) => {
   const { selectionStart, selectionEnd } = el
   void nextTick(() => el.setSelectionRange(selectionStart, selectionEnd))
 })
+function begin() {
+  composed = text.value
+}
 function whole() {
   composed = null
   if (came) text.value = [field.value?.value, came].filter(Boolean).join('\n')
@@ -103,7 +106,8 @@ function onDown(event: KeyboardEvent) {
   // The Enter that picks a word being composed (Chinese, Japanese) sends nothing.
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return
   event.preventDefault()
-  send()
+  // Held down, it goes on: what stays as the rest is sent would go as well, by and by.
+  if (!event.repeat) send()
 }
 /** `asked`: the user wanted back what came just now. They look for it, unless they went on writing meanwhile. */
 function focus(asked = false) {
