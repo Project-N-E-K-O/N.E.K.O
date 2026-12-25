@@ -2920,6 +2920,9 @@ class SchedulingMixin:
             # it is started when that session has gone. So does one whose
             # session another commission holds: it is next when that one is
             # over, and those behind it in other sessions go ahead meanwhile.
+            # (And one of which the user is taking something back, which may
+            # leave it nothing to go on with: looked at again after that.)
+            waits.update(filter(None, self._taking_back.values()))
             commission_id = next(
                 (
                     item
@@ -2939,7 +2942,7 @@ class SchedulingMixin:
             if self._closed or len(self._sessions) >= self.limit:
                 # The last place went to another while that was read: it stays queued, for the next one that comes free.
                 return
-            if commission_id not in self._queue or commission_id in self._sessions:
+            if commission_id not in self._queue or commission_id in self._sessions or commission_id in self._taking_back.values():
                 # Taken, or gone, while that was read.
                 continue
             if not self._session_free_for(commission_id):

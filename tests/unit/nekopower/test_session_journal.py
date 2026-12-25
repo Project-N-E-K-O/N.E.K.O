@@ -1284,7 +1284,7 @@ async def test_a_task_agent_that_was_taken_up_again_and_that_taken_back_is_told_
     await ledger.transition(child.id, "working")
     await ledger.transition(child.id, "failed", reason="test")
     said = await ledger.to_tell_add(child.id, "said", "try again", noted=("told", {"text": "try again"}))
-    await ledger.transition(child.id, "queued")
+    await ledger.transition(child.id, "queued", taken_up_for=said.event_seq)
 
     async def stands() -> tuple[str, int]:
         def read(conn: Any) -> Any:
@@ -1294,7 +1294,7 @@ async def test_a_task_agent_that_was_taken_up_again_and_that_taken_back_is_told_
         return shown.status, shown.rev
 
     was, seen = await stands()
-    assert was == "queued" and (await ledger.take_back_going_on(child.id, said.event_seq)).status == "failed"
+    assert was == "queued" and (await ledger.take_back_going_on(child.id, said.event_seq))[1].status == "failed"
     now, rev = await stands()
     assert now == "failed" and rev > seen
     # And the page that shows who started it is told of that.

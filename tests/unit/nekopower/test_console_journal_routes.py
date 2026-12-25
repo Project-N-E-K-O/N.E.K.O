@@ -1043,15 +1043,16 @@ async def test_one_that_has_more_to_go_on_with_waits_on_until_the_last_of_it_is_
         gate.set()
 
 
-@pytest.mark.parametrize("meanwhile", ["said-before", "said-after", "stopped", "not-written", "a-place-is-free", "woken"])
+@pytest.mark.parametrize("meanwhile", ["said-before", "stopped", "not-written", "a-place-is-free", "woken", "woken-late"])
 async def test_what_happens_as_what_it_is_taken_up_again_for_is_taken_back(agency, monkeypatch, meanwhile):
-    """Before that is on record, or right after: nothing said is lost, nothing taken back is heard, and it is started for nothing."""
+    """Nothing said is lost, nothing taken back is heard, and it is started for nothing; it keeps its place meanwhile."""
     client, host, llm, sid, cid, gate, before = await _taken_up_again(agency, monkeypatch, "try the other scales")
     agents, writes = host.task_agents, host.ledger.take_back_going_on
     (word,) = [entry for entry in await _briefs(client, sid) if entry["turn"] is None]
     seq = int(word["id"].rpartition(":")[2])
 
-    async def writing(*args: Any) -> Any:
+    async def writing(*args: Any, **more: Any) -> Any:
+        assert list(agents._queue) == [cid]
         if meanwhile == "said-before":
             assert await host.tell(cid, "and the small ones")
         elif meanwhile == "stopped":
@@ -1061,10 +1062,9 @@ async def test_what_happens_as_what_it_is_taken_up_again_for_is_taken_back(agenc
         elif meanwhile == "a-place-is-free":
             gate.set()
             await wait_until(lambda: not agents.running, what="the other being done")
-        written = await writes(*args)
-        if meanwhile == "said-after":
-            assert written is not None and await host.tell(cid, "and the small ones")
-        return written
+        elif meanwhile == "woken-late":
+            agents._untold.woken(cid, "the time has come", [99])
+        return await writes(*args, **more)
 
     monkeypatch.setattr(host.ledger, "take_back_going_on", writing)
     llm.turns.extend([[say("ok"), finish()], [say("ok"), finish()]])
@@ -1076,12 +1076,12 @@ async def test_what_happens_as_what_it_is_taken_up_again_for_is_taken_back(agenc
             await host.take_back(cid, seq)
     else:
         assert await host.take_back(cid, seq) is (meanwhile != "stopped")
-    if meanwhile in ("stopped", "a-place-is-free"):
+    if meanwhile in ("stopped", "a-place-is-free", "woken-late"):
         gate.set()
         await wait_until(lambda: not agents.running, what="the other being done")
         assert cid not in agents._queue and (await host.ledger.get(cid)).status == ("cancelled" if meanwhile == "stopped" else "failed")
-        assert not any("try the other scales" in str(request) for request in llm.requests)
-        if meanwhile == "a-place-is-free":
+        assert not any("try the other scales" in str(request) for request in llm.requests) and untold(host, cid) == []
+        if meanwhile != "stopped":
             assert await _as_it_stands(client, host, sid, cid) == before
         return
     assert list(agents._queue) == [cid]
@@ -1094,6 +1094,39 @@ async def test_what_happens_as_what_it_is_taken_up_again_for_is_taken_back(agenc
     assert heard.count(f"Commission {cid}") == 1
 
 
+async def test_what_is_said_right_after_what_it_is_taken_up_again_for_was_taken_back_takes_it_up_anew(agency, monkeypatch):
+    """Or two are taken back at once: one after the other, as the ledger has them, whoever asked first."""
+    client, host, llm, sid, cid, gate, before = await _taken_up_again(agency, monkeypatch, "try the other scales", "and the small ones")
+    seqs = [int(entry["id"].rpartition(":")[2]) for entry in await _briefs(client, sid) if entry["turn"] is None]
+    assert await asyncio.gather(*(host.take_back(cid, seq) for seq in seqs)) == [True, True]
+    assert not host.task_agents._queue and await _as_it_stands(client, host, sid, cid) == before
+    assert await host.tell(cid, "try the other scales")
+    (seq,) = [int(entry["id"].rpartition(":")[2]) for entry in await _briefs(client, sid) if entry["turn"] is None]
+    begun, going_on, plain = threading.Event(), threading.Event(), host.ledger.run
+
+    async def held(work: Any, **more: Any) -> Any:
+        def on_its_thread(conn: Any) -> Any:
+            begun.set()
+            going_on.wait(10)
+            return work(conn)
+
+        monkeypatch.setattr(host.ledger, "run", plain)
+        return await plain(on_its_thread, **more)
+
+    monkeypatch.setattr(host.ledger, "run", held)
+    taking = asyncio.ensure_future(host.take_back(cid, seq))
+    await wait_until(begun.is_set, what="the ledger writing it")
+    telling = asyncio.ensure_future(host.tell(cid, "try the red ones"))
+    await asyncio.sleep(0.05)
+    going_on.set()
+    assert await taking and await telling
+    llm.turns.extend([[say("ok"), finish()]])
+    gate.set()
+    await wait_status(host, cid, "done")
+    heard = str(llm.requests[-1])
+    assert "try the red ones" in heard and "try the other scales" not in heard and heard.count(f"Commission {cid}") == 1
+
+
 async def test_one_whose_sentence_is_taken_back_as_the_host_shuts_down_is_put_down_as_what_is_queued_then(agency, monkeypatch):
     """There is more it was to go on with: it waits for the next host, as it would have, and the commission is not left queued."""
     import sqlite3
@@ -1102,11 +1135,11 @@ async def test_one_whose_sentence_is_taken_back_as_the_host_shuts_down_is_put_do
     first = next(entry for entry in await _briefs(client, sid) if entry["turn"] is None)
     writes, shuts = host.ledger.take_back_going_on, []
 
-    async def writing(*args: Any) -> Any:
+    async def writing(*args: Any, **more: Any) -> Any:
         gate.set()
         shuts.append(asyncio.ensure_future(host.shutdown()))
         await wait_until(lambda: host.task_agents._closed, what="the host shutting down")
-        return await writes(*args)
+        return await writes(*args, **more)
 
     monkeypatch.setattr(host.ledger, "take_back_going_on", writing)
     assert await host.take_back(cid, int(first["id"].rpartition(":")[2]))

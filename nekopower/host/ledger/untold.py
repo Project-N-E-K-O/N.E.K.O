@@ -256,55 +256,54 @@ class UntoldMixin:
         self._event(conn, commission_id, "taken_back", {"of": seq})
         return True
 
-    async def take_back_going_on(self, commission_id: str, seq: int) -> Commission | None:
-        """Take back what a commission that had failed or was stuck is taken up again for, and have it stand as it did before; returns it.
+    async def take_back_going_on(self, commission_id: str, seq: int, *, more: bool = False) -> tuple[bool | None, Commission | None]:
+        """``take_back_said`` for a commission that is taken up again and waits for a place: returns whether it was, and the commission where that stands as it did before.
 
-        For one that waits for a place, and only where nothing else was said
-        to it since it was taken up: with that gone there is nothing to go on
-        with. (What waited before that did not set it going.) That it was
-        taken up is on record as taken back too, with what was said: whoever
-        goes by how it went, the journal and the runtime it is stuck on
-        among them, finds it as it was.
+        So it does where a sentence of somebody's had it taken up
+        (``taken_up_for``), and this was the last of what was said since:
+        there is nothing to go on with. (What waited before that did not set
+        it going.) That it was taken up is on record as taken back too: whoever
+        goes by how it went, the journal and the runtime it is stuck on among
+        them, finds it as it was.
 
-        None, with nothing written, where it is not such a one: it goes on
-        with something else, or has begun.
+        Taken up some other way it goes on with what else there is (``more``:
+        there is something that is on no record here). Where there is
+        nothing, None, and nothing is written: the sentence is still to be said.
         """
 
-        def work(conn: sqlite3.Connection) -> Commission | None:
-            def last_move(before: int | None = None) -> tuple[int, dict[str, Any]]:
+        def work(conn: sqlite3.Connection) -> tuple[bool | None, Commission | None]:
+            def last_move(before: int) -> tuple[int, dict[str, Any]]:
                 row = conn.execute(
                     "SELECT seq, payload FROM events WHERE commission_id = ? AND type = 'status' AND seq < ? ORDER BY seq DESC LIMIT 1",
-                    (commission_id, before if before is not None else sys.maxsize),
+                    (commission_id, before),
                 ).fetchone()
                 return (int(row["seq"]), _load(row["payload"])) if row is not None else (0, {})
 
+            waits = {
+                row["event_seq"] if row["event_seq"] is not None else -row["id"]: int(row["id"])
+                for row in conn.execute(
+                    "SELECT id, event_seq FROM to_tell WHERE commission_id = ? AND state = 'waiting' AND COALESCE(text, '') != ''",
+                    (commission_id,),
+                )
+            }
+            if waits.pop(seq, None) is None:
+                return False, None
             stands = conn.execute("SELECT status, ended_at FROM commissions WHERE id = ?", (commission_id,)).fetchone()
-            up, taken_up = last_move()
-            was = taken_up.get("from")
-            _ended, ended = last_move(up)
-            if (
-                stands is None or stands["status"] != "queued" or taken_up.get("to") != "queued"
-                or was not in ("failed", "blocked") or ended.get("to") != was
-            ):
-                return None
-            # What it was taken up for is what was said between (or since it was last taken up and that taken back). Where
-            # that was nobody's sentence (the host has something for it to do), it is not to be taken back.
-            since = conn.execute(
-                "SELECT MAX(seq) AS seq FROM events WHERE commission_id = ? AND seq < ? AND (type = 'status' OR "
-                "(type = 'taken_back' AND json_valid(payload) AND json_extract(payload, '$.to') IS NOT NULL))",
-                (commission_id, up),
-            ).fetchone()["seq"]
+            up, taken_up = last_move(sys.maxsize)
+            was, (end, ended) = taken_up.get("from"), last_move(up)
+            # (The first of those said as it was being taken up: one that came along with another is as much what it is for.)
             first = conn.execute(
-                "SELECT MIN(id) AS id FROM to_tell WHERE commission_id = ? AND event_seq > ? AND event_seq < ?", (commission_id, since, up)
-            ).fetchone()["id"]
-            if first is None or conn.execute(
-                "SELECT 1 FROM to_tell WHERE commission_id = ? AND state = 'waiting' AND COALESCE(text, '') != '' AND id >= ? "
-                "AND event_seq IS NOT ? LIMIT 1",
-                (commission_id, first, seq),
-            ).fetchone() is not None:
-                return None
+                "SELECT MIN(id) AS id FROM to_tell WHERE commission_id = ? AND event_seq > ? AND "
+                "(event_seq = ? OR event_seq < ? AND state = 'waiting')",
+                (commission_id, end, taken_up["_for"], taken_up["_for"]),
+            ).fetchone()["id"] if (
+                stands["status"] == taken_up.get("to") == "queued" and was in ("failed", "blocked") and ended.get("to") == was
+                and isinstance(taken_up.get("_for"), int)
+            ) else None
+            if first is None or more or any(row_id >= first for row_id in waits.values()):
+                return (self._take_back(conn, commission_id, seq), None) if waits or more else (None, None)
             if not self._take_back(conn, commission_id, seq):
-                return None
+                return False, None
             moved = self._transition(conn, commission_id, was, str(ended.get("reason") or ""), {"ended_at": stands["ended_at"]})
             if not moved.applied:
                 raise RuntimeError(f"a commission taken up again could not stand as it did: {moved.refusal}")
@@ -312,12 +311,12 @@ class UntoldMixin:
             conn.execute(
                 "UPDATE events SET type = 'taken_back' WHERE commission_id = ? AND seq >= ? AND type = 'status'", (commission_id, up)
             )
-            return moved.commission
+            return True, moved.commission
 
-        commission = await self.run(work)
+        taken, commission = await self.run(work)
         if commission is not None:
             self._notify(commission, "queued")
-        return commission
+        return taken, commission
 
     async def to_tell_unsaid(self, commission_id: str) -> list[ToTell]:
         """Return what the user said to a commission that is over or stuck and its task agent is not known to have, in the order it was said.

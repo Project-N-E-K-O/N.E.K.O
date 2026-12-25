@@ -402,32 +402,46 @@ async def test_one_taken_up_again_stands_as_before_once_what_it_was_for_is_taken
     stood = await ledger.get(commission.id)
     for more in (None, ("child", "the drafts are listed"), ("said", "and the small ones"), None):
         go_on = await _said(ledger, commission.id, "try again")
-        await ledger.transition(commission.id, "queued", reason="taken up again; waiting for a place")
+        await ledger.transition(commission.id, "queued", reason="taken up again; waiting for a place", taken_up_for=go_on)
         if more is not None:
             row = await ledger.to_tell_add(commission.id, *more, noted=("told", {"text": more[1]}) if more[0] == "said" else None)
-            assert await ledger.take_back_going_on(commission.id, go_on) is None
+            assert await ledger.take_back_going_on(commission.id, go_on) == (True, None)
             assert (await ledger.get(commission.id)).status == "queued"
+            # The last of it, whichever that is.
+            go_on = await _said(ledger, commission.id, "try again")
             await ledger.to_tell_settle({row.id: ("void", "", None)})
-        stands = await ledger.take_back_going_on(commission.id, go_on)
+        # Something is there that is on no record here.
+        spare = await _said(ledger, commission.id, "or not")
+        assert await ledger.take_back_going_on(commission.id, spare, more=True) == (True, None)
+        taken, stands = await ledger.take_back_going_on(commission.id, go_on)
+        assert taken is True
         assert (stands.status, stands.status_reason, stands.ended_at) == (was, "the scales are locked", stood.ended_at)
         assert [row.text for row in await ledger.to_tell_waiting(commission.id)] == ["left from before"]
         # As if nobody had said anything: whoever reads how it went comes to its end.
         assert [event.payload["to"] for event in await ledger.events(commission.id) if event.type == "status"] == ["working", was]
-        assert await ledger.take_back_going_on(commission.id, go_on) is None
-    # Nor what was said while it waits for something the host has for it to do: with that it goes on.
-    host = await ledger.to_tell_add(commission.id, "host", "what it changed clashes: merge it")
-    await ledger.transition(commission.id, "queued")
-    besides = await _said(ledger, commission.id, "try again")
-    assert await ledger.take_back_going_on(commission.id, besides) is None and await ledger.take_back_said(commission.id, besides)
-    assert (await ledger.get(commission.id)).status == "queued"
-    await ledger.to_tell_settle({host.id: ("void", "", None)})
-    await ledger.transition(commission.id, was, reason="the scales are locked")
-    # Begun, it is not to be had back; nor is it where it was not over before (it had rested, say).
-    for moves in (("queued", "working"), ("queued",)):
-        go_on = await _said(ledger, commission.id, "try again")
-        for status in moves:
-            await ledger.transition(commission.id, status)
-        assert await ledger.take_back_going_on(commission.id, go_on) is None
+        assert await ledger.take_back_going_on(commission.id, go_on) == (False, None)
+    # Taken up for something the host has for it to do, it goes on with that, whenever the user said what they take back.
+    for before in (True, False):
+        host = await ledger.to_tell_add(commission.id, "host", "what it changed clashes: merge it")
+        besides = await _said(ledger, commission.id, "try again") if before else None
+        await ledger.transition(commission.id, "queued")
+        besides = besides or await _said(ledger, commission.id, "try again")
+        assert await ledger.take_back_going_on(commission.id, besides) == (True, None)
+        assert (await ledger.get(commission.id)).status == "queued"
+        await ledger.to_tell_settle({host.id: ("void", "", None)})
+        await ledger.transition(commission.id, was, reason="the scales are locked")
+
+
+async def test_the_one_thing_it_has_to_go_on_with_is_not_taken_back_where_it_had_not_ended_before(ledger):
+    """It had rested, say, its session closed: there is no end for it to stand at again. Nothing is written."""
+    commission = await _commission(ledger)
+    await ledger.transition(commission.id, "working")
+    go_on = await _said(ledger, commission.id, "try again")
+    await ledger.transition(commission.id, "queued", taken_up_for=go_on)
+    events = [event.type for event in await ledger.events(commission.id)]
+    assert await ledger.take_back_going_on(commission.id, go_on) == (None, None)
+    assert [event.type for event in await ledger.events(commission.id)] == events
+    assert [row.text for row in await ledger.to_tell_waiting(commission.id)] == ["try again"]
 
 
 async def test_when_the_user_said_something_is_when_they_did(ledger, monkeypatch):
