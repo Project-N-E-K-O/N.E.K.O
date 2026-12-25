@@ -353,6 +353,38 @@ async def test_restore_that_fails_deletes_nothing_and_keeps_the_backups(stage):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_delete_mark_is_gone_before_the_backups_are_given_up(stage):
+    """No launch undoes anything for backups kept that way, so a process dying next must not leave the mark."""
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Keep")
+    _add_character(cm, "Gone")
+    marked = []
+    real_keep = CharacterOperationJournal.keep_backups
+
+    def reload(**_kwargs):
+        marked.append("Gone" in _tombstoned(cm))
+        return False
+
+    def keep_then_die(self, reason):
+        real_keep(self, reason)
+        raise _ProcessKilled
+
+    with (
+        patch.object(crud, "notify_memory_server_reload", AsyncMock(side_effect=reload)),
+        patch.object(crud, "_restore_snapshot_paths", side_effect=OSError("disk full")),
+        patch.object(CharacterOperationJournal, "keep_backups", keep_then_die),
+        pytest.raises(_ProcessKilled),
+    ):
+        await crud.delete_catgirl("Gone")
+
+    assert marked == [True], "the delete did not get far enough to prove anything"
+    assert _journal(cm)["state"] == "abandoned"
+    assert "Gone" in _roster_on_disk(cm)["猫娘"]
+    assert "Gone" not in _tombstoned(cm)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_roster_that_cannot_be_put_back_keeps_the_memory_it_names(stage):
     """characters.json still says "New", so the memory under that name is the one in use."""
     cm, crud = stage.cm, stage.crud

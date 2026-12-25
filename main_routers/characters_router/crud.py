@@ -1282,6 +1282,16 @@ async def _rollback_character_operation(
     finally:
         unfence_character_runtime_writes(*fenced_names)
 
+    # Before the journal can be given up below: no launch would undo it then.
+    tombstone_errors: list[str] = []
+    if tombstone_snapshot is not None:
+        try:
+            await asyncio.to_thread(
+                config_manager.save_character_tombstones_state, tombstone_snapshot
+            )
+        except Exception as exc:
+            tombstone_errors.append(f"tombstones restore failed: {exc}")
+
     if not files_restored and journal is not None:
         # The only whole copy left: leaving the journal would delete it.
         kept = await asyncio.to_thread(journal.keep_backups, rollback_errors[0])
@@ -1305,14 +1315,7 @@ async def _rollback_character_operation(
     # Replay only once the character's files and roster have been restored.
     # Tombstone and runtime initialization errors still belong in the diagnostic.
     memory_restored = not rollback_errors
-
-    if tombstone_snapshot is not None:
-        try:
-            await asyncio.to_thread(
-                config_manager.save_character_tombstones_state, tombstone_snapshot
-            )
-        except Exception as exc:
-            rollback_errors.append(f"tombstones restore failed: {exc}")
+    rollback_errors.extend(tombstone_errors)
 
     try:
         initialize_character_data = get_initialize_character_data()
