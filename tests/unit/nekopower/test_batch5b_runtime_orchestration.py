@@ -2316,20 +2316,19 @@ async def test_r3_hardening_regression_guards(monkeypatch: Any, tmp_path: Path) 
         finally:
             host2.task_agents._ask = orig_ask
 
-        # R4-01 & R5-01: _withdraw decrements wind_up_notice_num on earlier withdrawal,
-        # and marks -1 (never received) if the wind-up notice itself is withdrawn.
-        from nekopower.host.task_agents.types import _Session as _Sess4, _withdraw
+        # R4-01 & R5-01: the wind-up notice is taken once the runtime took it by the number it has by then
+        # (an earlier text was withdrawn), and was never received if it was itself withdrawn.
+        from nekopower.host.task_agents.types import _Session as _Sess4
+        from nekopower.host.task_agents.untold import Given, turned_away
 
-        s_wu = _Sess4("c-wu", session_id="sid-wu")
-        s_wu.sent = 3
-        s_wu.numbered = {1: 1, 2: 2, 3: 3}
-        s_wu.wind_up_notice_num = 3
-        _withdraw(s_wu, 1)
+        s_wu = _Sess4("c-wu", session_id="sid-wu", given=[Given(1), Given(2), Given(3)])
+        s_wu.wind_up_notice = s_wu.given[2]
+        turned_away(s_wu, 1)
         assert s_wu.sent == 2
-        assert s_wu.wind_up_notice_num == 2
-        _withdraw(s_wu, 3)
+        assert s_wu.given.index(s_wu.wind_up_notice) == 1
+        turned_away(s_wu, 3)
         assert s_wu.sent == 1
-        assert s_wu.wind_up_notice_num == -1
+        assert s_wu.wind_up_notice not in s_wu.given
 
         # R4-07: reserve_slot counts reserved spawns against MONITOR_MAX_PER_SESSION.
         from nekopower.runtime.tools.base import ToolError

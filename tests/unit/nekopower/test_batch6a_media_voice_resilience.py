@@ -1082,10 +1082,7 @@ def test_voice_dispatched_survives_discard_until_terminal_commission_end():
     mgr._merged_ids = {}
     mgr._open_rulings = {}
     mgr._staff_rulings = {}
-    mgr._pending_space_fp = {}
-    mgr._pending_prefetched = {}
     mgr._pending_compaction_fp = {}
-    mgr._pending_input_taint = {}
     mgr._pending_external_calls = {}
     mgr._pending_space_reads = {}
     mgr._authorized_space_reads = {}

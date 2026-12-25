@@ -44,6 +44,7 @@ from .types import (
     _NonHumanNote,
     _in_builtin,
 )
+from .untold import Given
 
 # Late-binding read point for symbols that tests rebind on
 # ``nekopower.host.task_agents`` via ``monkeypatch.setattr``. Do NOT
@@ -259,16 +260,10 @@ class ForksBesideMixin:
             holder, live, runtime = now
             text = _Found(_forked_work_text(done, handed))
             told = [item.id for item in done]
-            # By the number the text is sent under (``_send_text`` counts it
-            # before it awaits anything): put on record as told once the
+            # With the text they are told in: put on record as told once the
             # session took it (``_on_taken``). A run that is stopped first
-            # drops it, and so does a refusal (``_withdraw``): it is told again.
-            number = live.sent + 1
-            if told:
-                live.copies_told[number] = told
-                self._copies_on_the_way.update(told)
-            if handed:
-                live.handed_told[number] = [(waiting.id, copy_id) for waiting, copy_id in handed]
+            # drops it, and so does a refusal: it is told again.
+            self._copies_on_the_way.update(told)
             # What a copy wrote, from what it read, is about to stand in the
             # conversation of the commission at work: what the user allowed
             # it for the session or the run is asked again from here on, as
@@ -276,12 +271,11 @@ class ForksBesideMixin:
             # the look above and the text being sent.
             self._permissions.received_external_input(holder)
             try:
-                await self._send_text(runtime, live, "steer", text)
+                await self._send_text(
+                    runtime, live, "steer", text,
+                    copies=told, handed_back=[(waiting.id, copy_id) for waiting, copy_id in handed],
+                )
             except BaseException:
-                live.copies_told.pop(number, None)
-                live.handed_told.pop(number, None)
-                live.copies_dropped = [item for item in live.copies_dropped if item not in told]
-                live.handed_dropped = [pair for pair in live.handed_dropped if pair[0] not in {w.id for w, _ in handed}]
                 self._copies_on_the_way.difference_update(told)
                 # Told again when it is next seen at work (or with the next
                 # commission opened in it); what was handed back as well.
@@ -298,17 +292,17 @@ class ForksBesideMixin:
             except Exception:  # noqa: BLE001 - the note is for the record; it was told all the same
                 logger.warning("noting what a session was told of its copies failed", exc_info=True)
 
-    def _copies_dropped(self, session: _Session) -> None:
+    def _copies_dropped(self, session: _Session, given: Given) -> None:
         """Make what copies finished or handed back, told of in a text the session did not take, to be told again."""
-        if not session.copies_dropped and not session.handed_dropped:
+        if not given.copies and not given.handed_back:
             return
-        self._copies_on_the_way.difference_update(session.copies_dropped)
-        if session.handed_dropped:
+        self._copies_on_the_way.difference_update(given.copies)
+        if given.handed_back:
             self._handed_back_news[session.session_id] = [
-                *session.handed_dropped,
+                *given.handed_back,
                 *self._handed_back_news.get(session.session_id, []),
             ]
-        session.copies_dropped, session.handed_dropped = [], []
+        given.copies, given.handed_back = [], []
         self._news_of_copies(session.session_id)
 
     async def _copies_taken(self, session: _Session, told: list[str]) -> None:

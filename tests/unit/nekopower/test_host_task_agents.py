@@ -37,11 +37,13 @@ from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
     fake_model,
     make_host,
+    may_be_refused,
     outbox,
     scripted_runtime,
     scripts_by_commission,
     wait_status,
     wait_until,
+    was_sent,
 )
 
 
@@ -1839,7 +1841,7 @@ async def test_what_was_passed_on_while_a_start_was_set_up_is_kept_when_its_prom
     assert steered == ["and drive F: too"]
     # The opening text is out of the count, and the note sent after it is the first now.
     [session] = sessions
-    assert session.numbered == {serials["steer"]: 1} and session.sent == 1
+    assert may_be_refused(session) == {serials["steer"]: 1} and session.sent == 1
     assert host.task_agents._carried.get(commission.id) == [
         "the photos are on drive E:",
         "try again",
@@ -2001,14 +2003,12 @@ async def test_a_refused_wake_up_hands_over_the_kept_answer(hosts, tmp_path):
     await wait_until(lambda: _ended(host, receipt.commission_id), what="the asking run ending")
     session = host.task_agents._sessions[receipt.commission_id]
     session.run_ended = False
-    session.sent += 1
+    was_sent(session, session.sent + 1)
     assert await host.answer(receipt.commission_id, "the photos are in D:/Camera") is True
 
     # The runtime refuses the steer that was to wake it: no run starts.
-    from nekopower.host.task_agents import _refusal
-
     refusal = {"type": "error", "command": "steer", "message": "refused"}
-    await host.task_agents._on_error(session, refusal, _refusal(session, refusal))
+    await host.task_agents._on_error(session, refusal, host.task_agents._text_refused(session, refusal))
 
     done = await wait_status(host, receipt.commission_id, "done")
     assert done.result_summary == "sorted D:/Camera"
@@ -4282,8 +4282,8 @@ async def test_what_a_run_refused_or_did_not_take_is_told_with_the_next_in_the_o
     runtime.say(commission.id, "taken", inputs=2)
     await host.task_agents.settle()
     session = host.task_agents._sessions[commission.id]
-    assert [text for _serial, text in session.refused_to_tell] == ["one"]
-    assert {number: (text, type(text)) for number, (_serial, text) in session.to_tell.items()} == {
+    assert [given.kept for given in session.refused] == ["one"]
+    assert {number: (given.kept, type(given.kept)) for number, given in enumerate(session.given, 1) if given.kept} == {
         3: ("three", str), 4: ("four", _NonHumanNote),
     }
 
@@ -4442,7 +4442,7 @@ async def test_what_was_said_to_a_commission_that_was_stopped_is_not_kept(hosts,
     assert session.closing
     await host.task_agents._act_on_end(session, {"type": "ended", "reason": "error", "error": "stopped", "inputs": 2})
 
-    assert (session.to_tell, host.task_agents._carried) == ({}, {})
+    assert ([given.kept for given in session.given if given.kept], host.task_agents._carried) == ([], {})
 
 
 @pytest.mark.parametrize("came_to", ["taken", "refused", "unknown"])
@@ -4887,7 +4887,7 @@ async def test_work_refused_after_some_was_taken_is_said_to_have_stopped_partway
     commission = await _filed(host, "tidy the desktop", lang="zh")
     assert await host.task_agents.submit(commission)
     # As when an answer went to it after its work: two texts sent, the second refused.
-    host.task_agents._sessions[commission.id].sent = 2
+    was_sent(host.task_agents._sessions[commission.id], 2)
 
     runtimes[0].say(commission.id, "error", command="prompt", message="the session is busy")
 

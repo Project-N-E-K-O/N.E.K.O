@@ -274,28 +274,10 @@ COMMISSION_CLEANUP_SPECS: tuple[CleanupSpec, ...] = (
         reason="workdir claim held only while starting/occupying a runtime slot",
     ),
     CleanupSpec(
-        attr="_pending_space_fp",
-        kind="dict",
-        scopes=frozenset({CleanupScope.SLOT_EPHEMERAL}),
-        reason="staged space-brief fingerprint awaiting runtime prompt acceptance",
-    ),
-    CleanupSpec(
-        attr="_pending_prefetched",
-        kind="dict",
-        scopes=frozenset({CleanupScope.SLOT_EPHEMERAL}),
-        reason="staged prefetched space keys awaiting runtime prompt acceptance",
-    ),
-    CleanupSpec(
         attr="_pending_compaction_fp",
         kind="dict",
         scopes=frozenset({CleanupScope.SLOT_EPHEMERAL, CleanupScope.COMMISSION_TERMINAL}),
         reason="staged post-compaction space marks awaiting ack_token",
-    ),
-    CleanupSpec(
-        attr="_pending_input_taint",
-        kind="dict",
-        scopes=frozenset({CleanupScope.SLOT_EPHEMERAL, CleanupScope.COMMISSION_TERMINAL}),
-        reason="staged answer taint indexed by input number for the current run",
     ),
     CleanupSpec(
         attr="_pending_external_calls",

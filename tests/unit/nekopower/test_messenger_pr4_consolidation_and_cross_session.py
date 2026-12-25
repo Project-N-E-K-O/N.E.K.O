@@ -1965,7 +1965,7 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
         mgr._ledger = ledger
         mgr._tainted_commissions = set()
         mgr._tainted_sessions = set()
-        mgr._pending_input_taint = {}
+        mgr._sessions = {}
         mgr._session_of = {c_parent.id: s_parent.id}
 
         class _AllowAllPerms:
@@ -1991,7 +1991,7 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
         async with mgr._answer_delivery(live_sess, [env]) as render:
             # Recipient gets externally tainted right before final render!
             mgr._tainted_commissions.add(c_parent.id)
-            rendered = render([env])
+            rendered, _receipt, _tainted = render([env])
         assert rendered == DENIED_BY_SETTINGS
         assert "PRIVATE_DIALOGUE_ANSWER" not in rendered
 
@@ -2000,7 +2000,7 @@ async def test_r6_security_and_integrity_regression_guards(tmp_path: Path):
         tainted_env = _Unsaid("EXTERNAL_TAINTED_ANSWER", c_parent.id)
         tainted_env.tainted = True  # type: ignore[attr-defined]
         async with mgr._answer_delivery(live_sess, [env, tainted_env]) as render2:
-            rendered2 = render2([env, tainted_env])
+            rendered2, _receipt, _tainted = render2([env, tainted_env])
         assert "PRIVATE_DIALOGUE_ANSWER" not in rendered2
 
         # 5. Oversized dialogue note batch splits at DIALOGUE_PROMPT_TEXT_MAX_TOKENS and keeps overflow wakes pending!

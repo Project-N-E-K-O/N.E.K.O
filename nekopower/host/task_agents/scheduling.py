@@ -83,13 +83,13 @@ from .types import (
     _LeaderAsk,
     _Session,
     _carried_on,
-    _not_sent,
     _Handed,
     _Unsaid,
     _Found,
     _NonHumanNote,
     preset_notes,
 )
+from .untold import Given, turned_away, wakes_taken_back
 
 # Late-binding read point for symbols that tests rebind on
 # ``nekopower.host.task_agents`` via ``monkeypatch.setattr``. Do NOT
@@ -1844,26 +1844,24 @@ class SchedulingMixin:
                     nobody = not said_first and all(
                         isinstance(piece, (_Handed, _Unsaid, _Found, _NonHumanNote)) for piece in session.carried
                     )
-                    next_input = session.sent + 1
                     if told_as:
                         # On record as started under this preset once the session took the
                         # message, which tells it of the change (``_note_opened``).
-                        session.started_as, session.started_as_with = now_as, next_input
-                    # Stage brief marks and prefetched keys against the prompt input number
-                    # so they commit only after the runtime accepts the message (and are
-                    # discarded if the runtime refuses it via error(command="prompt")).
-                    if space_fp is not None and brief_loaded and (opens or not reused_snapshot):
-                        self._pending_space_fp[commission.id] = (next_input, space_fp)
-                    if opens and prefetched_keys:
-                        self._pending_prefetched[commission.id] = (next_input, list(prefetched_keys))
-                    if any(isinstance(piece, self._TaintedNote) for piece in session.carried):
-                        self._pending_input_taint.setdefault(commission.id, {})[next_input] = session.session_id
+                        session.started_as = now_as
                     repair = self._pr_repair_starts.get(commission.id)
                     if repair is not None and repair.head_to_record:
                         session.pr_repair = repair
-                        session.pr_repair_input = next_input
+                    said, receipt, holds = render(text)
                     # (Not sent, the start fails and nothing of it is taken: it is told with the next.)
-                    await self._send_text(runtime, session, "prompt", render(text), opening=opens, wakes=riding, human=not nobody)
+                    await self._send_text(
+                        runtime, session, "prompt", said, opening=opens, wakes=riding, human=not nobody,
+                        tells_preset=bool(told_as), repairs=session.pr_repair is not None, receipt=receipt,
+                        tainted=holds or any(isinstance(piece, self._TaintedNote) for piece in session.carried),
+                        # The brief's marks and the keys looked up ahead go down only once the runtime
+                        # took the message (and not at all where it refuses it).
+                        space_marks=space_fp if brief_loaded and (opens or not reused_snapshot) else None,
+                        prefetched=tuple(prefetched_keys) if opens else (),
+                    )
                     if repair is not None:
                         repair.prompt_sent = True
                     if outcome is not None:
@@ -2389,15 +2387,20 @@ class SchedulingMixin:
 
     @asynccontextmanager
     async def _answer_delivery(self, session: _Session, parts: list[str]):
-        """Reserve at the receiving commission; render only at the final synchronous handoff."""
+        """Reserve at the receiving commission; render only at the final synchronous handoff.
+
+        Rendered, it is the text, its audit where an answer is in it, and
+        whether that answer brings what was read outside: for the text it is
+        sent with (``Given``).
+        """
         if not any(isinstance(part, _Unsaid) for part in parts):
-            yield "\n\n".join
+            yield lambda texts, **_: ("\n\n".join(texts), None, False)
             return
 
         unavailable = "the session answer could not be authorized for delivery"
 
-        def withheld(texts: list[str], notice: str = DENIED_BY_SETTINGS) -> str:
-            return "\n\n".join(notice if isinstance(part, _Unsaid) else part for part in texts)
+        def withheld(texts: list[str], notice: str = DENIED_BY_SETTINGS) -> tuple[str, None, bool]:
+            return "\n\n".join(notice if isinstance(part, _Unsaid) else part for part in texts), None, False
 
         owner = session.commission_id
         live = self._permissions.current_run(owner)
@@ -2446,7 +2449,7 @@ class SchedulingMixin:
                         "could not re-verify live taint after permission check (%s)", type(exc).__name__
                     )
                     owner_space_tainted = True
-            def render(texts: list[str], *, steer: bool = False) -> str:
+            def render(texts: list[str], *, steer: bool = False) -> tuple[str, Any, bool]:
                 if not live():
                     return withheld(texts, unavailable)  # The unsubmitted receipt stays cancelled.
                 has_tainted = any(isinstance(part, _Unsaid) and getattr(part, "tainted", False) for part in texts)
@@ -2461,7 +2464,7 @@ class SchedulingMixin:
                         owner_space_tainted
                         or owner in self._tainted_commissions
                         or session.session_id in self._tainted_sessions
-                        or bool(self._pending_input_taint.get(owner))
+                        or self._tainted_on_its_way(owner)
                         or has_tainted
                     ):
                         recipient_tainted = True
@@ -2476,11 +2479,7 @@ class SchedulingMixin:
                     and all(part.recipient == owner for part in texts if isinstance(part, _Unsaid))
                 ):
                     record.status = "running"  # The runtime's taken or refusal event settles the row.
-                    input_num = session.sent + 1
-                    session.answer_receipts[input_num] = (record, texts[0] if steer else None)
-                    if has_tainted:
-                        self._pending_input_taint.setdefault(owner, {})[input_num] = session.session_id
-                    return "\n\n".join(texts)
+                    return "\n\n".join(texts), (record, texts[0] if steer else None), has_tainted
                 record.status = "denied"
                 if recipient_tainted:
                     record.reason = "tainted_before_delivery"
@@ -2503,6 +2502,7 @@ class SchedulingMixin:
         wakes: Iterable[int] | None = None,
         human: bool | None = None,
         keep: bool = False,
+        **goes_with: Any,
     ) -> bool:
         """Send and count the text; return False when an answer needs routing to the current run.
 
@@ -2529,11 +2529,16 @@ class SchedulingMixin:
         run fails before the session took it (``_keep_unsent``): for one
         that nothing else would tell again. (What wake requests brought is
         put back by itself.)
+
+        ``goes_with`` is what else goes with it until the session took it
+        (the fields of ``Given``).
         """
         if human is None:
             human = not isinstance(text, (_Handed, _Unsaid, _Found, _NonHumanNote))
         kept = None if not keep or isinstance(text, _Handed) else text
-        return await self._send_kept(runtime, session, command, text, kept, opening=opening, wakes=wakes, human=human)
+        return await self._send_kept(
+            runtime, session, command, text, kept, opening=opening, wakes=wakes, human=human, **goes_with,
+        )
 
     async def _send_kept(
         self,
@@ -2546,6 +2551,7 @@ class SchedulingMixin:
         opening: bool,
         wakes: Iterable[int] | None,
         human: bool,
+        **goes_with: Any,
     ) -> bool:
         """``_send_text``, with ``kept`` for what is told again should this not get through (None: nothing)."""
         if isinstance(text, _Unsaid):
@@ -2555,25 +2561,22 @@ class SchedulingMixin:
                     live() and self._sessions.get(session.commission_id) is session and not session.closing
                     and (session.stands is None or session.stands.status not in ENDED_STATUSES)
                 ):
-                    said = render([text], steer=command == "steer")
-                    return await self._send_kept(runtime, session, command, said, kept, opening=opening, wakes=wakes, human=False)
+                    said, receipt, holds = render([text], steer=command == "steer")
+                    return await self._send_kept(
+                        runtime, session, command, said, kept, opening=opening, wakes=wakes, human=False,
+                        receipt=receipt, tainted=holds, **goes_with,
+                    )
             return False
         said = {} if human else {"human": False}
-        riding = list(wakes if wakes is not None else getattr(text, "wakes", ()))
-        session.sent += 1
-        number = session.sent
+        if isinstance(kept, _Unsaid):
+            # An answer that was refused is sent anew by itself: it is told again for this time alone.
+            session.refused = [given for given in session.refused if given.kept is not kept]
+        goes_with["tainted"] = bool(goes_with.get("tainted")) or isinstance(text, self._TaintedNote)
         session.serial += 1
-        serial = session.serial
-        session.numbered[serial] = number
-        if kept is not None:
-            if isinstance(kept, _Unsaid):
-                # An answer that was refused is sent anew by itself: it is told again for this time alone.
-                session.refused_to_tell = [said for said in session.refused_to_tell if said[1] is not kept]
-            session.to_tell[number] = (serial, kept)
-        if riding:
-            session.handed[number] = riding
-        if isinstance(text, self._TaintedNote):
-            self._pending_input_taint.setdefault(session.commission_id, {})[number] = session.session_id
+        given = Given(
+            session.serial, kept=kept, wakes=list(wakes if wakes is not None else getattr(text, "wakes", ())), **goes_with,
+        )
+        session.given.append(given)
         session.idle = False
         # A steer to an idle session starts a new run. An answer arriving
         # meanwhile must then wait for that run to end (``held_answer``)
@@ -2584,22 +2587,19 @@ class SchedulingMixin:
         try:
             if opening:
                 session.opening_sent = True
-                await runtime.prompt(session.session_id, text, opening=True, serial=serial, **said)
+                await runtime.prompt(session.session_id, text, opening=True, serial=given.serial, **said)
             else:
-                await getattr(runtime, command)(session.session_id, text, serial=serial, **said)
+                await getattr(runtime, command)(session.session_id, text, serial=given.serial, **said)
         except BaseException:
-            # By its own number: another text may have been sent meanwhile.
-            failed_num = session.numbered.get(serial)
-            failed = session.answer_receipts.pop(failed_num, None)
-            if failed_num is not None:
-                self._withdraw_pending_space(session.commission_id, failed_num)
-            _not_sent(session, serial)
+            # By its own number: another text may have been sent meanwhile. (Left to whoever was
+            # sending it: it is not kept here as well.)
+            turned_away(session, given.serial)
             if opening:
                 session.opening_sent = False
             if woke:
                 session.run_ended = True
-            if failed is not None:
-                await call_audit.finish_call(failed[0], "failed")
+            if given.receipt is not None:
+                await call_audit.finish_call(given.receipt[0], "failed")
             raise
         return True
 
@@ -2629,8 +2629,12 @@ class SchedulingMixin:
         that is another commission's by then.
         """
         commission_id = session.commission_id
-        told = [text for _serial, text in sorted([*session.refused_to_tell, *session.to_tell.values()], key=lambda said: said[0])]
-        session.to_tell, session.refused_to_tell = {}, []
+        told = [
+            given.kept
+            for given in sorted([*session.refused, *session.given], key=lambda given: given.serial)
+            if given.kept is not None
+        ]
+        self._tell_nothing_again(session)
         if session.closing and not session.keep_notes:
             session.carried = []
             return
@@ -2640,6 +2644,13 @@ class SchedulingMixin:
         unsent = [*session.carried, *told, *waits]
         session.carried = []
         self._keep_for_next(commission_id, unsent)
+
+    @staticmethod
+    def _tell_nothing_again(session: _Session) -> None:
+        """Let go of what is said again with the next start: it is kept elsewhere by now, or goes with its commission."""
+        session.refused = []
+        for given in session.given:
+            given.kept = None
 
     def _keep_for_next(self, commission_id: str, unsent: list[str]) -> None:
         """Keep texts for the next start of a commission, after those kept before (``_keep_unsent``)."""
@@ -2676,9 +2687,10 @@ class SchedulingMixin:
             self._settle_call_soon(record, "failed" if event["is_error"] else "completed")
 
     def _close_answer_receipts(self, session: _Session) -> None:
-        for record, _ in session.answer_receipts.values():
-            self._settle_call_soon(record, "cancelled")
-        session.answer_receipts.clear()
+        for given in session.given:
+            if given.receipt is not None:
+                self._settle_call_soon(given.receipt[0], "cancelled")
+                given.receipt = None
 
     def _discard(self, commission_id: str) -> None:
         """Give a commission's place back: its session is not, or no longer, open in a runtime for it.
@@ -2823,7 +2835,8 @@ class SchedulingMixin:
             # Over with what came from outside sent to its session, and no word yet of whether it took
             # that (some say so only as the turn ends, and report that they are done in the midst of it):
             # it may be in its conversation, which other work goes on in.
-            self._commit_pending_input_taint(commission.id, None)
+            if live is not None:
+                self._mark_what_it_has(live, None)
             cleanup_commission_state(self, commission.id, CleanupScope.COMMISSION_TERMINAL)
             self._prune_terminal_session_of(commission.id, commission.session_id)
         if (
@@ -2868,18 +2881,17 @@ class SchedulingMixin:
         # however it went (a runtime whose process is gone says so with an
         # error, and no ``closed`` follows): nothing is left on record as
         # handed to a session that is not there.
-        back = [wake for wakes in session.handed.values() for wake in wakes] if session is not None else []
+        back = wakes_taken_back(session) if session is not None else []
         if session is not None:
             if session.pr_repair is not None:
                 await self._record_pr_repair_delivery(session.pr_repair)
-            session.handed = {}
             # What copies finished that it was told of and did not take: told
             # with the next commission opened in it, or steered in again.
-            for told in [*session.copies_told.values(), session.copies_dropped]:
-                self._copies_on_the_way.difference_update(told)
-            session.copies_told, session.copies_dropped = {}, []
-            handed_back = [pair for pairs in session.handed_told.values() for pair in pairs] + session.handed_dropped
-            session.handed_told, session.handed_dropped = {}, []
+            handed_back = []
+            for given in session.given:
+                self._copies_on_the_way.difference_update(given.copies)
+                handed_back += given.handed_back
+                given.copies, given.handed_back = [], []
             if handed_back and session.session_id:
                 # Told again, should they still wait for it then (``_tell_of_copies``).
                 self._handed_back_news[session.session_id] = [

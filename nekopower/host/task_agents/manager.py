@@ -84,8 +84,6 @@ from .types import (
     _number,
     _reached,
     _ended_as,
-    _refused_answer,
-    _refusal,
     _NonHumanNote,
     default_runtime_factory,
 )
@@ -469,9 +467,9 @@ class TaskAgentManager(
         self._prepaid_ephemeral_asks: set[str] = set()
         # Idle timers unloading long-unanswered waiting_user runtime sessions.
         self._wait_unload_timers: dict[str, asyncio.TimerHandle] = {}
-        # Subagents currently winding up under interrupt_agent(graceful=True):
-        # commission_id -> (remaining_wrap_up_requests, steered_notice_input_num).
-        self._graceful_wind_up: dict[str, tuple[int, int]] = {}
+        # Subagents currently winding up under interrupt_agent(graceful=True), each with how many
+        # requests it has left for that, from when it has the word to (``_Session.wind_up_notice``).
+        self._graceful_wind_up: dict[str, int] = {}
         # Sessions whose idle service teardown observed a staged sidecar event.
         self._service_staged: set[str] = set()
         # Sessions a copy is being made from right now, each with how many:
@@ -666,8 +664,6 @@ class TaskAgentManager(
         # Session IDs mapped to the clear generation whose space_tainted=1 write
         # failed and should be retried on the next boundary.
         self._unpersisted_tainted_sessions: dict[str, int] = {}
-        # Staged answer taint per commission indexed by sent input number; committed on ``taken``, dropped on refusal.
-        self._pending_input_taint: dict[str, dict[int, str]] = {}
         # In-flight external tool calls per commission (taint is applied on non-error tool_end).
         self._pending_external_calls: dict[str, dict[str, tuple[str, str]]] = {}
         # Active working directory per commission for resolving relative read paths.
@@ -676,9 +672,6 @@ class TaskAgentManager(
         self._prefetched_by_session: dict[str, set[str]] = {}
         # Overflow entry map from each session's active system prompt snapshot (used on snapshot reuse).
         self._snapshot_overflow_by_session: dict[str, dict[str, set[str]]] = {}
-        # Space brief fingerprints and prefetched keys awaiting runtime acceptance of their prompt.
-        self._pending_space_fp: dict[str, tuple[int, dict[str, Any]]] = {}
-        self._pending_prefetched: dict[str, tuple[int, list[str]]] = {}
         # Staged post-compaction space marks & recovered lazy groups awaiting ack_token.
         self._pending_compaction_fp: dict[str, tuple[str, str, dict[str, Any] | None, tuple[str, ...]]] = {}
         # In-flight read tool calls and authorized space entry paths awaiting successful tool_end.
@@ -1241,7 +1234,7 @@ class TaskAgentManager(
                     and (
                         commission_id in self._tainted_commissions
                         or (self._session_of.get(commission_id) or "") in self._tainted_sessions
-                        or bool(self._pending_input_taint.get(commission_id))
+                        or self._tainted_on_its_way(commission_id)
                     )
                 )
                 if not live() or not self._permissions.grant_active(grant) or tainted_main:
@@ -2144,37 +2137,26 @@ class TaskAgentManager(
                 # that what is said to be taken next is taken for the right
                 # one. What the refused text brought stays on record as on
                 # its way, which the next process puts right.
-                if event.get("command") in ("prompt", "steer", "follow_up", "redirect") and session.sent > 0:
-                    serial = _number(event.get("serial"))
-                    refused_num = session.numbered.get(serial) if serial is not None else session.sent
-                    if refused_num is not None:
-                        self._withdraw_pending_space(session.commission_id, refused_num)
-                receipt = _refused_answer(session, event)
-                if receipt is not None:
-                    self._settle_call_soon(receipt[0], "failed")
-                _refusal(session, event)
+                self._text_refused(session, event)
             elif event.get("type") == "taken" and number is not None:
-                self._commit_pending_input_taint(session.commission_id, number)
+                given = self._text_taken(session, number)
                 self._pr_repair_prompt_taken(session, number)
-                receipt = session.answer_receipts.pop(number, None)
-                if receipt is not None:
-                    self._settle_call_soon(receipt[0], "completed")
-                wakes = session.handed.pop(number, None)
-                if wakes:
+                if given is not None and given.wakes:
+                    wakes, given.wakes = given.wakes, []
                     self._unconfirmed.update(wakes)
-                    told = _ended_as(session, event, number) if event.get("late") is True else None
+                    told = _ended_as(session, event, given) if event.get("late") is True else None
                     if told is not None:
                         # Taken by a run that is over: owed as that run was
                         # told of, and not left to the end of a later one.
                         self._turns_owed.append((session.commission_id, *told, wakes, sorted(self._unconfirmed)))
                     else:
-                        session.took.setdefault(number, []).extend(wakes)
+                        given.took.extend(wakes)
             elif event.get("type") == "tool_end":
                 self._finish_control_event(session, event)
             elif event.get("type") == "ended":
                 reached = _reached(event)
                 if reached is not None:
-                    self._commit_pending_input_taint(session.commission_id, reached)
+                    self._mark_what_it_has(session, reached)
                 self._owe_end(session, event)
         for session in list(self._sessions.values()):
             # What it took in a run that was not seen to end: told with how

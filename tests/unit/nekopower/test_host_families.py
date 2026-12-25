@@ -46,6 +46,7 @@ from tests.unit.nekopower.host_fakes import (
     scripts_by_commission,
     wait_status,
     wait_until,
+    was_sent,
 )
 
 pytestmark = pytest.mark.unit
@@ -2431,7 +2432,7 @@ async def test_what_a_leader_had_not_taken_as_it_hands_its_commission_over_waits
     [wake] = await host.ledger.wakes_pending(session_id=leader.id)
     # Handed to the leader's session with a text it has not been seen to take.
     await host.ledger.wakes_fire([wake.id], into=receipt.commission_id)
-    session.handed = {session.sent + 1: [wake.id]}
+    was_sent(session, handed={session.sent: [wake.id]})
     assert await host.ledger.wakes_pending(session_id=leader.id) == []
 
     release.set()

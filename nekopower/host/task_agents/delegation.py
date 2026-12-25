@@ -45,6 +45,7 @@ from .types import (
     _has_transcript,
     _has_files,
 )
+from .untold import wakes_taken_back
 
 
 class DelegationMixin:
@@ -1258,8 +1259,7 @@ class DelegationMixin:
         # What was sent to the leader's session and not seen taken goes back
         # with it, as when any session goes (``_release``): it is pending
         # again, for the leader.
-        back = [wake for wakes in session.handed.values() for wake in wakes]
-        session.handed = {}
+        back = wakes_taken_back(session)
         self._discard(commission_id)
         if self._held_by.get(leader_id) == commission_id:
             # Let go of here: the commission is not over, and the look at
@@ -2019,14 +2019,13 @@ class DelegationMixin:
         ):
             before_sent = target_session.sent
             if await self.tell(target.id, SUBAGENT_GRACEFUL_WIND_UP_NOTICE, human=False):
-                notice_num = target_session.sent
-                if notice_num > before_sent:
-                    target_session.wind_up_notice_num = notice_num
-                    self._graceful_wind_up[target.id] = (SUBAGENT_GRACEFUL_WIND_UP_REQUESTS, notice_num)
+                if target_session.sent > before_sent:
+                    target_session.wind_up_notice = target_session.given[-1]
+                    self._graceful_wind_up[target.id] = SUBAGENT_GRACEFUL_WIND_UP_REQUESTS
                     return {"graceful": True}
         self._graceful_wind_up.pop(target.id, None)
         if target_session is not None:
-            target_session.wind_up_notice_num = None
+            target_session.wind_up_notice = None
         await self._ledger.transition(target.id, "cancelled", reason="interrupted by another task agent")
         await self.abort(target.id)
         return None

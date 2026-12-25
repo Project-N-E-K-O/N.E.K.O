@@ -175,7 +175,7 @@ async def test_unavailable_answer_admission_preserves_ordinary_text(env, monkeyp
     else:
         monkeypatch.setattr(call_audit, "start_call", unavailable)
     async with host.task_agents._answer_delivery(session, parts) as render:
-        assert render(parts) == "other work\n\nthe session answer could not be authorized for delivery"
+        assert render(parts)[0] == "other work\n\nthe session answer could not be authorized for delivery"
     if fails_at == "permission":
         row = (await trace(host, source))[-1]
         assert (row["status"], row["reason"]) == ("failed", "delivery_unavailable")
@@ -183,13 +183,16 @@ async def test_unavailable_answer_admission_preserves_ordinary_text(env, monkeyp
 
 async def test_the_runtime_receiving_an_answer_starts_its_own_calls(env):
     from nekopower.host.task_agents import _Unsaid
+    from nekopower.host.task_agents.untold import Given
 
     host, (source, sender), _ = env
     session = _Session(source.id, session_id=sender.id)
     parts = [_Unsaid("answer", source.id)]
     async with call_audit.call(host.ledger, source.id, "session_action", "producer") as producer:
         async with host.task_agents._answer_delivery(session, parts) as render:
-            assert render(parts) == "answer"
+            said, receipt, _tainted = render(parts)
+            assert said == "answer"
+            session.given = [Given(1, receipt=receipt)]
             async with call_audit.call(host.ledger, source.id, "session_action", "next_tool"):
                 pass
         async with call_audit.call(host.ledger, source.id, "session_action", "producer_continues"):
@@ -213,7 +216,7 @@ async def test_answer_rechecks_both_the_recipient_and_its_live_loan(env, change)
     async with host.task_agents._answer_delivery(session, parts) as render:
         if change == "revoke":
             await host.permission_store.set_mode("outside_read", "deny")
-        assert render(parts) == "plain background\n\n" + DENIED_BY_SETTINGS
+        assert render(parts)[0] == "plain background\n\n" + DENIED_BY_SETTINGS
     last = (await trace(host, source))[-1]
     assert (last["target"], last["scope_ref"], last["status"]) == ("receive_answer", sender.id, "denied")
     assert last["grant_id"] and "private answer" not in json.dumps(last)
@@ -285,6 +288,7 @@ async def test_failed_send_restores_the_idle_run_before_writing_its_receipt(env,
 
 async def test_a_blocked_refusal_write_does_not_hold_the_runtime_event_pump(env, monkeypatch):
     from nekopower.host.task_agents import _Unsaid
+    from nekopower.host.task_agents.untold import Given
 
     host, (source, sender), _ = env
     manager = host.task_agents
@@ -292,9 +296,9 @@ async def test_a_blocked_refusal_write_does_not_hold_the_runtime_event_pump(env,
     manager._held_by[sender.id] = source.id
     parts = [_Unsaid("answer", source.id)]
     async with manager._answer_delivery(session, parts) as render:
-        assert render(parts) == "answer"
-    session.sent = 1
-    session.numbered[1] = 1
+        said, receipt, _tainted = render(parts)
+    assert said == "answer"
+    session.given = [Given(1, receipt=receipt)]
     writing, release = asyncio.Event(), asyncio.Event()
     finish = call_audit.finish_call
 
@@ -422,7 +426,7 @@ async def test_unknown_answer_authority_is_not_reported_as_a_user_setting(env, m
 
     monkeypatch.setattr(host.permissions, "check", unknown)
     async with host.task_agents._answer_delivery(session, parts) as render:
-        assert render(parts) == "the session answer could not be authorized for delivery"
+        assert render(parts)[0] == "the session answer could not be authorized for delivery"
     assert (await trace(host, source))[-1]["status"] == "denied"
 
 

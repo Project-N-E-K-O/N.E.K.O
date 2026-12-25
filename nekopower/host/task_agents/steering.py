@@ -44,7 +44,6 @@ from .types import (
     _STOPPABLE_CHILD_STATUSES,
     _Session,
     _carried_on,
-    _not_sent,
     _Redirect,
     _Handed,
     _Unsaid,
@@ -53,6 +52,7 @@ from .types import (
     answered_words,
     build_answers,
 )
+from .untold import Given, turned_away
 
 # Late-binding read point for symbols that tests rebind on
 # ``nekopower.host.task_agents`` via ``monkeypatch.setattr``. Do NOT
@@ -174,7 +174,7 @@ class SteeringMixin:
         if session.question is not None and not session.question.done():
             session.question.cancel()
         # What it did not take goes with it, whatever its run says as it stops.
-        session.to_tell, session.refused_to_tell = {}, []
+        self._tell_nothing_again(session)
         # Closing stops the run, kills its background jobs and frees the place.
         await self._close_session(session)
 
@@ -555,8 +555,10 @@ class SteeringMixin:
             self._carried[commission_id] = kept
         session = self._sessions.get(commission_id)
         if session is not None:
-            session.refused_to_tell = [said for said in session.refused_to_tell if stays(said[1])]
-            session.to_tell = {number: said for number, said in session.to_tell.items() if stays(said[1])}
+            session.refused = [given for given in session.refused if stays(given.kept)]
+            for given in session.given:
+                if given.kept is not None and not stays(given.kept):
+                    given.kept = None
 
     async def _last_back_from_copy(self, commission_id: str, main: str) -> tuple[str, int] | None:
         """Return the copy a commission was last moved out of to the session itself (``back_from_copy``), and that event's number; None for none."""
@@ -1001,10 +1003,7 @@ class SteeringMixin:
             return False
         if self._closed or self._sessions.get(commission_id) is not session or session.closing:
             return False
-        session.sent += 1
-        number = session.sent
-        session.numbered[serial] = number
-        session.to_tell[number] = (serial, _Redirect(text))
+        session.given.append(Given(serial, kept=_Redirect(text)))
         session.idle = False
         try:
             await runtime.redirect(
@@ -1016,10 +1015,10 @@ class SteeringMixin:
             )
             return True
         except asyncio.CancelledError:
-            _not_sent(session, serial)
+            turned_away(session, serial)
             raise
         except Exception:  # noqa: BLE001 - withdraw unsent input so earlier run ends are not stalled
-            _not_sent(session, serial)
+            turned_away(session, serial)
             logger.warning("soft redirect for commission %s failed", commission_id, exc_info=True)
             return False
 

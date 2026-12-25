@@ -42,10 +42,14 @@ from tests.unit.nekopower.host_fakes import (
     fake_model,
     let_go,
     make_host,
+    may_be_refused,
     scripted_runtime,
     scripts_by_commission,
     wait_status,
     wait_until,
+    wakes_it_took,
+    wakes_on_the_way,
+    was_sent,
 )
 
 LIMITS = MessageLimits(target_interval=60.0, per_hour=3, queue_max=2, dedup_seconds=600.0)
@@ -2006,12 +2010,12 @@ async def test_nothing_is_handed_to_a_session_while_the_end_of_its_run_is_looked
 
     # With none of these in the way it goes in, and is on record as handed over.
     handed = await host.task_agents.hand_over(session.session_id, receipt.commission_id, [wake])
-    assert handed.outcome == "handed" and session.sent == 2 and session.handed == {2: [wake.id]}
+    assert handed.outcome == "handed" and session.sent == 2 and wakes_on_the_way(session) == {2: [wake.id]}
     release.set()
     assert (await wait_status(host, receipt.commission_id, "done")).result_summary == "deployed"
     # The session took it: nothing is left to put back.
     assert "A wake you set is due" in _said(llm.requests[2])[-1]
-    await wait_until(lambda: session.handed == {}, what="the session saying it took the text")
+    await wait_until(lambda: wakes_on_the_way(session) == {}, what="the session saying it took the text")
 
 
 async def test_a_session_is_not_closed_to_rest_under_what_was_said_to_it_meanwhile(hosts, tmp_path, monkeypatch):
@@ -2077,7 +2081,7 @@ async def test_what_a_session_did_not_take_before_it_closed_is_handed_over_again
         lambda conn: conn.execute("UPDATE wake_requests SET due_at = 0 WHERE id = ?", (wake.id,)) and None
     )
     await host.ledger.wakes_fire([wake.id], into=receipt.commission_id)
-    session.handed = {session.sent + 1: [wake.id]}
+    was_sent(session, handed={session.sent: [wake.id]})
     assert await host.ledger.wakes_pending(commission_id=receipt.commission_id) == []
     # ... and the runtime closes the session before it does (its process went idle, say).
     host.wakes._closed = False
@@ -2436,7 +2440,7 @@ async def test_what_was_dropped_while_it_waited_is_not_handed_over_with_the_rest
 
     # What is on record as handed over is what is said, and nothing else.
     assert handed.outcome == "handed"
-    assert host.task_agents._sessions[building.id].handed == {2: [second.id]}
+    assert wakes_on_the_way(host.task_agents._sessions[building.id]) == {2: [second.id]}
     release.set()
     await wait_status(host, building.id, "done")
     said = _said(llm.requests[1])
@@ -2507,7 +2511,7 @@ async def test_what_is_no_longer_wanted_by_the_time_it_is_ready_is_not_said_to_t
     handed = await host.task_agents.hand_over(
         building.session_id, None, [wake], still_wanted=lambda: next(answers, False)
     )
-    assert handed.outcome == "held" and session.sent == 1 and session.handed == {}
+    assert handed.outcome == "held" and session.sent == 1 and wakes_on_the_way(session) == {}
     assert [item.id for item in await host.ledger.wakes_pending(session_id=building.session_id)] == [wake.id]
     assert await _delivered(host) == []
     release.set()
@@ -2557,7 +2561,7 @@ async def test_what_could_not_be_said_to_the_session_is_pending_again(hosts, tmp
     with pytest.raises(RuntimeError, match="the session is closing"):
         await host.task_agents.hand_over(building.session_id, None, [wake])
 
-    assert session.handed == {} and await _delivered(host) == []
+    assert wakes_on_the_way(session) == {} and await _delivered(host) == []
     assert [item.id for item in await host.ledger.wakes_pending(session_id=building.session_id)] == [wake.id]
     monkeypatch.setattr(host.task_agents, "_send_text", send)
     release.set()
@@ -2632,7 +2636,7 @@ async def test_a_note_its_session_closed_without_taking_is_not_answered_for(host
     [wake] = [item for item in await host.ledger.wakes_pending(session_id=session.session_id) if item.reason == "message"]
     # Steered in, with no event yet to show the session took it ...
     await host.ledger.wakes_fire([wake.id], into=receipt.commission_id)
-    session.handed = {session.sent + 1: [wake.id]}
+    was_sent(session, handed={session.sent: [wake.id]})
 
     # ... and the runtime closes the session before it does.
     await session.runtime.close(session.session_id)
@@ -3222,19 +3226,19 @@ async def test_what_an_earlier_request_puts_out_does_not_show_that_a_note_was_ta
     [wake] = await host.ledger.wakes_pending(session_id=building.session_id)
     session = host.task_agents._sessions[building.id]
     handed = await host.task_agents.hand_over(building.session_id, None, [wake])
-    assert handed.outcome == "handed" and session.handed == {2: [wake.id]}
+    assert handed.outcome == "handed" and wakes_on_the_way(session) == {2: [wake.id]}
 
     # The request that was under way goes on putting out text. The note is
     # read by the next one: it is still on its way, and is put back should
     # the session close now.
     await host.task_agents._handle({"type": "text", "session_id": session.session_id, "delta": "Still building."})
 
-    assert session.handed == {2: [wake.id]} and await _taken_at(host, wake.id) is None
+    assert wakes_on_the_way(session) == {2: [wake.id]} and await _taken_at(host, wake.id) is None
     release.set()
     await wait_status(host, building.id, "done")
     # The runtime said that the second text it was given is in the conversation.
     await wait_until(lambda: _all_taken(host), what="the note being on record as taken")
-    assert session.handed == {} and await _taken_at(host, wake.id) is not None
+    assert wakes_on_the_way(session) == {} and await _taken_at(host, wake.id) is not None
     assert "    Skip the docs folder." in _said(llm.requests[1])[1]
     # And what is taken is not put back, whoever asks.
     await host.ledger.wakes_unfire([wake.id])
@@ -3267,7 +3271,7 @@ async def test_what_could_not_be_put_back_is_put_back_once_the_ledger_can_be_wri
         lambda conn: conn.execute("UPDATE wake_requests SET due_at = 0 WHERE id = ?", (wake.id,)) and None
     )
     await host.ledger.wakes_fire([wake.id], into=receipt.commission_id)
-    session.handed = {session.sent + 1: [wake.id]}
+    was_sent(session, handed={session.sent: [wake.id]})
     unfire = host.ledger.wakes_unfire
     failed: list[int] = []
 
@@ -3384,7 +3388,7 @@ async def test_a_text_the_runtime_refuses_brings_back_what_it_was_to_hand_over(h
 
     # Sent, and refused: not under the number the next text gets, and pending again.
     assert handed.outcome == "handed" and len(refused) == 1
-    assert (session.sent, session.handed) == (1, {})
+    assert (session.sent, wakes_on_the_way(session)) == (1, {})
     assert [item.id for item in await host.ledger.wakes_pending(session_id=building.session_id)] == [wake.id]
     assert await _delivered(host) == []
     # The session is not asked again at once.
@@ -3699,7 +3703,7 @@ async def test_a_session_that_goes_without_saying_it_is_closed_gives_back_what_i
     [wake] = await host.ledger.wakes_pending(session_id=building.session_id)
     session = host.task_agents._sessions[building.id]
     await host.ledger.wakes_fire([wake.id], into=building.id)
-    session.handed = {session.sent + 1: [wake.id]}
+    was_sent(session, handed={session.sent: [wake.id]})
 
     # Its runtime process is gone: the close that was asked for is answered with an error, and no ``closed`` follows.
     session.closing = True
@@ -4489,12 +4493,12 @@ async def test_a_turn_tells_of_its_own_notes_and_leaves_an_earlier_turn_its_own(
     host.task_agents._turns_owed.append((commission.id, "the first turn's last words", "working", [handing.id], []))
     # The second turn ends meanwhile, and the ledger can be written again.
     session = _Session(commission.id)
-    session.took = {2: [later.id]}
+    was_sent(session, max(session.sent, 2), took={2: [later.id]})
 
     await host.task_agents._turn_over(session, "the second turn's last words")
 
     # It tells of the note it took, and not of the first turn's with its own words.
-    assert await _told(host) == ["the second turn's last words"] and session.took == {}
+    assert await _told(host) == ["the second turn's last words"] and wakes_it_took(session) == {}
     assert (await host.ledger.message_get(first.id)).notified_at is None
     assert await host.task_agents._tell_turns_owed() is True
     assert await _told(host) == ["the second turn's last words", "the first turn's last words"]
@@ -4539,7 +4543,7 @@ async def test_a_turn_whose_commission_cannot_be_read_is_told_of_as_it_last_stoo
     commission, first, handing, _second, _later = await _two_notes_in_one_commission(host)
     await host.ledger.wakes_taken([handing.id])
     session = _Session(commission.id)
-    session.took = {1: [handing.id]}
+    was_sent(session, max(session.sent, 1), took={1: [handing.id]})
     # As the ledger last told of it: done, with what it reported.
     session.stands = dataclasses.replace(commission, status="done", result_summary="the report's summary")
     turn_over = host.ledger.turn_over
@@ -4650,8 +4654,7 @@ async def test_a_refusal_that_cannot_be_put_on_record_is_acted_on_all_the_same(h
     await host.task_agents.settle()
     # As when the note was steered into the session.
     sent = session.sent
-    session.sent += 1
-    session.handed[session.sent] = [wake.id]
+    was_sent(session, sent + 1, handed={sent + 1: [wake.id]})
     append_event = host.ledger.append_event
 
     async def the_disk_is_full(commission_id: str, kind: str, payload: Any) -> Any:
@@ -4665,7 +4668,7 @@ async def test_a_refusal_that_cannot_be_put_on_record_is_acted_on_all_the_same(h
     await host.task_agents._handle(refusal)
 
     # Not on record, and acted on: the text is not counted, and what it brought waits again.
-    assert session.sent == sent and session.handed == {}
+    assert session.sent == sent and wakes_on_the_way(session) == {}
     assert await _pending_ids(host, building.session_id) == [wake.id]
     # Any other event that cannot be written is the event pump's to report, as before.
     with pytest.raises(OSError):
@@ -5064,7 +5067,7 @@ async def test_a_note_is_kept_back_from_a_commission_that_waits_for_the_user_bef
     handed = await host.task_agents.hand_over(building.session_id, None, [wake])
 
     # Not in between its question and the answer.
-    assert handed.outcome == "held" and session.handed == {}
+    assert handed.outcome == "held" and wakes_on_the_way(session) == {}
     assert await _pending_ids(host, building.session_id) == [wake.id]
     await host.ledger.transition(building.id, "working")
     release.set()
@@ -5085,20 +5088,19 @@ async def test_a_run_that_is_over_tells_of_the_notes_it_took_though_another_run_
     session = _Session(commission.id)
     # The first run took the first note (its first text). What the user said meanwhile began
     # another run, which took the second note with its second text.
-    session.sent = 2
-    session.took = {1: [handing.id], 2: [later.id]}
+    was_sent(session, 2, took={1: [handing.id], 2: [later.id]})
 
     await host.task_agents._on_ended(
         session, {"type": "ended", "reason": "completed", "inputs": 1, "text": "the first run's last words"}
     )
 
     # The sender of the first note is told what that run ended on, and not what the next one does.
-    assert await _told(host) == ["the first run's last words"] and session.took == {2: [later.id]}
+    assert await _told(host) == ["the first run's last words"] and wakes_it_took(session) == {2: [later.id]}
     assert (await host.ledger.message_get(second.id)).notified_at is None
     await host.task_agents._on_ended(
         session, {"type": "ended", "reason": "completed", "inputs": 2, "text": "the second run's last words"}
     )
-    assert await _told(host) == ["the first run's last words", "the second run's last words"] and session.took == {}
+    assert await _told(host) == ["the first run's last words", "the second run's last words"] and wakes_it_took(session) == {}
 
 
 async def test_what_is_put_back_for_a_commission_that_ended_is_what_it_was_handed_by_then(hosts, tmp_path, monkeypatch):
@@ -5831,9 +5833,9 @@ async def test_the_senders_of_what_a_run_took_are_told_though_what_its_end_means
     commission, first, handing, second, _later = await _two_notes_in_one_commission(host)
     await host.ledger.wakes_taken([handing.id])
     session = _Session(commission.id)
-    session.sent, session.took = 1, {1: [handing.id]}
+    was_sent(session, 1, took={1: [handing.id]})
     # (The number its one text was sent under: what the run took is not refused any more.)
-    session.serial, session.numbered = 5, {5: 1}
+    was_sent(session, 1, serials={5: 1})
     get = host.ledger.get
     asked: list[str] = []
 
@@ -5849,8 +5851,8 @@ async def test_the_senders_of_what_a_run_took_are_told_though_what_its_end_means
 
     # Asked again and again, and given up on: the run is over all the same, and the sender
     # of the note it took is told of it with its words, and not with a later run's.
-    assert len(asked) >= 3 and not session.settling and session.numbered == {}
-    assert await _told(host) == ["the run's last words"] and session.took == {}
+    assert len(asked) >= 3 and not session.settling and may_be_refused(session) == {}
+    assert await _told(host) == ["the run's last words"] and wakes_it_took(session) == {}
     assert (await host.ledger.message_get(first.id)).notified_at is not None
     assert (await host.ledger.message_get(second.id)).notified_at is None
 
@@ -5902,7 +5904,7 @@ async def test_a_turn_cut_off_while_its_senders_are_told_keeps_what_it_took(
     await host.ledger.wakes_taken([handing.id])
     agents = host.task_agents
     session = _Session(commission.id)
-    session.took = {1: [handing.id]}
+    was_sent(session, max(session.sent, 1), took={1: [handing.id]})
     under_way = asyncio.Event()
 
     async def never(*args: Any, **more: Any) -> Any:
@@ -5924,13 +5926,13 @@ async def test_a_turn_cut_off_while_its_senders_are_told_keeps_what_it_took(
 
     if not shutting_down:
         # Not told, and not forgotten either: the session's again.
-        assert session.took == {1: [handing.id]} and agents._turns_owed == []
+        assert wakes_it_took(session) == {1: [handing.id]} and agents._turns_owed == []
         return
     # As the host shuts down the session is let go, and what was left with it would be told
     # to nobody: kept, with the turn's words, where shutting down writes it before the
     # ledger is closed.
     [(of, words, _state, took, _taken)] = agents._turns_owed
-    assert (of, words, took) == (commission.id, "the turn's last words", [handing.id]) and session.took == {}
+    assert (of, words, took) == (commission.id, "the turn's last words", [handing.id]) and wakes_it_took(session) == {}
     await agents._settle_owed()
     assert await _told(host) == ["the turn's last words"] and agents._turns_owed == []
     assert (await host.ledger.message_get(first.id)).notified_at is not None
@@ -6001,7 +6003,7 @@ async def test_a_lead_that_waits_for_its_task_agents_is_idle_after_all_when_what
     await _at_work(host.ledger, title="child", dispatch_text="do a part of it", parent_id=lead.id)
     agents = host.task_agents
     session = _Session(lead.id)
-    session.sent = 1
+    was_sent(session, 1)
     select = host.ledger.select
     said: list[int] = []
 
@@ -6010,9 +6012,7 @@ async def test_a_lead_that_waits_for_its_task_agents_is_idle_after_all_when_what
         if asked.get("parent_id") == lead.id and not said:
             # While the ledger is asked whether its task agents are at work, more is said to it.
             said.append(1)
-            session.sent += 1
-            session.serial += 1
-            session.numbered[session.serial] = session.sent
+            was_sent(session, session.sent + 1, serials={session.serial + 1: session.sent + 1})
         return found
 
     monkeypatch.setattr(host.ledger, "select", said_meanwhile)
@@ -6022,49 +6022,49 @@ async def test_a_lead_that_waits_for_its_task_agents_is_idle_after_all_when_what
 
     # A run is on its way: the session is not idle, and this end is kept.
     assert said and session.idle is False and session.held_end == ended
-    from nekopower.host.task_agents import _refusal
-
     refusal = {"type": "error", "command": "steer", "message": "refused", "serial": session.serial}
-    await agents._on_error(session, refusal, _refusal(session, refusal))
+    await agents._on_error(session, refusal, agents._text_refused(session, refusal))
     # No run came of it: the session is idle after all, and what is handed to it starts a turn.
     assert (session.sent, session.idle, session.held_end) == (1, True, None)
 
 
 def test_a_refusal_of_anything_but_a_text_takes_no_text_out_of_the_count():
-    from nekopower.host.task_agents import _Session, _refusal
+    from nekopower.host.task_agents import _Session
+    from nekopower.host.task_agents.untold import refusal_of
 
     session = _Session("commission")
-    session.sent, session.handed, session.numbered = 2, {2: [7]}, {11: 2}
+    was_sent(session, 2, handed={2: [7]}, serials={11: 2})
 
     # The runtime refused something else (the session is gone, say): no text of those sent.
     for command in ("close", "abort", "start", None):
-        assert _refusal(session, {"type": "error", "command": command, "message": "refused"}) == []
-    assert (session.sent, session.handed, session.numbered) == (2, {2: [7]}, {11: 2})
+        assert refusal_of(session, {"type": "error", "command": command, "message": "refused"}) is None
+    assert (session.sent, wakes_on_the_way(session), may_be_refused(session)) == (2, {2: [7]}, {11: 2})
     # A text that it refused is taken out, and what it brought comes back.
-    assert _refusal(session, {"type": "error", "command": "steer", "message": "refused", "serial": 11}) == [7]
-    assert (session.sent, session.handed, session.numbered) == (1, {}, {})
+    assert refusal_of(session, {"type": "error", "command": "steer", "message": "refused", "serial": 11}).wakes == [7]
+    assert (session.sent, wakes_on_the_way(session), may_be_refused(session)) == (1, {}, {})
     # With none sent there is none to take out.
-    session.sent = 0
-    assert _refusal(session, {"type": "error", "command": "follow_up", "message": "refused"}) == []
+    was_sent(session, 0)
+    assert refusal_of(session, {"type": "error", "command": "follow_up", "message": "refused"}) is None
     assert session.sent == 0
 
 
 def test_a_text_that_is_withdrawn_by_its_number_moves_the_later_ones_up():
-    from nekopower.host.task_agents import _Session, _withdraw
+    from nekopower.host.task_agents import _Session
+    from nekopower.host.task_agents.untold import turned_away
 
     session = _Session("commission")
-    session.sent, session.handed, session.numbered = 3, {2: [7], 3: [8]}, {11: 2, 12: 3}
+    was_sent(session, 3, handed={2: [7], 3: [8]}, serials={11: 2, 12: 3})
 
     # The second of three is refused; the third was sent before that was heard of.
-    assert _withdraw(session, 11) == [7]
+    assert turned_away(session, 11).wakes == [7]
     # The runtime never took it: what it will call the second is what was sent as the third.
-    assert (session.sent, session.handed, session.numbered) == (2, {2: [8]}, {12: 2})
+    assert (session.sent, wakes_on_the_way(session), may_be_refused(session)) == (2, {2: [8]}, {12: 2})
     # A number that is not known (taken meanwhile, or withdrawn before) withdraws nothing.
-    assert _withdraw(session, 11) == [] and _withdraw(session, 99) == []
-    assert (session.sent, session.handed, session.numbered) == (2, {2: [8]}, {12: 2})
+    assert turned_away(session, 11) is None and turned_away(session, 99) is None
+    assert (session.sent, wakes_on_the_way(session), may_be_refused(session)) == (2, {2: [8]}, {12: 2})
     # With no number at all, the last one sent is meant.
-    assert _withdraw(session, None) == [8]
-    assert (session.sent, session.handed, session.numbered) == (1, {}, {})
+    assert turned_away(session, None).wakes == [8]
+    assert (session.sent, wakes_on_the_way(session), may_be_refused(session)) == (1, {}, {})
 
 
 async def test_a_refusal_is_of_the_text_it_names_and_not_of_the_last_one_sent(hosts, tmp_path, monkeypatch):
@@ -6089,7 +6089,7 @@ async def test_a_refusal_is_of_the_text_it_names_and_not_of_the_last_one_sent(ho
     monkeypatch.setattr(session.runtime, "steer", on_its_way)
     await agents._send_text(session.runtime, session, "steer", _Handed("the first", [first.id]))
     await agents._send_text(session.runtime, session, "steer", _Handed("the second", [second.id]))
-    assert session.handed == {sent + 1: [first.id], sent + 2: [second.id]} and len(set(serials)) == 2
+    assert wakes_on_the_way(session) == {sent + 1: [first.id], sent + 2: [second.id]} and len(set(serials)) == 2
 
     # The runtime refuses the first; the second was sent before that was heard of.
     await agents._handle(
@@ -6104,15 +6104,16 @@ async def test_a_refusal_is_of_the_text_it_names_and_not_of_the_last_one_sent(ho
 
     # The first waits again. The second is left as it is, under the number the runtime will
     # count it by: it is not put back, to be said a second time.
-    assert session.sent == sent + 1 and session.handed == {sent + 1: [second.id]}
+    assert session.sent == sent + 1 and wakes_on_the_way(session) == {sent + 1: [second.id]}
     assert await _pending_ids(host, building.session_id) == [first.id]
     # And that it is taken counts for it.
     await agents._handle({"type": "taken", "session_id": session.session_id, "inputs": sent + 1})
     await wait_until(lambda: _is(_on_their_way(host), []), what="the second being on record as taken")
-    assert session.handed == {} and session.numbered == {}
+    assert wakes_on_the_way(session) == {} and may_be_refused(session) == {}
     assert await _taken_at_in(host.ledger, second.id) is not None
     # (Neither text got to the runtime in this test: as it stood before them.)
-    session.sent, session.took, session.refused_until = sent, {}, 0.0
+    was_sent(session, sent, took={})
+    session.refused_until = 0.0
     monkeypatch.setattr(session.runtime, "steer", steer)
     await host.ledger.wakes_void([first.id], "not wanted any more")
     release.set()
@@ -6632,7 +6633,7 @@ async def test_a_run_whose_end_was_cut_off_as_the_host_shut_down_still_tells_the
     await host.ledger.wakes_taken([handing.id])
     agents = host.task_agents
     session = _Session(commission.id)
-    session.sent, session.took = 1, {1: [handing.id]}
+    was_sent(session, 1, took={1: [handing.id]})
     under_way = asyncio.Event()
 
     async def never(*args: Any, **more: Any) -> Any:
@@ -6655,7 +6656,7 @@ async def test_a_run_whose_end_was_cut_off_as_the_host_shut_down_still_tells_the
 
     # What the run took is kept with its words, where shutting down writes it before the ledger closes.
     [(of, words_told, _state, took, _taken)] = agents._turns_owed
-    assert (of, words_told, took) == (commission.id, "the run's last words", [handing.id]) and session.took == {}
+    assert (of, words_told, took) == (commission.id, "the run's last words", [handing.id]) and wakes_it_took(session) == {}
     await agents._settle_owed()
     assert await _told(host) == ["the run's last words"]
     assert (await host.ledger.message_get(first.id)).notified_at is not None
@@ -6675,7 +6676,7 @@ async def test_a_note_said_to_be_taken_after_its_run_ended_is_answered_with_what
     session = _Session(commission.id)
     # Two texts were sent; each brought a note. The first is known to be taken as its run ends,
     # the second is not: whether the answer that carried it reached the session is still open.
-    session.sent, session.handed = 2, {1: [handing.id], 2: [later.id]}
+    was_sent(session, 2, handed={1: [handing.id], 2: [later.id]})
     await agents._on_taken(session, {"type": "taken", "inputs": 1})
     await agents._on_ended(
         session, {"type": "ended", "reason": "completed", "inputs": 2, "open_inputs": [2], "text": "Both are in."}
@@ -6690,7 +6691,7 @@ async def test_a_note_said_to_be_taken_after_its_run_ended_is_answered_with_what
     await agents._on_taken(session, {"type": "taken", "inputs": 2, "late": True})
 
     # Its sender is told now, with what the run that took it came to; not with what a later run said.
-    assert await _told(host) == ["Both are in.", "Both are in."] and session.took == {}
+    assert await _told(host) == ["Both are in.", "Both are in."] and wakes_it_took(session) == {}
     assert (await host.ledger.message_get(second.id)).notified_at is not None
     await agents._on_ended(session, {"type": "ended", "reason": "completed", "inputs": 4, "text": "And more."})
     assert await _told(host) == ["Both are in.", "Both are in."]
@@ -6739,7 +6740,7 @@ async def test_what_whoever_handles_the_events_did_not_get_to_is_kept_as_the_hos
     commission, first, handing, second, later = await _two_notes_in_one_commission(host)
     agents = host.task_agents
     session = _Session(commission.id, session_id="left-behind")
-    session.sent, session.handed = 2, {1: [handing.id], 2: [later.id]}
+    was_sent(session, 2, handed={1: [handing.id], 2: [later.id]})
     agents._sessions[commission.id] = session
     agents._held_by["left-behind"] = commission.id
     try:
@@ -6767,7 +6768,7 @@ async def test_what_whoever_handles_the_events_did_not_get_to_is_kept_as_the_hos
         ("The first is in.", [handing.id]),
         ("", [later.id]),
     ]
-    assert session.took == {} and session.handed == {}
+    assert wakes_it_took(session) == {} and wakes_on_the_way(session) == {}
     await agents._settle_owed()
     assert (await host.ledger.message_get(first.id)).notified_at is not None
     assert (await host.ledger.message_get(second.id)).notified_at is not None
@@ -6782,7 +6783,7 @@ async def test_the_end_of_a_run_that_was_being_acted_on_as_the_host_shut_down_is
     await host.ledger.wakes_taken([handing.id])
     agents = host.task_agents
     session = _Session(commission.id, session_id="cut-off")
-    session.sent, session.took = 1, {1: [handing.id]}
+    was_sent(session, 1, took={1: [handing.id]})
     # Whoever handles the events had taken up the end of its run, and was stopped before the
     # senders were told (the event could not be put on record).
     session.ending = {"type": "ended", "session_id": "cut-off", "reason": "completed", "inputs": 1, "text": "Cut off here."}
@@ -6806,7 +6807,7 @@ async def test_the_end_of_a_run_that_was_being_acted_on_as_the_host_shut_down_is
     assert [(words_told, took) for _of, words_told, _state, took, _taken in agents._turns_owed] == [
         ("Cut off here.", [handing.id])
     ]
-    assert session.ending is None and session.took == {}
+    assert session.ending is None and wakes_it_took(session) == {}
     await agents._settle_owed()
     assert await _told(host) == ["Cut off here."]
     assert (await host.ledger.message_get(first.id)).notified_at is not None
@@ -6858,11 +6859,10 @@ async def test_a_text_that_was_refused_is_out_of_the_count_from_where_that_is_ta
     await agents.settle()
     append_event = host.ledger.append_event
     under_way = asyncio.Event()
-    was = (session.sent, dict(session.handed), dict(session.numbered))
+    was = list(session.given)
     # Two more texts were sent, each with what it brought; the runtime refuses the first of them.
     first = session.sent + 1
-    session.sent, session.handed = first + 1, {first: [101], first + 1: [102]}
-    session.numbered = {51: first, 52: first + 1}
+    was_sent(session, first + 1, handed={first: [101], first + 1: [102]}, serials={51: first, 52: first + 1})
 
     async def never(commission_id: str, kind: str, payload: Any) -> Any:
         if kind != "error":
@@ -6883,9 +6883,9 @@ async def test_a_text_that_was_refused_is_out_of_the_count_from_where_that_is_ta
 
         # Out of the count all the same: what the runtime says next to be taken, which counts
         # only what it took, is taken for the text that was not refused.
-        assert (session.sent, session.handed, session.numbered) == (first, {first: [102]}, {52: first})
+        assert (session.sent, wakes_on_the_way(session), may_be_refused(session)) == (first, {first: [102]}, {52: first})
     finally:
-        session.sent, session.handed, session.numbered = was
+        session.given = was
 
 
 async def test_the_end_of_a_run_that_could_not_be_made_out_is_not_left_in_hand(hosts, tmp_path, monkeypatch):
@@ -6953,7 +6953,7 @@ async def test_a_note_said_to_be_taken_late_is_answered_as_the_run_that_took_it_
     commission, first, handing, second, later = await _two_notes_in_one_commission(host)
     agents = host.task_agents
     session = _Session(commission.id)
-    session.sent, session.handed = 2, {1: [handing.id], 2: [later.id]}
+    was_sent(session, 2, handed={1: [handing.id], 2: [later.id]})
     session.stands = dataclasses.replace(commission, status="working")
     await agents._on_taken(session, {"type": "taken", "inputs": 1})
     # Run 7 was handed the second text, and whether the answer that carried it got there was
@@ -7066,7 +7066,7 @@ async def test_a_note_said_to_be_taken_late_is_told_of_alone(hosts, tmp_path):
     session = _Session(commission.id)
     # The second and the third text each brought a note. Run 7 was handed both, and whether
     # either got there was open as it ended.
-    session.sent, session.handed = 3, {2: [handing.id], 3: [later.id]}
+    was_sent(session, 3, handed={2: [handing.id], 3: [later.id]})
     await agents._on_ended(
         session, {"type": "ended", "reason": "completed", "inputs": 3, "run": 7, "open_inputs": [2, 3], "text": "Of run 7."}
     )
@@ -7077,7 +7077,7 @@ async def test_a_note_said_to_be_taken_late_is_told_of_alone(hosts, tmp_path):
     await agents._on_taken(session, {"type": "taken", "inputs": 3, "late": True, "run": 7})
 
     # Its sender is told what run 7 came to. The second is not told of with it: it is run 8's.
-    assert await _told(host) == ["Of run 7."] and session.took == {2: [handing.id]}
+    assert await _told(host) == ["Of run 7."] and wakes_it_took(session) == {2: [handing.id]}
     assert (await host.ledger.message_get(second.id)).notified_at is not None
     assert (await host.ledger.message_get(first.id)).notified_at is None
     await agents._on_ended(session, {"type": "ended", "reason": "completed", "inputs": 3, "run": 8, "text": "Of run 8."})
@@ -7089,15 +7089,15 @@ def test_no_more_ends_of_runs_are_kept_than_so_many():
     from nekopower.host.task_agents import _ENDS_KEPT_MAX, _Session, _ends_kept
 
     session = _Session("commission")
-    session.handed = {number: [number] for number in range(1, 101)}
-    session.ends = [(run, frozenset({run}), f"Of run {run}.", "working") for run in range(1, 101)]
+    was_sent(session, 100, handed={number: [number] for number in range(1, 101)})
+    session.ends = [(run, frozenset({session.given[run - 1]}), f"Of run {run}.", "working") for run in range(1, 101)]
 
     _ends_kept(session)
 
     # A backstop, should that many texts ever be open at once: the earliest go.
     assert [item[0] for item in session.ends] == [*range(101 - _ENDS_KEPT_MAX, 101)]
     # And one whose texts are all accounted for goes at once.
-    del session.handed[100]
+    session.given[99].wakes = []
     _ends_kept(session)
     assert [item[0] for item in session.ends] == [*range(101 - _ENDS_KEPT_MAX, 100)]
 
@@ -7106,16 +7106,18 @@ def test_a_text_said_to_be_taken_late_is_of_the_run_it_names_or_of_the_first_tha
     from nekopower.host.task_agents import _ended_as, _Session
 
     session = _Session("commission")
+    was_sent(session, 4)
+    _first, second, third, fourth = session.given
     session.ends = [
-        (4, frozenset({2}), "Of run 4.", "working"),
-        (5, frozenset({2, 3}), "Of run 5.", "done"),
+        (4, frozenset({second}), "Of run 4.", "working"),
+        (5, frozenset({second, third}), "Of run 5.", "done"),
     ]
 
-    assert _ended_as(session, {"type": "taken", "inputs": 2, "late": True, "run": 5}, 2) == ("Of run 5.", "done")
-    assert _ended_as(session, {"type": "taken", "inputs": 2, "late": True, "run": 6}, 2) is None
+    assert _ended_as(session, {"type": "taken", "inputs": 2, "late": True, "run": 5}, second) == ("Of run 5.", "done")
+    assert _ended_as(session, {"type": "taken", "inputs": 2, "late": True, "run": 6}, second) is None
     # A runtime that does not number its runs: the first that left the text open.
-    assert _ended_as(session, {"type": "taken", "inputs": 3, "late": True}, 3) == ("Of run 5.", "done")
-    assert _ended_as(session, {"type": "taken", "inputs": 4, "late": True}, 4) is None
+    assert _ended_as(session, {"type": "taken", "inputs": 3, "late": True}, third) == ("Of run 5.", "done")
+    assert _ended_as(session, {"type": "taken", "inputs": 4, "late": True}, fourth) is None
 
 
 async def test_how_a_run_ended_is_kept_for_as_long_as_a_text_it_left_open_is_open(hosts, tmp_path):
@@ -7125,7 +7127,7 @@ async def test_how_a_run_ended_is_kept_for_as_long_as_a_text_it_left_open_is_ope
     commission, _first, handing, second, later = await _two_notes_in_one_commission(host)
     agents = host.task_agents
     session = _Session(commission.id)
-    session.sent, session.handed = 2, {2: [later.id]}
+    was_sent(session, 2, handed={2: [later.id]})
     # Run 1 was handed the text, and whether it got there was open as it ended. It had not:
     # the text went to run 2, of which the same was open as it ended. Many more runs come and
     # go before that is heard of (more than are ever kept), none of which leaves a text open.
@@ -7155,9 +7157,9 @@ async def test_what_is_left_as_the_host_shuts_down_is_taken_as_it_would_have_bee
     session = _Session(commission.id, session_id="left-behind")
     # Three texts were sent. The first brought a note and was refused; the second brought the
     # other; the third brought nothing.
-    session.sent, session.handed, session.numbered = 3, {1: [handing.id], 2: [later.id]}, {5: 1, 6: 2, 7: 3}
-    # Run 7 ended with the second text open, as the runtime counts it: the first of those it took.
-    session.ends = [(7, frozenset({1}), "Of run 7.", "working")]
+    was_sent(session, 3, handed={1: [handing.id], 2: [later.id]}, serials={5: 1, 6: 2, 7: 3})
+    # Run 7 ended with the second text open: the first of those it took, as the runtime counts it.
+    session.ends = [(7, frozenset({session.given[1]}), "Of run 7.", "working")]
     agents._sessions[commission.id] = session
     agents._held_by["left-behind"] = commission.id
     try:
@@ -7185,7 +7187,7 @@ async def test_what_is_left_as_the_host_shuts_down_is_taken_as_it_would_have_bee
     assert [(words_told, state, took) for _of, words_told, state, took, _taken in agents._turns_owed] == [
         ("Of run 7.", "working", [later.id])
     ]
-    assert agents._unconfirmed == {later.id} and session.sent == 2 and session.handed == {}
+    assert agents._unconfirmed == {later.id} and session.sent == 2 and wakes_on_the_way(session) == {}
     await agents._settle_owed()
     assert (await host.ledger.message_get(second.id)).notified_at is not None
     assert (await host.ledger.message_get(first.id)).notified_at is None
@@ -7203,7 +7205,7 @@ async def test_the_end_of_a_run_that_shutting_down_gets_to_is_kept_for_a_text_ta
     session = _Session(commission.id, session_id="left-behind")
     # Two texts were sent, each with a note. The first was taken; whether the second got there
     # was open as run 7 ended.
-    session.sent, session.handed, session.took = 2, {2: [later.id]}, {1: [handing.id]}
+    was_sent(session, 2, handed={2: [later.id]}, took={1: [handing.id]})
     run_7 = {
         "type": "ended",
         "session_id": "left-behind",
@@ -7260,8 +7262,8 @@ async def test_a_note_said_to_be_taken_late_as_the_host_shuts_down_is_owed_as_it
     agents = host.task_agents
     session = _Session(commission.id, session_id="late")
     # Run 7 was handed the second text, and whether it got there was open as it ended.
-    session.sent, session.handed = 2, {2: [later.id]}
-    session.ends = [(7, frozenset({2}), "Of run 7.", "working")]
+    was_sent(session, 2, handed={2: [later.id]})
+    session.ends = [(7, frozenset({session.given[1]}), "Of run 7.", "working")]
     agents._sessions[commission.id] = session
     agents._held_by["late"] = commission.id
     under_way = asyncio.Event()
@@ -7311,7 +7313,7 @@ async def test_the_end_of_a_run_whose_senders_were_being_told_as_the_host_shut_d
     agents = host.task_agents
     session = _Session(commission.id, session_id="cut-off")
     # Run 7 took the first text; whether the second got there is open as it ends.
-    session.sent, session.took, session.handed = 2, {1: [handing.id]}, {2: [later.id]}
+    was_sent(session, 2, took={1: [handing.id]}, handed={2: [later.id]})
     agents._sessions[commission.id] = session
     agents._held_by["cut-off"] = commission.id
     ended = {

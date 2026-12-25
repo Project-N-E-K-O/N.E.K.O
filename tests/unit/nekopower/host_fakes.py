@@ -475,3 +475,47 @@ async def let_go(host: Any) -> None:
 
 async def outbox(host: Any, kind: str | None = None) -> list[Any]:
     return [item for item in await host.ledger.outbox_pending() if kind is None or item.kind == kind]
+
+
+def was_sent(
+    session: Any, count: int | None = None, *, handed: dict[int, list[int]] | None = None,
+    took: dict[int, list[int]] | None = None, serials: dict[int, int] | None = None,
+) -> None:
+    """Have it noted with a session that it was sent ``count`` texts (as many as there are, left out).
+
+    By the number of the text: which wake requests it brings and is not
+    known to have been taken with, and which it was taken with whose
+    senders are not told yet. ``serials`` says which of them may still be
+    refused, each by the number it was sent under.
+    """
+    from nekopower.host.task_agents.untold import Given
+
+    del session.given[session.sent if count is None else count :]
+    while count is not None and session.sent < count:
+        session.serial += 1
+        session.given.append(Given(session.serial, open=False))
+    by_number = {number: serial for serial, number in (serials or {}).items()}
+    for number, given in enumerate(session.given, 1):
+        if handed is not None:
+            given.wakes = list(handed.get(number, ()))
+        if took is not None:
+            given.took = list(took.get(number, ()))
+        if serials is not None:
+            given.open = number in by_number
+            given.serial = by_number.get(number, given.serial)
+    session.serial = max([session.serial, *(serials or ())])
+
+
+def wakes_on_the_way(session: Any) -> dict[int, list[int]]:
+    """The wake requests on their way to a session, by the number of the text that brings them."""
+    return {number: given.wakes for number, given in enumerate(session.given, 1) if given.wakes}
+
+
+def wakes_it_took(session: Any) -> dict[int, list[int]]:
+    """The wake requests a session took whose senders are not told yet that the turn is over, likewise."""
+    return {number: given.took for number, given in enumerate(session.given, 1) if given.took}
+
+
+def may_be_refused(session: Any) -> dict[int, int]:
+    """Which text each number it was sent under is, of those that may still be refused."""
+    return {given.serial: number for number, given in enumerate(session.given, 1) if given.open}

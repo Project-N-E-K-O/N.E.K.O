@@ -1288,10 +1288,12 @@ class TreeWork:
     @staticmethod
     def _pr_repair_prompt_taken(session: _Session, number: int) -> _PRRepairStart | None:
         """Match the runtime's acknowledgement to the staged repair input."""
-        repair = session.pr_repair
-        if repair is None or session.pr_repair_input != number:
+        from nekopower.host.task_agents.untold import given_as
+
+        repair, given = session.pr_repair, given_as(session, number)
+        if repair is None or given is None or not given.repairs:
             return None
-        session.pr_repair_input = None
+        given.repairs = False
         repair.prompt_sent = repair.prompt_taken = True
         return repair
 

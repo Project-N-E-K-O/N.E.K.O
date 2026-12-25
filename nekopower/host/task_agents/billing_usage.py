@@ -1560,24 +1560,19 @@ class BillingUsageMixin:
             await self._caught_up()
             caught_up = True
         if self._is_live_session(commission_id, session) and commission_id in self._graceful_wind_up:
-            remaining, recorded_notice_num = self._graceful_wind_up[commission_id]
-            if session.wind_up_notice_num == -1:
+            remaining, notice = self._graceful_wind_up[commission_id], session.wind_up_notice
+            if notice is not None and notice not in session.given:
                 # The steered wind-up notice was withdrawn before being taken:
                 # deliver it inline via the budget callback's native notice
                 # channel so the model always sees it before wind-up budget runs.
                 from config.prompts.prompts_nekopower import SUBAGENT_GRACEFUL_WIND_UP_NOTICE
 
-                session.wind_up_notice_num = session.taken
-                self._graceful_wind_up[commission_id] = (max(0, remaining - 1), session.taken)
+                session.wind_up_notice = None
+                self._graceful_wind_up[commission_id] = max(0, remaining - 1)
                 return {"notice": SUBAGENT_GRACEFUL_WIND_UP_NOTICE}, caught_up
-            notice_num = (
-                session.wind_up_notice_num
-                if session.wind_up_notice_num is not None
-                else recorded_notice_num
-            )
-            if session.taken >= notice_num:
+            if notice is None or notice in session.given[: session.taken]:
                 if remaining > 0:
-                    self._graceful_wind_up[commission_id] = (remaining - 1, notice_num)
+                    self._graceful_wind_up[commission_id] = remaining - 1
                 else:
                     verdict = await self._stop_exhausted_wind_up(session)
                     if verdict is not None:

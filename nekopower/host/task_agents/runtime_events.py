@@ -63,9 +63,6 @@ from .types import (
     _numbers,
     _reached,
     _ends_kept,
-    _not_refused,
-    _refused_answer,
-    _refusal,
     _Handed,
     _Unsaid,
     _Found,
@@ -74,6 +71,7 @@ from .types import (
     _shows_run_at_work,
     _ENDS_A_THOUGHT,
 )
+from .untold import Given, given_as, refusal_of, taken_up_to, wakes_taken_back
 
 
 class RuntimeEventsMixin:
@@ -465,8 +463,8 @@ class RuntimeEventsMixin:
             kind == "error" and event.get("command") == "start" and session.refused_runtime
         ):
             session.first_output.set()
-        refused: list[int] = []
-        refused_answer = None
+        # The text a refusal is about, taken out of those the session was given.
+        turned_away: Given | None = None
         if kind == "ended":
             # In hand from here on, before anything is awaited (the first
             # of the writes below may be the one that does not answer):
@@ -477,21 +475,14 @@ class RuntimeEventsMixin:
                 # What the agent was handed and no ``taken`` was said of may be in its
                 # conversation all the same: a session that holds what came from outside is
                 # known as one. As with ``taken``, before anything is awaited.
-                self._commit_pending_input_taint(session.commission_id, reached)
+                self._mark_what_it_has(session, reached)
         elif kind == "error":
             # Out of the count from here on, likewise: stopped at a write
             # below as the host shuts down, what the runtime says next to
             # be taken would be taken for the text it refused.
-            if event.get("command") in ("prompt", "steer", "follow_up", "redirect") and session.sent > 0:
-                serial = _number(event.get("serial"))
-                refused_num = session.numbered.get(serial) if serial is not None else session.sent
-                if refused_num is not None:
-                    self._withdraw_pending_space(session.commission_id, refused_num)
-            refused_answer = _refused_answer(session, event)
-            refused = _refusal(session, event)
-            if refused_answer is not None:
-                self._settle_call_soon(refused_answer[0], "failed")
-            self._copies_dropped(session)
+            turned_away = self._text_refused(session, event)
+            if turned_away is not None:
+                self._copies_dropped(session, turned_away)
         if kind in ("tool_start", "tool_end") and not event.get("_taint_tracked"):
             self._track_external_taint(event)
         if kind == "tool_start":
@@ -580,7 +571,7 @@ class RuntimeEventsMixin:
                 session.carried = []
                 # Commit confirmed input taint synchronously before any await inside
                 # ``_on_taken`` so cancellation during shutdown cannot drop it.
-                self._commit_pending_input_taint(session.commission_id, taken_num)
+                self._mark_what_it_has(session, taken_num)
                 repair = self._pr_repair_prompt_taken(session, taken_num)
                 if repair is not None:
                     await self._record_pr_repair_delivery(repair)
@@ -773,9 +764,9 @@ class RuntimeEventsMixin:
             session.turn_id = None
             await self._on_ended(session, event)
         elif kind == "error":
-            await self._on_error(session, event, refused)
-            if refused_answer is not None:
-                envelope = refused_answer[1]
+            await self._on_error(session, event, turned_away)
+            if turned_away is not None and turned_away.receipt is not None:
+                envelope = turned_away.receipt[1]
                 if envelope is not None and not envelope.retried and not self._closed:
                     envelope.retried = True
                     self._spawn(self._wake_closed_parent(session.commission_id, envelope))
@@ -886,58 +877,42 @@ class RuntimeEventsMixin:
         except Exception:  # noqa: BLE001 - best-effort telemetry never breaks event handling
             logger.debug("recording space read telemetry for %s failed", candidate_path, exc_info=True)
 
-    def _withdraw_pending_space(self, commission_id: str, refused_num: int) -> None:
-        """Drop or shift staged space marks/prefetches/taint when a sent message is refused."""
-        staged_fp = self._pending_space_fp.get(commission_id)
-        if staged_fp is not None:
-            num, fp = staged_fp
-            if num == refused_num:
-                self._pending_space_fp.pop(commission_id, None)
-            elif num > refused_num:
-                self._pending_space_fp[commission_id] = (num - 1, fp)
-        staged_pre = self._pending_prefetched.get(commission_id)
-        if staged_pre is not None:
-            num, keys = staged_pre
-            if num == refused_num:
-                self._pending_prefetched.pop(commission_id, None)
-            elif num > refused_num:
-                self._pending_prefetched[commission_id] = (num - 1, keys)
-        staged_taint = self._pending_input_taint.get(commission_id)
-        if staged_taint:
-            shifted: dict[int, str] = {}
-            for num, sid in staged_taint.items():
-                if num == refused_num:
-                    continue
-                shifted[num - 1 if num > refused_num else num] = sid
-            if shifted:
-                self._pending_input_taint[commission_id] = shifted
-            else:
-                self._pending_input_taint.pop(commission_id, None)
+    def _text_refused(self, session: _Session, event: dict[str, Any]) -> Given | None:
+        """A runtime refused a text of the host's: it is none the session was given. Nothing is awaited. Returns the text."""
+        given = refusal_of(session, event)
+        if given is None:
+            return None
+        if given.kept is not None:
+            session.refused.append(given)
+        if given.receipt is not None:
+            self._settle_call_soon(given.receipt[0], "failed")
+        return given
 
-    def _commit_pending_input_taint(self, commission_id: str, number: int | None) -> None:
-        """Synchronously promote staged input taint up to ``number`` onto the commission and session."""
-        staged_taint = self._pending_input_taint.get(commission_id)
-        if not staged_taint:
-            return
-        delivered_nums = [num for num in staged_taint if number is None or num <= number]
-        for num in delivered_nums:
-            sid = staged_taint.pop(num)
-            self._mark_tainted(commission_id, sid)
-        if not staged_taint:
-            self._pending_input_taint.pop(commission_id, None)
+    def _mark_what_it_has(self, session: _Session, upto: int | None) -> None:
+        """Note on a commission and its session that they hold what was read outside, where one of its texts up to a number brought that.
+
+        All of its texts without a number. Nothing is awaited.
+        """
+        for given in session.given[:upto]:
+            if given.tainted:
+                given.tainted = False
+                self._mark_tainted(session.commission_id, session.session_id)
+
+    def _tainted_on_its_way(self, commission_id: str) -> bool:
+        """Whether what was read outside is on its way to a commission's session, which may have it by now."""
+        session = self._sessions.get(commission_id)
+        return session is not None and any(given.tainted for given in session.given)
 
     async def _note_space_delivered(self, session: _Session, *, number: int | None = None) -> None:
-        """Commit staged space marks, prefetched keys, and answer taint once the runtime accepts their message."""
-        staged_fp = self._pending_space_fp.get(session.commission_id)
-        if staged_fp is not None and (number is None or number >= staged_fp[0]):
-            self._pending_space_fp.pop(session.commission_id, None)
-            await self._record_space_marks(session.session_id, staged_fp[1])
-        staged_pre = self._pending_prefetched.get(session.commission_id)
-        if staged_pre is not None and (number is None or number >= staged_pre[0]):
-            self._pending_prefetched.pop(session.commission_id, None)
-            if staged_pre[1]:
-                self._prefetched_by_session.setdefault(session.session_id, set()).update(staged_pre[1])
-        self._commit_pending_input_taint(session.commission_id, number)
+        """Put down what a text brought of the task agent space, and that it brought what was read outside, once the runtime accepted it."""
+        for given in session.given[:number]:
+            marks, given.space_marks = given.space_marks, None
+            keys, given.prefetched = given.prefetched, ()
+            if marks is not None:
+                await self._record_space_marks(session.session_id, marks)
+            if keys:
+                self._prefetched_by_session.setdefault(session.session_id, set()).update(keys)
+        self._mark_what_it_has(session, number)
 
     async def _note_opened(self, session: _Session) -> None:
         """Put on record that a commission's opening message is in its session.
@@ -1353,7 +1328,7 @@ class RuntimeEventsMixin:
             said = str(event.get("text") or "")
             if upto is not None:
                 # What the run took is not refused any more.
-                _not_refused(session, upto)
+                taken_up_to(session, upto)
                 if event.get("reason") == "completed":
                     await self._note_space_delivered(session, number=upto)
 
@@ -1386,26 +1361,25 @@ class RuntimeEventsMixin:
                 # can be written. Left to a later run, they would be told
                 # with that run's words, or of nothing.
                 await told()
-                await self._go_on_with(session, *waited)
+                await self._go_on_with(session, waited)
                 raise
             await told()
         finally:
             session.settling -= 1
 
     @staticmethod
-    def _waited_behind(session: _Session, event: dict[str, Any]) -> tuple[list[tuple[int, str]], list[int]]:
-        """Return what waited in a session behind a turn that failed: the texts (``_Session.to_tell``), and the wake requests others brought.
+    def _waited_behind(session: _Session, event: dict[str, Any]) -> list[tuple[Given, str | None]]:
+        """Return what waited in a session behind a turn that failed.
 
         None where that turn was handed nothing (the runtime could not
         ask whether it may go on, say): the next would come to the same.
         """
         upto = _number(event.get("inputs"))
         if event.get("reason") != "error" or upto is None or not _numbers(event, "open_inputs"):
-            return [], []
-        said = [session.to_tell[number] for number in sorted(session.to_tell) if number > upto]
-        return said, [wake for number, wakes in session.handed.items() if number > upto for wake in wakes]
+            return []
+        return [(given, given.kept) for given in session.given[upto:] if given.kept is not None or given.wakes]
 
-    async def _go_on_with(self, session: _Session, waited: list[tuple[int, str]], wakes: list[int]) -> None:
+    async def _go_on_with(self, session: _Session, waited: list[tuple[Given, str | None]]) -> None:
         """Send on what waited behind a turn that failed, where what its end means could not be acted on.
 
         The runtime leaves that to the host, which closes the session and
@@ -1422,20 +1396,19 @@ class RuntimeEventsMixin:
             or (session.stands is not None and session.stands.status in ENDED_STATUSES)
         ):
             return
+        wakes = [wake for given, _text in waited for wake in given.wakes]
+        for given, _text in waited:
+            given.wakes, given.kept = [], None
         if wakes:
-            session.handed = {
-                number: left for number, brought in session.handed.items()
-                if (left := [wake for wake in brought if wake not in wakes])
-            }
             await self._put_back(wakes)
-        session.to_tell = {number: said for number, said in session.to_tell.items() if said not in waited}
-        for _serial, text in waited:
+        texts = [text for _given, text in waited if text is not None]
+        for text in texts:
             # (Kept for the next start by now, where the failure could not be written.)
             kept = self._carried.get(commission_id, [])
             at = next((index for index, said in enumerate(kept) if said is text), None)
             if at is not None:
                 self._carried[commission_id] = [*kept[:at], *kept[at + 1:]]
-        for index, (_serial, text) in enumerate(waited):
+        for index, text in enumerate(texts):
             human = not isinstance(text, (_Unsaid, _Found, _NonHumanNote))
             try:
                 sent = await self._send_text(runtime, session, "steer", text, human=human, keep=True)
@@ -1445,7 +1418,10 @@ class RuntimeEventsMixin:
                 logger.warning("sending on what waited in session %s failed", session.session_id, exc_info=True)
                 sent = False
             if not sent:
-                session.refused_to_tell.extend(waited[index:])
+                # (Under numbers of their own, in the order they were said.)
+                for left in texts[index:]:
+                    session.serial += 1
+                    session.refused.append(Given(session.serial, open=False, kept=left))
                 return
 
     def _end_kept(self, session: _Session, event: dict[str, Any]) -> None:
@@ -1458,8 +1434,8 @@ class RuntimeEventsMixin:
         here, however many runs come and go before it is heard of
         (``_ends_kept``); a run that names none keeps nothing.
         """
-        named = event.get("open_inputs")
-        left = frozenset(number for number in (named if isinstance(named, list) else ()) if _number(number) is not None)
+        named = (given_as(session, number) for number in _numbers(event, "open_inputs"))
+        left = frozenset(given for given in named if given is not None)
         said = str(event.get("text") or "")
         session.ends.append((_number(event.get("run")), left, *self._told(said, session.stands)))
         _ends_kept(session)
@@ -1530,8 +1506,7 @@ class RuntimeEventsMixin:
             # Put back unsent wake requests before claiming kept/unloaded
             # answers so any answer arriving during `_put_back` is captured
             # and handed to cold resume rather than dropped when the slot releases.
-            handed = [wake for wakes in session.handed.values() for wake in wakes]
-            session.handed = {}
+            handed = wakes_taken_back(session)
             if handed and not self._closed:
                 # (Shutting down, they stay as they are: on record as on
                 # their way, which the next process puts right.)
@@ -1726,8 +1701,9 @@ class RuntimeEventsMixin:
             inputs = event.get("inputs")
             # What it had begun to act on reached it, though no ``taken`` says so: said again, it might be done twice.
             worked_on = _numbers(event, "worked_on")
-            for number in worked_on:
-                session.to_tell.pop(number, None)
+            for given in (given_as(session, number) for number in worked_on):
+                if given is not None:
+                    given.kept = None
             if session.sent == 0 or (isinstance(inputs, int) and inputs == 0):
                 # Ended before its prompt was sent (the runtime process
                 # went away meanwhile), or before it was taken: what it was
@@ -1785,7 +1761,10 @@ class RuntimeEventsMixin:
 
     def _keep_untold(self, session: _Session) -> None:
         """``_keep_unsent`` for a session that was at work: where something said to it did not get through, or waits yet."""
-        if session.carried or session.to_tell or session.refused_to_tell or self._notes.get(session.commission_id):
+        if (
+            session.carried or session.refused or self._notes.get(session.commission_id)
+            or any(given.kept is not None for given in session.given)
+        ):
             self._keep_unsent(session)
 
     @staticmethod
@@ -1962,22 +1941,22 @@ class RuntimeEventsMixin:
                 logger.warning("reading the ledger %s failed; it is asked again", what, exc_info=True)
                 await asyncio.sleep(delay)
 
-    async def _on_error(self, session: _Session, event: dict[str, Any], refused: list[int]) -> None:
-        """Act on a command the runtime refused; ``refused`` is what the text it refused had brought (``_refusal``)."""
+    async def _on_error(self, session: _Session, event: dict[str, Any], turned_away: Given | None = None) -> None:
+        """Act on a command the runtime refused; ``turned_away`` is the text it was about, where it was about one (``_text_refused``)."""
         command = event.get("command")
         # What the runtime said, if it said anything: only that is passed on to
         # her as the error. The fallback is for the record.
         stated = str(event.get("message") or "")
         message = stated or "the runtime rejected the command"
         commission_id = session.commission_id
-        if refused:
+        if turned_away is not None and turned_away.wakes:
             # What the refused text was to hand over is pending again, and
             # the session is not tried again at once.
             from config.nekopower_settings import WAKE_HELD_RETRY_SECONDS
 
             session.refused_until = asyncio.get_running_loop().time() + WAKE_HELD_RETRY_SECONDS
             if not self._closed:
-                await self._put_back(refused)
+                await self._put_back(turned_away.wakes)
         if command in ("steer", "redirect"):
             held = session.held_end
             if held is not None and isinstance(held.get("inputs"), int) and held["inputs"] >= session.sent:
