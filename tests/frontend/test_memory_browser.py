@@ -16143,6 +16143,44 @@ def test_recent_memo_stays_open_when_entering_orbit(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("action", ["done", "cancel"])
+def test_recent_finished_memo_in_classic_layout_does_not_hide_chat(
+    mock_page: Page, running_server: str, seed_memory_file: Path, action: str,
+):
+    mock_page.set_viewport_size({"width": 1000, "height": 720})
+    _open_recent_talk(mock_page, running_server, seed_memory_file)
+    _edit_memo(mock_page).fill("刚写的备忘录")
+    mock_page.locator(f'[data-recent-focus="memo:{action}"]').click()
+
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
+    expect(mock_page.locator(".recent-orbit-switch")).to_be_visible()
+    expect(mock_page.locator("#memory-chat-edit")).to_be_visible()
+    _unsaved(mock_page, 1 if action == "done" else 0)
+
+
+@pytest.mark.frontend
+def test_recent_line_edit_survives_return_to_orbit_after_memo(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
+    _open_recent_talk(mock_page, running_server, seed_memory_file)
+    _edit_memo(mock_page).press("Escape")
+    expect(mock_page.locator(RECENT_NOTE)).to_be_visible()
+    mock_page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
+    mock_page.locator(RECENT_LINES).nth(2).locator(".chat-bubble").dblclick()
+    box = mock_page.locator(".chat-bubble-inline-input")
+    box.fill("还没写完的对话")
+
+    mock_page.evaluate("document.documentElement.removeAttribute('data-theme')")
+    expect(mock_page.locator(".recent-orbit-switch")).to_be_visible()
+    expect(box).to_be_visible()
+    expect(box).to_be_focused()
+    expect(box).to_have_value("还没写完的对话")
+    box.press("Escape")
+    _unsaved(mock_page, 0)
+
+
+@pytest.mark.frontend
 def test_recent_memo_folds_into_one_row_in_a_narrow_window(mock_page: Page, running_server: str, seed_memory_file: Path):
     mock_page.set_viewport_size({"width": 720, "height": 440})
     _open_recent_talk(mock_page, running_server, seed_memory_file)
@@ -16330,6 +16368,44 @@ def test_history_date_strip_keeps_its_place_when_loading_older_days(
     mock_page.locator("#memory-history-jump-btn").click()
     mock_page.locator('#memory-history-calendar [data-date="2026-11-28"]').click()
     expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-11-28")
+    expect(_current_day(mock_page)).to_be_in_viewport(ratio=0.9)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("dark", [False, True])
+def test_history_selected_day_stays_visible_when_synced_days_precede_it(
+    mock_page: Page, running_server: str, seed_memory_file: Path, dark: bool,
+):
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
+    if dark:
+        _use_classic_layout(mock_page)
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    # The first page ends on Nov 9. The second inserts later dates ahead of Nov 10.
+    rows = _history_days(*[(f"2026-11-{day:02d}", 1) for day in range(15, 29)],
+                         ("2026-11-09", 1), ("2026-11-10", 99))
+    _serve_history(mock_page, {"测试猫娘": rows})
+    _open_history(mock_page, running_server)
+    expect(mock_page.locator(HISTORY_DAYS)).to_have_count(16)
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-11-10")
+    expect(_current_day(mock_page)).to_be_in_viewport(ratio=0.9)
+
+
+@pytest.mark.frontend
+def test_history_reveals_selected_day_on_return_to_orbit(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
+    _use_classic_layout(mock_page)
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    rows = _history_days(*[(f"2026-11-{day:02d}", 3) for day in range(1, 29)])
+    _serve_history(mock_page, {"测试猫娘": rows})
+    _open_history(mock_page, running_server)
+    mock_page.locator(f'{HISTORY_DAYS}[data-day="2026-11-07"]').click()
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-11-07")
+    mock_page.locator("#memory-tab-recent").click()
+    mock_page.evaluate("document.documentElement.removeAttribute('data-theme')")
+    mock_page.locator("#memory-tab-history").click()
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-11-07")
     expect(_current_day(mock_page)).to_be_in_viewport(ratio=0.9)
 
 

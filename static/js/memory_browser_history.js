@@ -737,7 +737,7 @@
         node.append(img);
     }
 
-    function paintDays() {
+    function paintDays({ revealCurrent = false } = {}) {
         if (!refs) return;
         const state = dayState();
         const shown = refs.dayScroll.firstElementChild;
@@ -747,7 +747,7 @@
         refs.dayStage.classList.toggle('is-waiting', waiting);
         if (!waiting) swapNote(dayNote(state));
         if (!waiting) {
-            paintToc();
+            paintToc(revealCurrent);
             paintFeedStatus();
         }
         paintOther();
@@ -795,7 +795,15 @@
 
     // ── 画：日子的目录 ──
 
-    function paintToc() {
+    function currentDayInView(list) {
+        const current = list.querySelector('.history-day[aria-current="true"]');
+        if (!current) return false;
+        const box = list.getBoundingClientRect();
+        const rect = current.getBoundingClientRect();
+        return rect.left < box.right && rect.right > box.left && rect.top < box.bottom && rect.bottom > box.top;
+    }
+
+    function paintToc(revealCurrent) {
         const list = refs.toc;
         const holder = list.contains(document.activeElement) ? document.activeElement.closest('[data-toc]') : null;
         // 没写日子的那几句要翻到头才凑得齐，凑齐之前不列：列了也点不到
@@ -824,14 +832,15 @@
                 onClick: function () { if (!feed.busy) readOn(); },
             }, [el('span', { textContent: olderText(feed.busy) }), icon('caret', 'history-caret')]));
         }
+        // 同步来的日期可能插在当前日期之前。原来看得见就跟随，用户已翻远则保留位置。
+        const follow = revealCurrent || currentDayInView(list);
         const top = list.scrollTop;
         const left = list.scrollLeft;
         list.replaceChildren(...nodes);
         list.scrollTop = top;
         list.scrollLeft = left;
-        // 加载旧记录重绘目录时保留翻到的位置，显式跳转时即使选中同一天也要定位。
         const day = currentDay || (feed.days.size ? days[0] : '');
-        markCurrentDay(day, { reveal: day !== currentDay });
+        markCurrentDay(day, { reveal: follow || day !== currentDay });
         if (!holder) return;
         const again = nodes.find(function (node) { return node.getAttribute('data-toc') === holder.getAttribute('data-toc'); });
         (again || nodes[nodes.length - 1] || list).focus({ preventScroll: true });
@@ -1532,7 +1541,7 @@
     function resume() {
         if (!canRead()) return;
         if (!search) {
-            paintDays();
+            paintDays({ revealCurrent: true });
             readOnIfNear();
             return;
         }

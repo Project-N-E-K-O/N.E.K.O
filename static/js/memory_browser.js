@@ -5165,11 +5165,19 @@
         focusRecentInput('memo:input');
     }
 
+    function clearMemoEdit() {
+        if (!recentMemoEdit) return;
+        recentMemoEdit = null;
+        // 旧布局的备忘录只是临时选中；圆盘上结束编辑则留在用户正在看的页签。
+        const tabs = document.querySelector('.recent-orbit-switch');
+        if (tabs && !tabs.getClientRects().length) selectRecentView('memory-chat-edit');
+    }
+
     // commit：true 是「改好了」（字已经写进去了），false 是「取消」，回到打开这一格之前的样子。
     function finishMemoEdit(commit, moveFocus) {
         const edit = recentMemoEdit;
         if (!edit) return;
-        recentMemoEdit = null;
+        clearMemoEdit();
         if (!commit && edit.msg) {
             if (edit.before === null) chatData.splice(chatData.indexOf(edit.msg), 1);
             else edit.msg.text = edit.before;
@@ -5587,6 +5595,7 @@
         if (recentReloading || chatData.indexOf(msg) < 0) return;
         if (recentEdit && recentEdit.msg === msg) return;
         finishLineEdit(true, false);
+        selectRecentView('memory-chat-edit');
         recentEdit = { msg: msg, before: msg.text, value: recentLineParts(msg).body };
         repaintRecentRow(msg);
         focusRecentInput('line:' + getMemoryChatRowKey(msg) + ':input');
@@ -5942,7 +5951,7 @@
 
     function dropRecentEdits(sameFile) {
         recentEdit = null;
-        recentMemoEdit = null;
+        clearMemoEdit();
         recentClearSelection = null;
         recentBackupClearSelection = null;
         if (!sameFile) recentBackupClearIdentityToken = null;

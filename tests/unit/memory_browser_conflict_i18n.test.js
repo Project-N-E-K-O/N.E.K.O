@@ -173,6 +173,7 @@ function backupClearHarness() {
     },
     recentState: 'ready',
     recentReloading: false,
+    recentMemoEdit: null,
     rowTransitions: { isExiting: () => false },
     memoryUnsavedSwitchBusy: false,
     recentClearSelection: context.memoryFileRequestId,
@@ -196,7 +197,7 @@ function backupClearHarness() {
   for (const name of ['isRecentMemo', 'recentConversation', 'countChangesSince', 'countRecentChanges',
     'parseRecentFile', 'extractDataContent', 'isTheaterMemoryItem', 'readRecentMemoryTime', 'recentItemMetadata',
     'loadRecentFile', 'reloadRecentFile', 'discardRecentChanges', 'isRecentSaving',
-    'noteRecentChange', 'clearRecentLines', 'syncRecentTools', 'dropRecentEdits']) {
+    'noteRecentChange', 'clearRecentLines', 'syncRecentTools', 'clearMemoEdit', 'dropRecentEdits']) {
     vm.runInContext(extractFunction(source, name), context);
   }
   return { context, enLocale, clear, label, requests, response, read, statuses };
