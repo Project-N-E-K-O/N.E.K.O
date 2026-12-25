@@ -38,12 +38,18 @@ export const signInAgain = (kind: string, id: string) => ask<SignIn>('post', `${
 /** What is left out of `key` stays as it is. */
 export const changeKey = (kind: string, id: string, key: AccountKey) => ask<{ account: KindAccount }>('post', `${accountAt(kind, id)}/login`, key)
 export const renameAccount = (kind: string, id: string, name: string) => ask<{ account: KindAccount }>('patch', accountAt(kind, id), { name })
-/** `kept`: where the folders are now that were put aside as its sessions came to be shared; they are not removed with it. `kept_later`: where all of them are once the host has started again. */
-export const removeAccount = (kind: string, id: string) => ask<{ accounts: KindAccount[]; default: string; kept?: string[]; kept_later?: boolean }>('delete', accountAt(kind, id))
+/** `kept`: where the folders are now that were put aside as its sessions came to be shared; they are not removed with it. `kept_later`: where all of them are once the host has started again. `undeleted`: where the rest of it is, where not all of it could be deleted. */
+export const removeAccount = (kind: string, id: string) => ask<{ accounts: KindAccount[]; default: string; kept?: string[]; kept_later?: boolean; undeleted?: string | null }>('delete', accountAt(kind, id))
 const partnersOf = (session: string) => `/console/familiars/${encodeURIComponent(session)}/partners`
 export const readPartners = (session: string) => get<Partners>(partnersOf(session))
 /** What is done about one kind: `note` is another note of one that is there still, and gives nobody leave that was taken away meanwhile. */
-export interface PartnerChange { runtime: string; does: 'add' | 'note' | 'remove'; note: string }
+export interface PartnerChange {
+  runtime: string
+  does: 'add' | 'note' | 'remove'
+  note: string
+  /** With `note`: what it may take the place of. Where another stands there by now, that one stays. */
+  was?: string[]
+}
 /** Those that are named, and no other: what another window did since stays done. */
 export const changePartners = (session: string, changes: readonly PartnerChange[]) =>
   request.request<Partners, Partners>({ ...quiet, method: 'patch', url: partnersOf(session), data: { changes } }) as Promise<Partners>

@@ -2470,6 +2470,8 @@ class StorageManager:
                 "browser_headless_profile", (False, 0, True)
             )
 
+            _backups, backup_bytes, backups_whole = other_place_bytes.get("account_backups", (False, 0, True))
+
             categories = [
                 {
                     "key": "worktrees",
@@ -2521,8 +2523,8 @@ class StorageManager:
                 },
                 {
                     "key": "other",
-                    "bytes": root_other_bytes + ta_other_bytes,
-                    "bytes_whole": root_other_whole and ta_other_whole,
+                    "bytes": root_other_bytes + ta_other_bytes + backup_bytes,
+                    "bytes_whole": root_other_whole and ta_other_whole and backups_whole,
                     "count": 0,
                     "reclaimable_bytes": 0,
                     "cleanable": False,

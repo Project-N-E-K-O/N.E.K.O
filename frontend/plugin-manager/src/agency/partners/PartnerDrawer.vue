@@ -55,10 +55,12 @@ const groups = computed(() => [
 const mayHave = ref(false)
 const trouble = ref('')
 const failed = (error: unknown) => { trouble.value = refusedWords(error, words, tt, te).said }
-/** The notes that are being written: no change yet, and not to be written over. */
-const typed = new Set<string>()
+/** As the host keeps a note: what is a space to it is, which is not the same as `\s`. */
+const tidy = (note: string) => note.replace(/[\p{White_Space}\u001c-\u001f]+/gu, ' ').replace(/^ | $/g, '')
+/** The notes that are being written, each with what may have stood there as that was begun: no change yet, and not to be written over. */
+const typed = new Map<string, string[]>()
 function type(kind: string, note: string) {
-  typed.add(kind)
+  if (!typed.has(kind)) typed.set(kind, standing(kind, picked.get(kind) ?? ''))
   picked.set(kind, note)
 }
 /** As the host last had it. */
@@ -68,30 +70,44 @@ function take(mates: Partners) {
   always.value = mates.always
   mayHave.value = mates.may_have
   if (!mates.may_have) trouble.value = t(`kinds.refused.${mates.why_not ?? 'partners_archived'}`)
-  const being = [...typed].map((kind) => [kind, picked.get(kind)] as const)
+  const being = [...typed.keys()].map((kind) => [kind, picked.get(kind)] as const)
   picked.clear()
   for (const each of mates.partners) picked.set(each.runtime, each.note)
   for (const [kind, note] of being) if (note !== undefined && picked.has(kind)) picked.set(kind, note)
 }
 /** What the user changed here and is not kept yet. */
 const changes = new Map<string, PartnerChange>()
+/** Those that went wrong, and nobody could say whether they were made all the same. */
+let doubted: PartnerChange[] = []
 /** Those of them that are on their way to the host. */
 let sent = new Set<PartnerChange>()
 /** How many there were, kept or not: a reading that was asked for before the last one says nothing of it. */
 let made = 0
 function change(kind: string, does: PartnerChange['does'], note = '') {
+  // A note takes the place of the one the user had before them, and of no other that was written elsewhere since: not even of one that came here while they wrote.
+  const over = typed.get(kind) ?? standing(kind, noteIn(last, kind))
   typed.delete(kind)
   if (does === 'remove') picked.delete(kind)
-  else picked.set(kind, note)
+  else picked.set(kind, tidy(note))
   // One that is still to be added is added with what is said of it by then. One that is on its way is not added once more
   // by that: it may be taken away in another window in between.
   const waits = changes.get(kind)
-  changes.set(kind, { runtime: kind, does: does === 'note' && waits?.does === 'add' && !sent.has(waits) ? 'add' : does, note: note.trim().replace(/\s+/g, ' ') })
+  const still = waits && !sent.has(waits) ? waits : null
+  const what = does === 'note' && still?.does === 'add' ? 'add' : does
+  const was = what !== 'note' ? undefined : still?.does === 'note' ? still.was : over
+  changes.set(kind, { runtime: kind, does: what, note: tidy(note), ...(was?.length && { was }) })
   // What went wrong is said until the user does something more, whatever else is kept meanwhile.
   trouble.value = ''
   made += 1
   keep()
 }
+/** What may stand there now: what is shown, or, where nobody could say whether one they wrote before was kept, either of the two. */
+const standing = (kind: string, shown: string | undefined) => [...new Set([shown, ...doubted.filter((one) => one.runtime === kind && one.does === 'note').flatMap((one) => [one.note, ...(one.was ?? [])])])].filter((each) => each !== undefined)
+const noteIn = (mates: Partners | null, kind: string) => mates?.partners.find((each) => each.runtime === kind)?.note
+/** Nor is anything left to do where one is gone that only a note was written for. */
+const isDone = ({ runtime, does, note }: PartnerChange, mates: Partners) => noteIn(mates, runtime) === (does === 'remove' ? undefined : note) || (does === 'note' && noteIn(mates, runtime) === undefined)
+/** Another stands there than the one it was written in place of: that was written elsewhere, and stays. */
+const isElsewhere = ({ runtime, does, note, was }: PartnerChange, mates: Partners) => does === 'note' && was !== undefined && ![undefined, note, ...was].includes(noteIn(mates, runtime))
 const toggle = (kind: string) => change(kind, picked.has(kind) ? 'remove' : 'add')
 /** Only what was changed here goes to the host, which changes that and nothing else. What could not be kept is taken back, so that no tick stands for nothing. */
 function keep() {
@@ -99,19 +115,34 @@ function keep() {
     if (!changes.size) return
     const mine = new Map(changes)
     sent = new Set(mine.values())
+    const asked = [...mine.values()]
     const forget = () => { for (const [kind, one] of mine) if (changes.get(kind) === one) changes.delete(kind) }
     try {
-      last = await changePartners(props.session, [...mine.values()])
+      const now = last = await changePartners(props.session, asked)
       forget()
+      if (asked.some((one) => isElsewhere(one, now))) trouble.value = t('kinds.partners.noteElsewhere')
+      // Made all the same, as is seen now, or something was said of it since that the host has: nothing went wrong after all.
+      else if (doubted.length && doubted.every((one) => isDone(one, now) || (one.does !== 'remove' && mine.has(one.runtime) && noteIn(now, one.runtime) !== undefined))) trouble.value = ''
+      doubted = []
     } catch (error) {
       forget()
       const now = await readPartners(props.session).catch(() => null)
-      const noteOf = (kind: string) => now?.partners.find((each) => each.runtime === kind)?.note
-      // It may be done, and only the answer was lost: then nothing went wrong. Nor where one is gone that only a note was written for.
-      const isDone = ({ runtime, does, note }: PartnerChange) => noteOf(runtime) === (does === 'remove' ? undefined : note) || (does === 'note' && noteOf(runtime) === undefined)
-      if (!now || ![...mine.values()].every(isDone)) failed(error)
+      // It may be done, and only the answer was lost: then nothing went wrong.
+      const undone = now && asked.filter((one) => !isDone(one, now))
+      if (undone?.length && undone.every((one) => isElsewhere(one, now!))) trouble.value = t('kinds.partners.noteElsewhere')
+      else if (!undone || undone.length) failed(error)
+      doubted = now ? [] : [...doubted, ...asked]
       // What was said meanwhile of one that was not added is of nobody.
-      if (now) for (const [kind, one] of mine) if (one.does === 'add' && changes.get(kind)?.does === 'note' && noteOf(kind) === undefined) changes.delete(kind)
+      if (now) for (const [kind, one] of mine) if (one.does === 'add' && changes.get(kind)?.does === 'note' && noteIn(now, kind) === undefined) changes.delete(kind)
+      // One that was written over a note that may not have been kept takes the place of that, or of what that was to.
+      for (const [kind, one] of mine) {
+        const next = changes.get(kind)
+        if (one.does !== 'note' || !one.was) continue
+        if (next?.does === 'note' && next.was) changes.set(kind, { ...next, was: [...new Set([...next.was, ...one.was])] })
+        // So does one that is still being written.
+        const begun = typed.get(kind)
+        if (begun) typed.set(kind, [...begun, ...one.was])
+      }
       // Where not even that can be read: as it was when the host last said.
       last = now ?? last
     }
@@ -130,6 +161,7 @@ async function read() {
     const [kinds, mates] = await Promise.all([listKinds(), readPartners(props.session)])
     if (stale()) return
     trouble.value = ''
+    doubted = []
     take(mates)
     // One that was ticked and has gone since stays in sight: it can only be unticked where it is seen.
     rows.value = kinds.runtimes.filter((each) => isHere(stateOf(each)) || picked.has(each.name))

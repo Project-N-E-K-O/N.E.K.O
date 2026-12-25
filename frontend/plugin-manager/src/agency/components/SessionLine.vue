@@ -41,7 +41,7 @@ const mark = computed(() => (status.value === 'waiting' ? 'waiting' as const : s
 const doing = computed(() => {
   const { row } = props
   if (status.value === 'waiting') return row.ask ? askLine(row.ask, { t, has }, tt, te) : t('status.waiting')
-  const stop = accountStop(row.commission?.stuck_on_runtime?.code)
+  const stop = accountStop(row.commission?.stuck_on_runtime?.code, row.account)
   if (stop) return t(`kinds.stuck.${stop}.row`)
   if (row.commission?.stuck_on_runtime) return t('row.stuck', { kind: kindOf(row.commission.stuck_on_runtime.wanted).short ?? t('kind.house') })
   if (row.state === 'compacting') return t('status.compacting')

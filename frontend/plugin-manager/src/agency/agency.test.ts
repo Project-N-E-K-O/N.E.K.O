@@ -652,6 +652,12 @@ describe('a turn its sign-in stopped', () => {
     // When it was to be back is past, or was not said.
     expect(told(stopped('account_quota', { resets_at: NOW - 60 })).words).not.toContain('小时后')
     expect(told(stopped('account_needs_login')).ways).toEqual(['trouble-signin', 'trouble-act'])
+    // Nobody signs in with a key: it is said to be the matter, as on the page where it is changed.
+    const key = told(stopped('account_needs_login'), { account: { id: 'acc_work', name: '公司那个号', key: true } })
+    expect(key.words).toContain('它的密钥用不了')
+    expect(key.words).toContain('换密钥')
+    expect(key.words).not.toContain('登录')
+    expect(key.ways).toEqual(['trouble-signin', 'trouble-act'])
     // One that is gone cannot go on; and what another sent out is not the user's to give to somebody else.
     expect(told(stopped('account_gone')).ways).toEqual(['trouble-another'])
     expect(told(stopped('account_quota'), { parent_id: 's-boss' }).ways).toEqual(['trouble-act'])

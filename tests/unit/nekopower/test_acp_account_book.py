@@ -468,6 +468,48 @@ async def test_what_was_put_aside_as_its_sessions_came_to_be_shared_is_not_remov
     assert sorted(entry.name for entry in desk.root.iterdir() if entry.is_dir()) == ["before-sharing"]
 
 
+async def test_an_account_is_removed_whatever_its_program_put_how_far_down(desk: Desk) -> None:
+    """Codex keeps a repository of plugins in it: longer than 260 characters, a path is no path to Windows unless it is told so."""
+    account = await desk.book.add_key(KIND, {"key": "k"})
+    await desk.book.environment(KIND, account.id)
+    home = desk.directory(account.id)
+    (home / "auth.json").write_text("{}", encoding="utf-8")
+    far = home / ".tmp"
+    while len(str(far)) < 300:
+        far = far / "a-folder-of-some-plugin"
+    os.makedirs(sharing.fs_path(far))
+    Path(sharing.fs_path(far / "one.md")).write_text("x", encoding="utf-8")
+    removed = await desk.book.remove(KIND, account.id)
+    assert (removed.folders, removed.later, removed.undeleted) == ((), False, "")
+    assert [entry.name for entry in desk.root.iterdir() if entry.is_dir()] == []
+
+
+async def test_what_cannot_be_removed_of_an_account_keeps_nothing_else_of_it_and_is_told(desk: Desk, monkeypatch) -> None:
+    account = await desk.book.add_key(KIND, {"key": "k"})
+    await desk.book.environment(KIND, account.id)
+    home = desk.directory(account.id)
+    (home / ".tmp").mkdir()
+    (home / ".tmp" / "held.bin").write_text("x", encoding="utf-8")
+    (home / "auth.json").write_text("{}", encoding="utf-8")
+    unlink = os.unlink
+
+    def held(path: Any, *args: Any, **more: Any) -> None:
+        if Path(path).name == "held.bin":
+            raise PermissionError("a program has it open")
+        unlink(path, *args, **more)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "unlink", held)
+        removed = await desk.book.remove(KIND, account.id)
+        rest = Path(removed.undeleted)
+        assert rest.parent == desk.root and removed.later is False
+        # What stood after it is gone all the same: the sign-in is among that.
+        assert [str(each.relative_to(rest)) for each in rest.rglob("*") if each.is_file()] == [str(Path(".tmp") / "held.bin")]
+    # It is seen to as the host starts again.
+    await desk.again().accounts(KIND)
+    assert not rest.exists()
+
+
 @pytest.mark.parametrize("file", ["accounts.json", "keys.json"])
 @pytest.mark.parametrize("how", ["fails", "goes away"])
 async def test_an_account_is_removed_whole_or_not_at_all(desk: Desk, monkeypatch, file: str, how: str) -> None:

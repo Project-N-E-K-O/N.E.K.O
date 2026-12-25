@@ -25,7 +25,7 @@ import './catalog'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { consoleErrorCode, draftFamiliar, getTemplates, makeFamiliar, pickDirectory } from '@/api/console'
+import { consoleErrorCode, draftFamiliar, getCommissionDetail, getTemplates, makeFamiliar, pickDirectory } from '@/api/console'
 import type { FamiliarTemplate } from '@/api/console'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import AgencyGuide from '../components/AgencyGuide.vue'
@@ -175,6 +175,15 @@ async function fill() {
 const DUTY_MOST = 200
 /** What the rest was filled in out of: all of that is in it. */
 let madeOf = ''
+/** For the user to send: under whatever they wrote to it meanwhile. */
+const leave = (session: string, text: string) => { store.drafts[session] = [store.drafts[session], text].filter(Boolean).join('\n') }
+/** Whether a familiar is at what it was told, where no answer came. It may be at something it was given in another window meanwhile. */
+async function isAt(session: string, text: string): Promise<boolean> {
+  const now = store.rowOf(session)?.commission
+  if (!now || ['cancelled', 'failed'].includes(now.status)) return false
+  // Where that cannot be asked either, it most likely is.
+  return getCommissionDetail(now.id).then((all) => (all.user_text || all.dispatch_text || '').trim() === text, () => true)
+}
 async function make() {
   if (busy.value) return
   if (unsettled.value) return void (step.value = 'who')
@@ -190,10 +199,9 @@ async function make() {
     const heard = !text || await startCommission(one.session_id, text).then(() => true, (error) => (consoleErrorCode(error) ? false : null))
     // What found no room in what it is there for, or was said beside that, is not lost either: it waits there as well.
     const rest = hand || about.trim() === madeOf ? '' : about.trim()
-    if (rest && rest !== asked.duty) store.drafts[one.session_id] = rest
+    if (rest && rest !== asked.duty) leave(one.session_id, rest)
     await store.loadSessions()
-    const status = store.rowOf(one.session_id)?.commission?.status
-    if (heard === false || (heard === null && (!status || ['cancelled', 'failed'].includes(status)))) store.drafts[one.session_id] = text
+    if (!(heard ?? await isAt(one.session_id, text))) leave(one.session_id, text)
     return one
   }).finally(() => { if (hand) store.handingOver.delete(hand.session) })
   if (!made) return

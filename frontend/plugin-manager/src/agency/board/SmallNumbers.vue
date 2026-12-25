@@ -15,7 +15,7 @@
     </el-popover>
     <el-popover v-model:visible="shown.allowance.value" trigger="click" placement="top-end" :width="344" popper-class="agency-pop" :persistent="false" :popper-options="KEEP_IN">
       <template #reference>
-        <button type="button" class="number" :aria-label="aloud.allowance" data-testid="number-allowance"><i class="nk-ring" :style="{ '--p': taskShare * 100 }" :data-tone="tone === 'plain' ? undefined : tone" /><span class="nk-num">{{ taskWords }}<small v-if="task">{{ t('board.ofTask') }}</small></span></button>
+        <button type="button" class="number" :aria-label="aloud.allowance" data-testid="number-allowance"><i class="nk-ring" :style="{ '--p': taskShare * 100 }" :data-tone="tone === 'plain' ? undefined : tone" /><span v-if="own" class="nk-num"><template v-for="(piece, at) in piecesOf(t('kinds.low.left', { share: strong(shareWords(leftIn(own) / 100, locale)) }))" :key="at"><template v-if="piece.strong">{{ piece.text }}</template><small v-else class="number__beside">{{ piece.text }}</small></template></span><span v-else class="nk-num">{{ taskWords }}<small v-if="task">{{ t('board.ofTask') }}</small></span></button>
       </template>
       <AllowanceCard :allowance="meter.allowance" @usage="emit('usage')" />
     </el-popover>
@@ -33,6 +33,9 @@ import ContextCard from './ContextCard.vue'
 import SpeedCard from './SpeedCard.vue'
 import { amountWords, rateWords, shareOf, shareWords, toneOf } from './numbers'
 import type { SessionMeter } from './types'
+import { strong, piecesOf } from '../strong'
+import { isNearly, leftIn, tightest } from '../summon/accounts'
+import { useNow } from '../useNow'
 import { useWords } from '../words'
 
 const props = defineProps<{ session: string; meter: SessionMeter | null }>()
@@ -63,15 +66,18 @@ const nearly = computed(() => {
 })
 const rate = computed(() => props.meter?.speed?.last?.rate ?? props.meter?.speed?.turn?.rate ?? null)
 const task = computed(() => props.meter?.allowance?.commission ?? null)
-const taskShare = computed(() => (task.value?.limit ? Math.min(1, shareOf(task.value.used, task.value.limit)) : 0))
-const tone = computed(() => toneOf(taskShare.value))
+/** Of a kind that does not say what one thing used: what is left of the account it works with. */
+const now = useNow()
+const own = computed(() => (now.value && !task.value && props.meter?.allowance?.own ? tightest(props.meter.allowance.own) : null))
+const taskShare = computed(() => (own.value ? Math.min(1, own.value.used_percent! / 100) : task.value?.limit ? Math.min(1, shareOf(task.value.used, task.value.limit)) : 0))
+const tone = computed(() => (own.value && isNearly(own.value) && taskShare.value < 1 ? 'high' : toneOf(taskShare.value)))
 const taskWords = computed(() => (!task.value ? t('board.unknown') : task.value.limit ? shareWords(taskShare.value, locale.value) : amountWords(task.value.used, locale.value)))
 const aloud = computed(() => {
   const unknown = (what: string) => t('board.aloud.unknown', { what: t(`board.${what}.title`) })
   return {
     context: props.meter?.context ? t('board.aloud.context', { share: shareWords(contextShare.value, locale.value) }) : unknown('context'),
     speed: rate.value !== null ? t('board.aloud.speed', { rate: rateWords(rate.value, locale.value) }) : unknown('speed'),
-    allowance: task.value ? t('board.aloud.allowance', { share: taskWords.value }) : unknown('allowance'),
+    allowance: own.value ? t('kinds.low.left', { share: shareWords(leftIn(own.value) / 100, locale.value) }) : !task.value && props.meter?.allowance?.own ? t('kinds.low.unknown') : task.value ? t('board.aloud.allowance', { share: taskWords.value }) : unknown('allowance'),
   }
 })
 </script>
@@ -81,5 +87,6 @@ const aloud = computed(() => {
 .number { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 6px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; color: var(--nk-ink-2); transition: background var(--nk-t-fast) var(--nk-ease); }
 .number:hover, .number[aria-expanded="true"] { background: var(--nk-primary-soft); }
 .number .nk-num { font-size: 13px; font-weight: 500; line-height: 1; white-space: nowrap; }
+.number .number__beside { margin-inline-start: 0; white-space: pre; }
 .number small { margin-inline-start: 4px; font: var(--nk-type-hint); font-size: var(--nk-fs-xs); letter-spacing: calc(var(--nk-ls) * .06em); }
 </style>

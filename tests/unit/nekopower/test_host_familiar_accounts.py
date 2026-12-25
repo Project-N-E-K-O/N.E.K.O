@@ -118,7 +118,7 @@ async def test_a_familiar_works_with_the_account_it_was_made_for_and_the_next_on
     one = await _with_key(client, "key-one", name="work")
     chosen = await _familiar(client, "Shop site", account=one)
     unsaid = await _familiar(client, "Garden")
-    assert (await _row(client, chosen))["account"] == {"id": one, "name": "work"}
+    assert (await _row(client, chosen))["account"] == {"id": one, "name": "work", "key": True}
     # Nobody named one, and it has not begun: which it will be is not known.
     assert (await _row(client, unsaid))["account"] is None
 
@@ -149,6 +149,14 @@ async def test_a_session_begun_before_accounts_were_kept_stays_with_the_users_ow
     await _worked(host, await _familiar(client, "Garden", account=other))
     await _worked(host, session_id)
     assert (await host.ledger.get_session(session_id)).account == "own"
+    # What is left of it is told once its agent said something of it.
+    assert await host.accounts.left("fake", "own") is None and await host.accounts.left("fake", "nobody") is None
+    assert await host.accounts.left("builtin", "own") is None
+    await host.accounts.of("fake").note_quota("fake", "own", {"pools": [{"poolId": "p", "state": "available"}]})
+    left = await host.accounts.left("fake", "own")
+    assert left["id"] == "own" and [pool["id"] for pool in left["quota"]["pools"]] == ["p"]
+    # A page has it with how the session stands.
+    assert (await _json(client.get(f"/console/sessions/{session_id}/meter")))["allowance"] == {"commission": None, "own": left, "daily": None}
 
 
 async def test_a_member_is_made_in_a_runtime_and_with_an_account_as_the_user_says(at) -> None:
@@ -360,7 +368,7 @@ async def test_accounts_are_listed_changed_and_removed_through_the_console(at) -
     assert len(left["accounts"]) == 2
     # What was put aside of its sessions is the user's: it stays, and the page is told where.
     assert [Path(path).name for path in left["kept"]] == [aside.name] and Path(left["kept"][0]).is_dir()
-    assert left["kept_later"] is False
+    assert left["kept_later"] is False and left["undeleted"] is None
 
 
 async def test_a_page_that_is_open_hears_of_an_account_renamed_or_removed(at, monkeypatch) -> None:
@@ -385,9 +393,9 @@ async def test_a_page_that_is_open_hears_of_an_account_renamed_or_removed(at, mo
 
     await _json(client.patch(f"/console/runtimes/fake/accounts/{one}", json={"name": "paid"}))
     sent = await told()
-    assert (sent["id"], sent["account"]) == (mine, {"id": one, "name": "paid"})
+    assert (sent["id"], sent["account"]) == (mine, {"id": one, "name": "paid", "key": True})
     renamed = await _row(client, mine)
-    assert renamed["account"] == {"id": one, "name": "paid"} and renamed["rev"] > before["rev"]
+    assert renamed["account"] == {"id": one, "name": "paid", "key": True} and renamed["rev"] > before["rev"]
     await _json(client.delete(f"/console/runtimes/fake/accounts/{one}"))
     sent = await told()
     assert (sent["id"], sent["account"]["gone"]) == (mine, True)

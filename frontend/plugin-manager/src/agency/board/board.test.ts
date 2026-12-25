@@ -212,6 +212,16 @@ describe('what came of the work, a line each', () => {
     unmount!()
     expect(line(mount({ allowance: { commission: used(0.9), daily: daily(0.5, 1, { exceeded: true }) } }), 'usage')).toEqual(['90%', 'warn'])
   })
+  it('has what is left of its account, and a way to what is counted apart where nothing is known of the plan', () => {
+    const own = (...pools: [id: string, used: number][]) => ({ commission: null, daily: null, own: { id: 'a', name: 'x', quota: { read_at: NOON, pools: pools.map(([id, used_percent]) => ({ id, label: id, state: 'available' as const, meters: [{ id: 'm', label: '', used_percent, window: 'P7D', resets_at: null, status: null }] })) } } })
+    expect(line(mount({ kind: 'codex', allowance: own(['codex', 91]) }), 'usage')).toEqual(['还剩 9%', 'warn'])
+    unmount!()
+    const apart = mount({ kind: 'claude-code', allowance: own(['seven_day_fable', 91]) })
+    expect(apart.querySelector('[data-testid="board-usage"]')).not.toBeNull()
+    expect(apart.textContent).not.toContain('还剩 9%')
+    unmount!()
+    expect(mount({ kind: 'codex', allowance: own() }).querySelector('[data-testid="board-usage"]')).toBeNull()
+  })
   it('is a card again once it is opened: her helpers by their faces, and what was added and taken away in all', async () => {
     const files = [{ path: 'a.py', status: 'modified', added: 3, deleted: 1 }, { path: 'b.py', status: 'modified', added: 7, deleted: 2 }] as unknown as TaskView['files']
     const host = mount({ helpers: [helper('working')] }, { files })
