@@ -403,6 +403,23 @@ describe('what the user said', () => {
       expect(vi.mocked(takeBackCommission).mock.calls).toEqual([['c-new', { run: 7 }]])
       expect(store.sent).toEqual([])
     })
+    it('and gone on with in another window by the time its reply comes, it is not that which is stopped', async () => {
+      const reply = later<{ commission_id: string; run: number }>()
+      vi.mocked(startCommission).mockReturnValueOnce(reply.answer)
+      const saying = store.say('a', '排一下', 'start')
+      store.takeBack(store.sent[0]!.id)
+      pushed.sessions({ sessions: [inHand('c-new', 9)] })
+      reply.give({ commission_id: 'c-new', run: 7 })
+      await saying
+      await settle()
+      expect(vi.mocked(takeBackCommission).mock.calls).toEqual([['c-new', { run: 7 }]])
+      // The same where it was heard of, and is taken back after that.
+      vi.mocked(startCommission).mockResolvedValueOnce({ commission_id: 'c-new', run: 8 })
+      await store.say('a', '再排一下', 'start')
+      store.takeBack(store.sent[0]!.id)
+      await settle()
+      expect(vi.mocked(takeBackCommission).mock.lastCall).toEqual(['c-new', { run: 8 }])
+    })
     it('is asked for in the list where nothing was pushed of it yet, and stopped as it is where that has nothing', async () => {
       for (const [made, listed, run] of [['c-new', inHand('c-new', 9), 9], ['c-other', row('a', { rev: 41 }), null]] as const) {
         vi.mocked(takeBackCommission).mockClear()

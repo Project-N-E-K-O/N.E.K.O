@@ -300,7 +300,7 @@ ACP 缺的三样由宿主补：
 
 | 接口 | 做什么 |
 |---|---|
-| `POST /console/sessions/{sid}/commissions`，带一段话 | 给这个会话立一件新委托 |
+| `POST /console/sessions/{sid}/commissions`，带一段话 | 给这个会话立一件新委托。回执带委托号和这一次运行的编号（`run`）：页面可能很晚才收到，要收回时按这个停，不会停到后来接着办的那一次 |
 | `POST /console/familiars` 多收一个 `first_task` | 新开一只使魔，并把第一件事交给它。不带时和现在一样只建不开工（`api_console.py:1078-1104`） |
 
 会话手上有事在办时，界面不调第一个接口，走现有的插句话（`/console/commissions/{cid}/tell`）。所以这个接口只管「闲着的使魔接新活」。

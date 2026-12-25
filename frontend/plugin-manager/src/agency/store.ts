@@ -40,7 +40,7 @@ export type Say = 'tell' | 'redirect' | 'aside'
  * Something the user said that is not among the entries yet. `back`: they took it back while nobody could tell whether the host
  * has it. It is not shown any more; where it turns out that it has, that is stopped. `commission`: what was made of it.
  */
-export interface Sent { id: number; session: string; text: string; how: Say | 'start'; state: 'going' | 'there' | 'failed' | 'back'; at: number; after: number; commission?: string; failure?: unknown }
+export interface Sent { id: number; session: string; text: string; how: Say | 'start'; state: 'going' | 'there' | 'failed' | 'back'; at: number; after: number; commission?: string; run?: number | null; failure?: unknown }
 /** The host said no: none of it is under way. Anything else that goes wrong may have gone wrong on the way back. */
 const refused = (failure: unknown) => {
   const status = (failure as { response?: { status?: number } } | undefined)?.response?.status ?? 0
@@ -383,12 +383,12 @@ export const useAgencyStore = defineStore('agency', () => {
     const now = () => sent.value.find((each) => each.id === mine.id)
     try {
       if (how === 'start') {
-        const { commission_id: made } = await startCommission(session, text)
+        const { commission_id: made, run } = await startCommission(session, text)
         const shown = now()
         if (shown?.state === 'back') {
           forget(mine.id)
-          void callOff(session, made)
-        } else if (shown) shown.commission = made
+          void callOff(session, made, run)
+        } else if (shown) Object.assign(shown, { commission: made, run })
       } else if (!commission) throw new Error('nothing in hand')
       else if (how === 'redirect') await redirectCommission(commission, text)
       // From the input, which gives way to a question: none was seen.
@@ -415,10 +415,10 @@ export const useAgencyStore = defineStore('agency', () => {
     const mine = sent.value.find((each) => each.id === id)
     if (!mine) return
     draft(mine.session, mine.text)
-    const { commission } = mine
+    const { commission, run } = mine
     if (mine.how === 'start' && isOpen(mine) && !commission) mine.state = 'back'
     else forget(id)
-    if (commission) void callOff(mine.session, commission)
+    if (commission) void callOff(mine.session, commission, run)
   }
   const draft = (session: string, text: string) => { drafts[session] = [drafts[session], text].filter(Boolean).join('\n') }
   /**
@@ -453,12 +453,13 @@ export const useAgencyStore = defineStore('agency', () => {
     const there = new Set(at.said().map((each) => each.id))
     return !words.some((each) => there.has(each.id))
   }
-  async function callOff(session: string, commission: string) {
+  /** `run`: the one that began with what is taken back, where its reply told. Gone on with elsewhere since, it is another one. */
+  async function callOff(session: string, commission: string, run?: number | null) {
     const held = () => rows.get(session)?.commission
     try {
-      // The list says which run of it that is, and may not have it yet.
-      if (held()?.id !== commission) await loadSessions()
-      await takeBackCommission(commission, { run: held()?.id === commission ? held()?.run : null })
+      // Else the list says which run of it that is, and may not have it yet.
+      if (run == null && held()?.id !== commission) await loadSessions()
+      await takeBackCommission(commission, { run: run ?? (held()?.id === commission ? held()?.run : null) })
       if (!live.value) void catchUp()
     } catch (failure) {
       // Over, and taken up again since: that was somebody else.

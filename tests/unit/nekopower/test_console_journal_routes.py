@@ -81,6 +81,9 @@ async def test_work_is_handed_in_the_agency_and_read_back_through_the_routes(age
     assert handed.status_code == 200, handed.text
     cid = handed.json()["commission_id"]
     await wait_status(host, cid, "done", "failed", "blocked")
+    # The run that began with it, as the row says it: what a stop that means this one goes by.
+    (row,) = [row for row in (await client.get("/console/sessions", headers=HEADERS)).json()["sessions"] if row["id"] == sid]
+    assert isinstance(handed.json()["run"], int) and row["commission"]["run"] == handed.json()["run"]
     await wait_until(lambda: not host.task_agents.running, what="the session being released")
     outline = (await client.get(f"/console/sessions/{sid}/journal/outline", headers=HEADERS)).json()
     assert [turn["commission"] for turn in outline["turns"]] == [cid] and outline["turns"][0]["from"] == "user"

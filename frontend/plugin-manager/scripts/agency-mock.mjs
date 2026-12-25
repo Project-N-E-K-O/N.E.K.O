@@ -342,7 +342,8 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
           state.sessions.push({ ...clone(state.sessions[0] ?? moved(read('sessions').sessions[5], nowSeconds() - FIXTURES_NOW)), id, name: other.title, runtime: other.runtime, preset: 'general', avatar: 'general', title: other.title, leader: false, project: other.project || null, parent_id: null, workdir: other.workdir, ask: null, asks_behind: 0, unread: false, subagents_running: 0, cursor: revOf(id), read_cursor: revOf(id) })
           other.continued = true
         }
-        return json({ commission_id: actOut(id, body.text) })
+        const made = actOut(id, body.text)
+        return json({ commission_id: made, run: holding(made)?.commission.run ?? null })
       }
     }
     const commission = /^\/console\/commissions\/([^/]+)\/(.+)$/.exec(path)

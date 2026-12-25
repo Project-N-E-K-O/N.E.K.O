@@ -1426,6 +1426,8 @@ def build_console_router(
         while NekoPower or its task agents are off; ``no_room`` where a disk it
         would work on is too full (on record as failed); ``too_long`` for more than
         it is given whole (``AGENCY_COMMISSION_TEXT_MAX_TOKENS``; nothing is filed).
+        ``run`` is the run that begins with this, for a stop that means this
+        one however late the page hears of it.
         """
         text = text_of(payload or {}, "text", required=True)
         if not text.strip():
@@ -1439,7 +1441,7 @@ def build_console_router(
             code = str(exc)
             known = ("session_busy", "not_taking_work", "switched_off", "no_room", "too_long", "no_character")
             raise _refuse(409, code if code in known or code.startswith("outside_") else "not_taken") from None
-        return {"success": True, "commission_id": commission_id}
+        return {"success": True, "commission_id": commission_id, "run": await host.run_of(commission_id)}
 
     # -- the sessions the user has in other programs -----------------------------
     #

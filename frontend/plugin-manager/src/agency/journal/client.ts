@@ -29,9 +29,9 @@ export const getChanges = (session: string, since: number, limit = 200) => get<J
 export const getWhole = (session: string, ref: FullRef, offset = 0) =>
   get<JournalText>(`${of(session)}/journal/content`, { commission: ref.commission, seq: ref.seq, field: ref.field, offset })
 export const markRead = (session: string, cursor: number) => post<{ success: boolean }>(`${of(session)}/read`, { cursor })
-/** Give a familiar that has nothing in hand something to do. */
+/** Give a familiar that has nothing in hand something to do. `run`: which run of it that begins. */
 export const startCommission = (session: string, text: string) =>
-  post<{ commission_id: string }>(`${of(session)}/commissions`, { text }, PATIENCE)
+  post<{ commission_id: string; run?: number | null }>(`${of(session)}/commissions`, { text }, PATIENCE)
 /** Have what is stuck on a kind that cannot be started done by a familiar of the house. */
 export const useBuiltin = (commission: string) =>
   post<{ success: boolean }>(`/console/commissions/${encodeURIComponent(commission)}/use-builtin`, {})
