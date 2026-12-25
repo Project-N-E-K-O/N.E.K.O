@@ -1490,7 +1490,7 @@ body.memory-browser-page :is(.orbit-ask-label, .orbit-profile-switch, .orbit-ste
 
 body.memory-browser-page .editor[data-orbit-scroll] :is(
     .imprint-letter-scroll, .cluster-page, .cluster-page-list,
-    .profile-ask-item, .profile-main, .profile-clear, .profile-health-card,
+    .profile-stage:has(> .profile-ask), .profile-main, .profile-clear, .profile-health-card,
     .recent-scroll, .recent-note-sheet, .history-scroll, .history-hits, .history-note
 ) {
     scrollbar-width: none;
@@ -1505,7 +1505,7 @@ body.memory-browser-page .editor[data-orbit-scroll] :is(
 }
 
 @media (min-width: 1080px) and (min-height: 650px) {
-    :root:not([data-theme="dark"]):lang(zh) body.memory-browser-page .container-content:has(.memory-orbit-companion > .imprint-her-card) {
+    :root:lang(zh) body.memory-browser-page .container-content:has(.memory-orbit-companion[data-day]) {
         --disc: min(55vw, calc(100vh - 100px));
         --center: 69%;
         /* 手账与画像共用页头基准，换页时保持文字基线和选中线不动。 */
@@ -1525,6 +1525,8 @@ body.memory-browser-page .editor[data-orbit-scroll] :is(
             radial-gradient(ellipse 40% 60% at 95% 5%, var(--nk-sky-b), transparent),
             linear-gradient(145deg, var(--nk-sky-a), var(--nk-surface-solid) 52%, color-mix(in srgb, var(--nk-line-strong) 16%, var(--nk-sky-a)));
 
+        /* 只裁掉超出窗口的装饰波形，避免整页滚动。 */
+        & .editor { overflow: clip; }
         & .memory-bar {
             position: absolute;
             inset: 0;
@@ -1533,7 +1535,13 @@ body.memory-browser-page .editor[data-orbit-scroll] :is(
             padding: 0;
         }
         & .memory-bar :is(button, .memory-manage, #memory-role-panel) { pointer-events: auto; }
-        & .memory-manage { position: absolute; top: 14px; right: 2%; z-index: 6; }
+        & .memory-manage { position: absolute; top: 14px; right: 2%; z-index: 275; }
+        & .memory-side, & #memory-panel-imprint > #memory-imprint-toast-slot {
+            inset-block-start: calc(var(--nk-s-10) + var(--nk-s-4));
+        }
+        & #memory-recent-toast-slot, & #memory-profile-toast-slot {
+            inset-inline: 0;
+        }
         & .memory-her-id {
             position: absolute;
             top: calc(var(--card-y) + var(--portrait) * 4 / 3 + 10px);
@@ -1654,7 +1662,7 @@ body.memory-browser-page .editor[data-orbit-scroll] :is(
                 z-index: -2;
                 background: url("../assets/memory-nebula.svg") center / 100% 100%;
                 filter: brightness(1.18) drop-shadow(0 0 3px var(--nk-surface-solid));
-                mask-image: radial-gradient(circle 155px at var(--star-x) var(--star-y), black, transparent);
+                mask-image: radial-gradient(circle 155px at var(--star-x) var(--star-y), #000, transparent);
                 opacity: 0;
                 transition: opacity var(--nk-t-slow) var(--nk-ease);
             }
@@ -1662,7 +1670,7 @@ body.memory-browser-page .editor[data-orbit-scroll] :is(
         }
 
         /* 所有圆环和内容都以同一直径为基准，窗口变矮时一起缩小。 */
-        & .editor::before, & .editor::after {
+        & .editor::before {
             content: "";
             position: absolute;
             left: var(--center);
@@ -1673,14 +1681,11 @@ body.memory-browser-page .editor[data-orbit-scroll] :is(
             border-radius: 50%;
             pointer-events: none;
             z-index: -1;
-        }
-        & .editor::before {
             background: radial-gradient(var(--nk-surface-solid) 40%, color-mix(in srgb, var(--nk-sky-a) 15%, var(--nk-surface-solid)) 65%, color-mix(in srgb, var(--nk-sky-a) 55%, var(--nk-surface-solid)));
             border: 1px solid var(--nk-line);
             outline: 1px solid var(--nk-line);
             outline-offset: calc(var(--disc) * .082);
         }
-        & .editor::after { display: none; }
         & .memory-wave {
             display: block;
             position: absolute;
@@ -1800,7 +1805,7 @@ body.memory-browser-page .editor[data-orbit-scroll] :is(
             inset: 0;
             pointer-events: none;
             z-index: -1;
-            mask-image: radial-gradient(ellipse 50% 50%, black 35%, transparent 98%);
+            mask-image: radial-gradient(ellipse 50% 50%, #000 35%, transparent 98%);
         }
         & .imprint-spread-map::before {
             background:
@@ -1964,7 +1969,7 @@ body.memory-browser-page .editor[data-orbit-scroll] :is(
             & .recent-dock { position: static; }
         }
         & .chat-item.is-her > .chat-bubble {
-            background: linear-gradient(110deg, color-mix(in srgb, var(--nk-sky-a) 46%, var(--nk-surface-solid)), color-mix(in srgb, var(--nk-sky-a) 20%, var(--nk-surface-solid)));
+            background-image: linear-gradient(110deg, color-mix(in srgb, var(--nk-sky-a) 46%, var(--nk-surface-solid)), color-mix(in srgb, var(--nk-sky-a) 20%, var(--nk-surface-solid)));
             border-color: color-mix(in srgb, var(--nk-line-strong) 28%, var(--nk-surface-solid));
             box-shadow: none;
         }
@@ -2057,11 +2062,10 @@ body.memory-browser-page .editor[data-orbit-scroll] :is(
         }
         & .history-shell:has(.history-menu:not([hidden])) :is(.history-by-day, .history-results, .history-stage, .history-foot) {
             opacity: .32;
-            filter: blur(1.5px);
         }
         @media (prefers-reduced-motion: no-preference) {
             & .history-shell :is(.history-by-day, .history-results, .history-stage, .history-foot) {
-                transition: opacity var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-fast) var(--nk-ease);
+                transition: opacity var(--nk-t-fast) var(--nk-ease);
             }
         }
         @media (max-height: 740px) {
@@ -2178,6 +2182,16 @@ body.memory-browser-page .editor[data-orbit-scroll] :is(
         & .profile-figure { text-align: center; }
         & .profile-clear-say > .nk-bubble { box-shadow: none; background: transparent; border: none; padding: 0; }
         & .profile-clear-say > :not(.nk-bubble) { display: none; }
+        /* 题目、回答和下一项共用滚动区，矮窗口也先看到题目。 */
+        & .profile-stage:has(> .profile-ask) { overflow-y: auto; }
+        & .profile-ask {
+            flex: none;
+            grid-template-rows: auto auto auto;
+            gap: var(--nk-s-4);
+            padding: var(--nk-s-4) var(--nk-s-2);
+        }
+        & .profile-ask-body::before, & .profile-ask-body::after { display: none; }
+        & .profile-ask-item { flex: none; overflow: visible; }
         & .profile-ask-content, & .profile-ask-acts { flex-wrap: wrap; }
 
         @media (max-width: 1390px), (max-height: 820px) {

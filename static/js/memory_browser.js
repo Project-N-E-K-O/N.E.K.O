@@ -5220,7 +5220,7 @@
             text = text.slice(range[0].length);
         }
         let paragraph = '';
-        for (const sentence of text.split(/(?<=[。！？])|(?<=，)(?=期间|此前|之前|之后|随后)|(?<=\n)/u)) {
+        for (const sentence of text.split(/(?<=[。！？][”’」』）】》]*)(?![”’」』）】》。！？])|(?<=，)(?=期间|此前|之前|之后|随后)|(?<=\n)/u)) {
             if (paragraph && (paragraph.endsWith('\n') || paragraph.length >= 40 || (paragraph.length >= 24 && /^(期间|随后|之后)/.test(sentence)) || /^(此前|之前)[：:]/.test(sentence))) {
                 chunks.push(recentNode('span', { className: 'recent-note-paragraph', textContent: paragraph }));
                 paragraph = '';

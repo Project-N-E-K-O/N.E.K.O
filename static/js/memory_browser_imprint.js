@@ -2421,6 +2421,10 @@
         let companion = panel.parentElement.querySelector('.memory-orbit-companion');
         if (!companion) {
             companion = el('aside', { className: 'memory-orbit-companion' });
+            const root = document.documentElement;
+            const syncTheme = () => companion.toggleAttribute('data-day', root.dataset.theme !== 'dark');
+            syncTheme();
+            new MutationObserver(syncTheme).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
             panel.before(companion);
         }
         companion.replaceChildren();
@@ -2433,7 +2437,7 @@
         if (!daysCounter || daysCounter.dataset.days !== label) {
             const count = !daysStarted && Number.isSafeInteger(days) && days > 0 &&
                 window.matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').matches;
-            daysCounter = el('span', { 'data-days': label, textContent: count ? '0' : label });
+            daysCounter = el('span', { 'data-days': label, textContent: label });
             if (count) document.addEventListener('pointermove', startDaysCount, { once: true, passive: true });
         }
         const orbitStats = el('div', { className: 'imprint-orbit-stats' }, [

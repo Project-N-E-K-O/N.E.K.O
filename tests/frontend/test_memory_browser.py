@@ -143,11 +143,24 @@ RECENT_NOTE = "#memory-recent-note"
 RECENT_LINES = "#memory-chat-edit .chat-item"
 
 
+def _use_classic_layout(page: Page) -> None:
+    """Exercise the two-column and horizontal-bar contracts in the desktop night theme."""
+    page.add_init_script("localStorage.setItem('neko-dark-mode', 'true')")
+
+
+def _recent_view(page: Page, *, memo: bool) -> None:
+    target = "memory-recent-note" if memo else "memory-chat-edit"
+    button = page.locator(f'.recent-orbit-switch [aria-controls="{target}"]')
+    if button.is_visible() and button.get_attribute("aria-pressed") != "true":
+        button.click()
+
+
 def _edit_memo(page: Page, older: bool = False):
     """Press the pencil of her memo (or of its older part) and return the input box it turns into."""
     part = "older" if older else "body"
     # while a file is being read the memo of the one before is still in the page, out of sight
     expect(page.locator("#memory-recent-shell")).to_have_attribute("data-recent-state", "ready", timeout=10000)
+    _recent_view(page, memo=True)
     pen = page.locator(f"{RECENT_NOTE} [data-recent-focus='memo:0:{part}']")
     expect(pen).to_have_count(1)
     strip = page.locator(f"{RECENT_NOTE} .recent-note-strip")
@@ -1199,9 +1212,13 @@ def _insights_select(page: Page, host: str):
 
 
 def _pick_insights_option(page: Page, host: str, label: str) -> None:
+    _settle_animations(page.locator("#memory-insights-panel"))
     _insights_select(page, host).click()
     # the list that was open a moment ago may still be fading out
-    page.locator(".nk-select__menu:not([inert]) .nk-select__option").get_by_text(label, exact=True).click()
+    # Click the option itself; its text may be moving in a marquee.
+    page.locator(".nk-select__menu:not([inert]) .nk-select__option").filter(
+        has=page.get_by_text(label, exact=True)
+    ).click()
 
 
 def _sheet_toc(page: Page, panel: str, key: str):
@@ -2562,6 +2579,8 @@ def test_picking_a_character_in_the_sheet_asks_about_unsaved_changes_first(
     mock_page.locator("#memory-tab-recent").click()
     mock_page.locator("#clear-memory-btn").click()
     expect(mock_page.locator("#memory-unsaved-status")).to_be_visible()
+    # The save bar resizes the scroll area. The shared select closes on any outside scroll.
+    _settle_animations(mock_page.locator("#memory-save-bar"))
     _open_auxiliary_panel(mock_page, "insights")
 
     # Someone without a conversation file is only looked at here: the page keeps its character and its draft.
@@ -3036,6 +3055,10 @@ def test_memory_browser_export_logs_header_fits_and_keyboard_focus_is_visible(
     expect(role_trigger).not_to_have_css("background-color", "rgba(0, 0, 0, 0)")
     mock_page.mouse.move(width // 2, height - 4)
 
+    # Check the horizontal bar below the orbit height threshold as well.
+    if mock_page.locator(".memory-wave").is_visible():
+        _assert_memory_layout(mock_page, "row")
+        mock_page.set_viewport_size({"width": width, "height": 640})
     # Under the header: her (round face, name, caret) at the left end, the four tabs, "manage" at the
     # right end. Below 1080 wide the tabs drop to a second row and "manage" stays where it was.
     bar_on_one_row = width >= 1080
@@ -3153,6 +3176,7 @@ def test_memory_browser_header_controls_do_not_jump_at_layout_boundary(
     running_server: str,
     seed_memory_file,
 ):
+    _use_classic_layout(mock_page)
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.set_viewport_size({"width": 839, "height": 720})
     mock_page.goto(f"{running_server}/memory_browser")
@@ -4187,6 +4211,7 @@ def test_memory_browser_wide_workspace_keeps_roles_and_save_actions_in_view(
     running_server: str,
     seed_memory_file,
 ):
+    _use_classic_layout(mock_page)
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.set_viewport_size({"width": 1280, "height": 720})
 
@@ -4953,6 +4978,15 @@ def _assert_memory_layout(page: Page, bar: str) -> None:
     expect(page.locator("#memory-role-panel-trigger")).to_be_visible()
     assert page.locator("#memory-role-panel-trigger").get_attribute("aria-expanded") == "false"
     expect(page.locator("#memory-role-panel")).to_be_hidden()
+    if bar == "row" and page.locator(".memory-wave").is_visible():
+        who = page.locator("#memory-role-panel-trigger").bounding_box()
+        manage = page.locator("#memory-manage-trigger").bounding_box()
+        assert manage["y"] + manage["height"] < who["y"]
+        for tab in page.locator("#memory-view-tabs [role=tab]").all():
+            rect = tab.bounding_box()
+            assert who["x"] + who["width"] <= rect["x"] < manage["x"]
+        assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+        return
     page.wait_for_function(
         """
         (bar) => {
@@ -7164,7 +7198,7 @@ def test_memory_browser_unsaved_switch_dialog_lines_up_when_the_role_list_is_sti
         () => {
             const row = document.querySelector('#memory-file-list .cat-btn.is-switch-target');
             const dialog = document.getElementById('memory-unsaved-switch-dialog');
-            return Math.abs(dialog.getBoundingClientRect().top - (row.getBoundingClientRect().top - 8)) <= 1;
+            return Math.abs(dialog.getBoundingClientRect().top - Math.min(row.getBoundingClientRect().top - 8, innerHeight - dialog.offsetHeight - 12)) <= 1;
         }
         """,
         timeout=3000,
@@ -7231,10 +7265,10 @@ def test_memory_browser_unsaved_role_switch_dialog_guards_discard_and_save(
             return {
                 anchoredRight: dialogRect.left >= targetRect.right + 8,
                 nudgedTowardEditor: dialogRect.left >= targetRect.right + 40,
-                alignedToTarget: Math.abs(dialogRect.top - (targetRect.top - 8)) <= 1,
+                alignedToTarget: Math.abs(dialogRect.top - Math.min(targetRect.top - 8, innerHeight - dialogRect.height - 12)) <= 1,
                 insideViewport: dialogRect.right <= innerWidth - 12
                     && dialogRect.bottom <= innerHeight - 12,
-                editorDimmed: scrim.content !== 'none'
+                editorDimmed: scrim.display !== 'none' && scrim.content !== 'none'
                     && scrim.backgroundColor !== 'rgba(0, 0, 0, 0)',
                 bodyLocked: document.body.classList.contains('is-memory-switch-confirming'),
             };
@@ -9795,6 +9829,7 @@ def test_memory_browser_defaults_to_imprint_tab_with_the_map_and_her_letter_one_
     seed_memory_file,
 ):
     """Opening /memory_browser lands on Our Imprint's map page; her letter, dimensions and trail are the page after."""
+    _use_classic_layout(mock_page)
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     note_requests: list[dict] = []
 
@@ -10021,6 +10056,7 @@ def test_memory_browser_imprint_reminder_on_the_letter_page_keeps_clear_of_the_r
     mock_page: Page, running_server: str, seed_memory_file, width, height,
 ):
     """The reminder tops the letter's column, level with her card, and touches neither the switch, the page nav nor a toast."""
+    _use_classic_layout(mock_page)
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.emulate_media(reduced_motion="reduce")
     mock_page.set_viewport_size({"width": width, "height": height})
@@ -10078,6 +10114,7 @@ def test_memory_browser_imprint_letter_is_centred_on_her_card_when_it_is_the_sho
 
     With something waiting for confirmation the reminder takes the top of that column and the letter the rest of it.
     """
+    _use_classic_layout(mock_page)
     overview = _build_default_memory_overview()
     _set_waiting(overview, pending)
     if letter == "long":
@@ -10124,7 +10161,7 @@ def test_memory_browser_imprint_switch_stays_put_and_marks_the_page_showing(
     """Two words in the panel's corner, in one place on both pages; the marked one is the page showing, and pressing the other turns the page."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.emulate_media(reduced_motion=reduced_motion)
-    mock_page.set_viewport_size({"width": 1240, "height": 940})
+    mock_page.set_viewport_size({"width": 1240, "height": 640})
     mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
     panel = mock_page.locator("#memory-panel-imprint")
     switch = mock_page.locator(IMPRINT_SWITCH)
@@ -10479,6 +10516,7 @@ def test_memory_browser_imprint_page_nav_marks_the_section_that_was_picked(
     mock_page: Page, running_server: str, seed_memory_file, reduced_motion,
 ):
     """A section picked in the letter page's navigation is the one marked, even when the page ends before it reaches the top."""
+    _use_classic_layout(mock_page)
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.emulate_media(reduced_motion=reduced_motion)
     mock_page.set_viewport_size({"width": 1440, "height": 900})
@@ -10733,6 +10771,7 @@ def test_memory_browser_narrow_bar_keeps_two_rows_and_reads_in_the_order_it_show
     mock_page: Page, running_server: str, seed_memory_file,
 ):
     """However long her name is, it is cut in its own cell; Tab follows what is on screen in both layouts of the bar."""
+    _use_classic_layout(mock_page)
     long_name = "这是一个长到一行怎么也放不下只好截断的角色名字" * 2
     _install_ready_memory_browser_routes(
         mock_page, seed_memory_file, recent_files=[f"recent_{long_name}.json"], current_catgirl=long_name,
@@ -11212,7 +11251,7 @@ def test_memory_browser_profile_tab_diagnostics_and_search(
     assert ring == ["rgb(64, 197, 241)", "none"]
 
     # The full report is a page of the stage with a way back; the card is not shown next to it.
-    card.get_by_role("button", name="完整诊断").click()
+    mock_page.locator(".profile-health-slot").get_by_role("button", name="完整诊断").click()
     expect(stage).to_have_attribute("data-stage", "health")
     report = mock_page.locator(f"{PROFILE} .profile-health")
     expect(report.locator(".profile-score-num")).to_have_text("88/100")
@@ -11229,7 +11268,7 @@ def test_memory_browser_profile_tab_diagnostics_and_search(
     expect(back).to_be_focused()
     back.click()
     expect(stage).to_have_attribute("data-stage", "ask")
-    expect(mock_page.locator("#memory-health-card").get_by_role("button", name="完整诊断")).to_be_focused()
+    expect(mock_page.locator(".profile-health-slot").get_by_role("button", name="完整诊断")).to_be_focused()
 
     # Keyword search sits on top of the list; it replaces the rows of the chosen category, and clearing brings them back
     results = _open_profile_list(mock_page, "relationship")
@@ -11272,6 +11311,90 @@ def test_memory_browser_profile_tab_diagnostics_and_search(
     expect(stage).to_have_attribute("data-stage", "ask")
     expect(_profile_toc(mock_page, "ask")).to_have_attribute("aria-current", "true")
     expect(mock_page.locator("#memory-attention-title")).to_be_focused()
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("width,height", [(1280, 720), (1440, 900)])
+def test_memory_browser_orbit_question_and_actions_share_the_scroll(
+    mock_page: Page, running_server: str, seed_memory_file: Path, width: int, height: int,
+):
+    overview = _profile_overview(corrections=2, reflections=1, duplicates=0)
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
+    mock_page.set_viewport_size({"width": width, "height": height})
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+    expect(mock_page.locator(".memory-wave")).to_be_visible()
+    expect(mock_page.locator(".profile-ask-text").first).to_be_in_viewport()
+    question = mock_page.locator(".profile-ask-item")
+    assert question.evaluate("n => n.clientHeight > 0 && n.scrollHeight <= n.clientHeight + 1")
+    _ask_actions(mock_page).get_by_role("button").first.click(trial=True)
+    assert mock_page.locator(".container-content").evaluate("n => n.scrollHeight <= n.clientHeight")
+
+
+@pytest.mark.frontend
+def test_memory_browser_orbit_keeps_its_place_during_overview_errors(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    waiting = []
+    mock_page.route("**/api/memory/overview/**", lambda route: waiting.append(route))
+    mock_page.goto(f"{running_server}/memory_browser")
+    _wait_until(mock_page, lambda: waiting)
+    wave = mock_page.locator(".memory-wave")
+    expect(wave).to_be_visible()
+    box = wave.bounding_box()
+    waiting.pop().fulfill(status=503, json={"success": False})
+    expect(mock_page.locator("#memory-panel-imprint .memory-stage-note button")).to_be_visible()
+    assert wave.bounding_box() == box
+    mock_page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
+    expect(wave).to_be_hidden()
+    mock_page.evaluate("document.documentElement.removeAttribute('data-theme')")
+    expect(wave).to_be_visible()
+
+
+@pytest.mark.frontend
+def test_memory_browser_orbit_tabs_and_toast_width(mock_page: Page, running_server: str, seed_memory_file: Path):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
+    mock_page.goto(f"{running_server}/memory_browser")
+    switch = mock_page.locator(IMPRINT_SWITCH)
+    expect(switch).to_be_visible()
+    before = switch.bounding_box()
+    _turn_imprint_page(mock_page, "letter")
+    assert switch.bounding_box() == before
+    expect(mock_page.locator(".memory-orbit-companion .imprint-her-card")).to_be_visible()
+    for tab in ("profile", "recent"):
+        mock_page.locator(f"#memory-tab-{tab}").click()
+        panel = mock_page.locator(f"#memory-panel-{tab}")
+        expect(panel).to_be_visible()
+        slot = panel.locator(f"#memory-{tab}-toast-slot")
+        assert slot.evaluate("n => getComputedStyle(n).insetInline") == "0px"
+
+
+@pytest.mark.frontend
+def test_recent_memo_keeps_closing_punctuation(mock_page: Page, running_server: str, seed_memory_file: Path):
+    sentences = ["我们约好周末一起去看电影" * 4 + end for end in ("。”", "！」", "？）")]
+    rows = [{"type": "system", "data": {"content": "先前对话的备忘录: " + "".join(sentences)}}]
+    _open_recent_talk(mock_page, running_server, seed_memory_file, rows)
+    _recent_view(mock_page, memo=True)
+    expect(mock_page.locator(".recent-note-paragraph")).to_have_text(sentences)
+
+
+@pytest.mark.frontend
+def test_memory_browser_orbit_retry_and_counter(mock_page: Page, running_server: str, seed_memory_file: Path):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
+    mock_page.emulate_media(reduced_motion="no-preference")
+    mock_page.goto(f"{running_server}/memory_browser")
+    days = mock_page.locator(".memory-orbit-companion [data-days]")
+    expect(days).to_have_text("42", timeout=10000)
+    _turn_imprint_page(mock_page, "letter")
+    mock_page.route("**/api/memory/overview/**", lambda route: route.fulfill(status=503, json={"success": False}), times=1)
+    mock_page.evaluate("() => window.nekoMemoryImprint.refresh()")
+    retry = mock_page.locator("#memory-imprint-toast-slot").get_by_role("button", name="重试")
+    with mock_page.expect_response("**/api/memory/overview/**"):
+        retry.click(timeout=5000)
+    expect(retry).to_have_count(0)
+    expect(days).to_have_text("42")
 
 
 @pytest.mark.frontend
@@ -11413,7 +11536,10 @@ def test_memory_browser_profile_asks_one_thing_at_a_time(
     )
     assert kept == [["yes"], ["yes"], ["yes"] * 5, ["yes"], ["yes"]]
     assert mock_page.evaluate("window.__stageArrivals") == 0
-    assert mock_page.evaluate(measure) == tops_before
+    # The queue follows the full question; the question header, tabs and health summary stay put.
+    tops_after = mock_page.evaluate(measure)
+    assert tops_after[:2] + tops_after[3:] == tops_before[:2] + tops_before[3:]
+    assert tops_after[2] >= acts.bounding_box()["y"] + acts.bounding_box()["height"] - 1
     assert mock_page.evaluate("getComputedStyle(document.querySelector('#memory-panel-profile .profile-stage')).opacity") == "1"
     # Changing the page of the stage from the contents is the one thing that fades in.
     _profile_toc(mock_page, "about_you").click()
@@ -12184,6 +12310,7 @@ def test_memory_browser_profile_health_card_folds_and_remembers(
     mock_page: Page, running_server: str, seed_memory_file,
 ):
     """The health card folds to one row and the device remembers it; a narrow window starts with it folded into a ring."""
+    _use_classic_layout(mock_page)
     overview = _profile_overview(corrections=1, reflections=0, duplicates=0)
     calls: list[tuple[str, dict]] = []
     _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
@@ -12230,13 +12357,13 @@ def test_memory_browser_profile_health_card_folds_and_remembers(
     expect(card.locator(".profile-health-status")).to_have_text("基础稳固，几处细节待整理")
     # A low score is not painted red.
     low = card.locator(".profile-ring-arc").evaluate("node => getComputedStyle(node).stroke")
-    assert low == "rgb(64, 197, 241)"
+    assert low == _library_color(mock_page, "--nk-primary")
     fold.click()
     expect(card).to_have_class(re.compile(r"\bis-open\b"))
     assert mock_page.evaluate(stored) == "false"
     assert set(card.locator(".profile-dim-mark.is-find").evaluate_all(
         "nodes => nodes.map(node => getComputedStyle(node).backgroundColor)"
-    )) == {"rgb(143, 86, 6)"}
+    )) == {_library_color(mock_page, "--nk-warn")}
 
     # Narrower than 1080 it starts folded whatever was stored: a ring with the score at the end of the contents row.
     mock_page.set_viewport_size({"width": 1000, "height": 720})
@@ -12511,7 +12638,7 @@ def test_memory_browser_imprint_letter_nav_stays_in_a_low_window(
     expect(words.last).to_have_attribute("aria-current", "true")
     # her card and her name are still there, not squeezed out by it
     for part in (".imprint-her-card", ".imprint-her-name"):
-        assert mock_page.locator(part).bounding_box()["height"] >= 24, part
+        assert mock_page.locator("#memory-panel-imprint").locator(part).bounding_box()["height"] >= 24, part
 
 
 @pytest.mark.frontend
@@ -12640,7 +12767,7 @@ def test_memory_browser_side_window_opens_from_its_icons(
     # It floats over the page at every width now (the page keeps its place), starts below the bar
     # and leaves "manage" uncovered, so the menu can be reached while it is open.
     assert profile.bounding_box() == page_before
-    bar_box = mock_page.locator("#memory-bar").bounding_box()
+    bar_box = manage.bounding_box()
     side_box = panel.bounding_box()
     assert side_box["y"] >= bar_box["y"] + bar_box["height"]
     assert side_box["x"] + side_box["width"] <= 1440
@@ -12792,6 +12919,7 @@ def test_memory_browser_advanced_diagnostics_setting_leaves_the_health_card_as_i
     seed_memory_file,
 ):
     """Advanced Memory Diagnostics persists and adds codes and the toolbox to the full report; the card's folding is the user's."""
+    _use_classic_layout(mock_page)
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.set_viewport_size({"width": 1440, "height": 900})
     mock_page.goto(f"{running_server}/memory_browser")
@@ -12812,7 +12940,7 @@ def test_memory_browser_advanced_diagnostics_setting_leaves_the_health_card_as_i
     expect(card.locator(".profile-dim")).to_have_count(6)
     expect(card.locator(".profile-dim-find")).to_have_text(["1 处记忆冲突等你确认"])
     # The full report carries the finding codes and the developer tools.
-    card.get_by_role("button", name="完整诊断").click()
+    mock_page.locator(".profile-health-slot").get_by_role("button", name="完整诊断").click()
     report = mock_page.locator(f"{PROFILE} .profile-health")
     expect(report.locator(".profile-health-dim")).to_have_count(6)
     expect(report.locator(".profile-find").first).to_have_text("[N1] 1 处记忆冲突等你确认")
@@ -13316,6 +13444,7 @@ def test_memory_browser_star_map_writes_no_cluster_name_under_the_switch(
     mock_page: Page, running_server: str, seed_memory_file,
 ):
     """The switch lies over the canvas's top left corner: no cluster name is written there, however the map is dragged or zoomed."""
+    _use_classic_layout(mock_page)
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     payload = _star_map_payload()
     # and a cluster of one star: its name has only that star to stand by, above it, on it or below it
@@ -13731,6 +13860,7 @@ def test_memory_browser_star_map_legend_fades_out_where_it_does_not_fit(
     mock_page: Page, running_server: str, seed_memory_file, width,
 ):
     """A legend longer than its row fades out over a stretch wider than its margin; scrolled to its end, the last entry is whole."""
+    _use_classic_layout(mock_page)
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     payload = _star_map_payload()
     for cluster in payload["clusters"]:
@@ -13941,6 +14071,7 @@ def test_memory_browser_star_map_cold_start_shows_progress_only(
     mock_page: Page, running_server: str, seed_memory_file,
 ):
     """Under the threshold there is no map yet: a title with the count, a progress bar, and nothing to pick."""
+    _use_classic_layout(mock_page)
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json={
         "success": True, "ready": False, "embedded_count": 6, "min_required": 15, "clusters": [], "points": [],
@@ -14099,7 +14230,7 @@ def test_memory_browser_star_map_correct_lands_on_the_results(
     expect(section.get_by_role("searchbox")).to_be_focused()
     expect(section.locator(".profile-head-title")).to_have_text("搜索结果 (1)")
     expect(section.locator(".profile-item")).to_be_in_viewport()
-    panel_top = mock_page.locator("#memory-panel-profile").bounding_box()["y"]
+    panel_top = _profile_stage(mock_page).bounding_box()["y"]
     assert section.bounding_box()["y"] == pytest.approx(panel_top, abs=12)
 
 
@@ -14504,7 +14635,7 @@ def test_memory_browser_phase3_vault_snapshots_and_keepsake_export(
 
     # Switch to Profile tab: Developer tools must stay hidden when toggle is OFF, also on the full report
     mock_page.locator("#memory-tab-profile").click()
-    mock_page.locator("#memory-health-card").get_by_role("button", name="完整诊断").click()
+    mock_page.locator(".profile-health-slot").get_by_role("button", name="完整诊断").click()
     expect(mock_page.locator("#memory-panel-profile .profile-health .profile-funnel")).to_be_visible()
     expect(mock_page.locator("#memory-dev-tools-box")).to_have_count(0)
 
@@ -14855,7 +14986,7 @@ def test_memory_browser_phase3_developer_mode_unlocks_dag_and_deep_conflicts(
     # The developer tools sit at the end of the full report, which opens from the health card
     mock_page.locator("#memory-tab-profile").click()
     expect(mock_page.locator("#memory-dev-tools-box")).to_have_count(0)
-    mock_page.locator("#memory-health-card").get_by_role("button", name="完整诊断").click()
+    mock_page.locator(".profile-health-slot").get_by_role("button", name="完整诊断").click()
     dev_box = mock_page.locator("#memory-panel-profile .profile-health #memory-dev-tools-box")
     expect(dev_box).to_be_visible(timeout=10_000)
     expect(dev_box.get_by_role("button")).to_have_text(
@@ -15353,6 +15484,7 @@ def test_recent_line_is_edited_in_place_and_the_count_is_exact(mock_page: Page, 
     # Typed back to what the file says, it no longer counts.
     mock_page.locator(f"{RECENT_NOTE} .memo-textarea--older").fill("更早的一段。")
     _unsaved(mock_page, 4)
+    _recent_view(mock_page, memo=False)
     lines.nth(1).locator(".chat-bubble").dblclick()
     box.fill("早上好")
     mock_page.keyboard.press("Control+Enter")
@@ -15499,6 +15631,7 @@ def test_recent_older_memo_folds_and_a_foreign_prefix_is_not_shown(mock_page: Pa
     rows = [{"type": "system", "data": {"content": "Memo from prior conversations: The main part.\n---\nThe older part."}}, *RECENT_TALK[1:]]
     _open_recent_talk(mock_page, running_server, seed_memory_file, rows)
     note = mock_page.locator(RECENT_NOTE)
+    _recent_view(mock_page, memo=True)
     expect(note.locator(".recent-note-text")).to_have_text(["The main part.", "The older part."])
     fold = note.get_by_role("button", name="较久前", exact=True)
     expect(fold).to_have_attribute("aria-expanded", "true")
@@ -15523,6 +15656,7 @@ def test_recent_clear_survives_pending_save_and_warns_on_partial_cleanup(
     _wait_until(mock_page, lambda: held)
     assert "clear_dialogue" not in _request_json(held[0])
 
+    _recent_view(mock_page, memo=False)
     mock_page.locator("#clear-memory-btn").click()
     expect(mock_page.locator(RECENT_LINES)).to_have_count(0)
     held[0].fulfill(json={"success": True, "fingerprint": "fp1", "identity_token": "token1"})
@@ -15652,6 +15786,7 @@ def test_recent_backup_clear_survives_refresh_and_discard_without_granting_permi
     submit.click()
     _unsaved(mock_page, 0)
     assert len(saves) == 2 and "clear_dialogue" not in saves[1]
+    _recent_view(mock_page, memo=False)
     clear.click()
     submit.click()
     _unsaved(mock_page, 0)
@@ -15766,6 +15901,7 @@ def test_recent_refresh_keeps_the_place_and_never_drops_what_was_typed(mock_page
 
     # with something unsaved it asks first, the same way as switching the role does
     _edit_memo(mock_page).fill("还没保存的一段")
+    _recent_view(mock_page, memo=False)
     refresh.click()
     dialog = mock_page.locator("#memory-unsaved-switch-dialog")
     expect(dialog.locator("#memory-unsaved-switch-title")).to_have_text("重新读一遍？")
@@ -15781,6 +15917,7 @@ def test_recent_refresh_keeps_the_place_and_never_drops_what_was_typed(mock_page
     assert len(saves) == 1 and saves[0]["chat"][0]["text"].startswith("先前对话的备忘录: 还没保存的一段")
     _unsaved(mock_page, 0)
     _edit_memo(mock_page).fill("不要了的一段")
+    _recent_view(mock_page, memo=False)
     refresh.click()
     mock_page.locator("#memory-unsaved-switch-discard").click()
     expect(mock_page.locator(f"{RECENT_NOTE} .recent-note-text").first).to_have_text("主要的一段。")
@@ -15818,6 +15955,7 @@ def test_recent_sync_notice_waits_for_an_open_input_box(mock_page: Page, running
         if count == 7:
             box = _edit_memo(mock_page)
         else:
+            _recent_view(mock_page, memo=False)
             lines.nth(1).locator(".chat-bubble").dblclick()
         expect(box).to_be_focused()
         held.pop().fallback()
@@ -16254,6 +16392,7 @@ def test_history_goes_to_the_day_asked_for_last(mock_page: Page, running_server:
 @pytest.mark.frontend
 def test_history_goes_on_with_what_is_under_way(mock_page: Page, running_server: str, seed_memory_file: Path):
     """Pressing the tab one is on changes nothing; leaving it and coming back asks for everything that was cut off."""
+    _use_classic_layout(mock_page)
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     rows = _history_days(("2026-06-30", 45), *[(f"2026-08-{day:02d}", 60) for day in range(1, 11)], ("2026-12-09", 12))
     server = _serve_history(mock_page, {"测试猫娘": rows})
