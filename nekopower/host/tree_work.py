@@ -1704,7 +1704,8 @@ class TreeWork:
             # After what it reported done and was not told, as more was to be said to it then: kept by the host, or
             # told with the end of the run (``EndedEvent``).
             told = after(
-                session.reported, str(event.get("text") or ""), artifacts=event.get("artifacts") or (), delivery=event.get("delivery")
+                session.reported, str(event.get("text") or ""), artifacts=event.get("artifacts") or (), delivery=event.get("delivery"),
+                create_pr=event.get("create_pr") is True,
             )
             last_words, handed_over = told["text"], tuple(told["artifacts"])
             done = _Done(
@@ -1714,7 +1715,7 @@ class TreeWork:
                 sent=session.sent,
                 artifacts=handed_over or (() if last_words else done.artifacts),
                 # Keep the requested destination, but bind automatic publication to a fresh ready report.
-                pr_repository=done.pr_repository,
+                pr_repository=done.pr_repository or (session.pr_repository if told["create_pr"] else ""),
             )
             session.reported = None
             self._replace_done(session.commission_id, done)

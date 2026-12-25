@@ -444,9 +444,12 @@ class _Builder:
     def _on_redirected(self, row: Row, payload: Mapping[str, Any]) -> None:
         self.redirects.append(row)
 
-    def _answered_one(self) -> dict[str, Any] | None:
-        """The question an answer that comes now is the answer to: the one asked, or the one just left."""
+    def _answered_one(self, question_id: str = "") -> dict[str, Any] | None:
+        """The question an answer that comes now is the answer to: the one asked, or the one just left; where the answer names another, that one."""
         ask = self.open_ask or self.answering
+        if question_id and (ask is None or ask["question_id"] not in ("", question_id)):
+            # One asked before, whose answer is put on record late: what is asked now waits on.
+            return next((each for each in self.entries if each["type"] == "ask" and each["question_id"] == question_id), None)
         self.open_ask = self.answering = None
         return ask
 
@@ -454,19 +457,15 @@ class _Builder:
         # What the user said, where the row keeps it apart from what its runtime was given (an answer
         # taken up after its session closed is given as the runtime reads answers).
         said = str(payload.get("said") or payload.get("text") or "")
-        ask = self._answered_one()
+        ask = self._answered_one(str(payload.get("_question") or ""))
         if ask is not None:
-            ask["state"] = "answered"
-            ask["answer"] = said
             self.answers[f"{self.facts.id}:{row.seq}"] = ask
-            _bump(ask, row.rowid)
-            return
-        asked = payload.get("_question")
-        shown = next((each for each in self.entries if asked and each["type"] == "ask" and each["question_id"] == asked), None)
-        if shown is not None:
-            # Shown with its question already, as the tool that asked was given it (``tool_answered``): it was not
-            # told after all, and is told the session as the user's words.
-            self.answers[f"{self.facts.id}:{row.seq}"] = shown
+            # (Else shown with its question already, as the tool that asked was given it (``tool_answered``): it was
+            # not told after all, and is told the session as the user's words.)
+            if ask.get("answer") is None:
+                ask["state"] = "answered"
+                ask["answer"] = said
+                _bump(ask, row.rowid)
             return
         if payload.get("asked_by_tool") is True:
             # What a copy was answered, put on record to go back with the commission: the question

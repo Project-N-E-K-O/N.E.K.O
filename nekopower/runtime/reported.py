@@ -51,13 +51,22 @@ def together(before: dict[str, Any] | None, now: dict[str, Any]) -> dict[str, An
     }
 
 
-def after(before: dict[str, Any] | None, text: str, *, artifacts: Iterable[str] = (), delivery: str | None = None) -> dict[str, Any]:
-    """Return what is told of work that ends with ``text`` and no report, after what was reported done before that: ``text``, ``artifacts``, ``delivery``."""
+def after(
+    before: dict[str, Any] | None, text: str, *, artifacts: Iterable[str] = (), delivery: str | None = None, create_pr: bool = False
+) -> dict[str, Any]:
+    """Return what is told of work that ends with ``text`` and no report, after what was reported done before that: ``text``, ``artifacts``, ``delivery``, ``create_pr``.
+
+    ``create_pr``: that a pull request was wanted then, and nothing said
+    otherwise since, as another report would. It is not opened by that, the
+    user having allowed it for what was done then; but nor is the work
+    landed some other way, which nobody chose.
+    """
     if before is None:
-        return {"text": text, "artifacts": list(artifacts), "delivery": delivery}
+        return {"text": text, "artifacts": list(artifacts), "delivery": delivery, "create_pr": create_pr}
     done = "\n".join(part for part in (before.get("summary"), before.get("details")) if part)
     return {
         "text": "\n\n".join(part for part in (done, text.strip()) if part),
         "artifacts": list(dict.fromkeys([*(before.get("artifacts") or ()), *artifacts])),
         "delivery": delivery or before.get("delivery"),
+        "create_pr": create_pr or before.get("create_pr") is True,
     }

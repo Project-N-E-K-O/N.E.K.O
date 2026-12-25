@@ -132,7 +132,9 @@ class UntoldMixin:
                 return None
             seq = self._event(conn, commission_id, *noted) if noted is not None else None
             conn.execute(
-                "UPDATE to_tell SET text = ?, more = ?, event_seq = ? WHERE id = ?", (text, _dump(more or {}), seq, place["id"])
+                # (Its place is that of the question; when it was said is now.)
+                "UPDATE to_tell SET text = ?, more = ?, event_seq = ?, created_at = ? WHERE id = ?",
+                (text, _dump(more or {}), seq, self._clock(), place["id"]),
             )
             return _to_tell_row(conn.execute("SELECT * FROM to_tell WHERE id = ?", (place["id"],)).fetchone())
 
@@ -176,7 +178,7 @@ class UntoldMixin:
         session it was in had not taken, in the order it was said. With
         ``taken_too``, also what the user and others said there and that one
         took: it goes back from a copy to the session that was made of, which
-        heard none of it. (Not what a task agent of its handed back and the
+        heard none of it. (Not what that session itself took before there was a copy. Nor what a task agent of its handed back and the
         copy took: that is in what the copy found.) Each is a row of its
         own: what is said is known by its row, and so by whom it was
         taken (``again_of`` names the one it says again).
@@ -193,11 +195,11 @@ class UntoldMixin:
             if noted is not None:
                 self._event(conn, commission_id, *noted)
             self._write(conn, commission_id, {"session_id": session_id, **values})
-            also = "OR (state IN ('taken', 'acted') AND kind IN ('said', 'answer', 'redirect', 'note'))" if taken_too else ""
+            also = "OR (state IN ('taken', 'acted') AND session_id = ? AND kind IN ('said', 'answer', 'redirect', 'note'))" if taken_too else ""
             said = conn.execute(
                 f"SELECT * FROM to_tell WHERE commission_id = ? AND COALESCE(text, '') != '' AND (state = 'waiting' {also}) "
                 "AND id NOT IN (SELECT again_of FROM to_tell WHERE commission_id = ? AND again_of IS NOT NULL) ORDER BY id",
-                (commission_id, commission_id),
+                (commission_id, *((out_of,) if taken_too else ()), commission_id),
             ).fetchall()
             self._settle_to_tell(
                 conn, "commission_id = ?", (commission_id,), state="void", reason="said to another session", now=self._clock(),
@@ -206,7 +208,7 @@ class UntoldMixin:
             for row in map(_to_tell_row, said):
                 moved.append(self._to_tell(
                     conn, commission_id, row.kind, row.text, tainted=row.tainted, more=row.more, question_id=row.question_id,
-                    again_of=row.id, event_seq=row.event_seq, refused=row.refused,
+                    again_of=row.id, event_seq=row.event_seq, refused=row.refused, created_at=row.created_at,
                 ))
             return moved
 

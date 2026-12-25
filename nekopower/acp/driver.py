@@ -244,7 +244,8 @@ def _untold(report: Any) -> dict[str, Any] | None:
         return None
     texts = {key: report[key] for key in ("summary", "details", "delivery") if isinstance(report.get(key), str)}
     artifacts = [item for item in _listed(report.get("artifacts")) if isinstance(item, str)]
-    return {**texts, **({"artifacts": artifacts} if artifacts else {})} or None
+    wants_pr = {"create_pr": True} if report.get("create_pr") is True else {}
+    return {**texts, **({"artifacts": artifacts} if artifacts else {}), **wants_pr} or None
 
 
 # How many turns that go wrong a late result is sent whole with (``_to_send_again``).

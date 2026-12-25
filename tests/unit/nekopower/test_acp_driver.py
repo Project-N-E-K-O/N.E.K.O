@@ -1092,6 +1092,12 @@ async def test_a_pull_request_is_opened_only_if_what_was_added_leaves_it_wanted(
     assert [event["create_pr"] for event in driver.events.of("report")] == [False, again]
 
 
+async def test_that_a_pull_request_was_asked_for_is_told_with_the_end_where_nothing_is_reported_after(tmp_path: Path, agent) -> None:
+    driver = agent(HostCallbacks(report=_reporting()[1]))
+    await _reported_with_more_waiting(tmp_path, driver, {"status": "ready", "summary": "drew it", "create_pr": True}, "make it blue")
+    assert (await driver.events.wait_ended("s1", 20)).get("create_pr") is True
+
+
 _DREW = "drew it\non paper"
 
 

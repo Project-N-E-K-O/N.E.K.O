@@ -1219,7 +1219,7 @@ class RuntimeEventsMixin:
     @staticmethod
     def _reported_too_soon(session: _Session, event: dict[str, Any]) -> None:
         """Keep what a session reported done though more is to be said to it, for how it ends: the user is told once, of all of it."""
-        report = {name: event.get(name) for name in ("status", "summary", "details", "delivery", "artifacts")}
+        report = {name: event.get(name) for name in ("status", "summary", "details", "delivery", "artifacts", "create_pr")}
         session.reported = together(session.reported, report)
 
     async def _takes_its_question_back(self, session: _Session, status: str) -> None:
@@ -1649,7 +1649,8 @@ class RuntimeEventsMixin:
                 # The run ended without a closing report: its last words are the result, after what it reported
                 # done before that was not told.
                 told = after(
-                    session.reported, str(event.get("text") or ""), artifacts=event.get("artifacts") or (), delivery=event.get("delivery")
+                    session.reported, str(event.get("text") or ""), artifacts=event.get("artifacts") or (), delivery=event.get("delivery"),
+                    create_pr=event.get("create_pr") is True,
                 )
                 text, artifacts, delivery = told["text"], told["artifacts"], told["delivery"]
 
@@ -1660,7 +1661,7 @@ class RuntimeEventsMixin:
 
                 if not went_on() and await self._lands_first(
                     session, text=text, reason="the run completed", run_over=True, artifacts=artifacts,
-                    delivery=delivery,
+                    delivery=delivery, pr_repository=session.pr_repository if told["create_pr"] else "",
                 ):
                     # Worked on in a git worktree: done once what it changed is landed.
                     session.idle, session.reported = True, None
@@ -2618,45 +2619,74 @@ class RuntimeEventsMixin:
                 await _format_child_body(words.CHILD_RESULT_NOTHING),
                 nonce,
             )
-        while True:
-            try:
-                # Asked again a few times where it cannot be read this moment.
-                stands = await self._looked(
-                    lambda: self._ledger.get(parent_id), what="for whether the parent of a task agent is over"
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - handed on as ever where it cannot be told
-                # Not known to be over: handed on. Held back, the result of one
-                # that is at work would be lost, which is worse than a turn of
-                # one that is over, which the close of its session cuts short.
-                stands = None
-            if stands is not None and stands.status in ENDED_STATUSES:
-                # Over (stopped, or its run ended done, failed or blocked): its
-                # session is about to be closed, if it is not yet, the task
-                # agents it started are stopped, and nothing waits for the
-                # result any more. Steered in, it would start a turn of a
-                # commission that is over. (Nothing is awaited from here to
-                # where it would be handed on.)
-                return
-            if parent_id in self._landing_ends:
-                # A landing is putting the parent down as done this moment: looked at again once
-                # that is written, as what the user says to it is (``tell``).
-                await self._landing_end_written(parent_id)
-                continue
-            break
-        # (Not of an answer: that is no result of the parent's.)
-        noted = await self._child_result_noted(commission, status, raw_text) if commission.source != "ask" else None
-        # On record with what the pages show of it, and said before the parent's next model request, so that a
-        # parent that waits for its task agents sees the result as soon as it looks; an idle parent is started
-        # by it, and one whose idle session was closed is taken up again. Child results are never human input.
-        # (Asked again where it cannot be written this moment: held back, the result of one that is at work would be lost.)
-        word = await self._looked(
-            lambda: self._put_down(parent_id, kind, message, noted=noted, tainted=child_tainted, more=more),
-            what="to put down what a task agent handed back",
-        )
+        async def put_down() -> Word | None:
+            while True:
+                try:
+                    # Asked again a few times where it cannot be read this moment.
+                    stands = await self._looked(
+                        lambda: self._ledger.get(parent_id), what="for whether the parent of a task agent is over"
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - handed on as ever where it cannot be told
+                    # Not known to be over: handed on. Held back, the result of one
+                    # that is at work would be lost, which is worse than a turn of
+                    # one that is over, which the close of its session cuts short.
+                    stands = None
+                if stands is not None and stands.status in ENDED_STATUSES:
+                    # Over (stopped, or its run ended done, failed or blocked): its
+                    # session is about to be closed, if it is not yet, the task
+                    # agents it started are stopped, and nothing waits for the
+                    # result any more. Steered in, it would start a turn of a
+                    # commission that is over. (Nothing is awaited from here to
+                    # where it would be handed on.)
+                    return None
+                if parent_id in self._landing_ends:
+                    # A landing is putting the parent down as done this moment: looked at again once
+                    # that is written, as what the user says to it is (``tell``).
+                    await self._landing_end_written(parent_id)
+                    continue
+                break
+            # (Not of an answer: that is no result of the parent's.)
+            noted = await self._child_result_noted(commission, status, raw_text) if commission.source != "ask" else None
+            # On record with what the pages show of it, and said before the parent's next model request, so that a
+            # parent that waits for its task agents sees the result as soon as it looks; an idle parent is started
+            # by it, and one whose idle session was closed is taken up again. Child results are never human input.
+            # (Asked again where it cannot be written this moment: held back, the result of one that is at work would be lost.)
+            return await self._looked(
+                lambda: self._put_down(parent_id, kind, message, noted=noted, tainted=child_tainted, more=more),
+                what="to put down what a task agent handed back",
+            )
+
+        try:
+            word = await put_down()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - nobody else comes by with it
+            logger.warning("what task agent %s handed back cannot be put down; it is tried again", commission.id, exc_info=True)
+            self._spawn(self._hand_on_at_last(parent_id, put_down))
+            return
         if word is not None:
             await self._say(parent_id, reason="its idle session was closed; a result takes it up again")
+
+    async def _hand_on_at_last(self, parent_id: str, put_down: Callable[[], Awaitable[Word | None]]) -> None:
+        """Put down for a commission what a task agent of its handed back, and say it, once the ledger can be written again."""
+        from nekopower.host.outbox import retry_delay
+
+        failures = 0
+        while not self._closed:
+            failures += 1
+            await asyncio.sleep(retry_delay(failures))
+            try:
+                word = await put_down()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - asked again
+                logger.warning("what was handed back to commission %s cannot be put down yet", parent_id, exc_info=True)
+                continue
+            if word is not None:
+                await self._say(parent_id, reason="its idle session was closed; a result takes it up again")
+            return
 
     async def _child_result_noted(self, child: Commission, status: str, text: str) -> tuple[str, dict[str, Any]] | None:
         """Return the event that shows, for the journal of the session of the one that started it, what a task agent handed back."""

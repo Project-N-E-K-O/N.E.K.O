@@ -201,6 +201,41 @@ async def test_a_commission_goes_to_another_session_with_what_that_one_is_to_be_
     assert [item.type for item in await ledger.events(commission.id)].count("moved") == 2
 
 
+async def test_a_session_is_not_told_again_what_it_took_before_there_was_a_copy(ledger):
+    """The commission went on in a copy, and comes back: of what was said to it, only the copy's part is new there. Twice, too."""
+    commission = await _commission(ledger)
+    main = commission.session_id
+    await ledger.transition(commission.id, "working")
+    before = await ledger.to_tell_add(commission.id, "said", "use blue")
+    await ledger.to_tell_settle({before.id: ("taken", "", main)})
+    heard = []
+    for copy, text in (("a-copy", "keep the logo"), ("another-copy", "mind the margins")):
+        await ledger.update(commission.id, session_id=copy)
+        there = await ledger.to_tell_add(commission.id, "said", text)
+        await ledger.to_tell_settle({there.id: ("taken", "", copy)})
+        moved = await ledger.to_tell_move(commission.id, main, f"found in {copy}", out_of=copy, taken_too=True)
+        heard.append([row.text for row in moved])
+        await ledger.to_tell_settle({row.id: ("taken", "", main) for row in moved})
+    assert heard == [["found in a-copy", "keep the logo"], ["found in another-copy", "mind the margins"]]
+
+
+async def test_when_the_user_said_something_is_when_they_did(ledger, monkeypatch):
+    """Not when they were asked, nor when it went to another session."""
+    now = [100.0]
+    monkeypatch.setattr(ledger, "_clock", lambda: now[0])
+    commission = await _commission(ledger)
+    await ledger.transition(commission.id, "working")
+    await ledger.transition(commission.id, "waiting_user", pending_question=json.dumps({"kind": "report", "question": "Which colour?", "id": "q1"}))
+    now[0] = 200.0
+    await ledger.to_tell_answer(commission.id, "q1", "blue")
+    now[0] = 300.0
+    await ledger.transition(commission.id, "working")
+    await ledger.to_tell_move(commission.id, "the-other", "it is about the shop", out_of=commission.session_id)
+    now[0] = 400.0
+    await ledger.transition(commission.id, "failed", reason="gone")
+    assert [(row.text, row.created_at) for row in await ledger.to_tell_unsaid(commission.id)] == [("blue", 200.0)]
+
+
 async def test_a_commission_that_is_over_or_was_moved_already_is_not_moved(ledger):
     commission = await _commission(ledger)
     await ledger.transition(commission.id, "working")

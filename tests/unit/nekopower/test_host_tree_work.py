@@ -1784,6 +1784,21 @@ async def test_a_later_run_of_what_is_being_landed_is_told_with_what_the_host_ke
     assert (done.text, done.artifacts, done.delivery, session.reported) == ("second\n\nand that too", ("b.png",), "passive", None)
 
 
+@pytest.mark.parametrize("kept_by", ["the-host", "its-driver"])
+async def test_a_pull_request_asked_for_in_a_report_that_was_kept_back_is_not_landed_some_other_way(hosts, tmp_path, kept_by: str):
+    from nekopower.host.tree_work import _Done
+
+    host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
+    manager, there = host.task_agents, "github.com/example/project"
+    manager._dones["c1"] = _Done(text="first", reason="", delivery=None, sent=1)
+    kept = {"status": "ready", "summary": "second", "create_pr": True} if kept_by == "the-host" else None
+    session = types.SimpleNamespace(commission_id="c1", sent=3, idle=False, reported=kept, pr_repository=there)
+    assert manager._run_over_in_tree(session, {"text": "and that too", **({} if kept else {"create_pr": True})})
+    done = manager._dones.pop("c1")
+    # Nor is it opened by that: the user allowed it for what was done then.
+    assert (done.pr_repository, done.pr_permit) == (there, None)
+
+
 async def test_pr_report_keeps_its_target_but_cannot_publish_work_from_a_later_run(hosts, tmp_path, monkeypatch):
     from nekopower.host.tree_work import REASON_FAILED, _Done
 

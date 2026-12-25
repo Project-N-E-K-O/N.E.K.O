@@ -885,8 +885,9 @@ class CallbacksMixin:
                 await self._ledger.to_tell_add(session_id, "answer", said, noted=("answered", noted), has_it=live.session_id)
             except Exception:  # noqa: BLE001 - the answer is the tool's all the same
                 logger.warning("noting what the user answered a copy failed", exc_info=True)
-                for _call, word in live.handed:
-                    word.only_here = True
+                for call_id, word in live.handed:
+                    if call_id == str(payload.get("tool_call_id") or ""):
+                        word.only_here = True
         return answers
 
     @staticmethod

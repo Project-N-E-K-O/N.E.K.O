@@ -184,6 +184,18 @@ def test_what_the_user_said_and_it_was_not_told_as_it_ended_is_marked_until_it_g
     ]
     made = normalize(_facts(), _rows(*given))
     assert [(ask["answer"], ask.get("unsaid")) for ask in _by_type(made, "ask")] == [("blue", True)] and said(made) == []
+    # So it is where the next was asked by then, which waits on for an answer of its own.
+    late = [
+        *given[:5], ("status", {"from": "working", "to": "waiting_user", "reason": "asks"}),
+        ("asked", {"question_id": "q2", "kind": "report", "summary": "Which font?"}),
+        ("answered", {"text": "blue", "resumed": True, "_question": "q1"}),
+    ]
+    for ends, stands, state in (("failed", {"_untold": [8]}, "withdrawn"), ("working", {}, "answered")):
+        made = normalize(_facts(), _rows(*late, ("status", {"from": "waiting_user", "to": ends, "reason": "so", **stands})))
+        assert [(ask.get("answer"), ask.get("unsaid"), ask["state"]) for ask in _by_type(made, "ask")] == [
+            ("blue", True if stands else None, "answered"), (None, None, state),
+        ]
+        assert said(made) == []
     # Done, nobody is told it any more.
     done = normalize(_facts(), _rows(*started, ("status", {"from": "working", "to": "done", "reason": "ok", "_untold": [2, 3]}), ("ended", {"reason": "completed"})))
     assert [unsaid for _text, unsaid, _rev in said(done)] == [True, True]

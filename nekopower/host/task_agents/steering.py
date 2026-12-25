@@ -1888,12 +1888,9 @@ class SteeringMixin:
         """Put on record that the user's answer is given, once."""
         if answer.noted:
             return
+        # (Two may come by with it at once: the ledger has it once, and neither takes it for written before it is.)
+        await self._ledger.to_tell_noted(answer.commission_id, answer.id, "answered", {"text": answer.text, **shown, "_question": answer.question_id})
         answer.noted = True
-        try:
-            await self._ledger.to_tell_noted(answer.commission_id, answer.id, "answered", {"text": answer.text, **shown, "_question": answer.question_id})
-        except BaseException:
-            answer.noted = False
-            raise
 
     async def _deliver_answer(self, session: _Session, answer: Word) -> None:
         """Give an idle session the answer to its ``waiting`` report as its next work."""

@@ -205,6 +205,8 @@ def test_whatever_is_to_be_said_comes_in_by_one_of_these():
     assert _calls("_put_down") == {
         ("_put_down", f"{agents}/steering.py", "tell"),
         ("_put_down", f"{agents}/runtime_events.py", "_tell_parent"),
+        # (Within that, by itself: it is done again later where it cannot be written.)
+        ("_put_down", f"{agents}/runtime_events.py", "put_down"),
         # What the host itself has to say of the worktree: nobody is told that it is passed on.
         ("_put_down", "nekopower/host/tree_work.py", "_say_to"),
         ("_put_down", "nekopower/host/tree_work.py", "_landed_at_the_users_word"),

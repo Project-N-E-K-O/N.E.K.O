@@ -391,6 +391,87 @@ async def test_what_it_reported_done_is_told_where_what_was_said_then_comes_to_n
     assert ends == [("failed", ["footer.png"])]
 
 
+@runtimes(BUILTIN, DSH, ACP)
+@pytest.mark.parametrize("again", [False, True], ids=["ends", "reports-again"])
+async def test_a_pull_request_it_asked_for_as_more_was_said_is_forgotten_only_by_another_report(world: World, again: bool) -> None:
+    """Landed with none asked for, its worktree would be merged, which nobody chose; and it is not opened by what was allowed before."""
+    agents, said, lands = world.host.task_agents, [], []
+    acts, land = agents._on_report, agents._lands_first
+
+    async def told_first(session: Any, event: dict[str, Any]) -> None:
+        if not said:
+            said.append(A)
+            session.pr_repository, session.pr_permit = "github.com/example/project", lambda: True
+            await add(world, session.commission_id, A)
+            event = {**event, "create_pr": True}
+        await acts(session, event)
+
+    async def landed(session: Any, **values: Any) -> bool:
+        lands.append((values.get("pr_repository", ""), values.get("pr_permit")))
+        return await land(session, **values)
+
+    world.monkeypatch.setattr(agents, "_on_report", told_first)
+    world.monkeypatch.setattr(agents, "_lands_first", landed)
+    world.script(Turn("reports", says=FIXED), Turn("reports", says=BLUE) if again else "works")
+    await world.status(await world.dispatch(), "done")
+    assert lands == [("" if again else "github.com/example/project", None)]
+
+
+@runtimes(BUILTIN)
+async def test_what_a_task_agent_handed_back_is_said_however_long_it_cannot_be_put_down(world: World) -> None:
+    """It hands it back once: nobody else comes by with it."""
+    agents, ledger, failed = world.host.task_agents, world.host.ledger, []
+    adds = ledger.to_tell_add
+
+    async def not_yet(of: str, kind: str, *args: Any, **more: Any) -> Any:
+        if kind == "child" and len(failed) < 5:
+            failed.append(1)
+            raise OSError("the disk is full")
+        return await adds(of, kind, *args, **more)
+
+    world.monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01,))
+    world.monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.01)
+    world.monkeypatch.setattr(ledger, "to_tell_add", not_yet)
+    world.script(held())
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    await hands_back(world, commission_id, FOUND)
+    await wait_until(lambda: agents._untold.of(commission_id), what="it being put down after all")
+    world.let_go()
+    await world.status(commission_id, "done")
+    as_said(world.heard(), FOUND)
+    assert len(failed) == 5
+
+
+@runtimes(BUILTIN)
+async def test_an_answer_is_put_on_record_by_the_next_where_the_first_that_came_by_could_not(world: World) -> None:
+    from nekopower.host.task_agents.untold import Word
+
+    agents, ledger = world.host.task_agents, world.host.ledger
+    notes, first, go_on = ledger.to_tell_noted, [], asyncio.Event()
+
+    async def fails_late(*args: Any) -> int:
+        if not first:
+            first.append(1)
+            await go_on.wait()
+            raise OSError("the disk is full")
+        return await notes(*args)
+
+    world.script("asks")
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "waiting_user")
+    row = await ledger.to_tell_answer(commission_id, (await ledger.get(commission_id)).question()["id"], A)
+    word = Word.of(row)
+    world.monkeypatch.setattr(ledger, "to_tell_noted", fails_late)
+    at_once = asyncio.ensure_future(agents._note_answered(word))
+    await wait_until(lambda: first, what="the first being at it")
+    await agents._note_answered(word)
+    go_on.set()
+    with pytest.raises(OSError):
+        await at_once
+    assert word.noted and [event.payload["text"] for event in await ledger.events(commission_id) if event.type == "answered"] == [A]
+
+
 @runtimes(BUILTIN)
 async def test_what_it_reported_done_is_told_where_it_may_use_no_more(world: World) -> None:
     agents = world.host.task_agents
@@ -621,10 +702,13 @@ async def test_an_answer_a_copy_was_given_goes_back_though_its_words_could_not_b
 
     commission_id, session = await _asked_with_a_tool(world, held())
     session.carries_on_for = "the-session"
+    # (One of another call, whose end is still to come, has nothing to do with it.)
+    other = SimpleNamespace(only_here=False, given_to=None)
+    session.handed.append(("another-call", other))
     world.monkeypatch.setattr(ledger, "to_tell_add", not_that)
     assert await world.host.answer(commission_id, A)
     await world.at_turn(2)
-    assert await _rows(world, commission_id, "kind", "state") == [("answer", "taken")]
+    assert await _rows(world, commission_id, "kind", "state") == [("answer", "taken")] and not other.only_here
     session.carries_on_for = None
 
 
