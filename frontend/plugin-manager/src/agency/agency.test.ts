@@ -565,6 +565,9 @@ it('what the user said to one that waits for its turn is there meanwhile', () =>
     expect(back.mock.calls).toEqual([[expect.objectContaining({ id: 'b1' })]])
     await set({ taking: true })
     expect(get(host, 'brief-queued')!.querySelector('button')!.disabled).toBe(true)
+    // Its session is at another one meanwhile, which it stands behind.
+    await set({ taking: false, row: { ...waits, commission: { ...waits.commission, id: 'another', status: 'working' } } })
+    expect(get(host, 'brief-queued')!.textContent).toBe('在排队放回输入框')
     // Said before it was at work last, its familiar may have it: it waits as well, and nothing is offered that the host would refuse.
     const { unheard: _heard, ...had } = word
     journal.put({ ...had, rev: 10 })
