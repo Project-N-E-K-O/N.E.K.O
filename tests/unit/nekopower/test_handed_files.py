@@ -319,6 +319,18 @@ async def test_the_same_file_from_two_places_is_had_from_the_one_that_is_there(d
     assert desk.shown == [desk.work.resolve()]
 
 
+async def test_of_two_places_the_one_it_was_handed_over_from_last_is_shown(desk):
+    for folder in (desk.outputs, desk.work):
+        (folder / "a.docx").write_bytes(DOCX)
+    for folder, became in ((desk.outputs, "blocked"), (desk.work, "blocked"), (desk.outputs, "done")):
+        await desk.report(str(folder / "a.docx"), became=became)
+        if became == "blocked":
+            await desk.host.ledger.transition(desk.at, "working")
+    [item] = [each["artifact_id"] for each in await desk.listed()]
+    await desk.client.post(f"/console/commissions/{desk.at}/artifacts/{item}/open-folder")
+    assert desk.shown == [desk.outputs.resolve()]
+
+
 async def test_a_picture_that_cannot_be_fetched_says_that_it_is_gone(desk):
     (desk.outputs / "map.png").write_bytes(picture())
     await desk.report("map.png")
