@@ -27,11 +27,14 @@ test('cancel leaves the URL and pending reload intact, confirmation notifies A b
         loadCurrentCharacterModel: async () => { events.push(window._modelManagerCharacterName); return true; },
     };
     vm.runInNewContext(section('window.previewWardrobeCharacter =', 'async function loadCurrentCharacterModel'), ctx);
+    window._modelManagerModelChangedSinceSave = true;
     assert.equal(await window.previewWardrobeCharacter('B'), false);
+    assert.equal(window._modelManagerModelChangedSinceSave,true);
     assert.deepEqual(events, []);
     assert.equal(window._modelManagerCharacterName, 'A');
     ctx.showConfirm = async () => true;
     await window.previewWardrobeCharacter('B');
+    assert.equal(window._modelManagerModelChangedSinceSave,false);
     assert.deepEqual(events, [['reload_model', 'A'], '?lanlan_name=B', 'B']);
 });
 
@@ -485,7 +488,7 @@ async function stageCollectionLink(extra = [], serverOnly = false) {
             if (serverOnly && !ctx.ownedGroup().keys.includes('original')) ctx.ownedGroup().keys.push('original');
         }, catalog(){}, ownedGroup:()=>ctx.groups.find(g=>g.card===ctx.target), view(){}, sync(){}};
     vm.runInNewContext('let pendingTransfer = null;' +
-        src.slice(src.indexOf('function writeGroups('),src.indexOf('function groupWriteFailed('))
+        src.slice(src.indexOf('class WardrobeConflictError'),src.indexOf('function groupWriteFailed('))
         + src.slice(src.indexOf('function persistGroups('),src.indexOf('function thumbnail('))
         + src.slice(src.indexOf('function commitChoice('),src.indexOf('function binding(name)'))
         + src.slice(src.indexOf('function mergeKeys('),src.indexOf('window.wardrobePreferredOption ='))
@@ -522,13 +525,30 @@ test('an explicitly added skin is saved with the pending collection after confir
     assert.equal(data.get('A'), '[]');
 });
 
+test('saving outside the staged group fails without discarding the transfer', async () => {
+    const {ctx, data, group, prior} = await stageCollectionLink([{name:'other',keys:['spare']}]);
+    const result = {};
+    ctx.activeGroup = ctx.groups.find(g=>g.name==='other');
+    ctx.selected = 'spare';
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),false);
+    assert.ok(!result.conflict);
+    assert.equal(data.get('B'),prior);
+    assert.deepEqual(JSON.parse(data.get('A')),[group]);
+    ctx.activeGroup = ctx.ownedGroup();
+    ctx.selected = 'skin';
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.equal(data.get('A'),'[]');
+});
+
 test('a destination conflict keeps added skins for retry without overwriting unrelated edits', async () => {
     const { ctx, data, group } = await stageCollectionLink();
     ctx.selected = 'added';
     ctx.commitChoice({key:'added'}, {owner:'B', family:'live2d', mode:'skin', group:ctx.ownedGroup()});
     const other = JSON.stringify([{name:'B',card:'B',keys:['original','other']}]);
     data.set('B',other);
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    const snapshot = {};
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',snapshot),false);
+    assert.equal(snapshot.conflict,true);
     assert.equal(data.get('B'),other);
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
     assert.ok(ctx.ownedGroup().keys.includes('added'));
@@ -629,7 +649,9 @@ test('destination overwritten after publication leaves the source available for 
     const write = ctx.localStorage.setItem;
     const other = JSON.stringify([{name:'B',card:'B',keys:['external']}]);
     ctx.localStorage.setItem = (key,value) => write(key,key==='B' ? other : value);
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    const beforeCleanup = {};
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',beforeCleanup),false);
+    assert.equal(beforeCleanup.conflict,true);
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
     assert.equal(data.get('B'),other);
     ctx.localStorage.setItem = write;
@@ -644,13 +666,17 @@ test('losing the destination during source cleanup restores the exact source and
     const before = JSON.stringify([group,other]);
     data.set('A',before);
     // First detect an unrelated source edit, then retry with its updated snapshot.
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    const sourceEdit = {};
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',sourceEdit),false);
+    assert.equal(sourceEdit.conflict,true);
     const write = ctx.localStorage.setItem;
     ctx.localStorage.setItem = (key,value) => {
         if (key === 'A') write('B','[]');
         write(key,value);
     };
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    const afterCleanup = {};
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',afterCleanup),false);
+    assert.equal(afterCleanup.conflict,true);
     assert.equal(data.get('A'),before);
     assert.equal(data.get('B'),'[]');
     ctx.localStorage.setItem = write;
@@ -775,7 +801,9 @@ for (const intervening of [false,true]) {
             }
             data.set(key,value);
         };
-        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+        const result = {};
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),false);
+        assert.equal(result.conflict,false);
         assert.deepEqual(JSON.parse(data.get('A')), [group]);
         assert.equal(data.get('B'),intervening ? '[]' : prior);
     });
@@ -825,6 +853,7 @@ test('MMD save sends only local controls despite a different card in shared stor
     const collected = {lighting:{ambientIntensity:1},rendering:{exposure:1.2}};
     let sent;
     const ctx = {characterName:'B',saveMmdSettings:true,settingsSkipped:false,_mmdSettingsLoadPromise:null,
+        isCurrentPreview:()=>true,retryMmdSettingsForSave:async()=>{},
         collectMmdSettings:()=>collected,captureMmdLightingSnapshot:()=>({}),submittedSettings:{},
         localStorage:{getItem:()=>JSON.stringify({physics:{enabled:false},rendering:{pixelRatio:2}})},
         RequestHelper:{fetchJson:async (url,options)=>{sent=JSON.parse(options.body);return {success:true};}}};
@@ -853,6 +882,7 @@ test('ordinary MMD loads cannot import another window’s settings through the s
     assert.equal(slider.value,3);
     const writes = [];
     const ctx = {characterName:'A',saveMmdSettings:true,settingsSkipped:false,_mmdSettingsLoadPromise:null,
+        isCurrentPreview:()=>true,retryMmdSettingsForSave:controls.retryMmdSettingsForSave,
         collectMmdSettings:controls.collectMmdSettings, captureMmdLightingSnapshot:()=>({}), submittedSettings:{},
         console:{warn(){}},RequestHelper:{fetchJson:async(url,opt)=>{writes.push(JSON.parse(opt.body));return {success:true};}}};
     const save = ()=>vm.runInNewContext('(async()=>{' +
@@ -860,7 +890,6 @@ test('ordinary MMD loads cannot import another window’s settings through the s
     assert.equal(await save(),false);
     assert.equal(writes.length,0);
     offline = false;
-    assert.equal(await controls.loadMmdSettingsFromServer(),true);
     assert.equal(await save(),true);
     assert.equal(writes[0].lighting.ambientIntensity,2);
     name = 'B';
@@ -869,6 +898,114 @@ test('ordinary MMD loads cannot import another window’s settings through the s
     assert.equal(await controls.loadMmdSettingsFromServer(),false);
     assert.equal(slider.value,3);
     assert.throws(()=>controls.collectMmdSettings(name));
+    assert.throws(()=>controls.collectMmdSettings('A'));
+});
+
+test('MMD Save retries only its failed load and keeps edits across failures and in-flight changes', async () => {
+    const {createModelManagerLightingMmdControls} = require('../../static/js/model_manager/lighting-mmd-controls.js');
+    let name = 'A', online = false, duringFetch, reset, reads = 0;
+    const slider = {addEventListener(){}}, color = {addEventListener(){}}, outline = {addEventListener(){}};
+    const applied = [], writes = [];
+    const controls = createModelManagerLightingMmdControls({
+        window:{mmdManager:{applySettings:s=>applied.push(s)}},
+        document:{getElementById:id=>id==='mmd-reset-lighting' ? {addEventListener:(_,fn)=>{reset=fn;}} : null},
+        mmdAmbientIntensitySlider:slider,mmdAmbientColorPicker:color,mmdOutlineToggle:outline,
+        getCharacterName:async()=>name,localStorage:{getItem:()=>'{}',setItem(){}},setTimeout(){},
+        requestHelper:{async fetchJson(url){
+            reads++;
+            assert.equal(url,'/api/characters/catgirl/'+name+'/mmd_settings');
+            if (!online) return {success:false};
+            duringFetch?.();
+            return {success:true,settings:{lighting:{ambientIntensity:2,ambientColor:'#111111'},rendering:{outline:true}}};
+        }}
+    });
+    controls.setupMmdControlBindings();
+    const ctx = {characterName:'A',saveMmdSettings:true,settingsSkipped:false,_mmdSettingsLoadPromise:null,
+        isCurrentPreview:()=>true,retryMmdSettingsForSave:controls.retryMmdSettingsForSave,
+        collectMmdSettings:controls.collectMmdSettings,captureMmdLightingSnapshot:()=>({}),submittedSettings:{},
+        console:{warn(){}},RequestHelper:{fetchJson:async(url,opt)=>{writes.push(JSON.parse(opt.body));return {success:true};}}};
+    const save = ()=>vm.runInNewContext('(async()=>{' +
+        section('let mmdSettingsResult = null;', 'const modelDisplayName =')+'return mmdSettingsResult?.success;})()',ctx);
+    assert.equal(await controls.loadMmdSettingsFromServer(),false);
+    slider.value = '4';
+    assert.equal(await save(),false);
+    assert.equal(slider.value,'4');
+    online = true;
+    duringFetch = ()=>{outline.checked=false;};
+    assert.equal(await save(),true);
+    assert.equal(writes[0].lighting.ambientIntensity,4);
+    assert.equal(writes[0].lighting.ambientColor,'#111111');
+    assert.equal(writes[0].rendering.outline,false);
+    assert.deepEqual(applied[0],writes[0]);
+    assert.equal(await save(),true);
+    assert.equal(reads,3);
+
+    online = false;
+    assert.equal(await controls.loadMmdSettingsFromServer(),false);
+    online = true;
+    ctx.characterName = 'B';
+    assert.equal(await save(),false);
+    assert.equal(reads,4);
+    ctx.characterName = 'A';
+    let current = true;
+    ctx.isCurrentPreview = ()=>current;
+    duringFetch = ()=>{current=false;};
+    assert.equal(await save(),undefined);
+    assert.equal(writes.length,2);
+    assert.equal(applied.length,1);
+    assert.equal(color.value,'#aaaaaa');
+    current = true;
+    ctx.settingsSkipped = false;
+    duringFetch = null;
+    reset();
+    assert.equal(await save(),true);
+    assert.equal(writes[2].lighting.ambientIntensity,3);
+    assert.equal(writes[2].lighting.ambientColor,'#aaaaaa');
+
+    online = false;
+    assert.equal(await controls.loadMmdSettingsFromServer({restoreFor:'A'}),false);
+    online = true;
+    assert.equal(await save(),false);
+    assert.equal(writes.length,3);
+});
+
+test('ordinary MMD requests are scoped to a card, ignore stale responses and tolerate cache quota errors', async () => {
+    const {createModelManagerLightingMmdControls} = require('../../static/js/model_manager/lighting-mmd-controls.js');
+    const slider = {value:0}, timers = [], requests = [], writes = [], applied = [];
+    let release, stale = false;
+    const controls = createModelManagerLightingMmdControls({
+        window:{mmdManager:{applySettings:s=>applied.push(s)}},document:{getElementById:()=>null},
+        mmdAmbientIntensitySlider:slider, setTimeout:fn=>timers.push(fn),
+        localStorage:{setItem(k,v){writes.push(JSON.parse(v));throw new Error('quota');}},
+        requestHelper:{async fetchJson(url){
+            requests.push(url);
+            if (url.includes('/A/')) await new Promise(resolve=>{release=resolve;});
+            return {success:true,settings:{lighting:{ambientIntensity:url.includes('/A/') ? 8 : 2},rendering:{}}};
+        }}
+    });
+    const load = controls.loadMmdSettingsFromServer;
+    const first = load({ordinaryFor:'A'});
+    assert.equal(load({ordinaryFor:'A'}),first);
+    const second = load({ordinaryFor:'B',isSuperseded:()=>stale});
+    assert.notEqual(first,second);
+    release();
+    assert.equal(await first,false);
+    assert.equal(await second,true);
+    assert.deepEqual(requests,['/api/characters/catgirl/A/mmd_settings','/api/characters/catgirl/B/mmd_settings']);
+    assert.equal(writes.length,1);
+    assert.equal(writes[0].lighting.ambientIntensity,2);
+    assert.equal(controls.collectMmdSettings('B').lighting.ambientIntensity,2);
+    assert.throws(()=>controls.collectMmdSettings('A'));
+    stale = true;
+    timers.forEach(fn=>fn());
+    assert.equal(applied.length,0);
+    stale = false;
+    const pending = load({ordinaryFor:'A',isSuperseded:()=>stale});
+    stale = true;
+    release();
+    assert.equal(await pending,false);
+    assert.equal(slider.value,2);
+    assert.equal(writes.length,1);
     assert.throws(()=>controls.collectMmdSettings('A'));
 });
 

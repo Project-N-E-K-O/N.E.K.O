@@ -227,6 +227,8 @@
         function setupMmdControlBindings() {
             doc.getElementById('mmd-reset-lighting')?.addEventListener('click', () => {
                 loadMmdSettingsToUI(defaultMmdControls);
+                // Reset explicitly chooses every default, even when already displayed.
+                if (failedMmdLoad) failedMmdLoad.baseline = null;
                 applyMmdSettings();
                 win.hasUnsavedChanges = true;
             });
@@ -297,6 +299,8 @@
         // Save only controls populated for this window's card. The shared cache
         // may have been updated by another character, including during a load.
         let loadedMmdOwner = null;
+        let failedMmdLoad = null;
+        let activeMmdRequest = null;
         function collectMmdSettings(characterName) {
             if (characterName && loadedMmdOwner !== characterName) {
                 throw new Error('MMD settings have not loaded for this character');
@@ -394,6 +398,35 @@
             }
         }
 
+        // Retry only ordinary loads that displayed defaults. Failed cross-card
+        // restores still require the full model and physics reload.
+        async function retryMmdSettingsForSave(characterName, isCurrentPreview) {
+            const failure = failedMmdLoad;
+            if (!failure || failure.characterName !== characterName || failure.stale()) return;
+            const result = await fetchMmdSettings(characterName);
+            if (failure !== failedMmdLoad || failure.stale() || !isCurrentPreview()) return;
+            if (!result?.settings.lighting || !result.settings.rendering) return;
+
+            // Read after the request so edits made during the retry also win.
+            const local = collectMmdSettings();
+            const merged = {};
+            for (const section of ['lighting', 'rendering']) {
+                merged[section] = { ...defaultMmdControls[section], ...result.settings[section] };
+                for (const [key, value] of Object.entries(local[section])) {
+                    if (!failure.baseline || value !== failure.baseline[section][key]) {
+                        merged[section][key] = value;
+                    }
+                }
+            }
+            if (!loadMmdSettingsToUI(merged)) {
+                loadMmdSettingsToUI(local);
+                return;
+            }
+            applyMmdSettings();
+            loadedMmdOwner = characterName;
+            failedMmdLoad = null;
+        }
+
         async function fetchMmdSettings(characterName, expectedUid) {
             const result = await requestHelper.fetchJson(
                 `/api/characters/catgirl/${encodeURIComponent(characterName)}/mmd_settings`
@@ -407,25 +440,35 @@
          * 在切换到MMD模式时调用
          * @returns {Promise} 设置加载完成的 Promise
          */
-        function loadMmdSettingsFromServer({ restoreFor, isSuperseded = () => false, mmdSnapshot, expectedUid } = {}) {
+        function loadMmdSettingsFromServer({ ordinaryFor, restoreFor, isSuperseded = () => false, mmdSnapshot, expectedUid } = {}) {
+            if (isSuperseded()) return Promise.resolve(false);
             const existingPromise = getMmdSettingsLoadPromise();
-            if (existingPromise) {
-                // 普通加载可复用请求，角色恢复必须在旧请求结束后读取目标卡。
-                if (!restoreFor) return existingPromise;
-                return existingPromise.then(() => isSuperseded() ? false :
-                    loadMmdSettingsFromServer({ restoreFor, isSuperseded, mmdSnapshot, expectedUid }));
+            if (existingPromise && !restoreFor && activeMmdRequest && !activeMmdRequest.restoreFor &&
+                activeMmdRequest.ordinaryFor === ordinaryFor && !activeMmdRequest.isSuperseded()) {
+                return existingPromise;
             }
+            // Publish the new owner immediately. The old response and its delayed
+            // scene update must not apply while the next load waits its turn.
+            const request = { ordinaryFor, restoreFor, isSuperseded };
+            activeMmdRequest = request;
+            const stale = () => request !== activeMmdRequest || isSuperseded();
             loadedMmdOwner = null;
+            failedMmdLoad = null;
             const nextPromise = (async () => {
+                let characterName = restoreFor || ordinaryFor;
                 try {
+                    if (existingPromise) {
+                        await existingPromise;
+                        if (stale()) return false;
+                    }
                     // 优先使用 getCharacterName() 获取角色名，fallback 到 DOM
-                    let characterName = restoreFor || await getCharacterName();
+                    characterName ||= await getCharacterName();
                     if (!characterName) {
                         characterName = doc.getElementById('lanlan-name')?.textContent?.trim();
                     }
                     if (!characterName) return false;
                     const result = await fetchMmdSettings(characterName, expectedUid);
-                    if (isSuperseded() || !result) return false;
+                    if (stale() || !result) return false;
                     if (mmdSnapshot && (mmdSnapshot.characterName !== characterName || mmdSnapshot.uid !== result.uid ||
                         (mmdSnapshot.settings.physics?.enabled ?? true) !== (result.settings.physics?.enabled ?? true))) {
                         return false;
@@ -440,13 +483,18 @@
                     // applySettings can toggle the flag, but only loadModel creates the physics engine.
                     if (restoreFor && restored.physics?.enabled && !win.mmdManager?.currentModel?.physics) return false;
                     if (!loadMmdSettingsToUI(restored)) return false;
-                    storage.setItem('mmdSettings', JSON.stringify(restored));
+                    try {
+                        storage.setItem('mmdSettings', JSON.stringify(restored));
+                    } catch (error) {
+                        if (restoreFor) throw error;
+                        console.warn('[MMD Settings] Cannot cache settings', error);
+                    }
                     if (restoreFor) {
                         win.mmdManager?.applySettings?.(restored);
                     } else {
                         // Apply only if this card still owns the controls after scene initialization.
                         setTimer(() => {
-                            if (loadedMmdOwner === characterName) applyMmdSettings();
+                            if (!stale() && loadedMmdOwner === characterName) applyMmdSettings();
                         }, 500);
                     }
                     loadedMmdOwner = characterName;
@@ -455,11 +503,15 @@
                     console.warn('[MMD Settings] 加载角色设置失败:', e);
                     return false;
                 } finally {
-                    if (!restoreFor && !loadedMmdOwner && !isSuperseded()) {
-                        loadMmdSettingsToUI(defaultMmdControls);
+                    if (!restoreFor && !loadedMmdOwner && !stale()) {
+                        if (loadMmdSettingsToUI(defaultMmdControls) && characterName) {
+                            failedMmdLoad = { characterName, stale, baseline: collectMmdSettings() };
+                        }
                     }
                 }
-            })().finally(() => setMmdSettingsLoadPromise(null));
+            })().finally(() => {
+                if (request === activeMmdRequest) setMmdSettingsLoadPromise(null);
+            });
             setMmdSettingsLoadPromise(nextPromise);
             return nextPromise;
         }
@@ -594,6 +646,7 @@
             bindVrmLightingControls,
             setupMmdControlBindings,
             collectMmdSettings,
+            retryMmdSettingsForSave,
             applyMmdSettings,
             loadMmdSettingsToUI,
             fetchMmdSettings,

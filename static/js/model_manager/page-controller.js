@@ -560,6 +560,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const {
         setupMmdControlBindings,
         collectMmdSettings,
+        retryMmdSettingsForSave,
         fetchMmdSettings,
         loadMmdSettingsFromServer,
         applyLightingValues,
@@ -2206,6 +2207,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                         settingsSkipped = !isCurrentPreview();
                     }
                     if (!settingsSkipped) {
+                        await retryMmdSettingsForSave(characterName, isCurrentPreview);
+                        settingsSkipped = !isCurrentPreview();
+                    }
+                    if (!settingsSkipped) {
                         const collected = collectMmdSettings(characterName);
                         // The shared cache may belong to another card. Only submit this editor's controls.
                         Object.assign(submittedSettings, captureMmdLightingSnapshot());
@@ -3048,7 +3053,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                         console.error('恢复MMD待机动作失败:', error);
                     }
                     try {
-                        await loadMmdSettingsFromServer();
+                        const revision = characterRevision;
+                        const isSuperseded = () => revision !== characterRevision ||
+                            switchGeneration !== modelDisplaySwitchGeneration || options.isStale?.();
+                        const ordinaryFor = await getCharacterName();
+                        await loadMmdSettingsFromServer({ ordinaryFor, isSuperseded });
                     } catch (error) {
                         console.error('加载MMD服务器设置失败:', error);
                     }
@@ -9163,6 +9172,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     showStatus(t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
                     return false;
                 }
+                window._modelManagerModelChangedSinceSave = false;
                 window._savedModelSnapshot = captureSettingsSnapshot();
             } finally {
                 characterLoading = false;

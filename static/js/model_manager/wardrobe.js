@@ -195,10 +195,12 @@
         skinOptions = [];
         forms.replaceChildren();
     }
+    class WardrobeConflictError extends Error {}
+
     function writeGroups(snapshot, entries, deferMigration = false) {
         if (!snapshot || localStorage.getItem(snapshot.key) !== snapshot.raw ||
             (snapshot.migration && localStorage.getItem(snapshot.migration.key) !== snapshot.migration.raw)) {
-            throw new Error('Wardrobe changed in another window');
+            throw new WardrobeConflictError('Wardrobe changed in another window');
         }
         const raw = JSON.stringify(entries);
         localStorage.setItem(snapshot.key, raw);
@@ -822,16 +824,16 @@
     // the destination has been written with its original storage revision.
     window.commitWardrobeTransfer = (name, uid, result = {}) => {
         const transfer = pendingTransfer;
-        if (!transfer || transfer.destination !== groupSnapshot) return;
+        if (!transfer) return;
+        if (transfer.destination !== groupSnapshot) return false;
         // The saved skin may differ from the initial preview, but it must
         // belong to this transfer, not an existing skin of the destination.
         const choice = currentChoice();
         const owned = ownedGroup();
         if (transfer.name !== name || transfer.uid !== uid || transfer.type !== family()
             || groupSnapshot.key !== groupKey(name) || !owned || choice?.group !== owned) {
-            pendingTransfer = null;
-            loadGroups();
-            return;
+            // Keep the draft so returning to the staged group can finish the transfer.
+            return false;
         }
         try {
             if (!transfer.keys.includes(choice.key)) {
@@ -867,7 +869,7 @@
             const source = transfer.source;
             if (source && localStorage.getItem(source.key) !== source.raw) {
                 // On explicit retry, remove only the exact unmodified group.
-                if (!transfer.retry || groupKey(source.owner) !== source.key) throw new Error('Source wardrobe changed');
+                if (!transfer.retry || groupKey(source.owner) !== source.key) throw new WardrobeConflictError('Source wardrobe changed');
                 const latest = readGroups(source.owner, true);
                 const remaining = latest.entries.filter(g => JSON.stringify(g) !== source.group);
                 if (latest.raw === null || remaining.length !== latest.entries.length - 1) {
@@ -886,7 +888,7 @@
             // Recheck just before cleanup. A lost destination write must leave
             // the source intact and all pending keys available for retry.
             if (source && localStorage.getItem(dest.key) !== dest.raw) {
-                throw new Error('Destination changed before source cleanup');
+                throw new WardrobeConflictError('Destination changed before source cleanup');
             }
             // Keep the pre-cleanup revision for compensation and for safe retries.
             const cleaned = source && { ...source };
@@ -910,7 +912,7 @@
             if (cleaned) {
                 try {
                     if (localStorage.getItem(dest.key) !== dest.raw) {
-                        throw new Error('Destination changed during source cleanup');
+                        throw new WardrobeConflictError('Destination changed during source cleanup');
                     }
                 } catch (error) {
                     recordPublishedEdits(transfer);
@@ -940,8 +942,6 @@
             return false;
         }
     };
-
-    class WardrobeConflictError extends Error {}
 
     function snapshotGroupKeys() {
         return new Map(groups.map(group => [group, new Set(group.keys)]));
