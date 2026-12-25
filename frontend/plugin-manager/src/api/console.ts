@@ -1179,6 +1179,26 @@ export interface CommissionArtifactsView {
   items: CommissionArtifactItem[]
 }
 
+/** A piece of a paragraph that looks alike. */
+export interface HandedRun { text: string; bold?: boolean; italic?: boolean }
+/** One cell of a table: its text, or that with how it is written. */
+export type HandedCell = string | { text: string; number?: boolean; bold?: boolean; span?: number }
+export type HandedBlock =
+  | { type: 'heading' | 'item'; level: number; marker?: string; runs: HandedRun[] }
+  | { type: 'paragraph'; marker?: string; runs: HandedRun[] }
+  | { type: 'table'; rows: HandedCell[][] }
+export interface HandedSheet { name: string; rows: HandedCell[][]; truncated: boolean }
+/** What there is to see of a file that was handed over (`nekopower/host/handed_files.py`, `view_of`). A PDF and a picture are fetched as they are. */
+export type HandedFileView =
+  | { kind: 'pdf' }
+  | { kind: 'picture' }
+  | { kind: 'document'; blocks: HandedBlock[]; truncated: boolean }
+  | { kind: 'sheets'; sheets: HandedSheet[]; truncated: boolean }
+  | { kind: 'slides'; slides: { number: number; lines: string[] }[]; truncated: boolean }
+  | { kind: 'markdown'; text: string; truncated: boolean }
+  | { kind: 'text'; text: string; truncated: boolean }
+  | { kind: 'closed'; why: 'kind' | 'locked' | 'broken' | 'changed' | 'gone' }
+
 export const getCommissionDetail = (commissionId: string) =>
   get<CommissionDetail>(`/console/commissions/${encodeURIComponent(commissionId)}`)
 
@@ -1212,6 +1232,13 @@ export const getCommissionArtifacts = (commissionId: string) =>
 
 export const getCommissionArtifactContentUrl = (commissionId: string, artifactId: string) =>
   `${API_BASE_URL}/console/commissions/${encodeURIComponent(commissionId)}/artifacts/${encodeURIComponent(artifactId)}/content`
+
+export const getCommissionArtifactView = (commissionId: string, artifactId: string) =>
+  get<HandedFileView>(`/console/commissions/${encodeURIComponent(commissionId)}/artifacts/${encodeURIComponent(artifactId)}/view`)
+
+/** Shows the directory it lies in, on the machine the host runs on. */
+export const openCommissionArtifactFolder = (commissionId: string, artifactId: string) =>
+  send<{ success: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/artifacts/${encodeURIComponent(artifactId)}/open-folder`)
 
 // -- the model each kind of familiar is sent to ----------------------------------------
 

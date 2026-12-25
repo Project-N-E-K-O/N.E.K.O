@@ -319,6 +319,15 @@ async def test_the_same_file_from_two_places_is_had_from_the_one_that_is_there(d
     assert desk.shown == [desk.work.resolve()]
 
 
+async def test_a_picture_that_cannot_be_fetched_says_that_it_is_gone(desk):
+    (desk.outputs / "map.png").write_bytes(picture())
+    await desk.report("map.png")
+    [item] = [each["artifact_id"] for each in await desk.listed()]
+    assert (await desk.get(item, "view")).json() == {"success": True, "kind": "picture"}
+    (desk.outputs / "map.png").unlink()
+    assert (await desk.get(item, "view")).json() == {"success": True, "kind": "closed", "why": "gone"}
+
+
 async def test_nothing_is_had_by_an_id_it_never_had(desk):
     (desk.outputs / "one.docx").write_bytes(DOCX)
     await desk.report("one.docx")

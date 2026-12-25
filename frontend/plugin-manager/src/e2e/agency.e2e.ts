@@ -1448,6 +1448,57 @@ test('a picture that was handed over stands by itself, and opens beside the conv
   await expect(page.getByTestId('overview-back')).toBeFocused()
 })
 
+test('a file that was handed over opens beside the conversation, with all the height there is, and one after the other', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  const made = [{ id: 'f0', name: '搬家合同.pdf', mime: 'application/pdf', bytes: 1_250_000 }, { id: 'f1', name: '物品清单（按房间，标了易碎和大件，给搬家公司看的那一版）.docx', mime: DOCX, bytes: 86_400 }, { id: 'f2', name: '费用.csv', mime: 'text/csv', bytes: 900 }, { id: 'f3', name: '原图.zip', mime: 'application/zip', bytes: 9_000_000 }]
+  mock.state.files.set('f0', { kind: 'pdf' })
+  mock.state.files.set('f1', { kind: 'document', truncated: false, blocks: [{ type: 'heading', level: 1, runs: [{ text: '物品清单' }] }, ...Array.from({ length: 60 }, (_, at) => ({ type: 'paragraph', runs: [{ text: `第 ${at + 1} 箱` }] }))] })
+  mock.state.files.set('f2', { kind: 'sheets', truncated: false, sheets: [{ name: '', truncated: false, rows: [Array.from({ length: 30 }, (_, at) => `第 ${at + 1} 列`), [{ text: '1,280.00', number: true }]] }] })
+  mock.state.files.set('f3', { kind: 'closed', why: 'kind' })
+  write({ type: 'turn', id: 'c-f/1', turn: 'c-f/1', commission: 'c-f', ended_at: Date.now() / 1000, end: 'done', usage: { requests: 1, tokens: 9 } })
+  write({ type: 'report', id: 'c-f:3', turn: 'c-f/1', commission: 'c-f', status: 'done', text: '写好了', artifacts: made })
+  const tail = page.locator('.turn[data-turn="c-f/1"]').getByTestId('turn-made')
+  const panel = page.locator('.over__panel.is-file')
+  const name = panel.getByRole('heading', { level: 2 })
+  const sees = async (at: number) => {
+    await tail.getByRole('button').nth(at).click()
+    await expect(panel).toHaveCount(1)
+    await expect(name).toHaveText(made[at]!.name)
+    await expect(page.getByTestId('overview-back')).toBeFocused()
+  }
+
+  await sees(0)
+  // The viewer of the browser draws it: it is given nothing to read by itself.
+  await expect(panel.locator('iframe')).toHaveAttribute('src', /\/commissions\/c-f\/artifacts\/f0\/content#toolbar=0&navpanes=0&view=FitH$/)
+  const [frame, all] = [await panel.locator('iframe').boundingBox(), await panel.boundingBox()]
+  expect(frame!.height).toBeGreaterThan(all!.height - 80)
+
+  await sees(1)
+  // A long name gives way to what can be done; what is long scrolls under it, and nothing else does.
+  const folder = panel.getByTestId('file-folder')
+  await expect(folder).toBeInViewport({ ratio: 1 })
+  expect(await name.evaluate((title) => title.scrollWidth > title.clientWidth)).toBe(true)
+  const text = panel.locator('.fview__text')
+  await text.evaluate((box) => { box.scrollTop = box.scrollHeight })
+  await expect(panel.getByText('第 60 箱')).toBeInViewport()
+  await expect(name).toBeInViewport()
+  await folder.click()
+  await expect.poll(() => mock.state.folders).toEqual(['f1'])
+
+  await sees(2)
+  // A wide table goes on to the side within its place.
+  expect(await text.evaluate((box) => [box.scrollWidth > box.clientWidth, document.documentElement.scrollWidth <= innerWidth])).toEqual([true, true])
+  await sees(3)
+  await expect(panel.getByTestId('file-closed')).toBeVisible()
+  await panel.getByTestId('file-folder-here').click()
+  await expect.poll(() => mock.state.folders).toEqual(['f1', 'f3'])
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(page.getByTestId('overview')).not.toHaveAttribute('data-panel')
+})
+
 test('minimized, it has the shell bring it back when another window asks for it, and nobody else', async ({ page }) => {
   await page.addInitScript(() => {
     const back: number[] = []

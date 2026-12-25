@@ -1090,7 +1090,7 @@ const messages: PowerMessages = {
       artifacts: {
         empty: 'No se guardaron imágenes ni archivos en esta tarea.',
         missing: 'El archivo local ya no existe (puede haber caducado tras 30 días o haberse movido).',
-        nonPreviewable: 'La vista previa integrada no está disponible para este tipo ({mime}).',
+        nonPreviewable: 'Este archivo no se muestra aquí: ábrelo en la conversación, en la Agencia.',
       },
     },
   },

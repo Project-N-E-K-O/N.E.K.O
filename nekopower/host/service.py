@@ -2244,6 +2244,7 @@ class NekoPowerHost:
         "closed", "why": "gone" | "changed"}``.
         """
         from nekopower.host import handed_files
+        from nekopower.host.media_artifacts import aread_validated_media_artifact
 
         def look(entry: dict[str, Any]) -> dict[str, Any] | str:
             read = handed_files.read_handed_file(entry, allowed_roots=roots)
@@ -2253,6 +2254,10 @@ class NekoPowerHost:
         why = ""
         for entry in matched:
             if not handed_files.is_file_entry(entry):
+                # An image is asked for this way where it could not be fetched as one.
+                if await aread_validated_media_artifact(entry, allowed_roots=roots) is not None:
+                    return {"kind": "picture"}
+                why = why or "gone"
                 continue
             found = await asyncio.to_thread(look, entry)
             if not isinstance(found, str):

@@ -1090,7 +1090,7 @@ const messages: PowerMessages = {
       artifacts: {
         empty: '这条委托没有保存图片或媒体产物。',
         missing: '本地文件已不存在（可能已过 30 天保留期或被移动）。',
-        nonPreviewable: '该文件类型暂不支持内联预览（{mime}）。',
+        nonPreviewable: '这种文件不在这里显示，去事务所的对话里点开看。',
       },
     },
   },

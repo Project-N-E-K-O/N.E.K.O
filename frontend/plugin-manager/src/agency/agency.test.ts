@@ -711,7 +711,8 @@ describe('what a turn handed over', () => {
     expect(host.querySelector('img')!.getAttribute('alt')).toBe('动线.webp')
     expect(said.slice(2).map((each) => [...each.querySelectorAll('.made__text > span')].map((line) => line.textContent))).toEqual([['标志.svg', 'SVG · 2.0 KB'], ['搬家合同.pdf', 'PDF · 2.0 KB'], ['说明', '2.0 KB']])
     said[1]!.querySelector('button')!.click()
-    expect(look.mock.calls).toEqual([[{ commission: 'c 1', made, at: 'a1' }]])
+    said[3]!.querySelector('button')!.click()
+    expect(look.mock.calls).toEqual([[{ commission: 'c 1', made, at: 'a1', file: false }], [{ commission: 'c 1', made, at: 'a3', file: true }]])
   })
   it('opens larger beside the talk, and from there in a window of its own: that of the system on the desktop', async () => {
     const { host } = show(MadeList, { commission: 'c 1', made })

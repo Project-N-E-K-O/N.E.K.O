@@ -1090,7 +1090,7 @@ const messages: PowerMessages = {
       artifacts: {
         empty: '이 작업에 저장된 이미지나 결과물이 없어요.',
         missing: '로컬 파일이 더 이상 없어요(30일 보관 기간이 지났거나 이동되었을 수 있어요).',
-        nonPreviewable: '이 파일 형식은 인라인 미리 보기를 지원하지 않아요({mime}).',
+        nonPreviewable: '이 파일은 여기서 보이지 않아요. 사무소의 대화에서 열어 보세요.',
       },
     },
   },
