@@ -1336,6 +1336,7 @@ async def test_on_usage_fallback_uses_fallback_free_flag_for_both_request_and_to
 async def test_byok_primary_with_free_fallback_denies_fallback_when_quota_exhausted_and_recovers(tmp_path):
     """BYOK primary + free fallback must receive deny_fallback=True without killing the primary, then recover."""
     from nekopower.host.task_agents.types import _Session
+    from nekopower.host.task_agents.untold import Given
     from nekopower.runtime import protocol
     from nekopower.runtime.session import TaskAgentSession
     from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
@@ -1379,8 +1380,9 @@ async def test_byok_primary_with_free_fallback_denies_fallback_when_quota_exhaus
         assert closed_sids == []
 
         # Also merges deny_fallback=True when another verdict (such as graceful wind-up notice) is returned.
-        host.task_agents._graceful_wind_up["comm-byok-fb"] = (2, 0)
-        sess.wind_up_notice_num = -1
+        host.task_agents._graceful_wind_up["comm-byok-fb"] = 2
+        # (Sent, and withdrawn before it was taken.)
+        sess.wind_up_notice = Given(1)
         verdict_merged = await host.task_agents._cb_budget("sess-byok-fb", {})
         assert isinstance(verdict_merged, dict)
         assert verdict_merged.get("deny_fallback") is True
@@ -1505,6 +1507,7 @@ async def test_cb_budget_blocks_exhausted_free_session_before_graceful_wind_up_n
     """An exhausted free session must stop before graceful wind-up can grant an inline notice turn."""
     from config.prompts.prompts_nekopower import SUBAGENT_GRACEFUL_WIND_UP_NOTICE
     from nekopower.host.task_agents.types import _Session
+    from nekopower.host.task_agents.untold import Given
     from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
 
     quota_ok = {"value": False}
@@ -1529,16 +1532,16 @@ async def test_cb_budget_blocks_exhausted_free_session_before_graceful_wind_up_n
     host.task_agents._fail = spy_fail
     host.task_agents._close_session = spy_close
     try:
-        # 1) Exhausted free session with wind_up_notice_num == -1 is stopped immediately (no notice turn).
+        # 1) Exhausted free session whose wind-up notice was withdrawn is stopped immediately (no notice turn).
         sess_blocked = _Session(
             commission_id="comm-wu-blocked",
             session_id="sess-wu-blocked",
             free=True,
-            wind_up_notice_num=-1,
+            wind_up_notice=Given(1),
         )
         host.task_agents._sessions["comm-wu-blocked"] = sess_blocked
         host.task_agents._held_by["sess-wu-blocked"] = "comm-wu-blocked"
-        host.task_agents._graceful_wind_up["comm-wu-blocked"] = (2, 0)
+        host.task_agents._graceful_wind_up["comm-wu-blocked"] = 2
 
         verdict_blocked = await host.task_agents._cb_budget("sess-wu-blocked", {})
         assert verdict_blocked == {"stop": True}
@@ -1552,15 +1555,15 @@ async def test_cb_budget_blocks_exhausted_free_session_before_graceful_wind_up_n
             commission_id="comm-wu-ok",
             session_id="sess-wu-ok",
             free=True,
-            wind_up_notice_num=-1,
+            wind_up_notice=Given(1),
         )
         host.task_agents._sessions["comm-wu-ok"] = sess_ok
         host.task_agents._held_by["sess-wu-ok"] = "comm-wu-ok"
-        host.task_agents._graceful_wind_up["comm-wu-ok"] = (2, 0)
+        host.task_agents._graceful_wind_up["comm-wu-ok"] = 2
 
         verdict_ok = await host.task_agents._cb_budget("sess-wu-ok", {})
         assert verdict_ok == {"notice": SUBAGENT_GRACEFUL_WIND_UP_NOTICE}
-        assert host.task_agents._graceful_wind_up["comm-wu-ok"] == (1, 0)
+        assert host.task_agents._graceful_wind_up["comm-wu-ok"] == 1
     finally:
         await host.shutdown()
 
