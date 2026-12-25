@@ -1310,6 +1310,201 @@ test('what waits in the queue says so under itself, and goes back into the input
   await expect(scroller(page).getByText('把厨房再称一遍')).toHaveCount(1)
 })
 
+test('what nobody can say yet of a word that is wanted back is told, also once the page was left and come back to; it is in the input as soon as somebody can', async ({ page }) => {
+  await open(page)
+  queue('先称米和面')
+  const waits = page.getByTestId('brief-queued')
+  const bad = page.locator('.session__draft.is-bad')
+  // Taken back, and the answer to that is lost; and nobody can be asked.
+  await page.route('**/take-back', async (route) => {
+    await route.fetch()
+    await route.abort()
+  })
+  const record = /\/console\/commissions\/c-q(\/events)?(\?|$)/
+  await page.route(record, (route) => route.abort())
+  await waits.nth(1).getByRole('button').click()
+  await expect(bad).toBeVisible()
+  await expect(field(page)).toHaveValue('')
+  const other = page.locator('.rail [data-session]:not([data-session="s-xiaodi"])').first()
+  await other.click()
+  await expect(bad).toHaveCount(0)
+  await page.locator('[data-session="s-xiaodi"]').click()
+  await expect(bad).toBeVisible()
+  await page.unroute(record)
+  await expect(field(page)).toHaveValue('先称米和面')
+  await expect(bad).toHaveCount(0)
+  await expect(waits).toHaveCount(1)
+})
+
+/**
+ * A word that is wanted back may come into the input at any time. How that is then (`own`: what the user has in it), and what is done
+ * next: whatever that is, both are there whole, and what the user had no time to see is not sent.
+ */
+const [OWN, BACK, NEXT] = ['看书房', '先称米和面', '再称锅和碗']
+type Input = 'empty' | 'typed in' | 'gone on with in its midst' | 'partly selected' | 'having a word composed' | 'left alone' | 'loaded anew' | 'of another session'
+/** This one, or another one: always the same, wherever in the list it stands by now. */
+const rail = (page: Page, mine: boolean) => page.locator(`.rail [data-session="${mine ? 's-xiaodi' : mock.state.sessions.find((each) => each.id !== 's-xiaodi')!.id}"]`)
+/** Done once the word is back. `press`: at once, when the input has it. */
+const breath = (page: Page, press?: 'button' | 'Enter') => page.evaluate(([word, how]) => new Promise<void>((resolve) => {
+  const look = () => {
+    const input = document.querySelector<HTMLTextAreaElement>('[data-testid="composer-field"]')!
+    if (!(how ? input.value : sessionStorage.getItem('neko-agency-drafts') ?? '').includes(word!)) return void setTimeout(look, 5)
+    if (how === 'button') document.querySelector<HTMLElement>('[data-testid="composer-send"]')!.click()
+    if (how === 'Enter') input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    resolve()
+  }
+  look()
+}), [BACK, press] as const)
+async function comes(page: Page, input: Input) {
+  await open(page)
+  queue(BACK, NEXT)
+  await page.route('**/take-back', async (route) => {
+    await route.fetch()
+    await route.abort()
+  })
+  const record = /\/console\/commissions\/c-q(\/events)?(\?|$)/
+  await page.route(record, (route) => route.abort())
+  await page.getByTestId('brief-queued').nth(1).getByRole('button').click()
+  await expect(page.locator('.session__draft.is-bad')).toBeVisible()
+  const keys = await page.context().newCDPSession(page)
+  if (input === 'having a word composed') {
+    await field(page).pressSequentially('看')
+    await keys.send('Input.imeSetComposition', { text: '书房', selectionStart: 2, selectionEnd: 2 })
+  } else if (input === 'empty') await field(page).focus()
+  else await field(page).pressSequentially(OWN)
+  if (input === 'gone on with in its midst') await page.keyboard.press('ArrowLeft')
+  if (input === 'partly selected') await page.keyboard.press('Shift+ArrowLeft')
+  if (input === 'left alone') await field(page).blur()
+  if (input === 'of another session') {
+    await rail(page, false).click()
+    await expect(field(page)).toHaveValue('')
+  }
+  if (input === 'loaded anew') {
+    await page.reload()
+    await expect(field(page)).toHaveValue(OWN)
+    await expect.poll(() => [...mock.state.listeners].some((each) => each.sessions.includes('s-xiaodi'))).toBe(true)
+  }
+  await page.unroute(record)
+  return {
+    pick: () => keys.send('Input.insertText', { text: '书房' }),
+    /** Something happens, and it is looked up at once. Then, in the same breath: `press`, by what the page has of it. */
+    async back(press?: 'button' | 'Enter') {
+      const done = breath(page, press)
+      mock.push('removed', { session: 's-xiaodi' })
+      await done
+    },
+  }
+}
+const told = () => mock.state.calls.filter((call) => call.path.endsWith('/tell')).map((call) => call.body.text)
+/** Past the time in which nobody can have seen what just came. */
+const seen = (page: Page) => page.waitForTimeout(700)
+
+for (const [input, then] of [
+  ['empty', `${BACK}去`],
+  ['typed in', `看书房去\n${BACK}`],
+  ['gone on with in its midst', `看书去房\n${BACK}`],
+  ['partly selected', `看书去\n${BACK}`],
+  ['having a word composed', `看书房去\n${BACK}`],
+  ['left alone', `看书房\n${BACK}去`],
+  ['loaded anew', `看书房\n${BACK}去`],
+] as [Input, string][]) {
+  test(`a word comes back into the input, ${input}: what is written next goes where the user was, and all of it is there after they were elsewhere`, async ({ page }) => {
+    const { pick, back } = await comes(page, input)
+    await back()
+    if (input === 'having a word composed') await pick()
+    await field(page).focus()
+    await page.keyboard.type('去')
+    await expect(field(page)).toHaveValue(then)
+    await rail(page, false).click()
+    await expect(field(page)).toHaveValue('')
+    await rail(page, true).click()
+    await expect(field(page)).toHaveValue(then)
+  })
+}
+for (const [input, sent] of [
+  ['empty', []], ['typed in', ['看书房']], ['gone on with in its midst', ['看书房']], ['partly selected', ['看书房']], ['having a word composed', ['看书房']], ['left alone', ['看书房']], ['loaded anew', ['看书房']],
+] as [Input, string[]][]) {
+  for (const how of ['button', 'Enter'] as const) {
+    if (how === 'Enter' && input === 'left alone') continue
+    test(`a word comes back into the input, ${input}: sent in the same breath (${how}), it stays, and is whole; once it was there to be seen it goes`, async ({ page }) => {
+      const { pick, back } = await comes(page, input)
+      if (input === 'having a word composed') {
+        await back()
+        // Pressed, the button ends the word itself.
+        if (how === 'button') await page.getByTestId('composer-send').click()
+        else {
+          await pick()
+          await page.keyboard.press('Enter')
+        }
+      } else await back(how)
+      await expect.poll(told).toEqual(sent)
+      await expect(field(page)).toHaveValue(BACK)
+      await field(page).focus()
+      await page.keyboard.type('去')
+      await expect(field(page)).toHaveValue(`${BACK}去`)
+      await seen(page)
+      await page.keyboard.press('Enter')
+      await expect.poll(told).toEqual([...sent, `${BACK}去`])
+      await expect(field(page)).toHaveValue('')
+    })
+  }
+}
+for (const input of ['empty', 'typed in', 'gone on with in its midst', 'partly selected', 'having a word composed', 'left alone', 'loaded anew'] as Input[]) {
+  test(`a word comes back into the input, ${input}: and another after it, and what is there to be seen is sent whole`, async ({ page }) => {
+    const { back } = await comes(page, input)
+    await back()
+    await page.getByTestId('brief-queued').nth(1).getByRole('button').click()
+    const all = [input === 'empty' ? '' : '看书房', BACK, NEXT].filter(Boolean).join('\n')
+    await expect(field(page)).toHaveValue(all)
+    await expect(field(page)).toBeFocused()
+    await seen(page)
+    await page.keyboard.press('Enter')
+    await expect.poll(told).toEqual([all])
+  })
+}
+for (const wrote of [false, true]) {
+  test(`a word comes back into the input as soon as the host says so: ${wrote ? 'the user wrote on meanwhile, and what they send at once is that alone' : 'waited for, it can be sent at once'}`, async ({ page }) => {
+    await open(page)
+    queue(BACK)
+    let answer = () => {}
+    const slow = new Promise<void>((done) => { answer = done })
+    await page.route('**/take-back', async (route) => {
+      const response = await route.fetch()
+      await slow
+      await route.fulfill({ response })
+    })
+    await page.getByTestId('brief-queued').nth(1).getByRole('button').click()
+    if (wrote) await field(page).pressSequentially(OWN)
+    answer()
+    if (wrote) await breath(page, 'Enter')
+    else {
+      await expect(field(page)).toBeFocused()
+      await page.keyboard.press('Enter')
+    }
+    await expect.poll(told).toEqual([wrote ? OWN : BACK])
+    await expect(field(page)).toHaveValue(wrote ? BACK : '')
+  })
+}
+test('a word comes back into the input of another session: nothing of it is where the user writes, and it is there as they come back', async ({ page }) => {
+  const { back } = await comes(page, 'of another session')
+  await field(page).pressSequentially('去')
+  await back()
+  await page.keyboard.type('看')
+  await expect(field(page)).toHaveValue('去看')
+  await rail(page, true).click()
+  await expect(field(page)).toHaveValue(`看书房\n${BACK}`)
+  await rail(page, false).click()
+  await expect(field(page)).toHaveValue('去看')
+})
+test('a word comes back into the input, having a word composed: left in the midst of that, nothing of the two is lost', async ({ page }) => {
+  const { back } = await comes(page, 'having a word composed')
+  await back()
+  await rail(page, false).click()
+  await expect(field(page)).toHaveValue('')
+  await rail(page, true).click()
+  await expect(field(page)).toHaveValue(`看书房\n${BACK}`)
+})
+
 test('a double click takes back the one word it is on, and not what is under the pointer once that is gone', async ({ page }) => {
   await open(page)
   queue('先称米和面')

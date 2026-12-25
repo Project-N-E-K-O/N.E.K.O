@@ -340,8 +340,9 @@ describe('the input', () => {
     key(get(host, 'composer-field')!, 'Enter')
     expect(sent).toEqual([['排一下', 'start']])
   })
-  it('sends nothing by the Enter that picks a word, nor by Shift and Enter', () => {
+  it('sends nothing by the Enter that picks a word, nor by Shift and Enter, nor by one that is held down', () => {
     const { host, sent } = box()
+    key(get(host, 'composer-field')!, 'Enter', { repeat: true })
     key(get(host, 'composer-field')!, 'Enter', { isComposing: true })
     key(get(host, 'composer-field')!, 'Enter', { shiftKey: true })
     expect(sent).toEqual([])
