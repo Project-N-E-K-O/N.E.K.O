@@ -16227,6 +16227,35 @@ def test_recent_open_memo_resumes_after_line_edit_on_entering_orbit(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("key", ["Control+Enter", "Escape"])
+def test_recent_orbit_keeps_line_focus_when_a_memo_is_also_open(
+    mock_page: Page, running_server: str, seed_memory_file: Path, key: str,
+):
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
+    _use_classic_layout(mock_page)
+    _open_recent_talk(mock_page, running_server, seed_memory_file)
+    memo = _edit_memo(mock_page)
+    memo.fill("备忘录草稿")
+    bubble = mock_page.locator(RECENT_LINES).nth(2).locator(".chat-bubble")
+    original = bubble.inner_text()
+    bubble.dblclick()
+    line = mock_page.locator(".chat-bubble-inline-input")
+    line.fill("修改后的一句")
+
+    mock_page.evaluate("document.documentElement.removeAttribute('data-theme')")
+    expect(mock_page.locator(".recent-orbit-switch")).to_be_visible()
+    expect(line).to_be_focused()
+    mock_page.keyboard.press(key)
+    expect(bubble).to_be_focused()
+    expect(bubble).to_be_visible()
+    expect(bubble).to_have_text(original if key == "Escape" else "修改后的一句")
+    _unsaved(mock_page, 1 if key == "Escape" else 2)
+    _recent_view(mock_page, memo=True)
+    expect(memo).to_be_visible()
+    expect(memo).to_have_value("备忘录草稿")
+
+
+@pytest.mark.frontend
 def test_recent_memo_folds_into_one_row_in_a_narrow_window(mock_page: Page, running_server: str, seed_memory_file: Path):
     mock_page.set_viewport_size({"width": 720, "height": 440})
     _open_recent_talk(mock_page, running_server, seed_memory_file)

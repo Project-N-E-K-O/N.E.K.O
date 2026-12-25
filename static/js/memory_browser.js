@@ -5149,6 +5149,12 @@
         }
     }
 
+    // 只有旧布局需要预选切入圆盘时的页签。父面板隐藏也会让页签失去尺寸，因此只看自身的 display。
+    function syncClassicRecentView(targetId) {
+        const tabs = document.querySelector('.recent-orbit-switch');
+        if (tabs && getComputedStyle(tabs).display === 'none') selectRecentView(targetId);
+    }
+
     function beginMemoEdit(msg, part) {
         if (recentReloading) return;
         finishMemoEdit(true, false);
@@ -5168,10 +5174,7 @@
     function clearMemoEdit() {
         if (!recentMemoEdit) return;
         recentMemoEdit = null;
-        // 旧布局的备忘录只是临时选中；圆盘上结束编辑则留在用户正在看的页签。
-        const tabs = document.querySelector('.recent-orbit-switch');
-        // 切去其他面板也会让页签失去尺寸，只看页签自身的布局规则。
-        if (tabs && getComputedStyle(tabs).display === 'none') selectRecentView('memory-chat-edit');
+        syncClassicRecentView('memory-chat-edit');
     }
 
     // commit：true 是「改好了」（字已经写进去了），false 是「取消」，回到打开这一格之前的样子。
@@ -5622,8 +5625,8 @@
         const edit = recentEdit;
         if (!edit) return;
         recentEdit = null;
-        // 旧布局允许同时编辑聊天和备忘录，结束聊天编辑后仍要能回到草稿。
-        if (recentMemoEdit) selectRecentView('memory-recent-note');
+        // 旧布局保留备忘录草稿，圆盘上则留在聊天页，让焦点回到刚编辑的那一行。
+        if (recentMemoEdit) syncClassicRecentView('memory-recent-note');
         if (!commit && edit.msg.text !== edit.before) {
             edit.msg.text = edit.before;
             noteRecentChange();
