@@ -74,6 +74,8 @@ class Word:
     # that asked can read, should that take it after all.
     noted: bool = False
     question_id: str = ""
+    # Of one given to a copy: what the user said is on record by this alone.
+    only_here: bool = False
     raw: dict[str, Any] = field(default_factory=dict)
     # A session has it.
     said: bool = False
@@ -102,6 +104,10 @@ class Word:
     def by_the_user(self) -> bool:
         """Whether the user said it: it is told as a person's words, and allows what only those do."""
         return self.kind in TO_TELL_BY_THE_USER
+
+    def answers(self, question_id: str | None) -> bool:
+        """Whether it is the answer to this question; one to an earlier question, which its session did not get, is no answer to the next."""
+        return self.kind == "answer" and bool(question_id) and self.question_id == question_id
 
     @property
     def of_the_work(self) -> bool:

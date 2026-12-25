@@ -239,6 +239,15 @@ class UntoldMixin:
         ).fetchall()
         return [item for item in map(_to_tell_row, rows) if item is not None]
 
+    def _shown_by(self, conn: sqlite3.Connection, row: ToTell) -> int:
+        """Return the event that shows what the user said, writing it where there is none yet: an answer not given to the one that asked (``to_tell_noted``)."""
+        if row.event_seq is not None:
+            return row.event_seq
+        shown = (row.more.get("raw") or {}).get("shown") or {"resumed": True}
+        seq = self._event(conn, row.commission_id, "answered", {"text": row.text, **shown})
+        conn.execute("UPDATE to_tell SET event_seq = ? WHERE id = ?", (seq, row.id))
+        return seq
+
     async def to_tell_settle(
         self, settled: Mapping[int, tuple[str, str, str | None]], refused: Mapping[int, int] | None = None
     ) -> None:

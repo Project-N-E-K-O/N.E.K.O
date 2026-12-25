@@ -737,7 +737,7 @@ class CommissionsMixin:
         if status in ENDED_STATUSES and status != "cancelled":
             # What the user said, was told would be passed on, and the task agent is not known to have:
             # which rows show it, for a page to mark. With the move, so that no end is without it.
-            unsaid = [row.event_seq for row in self._unsaid(conn, commission_id, "waiting") if row.event_seq is not None]
+            unsaid = [self._shown_by(conn, row) for row in self._unsaid(conn, commission_id, "waiting")]
             if unsaid:
                 moved["_untold"] = unsaid
         self._event(conn, commission_id, "status", moved)

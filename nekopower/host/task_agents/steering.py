@@ -803,8 +803,11 @@ class SteeringMixin:
             )
             if answered is None:
                 return False
-            if session.question is None or session.question.done() or session.question_id != asked:
-                # Its session went meanwhile.
+            if (
+                session.question is None or session.question.done() or session.question_id != asked
+                or session.unloaded_for_wait or session.closing
+            ):
+                # Its session went meanwhile, or is on its way out: that one's tool is not to have it any more.
                 return await self._answer_said(answered)
             answered.give_to(session)
             session.answered = answered
@@ -1765,7 +1768,7 @@ class SteeringMixin:
                     return False
                 sayable = self._untold.sayable(session)
                 if session.awaiting_prompt:
-                    answer = next((word for word in sayable if word.kind == "answer"), None)
+                    answer = next((word for word in sayable if word.answers(session.question_id)), None)
                     if answer is not None and session.run_ended:
                         await self._deliver_answer(session, answer)
                         continue
@@ -1779,7 +1782,14 @@ class SteeringMixin:
                 if not sayable:
                     return True
                 if sayable[0].kind == "answer" and not sayable[0].noted:
-                    # The commission is at work with it by now, but that could not be put on record then (``_deliver_answer``).
+                    # It did not get to the session as an answer does (``_deliver_answer``, or the tool that asked). Where
+                    # that could not be put on record, the commission waits for it still.
+                    stands = await self._ledger.get(commission_id)
+                    asked = stands.question() if stands is not None and stands.status == "waiting_user" else None
+                    if asked is not None and sayable[0].answers(asked.get("id")):
+                        await self._ledger.transition(
+                            commission_id, "working", reason="the user answered", only_from=("waiting_user",)
+                        )
                     await self._note_answered(sayable[0], **sayable[0].raw.get("shown", {}))
                     continue
                 # (Not sent, its run or its session changed meanwhile: looked at anew.)
@@ -1791,7 +1801,8 @@ class SteeringMixin:
             if self._sessions.get(commission_id) is not None or self._comes_along(commission_id):
                 continue
             if commission.status == "waiting_user":
-                answer = next((word for word in waiting if word.kind == "answer"), None)
+                asked = commission.question() or {}
+                answer = next((word for word in waiting if word.answers(asked.get("id"))), None)
                 if answer is not None:
                     await self._take_up_answered(answer)
                 return True
@@ -1903,6 +1914,6 @@ class SteeringMixin:
         elif self._sessions.get(commission_id) is session and not session.closing:
             await self._send_word(session, answer, command="prompt")
 
-    def _answer_waits(self, commission_id: str) -> bool:
-        """Whether the user answered what a commission asked, and it is not known to have that yet."""
-        return any(word.kind == "answer" for word in self._untold.of(commission_id))
+    def _answer_waits(self, commission_id: str, question_id: str) -> bool:
+        """Whether the user answered this question of a commission, and it is not known to have that yet."""
+        return any(word.answers(question_id) for word in self._untold.of(commission_id))

@@ -1925,7 +1925,9 @@ class NekoPowerHost:
             # What the user said to it and its task agent was not told, of one that is over or stuck: told as that
             # goes on, or (done) not any more.
             "untold": [
-                {"text": row.text, "said_at": row.created_at} for row in await self.ledger.to_tell_unsaid(commission_id)
+                # (An answer in the user's words, and not as the task agent would be told it.)
+                {"text": ((row.more.get("raw") or {}).get("shown") or {}).get("said") or row.text, "said_at": row.created_at}
+                for row in await self.ledger.to_tell_unsaid(commission_id)
             ],
             "has_plan": has_plan,
             "has_diff": has_diff,

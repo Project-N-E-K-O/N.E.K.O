@@ -402,7 +402,8 @@ class World:
         told = [item["text"] for item in (await self.host.commission_detail(commission_id))["untold"]]
         session_id = (await self.host.ledger.get(commission_id)).session_id
         page = await self.host.journal.page(session_id, before=None, limit=200)
-        assert [entry["text"] for entry in page["entries"] if entry.get("unsaid")] == told
+        # (An answer is shown with the question it is to.)
+        assert [entry["answer"] if entry["type"] == "ask" else entry["text"] for entry in page["entries"] if entry.get("unsaid")] == told
         return told
 
     def refuses_next(self, command: str = "steer", *, times: int = 1) -> Callable[[], bool]:

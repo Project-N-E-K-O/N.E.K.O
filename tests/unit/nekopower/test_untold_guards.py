@@ -499,15 +499,146 @@ async def test_an_answer_the_tool_that_asked_was_given_is_not_said_again(world: 
     assert A in str([message for message in model.requests[-1] if message["role"] == "tool"])
 
 
+async def _asked_with_a_tool(world: World, *then: Any) -> tuple[str, Any]:
+    """``(commission, session)`` that stands at a question a tool put."""
+    world.script("asks_with_a_tool", *then)
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "waiting_user")
+    (session,) = world.host.task_agents._sessions.values()
+    return commission_id, session
+
+
+# What may go wrong on each step an answer takes to the tool that asked (design 02, 10.1): it is put on record; given to the
+# tool, the commission at work again; on its way there; and there once that call is over.
+
+
 @runtimes(BUILTIN)
-async def test_an_answer_that_did_not_get_back_to_the_tool_that_asked_is_said(world: World) -> None:
-    """The commission could not be put down as at work again: the call comes to nothing."""
+async def test_an_answer_that_cannot_be_put_on_record_is_not_taken_for_given(world: World) -> None:
+    ledger = world.host.ledger
+    puts, failed = ledger.to_tell_answer, []
+
+    async def not_once(*args: Any, **more: Any) -> Any:
+        if not failed:
+            failed.append(1)
+            raise OSError("the disk is full")
+        return await puts(*args, **more)
+
+    world.monkeypatch.setattr(ledger, "to_tell_answer", not_once)
+    commission_id, _session = await _asked_with_a_tool(world)
+    with pytest.raises(OSError):
+        await world.host.answer(commission_id, A)
+    # Whoever said it knows, and says it again: the question is open yet.
+    assert await world.host.answer(commission_id, A)
+    await world.status(commission_id, "done")
+    assert A in str(world.models.popitem()[1].requests[-1])
+
+
+@runtimes(BUILTIN)
+async def test_an_answer_as_the_idle_session_that_asked_is_closed_is_said(world: World) -> None:
+    """Its closing begins while the answer is put on record: the tool there is not given it any more, but whoever goes on."""
+    agents, ledger, closing = world.host.task_agents, world.host.ledger, []
+    puts = ledger.to_tell_answer
+
+    async def as_it_is_closed(*args: Any, **more: Any) -> Any:
+        closing.append(asyncio.ensure_future(agents._unload_idle_waiter(commission_id, session, session.question_id)))
+        await wait_until(lambda: session.unloaded_for_wait, what="it being closed")
+        return await puts(*args, **more)
+
+    commission_id, session = await _asked_with_a_tool(world)
+    world.monkeypatch.setattr(ledger, "to_tell_answer", as_it_is_closed)
+    assert await world.host.answer(commission_id, A)
+    await asyncio.gather(*closing)
+    await world.status(commission_id, "done")
+    as_said(world.heard(), A)
+
+
+@runtimes(BUILTIN)
+async def test_an_answer_as_the_one_that_asked_fails_is_shown_as_not_said_until_it_goes_on(world: World) -> None:
+    agents, ledger = world.host.task_agents, world.host.ledger
+    puts = ledger.to_tell_answer
+
+    async def as_it_fails(*args: Any, **more: Any) -> Any:
+        row = await puts(*args, **more)
+        await agents._fail(commission_id, "it is gone", said="run")
+        await agents._close_session(session)
+        return row
+
+    commission_id, session = await _asked_with_a_tool(world)
+    world.monkeypatch.setattr(ledger, "to_tell_answer", as_it_fails)
+    await world.host.answer(commission_id, A)
+    await world.failed(commission_id)
+    assert await world.unsaid(commission_id) == [A]
+    await world.goes_on(commission_id)
+    as_said(world.heard(), A, "go on")
+
+
+@runtimes(BUILTIN)
+async def test_an_answer_to_an_earlier_question_is_no_answer_to_the_next(world: World) -> None:
+    """The tool that asked came to nothing, and its session took no more: then it asks something else, and waits for that."""
+    from nekopower.runtime.tools import host_tools
+
+    renders, times = host_tools.render_answers, []
+
+    def once_not(*args: Any, **more: Any) -> str:
+        times.append(1)
+        if len(times) == 2:
+            raise RuntimeError("it could not be read")
+        return renders(*args, **more)
+
+    world.monkeypatch.setattr(host_tools, "render_answers", once_not)
+    commission_id, session = await _asked_with_a_tool(world, "asks")
+    refused = world.refuses_next()
+    assert await world.host.answer(commission_id, A)
+    await wait_until(lambda: refused() and session.awaiting_prompt and session.run_ended, what="its next question")
+    await world.host.task_agents.settle()
+    assert (await world.host.ledger.get(commission_id)).status == "waiting_user"
+    assert await world.host.answer(commission_id, B)
+    await world.status(commission_id, "done")
+    assert sorted(told_in(world.heard(), A, B)) == sorted([A, B])
+
+
+@runtimes(BUILTIN)
+async def test_an_answer_whose_call_came_to_nothing_before_that_is_known_is_said(world: World) -> None:
+    async def fails(*_args: Any) -> None:
+        raise RuntimeError("the call is over")
+
+    commission_id, _session = await _asked_with_a_tool(world)
+    world.monkeypatch.setattr(world.host.task_agents, "_note_tool_answer", fails)
+    assert await world.host.answer(commission_id, A)
+    await world.status(commission_id, "done")
+    as_said(world.heard(), A)
+
+
+@runtimes(BUILTIN)
+async def test_an_answer_a_copy_was_given_goes_back_though_its_words_could_not_be_put_on_record(world: World) -> None:
+    agents, ledger = world.host.task_agents, world.host.ledger
+    adds = ledger.to_tell_add
+
+    async def not_that(*args: Any, **more: Any) -> Any:
+        if more.get("has_it"):
+            raise OSError("the disk is full")
+        return await adds(*args, **more)
+
+    commission_id, session = await _asked_with_a_tool(world, held())
+    session.carries_on_for = "the-session"
+    world.monkeypatch.setattr(ledger, "to_tell_add", not_that)
+    assert await world.host.answer(commission_id, A)
+    await world.at_turn(2)
+    assert await _rows(world, commission_id, "kind", "state") == [("answer", "taken")]
+    session.carries_on_for = None
+
+
+@runtimes(BUILTIN)
+@pytest.mark.parametrize("written", [True, False], ids=["written", "not-written"])
+async def test_an_answer_that_did_not_get_back_to_the_tool_that_asked_is_said(world: World, written: bool) -> None:
+    """The commission could not be put down as at work again, or it is not known to have been: the call comes to nothing."""
     moves, failed = world.host.ledger.transition, []
 
     async def not_once(of: str, status: str, **values: Any) -> Any:
         if status == "working" and values.get("reason") == "the user answered" and not failed:
             failed.append(1)
-            await moves(of, status, **values)
+            if written:
+                await moves(of, status, **values)
             raise OSError("the disk is full")
         return await moves(of, status, **values)
 

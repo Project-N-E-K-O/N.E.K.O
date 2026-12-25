@@ -100,15 +100,14 @@ class CallbacksMixin:
             session.question, session.at_answer, session.question_id, session.asks = future, at_answer, question["id"], question
             if direct is None and allow_unload and question.get("kind") == "questions":
                 self._schedule_wait_unload(commission_id, session, question["id"])
-            given: list[Any] = []
             try:
                 await self._reporter.question(moved.commission, question)
                 answer = await future
                 await self._note_tool_answer(commission_id, question, answer)
-                given = [session.answered] if session.answered is not None else []
                 return answer
             finally:
                 self._cancel_wait_unload(commission_id)
+                given = [session.answered] if session.answered is not None else []
                 session.question, session.at_answer, session.asks, session.answered = None, None, {}, None
                 if session.question_id == question["id"]:
                     # (Not what a report asked meanwhile, should there be one.)
@@ -886,6 +885,8 @@ class CallbacksMixin:
                 await self._ledger.to_tell_add(session_id, "answer", said, noted=("answered", noted), has_it=live.session_id)
             except Exception:  # noqa: BLE001 - the answer is the tool's all the same
                 logger.warning("noting what the user answered a copy failed", exc_info=True)
+                for _call, word in live.handed:
+                    word.only_here = True
         return answers
 
     @staticmethod

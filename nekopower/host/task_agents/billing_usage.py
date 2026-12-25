@@ -2005,7 +2005,7 @@ class BillingUsageMixin:
             # Before its run is stopped: what the run says as it stops
             # must not turn it into a stopped one.
             session.wound_up = True
-        if active and not self._answer_waits(commission_id):
+        if active and not self._answer_waits(commission_id, session.question_id):
             values = {"title": commission.title, "turns": turns}
             shown = REFUSED_STOPPED_FALLBACK_EN.format(**values)
             text = _texts(REFUSED_STOPPED_TEXT, commission.lang or "en").format(**values)

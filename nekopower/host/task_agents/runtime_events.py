@@ -908,8 +908,11 @@ class RuntimeEventsMixin:
             if session.carries_on_for is None:
                 self._settled(became.answered, "taken", session_id=session.session_id)
             else:
-                # (What the user said there is told to the session it goes back to as it was said, ``_cb_ask_user``.)
-                self._settled(became.answered, "void", reason="given to the tool that asked")
+                # (What the user said there is told to the session it goes back to as it was said, where that is on
+                # record (``_cb_ask_user``); else by this.)
+                here = [word for word in became.answered if word.only_here]
+                self._settled(here, "taken", session_id=session.session_id)
+                self._settled([word for word in became.answered if not word.only_here], "void", reason="given to the tool that asked")
         instead = max((word.order for word in became.taken if word.kind == "redirect"), default=None)
         self._settled(became.taken, "taken", session_id=session.session_id)
         self._settled(became.acted, "acted", session_id=session.session_id)
@@ -1237,7 +1240,7 @@ class RuntimeEventsMixin:
         passed over. The report is refused as before, and the answer is
         the session's next work.
         """
-        if not session.awaiting_prompt or self._answer_waits(session.commission_id):
+        if not session.awaiting_prompt or self._answer_waits(session.commission_id, session.question_id):
             return
         commission_id = session.commission_id
         # Before anything is awaited: an answer that comes in while the ledger is written is
@@ -1768,7 +1771,7 @@ class RuntimeEventsMixin:
         """
         if session.wind_up_left is not None:
             return False
-        return any(word.kind != "answer" or not session.awaiting_prompt for word in self._untold.sayable(session))
+        return any(not session.awaiting_prompt or not word.answers(session.question_id) for word in self._untold.sayable(session))
 
     @staticmethod
     def _stuck_on_account(session: _Session, event: dict[str, Any]) -> RuntimeUnavailable | None:
