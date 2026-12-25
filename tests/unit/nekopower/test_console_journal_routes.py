@@ -22,6 +22,7 @@ work handed in the agency; and what the agency sends beside what it always did (
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -830,6 +831,8 @@ async def test_a_word_to_one_that_waits_is_taken_back_and_its_task_agent_never_h
     await wait_status(host, cid, "done", "failed", "blocked")
     heard = next(str(request) for request in llm.requests if "weigh them" in str(request))
     assert heard.count("and the study") == 1 and heard.count("the kitchen first") == 1
+    # In the order the journal has them: the first of the two went.
+    assert heard.index("and the study") < heard.index("the kitchen first")
     # It has begun: what it was told is not to be had back.
     late = await take(said[1]["id"])
     assert late.status_code == 409 and late.json()["detail"]["code"] == "begun"
@@ -850,6 +853,49 @@ async def test_a_word_that_could_not_be_put_on_record_as_taken_back_is_still_sai
         with pytest.raises(OSError):
             await host.take_back(cid, int(word["id"].rpartition(":")[2]))
         assert host.task_agents._notes[cid] == ["the kitchen first", "and the study"]
+    finally:
+        gate.set()
+
+
+@pytest.mark.parametrize("on_record", [True, False])
+async def test_a_word_is_taken_back_as_it_is_on_record_though_who_asked_is_gone(agency, monkeypatch, on_record):
+    client, host, llm = agency
+    sid, cid, gate = await _behind_another(client, host, llm, monkeypatch)
+    try:
+        await client.post(f"/console/commissions/{cid}/tell", json={"text": "the kitchen first"}, headers=HEADERS)
+        _given, word = await _briefs(client, sid)
+        plain, write = host.ledger.run, host.ledger.take_back_said
+        begun, going_on = threading.Event(), threading.Event()
+
+        async def held(work: Any, **more: Any) -> Any:
+            def on_its_thread(conn: Any) -> Any:
+                begun.set()
+                going_on.wait(10)
+                if not on_record:
+                    raise OSError("disk full")
+                return work(conn)
+
+            return await plain(on_its_thread, **more)
+
+        async def slow(*args: Any) -> bool:
+            monkeypatch.setattr(host.ledger, "run", held)
+            return await write(*args)
+
+        monkeypatch.setattr(host.ledger, "take_back_said", slow)
+        asking = asyncio.ensure_future(host.take_back(cid, int(word["id"].rpartition(":")[2])))
+        try:
+            await wait_until(begun.is_set, what="the ledger writing it")
+            asking.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asking
+        finally:
+            monkeypatch.setattr(host.ledger, "run", plain)
+            going_on.set()
+        left = [] if on_record else ["the kitchen first"]
+        await wait_until(lambda: host.task_agents._notes.get(cid, []) == left, what="what is said to it still")
+        assert [entry["text"] for entry in await _briefs(client, sid)] == ["weigh them", *left]
+        # That is how it stays.
+        assert host.task_agents._notes.get(cid, []) == left
     finally:
         gate.set()
 

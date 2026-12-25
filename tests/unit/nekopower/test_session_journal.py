@@ -103,6 +103,9 @@ async def test_what_was_handed_over_is_read_back_by_the_ids_its_files_are_asked_
         (item["artifact_id"], item["name"], item["mime"], item["size_bytes"]) for item in listed
     ]
     assert len(listed) == 1
+    # Nobody else is told, and where the file is not even the journal's rows say.
+    assert all("_made" not in event.payload for event in await host.ledger.events(commission.id))
+    assert not await host.ledger.run(lambda conn: conn.execute("SELECT 1 FROM events WHERE instr(payload, 'map.png') AND instr(payload, '\"path\"')").fetchone())
 
 
 async def test_the_rows_of_the_sessions_have_the_fields_of_the_fixture_and_say_how_new_they_are(hosts, tmp_path):

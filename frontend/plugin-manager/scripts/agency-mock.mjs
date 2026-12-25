@@ -389,6 +389,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         const list = state.journals.get(row.id) ?? []
         const word = body.entry ? list.find((each) => each.id === body.entry && each.turn === null) : null
         if (body.entry && !word) return refuse('begun')
+        if (!word && body.run !== undefined && body.run !== row.commission.run) return refuse('not_taken')
         const began = list.some((each) => each.type === 'turn' && each.commission === id)
         if (word || !began) {
           state.journals.set(row.id, list.filter((each) => (word ? each !== word : each.commission !== id)))
@@ -396,7 +397,6 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
           push('removed', { session: row.id })
           if (word) return json({ success: true })
         }
-        if (body.run !== undefined && body.run !== row.commission.run) return refuse('not_taken')
         if (began) stop()
         else change(row.id, { state: 'idle', ask: null, commission: { ...row.commission, status: 'cancelled' } })
         return json({ status: 'cancelled', stopped: true })

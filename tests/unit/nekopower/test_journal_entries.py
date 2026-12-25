@@ -102,12 +102,12 @@ def test_what_the_user_took_back_before_it_began_leaves_nothing_in_the_journal()
 
 
 def test_what_a_commission_handed_over_is_with_its_last_report_from_when_it_ended():
-    archived = ({"filename": "map.png", "mime": "image/png", "size_bytes": 2048, "sha256": "ab" * 32}, {"path": "outputs/plan.webp"})
+    made_then = [{"filename": "map.png", "mime": "image/png", "size_bytes": 2048, "sha256": "ab" * 32}, {"filename": None, "mime": None}]
     rows = _rows(
         ("turn_start", {}), ("report", {"status": "ready", "summary": "first"}), ("report", {"status": "ready", "summary": "drawn"}),
-        ("report", {"status": "progress", "summary": "tidying up"}), ("ended", {"reason": "done"}), ("status", {"from": "working", "to": "done"}),
+        ("report", {"status": "progress", "summary": "tidying up"}), ("ended", {"reason": "done"}), ("status", {"from": "working", "to": "done", "_made": made_then}),
     )
-    made = normalize(_facts(status="done", artifacts=archived), rows)
+    made = normalize(_facts(status="done"), rows)
     first, last, progress = _by_type(made, "report")
     assert (first["artifacts"], progress["artifacts"]) == ([], [])
     assert last["artifacts"] == [
@@ -117,8 +117,25 @@ def test_what_a_commission_handed_over_is_with_its_last_report_from_when_it_ende
     # On record as it ended: a page that has the report from before is told of it anew.
     assert last["rev"] == rows[-1].rowid > progress["rev"]
     # Not while it is still at work, nor where there is no report to show it with.
-    assert _by_type(normalize(_facts(artifacts=archived), rows[:-1]), "report")[1]["artifacts"] == []
-    assert _by_type(normalize(_facts(artifacts=archived), [rows[0], *rows[4:]]), "report") == []
+    assert _by_type(normalize(_facts(), rows[:-1]), "report")[1]["artifacts"] == []
+    assert _by_type(normalize(_facts(status="done"), [rows[0], *rows[4:]]), "report") == []
+
+
+def test_what_was_handed_over_stays_with_the_end_it_came_with():
+    drawn = [{"filename": "map.png", "mime": "image/png", "size_bytes": 2048, "sha256": "ab" * 32}]
+    rows = _rows(
+        ("turn_start", {}), ("report", {"status": "blocked", "summary": "stuck"}), ("ended", {"reason": "blocked"}),
+        ("status", {"from": "working", "to": "blocked", "_made": drawn}),
+        ("told", {"text": "go on", "resumed": True}), ("status", {"from": "blocked", "to": "working"}), ("turn_start", {}),
+        ("report", {"status": "ready", "summary": "done"}), ("ended", {"reason": "done"}), ("status", {"from": "working", "to": "done"}),
+    )
+    for upto in (4, 8, 10):
+        first, *second = _by_type(normalize(_facts(status="done"), rows[:upto]), "report")
+        assert ([item["name"] for item in first["artifacts"]], first["rev"]) == (["map.png"], rows[3].rowid)
+        assert [entry["artifacts"] for entry in second] == ([] if upto == 4 else [[]])
+    # Nor is it told of a report from before that end, where there is none of this one.
+    again = [*rows[:7], *_rows(("ended", {"reason": "done"}), ("status", {"from": "working", "to": "done", "_made": [*drawn, *drawn]}), start=107)]
+    assert [len(entry["artifacts"]) for entry in _by_type(normalize(_facts(status="done"), again), "report")] == [1]
 
 
 def test_a_request_for_approval_is_said_by_its_command_alone():

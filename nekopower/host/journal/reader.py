@@ -31,7 +31,6 @@ Read from the ledger and the files of ``journal/``; no model is asked.
 from __future__ import annotations
 
 import asyncio
-import json
 import sqlite3
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
@@ -53,6 +52,8 @@ _FIELD_ROWS: dict[str, str] = {"args": "tool_start", "result": "tool_start", "ou
 
 
 def _parsed(text: Any) -> dict[str, Any]:
+    import json
+
     try:
         value = json.loads(text) if isinstance(text, str) else None
     except ValueError:
@@ -75,15 +76,6 @@ class _Mark:
         return self.own, self.children
 
 
-def _items(text: Any) -> tuple[dict[str, Any], ...]:
-    """The objects of a list kept as JSON; none where it is no such list."""
-    try:
-        found = json.loads(text) if text else None
-    except (TypeError, ValueError):
-        return ()
-    return tuple(item for item in found if isinstance(item, dict)) if isinstance(found, list) else ()
-
-
 def _session_prefix() -> str:
     from nekopower.host.ledger import SESSION_ROWS_PREFIX
 
@@ -93,7 +85,6 @@ def _session_prefix() -> str:
 def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
     rows = conn.execute(
         "SELECT c.id, c.source, c.dispatch_text, c.user_text, c.status, c.created_at, "
-        "(SELECT a.artifacts_json FROM commission_archives a WHERE a.commission_id = c.id) AS artifacts, "
         "(SELECT s.name FROM commissions p JOIN sessions s ON s.id = p.session_id WHERE p.id = c.parent_id) AS filed_by, "
         "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = c.id) AS own, "
         "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions k JOIN events e ON e.commission_id = k.id "
@@ -115,7 +106,6 @@ def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
                 status=str(row["status"] or ""),
                 filed_by=str(row["filed_by"] or ""),
                 user_text=str(row["user_text"] or ""),
-                artifacts=_items(row["artifacts"]),
             ),
             float(row["created_at"] or 0.0),
             int(row["own"] or 0),

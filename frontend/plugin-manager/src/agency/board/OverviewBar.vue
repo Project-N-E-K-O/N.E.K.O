@@ -13,7 +13,7 @@
         <div class="over__scroll over__in" data-page-scroll>
           <TaskPanel v-if="panel === 'task' && task" :task="task" :plan="plan" @show="emit('show', $event)" />
           <ChangesPanel v-else-if="panel === 'changes' && task" :row="row" :commission="commission" :task="task" />
-          <MadeList v-else-if="viewed || task" :commission="viewed?.commission ?? commission" :made="viewed?.made ?? task!.made" :at="viewed?.at" />
+          <MadeList v-else-if="viewed || task" :key="viewed?.commission ?? commission" :commission="viewed?.commission ?? commission" :made="viewed?.made ?? task!.made" :at="viewed?.at" />
         </div>
       </section>
     </Transition>
@@ -44,10 +44,15 @@ const emit = defineEmits<{ go: [session: string]; usage: []; leave: []; show: [p
 const { t } = useWords()
 const commission = computed(() => props.row.commission?.id ?? '')
 const crumb = ref<HTMLButtonElement | null>(null)
-async function open(which: Panel) {
-  panel.value = which
+/** The keys go to the part that was opened: from there Esc leads back. */
+async function focus() {
   await nextTick()
   crumb.value?.focus({ preventScroll: true })
+}
+defineExpose({ focus })
+function open(which: Panel) {
+  panel.value = which
+  void focus()
 }
 function back() {
   if (panel.value) panel.value = null

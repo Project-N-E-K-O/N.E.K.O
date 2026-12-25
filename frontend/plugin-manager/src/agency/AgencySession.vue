@@ -50,7 +50,7 @@
           :aria-valuenow="overview.width.value" :aria-valuemin="OVERVIEW.narrowest" :aria-valuemax="OVERVIEW.widest"
           @pointerdown="grab" @keydown.left.prevent="overview.setWidth(overview.width.value + 12)" @keydown.right.prevent="overview.setWidth(overview.width.value - 12)" @dblclick="overview.setWidth(OVERVIEW.usual)"
         />
-        <OverviewBar v-model:panel="panel" :row="row" :task="task" :meter="meter" :fresh="fresh" :viewed="viewed" @go="go" @usage="toUsage" @leave="overview.leave" @show="show" @view="view" />
+        <OverviewBar ref="bar" v-model:panel="panel" :row="row" :task="task" :meter="meter" :fresh="fresh" :viewed="viewed" @go="go" @usage="toUsage" @leave="overview.leave" @show="show" @view="view" />
       </div>
     </Transition>
   </div>
@@ -293,10 +293,14 @@ const overview = useOverview()
 const panel = ref<'task' | 'changes' | 'made' | null>(null)
 /** What was opened of what was handed over, until its place is left. */
 const viewed = shallowRef<Viewed | null>(null)
-function view(what: Viewed) {
+const bar = ref<InstanceType<typeof OverviewBar> | null>(null)
+async function view(what: Viewed) {
   viewed.value = what
   panel.value = 'made'
   overview.show()
+  // Put away until now, it is there after that.
+  await nextTick()
+  void bar.value?.focus()
 }
 provide(VIEW, view)
 watch(panel, (now) => { if (now !== 'made') viewed.value = null })
@@ -309,7 +313,10 @@ watchEffect(() => { if (journal.value && commission.value && place.value !== 'of
 /** What it handed over and the user has not seen: begun with how far they had read when they first came here, before being here moves that. */
 watch(row, (now) => { if (now && !looked.has(session)) looked.set(session, now.read_cursor) }, { immediate: true, flush: 'sync' })
 const fresh = computed(() => (task.value?.madeAt ?? 0) > (looked.get(session) ?? Infinity))
-watchEffect(() => { if (fresh.value && place.value !== 'off' && (panel.value ? panel.value === 'made' : opened.made)) looked.set(session, task.value!.madeAt) })
+/** All of that is what the place shows: not what was opened of another turn. */
+const shows = computed(() => (panel.value ? panel.value === 'made' && (!viewed.value || (viewed.value.commission === commission.value
+  && task.value?.made.every((each) => viewed.value!.made.some((other) => other.id === each.id)))) : opened.made))
+watchEffect(() => { if (fresh.value && place.value !== 'off' && shows.value) looked.set(session, task.value!.madeAt) })
 const toUsage = () => void router.push({ name: 'AgencyUsage' })
 const go = (to: string) => void router.push({ name: 'AgencySession', params: { session: to } })
 /** What a step of it did is shown where it was done. What lies over the conversation makes room for that. */

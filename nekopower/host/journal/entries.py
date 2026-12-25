@@ -121,8 +121,6 @@ class Facts:
     filed_by: str = ""
     # The user's own words, where they came with it.
     user_text: str = ""
-    # What it handed over as it ended, as its archive has it (``CommissionArchive.artifacts``).
-    artifacts: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def given(self) -> str:
@@ -539,6 +537,7 @@ class _Builder:
                 # (Also after it waited for the user with its run over: a start of its own.)
                 self.reopened = True
             return
+        self._handed_over(row, payload.get("_made") or ())
         self.over = row.rowid
         reason = str(payload.get("reason") or "") if became in ("failed", "blocked") else None
         if self.turn is not None:
@@ -805,6 +804,23 @@ class _Builder:
             artifacts=[],
         )
 
+    def _handed_over(self, row: Row, made: Sequence[Mapping[str, Any]]) -> None:
+        """What was handed over with an end stands with what was said of that end: the last report since the end before it, if any."""
+        told = next((
+            entry for entry in reversed(self.entries)
+            if entry["type"] == "report" and entry["status"] in ("done", "blocked", "failed") and entry["cursor"] > self.over
+        ), None)
+        if not made or told is None:
+            return
+        told["artifacts"] = [
+            {
+                "id": artifact_id(at, item), "name": str(item.get("filename") or "image"),
+                "mime": str(item.get("mime") or ""), "bytes": int(item.get("size_bytes") or 0),
+            }
+            for at, item in enumerate(made)
+        ]
+        _bump(told, row.rowid)
+
     def _on_plan(self, row: Row, payload: Mapping[str, Any]) -> None:
         steps = [
             {
@@ -867,18 +883,6 @@ class _Builder:
         if self.open_ask is not None and self.facts.status != "waiting_user" and self.left_waiting:
             self.open_ask["state"] = "withdrawn"
             _bump(self.open_ask, self.left_waiting)
-        if self.facts.artifacts and self.over:
-            # On record as it ended, and shown with what it said of that: its last report.
-            told = next((entry for entry in reversed(self.entries) if entry["type"] == "report" and entry["status"] in ("done", "blocked", "failed")), None)
-            if told is not None:
-                told["artifacts"] = [
-                    {
-                        "id": artifact_id(at, item), "name": str(item.get("filename") or "image"),
-                        "mime": str(item.get("mime") or ""), "bytes": int(item.get("size_bytes") or 0),
-                    }
-                    for at, item in enumerate(self.facts.artifacts)
-                ]
-                _bump(told, self.over)
         for entry in self.entries if self.moved else ():
             # A page of the session it went to never read any of it: all of it is as new as that.
             _bump(entry, self.moved)

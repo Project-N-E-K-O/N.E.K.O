@@ -1232,6 +1232,17 @@ test('what waits in the queue says so under itself, and goes back into the input
   await expect(scroller(page).getByText('把厨房再称一遍')).toHaveCount(1)
 })
 
+test('taken back as another run of it is in hand by now, all of it stays where it is', async ({ page }) => {
+  await open(page)
+  const row = queue('先称米和面')
+  row.commission!.run = 10
+  await page.getByTestId('brief-queued').first().getByRole('button').click()
+  await expect(page.locator('.session__draft.is-bad')).toBeVisible()
+  await expect(field(page)).toHaveValue('')
+  await expect(page.getByTestId('brief-queued')).toHaveCount(2)
+  expect(mock.state.journals.get('s-xiaodi')!.filter((each) => each.commission === 'c-q')).toHaveLength(3)
+})
+
 test('taken back from the queue and not closed, it says so and can be stopped once more; the words are back all the same', async ({ page }) => {
   await open(page)
   const row = queue('先称米和面')
@@ -1270,13 +1281,16 @@ test('a picture that was handed over stands by itself, and opens beside the conv
   await expect(beside.locator('[data-made]')).toHaveText(['动线.webp', '玄关.webp'])
   await expect(beside.locator('[data-made="a1"] img')).toBeInViewport()
   await expect(beside.locator('[data-made="a1"] a')).toHaveAttribute('href', /\/commissions\/c-a\/artifacts\/a1\/content$/)
-  await page.getByTestId('overview-back').click()
+  // The keys go with it: they lead back from there.
+  await expect(page.getByTestId('overview-back')).toBeFocused()
+  await page.keyboard.press('Escape')
   await expect(beside).not.toHaveAttribute('data-panel')
   // Put away before, it is there for that.
   await page.setViewportSize({ width: 1100, height: 900 })
   await expect(beside).toHaveCount(0)
   await first.getByRole('button').first().click()
   await expect(beside.locator('[data-made="a0"] img')).toBeVisible()
+  await expect(page.getByTestId('overview-back')).toBeFocused()
 })
 
 test('what went to another familiar leaves the conversation it was in, without loading it anew', async ({ page }) => {

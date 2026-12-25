@@ -642,6 +642,7 @@ class CommissionsMixin:
         reviewed_pr_tree: str | None = None,
         waiting_for_project_pr: bool = False,
         only_run: int | None = None,
+        made: list[dict[str, Any]] | None = None,
     ) -> Transition:
         if status not in STATUSES:
             raise ValueError(f"unknown status {status!r}")
@@ -724,6 +725,9 @@ class CommissionsMixin:
         if changes.get("session_id") and current.session_id and changes["session_id"] != current.session_id:
             self._moved_to_session(conn, commission_id, current.session_id, str(changes["session_id"]))
         moved: dict[str, Any] = {"from": current.status, "to": status, "reason": reason}
+        if made:
+            # What it handed over with this end: its archive has only what it handed over last. (Never where that is.)
+            moved["_made"] = [{key: item.get(key) for key in ("filename", "mime", "size_bytes", "sha256")} for item in made]
         # The question it waits on: the one given with the move, or else the
         # one it has (written before, with ``update``).
         asked = changes["pending_question"] if "pending_question" in changes else current.pending_question
@@ -894,7 +898,8 @@ class CommissionsMixin:
 
         ``archive_full_result`` and ``archive_artifacts``, when given, are
         written into ``commission_archives`` in the same transaction as an
-        accepted move and skipped if the move is refused.
+        accepted move and skipped if the move is refused. What the latter
+        were is kept with the move as well, for the journal.
         """
         reports = [(kind, dict(payload)) for kind, payload in outbox]
         sources = None if only_from is None else frozenset(only_from)
@@ -903,6 +908,7 @@ class CommissionsMixin:
             moved = self._transition(
                 conn, commission_id, status, reason, values, sources,
                 unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree, only_run=only_run,
+                made=archive_artifacts,
             )
             if not moved.applied:
                 return moved
