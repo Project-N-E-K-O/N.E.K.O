@@ -142,10 +142,15 @@ class UntoldMixin:
         """Put the event on record that shows what a row says, where it was not written with that; returns its number.
 
         An answer is shown as answered once it is given: until then it may
-        be the tool that asked which takes it (``to_tell_answer``).
+        be the tool that asked which takes it (``to_tell_answer``). Asked
+        again by one that does not know whether it was written, it is
+        there once.
         """
 
         def work(conn: sqlite3.Connection) -> int:
+            row = conn.execute("SELECT event_seq FROM to_tell WHERE id = ?", (row_id,)).fetchone()
+            if row is not None and row["event_seq"] is not None:
+                return int(row["event_seq"])
             seq = self._event(conn, commission_id, event_type, payload)
             conn.execute("UPDATE to_tell SET event_seq = ? WHERE id = ?", (seq, row_id))
             return seq

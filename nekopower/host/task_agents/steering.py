@@ -1777,6 +1777,10 @@ class SteeringMixin:
                     return False
                 if not sayable:
                     return True
+                if sayable[0].kind == "answer" and not sayable[0].noted:
+                    # The commission is at work with it by now, but that could not be put on record then (``_deliver_answer``).
+                    await self._note_answered(sayable[0], **sayable[0].raw.get("shown", {}))
+                    continue
                 # (Not sent, its run or its session changed meanwhile: looked at anew.)
                 await self._send_word(session, sayable[0])
                 continue

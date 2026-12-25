@@ -296,12 +296,12 @@ async def test_what_is_said_as_it_reports_that_it_is_done_is_in_what_the_user_is
         await acts(session, event)
 
     world.monkeypatch.setattr(agents, "_on_report", told_first)
-    world.script(Turn("reports", says=FIXED), Turn("reports", says=BLUE) if reports else "works")
+    world.script(Turn("reports", says=FIXED), Turn("reports" if reports else "works", says=BLUE))
     commission_id = await world.dispatch()
     await world.status(commission_id, "done")
     as_said(world.heard(), A)
     (told,) = [row.payload["text"] for row in await outbox(world.host, "task_result")]
-    assert told_in([told], FIXED, BLUE) == [FIXED, *([BLUE] if reports else [])]
+    assert told_in([told], FIXED, BLUE) == [FIXED, BLUE]
 
 
 @runtimes(BUILTIN)
@@ -708,6 +708,32 @@ async def test_an_answer_is_given_however_long_the_ledger_cannot_be_written(worl
     assert await world.host.answer(commission_id, A)
     await world.status(commission_id, "done")
     as_said(world.heard(), A)
+
+
+@runtimes(BUILTIN, DSH, ACP)
+async def test_an_answer_is_shown_as_given_though_that_could_not_be_written_at_first(world: World) -> None:
+    """Given once, and on record once: in the session that asked, and where it is not known whether that was written."""
+    ledger, tries = world.host.ledger, []
+    notes = ledger.to_tell_noted
+
+    async def at_last(*args: Any) -> int:
+        tries.append(1)
+        if len(tries) == 1:
+            raise OSError("the disk is full")
+        seq = await notes(*args)
+        if len(tries) == 2:
+            raise OSError("whether it was written is not known")
+        return seq
+
+    world.monkeypatch.setattr(ledger, "to_tell_noted", at_last)
+    world.script("asks")
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "waiting_user")
+    assert await world.host.answer(commission_id, A)
+    await world.status(commission_id, "done")
+    as_said(world.heard(), A)
+    answered = [event.payload["text"] for event in await ledger.events(commission_id) if event.type == "answered"]
+    assert answered == [A] and len(tries) == 3
 
 
 @runtimes(BUILTIN)

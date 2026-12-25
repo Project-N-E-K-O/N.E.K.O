@@ -143,6 +143,7 @@ async def test_an_answer_is_shown_by_an_event_written_once_it_is_given(ledger):
     answer = await ledger.to_tell_answer(commission.id, "q1", "blue")
     assert answer.event_seq is None
     seq = await ledger.to_tell_noted(commission.id, answer.id, "answered", {"text": "blue"})
+    assert await ledger.to_tell_noted(commission.id, answer.id, "answered", {"text": "blue"}) == seq
     assert [event.seq for event in await ledger.events(commission.id) if event.type == "answered"] == [seq]
     # By that a page is told that it was not given after all, and a later process that it is shown already.
     assert [row.event_seq for row in await ledger.to_tell_waiting(commission.id)] == [seq]

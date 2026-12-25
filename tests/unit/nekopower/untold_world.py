@@ -49,7 +49,7 @@ HAND_OVER = {"description": "fixes the pages", "brief": "Fix the footer only.", 
 class Turn(str):
     """What the agent does with what it is told next.
 
-    ``works``, ``reports`` (that it is done: ``says``), ``fails``, ``acts`` (and then fails), ``asks``,
+    ``works`` (and ends with what it ``says``), ``reports`` (that it is done: ``says``), ``fails``, ``acts`` (and then fails), ``asks``,
     ``asks_with_a_tool`` (built in alone), ``asks_and_fails``, ``hands_over``, ``cannot_reach`` its service (ACP alone;
     it tries again by itself for a while, and then fails), ``goes_away`` (not built in: its process does).
 
@@ -100,7 +100,7 @@ class Model(ScriptedLLM):
             yield call("hand_over", HAND_OVER, f"call-{len(self.requests)}")
             yield finish("tool_calls")
         else:
-            yield say("done with that")
+            yield say(turn.says or "done with that")
             yield finish()
 
 
@@ -208,7 +208,7 @@ class World:
             return ["say on it", asks, *waits, "fail out of sorts"]
         if turn == "cannot_reach":
             return [*waits, "offline 3", "fail offline"]
-        steps = ["say on it", *waits]
+        steps = [f"say {turn.says if turn == 'works' and turn.says else 'on it'}", *waits]
         if turn == "goes_away":
             return [*steps, "crash"]
         if turn == "acts":
