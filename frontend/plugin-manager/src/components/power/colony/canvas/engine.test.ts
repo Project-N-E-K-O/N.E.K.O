@@ -523,6 +523,20 @@ describe('the frame loop', () => {
     pointer('pointercancel', at[0], at[1] - drop)
   })
 
+  it('does not take one that hangs just below its mouth when picked up for a nudge back up, but does once it was taken away', () => {
+    const { host, said, pick, cat } = gated()
+    const drop = cat('a').size * 0.35, ry = drop / 1.25, at = [cat('a').x, cat('a').y] as const
+    host.gateMouth = () => ({ x: at[0], y: at[1], rx: 60, ry })
+    pick('a', at)
+    pointer('pointermove', at[0], at[1] + 6)
+    pointer('pointermove', at[0], at[1] - ry * 0.3)
+    expect(said.near).toEqual(['near'])
+    pointer('pointermove', at[0], at[1] + ry * 0.6)
+    pointer('pointermove', at[0], at[1] - ry * 0.3)
+    expect(said.near).toEqual(['near', 'in'])
+    pointer('pointercancel', at[0], at[1] - ry * 0.3)
+  })
+
   it('takes one that is flung into the mouth with the very first move', () => {
     const { said, handFor, pick } = gated()
     pick('a', [300, 200])

@@ -1163,8 +1163,8 @@ export class ColonyEngine {
     let dragging = false
     let near: GateNear = 'far'
     let glow = 0
-    // One picked up where the gate opens is not in it yet: it is once it was out of the mouth and came back. One that
-    // stood outside, and only hangs in there by being picked up, also is once the hand took it some way.
+    // One picked up where the gate opens is not in it yet: it is once the hand took it some way, and it was out of the
+    // mouth by then, or stood outside to begin with (and only hangs in there by being picked up).
     let wasOut = false
     let stoodOut = false
     /** Where its body is with the hand there: it hangs below it. */
@@ -1180,7 +1180,7 @@ export class ColonyEngine {
       const mouth = rec.facts.partable ? this.host.gateMouth() : null
       const away = outOf(mouth, rec.drag)
       const taken = mouth ? Math.hypot((ev.clientX - start.x) / mouth.rx, (ev.clientY - start.y) / mouth.ry) : 0
-      if (away > FEEL.GATE_OUT || (stoodOut && taken >= FEEL.GATE_TAKEN)) wasOut = true
+      if (taken >= FEEL.GATE_TAKEN && (stoodOut || away > FEEL.GATE_OUT)) wasOut = true
       // While somebody else goes through it is as if there were no gate: it takes nobody, and does not stir.
       const d = this.gateWasBusy ? Infinity : away
       const [gone, whole] = FEEL.GATE_BARE
