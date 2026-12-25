@@ -119,6 +119,15 @@ class HandedPaths:
         itself = {_as_named(directory.parts), _as_named(directory.resolve().parts)}
         return {written: written for at, _parts, written in listed if _as_named(at) in itself}
 
+    def directories_of(self, ids: frozenset[str]) -> set[Path]:
+        """Return the directories the host keeps files in that hold files of these ids (``file_id``), as they are on record."""
+        return {
+            Path(*at)
+            for listed in self._under.values()
+            for at, parts, written in listed
+            if len(_place_of(parts_of(at))) < len(at) and file_id(Path(*at), written) in ids
+        }
+
 
 def file_id(directory: Path, written: tuple[str, ...]) -> str:
     """Return what a page calls a file that was handed over: the same each time, and no path."""
@@ -194,6 +203,11 @@ class HandedRecord:
             found |= {**everything.under(each), **since.under(each)}
         return found
 
+    async def told_of(self) -> set[Path]:
+        """Return the directories the files lie in that the user was told of, by the path on record."""
+        everything, seen = await self.all(), self._seen
+        return set() if seen is None else await asyncio.to_thread(everything.directories_of, seen.ids)
+
     async def chosen(self, directory: Path) -> tuple[Handed, Handed]:
         """Return the files in a directory that go, being those the user was told of (``seen``), and the others that were handed over.
 
@@ -209,4 +223,5 @@ class HandedRecord:
             for parts, written in everything.items()
             if file_id(directory, written) in self._seen.ids and parts_of(written) not in since
         }
-        return goes, {parts: written for parts, written in everything.items() if parts not in goes}
+        # (Together with what came since the round began, which is not in ``everything``.)
+        return goes, {**{parts: written for parts, written in everything.items() if parts not in goes}, **since}

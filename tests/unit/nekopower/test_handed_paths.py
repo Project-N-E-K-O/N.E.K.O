@@ -203,6 +203,21 @@ async def test_no_more_goes_than_the_user_was_told_of(world):
     assert (await world.counted())["count"] == 2
 
 
+@pytest.mark.parametrize("place", ["outputs", "work"])
+async def test_one_whose_session_is_at_work_again_is_said_to_be_left(world, place):
+    await world.worked("a.pdf", outputs__a_pdf=PDF)
+    _session, done = await world.worked("b.pdf", **{f"{place}__b_pdf": PDF})
+    seen = await world.counted()
+    commission, _ = await world.host.ledger.create(
+        lanlan_name="Lan", title="t", dispatch_text="t", source="dispatch", route="task_agent",
+        workdir=done.workdir, session_dir=done.session_dir, session_id=done.session_id,
+    )
+    await world.host.ledger.transition(commission.id, "working")
+    assert seen["count"] == 2
+    assert await world.clean_handed(seen) == {"cleaned": 1, "freed_bytes": len(PDF), "skipped": 1, "newer": 0}
+    assert await world.seen(done) == PDF
+
+
 async def test_one_that_was_handed_over_again_since_it_was_counted_stays(world):
     # In a working directory, as the outputs are in the test below.
     _session, done = await world.worked("a.pdf", workdir=world.host.paths.ad_hoc_work_dir("c0ffee", "t", created_at=world.now), work__a_pdf=PDF)
