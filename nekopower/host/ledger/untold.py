@@ -138,6 +138,20 @@ class UntoldMixin:
 
         return await self.run(work)
 
+    async def to_tell_noted(self, commission_id: str, row_id: int, event_type: str, payload: dict[str, Any]) -> int:
+        """Put the event on record that shows what a row says, where it was not written with that; returns its number.
+
+        An answer is shown as answered once it is given: until then it may
+        be the tool that asked which takes it (``to_tell_answer``).
+        """
+
+        def work(conn: sqlite3.Connection) -> int:
+            seq = self._event(conn, commission_id, event_type, payload)
+            conn.execute("UPDATE to_tell SET event_seq = ? WHERE id = ?", (seq, row_id))
+            return seq
+
+        return await self.run(work)
+
     async def to_tell_move(
         self,
         commission_id: str,

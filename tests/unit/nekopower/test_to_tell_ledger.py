@@ -136,6 +136,18 @@ async def test_how_it_ended_says_what_the_user_said_and_it_was_not_told_and_only
     assert await ends("done") == ([second.event_seq], [("keep the logo", 2)])
 
 
+async def test_an_answer_is_shown_by_an_event_written_once_it_is_given(ledger):
+    commission = await _commission(ledger)
+    await ledger.transition(commission.id, "working")
+    await ledger.transition(commission.id, "waiting_user", pending_question=json.dumps({"kind": "report", "question": "Which colour?", "id": "q1"}))
+    answer = await ledger.to_tell_answer(commission.id, "q1", "blue")
+    assert answer.event_seq is None
+    seq = await ledger.to_tell_noted(commission.id, answer.id, "answered", {"text": "blue"})
+    assert [event.seq for event in await ledger.events(commission.id) if event.type == "answered"] == [seq]
+    # By that a page is told that it was not given after all, and a later process that it is shown already.
+    assert [row.event_seq for row in await ledger.to_tell_waiting(commission.id)] == [seq]
+
+
 async def test_what_the_user_stopped_is_not_shown_as_not_said(ledger):
     commission = await _commission(ledger)
     await ledger.transition(commission.id, "working")

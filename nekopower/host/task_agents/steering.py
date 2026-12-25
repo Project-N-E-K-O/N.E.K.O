@@ -1865,12 +1865,19 @@ class SteeringMixin:
 
     async def _take_up_answered(self, answer: Word) -> None:
         """Take a commission up again with the answer to what it asked, its session gone; more of the round it was at."""
-        if not answer.noted:
-            answer.noted = True
-            await self._ledger.append_event(
-                answer.commission_id, "answered", {"text": answer.text, **answer.raw.get("shown", {"resumed": True})}
-            )
+        await self._note_answered(answer, **answer.raw.get("shown", {"resumed": True}))
         await self._take_up_again(answer.commission_id, same_round=True)
+
+    async def _note_answered(self, answer: Word, **shown: Any) -> None:
+        """Put on record that the user's answer is given, once."""
+        if answer.noted:
+            return
+        answer.noted = True
+        try:
+            await self._ledger.to_tell_noted(answer.commission_id, answer.id, "answered", {"text": answer.text, **shown})
+        except BaseException:
+            answer.noted = False
+            raise
 
     async def _deliver_answer(self, session: _Session, answer: Word) -> None:
         """Give an idle session the answer to its ``waiting`` report as its next work."""
@@ -1880,9 +1887,8 @@ class SteeringMixin:
         try:
             moved = await self._ledger.transition(commission_id, "working", reason="the user answered")
             session.awaiting_prompt = False
-            if moved.applied and not answer.noted:
-                answer.noted = True
-                await self._ledger.append_event(commission_id, "answered", {"text": answer.text})
+            if moved.applied:
+                await self._note_answered(answer)
         except BaseException:
             answer.given_to = None
             raise

@@ -235,6 +235,8 @@ class _Builder:
         # What the user said and it was not told as it ended (``status``), by the entry that shows it: marked so
         # until the commission goes on, which it is told it with. Of one that is done it stays so.
         self.unsaid: set[str] = set()
+        # The question an answer is shown with, by what the answer's own entry would be called.
+        self.answers: dict[str, dict[str, Any]] = {}
         # What the user redirected it with: it begins the next turn, and is shown from there on (its
         # runtime may still refuse it, ``_on_error``: what was shown could not be taken back).
         self.redirects: list[Row] = []
@@ -456,6 +458,7 @@ class _Builder:
         if ask is not None:
             ask["state"] = "answered"
             ask["answer"] = said
+            self.answers[f"{self.facts.id}:{row.seq}"] = ask
             _bump(ask, row.rowid)
             return
         if payload.get("asked_by_tool") is True:
@@ -502,15 +505,17 @@ class _Builder:
         self._stands(row, payload)
         untold = payload.get("_untold")
         unsaid = {f"{self.facts.id}:{seq}" for seq in untold} if isinstance(untold, list) else set()
-        if unsaid == self.unsaid:
-            return
-        for entry in self.entries:
-            if entry["type"] == "brief" and (entry["id"] in unsaid) != (entry["id"] in self.unsaid):
-                if entry["id"] in unsaid:
-                    entry["unsaid"] = True
-                else:
-                    entry.pop("unsaid", None)
-                _bump(entry, row.rowid)
+        for changed in unsaid ^ self.unsaid:
+            entry = self.answers.get(changed) or next(
+                (each for each in self.entries if each["type"] == "brief" and each["id"] == changed), None
+            )
+            if entry is None:
+                continue
+            if changed in unsaid:
+                entry["unsaid"] = True
+            else:
+                entry.pop("unsaid", None)
+            _bump(entry, row.rowid)
         self.unsaid = unsaid
 
     def _stands(self, row: Row, payload: Mapping[str, Any]) -> None:

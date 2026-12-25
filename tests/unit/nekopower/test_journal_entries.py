@@ -167,6 +167,16 @@ def test_what_the_user_said_and_it_was_not_told_as_it_ended_is_marked_until_it_g
         ("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [2]}), ("ended", {"reason": "error"}),
     ))
     assert [(text, unsaid) for text, unsaid, _rev in said(redirected)] == [("write a summary", True)]
+    # An answer is shown with what it answers, and so is that it was not told.
+    asked = [
+        ("turn_start", {}), ("status", {"from": "working", "to": "waiting_user", "reason": "asks"}),
+        ("asked", {"question_id": "q1", "kind": "report", "summary": "Which colour?"}),
+        ("status", {"from": "waiting_user", "to": "queued", "reason": "answered"}), ("answered", {"text": "blue", "resumed": True}),
+        ("status", {"from": "queued", "to": "failed", "reason": "gone", "_untold": [5]}),
+    ]
+    rows = _rows(*asked, ("status", {"from": "failed", "to": "queued", "reason": "again"}))
+    assert [(ask["answer"], ask.get("unsaid")) for ask in _by_type(normalize(_facts(), rows[:6]), "ask")] == [("blue", True)]
+    assert [(ask["answer"], ask.get("unsaid")) for ask in _by_type(normalize(_facts(), rows), "ask")] == [("blue", None)]
     # Done, nobody is told it any more.
     done = normalize(_facts(), _rows(*started, ("status", {"from": "working", "to": "done", "reason": "ok", "_untold": [2, 3]}), ("ended", {"reason": "completed"})))
     assert [unsaid for _text, unsaid, _rev in said(done)] == [True, True]

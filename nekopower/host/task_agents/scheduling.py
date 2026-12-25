@@ -1858,7 +1858,8 @@ class SchedulingMixin:
                         outcome[:] = ["prompted"]
                 break
             session.ready = True
-            # What was said while the session was being set up.
+            # What was said while the session was being set up. (Not sent, the start has failed, and all of that
+            # waits for the user to take the commission up again.)
             await self._say_what_waits(commission.id)
             return True
         except asyncio.CancelledError:

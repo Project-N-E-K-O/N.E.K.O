@@ -1034,7 +1034,7 @@ def test_tree_work_run_over_in_tree_preserves_or_clears_artifacts() -> None:
     host._dones["comm-1"] = initial
 
     # Case 1: Follow-up run ended without new text -> falls back to done.text AND keeps done.artifacts.
-    sess_empty = types.SimpleNamespace(commission_id="comm-1", sent=2, idle=False)
+    sess_empty = types.SimpleNamespace(commission_id="comm-1", sent=2, idle=False, reported=None)
     assert host._run_over_in_tree(sess_empty, {"text": ""}) is True
     kept = host._dones["comm-1"]
     assert kept.text == "Initial chart ready."
@@ -1042,7 +1042,7 @@ def test_tree_work_run_over_in_tree_preserves_or_clears_artifacts() -> None:
     assert kept.sent == 2
 
     # Case 2: Follow-up run produced replacement text -> replaces text AND clears stale artifacts.
-    sess_replaced = types.SimpleNamespace(commission_id="comm-1", sent=3, idle=False)
+    sess_replaced = types.SimpleNamespace(commission_id="comm-1", sent=3, idle=False, reported=None)
     assert host._run_over_in_tree(sess_replaced, {"text": "Updated outcome without old image."}) is True
     updated = host._dones["comm-1"]
     assert updated.text == "Updated outcome without old image."
