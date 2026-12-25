@@ -109,6 +109,7 @@ const messages: KindsMessages = {
     keep: '加上', save: '儲存', cancel: '取消', later: '先放著', signedIn: '登好了',
     notYet: '還沒看到登入，登完再按一次', unanswered: '沒查出來登沒登好，可以直接用用看',
     remove: '刪除「{name}」', removeAbout: '它的登入和記在它名下的對話會一起刪掉，不會替你在那一家登出', waiting: '在等正讀著它對話的程式結束，最長三分鐘左右',
+    undeleted: '帳號刪了，資料夾還沒刪乾淨', undeletedAbout: '它的登入檔案可能還在最後這個資料夾裡。下次啟動會接著刪，急的話可以自己刪掉它',
     removed: '刪掉了，備份還在', kept: '共用對話前留的備份沒有刪，裡面可能有別處沒有的對話。現在放在這裡，不要了可以自己刪', keptLater: '共用對話前留的備份沒有刪，裡面可能有別處沒有的對話。有的還被別的程式佔著，下次啟動時才會全挪到這裡，它的登入檔案也到那時才刪掉',
     removeUsed: '{names}在用它，刪了以後接不上原來的對話，下一件事會卡住', between: '、',
   },
@@ -129,6 +130,7 @@ const messages: KindsMessages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: '它的帳號要重新登入', row: '帳號要重新登入', how: '登好以後，回來接著辦' },
+    key: { what: '它的金鑰用不了', row: '金鑰用不了', how: '換一個金鑰，回來接著辦' },
     either: { what: '它需要登入，或者連不上網路', row: '要登入，或者沒網路', how: '它自己分不清是哪一種。網路通了可以接著辦，還不行再去登入' },
     gone: { what: '它的帳號已經刪了', row: '帳號已經刪了', how: '可以另請一隻，把這件事交給它' },
     quota: { what: '它的帳號額度用完了', row: '帳號額度用完了', how: '可以等額度回來接著辦，也可以另請一隻，把這件事交給它' },

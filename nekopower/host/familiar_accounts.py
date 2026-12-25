@@ -34,6 +34,7 @@ USED_BY_MAX = 20
 _LOOKED_AT = 200
 # The account every runtime that is given some has: the sign-in the user had there already.
 OWN = "own"
+_BY_KEY = "key"
 
 _WITH_ACCOUNT = (
     "FROM sessions s WHERE COALESCE(NULLIF(s.runtime, ''), s.wanted_runtime) = ? "
@@ -146,7 +147,8 @@ class FamiliarAccounts:
             return {"id": account_id, "name": ""}
         except AccountRefused as exc:
             return {"id": account_id, "name": "", **({"gone": True} if exc.code == "no_account" else {})}
-        return {"id": account_id, "name": account.shown_name}
+        # (One it is given a key for is not signed in to: a page says something else where it is refused.)
+        return {"id": account_id, "name": account.shown_name, **({"key": True} if account.login == _BY_KEY else {})}
 
     async def left(self, runtime: str, account_id: str) -> dict[str, Any] | None:
         """``{"id", "name", "quota"}`` of an account, as its agent last told it; None where nothing is known of what is left of it."""

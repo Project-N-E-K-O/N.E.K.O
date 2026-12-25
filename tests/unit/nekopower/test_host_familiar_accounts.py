@@ -118,7 +118,7 @@ async def test_a_familiar_works_with_the_account_it_was_made_for_and_the_next_on
     one = await _with_key(client, "key-one", name="work")
     chosen = await _familiar(client, "Shop site", account=one)
     unsaid = await _familiar(client, "Garden")
-    assert (await _row(client, chosen))["account"] == {"id": one, "name": "work"}
+    assert (await _row(client, chosen))["account"] == {"id": one, "name": "work", "key": True}
     # Nobody named one, and it has not begun: which it will be is not known.
     assert (await _row(client, unsaid))["account"] is None
 
@@ -368,7 +368,7 @@ async def test_accounts_are_listed_changed_and_removed_through_the_console(at) -
     assert len(left["accounts"]) == 2
     # What was put aside of its sessions is the user's: it stays, and the page is told where.
     assert [Path(path).name for path in left["kept"]] == [aside.name] and Path(left["kept"][0]).is_dir()
-    assert left["kept_later"] is False
+    assert left["kept_later"] is False and left["undeleted"] is None
 
 
 async def test_a_page_that_is_open_hears_of_an_account_renamed_or_removed(at, monkeypatch) -> None:
@@ -393,9 +393,9 @@ async def test_a_page_that_is_open_hears_of_an_account_renamed_or_removed(at, mo
 
     await _json(client.patch(f"/console/runtimes/fake/accounts/{one}", json={"name": "paid"}))
     sent = await told()
-    assert (sent["id"], sent["account"]) == (mine, {"id": one, "name": "paid"})
+    assert (sent["id"], sent["account"]) == (mine, {"id": one, "name": "paid", "key": True})
     renamed = await _row(client, mine)
-    assert renamed["account"] == {"id": one, "name": "paid"} and renamed["rev"] > before["rev"]
+    assert renamed["account"] == {"id": one, "name": "paid", "key": True} and renamed["rev"] > before["rev"]
     await _json(client.delete(f"/console/runtimes/fake/accounts/{one}"))
     sent = await told()
     assert (sent["id"], sent["account"]["gone"]) == (mine, True)

@@ -166,6 +166,9 @@ class Stayed:
     # The folders it is in now; with ``later`` the one all of it is in once the host has started again.
     folders: tuple[str, ...] = ()
     later: bool = False
+    # Where the rest of its directory is, its sign-in files perhaps among it, where not all of that could be removed: it is
+    # tried again as the host starts. (With ``later`` nothing of it was removed, and this is not said.)
+    undeleted: str = ""
 
 
 class RuntimeAccounts(Protocol):

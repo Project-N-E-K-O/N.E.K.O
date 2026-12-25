@@ -6,10 +6,13 @@ export type Pose = 'idle' | 'working' | 'waiting' | 'sleeping' | 'success' | 'un
 
 type Facts = Pick<SessionRow, 'state' | 'last_failed' | 'subagents_running' | 'unread'> & Partial<Pick<SessionRow, 'commission'>>
 
-/** Stopped by the sign-in it works with, and by what of it; `either`: by that or by the network, which its program does not tell apart. Any other reason: null. */
-export type AccountStopKind = 'login' | 'either' | 'gone' | 'quota'
+/** Stopped by the sign-in it works with, and by what of it; `either`: by that or by the network, which its program does not tell apart; `key`: the key it was given is refused, and nobody signs in with one. Any other reason: null. */
+export type AccountStopKind = 'login' | 'key' | 'either' | 'gone' | 'quota'
 const ACCOUNT_STOPS: Record<string, AccountStopKind> = { account_needs_login: 'login', account_or_network: 'either', account_gone: 'gone', account_quota: 'quota' }
-export const accountStop = (code: string | null | undefined): AccountStopKind | null => ACCOUNT_STOPS[code ?? ''] ?? null
+export function accountStop(code: string | null | undefined, account: SessionRow['account']): AccountStopKind | null {
+  const stop = ACCOUNT_STOPS[code ?? ''] ?? null
+  return stop === 'login' && account?.key ? 'key' : stop
+}
 /** What it has in hand names a kind that will not start: that stays so, seen or not, until the user does something about it. */
 export const isStuck = (row: Partial<Pick<SessionRow, 'commission'>>) => Boolean(row.commission?.stuck_on_runtime)
 

@@ -109,6 +109,7 @@ const messages: KindsMessages = {
     keep: 'Add', save: 'Save', cancel: 'Cancel', later: 'Later', signedIn: 'Signed in',
     notYet: 'No sign-in seen yet. Press again when you are done', unanswered: 'We could not tell whether you are signed in. Just give it a try',
     remove: 'Remove “{name}”', removeAbout: 'Its sign-in and the conversations kept under it are deleted from this computer. You stay signed in with its maker', waiting: 'Waiting for a program that is reading its conversations to close. This can take around three minutes',
+    undeleted: 'Removed, but its folder is still there', undeletedAbout: 'Its sign-in files may still be in the last folder below. The rest is deleted at the next start, or you can delete that folder yourself',
     removed: 'Removed. The backup is still there', kept: 'The backup from before its sessions were shared was not deleted: it may hold conversations that are nowhere else. It is here now, and yours to delete', keptLater: 'The backup from before its sessions were shared was not deleted: it may hold conversations that are nowhere else. Another program still has some of it open, so all of it will be here after the next start, and its sign-in files are deleted only then',
     removeUsed: '{names} uses it. Without it, that conversation cannot go on and the next task will get stuck | {names} use it. Without it, those conversations cannot go on and their next task will get stuck', between: ', ',
   },
@@ -129,6 +130,7 @@ const messages: KindsMessages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: 'Its account has to be signed in to again', row: 'Account needs sign-in', how: 'Sign in, then come back and carry on' },
+    key: { what: 'Its key does not work', row: 'Key does not work', how: 'Change the key, then come back and carry on' },
     either: { what: 'It needs you to sign in, or it cannot reach the network', row: 'Sign-in or network', how: 'It cannot tell which. Carry on once you are online, and sign in if that does not help' },
     gone: { what: 'Its account was removed', row: 'Account was removed', how: 'You can summon another one and hand this over' },
     quota: { what: 'Its account has no quota left', row: 'No quota left', how: 'You can wait until the quota is back and carry on, or summon another one and hand this over' },
