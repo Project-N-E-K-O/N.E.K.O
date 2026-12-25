@@ -926,17 +926,21 @@ async def _run_path_b(name: str, state: dict) -> None:
     state['b_extract_failures'] = {}
 
 
-async def _read_path_b_to_the_end(name: str, state: dict, *, one_page: bool = False) -> Exception | None:
+async def _read_path_b_to_the_end(
+    name: str, stretch: dict, owner: dict, *, one_page: bool = False,
+) -> Exception | None:
     """Run path B until it is level with ``last_a_msg_ts`` or stops moving (a failure keeps its cursor).
 
-    Returns the error that stopped it, if one did.
+    ``owner`` is the character's state. Once another character took over the name, the rest of
+    the stretch was not said to it. Returns the error that stopped the reading, if one did.
     """
     try:
-        while True:
-            before = state.get('last_b_check_ts')
-            await _run_path_b(name, state)
-            if one_page or not _path_b_is_behind(state) or state.get('last_b_check_ts') in (None, before):
-                return None
+        while _signal_check_state.get(name) is owner:
+            before = stretch.get('last_b_check_ts')
+            await _run_path_b(name, stretch)
+            if one_page or not _path_b_is_behind(stretch) or stretch.get('last_b_check_ts') in (None, before):
+                break
+        return None
     except Exception as e:
         # B failures must never affect A, already beyond mark_done;
         # warn only. B retries when b_tick_counter next reaches N;
@@ -950,14 +954,14 @@ async def _read_path_b_to_the_end(name: str, state: dict, *, one_page: bool = Fa
 
 async def _read_owed_path_b(name: str, state: dict) -> None:
     """The stretch left from before. It lies behind A already and needs nothing of A's round."""
-    if state.get('b_owed') is None or _is_paused(state, 'owed'):
+    owed = state.get('b_owed')
+    if owed is None or _is_paused(state, 'owed'):
         return
-    if _signal_check_state.get(name) is not state:
-        return  # Another character took over the name, and this was not said to it.
-    if await _read_path_b_to_the_end(name, state['b_owed']) is not None:
-        # Whatever failed: nothing else limits how often this stretch is tried.
+    await _read_path_b_to_the_end(name, owed, state)
+    if _path_b_is_behind(owed):
+        # Whatever stopped it: a try every round would use up the attempts of a page in minutes.
         _pause(state, 'owed')
-    if not _path_b_is_behind(state['b_owed']):
+    else:
         state.pop('b_owed', None)
 
 
@@ -999,7 +1003,7 @@ async def _run_path_b_after_a(name: str, rows: list, *, more: bool, extracted: b
         return
     if not _is_paused(state, 'own'):
         state['b_tick_counter'] = 0
-        error = await _read_path_b_to_the_end(name, state, one_page=more or not follows)
+        error = await _read_path_b_to_the_end(name, state, state, one_page=more or not follows)
         if error is not None and _could_not_save(error):
             _pause(state, 'own')
     if _is_paused(state, 'own'):

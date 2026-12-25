@@ -1986,14 +1986,25 @@ async def test_a_window_whose_votes_cannot_be_saved_gets_through_without_them(ta
 
 
 @pytest.mark.asyncio
-async def test_an_old_stretch_the_model_cannot_read_is_not_tried_in_every_paused_round(owed):
+@pytest.mark.parametrize("raised", [True, False])
+async def test_an_old_stretch_the_model_cannot_read_is_not_tried_in_every_paused_round(owed, raised):
+    """Path B gives a page up after some attempts, which every round would use up within minutes."""
     from memory.facts import FactExtractionFailed
 
     w = owed
-    w.own_pass.side_effect = FactExtractionFailed("retired_assertion_context_exceeds_budget")
+    if raised:
+        w.own_pass.side_effect = FactExtractionFailed("retired_assertion_context_exceeds_budget")
+    else:
+        w.own_pass.return_value = None
     await w.say(0)
     await w.silence(*[.5] * 30)
     assert w.own_pass.await_count == 1
+    assert await w.own_lines_owed() is not None
+    w.own_pass.reset_mock(side_effect=True)
+    w.own_pass.return_value = []
+    # The first of these rounds goes to the user's window, which still cannot be saved.
+    await w.silence(2, 2.5)
+    assert w.lines(w.own_pass) == [0] and await w.own_lines_owed() is None
 
 
 @pytest.mark.asyncio
@@ -2101,6 +2112,29 @@ async def test_lines_owed_by_the_old_character_are_not_read_from_the_new_one(owe
     await w.silence(.5)
     w.own_pass.assert_not_awaited()
     assert w.signals._signal_check_state[w.name] == fresh
+
+
+@pytest.mark.asyncio
+async def test_a_stretch_of_several_pages_stops_when_the_name_changes_hands(owed):
+    from datetime import timedelta
+
+    from app.memory_server import routes
+
+    w = owed
+    begun = w.rows[0][0]
+    w.rows[1:1] = [(begun + timedelta(minutes=index), "s", json.dumps(
+        {"type": "human", "data": {"content": f"line {index}"}})) for index in range(1, 12)]
+    await w.kept.read_up_to(w.name, begun, more=False, seen=None, own=(begun, begun + timedelta(minutes=11)))
+
+    async def replaced(*_args, **_kwargs):
+        routes._replace_locale_identity(w.name)
+        w.signals._signal_check_state[w.name] = {"turns_since": 0, "last_check_ts": None}
+        return []
+
+    w.own_pass.side_effect = replaced
+    await w.say(0)
+    await w.silence(.5)
+    assert w.own_pass.await_count == 1
 
 
 @pytest.mark.asyncio
