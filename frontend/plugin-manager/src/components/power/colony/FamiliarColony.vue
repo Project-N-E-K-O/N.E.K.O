@@ -469,16 +469,20 @@ function answerAbove(id: string, given: GivenAnswer) {
  */
 function keepIt() {
   if (!parting.value) return
-  if (busy.value !== 'part') atGate.value = ''
+  if (onItsWay !== parting.value) atGate.value = ''
   parting.value = ''
 }
+/** The project whose putting away was asked for and not answered yet. */
+let onItsWay = ''
 
 /** Put the project away into the archive: its familiars leave the colony with it. */
 async function part() {
   const project = parting.value
   if (!project) return
   busy.value = 'part'
-  actionError.value = ''
+  onItsWay = project
+  // Why another try was not taken is not said of this one.
+  actionError.value = said.value = ''
   let away = false
   try {
     await archiveProject(project)
@@ -488,9 +492,10 @@ async function part() {
     if (parting.value === project) actionError.value = describe(failure)
     else {
       said.value = describe(failure)
-      atGate.value = ''
+      if (atGate.value === project) atGate.value = ''
     }
   }
+  onItsWay = ''
   busy.value = ''
   if (away) {
     // Put away: it goes at once, however long the board takes to be read again, and the gate is free for the next.

@@ -1598,6 +1598,15 @@ describe('the colony on the home page', () => {
     } else {
       expect(byTest('colony-ask-notice')?.textContent).toContain(words.errors.project_busy)
       await vi.waitFor(() => expect(cat('lead')!.hasAttribute('inert')).toBe(false), { timeout: 2000 })
+      // Tried again: why the last try was refused is said no more.
+      await vi.waitFor(() => expect(byTest('colony-gate')!.classList.contains('on')).toBe(false), { timeout: 2000 })
+      ;(await toGate('lead'))()
+      await vi.waitFor(() => {
+        byTest('colony-part-confirm')!.click()
+        expect(api.archiveProject).toHaveBeenCalledTimes(2)
+      }, { timeout: 2000 })
+      await flush()
+      expect(byTest('colony-ask-notice')).toBeNull()
     }
   })
 
