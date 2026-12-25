@@ -628,6 +628,14 @@ describe('what the user said', () => {
           expect(store.drafts.a).toBe(back)
         })
       }
+      it('where it is in no session while the user is asked who is to do it, it waits still as well', async () => {
+        onRecord('waiting_user', [30, 32])
+        expect(await taken(word, offline)).toBe('told')
+        onRecord('queued', [30])
+        pushed.sessions({ sessions: [row('b', { rev: 70 })] })
+        await wait()
+        expect(store.drafts.a).toBe('先称厨房')
+      })
       it('where nobody could say, taken back once more it is back once, whichever of the two did it', async () => {
         for (const [answer, end] of [[no('begun'), 'quiet'], [offline, 'told'], [null, 'quiet']] as const) {
           store.drafts.a = ''

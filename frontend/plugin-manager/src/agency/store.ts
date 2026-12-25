@@ -566,7 +566,8 @@ export const useAgencyStore = defineStore('agency', () => {
         const { items } = await getCommissionEvents(commission, { after: seq - 1, limit: 1 })
         if (items[0]?.seq !== seq) gone.add(id)
       }
-      return { gone, waits: status === 'queued' }
+      // (Nor has it begun while the user is asked who is to do it.)
+      return { gone, waits: status === 'queued' || status === 'waiting_user' }
     } catch (failure) {
       if (consoleErrorCode(failure) === 'no_commission') return { gone: all, waits: false }
       throw failure

@@ -10,7 +10,7 @@
       <span v-else-if="long" class="box__way is-heed" role="status" data-testid="composer-long">{{ t('composer.maybeLong') }}</span>
       <span class="box__end">
         <button v-if="stoppable" type="button" class="round" :disabled="stopping" :aria-label="t('composer.stop')" :title="t('composer.stop')" data-testid="composer-stop" @click="emit('stop')"><NekoIcon :icon="iconMediaStop" class="round__stop" /></button>
-        <button ref="go" type="button" class="round round--send" :class="{ 'is-lit': ready }" :disabled="!ready" :aria-label="t('composer.send')" :title="t('composer.send')" data-testid="composer-send" @click="send"><NekoIcon :icon="iconArrowUp" class="round__up" /></button>
+        <button ref="go" type="button" class="round round--send" :class="{ 'is-lit': ready }" :disabled="!ready" :aria-label="t('composer.send')" :title="t('composer.send')" data-testid="composer-send" @pointerdown="unseen = composed === null ? '' : came" @click="send(unseen)"><NekoIcon :icon="iconArrowUp" class="round__up" /></button>
       </span>
     </div>
   </div>
@@ -75,11 +75,16 @@ function whole() {
   if (came) text.value = [field.value?.value, came].filter(Boolean).join('\n')
   came = ''
 }
-function send() {
-  if (!ready.value) return
+/** The same as the button is pressed, which itself ends the word: not in the field by then, it is not what the user sends. */
+let unseen = ''
+function send(but = '') {
+  const back = but && text.value.endsWith(but) ? but : ''
+  const words = text.value.slice(0, text.value.length - back.length).trim()
+  unseen = ''
+  if (!words) return
   nkFlash(go.value)
-  emit('send', text.value.trim(), props.busy ? way.value : 'start')
-  text.value = ''
+  emit('send', words, props.busy ? way.value : 'start')
+  text.value = back
   // The next word is a word in passing again: the other two are asked for each time.
   way.value = 'tell'
   field.value?.focus({ preventScroll: true })
