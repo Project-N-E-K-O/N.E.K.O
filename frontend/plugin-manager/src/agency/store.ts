@@ -411,8 +411,15 @@ export const useAgencyStore = defineStore('agency', () => {
     if (!commission) return
     const words = entry.given ? journal.value?.said().filter((each) => each.commission === commission && each.turn === null) ?? [entry] : [entry]
     const held = rows.get(session)?.commission
-    await takeBackCommission(commission, entry.given ? { run: held?.id === commission ? held.run : null } : { entry: entry.id })
-    draft(session, words.map((each) => each.text).join('\n'))
+    const back = () => draft(session, words.map((each) => each.text).join('\n'))
+    try {
+      await takeBackCommission(commission, entry.given ? { run: held?.id === commission ? held.run : null } : { entry: entry.id })
+    } catch (failure) {
+      // Down as stopped it is, though something of it is still to be closed: nobody goes on with it.
+      if (consoleErrorCode(failure) === 'stop_unclosed') back()
+      throw failure
+    }
+    back()
     // It is pushed that they are gone, where anything is.
     if (!live.value) await readOn(session)
   }

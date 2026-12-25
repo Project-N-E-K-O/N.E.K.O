@@ -271,6 +271,7 @@ async function back(id: number) {
 const taking = ref(false)
 async function backWaiting(entry: BriefEntry) {
   if (taking.value) return
+  const held = hold.value
   letGo()
   taking.value = true
   try {
@@ -278,7 +279,9 @@ async function backWaiting(entry: BriefEntry) {
     await nextTick()
     composer.value?.focus()
   } catch (failure) {
-    said.value = describe(failure)
+    // All of it is stopped with that: where it was not, it can be stopped once more, as after any other stop.
+    if (entry.given && entry.commission === held.commission) held.unstopped = describe(failure)
+    else said.value = describe(failure)
   } finally {
     taking.value = false
   }

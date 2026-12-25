@@ -716,6 +716,32 @@ describe('an open journal', () => {
       expect(await journal.load()).toBe(true)
       expect(ids(journal)).toEqual(['t1', 't3'])
     })
+    it('does not come back with an answer from before: a page, a table of contents, or what was pushed again', async () => {
+      told([1, 2, 3, 4], 60)
+      const journal = openJournal('s')
+      await journal.load()
+      const at = (cursor: number) => ({ turns: [1, 3, 4].map((each) => outline(each, each * 10, each * 10 + 2)), between: [], cursor })
+      // Read for the third one, and has the second one in it as well.
+      let page!: (value: JournalPage) => void
+      vi.mocked(getJournal).mockReturnValueOnce(new Promise((done) => { page = done }))
+      const reading = journal.ensure('t3')
+      vi.mocked(getChanges).mockResolvedValue({ entries: [], next: null })
+      let old!: (value: Awaited<ReturnType<typeof getOutline>>) => void
+      vi.mocked(getOutline).mockReturnValueOnce(new Promise((done) => { old = done })).mockResolvedValueOnce(at(70))
+      const first = journal.load()
+      expect(await journal.load()).toBe(true)
+      expect(ids(journal)).toEqual(['t1', 't3', 't4'])
+      page({ entries: structuredClone(all.filter((entry) => entry.cursor < 33)), before: null })
+      await reading
+      old({ turns: [1, 2, 3, 4].map((each) => outline(each, each * 10, each * 10 + 2)), between: [], cursor: 60 })
+      await first
+      for (const entry of turnEntries(2)) journal.put(entry)
+      expect(ids(journal)).toEqual(['t1', 't3', 't4'])
+      expect(journal.turns.value[1]!.view.value.pieces).toHaveLength(1)
+      // Given back to it, it is newer than that.
+      for (const entry of turnEntries(2)) journal.put({ ...entry, rev: 80 })
+      expect(ids(journal)).toEqual(['t1', 't2', 't3', 't4'])
+    })
     it('is not what began while the answer was on its way, nor what is being written and has no entry yet', async () => {
       const journal = openJournal('s')
       await journal.load()

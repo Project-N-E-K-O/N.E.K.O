@@ -136,11 +136,15 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
     holds.delete(`${BETWEEN}${entry.id}`)
     return false
   }
+  /** As of which row the table of contents is. */
+  let listed = 0
+  /** What is no newer than that and not in it is not of this session any more: an answer from before that does not bring it back. */
+  const isGone = (entry: JournalEntry) => entry.rev <= listed && !holds.has(homeOf(entry))
   /** The one way in for an entry, pushed or read: it never takes the place of a newer state of itself. */
   function place(entry: JournalEntry, looked = false) {
     // What came in pieces before it is put where it belongs first.
     if (waiting.length) flush()
-    if (overtaken(entry)) return
+    if (overtaken(entry) || isGone(entry)) return
     const mine = hold(homeOf(entry), looked)
     const list = mine.entries.value
     const at = list.findIndex((each) => each.id === entry.id)
@@ -177,6 +181,7 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
     arrived()
   }
   function putOutline(answer: JournalOutline) {
+    if (answer.cursor < listed) return
     // What is no newer than the answer and not in it is not of this session any more: its commission went to another one.
     const told = new Set([...answer.turns.map((each) => each.turn), ...answer.between.map(homeOf)])
     for (const each of holds.values()) {
@@ -190,6 +195,7 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
       if (!mine.outline.value || mine.outline.value.rev < each.rev) mine.outline.value = each
     }
     for (const entry of answer.between) place(entry)
+    listed = answer.cursor
   }
 
   // Words come faster than the screen is drawn: they are gathered until it is.

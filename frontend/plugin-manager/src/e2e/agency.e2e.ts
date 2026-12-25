@@ -1232,6 +1232,25 @@ test('what waits in the queue says so under itself, and goes back into the input
   await expect(scroller(page).getByText('把厨房再称一遍')).toHaveCount(1)
 })
 
+test('taken back from the queue and not closed, it says so and can be stopped once more; the words are back all the same', async ({ page }) => {
+  await open(page)
+  const row = queue('先称米和面')
+  await page.route('**/take-back', async (route) => {
+    // The host writes that it is stopped before it closes what works on it.
+    Object.assign(row, { state: 'idle', commission: { ...row.commission, status: 'cancelled' }, rev: mock.state.cursor += 1 })
+    mock.push('sessions', { sessions: [row] })
+    await route.fulfill({ status: 500, json: { detail: { code: 'stop_unclosed', status: 'cancelled' } } })
+  })
+  await page.getByTestId('brief-queued').first().getByRole('button').click()
+  await expect(page.locator('.session__draft.is-bad')).toContainText('还有没关掉的')
+  await expect(field(page)).toHaveValue('把厨房再称一遍\n先称米和面')
+  await expect(page.getByTestId('composer-stop')).toBeEnabled()
+  await page.getByTestId('composer-stop').click()
+  await expect(page.getByTestId('composer-stop')).toHaveCount(0)
+  await expect(page.locator('.session__draft.is-bad')).toHaveCount(0)
+  expect(mock.state.calls.filter((call) => call.path.endsWith('/stop')).map((call) => call.body)).toEqual([{ run: 9 }])
+})
+
 test('a picture that was handed over stands by itself, and opens beside the conversation, whichever turn it is of', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
