@@ -81,7 +81,7 @@ const messages: SettingsMessages = {
     autoWorktreesHint: '아직 병합하지 않은 것도 지워요',
     days: '일 동안 변화 없음',
     items: '항목별 정리',
-    itemsHint: '작업 사본, 작업 폴더, 대화 기록',
+    itemsHint: '작업 사본, 작업 폴더, 대화 기록, 건네받은 파일',
     places: '폴더',
     placesHint: '사역마의 물건이 있는 곳',
   },

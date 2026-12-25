@@ -81,7 +81,7 @@ const messages: SettingsMessages = {
     autoWorktreesHint: '還沒合回的也會清掉',
     days: '天沒動過',
     items: '分項清理',
-    itemsHint: '工作副本、工作目錄、對話紀錄',
+    itemsHint: '工作副本、工作目錄、對話紀錄、使魔交的檔案',
     places: '目錄',
     placesHint: '使魔的東西都放在哪',
   },

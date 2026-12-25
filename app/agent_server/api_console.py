@@ -904,9 +904,9 @@ def build_console_router(
 
     @router.post("/storage/transcripts/clean")
     async def clean_storage_transcripts(payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Clean expired session transcripts or inactive tool output caches right away."""
+        """Clean expired session transcripts, inactive tool output caches, or the files that were handed over, right away."""
         mode = (payload or {}).get("mode", "expired")
-        if mode not in ("expired", "outputs"):
+        if mode not in ("expired", "outputs", "handed"):
             raise _refuse(400, "bad_mode")
         host = await get_host()
         result = await host.clean_transcripts(mode)

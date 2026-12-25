@@ -28,6 +28,7 @@ export async function installSettingsFixture(page: Page, over: Record<string, un
       disk: null, total_bytes: 1024, total_whole: true, reclaimable_bytes: 0, categories: [], places: [],
       worktrees: [], worktrees_more: 0, work_dirs: [], work_dirs_more: 0,
       transcripts: { bytes: 0, bytes_whole: true, sessions: 0, expired_count: 0, expired_bytes: 0, outputs_count: 0, outputs_bytes: 0 },
+      handed: { count: 0, bytes: 0, bytes_whole: true },
       settings: {
         auto_clean_work_dirs: true, work_dir_kept_days: 30, auto_clean_worktrees: true, worktree_kept_days: 14,
         transcript_kept_days: 90, min_days: 1, max_days: 365,

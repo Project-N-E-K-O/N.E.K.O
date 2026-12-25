@@ -1,0 +1,319 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""What was handed over stays where it is when what is around it is cleaned, by hand or not."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from config.nekopower_settings import SPACE_UPKEEP_INTERVAL_SECONDS
+from nekopower.host import handed_paths, storage
+from nekopower.host.handed_files import collect_handed_files
+from nekopower.host.handed_paths import HandedPaths, HandedRecord, parts_of
+from nekopower.host.paths import DEFAULT_PROJECT
+from nekopower.host.storage import format_work_dir_id, remove_dir_safely
+from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+pytestmark = pytest.mark.unit
+
+PDF = b"%PDF-1.7\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
+SPILLED = b"s" * 5000
+LONG_AGO = 40 * 86400.0
+
+
+class World:
+    """A host at a time of its own, and sessions in it whose commissions ended long ago."""
+
+    def __init__(self, host: Any) -> None:
+        self.host, self.now = host, 1_800_000_000.0
+        for part in (host.storage, host.space_keeper, host.space, host.ledger):
+            part._clock = lambda: self.now
+
+    async def worked(self, *handed: str, workdir: Path | None = None, became: str = "done", **files: bytes) -> tuple[Any, Any]:
+        """Return a session and its commission that ended having handed over ``handed`` of the ``files``, which are given by ``<directory>__<name>``."""
+        ledger = self.host.ledger
+        session = await ledger.create_session(name="s", lanlan_name="Lan", project=DEFAULT_PROJECT)
+        directory = self.host.paths.session_dir(session.id, DEFAULT_PROJECT)
+        work = workdir or directory / "work"
+        commission, _ = await ledger.create(
+            lanlan_name="Lan", title="t", dispatch_text="t", source="dispatch", route="task_agent",
+            workdir=str(work), session_dir=str(directory), session_id=session.id,
+        )
+        for path, data in files.items():
+            place, name = path.split("__")
+            at = (work if place == "work" else directory / place) / name.replace("_", ".")
+            at.parent.mkdir(parents=True, exist_ok=True)
+            at.write_bytes(data)
+        (directory / "outputs").mkdir(parents=True, exist_ok=True)
+        (directory / "transcript.jsonl").write_bytes(b"t" * 100)
+        await ledger.transition(commission.id, "working")
+        await self.end(commission, directory, work, *handed, became=became)
+        self.age(directory, work)
+        return session, await ledger.get(commission.id)
+
+    async def end(self, commission: Any, directory: Path, work: Path, *handed: str, became: str = "done") -> None:
+        taken, refused = collect_handed_files(explicit_paths=handed, allowed_roots=[directory / "outputs", work])
+        assert not refused
+        await self.host.ledger.transition(commission.id, became, archive_artifacts=[each.to_dict() for each in taken] or None)
+        await self.host.ledger.run(lambda conn: conn.execute(
+            "UPDATE sessions SET last_active_at = ?, status = 'idle' WHERE id = ?", (self.now - LONG_AGO, directory.name),
+        ))
+
+    def age(self, *directories: Path) -> None:
+        for root in directories:
+            for each in [root, *root.rglob("*")] if root.exists() else ():
+                os.utime(each, (self.now - LONG_AGO,) * 2)
+
+    async def seen(self, commission: Any) -> bytes | None:
+        """What a page is given of the one PDF a commission handed over."""
+        [item] = (await self.host.commission_artifacts(commission.id))["items"]
+        given = await self.host.commission_artifact_content(commission.id, item["artifact_id"])
+        return given and given[0]
+
+    def left(self, directory: Path) -> set[str]:
+        return {each.relative_to(directory).as_posix() for each in directory.rglob("*") if each.is_file()}
+
+
+@pytest.fixture
+async def world(tmp_path):
+    host = make_host(tmp_path, decision_llm=FakeDecisionLLM())
+    await host.ledger.open()
+    try:
+        yield World(host)
+    finally:
+        await host.shutdown()
+
+
+# -- the outputs of a session --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("way", ["outputs", "expired", "by itself"])
+async def test_the_contract_stays_and_the_tool_output_goes(world, way):
+    session, done = await world.worked("合同.pdf", outputs__合同_pdf=PDF, outputs__1_txt=SPILLED, outputs__2_txt=SPILLED)
+    outputs = Path(done.session_dir) / "outputs"
+    before = await world.host.storage_overview()
+    assert before["handed"] == {"count": 1, "bytes": len(PDF), "bytes_whole": True}
+    # (The 100 are what was said in it.)
+    assert (before["transcripts"]["outputs_count"], before["transcripts"]["outputs_bytes"]) == (1, 10_000)
+    assert (before["transcripts"]["expired_count"], before["transcripts"]["expired_bytes"]) == (1, 10_100)
+    assert before["transcripts"]["bytes"] == 10_100 + len(PDF) and before["reclaimable_bytes"] == 10_100
+
+    if way == "by itself":
+        await world.host.space_keeper.tidy(force=True)
+        assert len(world.left(outputs)) == 3
+        world.now += SPACE_UPKEEP_INTERVAL_SECONDS + 60
+        await world.host.space_keeper.tidy(force=True)
+    else:
+        assert await world.host.clean_transcripts(way) == {
+            "cleaned": 1, "freed_bytes": 10_000 if way == "outputs" else 10_100, "skipped": 0,
+        }
+
+    assert world.left(outputs) == {"合同.pdf"} and await world.seen(done) == PDF
+    assert (outputs.parent / "transcript.jsonl").exists() == (way == "outputs")
+    after = await world.host.storage_overview()
+    assert after["handed"] == before["handed"]
+    assert (after["transcripts"]["outputs_count"], after["transcripts"]["outputs_bytes"]) == (0, 0)
+    if way != "outputs":
+        assert (await world.host.ledger.get_session(session.id)).status == "cleared"
+        assert after["transcripts"]["expired_count"] == 0 and after["reclaimable_bytes"] == 0
+    # There is nothing left to clean, and it is not said that anything was.
+    assert await world.host.clean_transcripts("outputs") == {"cleaned": 0, "freed_bytes": 0, "skipped": 0}
+
+
+async def test_what_was_handed_over_with_an_earlier_end_or_changed_since_stays_too(world):
+    _session, done = await world.worked("one.pdf", became="blocked", outputs__one_pdf=PDF, outputs__two_pdf=PDF + b"2", outputs__sub_txt=SPILLED)
+    directory = Path(done.session_dir)
+    outputs = directory / "outputs"
+    staged = outputs / ".report_media" / "0123456789abcdef" / "from a copy.pdf"
+    unlisted = outputs / ".report_media" / "fedcba9876543210" / "nobody was told.pdf"
+    for each in (staged, unlisted):
+        each.parent.mkdir(parents=True)
+        each.write_bytes(PDF + b"3")
+    await world.host.ledger.transition(done.id, "working")
+    await world.end(done, directory, Path(done.workdir), "two.pdf", str(staged))
+    (outputs / "one.pdf").write_bytes(b"another by now")
+    await world.host.clean_transcripts("outputs")
+    # By what is on record, and not by the directory it is in.
+    assert world.left(outputs) == {"one.pdf", "two.pdf", ".report_media/0123456789abcdef/from a copy.pdf"}
+    assert not unlisted.parent.exists()
+
+
+async def test_what_is_handed_over_while_a_round_is_under_way_stays(world, monkeypatch):
+    _first, _ = await world.worked("a.pdf", outputs__a_pdf=PDF, outputs__a_txt=SPILLED)
+    session, second = await world.worked(became="blocked", outputs__b_pdf=PDF, outputs__b_txt=SPILLED)
+    reads: list[Any] = []
+    read = handed_paths.read_handed_paths
+
+    async def and_one_more(ledger: Any, session_ids: Any = None) -> HandedPaths:
+        found = await read(ledger, session_ids)
+        reads.append(session_ids)
+        if session_ids is None:
+            await ledger.transition(second.id, "working")
+            await world.end(second, Path(second.session_dir), Path(second.workdir), "b.pdf")
+        return found
+
+    monkeypatch.setattr(handed_paths, "read_handed_paths", and_one_more)
+    assert (await world.host.clean_transcripts("outputs"))["cleaned"] == 2
+    assert world.left(Path(second.session_dir) / "outputs") == {"b.pdf"}
+    # The whole record is gone through once, however many sessions there are.
+    assert reads.count(None) == 1 and [session.id] in reads
+
+
+@pytest.mark.parametrize("way", ["outputs", "expired", "work"])
+async def test_nothing_is_removed_where_the_record_cannot_be_read(world, monkeypatch, way):
+    _session, done = await world.worked("a.pdf", outputs__a_pdf=PDF, outputs__a_txt=SPILLED, work__b_txt=SPILLED)
+    everything = world.left(Path(done.session_dir))
+
+    async def unreadable(*_args: Any) -> HandedPaths:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(handed_paths, "read_handed_paths", unreadable)
+    with pytest.raises(sqlite3.OperationalError):
+        if way == "work":
+            await world.host.clean_work_dirs([format_work_dir_id("session", DEFAULT_PROJECT, done.session_id)])
+        else:
+            await world.host.clean_transcripts(way)
+    assert world.left(Path(done.session_dir)) == everything
+
+
+# -- the working directories the host gives ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("by_hand", [True, False])
+@pytest.mark.parametrize("scope", ["task", "session"])
+async def test_a_working_directory_goes_but_for_what_was_handed_over(world, scope, by_hand):
+    given = world.host.paths.ad_hoc_work_dir("c0ffee", "t", created_at=world.now) if scope == "task" else None
+    _session, done = await world.worked("合同.pdf", workdir=given, work__合同_pdf=PDF, work__draft_txt=SPILLED)
+    work = Path(done.workdir)
+    listed = format_work_dir_id("task", DEFAULT_PROJECT, work.name) if scope == "task" else format_work_dir_id("session", DEFAULT_PROJECT, done.session_id)
+    before = await world.host.storage_overview()
+    [item] = before["work_dirs"]
+    assert (item["id"], item["bytes"], item["file_count"], item["stale"]) == (listed, 5000, 1, True)
+    assert before["handed"]["count"] == 1 and before["reclaimable_bytes"] == 5100
+
+    if by_hand:
+        assert await world.host.clean_work_dirs([listed]) == {"cleaned": [listed], "freed_bytes": 5000, "failed": []}
+    else:
+        for _ in range(2):
+            await world.host.space_keeper.tidy(force=True)
+            world.now += SPACE_UPKEEP_INTERVAL_SECONDS + 60
+
+    assert world.left(work) == {"合同.pdf"} and await world.seen(done) == PDF
+    after = await world.host.storage_overview()
+    # It was cleaned: it is not listed as one that could be, time and again.
+    assert after["work_dirs"] == [] and after["handed"] == before["handed"]
+    world.age(work)
+    assert await world.host.storage._clean_one_work_dir("task" if scope == "task" else "session", DEFAULT_PROJECT, work.name if scope == "task" else done.session_id) == ("nothing_else", 0)
+
+
+# -- and themselves ------------------------------------------------------------------------------------
+
+
+async def test_they_go_when_that_is_asked_for_and_nothing_else_does(world):
+    _one, done = await world.worked("a.pdf", "b.pdf", outputs__a_pdf=PDF, outputs__a_txt=SPILLED, work__b_pdf=PDF + b"b", work__b_txt=SPILLED)
+    task = world.host.paths.ad_hoc_work_dir("c0ffee", "t", created_at=world.now)
+    _two, alone = await world.worked("c.pdf", workdir=task, work__c_pdf=PDF + b"cc")
+    _busy, busy = await world.worked("d.pdf", became="blocked", outputs__d_pdf=PDF)
+    await world.host.ledger.transition(busy.id, "working")
+    own = world.host.paths.root().parent / "my own"
+    _three, users = await world.worked("e.pdf", workdir=own, work__e_pdf=PDF)
+
+    size = 3 * len(PDF) + 3
+    assert (await world.host.storage_overview())["handed"] == {"count": 3, "bytes": size, "bytes_whole": True}
+    assert await world.host.clean_transcripts("handed") == {"cleaned": 3, "freed_bytes": size, "skipped": 0}
+
+    directory = Path(done.session_dir)
+    assert world.left(directory) == {"outputs/a.txt", "work/b.txt", "transcript.jsonl"}
+    # It had nothing else in it.
+    assert not task.exists()
+    assert await world.seen(alone) is None
+    # Neither what is being worked on nor what is in a folder of the user's own.
+    assert await world.seen(busy) == PDF and (own / "e.pdf").exists() and await world.seen(users) == PDF
+    assert (await world.host.storage_overview())["handed"]["count"] == 0
+    assert await world.host.clean_transcripts("handed") == {"cleaned": 0, "freed_bytes": 0, "skipped": 0}
+
+
+# -- which files it is ---------------------------------------------------------------------------------
+
+
+def test_a_file_is_told_by_where_it_lies_from_the_session_on():
+    directory = Path("/data/new place/task_agents/projects/p/sessions/s1/outputs")
+    # As the data folder was called before it was moved, in other letters, and with an accent written in two signs.
+    record = HandedPaths(["/data/old/task_agents/projects/p/Sessions/S1/outputs/Cafe\u0301/a.pdf", "/data/old/sessions/s2/outputs/b.pdf"])
+    assert record.under(directory) == {parts_of(("Caf\u00e9", "A.pdf"))}
+    assert record.under(directory.parent.parent / "s2" / "outputs") == {("b.pdf",)}
+    assert record.under(directory.parent / "work") == frozenset() == HandedPaths().under(directory)
+
+
+async def test_where_there_is_no_record_nothing_was_handed_over():
+    assert await HandedRecord(None).under(Path("s1/outputs"), ["s1"]) == frozenset()
+
+
+def test_removing_around_what_stays_and_the_other_way_round(tmp_path):
+    def tree() -> Path:
+        target = tmp_path / "root" / "outputs"
+        for name in ("deep/er/keep.pdf", "deep/er/go.txt", "gone/go.txt", "go.txt"):
+            (target / name).parent.mkdir(parents=True, exist_ok=True)
+            (target / name).write_bytes(b"1234")
+        (target / "empty").mkdir()
+        return target
+
+    target, handed = tree(), frozenset({("deep", "er", "keep.pdf"), ("missing.pdf",)})
+    assert remove_dir_safely(target, tmp_path / "root", handed=handed) == (True, 12)
+    assert {each.relative_to(target).as_posix() for each in target.rglob("*")} == {"deep", "deep/er", "deep/er/keep.pdf"}
+    tree()
+    assert remove_dir_safely(target, tmp_path / "root", handed=handed, only_handed=True) == (True, 4)
+    assert (target / "deep" / "er" / "go.txt").exists() and (target / "empty").is_dir()
+    # With none on record there is none to remove, and not everything.
+    assert remove_dir_safely(target, tmp_path / "root", only_handed=True) == (True, 0)
+    assert (target / "go.txt").exists()
+
+
+def test_a_link_that_took_the_place_of_a_file_is_no_file_that_was_handed_over(tmp_path):
+    target = tmp_path / "root" / "outputs"
+    target.mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere.pdf"
+    elsewhere.write_bytes(PDF)
+    try:
+        (target / "a.pdf").symlink_to(elsewhere)
+    except OSError:
+        pytest.skip("links cannot be made here")
+    handed = frozenset({("a.pdf",)})
+    assert storage.measure_dir(target, float("inf"), handed=handed).handed_count == 0
+    assert remove_dir_safely(target, tmp_path / "root", handed=handed, only_handed=True) == (True, 0)
+    assert (target / "a.pdf").is_symlink()
+    assert remove_dir_safely(target, tmp_path / "root", handed=handed) == (True, 0)
+    assert not target.exists() and elsewhere.read_bytes() == PDF
+
+
+def test_what_cannot_be_removed_is_still_said_not_to_be(tmp_path, monkeypatch):
+    target = tmp_path / "root" / "outputs"
+    target.mkdir(parents=True)
+    for name in ("keep.pdf", "held.txt"):
+        (target / name).write_bytes(b"1")
+    remove = os.unlink
+
+    def held(path: Any, *args: Any, **kwargs: Any) -> None:
+        if str(path).endswith("held.txt"):
+            raise PermissionError(13, "in use")
+        remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", held)
+    assert remove_dir_safely(target, tmp_path / "root", handed=frozenset({("keep.pdf",)})) == (False, 0)

@@ -486,6 +486,24 @@
               </SettingRow>
             </div>
           </MotionTransition>
+
+          <!-- What the familiars handed over lies in both the working folders and the sessions' output: of neither tab -->
+          <SettingRow
+            compact
+            class="handed"
+            :name="`${t('power.runtime.storage.transcripts.handedTitle')} · ${formatMaybeBound(overview.handed.bytes, overview.handed.bytes_whole)}`"
+            :hint="t('power.runtime.storage.transcripts.handedHint', { count: overview.handed.count })"
+            data-testid="handed-files-card"
+          >
+            <el-button
+              size="small"
+              :disabled="cleaning || overview.handed.count === 0"
+              data-testid="clean-handed-files"
+              @click="askCleanHanded"
+            >
+              {{ t('power.runtime.storage.clean') }}
+            </el-button>
+          </SettingRow>
         </div>
       </ConsoleFold>
     </template>
@@ -572,6 +590,7 @@ import type {
   StorageSettingsValues,
   StorageWorkDir,
   StorageWorktree,
+  TranscriptCleanMode,
 } from '@/api/console'
 import ConsoleFold from '@/components/console/ConsoleFold.vue'
 import SectionTabs from '@/components/console/SectionTabs.vue'
@@ -596,7 +615,7 @@ interface PendingClean {
   items: Array<{ id: string; label: string; path?: string; size?: string }>
   wtIds: string[]
   wdIds: string[]
-  transcriptMode: 'expired' | 'outputs' | null
+  transcriptMode: TranscriptCleanMode | null
   wtBytes?: number
   wdBytes?: number
   trBytes?: number
@@ -1152,8 +1171,6 @@ function askCleanWorkDirs(items: StorageWorkDir[]) {
   if (targets.some(d => d.scope === 'project' || d.referenced_by_project)) {
     warnings.push(t('power.runtime.storage.confirm.projectWorkDirWarn'))
   }
-  // (By whether there is anything in it: how large it is may not have been found out in time.)
-  if (targets.some(d => !d.empty)) warnings.push(t('power.runtime.storage.confirm.handedFilesWarn'))
   pending.value = {
     title: t('power.runtime.storage.confirm.workDirsTitle', { count: targets.length }),
     description: t('power.runtime.storage.confirm.workDirsText', {
@@ -1187,11 +1204,29 @@ function askCleanTranscripts(mode: 'expired' | 'outputs') {
     description: t(mode === 'expired'
       ? 'power.runtime.storage.confirm.expiredText'
       : 'power.runtime.storage.confirm.outputsText', { count, size: formatBytes(bytes) }),
-    warnings: [t('power.runtime.storage.confirm.handedFilesWarn')],
+    warnings: [],
     items: [],
     wtIds: [],
     wdIds: [],
     transcriptMode: mode,
+  }
+  confirmOpen.value = true
+}
+
+function askCleanHanded() {
+  const handed = overview.value?.handed
+  if (!handed?.count) return
+  pending.value = {
+    title: t('power.runtime.storage.confirm.handedTitle'),
+    description: t('power.runtime.storage.confirm.handedText', {
+      count: handed.count,
+      size: formatMaybeBound(handed.bytes, handed.bytes_whole),
+    }),
+    warnings: [t('power.runtime.storage.confirm.handedWarn')],
+    items: [],
+    wtIds: [],
+    wdIds: [],
+    transcriptMode: 'handed',
   }
   confirmOpen.value = true
 }
@@ -1228,8 +1263,6 @@ function askCleanAllStale() {
   const wtBytes = staleWorktrees.value.reduce((acc, w) => acc + (w.bytes || 0), 0)
   const wdBytes = staleWorkDirs.value.reduce((acc, d) => acc + (d.bytes || 0), 0)
   const trBytes = overview.value?.transcripts.expired_bytes ?? 0
-  // What the familiars handed over lies in either of them, where it is not in a folder of the user's own.
-  if (s.expiredTranscripts > 0 || staleWorkDirs.value.some(d => !d.empty)) warnings.push(t('power.runtime.storage.confirm.handedFilesWarn'))
   pending.value = {
     title: t('power.runtime.storage.confirm.staleAllTitle'),
     description: t('power.runtime.storage.confirm.staleAllText', {
@@ -1425,6 +1458,8 @@ defineExpose({ load })
 .item-actions .el-button + .el-button { margin-left: 0; }
 .in-use-label { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .empty-state { padding: var(--nk-s-4) 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); border-top: 1px solid var(--nk-line); }
+/* Of no tab: apart from the list above it, and not the last row of it. */
+.handed { margin-top: var(--nk-s-4); border-top: 1px solid var(--nk-line); }
 .size { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 
 /* Confirm dialog */

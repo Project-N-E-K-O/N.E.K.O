@@ -84,7 +84,7 @@ const messages = {
     autoWorktreesHint: 'Also the ones not merged back yet',
     days: 'days untouched',
     items: 'Clean up by item',
-    itemsHint: 'Working copies, work folders, conversation records',
+    itemsHint: 'Working copies, work folders, conversation records, files from your familiars',
     places: 'Folders',
     placesHint: 'Where everything is kept',
   },

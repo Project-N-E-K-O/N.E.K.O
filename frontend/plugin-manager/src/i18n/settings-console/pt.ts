@@ -81,7 +81,7 @@ const messages: SettingsMessages = {
     autoWorktreesHint: 'Também as que ainda não foram integradas',
     days: 'dias sem mudanças',
     items: 'Limpar por item',
-    itemsHint: 'Cópias de trabalho, pastas e conversas',
+    itemsHint: 'Cópias de trabalho, pastas, conversas e arquivos entregues',
     places: 'Pastas',
     placesHint: 'Onde fica tudo',
   },

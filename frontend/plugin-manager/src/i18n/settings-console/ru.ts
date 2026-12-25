@@ -81,7 +81,7 @@ const messages: SettingsMessages = {
     autoWorktreesHint: 'В том числе ещё не слитые',
     days: 'дн. без изменений',
     items: 'Очистка по частям',
-    itemsHint: 'Рабочие копии, папки, записи бесед',
+    itemsHint: 'Рабочие копии, папки, записи бесед, файлы от фамильяров',
     places: 'Папки',
     placesHint: 'Где что лежит',
   },

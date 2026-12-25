@@ -81,7 +81,7 @@ const messages: SettingsMessages = {
     autoWorktreesHint: 'まだ反映していないものも消えます',
     days: '日変化なし',
     items: '項目ごとの片づけ',
-    itemsHint: '作業コピー、作業フォルダ、会話の記録',
+    itemsHint: '作業コピー、作業フォルダ、会話の記録、使い魔が渡したファイル',
     places: 'フォルダ',
     placesHint: '使い魔のものの置き場所',
   },

@@ -1473,6 +1473,15 @@ export interface StorageTranscripts {
   outputs_bytes: number
 }
 
+/** What the task agents handed over that lies in the host's own directories: no cleaning but its own removes it. */
+export interface StorageHanded {
+  count: number
+  bytes: number
+  bytes_whole: boolean
+}
+
+export type TranscriptCleanMode = 'expired' | 'outputs' | 'handed'
+
 export interface StorageSettingsValues {
   auto_clean_work_dirs: boolean
   work_dir_kept_days: number
@@ -1499,6 +1508,7 @@ export interface StorageOverview {
   work_dirs: StorageWorkDir[]
   work_dirs_more: number
   transcripts: StorageTranscripts
+  handed: StorageHanded
   settings: StorageSettings
 }
 
@@ -1533,7 +1543,7 @@ export const cleanWorkDirs = (ids: string[]) =>
   send<WorkDirCleanResult>('post', '/console/storage/work-dirs/clean', { ids }, undefined, CLEAN_TIMEOUT_MS)
 export const cleanWorktrees = (ids: string[]) =>
   send<WorktreeCleanResult>('post', '/console/storage/worktrees/clean', { ids }, undefined, CLEAN_TIMEOUT_MS)
-export const cleanTranscripts = (mode: 'expired' | 'outputs' = 'expired') =>
+export const cleanTranscripts = (mode: TranscriptCleanMode = 'expired') =>
   send<TranscriptCleanResult>('post', '/console/storage/transcripts/clean', { mode }, undefined, CLEAN_TIMEOUT_MS)
 export const openStorageItem = (kind: StorageOpenKind, id: string) =>
   send<{ success: boolean }>('post', '/console/storage/open', { kind, id })
