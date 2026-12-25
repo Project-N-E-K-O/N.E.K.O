@@ -3259,18 +3259,18 @@ class StorageManager:
         try:
             await self._space_keeper.clean_inactive_outputs_now(handed_files=record, done=done)
             await self._clean_handed_in_work_dirs(record, done)
+            # What the user was told would go and is there still, for whatever reason: also where its session is at work again.
+            left = 0
+            for directory in await record.told_of():
+                goes, _others = await record.chosen(directory)
+                left += (await asyncio.to_thread(handed_there, directory, goes))[0]
+            done["skipped"] = left
         except (OSError, sqlite3.Error):
             if not done["cleaned"]:
                 raise
             # What is gone is gone, and is said to be; that there is more left, too.
             logger.warning("cleaning the files handed over stopped halfway", exc_info=True)
             done["skipped"] += 1
-            return done
-        # What the user was told would go and is there still, for whatever reason: also where its session is at work again.
-        done["skipped"] = 0
-        for directory in await record.told_of():
-            goes, _others = await record.chosen(directory)
-            done["skipped"] += (await asyncio.to_thread(handed_there, directory, goes))[0]
         return done
 
     async def _clean_handed_in_work_dirs(self, record: HandedRecord, done: dict[str, Any]) -> None:

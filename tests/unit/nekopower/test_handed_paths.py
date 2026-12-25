@@ -287,11 +287,21 @@ async def test_what_is_gone_is_told_where_the_rest_could_not_be_gone_through(wor
     async def unreadable(*_args: Any, **_more: Any) -> Any:
         raise sqlite3.OperationalError("disk I/O error")
 
+    async def nothing_to_do(*_args: Any) -> None:
+        return None
+
     monkeypatch.setattr(world.host.storage, "_clean_one_work_dir", unreadable)
     assert await world.clean_handed() == {"cleaned": 1, "freed_bytes": len(PDF), "skipped": 1, "newer": 0}
     with pytest.raises(sqlite3.OperationalError):
         await world.clean_handed()
-    # Nor is what is gone kept quiet where it is among the first that something goes wrong.
+    # Nor is what is gone kept quiet where only the look at what is left goes wrong,
+    await world.worked("e.pdf", outputs__e_pdf=PDF)
+    seen = await world.counted()
+    with monkeypatch.context() as only_here:
+        only_here.setattr(HandedRecord, "told_of", unreadable)
+        only_here.setattr(world.host.storage, "_clean_handed_in_work_dirs", nothing_to_do)
+        assert await world.clean_handed(seen) == {"cleaned": 1, "freed_bytes": len(PDF), "skipped": 1, "newer": 0}
+    # or where it is among the first that something does.
     await world.worked("c.pdf", outputs__c_pdf=PDF)
     await world.worked("d.pdf", outputs__d_pdf=PDF)
     release, let_go = world.host.space_keeper._release_files, []
