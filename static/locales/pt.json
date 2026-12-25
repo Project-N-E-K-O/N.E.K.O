@@ -9807,6 +9807,7 @@
         "saveMapping": "Salvar mapeamento",
         "saving": "Salvando…",
         "saved": "Salvo",
+        "transferConflict": "O grupo mudou em outra janela. Seu rascunho foi mantido, mas será descartado se você trocar de personagem.",
         "unsaved": "Não salvo",
         "missing": "Mapeamento indisponível",
         "happy": "Feliz",

@@ -294,7 +294,13 @@
             // 像素比例、物理、鼠标跟踪 已移至 popup-ui 统一控制
         }
 
-        function collectMmdSettings() {
+        // Save only controls populated for this window's card. The shared cache
+        // may have been updated by another character, including during a load.
+        let loadedMmdOwner = null;
+        function collectMmdSettings(characterName) {
+            if (characterName && loadedMmdOwner !== characterName) {
+                throw new Error('MMD settings have not loaded for this character');
+            }
             return {
                 lighting: {
                     ambientIntensity: mmdAmbientIntensitySlider ? parseFloat(mmdAmbientIntensitySlider.value) : 3,
@@ -331,8 +337,7 @@
 
         function loadMmdSettingsToUI(settings) {
             try {
-                const s = settings ?? JSON.parse(storage.getItem('mmdSettings') || 'null');
-                if (!s) return;
+                const s = settings ?? defaultMmdControls;
                 if (s.lighting) {
                     if (mmdAmbientIntensitySlider && s.lighting.ambientIntensity != null) {
                         mmdAmbientIntensitySlider.value = s.lighting.ambientIntensity;
@@ -410,6 +415,7 @@
                 return existingPromise.then(() => isSuperseded() ? false :
                     loadMmdSettingsFromServer({ restoreFor, isSuperseded, mmdSnapshot, expectedUid }));
             }
+            loadedMmdOwner = null;
             const nextPromise = (async () => {
                 try {
                     // 优先使用 getCharacterName() 获取角色名，fallback 到 DOM
@@ -417,52 +423,41 @@
                     if (!characterName) {
                         characterName = doc.getElementById('lanlan-name')?.textContent?.trim();
                     }
-                    // 角色名仍然缺失时，应用本地缓存的设置而非静默返回
-                    if (!characterName) {
-                        console.warn('[MMD Settings] 角色名缺失，应用本地缓存设置');
-                        loadMmdSettingsToUI();
-                        setTimer(() => applyMmdSettings(), 100);
-                        return;
-                    }
+                    if (!characterName) return false;
                     const result = await fetchMmdSettings(characterName, expectedUid);
                     if (isSuperseded() || !result) return false;
                     if (mmdSnapshot && (mmdSnapshot.characterName !== characterName || mmdSnapshot.uid !== result.uid ||
                         (mmdSnapshot.settings.physics?.enabled ?? true) !== (result.settings.physics?.enabled ?? true))) {
                         return false;
                     }
+                    const settings = result.settings;
+                    if (!settings.lighting || !settings.rendering) return false;
+                    const restored = {
+                        ...settings,
+                        lighting: { ...defaultMmdControls.lighting, ...settings.lighting },
+                        rendering: { ...defaultMmdControls.rendering, ...settings.rendering }
+                    };
+                    // applySettings can toggle the flag, but only loadModel creates the physics engine.
+                    if (restoreFor && restored.physics?.enabled && !win.mmdManager?.currentModel?.physics) return false;
+                    if (!loadMmdSettingsToUI(restored)) return false;
+                    storage.setItem('mmdSettings', JSON.stringify(restored));
                     if (restoreFor) {
-                        const settings = result.settings;
-                        if (!settings.lighting || !settings.rendering) return false;
-                        const restored = {
-                            ...settings,
-                            lighting: { ...defaultMmdControls.lighting, ...settings.lighting },
-                            rendering: { ...defaultMmdControls.rendering, ...settings.rendering }
-                        };
-                        // applySettings can toggle the flag, but only loadModel creates the physics engine.
-                        if (restored.physics?.enabled && !win.mmdManager?.currentModel?.physics) return false;
-                        if (!loadMmdSettingsToUI(restored)) return false;
-                        storage.setItem('mmdSettings', JSON.stringify(restored));
                         win.mmdManager?.applySettings?.(restored);
-                        return true;
                     } else {
-                        // 写入 localStorage 并应用到UI
-                        storage.setItem('mmdSettings', JSON.stringify(result.settings));
-                        loadMmdSettingsToUI();
-                        // 延迟应用到场景（等待 MMD 模型初始化）
-                        setTimer(() => applyMmdSettings(), 500);
-                        console.log('[MMD Settings] 已从服务器加载MMD设置');
-                        return true;
+                        // Apply only if this card still owns the controls after scene initialization.
+                        setTimer(() => {
+                            if (loadedMmdOwner === characterName) applyMmdSettings();
+                        }, 500);
                     }
+                    loadedMmdOwner = characterName;
+                    return true;
                 } catch (e) {
-                    if (restoreFor) {
-                        console.warn('[MMD Settings] 恢复目标角色设置失败:', e);
-                        return false;
-                    }
-                    console.warn('[MMD Settings] 从服务器加载MMD设置失败，使用本地缓存:', e);
-                    // 服务器加载失败时也尝试应用本地缓存
-                    loadMmdSettingsToUI();
-                    setTimer(() => applyMmdSettings(), 100);
+                    console.warn('[MMD Settings] 加载角色设置失败:', e);
                     return false;
+                } finally {
+                    if (!restoreFor && !loadedMmdOwner && !isSuperseded()) {
+                        loadMmdSettingsToUI(defaultMmdControls);
+                    }
                 }
             })().finally(() => setMmdSettingsLoadPromise(null));
             setMmdSettingsLoadPromise(nextPromise);

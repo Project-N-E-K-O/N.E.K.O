@@ -654,8 +654,17 @@ test('losing the destination during source cleanup restores the exact source and
     assert.equal(data.get('A'),before);
     assert.equal(data.get('B'),'[]');
     ctx.localStorage.setItem = write;
-    // The destination was confirmed before cleanup. Retrying must not undo its deletion.
-    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    // The destination was confirmed before cleanup. A retry must explain the conflict.
+    const result = {};
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),false);
+    assert.equal(result.conflict,true);
+    const messages = [];
+    Object.assign(ctx, {saveContext:{characterName:'B'}, linkedUid:'uid-b', shouldOfferCardFace:false,
+        t:key=>key, showStatus(){}, showModelManagerToast:message=>messages.push(message)});
+    const save = section('const transferResult = {};', "const message = t('wardrobe.saved'");
+    vm.runInNewContext('(function(){'+save+'})()',ctx);
+    assert.deepEqual(messages,['wardrobe.transferConflict']);
+    assert.equal(ctx.window.hasUnsavedChanges,true);
     assert.equal(data.get('A'),before);
     assert.equal(data.get('B'),'[]');
 });
@@ -822,6 +831,45 @@ test('MMD save sends only local controls despite a different card in shared stor
     await vm.runInNewContext('(async()=>{' +
         section('let mmdSettingsResult = null;', 'const modelDisplayName =')+'})()',ctx);
     assert.deepEqual(sent,collected);
+});
+
+test('ordinary MMD loads cannot import another window’s settings through the shared cache', async () => {
+    const {createModelManagerLightingMmdControls} = require('../../static/js/model_manager/lighting-mmd-controls.js');
+    const slider = {};
+    const settings = ambientIntensity=>({lighting:{ambientIntensity},rendering:{exposure:1}});
+    const storage = {getItem:()=>JSON.stringify(settings(9)),setItem(){}};
+    let name = 'A', offline = true;
+    const controls = createModelManagerLightingMmdControls({
+        window:{},document:{getElementById:id=>id==='mmd-ambient-intensity-slider' ? slider : null},
+        getCharacterName:async()=>name,localStorage:storage,setTimeout(){},
+        requestHelper:{async fetchJson(){
+            if (offline) throw new Error('offline');
+            return {success:true,settings:settings(2)};
+        }}
+    });
+    controls.loadMmdSettingsToUI();
+    assert.equal(slider.value,3);
+    assert.equal(await controls.loadMmdSettingsFromServer(),false);
+    assert.equal(slider.value,3);
+    const writes = [];
+    const ctx = {characterName:'A',saveMmdSettings:true,settingsSkipped:false,_mmdSettingsLoadPromise:null,
+        collectMmdSettings:controls.collectMmdSettings, captureMmdLightingSnapshot:()=>({}), submittedSettings:{},
+        console:{warn(){}},RequestHelper:{fetchJson:async(url,opt)=>{writes.push(JSON.parse(opt.body));return {success:true};}}};
+    const save = ()=>vm.runInNewContext('(async()=>{' +
+        section('let mmdSettingsResult = null;', 'const modelDisplayName =')+'return mmdSettingsResult.success;})()',ctx);
+    assert.equal(await save(),false);
+    assert.equal(writes.length,0);
+    offline = false;
+    assert.equal(await controls.loadMmdSettingsFromServer(),true);
+    assert.equal(await save(),true);
+    assert.equal(writes[0].lighting.ambientIntensity,2);
+    name = 'B';
+    assert.throws(()=>controls.collectMmdSettings(name));
+    offline = true;
+    assert.equal(await controls.loadMmdSettingsFromServer(),false);
+    assert.equal(slider.value,3);
+    assert.throws(()=>controls.collectMmdSettings(name));
+    assert.throws(()=>controls.collectMmdSettings('A'));
 });
 
 test('MMD restore fetches the target after an older request and refuses failed or stale cache fallback', async () => {

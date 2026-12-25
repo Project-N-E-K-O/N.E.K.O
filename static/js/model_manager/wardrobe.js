@@ -820,7 +820,7 @@
 
     // Commit only the preview that was saved. Never remove the source before
     // the destination has been written with its original storage revision.
-    window.commitWardrobeTransfer = (name, uid) => {
+    window.commitWardrobeTransfer = (name, uid, result = {}) => {
         const transfer = pendingTransfer;
         if (!transfer || transfer.destination !== groupSnapshot) return;
         // The saved skin may differ from the initial preview, but it must
@@ -852,7 +852,7 @@
                             (!previous && partitionChanged) ||
                             (previous && !latest.entries.some(g => !g.card && g.name === previous.name &&
                                 g.keys.includes(choice.key)))) {
-                            throw new Error('Destination selection changed');
+                            throw new WardrobeConflictError('Destination selection changed');
                         }
                         keys.unshift(choice.key);
                     }
@@ -871,7 +871,7 @@
                 const latest = readGroups(source.owner, true);
                 const remaining = latest.entries.filter(g => JSON.stringify(g) !== source.group);
                 if (latest.raw === null || remaining.length !== latest.entries.length - 1) {
-                    throw new Error('Source collection changed');
+                    throw new WardrobeConflictError('Source collection changed');
                 }
                 transfer.remaining = remaining;
                 source.raw = latest.raw;
@@ -934,11 +934,14 @@
             catch (error) { console.warn('Cannot remove legacy wardrobe', error); }
             return true;
         } catch (error) {
+            result.conflict = error instanceof WardrobeConflictError;
             console.warn('Cannot commit wardrobe transfer', error);
             transfer.retry = true;
             return false;
         }
     };
+
+    class WardrobeConflictError extends Error {}
 
     function snapshotGroupKeys() {
         return new Map(groups.map(group => [group, new Set(group.keys)]));
@@ -959,7 +962,7 @@
             // exists at the destination, or silently restore a deleted selection.
             if (transfer.source?.keys.some(key => !current?.keys.includes(key)) ||
                 (transfer.publishedKeys.has(selected) && !current?.keys.includes(selected))) {
-                throw new Error('Published transfer changed');
+                throw new WardrobeConflictError('Published transfer changed');
             }
         }
         // A concurrent reassignment must not be silently undone by mergeInto.
@@ -969,7 +972,7 @@
                 if (!pending.includes(key)) continue;
                 const previous = transfer.originalOwners.get(key);
                 if (!previous || previous.name !== entry.name || previous.card !== entry.card) {
-                    throw new Error('Transferred skin was reassigned');
+                    throw new WardrobeConflictError('Transferred skin was reassigned');
                 }
             }
         }
@@ -985,11 +988,11 @@
             const matches = merged.filter(g => !g.card && g.name === group.name);
             const existing = matches[0];
             if (initial && (matches.length !== 1 || !existing.keys.some(key => initial.has(key)))) {
-                throw new Error('Staged collection changed');
+                throw new WardrobeConflictError('Staged collection changed');
             }
-            if (!initial && existing) throw new Error('New collection name already in use');
+            if (!initial && existing) throw new WardrobeConflictError('New collection name already in use');
             if (merged.some(g => g !== existing && g.keys.some(key => added.includes(key)))) {
-                throw new Error('Staged skin was reassigned');
+                throw new WardrobeConflictError('Staged skin was reassigned');
             }
             if (existing) {
                 existing.keys = [...new Set([...existing.keys, ...added])];

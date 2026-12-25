@@ -9807,6 +9807,7 @@
         "saveMapping": "Save mapping",
         "saving": "Saving…",
         "saved": "Saved",
+        "transferConflict": "The group changed in another window. Your draft is still here. Switching characters will discard it.",
         "unsaved": "Unsaved",
         "missing": "Mapping unavailable",
         "happy": "Happy",

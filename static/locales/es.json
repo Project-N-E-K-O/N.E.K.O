@@ -9807,6 +9807,7 @@
         "saveMapping": "Guardar asignación",
         "saving": "Guardando…",
         "saved": "Guardado",
+        "transferConflict": "El grupo cambió en otra ventana. Tu borrador se conserva, pero se descartará si cambias de personaje.",
         "unsaved": "Sin guardar",
         "missing": "Asignación no disponible",
         "happy": "Feliz",

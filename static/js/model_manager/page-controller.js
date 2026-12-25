@@ -560,7 +560,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     const {
         setupMmdControlBindings,
         collectMmdSettings,
-        loadMmdSettingsToUI,
         fetchMmdSettings,
         loadMmdSettingsFromServer,
         applyLightingValues,
@@ -2207,7 +2206,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                         settingsSkipped = !isCurrentPreview();
                     }
                     if (!settingsSkipped) {
-                        const collected = collectMmdSettings();
+                        const collected = collectMmdSettings(characterName);
                         // The shared cache may belong to another card. Only submit this editor's controls.
                         Object.assign(submittedSettings, captureMmdLightingSnapshot());
                         mmdSettingsResult = await RequestHelper.fetchJson(
@@ -5904,7 +5903,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // ==================== MMD 控件事件绑定（由 lighting-mmd-controls.js 提供） ====================
     setupMmdControlBindings();
-    loadMmdSettingsToUI();
 
     // 加载角色的打光配置并应用
     // 【保留但简化】只加载角色的”直接打光配置”，去掉了预设逻辑
@@ -7113,14 +7111,18 @@ document.addEventListener('DOMContentLoaded', async () => {
             );
             if (modelSavedAtLeastPartially && saveContextStillCurrent) {
                 if (bindingOnly && modelFullySaved) {
-                    if (window.commitWardrobeTransfer?.(saveContext.characterName, linkedUid) === false) {
+                    const transferResult = {};
+                    if (window.commitWardrobeTransfer?.(saveContext.characterName, linkedUid, transferResult) === false) {
                         window.hasUnsavedChanges = true;
                         window._savedModelSnapshot = null;
                         if (shouldOfferCardFace) markModelChangedForCardFacePrompt();
-                        const warning = [t('wardrobe.skins', '皮肤切换'), t('wardrobe.unsaved', '未保存'),
-                            t('common.retry', '重试')].join(' · ');
-                        showStatus(warning, 4000);
-                        showModelManagerToast(warning, 4000, 'warning');
+                        const warning = transferResult.conflict
+                            ? t('wardrobe.transferConflict', '分组已在其他窗口更改。草稿已保留，切换角色会放弃草稿。')
+                            : [t('wardrobe.skins', '皮肤切换'), t('wardrobe.unsaved', '未保存'),
+                                t('common.retry', '重试')].join(' · ');
+                        const duration = transferResult.conflict ? 6500 : 4000;
+                        showStatus(warning, duration);
+                        showModelManagerToast(warning, duration, 'warning');
                         return;
                     }
                     const message = t('wardrobe.saved', '已保存');
