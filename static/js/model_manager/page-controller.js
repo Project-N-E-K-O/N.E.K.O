@@ -2148,6 +2148,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // send the source's controls if the target could not be restored.
                 return createModelSaveResult('ok', '', {
                     characterName, effectiveLive3dSubType, expectedCharacterUid: modelData.expected_character_uid,
+                    expected3D: submittedSettings ? { ...reloadTarget, value: submittedSettings.live3d } : null,
                     workshopEntry: modelData.live2d?.startsWith('/workshop/') ? modelData.live2d : null
                 });
             }
@@ -7151,17 +7152,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                         showModelManagerToast(warning, duration, 'warning');
                         return;
                     }
-                    const message = t('wardrobe.saved', '已保存');
-                    showStatus(message, 2000);
-                    showModelManagerToast(message, 2600, 'success');
                 }
                 await window.refreshWardrobeBindings?.();
                 if (bindingOnly && modelFullySaved) {
                     const entry = modelSaveResult.details?.workshopEntry;
-                    if (!isCurrentPreview() || await loadCurrentCharacterModel() !== true
+                    if (!isCurrentPreview() || await loadCurrentCharacterModel(modelSaveResult.details?.expected3D) !== true
                         || (entry && window.live2dManager?._lastLoadedModelPath !== entry)) {
                         if (shouldOfferCardFace) markModelChangedForCardFacePrompt();
-                        showStatus(t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
+                        const warning = t('live2d.loadCurrentModelFailed', '加载当前角色模型失败');
+                        showStatus(warning);
+                        showModelManagerToast(warning, 4000, 'warning');
                         return;
                     }
                     window.hasUnsavedChanges = false;
@@ -7171,6 +7171,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // A Workshop catalog row and its verified loaded entry can have different keys.
                     if (entry) saveContext.modelKey = currentModelInfo.path || currentModelInfo.url || currentModelInfo.name;
                     saveContext.settingsSnapshot = window._savedModelSnapshot;
+                    const message = t('wardrobe.saved', '已保存');
+                    showStatus(message, 2000);
+                    showModelManagerToast(message, 2600, 'success');
                 }
             }
             if (modelFullySaved && saveContextStillCurrent) {
@@ -9199,7 +9202,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         return true;
     };
 
-    async function loadCurrentCharacterModel() {
+    async function loadCurrentCharacterModel(expected3D = null) {
         try {
             window._modelManagerLoadedFallbackModel = false;
             // 自动加载链携带的手动选择世代号：本链的任何 await（取角色名、
@@ -9263,6 +9266,39 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 兼容旧配置：'vrm' 统一为 'live3d'
             if (modelType === 'vrm') modelType = 'live3d';
             rememberDormantLive2DModelFromCharacterConfig(catgirlConfig, characterName);
+
+            // A link may release its binding-only guard only after restoring the
+            // submitted model. Normal startup allows filename/default fallbacks.
+            if (expected3D) {
+                const { subType, path } = expected3D;
+                const stored = catgirlConfig._reserved?.avatar?.[subType]?.model_path
+                    || catgirlConfig[subType]?.model_path || catgirlConfig[subType];
+                if (characterName !== expected3D.characterName || modelType !== 'live3d'
+                    || storedLive3dSubType !== subType || !path || stored !== path) return false;
+
+                const switched = await switchModelDisplay('live3d', subType);
+                const stillCurrent = () => selectionGenerationAtStart === userModelSelectionGeneration
+                    && currentModelType === 'live3d' && currentLive3dSubType === subType;
+                if (switched !== true || !stillCurrent() || !vrmModelSelect) return false;
+
+                const matchesPath = value => typeof value === 'string'
+                    && value.replace(/^https?:\/\/[^/]+(?=\/(?:user_vrm|user_mmd|static\/vrm|static\/mmd|workshop)\/)/, '') === path;
+                // Rebuilding the select implicitly picks its first row. Clear it
+                // on a miss so retry cannot submit that unrelated row.
+                const index = Array.from(vrmModelSelect.options).findIndex(option =>
+                    option.value && option.value === expected3D.value && !option.disabled
+                    && option.getAttribute('data-sub-type') === subType
+                    && matchesPath(option.getAttribute('data-path') || option.value));
+                vrmModelSelect.selectedIndex = index;
+                updateVRMModelSelectButtonText();
+                if (index < 0) return false;
+                const loaded = await dispatchModelManagerChange(vrmModelSelect, { suppress: true, waitForLoad: true });
+                if (loaded !== true || !stillCurrent() || vrmModelSelect.value !== expected3D.value
+                    || currentModelInfo?.type !== subType
+                    || !matchesPath(currentModelInfo.path)) return false;
+                InitializationTouchSet(catgirlConfig);
+                return true;
+            }
 
             if (modelType === 'pngtuber' && hasValidPNGTuber) {
                 const switchChainValid = await switchModelDisplay('pngtuber', '', {

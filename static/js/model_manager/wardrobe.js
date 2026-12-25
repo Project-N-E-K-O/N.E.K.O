@@ -975,6 +975,18 @@
     function recordPublishedEdits(transfer) {
         // Once a destination write is confirmed and not rolled back, only later
         // additions are pending. Restoring the source does not undo publication.
+        // A later link can move a skin we just published in an unbound group.
+        // Remember only our additions, never adopt another window's ownership.
+        transfer.publishedOwners ??= new Map();
+        for (const group of groups) {
+            if (group.card) continue;
+            const initial = transfer.initialKeys.get(group);
+            for (const key of group.keys) {
+                if (!initial?.has(key)) {
+                    transfer.publishedOwners.set(key, { name: group.name, card: group.card });
+                }
+            }
+        }
         transfer.initialKeys = snapshotGroupKeys();
         transfer.publishedKeys = new Set(transfer.keys);
     }
@@ -986,7 +998,8 @@
             // Do not clear the source if the transferred collection no longer
             // exists at the destination, or silently restore a deleted selection.
             if (transfer.source?.keys.some(key => !current?.keys.includes(key)) ||
-                (transfer.publishedKeys.has(selected) && !current?.keys.includes(selected))) {
+                (transfer.publishedKeys.has(selected) && !current?.keys.includes(selected)) ||
+                pending.some(key => transfer.publishedOwners.has(key) && !entries.some(g => g.keys.includes(key)))) {
                 throw new WardrobeConflictError('Published transfer changed');
             }
         }
@@ -995,7 +1008,7 @@
             if (entry.card === transfer.name) continue;
             for (const key of entry.keys) {
                 if (!pending.includes(key)) continue;
-                const previous = transfer.originalOwners.get(key);
+                const previous = transfer.publishedOwners?.get(key) ?? transfer.originalOwners.get(key);
                 if (!previous || previous.name !== entry.name || previous.card !== entry.card) {
                     throw new WardrobeConflictError('Transferred skin was reassigned');
                 }

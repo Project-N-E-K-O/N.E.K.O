@@ -48,6 +48,48 @@ test('retained VRM does not displace active MMD', () => {
     assert.deepEqual(Array.from(options), ['active.pmx', 'old.vrm']);
 });
 
+for (const subType of ['vrm', 'mmd']) {
+    test('linked ' + subType + ' reload requires the actual committed model', async () => {
+        const file = subType === 'vrm' ? 'skin.vrm' : 'skin.pmx';
+        const path = '/user_' + subType + '/target/' + file;
+        const other = '/user_' + subType + '/other/' + file;
+        const expected = { characterName: 'B', subType, path, value: path };
+        const option = value => ({ value, getAttribute: key => key === 'data-sub-type' ? subType : value });
+        const select = { options: [option(other)], selectedIndex: 0,
+            get value() { return this.options[this.selectedIndex]?.value || ''; } };
+        const avatar = { live3d_sub_type: subType, [subType]: { model_path: path } };
+        let runtime = other;
+        const events = [];
+        const ctx = {
+            window: {}, linkedTarget:'B', linkedUid:'uid-b', userModelSelectionGeneration:0,
+            currentModelType:'live3d', currentLive3dSubType:subType, vrmModelSelect:select,
+            getCharacterName:async () => 'B', rememberDormantLive2DModelFromCharacterConfig(){},
+            RequestHelper:{fetchJson:async () => ({'猫娘':{B:{model_type:'live3d',
+                _reserved:{character_uid:'uid-b', avatar}}}})},
+            switchModelDisplay:async () => true, updateVRMModelSelectButtonText(){},
+            selectDefaultLive3DModel(){ events.push('fallback'); return true; },
+            dispatchModelManagerChange:async el => {
+                events.push(el.value);
+                ctx.currentModelInfo = {type:subType, path:runtime};
+                return true;
+            },
+            InitializationTouchSet(){ events.push('ready'); },
+        };
+        vm.runInNewContext(section('async function loadCurrentCharacterModel(', '// 所有事件监听器已注册'),ctx);
+        assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
+        assert.equal(select.value,'');
+        select.options.push(option(path));
+        avatar[subType].model_path = other;
+        assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
+        assert.deepEqual(events,[]);
+        avatar[subType].model_path = path;
+        assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
+        runtime = path;
+        assert.equal(await ctx.loadCurrentCharacterModel(expected),true);
+        assert.deepEqual(events,[path,path,'ready']);
+    });
+}
+
 test('cross-card binding writes identity only, preserving destination PNG placement', async () => {
     const code = section('const linking = linkedTarget === characterName;', 'let lightingResult = null;');
     for (const identity of [{ mmd: 'a.pmx' }, { vrm: 'b.vrm' }, { live2d: 'c' }, { pngtuber: { idle_image:'new.png' } }]) {
@@ -55,8 +97,9 @@ test('cross-card binding writes identity only, preserving destination PNG placem
         const ctx = {
             document: {getElementById: () => null}, positionPath: '',
             savingModelType: identity.pngtuber ? 'pngtuber' : identity.live2d ? 'live2d' : 'live3d',
-            captureSettingsSnapshot: () => ({}),
-            linkedTarget: 'B', linkedUid: 'uid-b', characterName: 'B', effectiveLive3dSubType: '',
+            captureSettingsSnapshot: () => ({ live3d: identity.mmd || identity.vrm }),
+            linkedTarget: 'B', linkedUid: 'uid-b', characterName: 'B',
+            effectiveLive3dSubType: identity.mmd ? 'mmd' : identity.vrm ? 'vrm' : '',
             modelData: { ...identity, mmd_animation: 'A', mmd_idle_animation: ['A'],
                 idle_animation: ['A'], vrm_animation: 'A', live2d_idle_animation: 'A' },
             modelSelect: { selectedIndex: 0, options: [{getAttribute: () => '{"idle_image":"new.png","scale":3}'}] },
@@ -67,6 +110,8 @@ test('cross-card binding writes identity only, preserving destination PNG placem
             } },
             createModelSaveResult: (status, message, details) => {
                 assert.equal(details.characterName, 'B');
+                assert.equal(details.expected3D?.path, identity.mmd || identity.vrm);
+                assert.equal(details.expected3D?.value, identity.mmd || identity.vrm);
                 return status;
             },
         };
@@ -726,6 +771,45 @@ test('retry does not steal a newly assigned skin from another group', async () =
     assert.ok(ctx.ownedGroup().keys.includes('added'));
 });
 
+for (const outcome of ['retained','deleted','reassigned']) {
+    test('relinking a published local group after partial cleanup: ' + outcome, async () => {
+        const {ctx,data,group} = await stageCollectionLink();
+        ctx.commitChoice({key:'new-role',text:'C'}, {owner:'B',family:'live2d',mode:'manage'});
+        const local = ctx.activeGroup;
+        ctx.activeGroup = ctx.ownedGroup();
+        const write = ctx.localStorage.setItem;
+        ctx.localStorage.setItem = (key,value) => {
+            if (key !== 'A') return write(key,value);
+            const latest = JSON.parse(data.get('B'));
+            latest.push({name:'external',keys:['other']});
+            if (outcome !== 'retained') {
+                latest.splice(latest.findIndex(g=>g.name==='C'),1);
+                if (outcome === 'reassigned') latest.at(-1).keys.push('new-role');
+            }
+            write('B',JSON.stringify(latest));
+            throw new Error('source cleanup failed');
+        };
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+        ctx.localStorage.setItem = write;
+        const before = data.get('B');
+        ctx.activeGroup = local;
+        ctx.selected = 'new-role';
+        await ctx.linkCard('B',{key:'new-role',owner:'B',type:'live2d',group:local});
+        const result = {};
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),outcome === 'retained');
+        if (outcome !== 'retained') {
+            assert.equal(result.conflict,true);
+            assert.equal(data.get('B'),before);
+            assert.deepEqual(JSON.parse(data.get('A')),[group]);
+            return;
+        }
+        assert.equal(data.get('A'),'[]');
+        const saved = JSON.parse(data.get('B'));
+        assert.deepEqual(saved.map(g=>g.keys),[['original','skin','alternate','new-role'],['other']]);
+        assert.equal(saved[0].last,'new-role');
+    });
+}
+
 test('partial destination commit keeps concurrent deletions and accepts its own new group on retry', async () => {
     const { ctx, data, group } = await stageCollectionLink([{name:'spare',keys:['kept']}]);
     const spare = ctx.groups.find(g=>g.name==='spare');
@@ -828,7 +912,7 @@ test('losing the destination during source cleanup restores the exact source and
     const messages = [];
     Object.assign(ctx, {saveContext:{characterName:'B'}, linkedUid:'uid-b', shouldOfferCardFace:false,
         t:key=>key, showStatus(){}, showModelManagerToast:message=>messages.push(message)});
-    const save = section('const transferResult = {};', "const message = t('wardrobe.saved'");
+    const save = section('const transferResult = {};', '\n                }\n                await window.refreshWardrobeBindings');
     vm.runInNewContext('(function(){'+save+'})()',ctx);
     assert.deepEqual(messages,['wardrobe.transferConflict']);
     assert.equal(ctx.window.hasUnsavedChanges,true);
