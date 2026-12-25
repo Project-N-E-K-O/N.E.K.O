@@ -587,6 +587,12 @@ describe('what the user said', () => {
         expect(await taken(word, no('begun'))).toBe('told')
         expect(store.drafts.a).toBe('')
       })
+      it('where that cannot be read, but the journal can and has it no more, it is not lost: what was shown was of before', async () => {
+        unread()
+        vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [given], cursor: 50 })
+        expect(await taken(word, offline)).toBe('told')
+        expect(store.drafts.a).toBe('先称厨房')
+      })
       it('taken back once more where it stood still, it is back once', async () => {
         unread()
         await taken(word, offline)

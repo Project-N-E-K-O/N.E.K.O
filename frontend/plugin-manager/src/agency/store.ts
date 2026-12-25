@@ -461,6 +461,8 @@ export const useAgencyStore = defineStore('agency', () => {
       // That there is nothing to take back is said as well where that was done before, and the answer to that was lost.
       if (!lost && code !== 'begun' && code !== 'no_commission') throw failure
       const gone = await isTakenBack(commission, entry)
+      // (What is shown may be of before: it would go with the next reading, and be nowhere.)
+      if (gone === null) await readOn(session)
       // Where nobody can say, what stands here still can be taken back once more; given back as well, there would be one more of it each
       // time. What does not is not to be lost, and that it may go on is said.
       const stands = journal.value?.session === session && journal.value.said().some((each) => each.id === entry.id)
