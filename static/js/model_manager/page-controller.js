@@ -1948,8 +1948,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             console.log('[Live2D Save] currentModelInfo:', currentModelInfo);
             console.log('[Live2D Save] modelName:', modelName);
 
-            showStatus(t('live2d.savingSettings', '正在保存设置...'));
-
+            // The save handler owns the loading status and its sequence.
             // 2. 构建模型数据，使用专用接口保存
             const modelData = {
                 model_type: savingModelType,

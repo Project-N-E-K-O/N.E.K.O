@@ -859,10 +859,21 @@
                 if (source) writeGroups(source, transfer.remaining);
             } catch (error) {
                 // Never undo another window's intervening destination edit.
-                if (localStorage.getItem(dest.key) === dest.raw) {
-                    if (before === null) localStorage.removeItem(dest.key);
-                    else localStorage.setItem(dest.key, before);
-                    dest.raw = before;
+                let rolledBack = false;
+                try {
+                    if (localStorage.getItem(dest.key) === dest.raw) {
+                        if (before === null) localStorage.removeItem(dest.key);
+                        else localStorage.setItem(dest.key, before);
+                        dest.raw = before;
+                        rolledBack = true;
+                    }
+                } finally {
+                    if (!rolledBack) {
+                        // These edits reached storage. Only later additions are
+                        // pending, even if another window has since removed them.
+                        transfer.initialKeys = snapshotGroupKeys();
+                        transfer.publishedKeys = new Set(transfer.keys);
+                    }
                 }
                 throw error;
             }
@@ -883,19 +894,33 @@
         }
     };
 
+    function snapshotGroupKeys() {
+        return new Map(groups.map(group => [group, new Set(group.keys)]));
+    }
+
     function retrySkins(entries, transfer, selected) {
+        const pending = transfer.keys.filter(key => !transfer.publishedKeys?.has(key));
+        if (transfer.publishedKeys) {
+            const current = entries.find(g => g.card === transfer.name);
+            // Do not clear the source if the transferred collection no longer
+            // exists at the destination, or silently restore a deleted selection.
+            if (transfer.source?.keys.some(key => !current?.keys.includes(key)) ||
+                (transfer.publishedKeys.has(selected) && !current?.keys.includes(selected))) {
+                throw new Error('Published transfer changed');
+            }
+        }
         // A concurrent reassignment must not be silently undone by mergeInto.
         for (const entry of entries) {
             if (entry.card === transfer.name) continue;
             for (const key of entry.keys) {
-                if (!transfer.keys.includes(key)) continue;
+                if (!pending.includes(key)) continue;
                 const previous = transfer.originalOwners.get(key);
                 if (!previous || previous.name !== entry.name || previous.card !== entry.card) {
                     throw new Error('Transferred skin was reassigned');
                 }
             }
         }
-        const merged = stageSkins(entries, transfer.name, transfer.keys, selected);
+        const merged = stageSkins(entries, transfer.name, pending, selected);
         for (const group of groups) {
             if (group.card) continue;
             const initial = transfer.initialKeys.get(group);
@@ -955,13 +980,13 @@
                 name, uid: uid || null, type: choice.type, keys, destination, originalOwners,
                 // A second link must never flush the first link's unconfirmed preview.
                 source: name !== target && !choice.group.card && pendingTransfer?.destination !== source
-                    ? { key: source.key, raw: source.raw, owner: target, group: JSON.stringify(choice.group) } : null,
+                    ? { key: source.key, raw: source.raw, owner: target, keys: [...keys], group: JSON.stringify(choice.group) } : null,
                 remaining: groups.filter(group => group !== choice.group)
             };
             target = name;
             loadGroups(destination);
             initGroups(catalog());
-            pendingTransfer.initialKeys = new Map(groups.map(group => [group, new Set(group.keys)]));
+            pendingTransfer.initialKeys = snapshotGroupKeys();
             activeGroup = ownedGroup();
         } catch (error) {
             groupWriteFailed(error);

@@ -433,7 +433,7 @@ test('MMD preview and its timer never write to a different host model', () => {
 });
 
 for (const replaced of [false,true]) {
-    test('stale binding success dismisses only its own saving notice, replaced=' + replaced, () => {
+    test('stale binding success dismisses only its own saving notice, replaced=' + replaced, async () => {
         const {createModelManagerStatusNotifications} = require('../../static/js/model_manager/status-notifications.js');
         const text = {};
         const classes = new Set();
@@ -441,16 +441,27 @@ for (const replaced of [false,true]) {
         const document = {getElementById:id=>id==='model-manager-toast' ? toast : null};
         const window = {document, hasUnsavedChanges:true, setTimeout(){}};
         const controls = createModelManagerStatusNotifications({window,document});
-        const ctx = vm.createContext({...controls, window, t:key=>key, currentModelInfo:{name:'new'},
-            bindingOnly:true, modelStatus:'ok', saveContextStillCurrent:false});
-        vm.runInContext(section('const savingMessage =', 'const modelSaveResult = savingModelType'),ctx);
+        let finishPut;
+        const ctx = vm.createContext({...controls, window, document, console:{log(){},error(){}}, t:key=>key,
+            currentModelType:'live2d', savingModelType:'live2d', currentLive3dSubType:'', currentModelFiles:{},
+            previewInfo:{name:'old'}, currentModelInfo:{name:'old'}, linkedTarget:'B', linkedUid:'uid-b',
+            saveTarget:{characterName:'B',isCurrentPreview:()=>true}, saveContext:{}, bindingOnly:true,
+            hasCharacterTarget:true, positionSuccess:false, recordModelManagerSave(){}, notifyModelManagerCardSaved(){},
+            captureSettingsSnapshot:()=>({}), isModelManagerSaveContextCurrent:()=>false,
+            RequestHelper:{fetchJson:()=>new Promise(resolve=>{finishPut=resolve;})}});
+        vm.runInContext(section('function createModelSaveResult(', 'function optionalPNGTuberSelectionReadyToSave(')
+            + section('async function saveModelToCharacter(', 'async function switchModelDisplay('),ctx);
+        const code = section('const savingMessage =', "} else if (savingModelType === 'pngtuber')");
+        const pending = vm.runInContext('(async function(){' + code + '}})()',ctx);
+        assert.equal(typeof finishPut,'function');
+        ctx.currentModelInfo = {name:'new'};
         if (replaced) {
             controls.showStatus('new preview');
             controls.showModelManagerToast('new preview',0,'loading');
         }
         const seq = window._nekoModelManagerStatusSeq;
-        const code = section('if (bindingOnly) {', "} else if (savingModelType === 'pngtuber')");
-        vm.runInContext('(function(){' + code + '}})()',ctx);
+        finishPut({success:true});
+        await pending;
         assert.equal(classes.has('is-visible'), replaced);
         if (replaced) assert.equal(text.textContent,'new preview');
         assert.equal(window._nekoModelManagerStatusSeq, replaced ? seq : seq+1);
@@ -550,6 +561,65 @@ test('retry does not steal a newly assigned skin from another group', async () =
     assert.equal(data.get('B'),concurrent);
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
     assert.ok(ctx.ownedGroup().keys.includes('added'));
+});
+
+test('partial destination commit keeps concurrent deletions and accepts its own new group on retry', async () => {
+    const { ctx, data, group } = await stageCollectionLink([{name:'spare',keys:['kept']}]);
+    const spare = ctx.groups.find(g=>g.name==='spare');
+    ctx.commitChoice({key:'new-skin'}, {owner:'B', family:'live2d', mode:'skin', group:spare});
+    ctx.commitChoice({key:'new-role',text:'C'}, {owner:'B', family:'live2d', mode:'manage'});
+    ctx.activeGroup = ctx.ownedGroup();
+    const write = ctx.localStorage.setItem;
+    ctx.localStorage.setItem = (key,value) => {
+        if (key !== 'A') return write(key,value);
+        const changed = JSON.parse(data.get('B'));
+        changed.find(g=>g.name==='spare').keys = ['kept','external'];
+        write('B',JSON.stringify(changed));
+        throw new Error('source write failed');
+    };
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.deepEqual(JSON.parse(data.get('A')), [group]);
+    ctx.localStorage.setItem = write;
+    ctx.commitChoice({key:'after-failure'}, {owner:'B', family:'live2d', mode:'skin', group:spare});
+    ctx.activeGroup = ctx.ownedGroup();
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    const saved = JSON.parse(data.get('B'));
+    assert.deepEqual(saved.find(g=>g.name==='spare').keys, ['kept','external','after-failure']);
+    assert.deepEqual(saved.filter(g=>g.name==='C').map(g=>g.keys), [['new-role']]);
+    assert.equal(data.get('A'),'[]');
+});
+
+for (const removed of ['added','alternate']) {
+    test('retry after partial write protects a deleted target skin: ' + removed, async () => {
+        const { ctx, data, group } = await stageCollectionLink();
+        ctx.commitChoice({key:'added'}, {owner:'B',family:'live2d',mode:'skin',group:ctx.ownedGroup()});
+        const write = ctx.localStorage.setItem;
+        ctx.localStorage.setItem = (key,value) => {
+            if (key !== 'A') return write(key,value);
+            const changed = JSON.parse(data.get('B'));
+            changed[0].keys = changed[0].keys.filter(k=>k!==removed);
+            write('B',JSON.stringify(changed));
+            throw new Error('source write failed');
+        };
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+        ctx.localStorage.setItem = write;
+        const canRemoveSource = removed === 'added';
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),canRemoveSource);
+        assert.equal(JSON.parse(data.get('B'))[0].keys.includes(removed),false);
+        assert.deepEqual(JSON.parse(data.get('A')),canRemoveSource ? [] : [group]);
+    });
+}
+
+test('a competing new group with the same name still blocks a transfer retry', async () => {
+    const { ctx, data, group } = await stageCollectionLink();
+    ctx.commitChoice({key:'new-role',text:'C'}, {owner:'B',family:'live2d',mode:'manage'});
+    ctx.activeGroup = ctx.ownedGroup();
+    const concurrent = JSON.stringify([{name:'C',keys:['other']}]);
+    data.set('B',concurrent);
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(data.get('B'),concurrent);
+    assert.deepEqual(JSON.parse(data.get('A')), [group]);
 });
 
 test('preflight rejects source changes and retry preserves unrelated source edits', async () => {
