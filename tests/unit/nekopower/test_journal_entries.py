@@ -297,8 +297,10 @@ def test_what_the_user_said_is_shown_as_not_heard_until_it_is_on_record_that_it_
     ))
     assert [entry["text"] for entry in _by_type(instead, "brief")][1:] == ["write a summary"] and not any(unheard for _text, unheard, _rev in shown(instead))
     # What was handed over may be put on record only once it is over: that says nothing of the rest.
-    late = normalize(_facts(), _rows(("turn_start", {}), *said, ("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [3, 4]}), ("waits_no_more", {"of": [2]})))
-    assert not any(unheard for _text, unheard, _rev in shown(late))
+    late = _rows(("turn_start", {}), *said, ("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [3, 4]}), ("waits_no_more", {"of": [2]}))
+    assert not any(unheard for _text, unheard, _rev in shown(normalize(_facts(), late)))
+    # Nor is any of it newer for that: a page is told of nothing.
+    assert _by_type(normalize(_facts(), late), "brief") == _by_type(normalize(_facts(), late[:-1]), "brief")
     # Of one that was done nothing is still to be said.
     done = normalize(_facts(), _rows(("turn_start", {}), *said, ("status", {"from": "working", "to": "done", "reason": "ok"}), ("status", {"from": "done", "to": "queued", "reason": "again"})))
     assert not any(unheard for _text, unheard, _rev in shown(done))
