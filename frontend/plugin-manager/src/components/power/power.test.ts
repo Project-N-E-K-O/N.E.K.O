@@ -374,6 +374,21 @@ describe('the folders tab', () => {
     expect(warned()).toEqual([words.runtime.storage.confirm.worktreesUnmergedWarn])
   })
 
+  it.each([[false, 1], [true, 0]])('says it of a folder whose size is not known, and not of one with nothing in it: empty %s', async (empty, times) => {
+    const [old] = storageSample().work_dirs
+    api.getStorage.mockResolvedValue(storageSample({
+      worktrees: [], work_dirs: [{ ...old, bytes: 0, bytes_whole: empty, empty }],
+      transcripts: { ...storageSample().transcripts, expired_count: 0, expired_bytes: 0 },
+    }))
+    const page = await mount(PlacesTab)
+    const said = Array.from({ length: times }, () => words.runtime.storage.confirm.handedFilesWarn)
+    await click(byTest('clean-all-stale'))
+    expect(warned()).toEqual(said)
+    await click(page.querySelector('[data-category="work_dirs"]'))
+    await click(byTest(`workdir-clean-${old!.id}`))
+    expect(warned()).toEqual(said)
+  })
+
   it('renders the disk space breakdown, cleans a worktree with confirmation, and opens items by id', async () => {
     api.getStorage.mockResolvedValue(storageSample())
     api.openStorageItem.mockResolvedValue({ success: true })

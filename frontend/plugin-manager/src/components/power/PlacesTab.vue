@@ -1152,7 +1152,8 @@ function askCleanWorkDirs(items: StorageWorkDir[]) {
   if (targets.some(d => d.scope === 'project' || d.referenced_by_project)) {
     warnings.push(t('power.runtime.storage.confirm.projectWorkDirWarn'))
   }
-  if (totalBytes > 0) warnings.push(t('power.runtime.storage.confirm.handedFilesWarn'))
+  // (By whether there is anything in it: how large it is may not have been found out in time.)
+  if (targets.some(d => !d.empty)) warnings.push(t('power.runtime.storage.confirm.handedFilesWarn'))
   pending.value = {
     title: t('power.runtime.storage.confirm.workDirsTitle', { count: targets.length }),
     description: t('power.runtime.storage.confirm.workDirsText', {
@@ -1228,7 +1229,7 @@ function askCleanAllStale() {
   const wdBytes = staleWorkDirs.value.reduce((acc, d) => acc + (d.bytes || 0), 0)
   const trBytes = overview.value?.transcripts.expired_bytes ?? 0
   // What the familiars handed over lies in either of them, where it is not in a folder of the user's own.
-  if (s.expiredTranscripts > 0 || wdBytes > 0) warnings.push(t('power.runtime.storage.confirm.handedFilesWarn'))
+  if (s.expiredTranscripts > 0 || staleWorkDirs.value.some(d => !d.empty)) warnings.push(t('power.runtime.storage.confirm.handedFilesWarn'))
   pending.value = {
     title: t('power.runtime.storage.confirm.staleAllTitle'),
     description: t('power.runtime.storage.confirm.staleAllText', {
