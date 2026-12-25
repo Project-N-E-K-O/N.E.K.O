@@ -1339,6 +1339,36 @@ test('taken back from the queue and not closed, it says so and can be stopped on
   expect(mock.state.calls.filter((call) => call.path.endsWith('/stop')).map((call) => call.body)).toEqual([{ run: 9 }])
 })
 
+for (const [run, told] of [[12, true], [9, false]] as const) {
+  test(`what was taken back and could not be stopped is told where that is in hand, not of a run after it (${run})`, async ({ page }) => {
+    await open(page)
+    const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+    const stands = (more: object) => {
+      Object.assign(row, { ...more, rev: mock.state.cursor += 1 })
+      mock.push('sessions', { sessions: [row] })
+    }
+    stands({ state: 'idle', ask: null, commission: { ...row.commission, status: 'done' } })
+    let answer!: () => void
+    const late = new Promise<void>((done) => { answer = done })
+    await page.route('**/sessions/s-xiaodi/commissions', async (route) => {
+      await late
+      await route.fulfill({ json: { success: true, commission_id: 'c-late', run } })
+    })
+    const asked: unknown[] = []
+    await page.route('**/take-back', async (route) => { asked.push(route.request().postDataJSON()); await route.abort() })
+    await field(page).fill('排一下')
+    await field(page).press('Enter')
+    await page.getByTestId('sent-going').getByRole('button').click()
+    // Heard of so late that it is at its second run by then.
+    stands({ state: 'working', commission: { ...row.commission, id: 'c-late', status: 'working', run: 12 } })
+    await expect(page.getByTestId('composer-stop')).toBeEnabled()
+    answer()
+    await expect.poll(() => asked).toEqual([{ run }])
+    await page.evaluate(() => new Promise(requestAnimationFrame))
+    await expect(page.locator('.session__draft.is-bad')).toHaveCount(told ? 1 : 0)
+  })
+}
+
 test('a picture that was handed over stands by itself, and opens beside the conversation, whichever turn it is of', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)

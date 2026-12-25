@@ -46,6 +46,8 @@ const refused = (failure: unknown) => {
   const status = (failure as { response?: { status?: number } } | undefined)?.response?.status ?? 0
   return status >= 400 && status < 500
 }
+/** How the host says a commission stands, with why it could not be stopped. */
+const standsAs = (failure: unknown) => (failure as { response?: { data?: { detail?: { status?: string } } } } | undefined)?.response?.data?.detail?.status
 /** Something to do of which it is not known whether the host has it. */
 const isOpen = (each: Sent) => each.state !== 'failed' || (each.how === 'start' && !refused(each.failure))
 /** A question asked beside the work: it and its answer are not kept. */
@@ -80,7 +82,7 @@ export const useAgencyStore = defineStore('agency', () => {
   const sent = ref<Sent[]>([])
   const aside = ref<Aside | null>(null)
   /** Something the user took back that could not be stopped: whoever shows what is in hand says so. */
-  const unstopped = shallowRef<{ commission: string; failure: unknown } | null>(null)
+  const unstopped = shallowRef<{ commission: string; run: number | null; failure: unknown } | null>(null)
   /** What became of a question, as it was pushed: the last one of each session. */
   const settled = shallowReactive(new Map<string, AskEvent>())
 
@@ -436,8 +438,8 @@ export const useAgencyStore = defineStore('agency', () => {
       // Over before that came, it was done: there is nothing to say again.
       if (stopped !== false) back()
     } catch (failure) {
-      // Down as stopped it is, though something of it is still to be closed: nobody goes on with it.
-      if (consoleErrorCode(failure) === 'stop_unclosed') back()
+      // Down as stopped, though something of it is still to be closed: nobody goes on with it. Where not even that was written, it goes on.
+      if (consoleErrorCode(failure) === 'stop_unclosed' && standsAs(failure) === 'cancelled') back()
       // The answer was lost: it was taken back where it is gone.
       else if (!refused(failure) && await isGone(session, words)) return back()
       throw failure
@@ -445,25 +447,28 @@ export const useAgencyStore = defineStore('agency', () => {
     // It is pushed that they are gone, where anything is.
     if (!live.value) await readOn(session)
   }
-  /** Read anew, nothing of it is in what is shown any more. */
+  /** Read anew, nothing of it is in what is shown any more; nor did it go to another conversation, where it goes on. */
   async function isGone(session: string, words: readonly BriefEntry[]): Promise<boolean> {
     const at = journal.value
     if (at?.session !== session) return false
     await readOn(session)
+    if ([...rows.values()].some((row) => row.id !== session && row.commission?.id === words[0]?.commission)) return false
     const there = new Set(at.said().map((each) => each.id))
     return !words.some((each) => there.has(each.id))
   }
   /** `run`: the one that began with what is taken back, where its reply told. Gone on with elsewhere since, it is another one. */
   async function callOff(session: string, commission: string, run?: number | null) {
     const held = () => rows.get(session)?.commission
+    let of = run ?? null
     try {
       // Else the list says which run of it that is, and may not have it yet.
-      if (run == null && held()?.id !== commission) await loadSessions()
-      await takeBackCommission(commission, { run: run ?? (held()?.id === commission ? held()?.run : null) })
+      if (of === null && held()?.id !== commission) await loadSessions()
+      if (of === null && held()?.id === commission) of = held()?.run ?? null
+      await takeBackCommission(commission, { run: of })
       if (!live.value) void catchUp()
     } catch (failure) {
       // Over, and taken up again since: that was somebody else.
-      if (consoleErrorCode(failure) !== 'not_taken') unstopped.value = { commission, failure }
+      if (consoleErrorCode(failure) !== 'not_taken') unstopped.value = { commission, run: of, failure }
     }
   }
   const forget = (id: number) => { sent.value = sent.value.filter((each) => each.id !== id) }

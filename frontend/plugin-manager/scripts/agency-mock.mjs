@@ -353,6 +353,8 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       if (!row) return refuse('not_found', 404)
       const acting = state.waiting.get(id)
       const turn = acting?.turnId ?? state.journals.get(row.id)?.filter((each) => each.type === 'turn').pop()?.id
+      // Over, it stays what it is: there was nothing to stop.
+      const over = row.commission.status === 'done'
       const stop = () => {
         if (acting) { acting.cancel(); acting.over('stopped') } else {
           const head = state.journals.get(row.id)?.filter((each) => each.type === 'turn').pop()
@@ -382,6 +384,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       if (what === 'stop') {
         // Another run of it than the page means is not stopped.
         if (body.run !== undefined && body.run !== row.commission.run) return refuse('not_taken')
+        if (over) return json({ status: 'done', stopped: false })
         stop()
         return json({ status: 'cancelled', stopped: true })
       }
@@ -391,6 +394,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         const word = body.entry ? list.find((each) => each.id === body.entry && each.turn === null) : null
         if (body.entry && !word) return refuse('begun')
         if (!word && body.run !== undefined && body.run !== row.commission.run) return refuse('not_taken')
+        if (!word && over) return json({ status: 'done', stopped: false })
         const began = list.some((each) => each.type === 'turn' && each.commission === id)
         if (word || !began) {
           state.journals.set(row.id, list.filter((each) => (word ? each !== word : each.commission !== id)))

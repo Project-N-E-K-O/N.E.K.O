@@ -507,7 +507,7 @@ describe('what the user said', () => {
       expect(vi.mocked(takeBackCommission).mock.calls).toEqual([['c1', { run: 7 }]])
       expect(store.sent.map((each) => [each.text, each.state])).toEqual([['先排书房', 'failed']])
     })
-    it('from the queue, it is back in the input where it was stopped, also where that could not be heard; not where it was done by then', async () => {
+    it('from the queue, it is not back in the input where it may go on, or was done by then', async () => {
       const waits = (cursor: number, text: string, more: Partial<BriefEntry> = {}): BriefEntry => ({ ...brief(cursor, text), id: `c-q:${cursor}`, turn: null, commission: 'c-q', ...more })
       const [given, word] = [waits(30, '再称一遍', { given: true }), waits(32, '先称厨房')]
       pushed.sessions({ sessions: [inHand('c-q')] })
@@ -520,10 +520,33 @@ describe('what the user said', () => {
       vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
       await expect(store.takeBackWaiting('a', given)).rejects.toBe(lost)
       expect(store.drafts.a).toBeUndefined()
+      // Not stopped, and not even down as that: it goes on.
+      const kept = { response: { status: 500, data: { detail: { code: 'stop_unclosed', status: 'queued' } } } }
+      vi.mocked(takeBackCommission).mockRejectedValueOnce(kept)
+      await expect(store.takeBackWaiting('a', given)).rejects.toBe(kept)
+      expect(store.drafts.a).toBeUndefined()
+      // Gone from here because another familiar has it now.
+      vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 50 })
+      pushed.sessions({ sessions: [{ ...inHand('c-q'), id: 'b' }] })
+      vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
+      await expect(store.takeBackWaiting('a', given)).rejects.toBe(lost)
+      expect(store.drafts.a).toBeUndefined()
+    })
+    it('from the queue, it is back in the input where nobody could say, and it is gone', async () => {
+      const waits = (cursor: number, text: string, more: Partial<BriefEntry> = {}): BriefEntry => ({ ...brief(cursor, text), id: `c-q:${cursor}`, turn: null, commission: 'c-q', ...more })
+      const [given, word] = [waits(30, '再称一遍', { given: true }), waits(32, '先称厨房')]
+      pushed.sessions({ sessions: [inHand('c-q')] })
+      for (const entry of [given, word]) pushed.item({ session: 'a', entry })
       vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 50 })
       vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
       await store.takeBackWaiting('a', given)
       expect(store.drafts.a).toBe('再称一遍\n先称厨房')
+      // Down as stopped, and not all of it closed: nobody goes on with it.
+      store.drafts.a = ''
+      pushed.item({ session: 'a', entry: { ...given, rev: 60 } })
+      vi.mocked(takeBackCommission).mockRejectedValueOnce({ response: { status: 500, data: { detail: { code: 'stop_unclosed', status: 'cancelled' } } } })
+      await expect(store.takeBackWaiting('a', given)).rejects.toBeTruthy()
+      expect(store.drafts.a).toBe('再称一遍')
     })
     it('from the queue: a word of it alone, or with what it was given all that was said to it; and stays where it is refused', async () => {
       const waits = (cursor: number, text: string, more: Partial<BriefEntry> = {}): BriefEntry => ({ ...brief(cursor, text), id: `c-q:${cursor}`, turn: null, commission: 'c-q', ...more })
@@ -549,7 +572,7 @@ describe('what the user said', () => {
         await store.say('a', '排一下', 'start')
         store.takeBack(store.sent.at(-1)!.id)
         await settle()
-        expect(store.unstopped).toEqual(told ? { commission: 'c-new', failure } : null)
+        expect(store.unstopped).toEqual(told ? { commission: 'c-new', run: 7, failure } : null)
       }
     })
   })

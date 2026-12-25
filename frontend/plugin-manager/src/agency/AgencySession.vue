@@ -259,7 +259,8 @@ function send(text: string, how: Say | 'start') {
 /** What the user took back is on record with the host already, and could not be stopped: said where it can be tried again. */
 watch([() => store.unstopped, hold], ([failed, held]) => {
   if (!failed || failed.commission !== held.commission) return
-  held.unstopped = describe(failed.failure)
+  // Gone on with elsewhere since, it is another run of it, which nobody wanted to stop.
+  if (failed.run === null || held.run === null || failed.run === held.run) held.unstopped = describe(failed.failure)
   store.unstopped = null
 }, { immediate: true })
 async function back(id: number) {
