@@ -1262,6 +1262,53 @@ test('what waits in the queue says so under itself, and goes back into the input
   await expect(scroller(page).getByText('把厨房再称一遍')).toHaveCount(1)
 })
 
+/** Started, and nothing is heard of its familiar yet: no turn of it, and it is in no queue. */
+function start(from: 'user' | 'character', text: string) {
+  const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  Object.assign(row, { state: 'working', commission: { ...row.commission, id: 'c-q', title: '标题', status: 'working', run: 9 }, rev: mock.state.cursor += 1 })
+  mock.push('sessions', { sessions: [row] })
+  write({ type: 'brief', id: 'c-q:1', turn: null, from, human: from === 'user', given: true, text })
+}
+for (const from of ['character', 'user'] as const) {
+  test(`what it was given is there from when it is started, before its familiar says anything, also loaded anew (${from})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await open(page)
+    start(from, '把厨房再称一遍')
+    const there = async () => {
+      await expect(scroller(page).locator('.brief', { hasText: '把厨房再称一遍' })).toHaveCount(1)
+      await expect(page.getByTestId('board-task').locator('.cards__told')).toHaveText('把厨房再称一遍')
+      // It is not in the queue: it cannot be taken back as if nobody had it.
+      await expect(page.getByTestId('brief-queued')).toHaveCount(0)
+    }
+    await there()
+    await page.reload()
+    await there()
+    begins('c-q/1', mock.state.cursor + 1)
+    write({ type: 'brief', id: 'c-q:1', turn: 'c-q/1', from, human: from === 'user', given: true, text: '把厨房再称一遍' })
+    await expect(page.locator('.turn[data-turn="c-q/1"]')).toContainText('把厨房再称一遍')
+    await there()
+  })
+}
+test('what is added before its familiar says anything stays there as the host writes it down', async ({ page }) => {
+  await open(page)
+  start('character', '把厨房再称一遍')
+  const added = (turn: string | null) => write({ type: 'brief', id: 'c-q:7', turn, from: 'user', human: true, text: '先称米和面' })
+  await page.route('**/tell', async (route) => {
+    added(null)
+    await route.fulfill({ json: { success: true } })
+  })
+  await field(page).fill('先称米和面')
+  await field(page).press('Enter')
+  const word = scroller(page).locator('.brief', { hasText: '先称米和面' })
+  // Shown by the window itself until it is written down, and by the journal from there on.
+  await expect(page.locator('.turn .brief', { hasText: '先称米和面' })).toHaveCount(1)
+  await expect(word).toHaveCount(1)
+  begins('c-q/1', mock.state.cursor + 1)
+  added('c-q/1')
+  await expect(page.locator('.turn[data-turn="c-q/1"]')).toContainText('先称米和面')
+  await expect(word).toHaveCount(1)
+})
+
 test('taken back as another run of it is in hand by now, all of it stays where it is', async ({ page }) => {
   await open(page)
   const row = queue('先称米和面')

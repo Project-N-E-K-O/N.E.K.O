@@ -86,6 +86,30 @@ async def test_a_session_of_the_builtin_runtime_reads_back_with_its_thoughts_cal
             assert set(fixture) - shown[fixture["type"]] <= {"files", "links", "count", "exit_code", "detail", "reason", "code", "name", "child", "choice", "answer"}, fixture["type"]
 
 
+@pytest.mark.parametrize("who", ["character", "user"])
+async def test_what_it_is_given_and_told_is_there_before_anything_is_heard_of_it(hosts, tmp_path, who):
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[held, *_report("ready", "weighed")]]))
+    if who == "character":
+        cid = await _dispatch(host, "weigh them")
+    else:
+        cid = await host.commission_in_session((await host.open_session("Lan", "Moving"))["session_id"], "weigh them")
+    # Started, not in the queue: its first request has no answer yet.
+    sid = (await wait_status(host, cid, "working")).session_id
+    assert await host.tell(cid, "the kitchen first")
+    briefs = lambda page: [(entry["from"], entry["text"], entry["turn"] is None) for entry in page["entries"] if entry["type"] == "brief"]  # noqa: E731
+    page = await host.journal.page(sid, before=None, limit=80)
+    assert not [entry for entry in page["entries"] if entry["type"] in ("turn", "notice")]
+    assert briefs(page) == [(who, "weigh them", True), ("user", "the kitchen first", True)]
+    gate.set()
+    await _over(host, cid)
+    assert briefs(await host.journal.page(sid, before=None, limit=80)) == [(who, "weigh them", False), ("user", "the kitchen first", False)]
+
+
 async def test_what_was_handed_over_is_read_back_by_the_ids_its_files_are_asked_for_by(hosts, tmp_path):
     host = _builtin(hosts, tmp_path, ScriptedLLM([]))
     sid = (await host.open_session("Lan", "Moving"))["session_id"]
