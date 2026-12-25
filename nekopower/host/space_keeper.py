@@ -2720,11 +2720,11 @@ class SpaceKeeper:
         outcome, _freed = await self._clean_one_result(session_id, until, handed=handed)
         return outcome
 
-    async def _handed_in(self, outputs: Path, session_id: str, record: HandedRecord) -> Handed:
+    async def _handed_in(self, outputs: Path, session_id: str, record: HandedRecord, *, to_remove: bool = False) -> Handed:
         """Return what of the ``outputs/`` of a session that is held was handed over."""
         if not await asyncio.to_thread(outputs.is_dir):
             return NOTHING_HANDED
-        return await record.under(outputs, [session_id])
+        return await record.under(outputs, [session_id], to_remove=to_remove)
 
     async def _clean_one_result(
         self, session_id: str, until: float, *, measure_fn: Any = None, handed: HandedRecord | None = None
@@ -3250,7 +3250,7 @@ class SpaceKeeper:
                         continue
                     if not await asyncio.to_thread(lambda p=outputs: p.is_dir() and not p.is_symlink()):
                         continue
-                    stays = await self._handed_in(outputs, session.id, handed)
+                    stays = await self._handed_in(outputs, session.id, handed, to_remove=only_handed)
                     before, _size = await asyncio.to_thread(handed_there, outputs, stays)
                     if only_handed:
                         nothing = not before

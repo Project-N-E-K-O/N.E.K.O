@@ -299,6 +299,42 @@ def test_a_file_of_the_users_is_not_taken_for_one_of_the_hosts_that_is_called_th
     assert set(record.under(Path("/home/me/p/work"))) == {("report.pdf",)}
 
 
+def test_what_goes_lies_in_the_data_folder_itself_where_it_is_or_was():
+    place = "task_agents/projects/p/sessions/s1/outputs"
+    made_alike = [f"/home/me/{place}/a.pdf", f"/data/old/task_agents/projects/p/sessions/s2/work/{place}/b.pdf"]
+    record = HandedPaths([*made_alike, f"/data/old/{place}/c.pdf", str(NEW / place / "d.pdf")], ["/data/old/task_agents/projects/q/sessions/s9"])
+    assert set(record.under(NEW / place)) == {("a.pdf",), ("b.pdf",), ("c.pdf",), ("d.pdf",)}
+    assert set(record.surely_under(NEW / place)) == {("c.pdf",), ("d.pdf",)}
+
+
+async def test_no_file_of_another_session_goes_for_one_that_is_called_like_it(world, tmp_path):
+    _victim, other = await world.worked(work__secret_txt=SPILLED, outputs__secret_txt=SPILLED)
+    _session, done = await world.worked(workdir=tmp_path / "w", work__x_txt=b"x", became="blocked")
+    root, alike = world.host.paths.root(), []
+    for theirs in (Path(other.workdir), Path(other.session_dir) / "outputs"):
+        alike.append(Path(done.workdir) / theirs.relative_to(root) / "secret.txt")
+        alike[-1].parent.mkdir(parents=True)
+        alike[-1].write_bytes(b"mine")
+    await world.host.ledger.transition(done.id, "working")
+    await world.end(done, Path(done.session_dir), Path(done.workdir), *map(str, alike))
+    assert (await world.host.storage_overview())["handed"]["count"] == 0
+    assert (await world.host.clean_transcripts("handed"))["cleaned"] == 0
+    assert all(each.exists() for each in alike)
+    assert world.left(Path(other.session_dir)) == {"work/secret.txt", "outputs/secret.txt", "transcript.jsonl"}
+
+
+async def test_they_can_be_cleaned_where_the_data_folder_is_reached_by_a_link(world, tmp_path):
+    _session, done = await world.worked("a.pdf", outputs__a_pdf=PDF, outputs__a_txt=SPILLED)
+    link = tmp_path / "by another name"
+    try:
+        link.symlink_to(world.host.paths.root(), target_is_directory=True)
+    except OSError:
+        pytest.skip("links cannot be made here")
+    outputs = link / Path(done.session_dir).relative_to(world.host.paths.root()) / "outputs"
+    record = await handed_paths.read_handed_paths(world.host.ledger)
+    assert set(record.under(outputs)) == set(record.surely_under(outputs)) == {("a.pdf",)}
+
+
 @pytest.mark.parametrize(("folds", "found"), [(True, 1), (False, 0)])
 def test_two_names_are_one_file_only_where_capitals_do_not_count(monkeypatch, folds, found):
     monkeypatch.setattr(handed_paths, "_FOLDS", folds)

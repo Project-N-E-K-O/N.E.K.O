@@ -1673,7 +1673,7 @@ class StorageManager:
             def count_handed(directory: Path) -> None:
                 # (However little time is left to measure the rest: it takes a look at each of them, and no more.)
                 nonlocal handed_count, handed_bytes
-                count, size = handed_there(directory, handed.under(directory))
+                count, size = handed_there(directory, handed.surely_under(directory))
                 handed_count += count
                 handed_bytes += size
 
@@ -2875,7 +2875,7 @@ class StorageManager:
                         veto_check = (lambda: bool(is_vetoed(workdir_hold))) if callable(is_vetoed) else None
                         if veto_check is not None and await asyncio.to_thread(veto_check):
                             return "in_use", 0
-                    keep = await handed.under(target, held_sids)
+                    keep = await handed.under(target, held_sids, to_remove=only_handed)
                     if not only_handed and keep and await asyncio.to_thread(nothing_but_handed, target, keep):
                         return "nothing_else", 0
                     try:
@@ -3011,7 +3011,7 @@ class StorageManager:
                 return "not_found", 0
             if safety != "ok":
                 return "unsafe_path", 0
-            keep = await handed.under(target, held_sids)
+            keep = await handed.under(target, held_sids, to_remove=only_handed)
             if not only_handed and keep and await asyncio.to_thread(nothing_but_handed, target, keep):
                 return "nothing_else", 0
             if until is not None:
@@ -3204,12 +3204,12 @@ class StorageManager:
                 ("project", project, None, self._paths.project_work_dir(project))
                 for project in self._find_projects(projects_root)
             ]
-            return [place for place in places if handed.under(place[3])]
+            return [place for place in places if handed.surely_under(place[3])]
 
         session_index = _SessionWorkdirIndex()
         await self._refresh_session_index(session_index)
         for scope, project, name, directory in await asyncio.to_thread(find):
-            before, _size = await asyncio.to_thread(handed_there, directory, handed.under(directory))
+            before, _size = await asyncio.to_thread(handed_there, directory, handed.surely_under(directory))
             if not before:
                 continue
             outcome, freed = await self._clean_one_work_dir(
@@ -3222,7 +3222,7 @@ class StorageManager:
                 session_index=session_index,
             )
             freed_total += freed
-            left, _size = await asyncio.to_thread(handed_there, directory, handed.under(directory))
+            left, _size = await asyncio.to_thread(handed_there, directory, handed.surely_under(directory))
             cleaned += before - left
             if outcome not in ("in_use", "not_found"):
                 # (One that is worked in is not counted among those that can be cleaned, and is no failure.)
