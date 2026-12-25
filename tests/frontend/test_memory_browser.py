@@ -11384,10 +11384,51 @@ def test_memory_browser_orbit_tabs_and_toast_width(mock_page: Page, running_serv
 @pytest.mark.frontend
 def test_recent_memo_keeps_closing_punctuation(mock_page: Page, running_server: str, seed_memory_file: Path):
     sentences = ["我们约好周末一起去看电影" * 4 + end for end in ("。”", "！」", "？）")]
+    sentences.extend(["真的吗！？" + "”" * 40000, "尾段"])
     rows = [{"type": "system", "data": {"content": "先前对话的备忘录: " + "".join(sentences)}}]
     _open_recent_talk(mock_page, running_server, seed_memory_file, rows)
     _recent_view(mock_page, memo=True)
     expect(mock_page.locator(".recent-note-paragraph")).to_have_text(sentences)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("before_move", [True, False])
+def test_orbit_days_respect_live_motion_preference(
+    mock_page: Page, running_server: str, seed_memory_file: Path, before_move: bool,
+):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.emulate_media(reduced_motion="no-preference")
+    mock_page.goto(f"{running_server}/memory_browser")
+    days = mock_page.locator(".memory-orbit-companion [data-days]")
+    expect(days).to_have_text("42")
+    if before_move:
+        mock_page.emulate_media(reduced_motion="reduce")
+    value = days.evaluate("""node => {
+        document.dispatchEvent(new PointerEvent('pointermove'));
+        return node.textContent;
+    }""")
+    if before_move:
+        assert value == "42"
+    else:
+        assert value == "0"
+        mock_page.emulate_media(reduced_motion="reduce")
+        expect(days).to_have_text("42", timeout=800)
+
+
+@pytest.mark.frontend
+def test_orbit_counter_restarts_for_a_different_character(mock_page: Page, running_server: str, seed_memory_file: Path):
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, recent_files=["recent_测试猫娘.json", "recent_另一位.json"], current_catgirl="测试猫娘",
+    )
+    mock_page.emulate_media(reduced_motion="no-preference")
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+    counter = mock_page.locator('.memory-orbit-companion [data-count-tab="profile"] > span')
+    expect(counter).to_have_text("27")
+    _open_role_list(mock_page)
+    mock_page.locator("#memory-file-list .cat-btn", has_text="另一位").click()
+    expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text("另一位")
+    expect(counter).to_have_text(re.compile(r"^(?:[0-9]|1[0-9]|2[0-6])$"))
+    expect(counter).to_have_text("27")
 
 
 @pytest.mark.frontend
@@ -15616,8 +15657,9 @@ def test_recent_memo_can_be_written_where_there_was_none(mock_page: Page, runnin
     _edit_memo(mock_page).fill("周五一起看电影")
     note.get_by_role("button", name="改好了").click()
     expect(note.locator(".recent-note-text")).to_have_text("周五一起看电影")
-    mock_page.locator("#save-memory-btn").click()
+    mock_page.locator("#save-memory-btn").press("Enter")
     _unsaved(mock_page, 0)
+    expect(mock_page.locator('.recent-orbit-switch [aria-controls="memory-recent-note"]')).to_be_focused()
     assert saves[0]["chat"] == [{"role": "system", "text": "先前对话的备忘录: 周五一起看电影", "theater": False}]
 
     # A click on the words opens them too; dragging over them is for copying and opens nothing.

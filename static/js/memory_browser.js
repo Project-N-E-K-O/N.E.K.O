@@ -4988,9 +4988,12 @@
         const bar = document.getElementById('memory-save-bar');
         const save = document.getElementById('save-memory-btn');
         if (bar && save) {
-            // 这一条要收走了，焦点还在它的按钮上：交给聊天，不掉到页面上
+            // 备忘录独占阅读区时，聊天列表不可聚焦，退回当前页签。
             if (!count && bar.contains(document.activeElement)) {
-                document.getElementById('memory-chat-edit').focus({ preventScroll: true });
+                const chat = document.getElementById('memory-chat-edit');
+                const target = chat.getClientRects().length ? chat
+                    : document.querySelector('.recent-orbit-switch button[aria-pressed="true"]');
+                target?.focus({ preventScroll: true });
             }
             bar.hidden = !count;
             if (count) save.setAttribute('aria-describedby', 'memory-unsaved-status');
@@ -5220,14 +5223,32 @@
             text = text.slice(range[0].length);
         }
         let paragraph = '';
-        for (const sentence of text.split(/(?<=[。！？][”’」』）】》]*)(?![”’」』）】》。！？])|(?<=，)(?=期间|此前|之前|之后|随后)|(?<=\n)/u)) {
+        function appendParagraph() {
+            const block = recentNode('span', { className: 'recent-note-paragraph' });
+            // Chromium 对超长、不能在行首出现的标点串排版很慢。只在串内给出断行机会，不改原文。
+            let offset = 0;
+            for (const run of paragraph.matchAll(/[。！？”’」』）】》]{128}(?=[。！？”’」』）】》])/gu)) {
+                const end = run.index + run[0].length;
+                block.append(paragraph.slice(offset, end), document.createElement('wbr'));
+                offset = end;
+            }
+            block.append(paragraph.slice(offset));
+            chunks.push(block);
+            paragraph = '';
+        }
+        // 向前一次读完句末标点和收尾引号，避免在长串引号中反复回溯。
+        let start = 0;
+        for (const boundary of text.matchAll(/[。！？][。！？”’」』）】》]*|，(?=期间|此前|之前|之后|随后)|\n|$/gu)) {
+            const end = boundary.index + boundary[0].length;
+            if (end === start) continue;
+            const sentence = text.slice(start, end);
+            start = end;
             if (paragraph && (paragraph.endsWith('\n') || paragraph.length >= 40 || (paragraph.length >= 24 && /^(期间|随后|之后)/.test(sentence)) || /^(此前|之前)[：:]/.test(sentence))) {
-                chunks.push(recentNode('span', { className: 'recent-note-paragraph', textContent: paragraph }));
-                paragraph = '';
+                appendParagraph();
             }
             paragraph += sentence;
         }
-        if (paragraph) chunks.push(recentNode('span', { className: 'recent-note-paragraph', textContent: paragraph }));
+        if (paragraph) appendParagraph();
         return recentNode('p', {
             className: 'recent-note-text nk-voice' + (part === 'older' ? ' is-older' : ''),
             onClick: function () {

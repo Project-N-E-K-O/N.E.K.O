@@ -2368,13 +2368,17 @@
     function startDaysCount() {
         if (daysStarted || !daysCounter) return;
         daysStarted = true;
-        animateCount(daysCounter, Number(daysCounter.dataset.days), performance.now());
+        const days = Number(daysCounter.dataset.days);
+        if (Number.isSafeInteger(days) && days > 0) animateCount(daysCounter, days, performance.now());
     }
 
     function animateCount(counter, target, start, isTab = false) {
+        // 注册指针事件后和计数途中，系统的动效偏好都可能改变。
+        const motion = window.matchMedia(isTab ? '(prefers-reduced-motion: no-preference)'
+            : '(hover: hover) and (prefers-reduced-motion: no-preference)');
         function tick(now) {
             if (!counter.isConnected) return;
-            const t = Math.min(1, Math.max(0, now - start) / 1600);
+            const t = motion.matches ? Math.min(1, Math.max(0, now - start) / 1600) : 1;
             const value = t === 1 ? target : Math.floor(target * t * (2 - t));
             if (counter.textContent !== String(value)) counter.textContent = String(value);
             if (t < 1) {
@@ -5129,6 +5133,7 @@
             searchError = '';
             // 加载时旧节点会离开文档，即使天数相同也不能沿用中断的计数。
             daysCounter = null;
+            statStart = null;
             activeCharacter = catName;
             overviewData = null;
             starMapData = null;
