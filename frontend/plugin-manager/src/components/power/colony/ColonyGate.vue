@@ -178,5 +178,7 @@ watch(() => props.gulps, () => {
 .cc-gate:not(.on) .gate * { animation-play-state: paused; }
 /* By night the room is dark: unlit, the gate is too. */
 [data-theme="dark"] .gate { --light: var(--nk-lit-a); --mote: var(--nk-star); --shade: var(--nk-sky-a); --shade-a: .56; --rest: brightness(.56) saturate(.6); --halo: .66; }
+/* Ink on ink: unlit, the frame keeps a little more light, or its ears are lost in the ground. */
+[data-theme="dark"][data-nk-palette="blackgold"] .gate { --shade-a: .5; --rest: brightness(.8) saturate(.55) drop-shadow(0 0 1.5px color-mix(in srgb, var(--nk-icon) 42%, transparent)); }
 [data-theme="dark"] .gate__stars > .is-corner { fill: var(--nk-star); stroke: var(--nk-sky-a); }
 </style>
