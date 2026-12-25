@@ -59,7 +59,7 @@ export function marketRecordIdentityKeys(plugin: MarketPluginIdentity): string[]
 
 export function marketLocalIdentityKeys(plugin: MarketPluginIdentity): string[] {
   const keys = new Set<string>()
-  for (const value of [plugin.slug, extractRepoPluginId(plugin.github_repo)]) {
+  for (const value of [extractRepoPluginId(plugin.github_repo), plugin.slug]) {
     const normalized = String(value || '')
       .trim()
       .toLowerCase()

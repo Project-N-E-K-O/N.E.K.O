@@ -29,7 +29,7 @@ def payload(mode="install", **changes):
     return market_bridge.MarketInstallRequest(**fields)
 
 
-def catalog(monkeypatch, releases, status=200):
+def catalog(monkeypatch, releases, status=200, *, filter_channel=True):
     requests = []
     original_client = httpx.AsyncClient
 
@@ -37,7 +37,7 @@ def catalog(monkeypatch, releases, status=200):
         requests.append(request)
         channel = request.url.params.get("channel")
         body = releases
-        if isinstance(releases, list) and channel is not None:
+        if filter_channel and isinstance(releases, list) and channel is not None:
             body = [r for r in releases if str(r.get("channel") or "stable").strip() == channel]
         return httpx.Response(status, json=body)
 
@@ -312,7 +312,9 @@ async def test_missing_or_yanked_beta_never_falls_back_to_same_version_stable(mo
     releases = [release()]
     if yanked:
         releases.append(dict(release(), channel="beta", yanked_at=CATALOG_CREATED_AT))
-    requests = catalog(monkeypatch, releases)
+    # Simulate a catalogue that ignored the requested channel. Even a stable
+    # package with the exact requested version and digest cannot stand in.
+    requests = catalog(monkeypatch, releases, filter_channel=False)
     with pytest.raises(market_bridge._TaskError, match="market_release_mismatch"):
         await market_bridge._bind_market_package_hash(payload(mode="upgrade", channel="beta"))
     assert [r.url.params.get("channel") for r in requests] == ["beta"]

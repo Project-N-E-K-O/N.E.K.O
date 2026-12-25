@@ -83,6 +83,8 @@ vi.mock('@/api/marketBridge', async importOriginal => ({
   ensureBridgeToken: vi.fn(async () => 'token'),
 }))
 
+vi.mock('@/utils/confirmBuiltinOverride', () => ({ confirmBuiltinOverride: async () => true }))
+
 let cleanup = () => {}
 
 async function flush() {
@@ -463,6 +465,26 @@ describe('MarketHandoffDialog', () => {
     await flush()
 
     expect(root.querySelector('[data-testid="progress-body"]')).not.toBeNull()
+  })
+
+  it('keeps the local builtin ID when confirming a desktop override', async () => {
+    vi.mocked(fetchBridge).mockImplementation(async path => path === '/market/installed'
+      ? Response.json({ installed: [{
+        plugin_id: 'real_builtin', effective_source: 'builtin', effective_version: '0.0.0',
+        latest_install_source: { plugin_market_id: '58', version: '0.0.0', channel: 'stable' },
+      }] })
+      : Response.json({ confirmation_token: 'confirmed', task_id: 'override' }))
+    const { root } = mountDialog(request)
+    await flush()
+    primary(root).click()
+    await flush()
+    const posts = vi.mocked(fetchBridge).mock.calls.filter(([, init]) => init?.method === 'POST')
+    expect(posts.map(([url]) => url)).toEqual(['/market/override-confirmation', '/market/install'])
+    for (const [, init] of posts) {
+      const body = JSON.parse(String(init?.body))
+      expect(body).toMatchObject({ mode: 'override_builtin', expected_plugin_toml_id: 'real_builtin' })
+      expect(body).not.toHaveProperty('expected_current_version')
+    }
   })
 
   it('warns on manual downgrade and uses downgrade label', async () => {

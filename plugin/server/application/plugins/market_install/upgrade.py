@@ -29,7 +29,7 @@ from plugin.server.application.plugins.installation_transactions import (
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.host_state_store import HostStateStore, get_host_state_store
 
-from .download import MarketArchive, _wait_for_verification_task
+from .download import MarketArchive
 from .preview import InstalledUpgradeInputs, MarketUpgradePreview, build_upgrade_preview
 from .source import (
     MarketInstallRequest,
@@ -73,37 +73,6 @@ async def wait_for_upgrade_confirmation(
         task.pop("_upgrade_deadline", None)
         task.pop("upgrade_preview", None)
     _raise_if_task_cancel_requested(task)
-
-
-async def recheck_confirmed_upgrade(
-    task: dict[str, Any], payload: MarketInstallRequest, package_path: Path,
-    *, bind_release: Callable[[MarketInstallRequest], Awaitable[tuple[MarketInstallRequest, dict[str, Any]]]],
-    verify_file: Callable[[Path, str], str],
-    wait_for_verification: Callable[[asyncio.Task[Any]], Awaitable[None]] = _wait_for_verification_task,
-) -> tuple[MarketInstallRequest, dict[str, Any]]:
-
-    # A release can be withdrawn while the user reviews the downloaded package.
-    try:
-        payload, release = await bind_release(payload)
-    except _TaskError:
-        _raise_if_task_cancel_requested(task)
-        raise
-    _raise_if_task_cancel_requested(task)
-    verification = asyncio.create_task(
-        asyncio.to_thread(verify_file, package_path, payload.package_sha256)
-    )
-    try:
-        await asyncio.shield(verification)
-    except asyncio.CancelledError:
-        await wait_for_verification(verification)
-        raise
-    except (OSError, ValueError) as exc:
-        _raise_if_task_cancel_requested(task)
-        raise _TaskError(
-            code="package_hash_mismatch", message="The verified upgrade archive changed",
-        ) from exc
-    _raise_if_task_cancel_requested(task)
-    return payload, release
 
 
 def _validate_continues_builtin_override_package(
@@ -193,10 +162,6 @@ class MarketUpgrader:
     inspect_package: Callable[[Path], Any]
     override_release: Callable[[MarketInstallRequest, dict[str, Any] | None], Awaitable[dict[str, object]]]
     wait_for_confirmation: Callable[[dict[str, Any], MarketUpgradePreview], Awaitable[None]]
-    recheck: Callable[
-        [dict[str, Any], MarketInstallRequest, Path],
-        Awaitable[tuple[MarketInstallRequest, dict[str, Any]]],
-    ]
     replace: Callable[..., Awaitable[InstallTransactionResult]]
     build_override: Callable[..., dict[str, Any]] = _build_market_override
 
@@ -284,17 +249,16 @@ class MarketUpgrader:
         *, record_as_reinstall: bool = False, market_release: dict[str, Any] | None = None,
     ) -> None:
         target = await self._target(task, payload)
-        authoritative_release = None
         if target.continues_builtin_override:
-            authoritative_release = await self.override_release(payload, market_release)
+            await self.override_release(payload, market_release)
         async with self.archive.acquire(task, payload, log_ctx, message="正在下载新版本...") as package_path:
             await self._check_archive_and_replace(
-                task, target, package_path, payload, authoritative_release, record_as_reinstall,
+                task, target, package_path, payload, record_as_reinstall,
             )
 
     async def _check_archive_and_replace(
         self, task: dict[str, Any], target: _InstalledTarget, package_path: Path,
-        payload: MarketInstallRequest, authoritative_release: dict[str, object] | None,
+        payload: MarketInstallRequest,
         record_as_reinstall: bool,
     ) -> None:
         entry = target.entry
@@ -371,22 +335,24 @@ class MarketUpgrader:
                     code="plugin_upgrade_preview_unavailable", message="Could not read upgrade metadata",
                 ) from exc
             await self.wait_for_confirmation(task, preview)
-            payload, market_release = await self.recheck(task, payload, package_path)
-            if target.continues_builtin_override:
-                authoritative_release = await self.override_release(payload, market_release)
-                if override_package_version is not None:
-                    authoritative_version = str(
-                        authoritative_release.get("version") or payload.version or ""
-                    ).strip()
-                    if authoritative_version != override_package_version:
-                        raise _TaskError(
-                            code="market_release_mismatch",
-                            message=(
-                                f"builtin override version mismatch: expected {authoritative_version!r}, "
-                                f"got {override_package_version!r}"
-                            ),
-                            http_status=409,
-                        )
+
+        payload, market_release = await self.archive.recheck(task, payload, package_path)
+        authoritative_release = None
+        if target.continues_builtin_override:
+            authoritative_release = await self.override_release(payload, market_release)
+            if override_package_version is not None:
+                authoritative_version = str(
+                    authoritative_release.get("version") or payload.version or ""
+                ).strip()
+                if authoritative_version != override_package_version:
+                    raise _TaskError(
+                        code="market_release_mismatch",
+                        message=(
+                            f"builtin override version mismatch: expected {authoritative_version!r}, "
+                            f"got {override_package_version!r}"
+                        ),
+                        http_status=409,
+                    )
         request = await self._transaction_request(
             target, payload, authoritative_release, package_id, getattr(inspected, "payload_hash", None),
             record_as_reinstall=record_as_reinstall,

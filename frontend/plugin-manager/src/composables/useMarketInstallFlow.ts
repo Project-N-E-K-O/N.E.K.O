@@ -181,7 +181,7 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
     const installed = marketInstalled.getInstalledState(plugin)
     const context = marketInstallContext(plugin, mode, installed)
     const replacing = mode === 'upgrade' || mode === 'reinstall'
-    const expectedId = resolveExpectedTomlId(plugin, replacing ? installed?.plugin_id : undefined)
+    const expectedId = resolveExpectedTomlId(plugin, mode === 'install' ? undefined : installed?.plugin_id)
     const payload = release
     try {
       if (!payload.package_sha256) {

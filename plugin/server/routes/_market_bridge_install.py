@@ -106,6 +106,9 @@ def _archive() -> MarketArchive:
         download=bridge._download_package,
         verify=bridge._verify_downloaded_package_with_fallback,
         cleanup=bridge._cleanup_download_file,
+        bind_release=bridge._bind_market_package_hash,
+        verify_file=bridge._verify_sha256_file,
+        wait_for_verification=bridge._wait_for_verification_task,
         set_stage=bridge._set_task_stage,
     )
 
@@ -163,19 +166,6 @@ async def _wait_for_upgrade_confirmation(
     )
 
 
-async def _recheck_confirmed_upgrade(
-    task: dict[str, Any], payload: MarketInstallRequest, package_path: Path,
-) -> tuple[MarketInstallRequest, dict[str, Any]]:
-    from . import market_bridge as bridge
-
-    return await upgrade.recheck_confirmed_upgrade(
-        task, payload, package_path,
-        bind_release=bridge._bind_market_package_hash,
-        verify_file=bridge._verify_sha256_file,
-        wait_for_verification=bridge._wait_for_verification_task,
-    )
-
-
 async def _upgrade_override_release(
     payload: MarketInstallRequest, market_release: dict[str, Any] | None,
 ) -> dict[str, object]:
@@ -212,7 +202,6 @@ async def _do_upgrade(
         inspect_package=bridge._inspect_package_sync,
         override_release=_upgrade_override_release,
         wait_for_confirmation=_wait_for_upgrade_confirmation,
-        recheck=_recheck_confirmed_upgrade,
         replace=bridge._replace_market_plugin_transaction,
         build_override=bridge._build_market_override,
     )

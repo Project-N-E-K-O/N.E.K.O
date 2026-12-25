@@ -37,9 +37,10 @@ vi.mock('@/stores/marketInstallTask', () => ({
 vi.mock('@/api/marketBridge', () => ({
   fetchBridge: vi.fn(),
   ensureBridgeToken: vi.fn(),
-  readErrorCode: vi.fn(),
+  readErrorCode: (error: { detail?: { code?: string } }) => error.detail?.code,
   MARKET_AUTH_CHANGED_EVENT: 'neko-market-auth-changed',
 }))
+vi.mock('@/utils/confirmBuiltinOverride', () => ({ confirmBuiltinOverride: async () => true }))
 vi.mock('@/api/marketFeedback', () => ({
   fetchMarketFeedback: vi.fn(async () => ({ by_plugin: [] })),
 }))
@@ -196,7 +197,7 @@ describe('market installed state across a page that is kept', () => {
       download_url: 'https://example/release.zip', latest_package_sha256: 'a'.repeat(64),
     }] as never)
     vi.mocked(fetchBridge).mockImplementation(async path => path === '/market/installed'
-      ? response([{ ...installed, latest_install_source: { ...installed.latest_install_source, channel } }])
+      ? response([{ ...installed, effective_version: '3.0.0', latest_install_source: { ...installed.latest_install_source, channel } }])
       : Response.json({ task_id: 'upgrade-demo' }))
     const ui = mount()
     await flush()
@@ -207,7 +208,54 @@ describe('market installed state across a page that is kept', () => {
     expect(posts).toHaveLength(1)
     expect(JSON.parse(String(posts[0]?.[1]?.body))).toMatchObject({
       mode: 'upgrade', plugin_id: '1', expected_plugin_toml_id: 'demo', version: '2.0.0', channel,
+      expected_current_version: '1.0.0',
     })
+  })
+
+  it('refreshes a stale upgrade after a 409 without submitting again', async () => {
+    vi.mocked(fetchMarketCatalog).mockResolvedValue([{
+      id: '1', rawId: 1, slug: 'demo', name: 'Demo', version: '2.0.0', has_release: true,
+      download_url: 'https://example/release.zip', latest_package_sha256: 'a'.repeat(64),
+    }] as never)
+    let version = '1.0.0'
+    vi.mocked(fetchBridge).mockImplementation(async path => {
+      if (path === '/market/installed') {
+        return response([{ ...installed, latest_install_source: { ...installed.latest_install_source, version } }])
+      }
+      version = '3.0.0'
+      return Response.json({ detail: { code: 'plugin_upgrade_plan_changed' } }, { status: 409 })
+    })
+    const ui = mount()
+    await flush()
+    expect(ui.action()).toBe('true:upgrade')
+    ui.root.querySelector<HTMLButtonElement>('[data-testid="market-action"]')!.click()
+    await flush()
+    expect(ui.action()).toBe('true:installed')
+    expect(vi.mocked(fetchBridge).mock.calls.filter(([url]) => url === '/market/install')).toHaveLength(1)
+    expect(installTask.track).not.toHaveBeenCalled()
+  })
+
+  it('uses the actual builtin ID for both confirmation and installation', async () => {
+    vi.mocked(fetchMarketCatalog).mockResolvedValue([{
+      id: '1', rawId: 1, slug: 'demo-slug', github_repo: 'owner/N.E.K.O_plugin_other',
+      name: 'Demo', version: '2.0.0', has_release: true,
+      download_url: 'https://example/release.zip', latest_package_sha256: 'a'.repeat(64),
+    }] as never)
+    vi.mocked(fetchBridge).mockImplementation(async path => path === '/market/installed'
+      ? response([{ ...installed, effective_source: 'builtin' }])
+      : Response.json({ confirmation_token: 'confirmed', task_id: 'override' }))
+    const ui = mount()
+    await flush()
+    expect(ui.action()).toBe('true:override_builtin')
+    ui.root.querySelector<HTMLButtonElement>('[data-testid="market-action"]')!.click()
+    await flush()
+    const posts = vi.mocked(fetchBridge).mock.calls.filter(([, init]) => init?.method === 'POST')
+    expect(posts.map(([url]) => url)).toEqual(['/market/override-confirmation', '/market/install'])
+    for (const [, init] of posts) {
+      const body = JSON.parse(String(init?.body))
+      expect(body).toMatchObject({ mode: 'override_builtin', expected_plugin_toml_id: 'demo' })
+      expect(body).not.toHaveProperty('expected_current_version')
+    }
   })
 
   it('revalidates an invalidated installed projection when the populated drawer reopens', async () => {

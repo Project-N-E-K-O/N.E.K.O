@@ -355,6 +355,7 @@ async function runInstallTask(taskIdValue: string, context: MarketInstallContext
     ElMessage.warning(t(outcome.errorKey))
   } else {
     ElMessage.error(t(outcome.errorKey || 'market.installFailed'))
+    if (outcome.errorCode === 'plugin_upgrade_plan_changed') await yankSweep().catch(() => undefined)
   }
   return outcome.ok
 }
@@ -856,7 +857,9 @@ async function handleUpgrade(plugin: MarketWorkbenchItem) {
       if (action.kind === 'blocked') ElMessage.error(t('market.autoUpgradeBlocked'))
       return
     }
-    const installedId = action.kind === 'upgrade' ? getInstalledState(plugin)?.plugin_id : undefined
+    // Capture the same record the card displayed, before any asynchronous lookup.
+    const installedId = getInstalledState(plugin)?.plugin_id
+    const context = marketInstallContext(plugin, action.kind)
     const payload = await resolveInstallPayload(plugin)
     if (!payload) {
       ElMessage.warning(t('market.noDownloadUrl'))
@@ -885,6 +888,7 @@ async function handleUpgrade(plugin: MarketWorkbenchItem) {
       channel: payload.channel,
       published_at: payload.published_at,
       expected_plugin_toml_id: resolveExpectedTomlId(plugin, installedId),
+      ...(action.effectiveSource === 'market' ? { expected_current_version: action.currentVersion } : {}),
       mode: action.kind,
       on_conflict: 'fail',
     }
@@ -958,20 +962,18 @@ async function handleUpgrade(plugin: MarketWorkbenchItem) {
     if (res.ok) {
       const data = await res.json()
       if (data.task_id) {
-        await runInstallTask(data.task_id, marketInstallContext(plugin, action.kind))
+        await runInstallTask(data.task_id, context)
       } else {
         ElMessage.success(t('market.upgradeSuccess', { name: plugin.name }))
         await pluginStore.syncRegistryAndFetchSummaries().catch(() => undefined)
         await yankSweep().catch(() => undefined)
       }
-    } else if (res.status === 400) {
-      const err = await res.json().catch(() => ({}))
-      ElMessage.error(await resolveApiErrorMessage(err))
     } else if (res.status === 403) {
       ElMessage.warning(t('market.pairRequired'))
     } else {
       const err = await res.json().catch(() => ({}))
       ElMessage.error(await resolveApiErrorMessage(err))
+      if (readErrorCode(err) === 'plugin_upgrade_plan_changed') await yankSweep().catch(() => undefined)
     }
   } catch {
     ElMessage.error(t('market.installFailed'))

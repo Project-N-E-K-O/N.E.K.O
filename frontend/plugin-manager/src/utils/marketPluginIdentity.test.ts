@@ -30,7 +30,7 @@ describe('market plugin identity matching', () => {
 
     expect(keys).toEqual(['study-companion', '42', 'study_companion'])
     expect(keys).not.toContain('unrelated_local_id')
-    expect(marketLocalIdentityKeys(plugin)).toEqual(['study-companion', 'study_companion'])
+    expect(marketLocalIdentityKeys(plugin)).toEqual(['study_companion', 'study-companion'])
     expect(marketLocalIdentityKeys(plugin)).not.toContain('42')
   })
 

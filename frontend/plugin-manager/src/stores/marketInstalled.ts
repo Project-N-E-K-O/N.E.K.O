@@ -6,6 +6,7 @@ import { waitForSharedRequest } from '@/utils/waitForSharedRequest'
 import { usePluginStore } from '@/stores/plugin'
 import {
   fetchInstalledProjection,
+  installedMarketVersion,
   type MarketInstalledState,
 } from '@/utils/marketPluginInstallState'
 import {
@@ -73,11 +74,7 @@ export const useMarketInstalledStore = defineStore('marketInstalled', () => {
         const next = installed.map((item): InstalledMarketEntry => ({
           ...item,
           market_id: item.latest_install_source?.plugin_market_id,
-          installed_version:
-            item.effective_version ||
-            item.latest_install_source?.version ||
-            item.builtin_version ||
-            '',
+          installed_version: installedMarketVersion(item),
           channel: item.latest_install_source?.channel,
           package_url: item.latest_install_source?.package_url,
         }))

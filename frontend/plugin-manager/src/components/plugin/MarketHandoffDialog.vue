@@ -191,7 +191,6 @@ import { localPluginIdentityKeys, marketLocalIdentityKeys } from '@/utils/market
 import {
   deriveMarketPluginAction,
   inferUnresolvedLocalConflict,
-  normalizeEffectiveSource,
   type MarketPluginAction,
 } from '@/utils/marketPluginInstallState'
 import { compareVersion } from '@/utils/version'
@@ -225,11 +224,8 @@ function getMarketAction(plugin: MarketPlugin): MarketPluginAction {
     state,
     marketLocalIdentityKeys(plugin).some((key) => localPluginKeys.value.has(key)),
   )
-  // Bind both the displayed comparison and the install request to the recorded release.
-  const recorded = state?.latest_install_source?.version
-  const market = normalizeEffectiveSource(state) === 'market'
   return deriveMarketPluginAction(
-    market && recorded ? { ...state, effective_version: recorded } : state,
+    state,
     plugin.version,
     plugin.has_release,
     unresolvedLocalConflict,

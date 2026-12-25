@@ -333,12 +333,34 @@ async def test_direct_replacement_retains_version_history_without_a_preview(inst
     assert final["status"] == "completed", final
     assert final["result"]["install"]["operation"] == "upgrade"
     installed.install.assert_not_called()
-    installed.catalogue.assert_awaited_once()
+    assert installed.catalogue.await_count == 2
+    rebound = installed.catalogue.await_args.args[0]
+    assert (rebound.version, rebound.channel, rebound.package_sha256) == (
+        "2.0.0", "beta", installed.request["package_sha256"],
+    )
     installed.download.assert_awaited_once()
     installed.replace.assert_awaited_once()
     detail = installed.replace.await_args.args[0].source_detail
     assert (detail["version"], detail["previous_version"]) == ("2.0.0", previous)
     assert installed.count.call_args.args[0].mode == mode
+
+
+@pytest.mark.parametrize("failure", ["market_release_mismatch", "market_catalog_unavailable"])
+async def test_direct_upgrade_fails_closed_when_catalogue_changes_after_download(installed, failure):
+    installed.catalogue.side_effect = [
+        installed.catalogue.return_value, bridge._MarketCatalogError(failure, "cannot verify release"),
+    ]
+    response = await installed.client.post("/market/install", json={
+        **installed.request, "mode": "upgrade", "expected_current_version": "1.0.0",
+    })
+    assert response.status_code == 200
+    final = await installed.finish(response.json()["task_id"])
+    assert (final["status"], final["error_code"]) == ("failed", failure)
+    installed.download.assert_awaited_once()
+    installed.replace.assert_not_called()
+    installed.install.assert_not_called()
+    installed.count.assert_not_called()
+    installed.report.assert_not_called()
 
 
 async def test_install_write_failure_removes_the_archive_without_reporting_success(market):

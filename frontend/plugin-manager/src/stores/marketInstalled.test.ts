@@ -37,6 +37,17 @@ beforeEach(() => {
 })
 
 describe('shared installed market projection', () => {
+  it('prefers the Market record, then the repository ID, then the slug', async () => {
+    const store = useMarketInstalledStore()
+    const manual = (plugin_id: string) => ({ plugin_id, effective_source: 'manual' })
+    vi.mocked(fetchBridge).mockResolvedValueOnce(response([manual('slug'), manual('repo_id'), first]))
+    await store.ensureFresh()
+    const item = { id: 15, slug: 'slug', github_repo: 'owner/N.E.K.O_plugin_repo_id' }
+    expect(store.getInstalledState(item)?.plugin_id).toBe('demo')
+    expect(store.getInstalledState({ ...item, id: 42 })?.plugin_id).toBe('repo_id')
+    expect(store.getInstalledState({ id: 42, slug: 'slug' })?.plugin_id).toBe('slug')
+  })
+
   it('releases the shared request and allows retry after a timeout', async () => {
     const deadline = new AbortController()
     const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)

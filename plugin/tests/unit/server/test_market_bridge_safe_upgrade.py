@@ -651,12 +651,13 @@ async def test_market_builtin_override_routes_verified_package_to_source_switch(
 ) -> None:
     package_path = tmp_path / "study_companion.neko-plugin"
     package_path.write_bytes(b"verified package")
+    monkeypatch.setattr(market_bridge, "_bind_market_package_hash", AsyncMock(side_effect=lambda request: (request, {})))
     payload = market_bridge.MarketInstallRequest(
         plugin_id="study_companion",
         expected_plugin_toml_id="study_companion",
         version="0.1.6",
         package_url="https://example.invalid/study_companion.neko-plugin",
-        package_sha256="a" * 64,
+        package_sha256=hashlib.sha256(package_path.read_bytes()).hexdigest(),
         mode="override_builtin",
         verified_builtin_manifest_sha256="f" * 64,
     )
@@ -707,6 +708,9 @@ def _configure_paths(
     profiles_root: Path,
     entry: SimpleNamespace | None = None,
 ) -> None:
+    # Replacement tests use local archives. Catalogue-specific tests supply
+    # their own binding after setting up the filesystem.
+    monkeypatch.setattr(market_bridge, "_bind_market_package_hash", AsyncMock(side_effect=lambda request: (request, {})))
     policy = SimpleNamespace(
         user_plugins_root=plugins_root,
         builtin_plugins_root=plugins_root.parent / "builtin",
@@ -931,6 +935,49 @@ async def test_market_upgrade_preview_holds_the_replacement(
         if not worker.done():
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.parametrize("mode", ["install", "override_builtin", "upgrade", "reinstall"])
+async def test_withdrawal_during_direct_download_prevents_writes(tmp_path, monkeypatch, mode):
+    root = tmp_path / "plugins"
+    plugin = root / "demo"
+    plugin.mkdir(parents=True)
+    manifest = plugin / "plugin.toml"
+    manifest.write_text('[plugin]\nid="demo"\nversion="1.0.0"\n', encoding="utf-8")
+    _configure_paths(monkeypatch, plugins_root=root, profiles_root=tmp_path / "profiles", entry=_entry(version="1.0.0"))
+    package = tmp_path / "demo.neko-plugin"
+    package.write_bytes(b"downloaded package")
+    request = market_bridge.MarketInstallRequest(
+        plugin_id="41", expected_plugin_toml_id="demo", mode=mode, version="2.0.0", channel="stable",
+        package_url="https://market.test/demo.neko-plugin",
+        package_sha256=hashlib.sha256(package.read_bytes()).hexdigest(),
+    )
+    events = []
+
+    async def bind(payload):
+        events.append("check")
+        if "download" in events:
+            raise market_bridge._TaskError(code="market_release_mismatch", message="Release withdrawn")
+        return payload, {}
+
+    async def download(*args):
+        events.append("download")
+        return package
+
+    task = {"task_id": "direct", "cancel_requested": False}
+    write = AsyncMock(side_effect=AssertionError("withdrawn package reached a write"))
+    monkeypatch.setattr(market_bridge, "_tasks", {"direct": task})
+    monkeypatch.setattr(market_bridge, "_bind_market_package_hash", bind)
+    monkeypatch.setattr(market_bridge, "_download_package", download)
+    monkeypatch.setattr(market_bridge, "_replace_market_plugin_transaction", write)
+    monkeypatch.setattr(market_bridge, "get_plugin_cli_service", AsyncMock(return_value=SimpleNamespace(upload_and_install=write)))
+    await market_bridge._execute_install("direct", request)
+    assert events == ["check", "download", "check"]
+    assert task["status"] == "failed"
+    assert task["error_code"] == "market_release_mismatch"
+    write.assert_not_called()
+    assert 'version="1.0.0"' in manifest.read_text(encoding="utf-8")
+    assert not package.exists()
 
 
 async def test_confirmed_upgrade_survives_the_waiter_timeout_race(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2471,6 +2518,8 @@ async def test_stopped_builtin_override_upgrade_validates_runtime_and_rolls_back
         "payload_hash": "catalog-payload",
         "published_at": "2026-08-26T00:00:00Z",
     }
+    monkeypatch.setattr(market_bridge, "_verify_sha256_file", lambda *_: "passed")
+    monkeypatch.setattr(market_bridge, "_bind_market_package_hash", AsyncMock(side_effect=lambda request: (request, None)))
     monkeypatch.setattr(
         market_bridge,
         "_fetch_authoritative_market_override_release",
@@ -2722,6 +2771,7 @@ async def test_market_full_lifecycle_install_upgrade_override_uninstall_preserve
             path.write_bytes(data)
 
         # 2. Market Upgrade v1 -> v2 (new .g/<8hex>/<id>/, preserves state_dir & external .v/)
+        monkeypatch.setattr(market_bridge, "_bind_market_package_hash", AsyncMock(side_effect=lambda request: (request, {})))
         monkeypatch.setattr(market_bridge, "_download_package", lambda _url, _task: _async_value(v2_pkg))
         monkeypatch.setattr(market_bridge, "_verify_sha256_file", lambda *a, **k: "passed")
         monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda _p: None)
