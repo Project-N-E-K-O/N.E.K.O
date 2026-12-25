@@ -60,6 +60,7 @@ const messages: AgencyMessages = {
     usage: { full: '用了多少看得见', context: '只看得见它记了多少', none: '每件事用了多少看不见' },
   },
   turn: {
+    unheard: '还没听到',
     you: '你',
     her: '她转交',
     familiar: '{name}交代的',
@@ -251,6 +252,7 @@ const messages: AgencyMessages = {
       too_long: '太长了，分几次说',
       session_busy: '它还在忙上一件，等一下再交代',
       begun: '它已经开始办了，收不回来',
+      kept: '这句收不回，它会照常听到',
       not_taking_work: '这个会话不接新的事情',
       stop_unclosed: '记成叫停了，但还有没关掉的，可以再叫停一次',
     },

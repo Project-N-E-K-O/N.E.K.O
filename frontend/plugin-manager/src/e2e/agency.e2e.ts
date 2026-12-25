@@ -1310,6 +1310,44 @@ test('what waits in the queue says so under itself, and goes back into the input
   await expect(scroller(page).getByText('把厨房再称一遍')).toHaveCount(1)
 })
 
+test('what is said to one at work says so under itself until it is heard, and goes back into the input at a press until then', async ({ page }) => {
+  await open(page)
+  const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  Object.assign(row, { state: 'working', commission: { ...row.commission, id: 'c-w', status: 'working', run: 9 }, rev: mock.state.cursor += 1 })
+  mock.push('sessions', { sessions: [row] })
+  const within = { turn: 'c-w/1', commission: 'c-w' }
+  const word = (seq: number, text: string, more: object = {}) => write({ type: 'brief', id: `c-w:${seq}`, ...within, from: 'user', human: true, text, ...more })
+  write({ type: 'turn', id: 'c-w/1', ...within, ended_at: null, end: null })
+  word(2, '把厨房再称一遍', { given: true })
+  write({ type: 'reply', id: 'c-w:3', ...within, text: '在称了' })
+  const first = word(4, '先称米和面', { unheard: true })
+  word(5, '再称锅和碗', { unheard: true })
+  const lines = page.getByTestId('brief-unheard')
+  await expect(lines).toHaveText(['还没听到放回输入框', '还没听到放回输入框'])
+  await lines.nth(1).getByRole('button').click()
+  await expect(field(page)).toHaveValue('再称锅和碗')
+  await expect(field(page)).toBeFocused()
+  await expect(scroller(page).getByText('再称锅和碗')).toHaveCount(0)
+  await expect(lines).toHaveCount(1)
+  // It does not have it, but is told it all the same: it stays, and why is said.
+  await field(page).fill('')
+  await page.route('**/take-back', (route) => route.fulfill({ status: 409, json: { detail: { code: 'kept' } } }))
+  await lines.first().getByRole('button').click()
+  await expect(page.locator('.session__draft.is-bad')).toContainText('这句收不回，它会照常听到')
+  await expect(field(page)).toHaveValue('')
+  await expect(lines).toHaveCount(1)
+  // It heard it: that is told, and there is nothing to press any more.
+  const { unheard: _heard, ...now } = first as Record<string, unknown>
+  write(now)
+  await expect(lines).toHaveCount(0)
+  await expect(scroller(page).getByText('先称米和面')).toHaveCount(1)
+  // A page that is opened now never hears of what was taken back.
+  await page.reload()
+  await expect(scroller(page).getByText('先称米和面')).toHaveCount(1)
+  await expect(scroller(page).getByText('再称锅和碗')).toHaveCount(0)
+  expect(mock.state.calls.filter((call) => call.path.endsWith('/take-back')).map((call) => call.body)).toEqual([{ entry: 'c-w:5' }])
+})
+
 test('what nobody can say yet of a word that is wanted back is told, also once the page was left and come back to; it is in the input as soon as somebody can', async ({ page }) => {
   await open(page)
   queue('先称米和面')

@@ -2319,9 +2319,11 @@ def build_console_router(
     async def take_back(commission_id: str, payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
         """Take back what the user said to a task agent, so that they have it to say again.
 
-        With ``entry``, one sentence of theirs to a commission that waits for
-        its turn (the id of its entry in the journal): 409 ``begun`` once the
-        task agent may have it. Without, all of the commission: it is stopped,
+        With ``entry``, one sentence of theirs that the task agent has not heard
+        yet (the id of its entry in the journal): 409 ``begun`` once it may
+        have it, and ``kept`` where it does not have it and is told it all the
+        same (no moment to take it back, or its runtime said nothing in time).
+        Without, all of the commission: it is stopped,
         with ``run`` and refused as by ``/stop``; and of one that never began
         its journal shows nothing any more.
         """
@@ -2335,7 +2337,7 @@ def build_console_router(
             if whose != commission_id or not (seq.isascii() and seq.isdigit() and len(seq) <= 18):
                 raise _refuse(400, "bad_text", field="entry")
             if not await host.take_back(commission_id, int(seq)):
-                raise _refuse(409, "begun")
+                raise _refuse(409, "kept" if int(seq) in await host.ledger.unheard(commission_id) else "begun")
             return {"success": True}
         said = await stop_commission(commission_id, {"run": run})
         if said["stopped"]:

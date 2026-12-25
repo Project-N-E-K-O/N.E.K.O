@@ -66,6 +66,7 @@ const messages = {
     usage: { full: 'You can see what it uses', context: 'You only see how much it remembers', none: 'You cannot see what each task uses' },
   },
   turn: {
+    unheard: 'Not heard yet',
     you: 'You',
     her: 'Passed on by {name}',
     familiar: 'From {name}',
@@ -259,6 +260,7 @@ const messages = {
       too_long: 'Too long. Say it in parts',
       session_busy: 'It is still busy with the last thing. Give it this a little later',
       begun: 'It has already begun, so this cannot be taken back',
+      kept: 'This one cannot be taken back; it will be heard as usual',
       not_taking_work: 'This session takes nothing new to do',
       stop_unclosed: 'It is down as stopped, but something of it is still open. You can stop it again',
     },

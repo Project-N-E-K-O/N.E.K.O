@@ -60,6 +60,7 @@ const messages: AgencyMessages = {
     usage: { full: 'Dá para ver quanto gasta', context: 'Só dá para ver quanto lembra', none: 'Não dá para ver quanto cada tarefa gasta' },
   },
   turn: {
+    unheard: 'Ainda não ouviu',
     you: 'Você',
     her: 'Repassado por {name}',
     familiar: 'De {name}',
@@ -253,6 +254,7 @@ const messages: AgencyMessages = {
       too_long: 'Longo demais. Diga em partes',
       session_busy: 'Ainda está ocupado com a tarefa anterior. Peça daqui a pouco',
       begun: 'Já começou, não dá para voltar atrás',
+      kept: 'Isto não dá para retirar: vai ser ouvido na mesma',
       not_taking_work: 'Esta conversa não recebe novas tarefas',
       stop_unclosed: 'Consta como parado, mas algo ainda está aberto. Você pode parar de novo',
     },

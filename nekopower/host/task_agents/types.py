@@ -461,6 +461,9 @@ class _Session:
     held_end: dict[str, Any] | None = None
     # Counts what was sent to it, refused or not: every text goes under a number of its own.
     serial: int = 0
+    # Of what the user is taking back out of its runtime, by the number it was sent under: whoever waits
+    # to know whether it was (``SteeringMixin._withdraw``), until the runtime says so.
+    withdrawing: dict[int, "asyncio.Future[bool]"] = field(default_factory=dict)
     # The word to wrap up, where the task agent that started it sent it that (``_graceful_wind_up``).
     wind_up_notice: Given | None = None
     # How runs ended that may still be said to have taken a text: which
@@ -563,8 +566,12 @@ class _Session:
 
     @property
     def sent(self) -> int:
-        """How many texts the session was sent, as its runtime counts them."""
-        return len(self.given)
+        """How many texts the session was sent, as its runtime counts them: up to the last one that was not taken back out of it.
+
+        No run comes for one that was: where it was the last, the run before
+        it is the last there is.
+        """
+        return next((number for number in range(len(self.given), 0, -1) if not self.given[number - 1].withdrawn), 0)
 
 
 # How many ends of runs a session keeps at the most (``_Session.ends``):

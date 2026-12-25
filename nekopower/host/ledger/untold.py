@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import sqlite3
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from nekopower.host import ledger as _ledger_facade  # noqa: F401 - what a test patches is read through it, as in the other modules
@@ -45,11 +45,11 @@ from .schema import (
     ToTell,
     _OPENED_IN,
     _TO_TELL_KEPT_UNTIL_TAKEN,
+    _WAITS_NO_MORE,
     _dump,
     _load,
     _to_tell_row,
 )
-
 
 class UntoldMixin:
     """The rows of ``to_tell``: written, read, and settled once."""
@@ -95,11 +95,46 @@ class UntoldMixin:
             stands = conn.execute("SELECT status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
             if stands is None or stands["status"] in FINAL_STATUSES:
                 return None
-            seq = self._event(conn, commission_id, *noted) if noted is not None else None
+            waits = has_it is None and kind == "said"
+            seq = None if noted is None else self._event(conn, commission_id, noted[0], {**noted[1], "_waits": True} if waits else noted[1])
             settled = {"state": "taken", "session_id": has_it, "settled_at": self._clock()} if has_it is not None else {}
             return self._to_tell(conn, commission_id, kind, text, event_seq=seq, tainted=tainted, more=more, again_of=again_of, **settled)
 
         return await self.run(work)
+
+    async def unheard(self, commission_id: str) -> list[int]:
+        """Return the rows (``told``) of what the user said to a commission under way that its task agent neither has nor was handed."""
+
+        def work(conn: sqlite3.Connection) -> list[int]:
+            stands = conn.execute("SELECT status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+            if stands is None or stands["status"] in ENDED_STATUSES:
+                # (Of one that is stuck it waits as well, and nobody is about to hear it.)
+                return []
+            return [
+                int(row["event_seq"]) for row in conn.execute(
+                    "SELECT event_seq FROM to_tell WHERE commission_id = ? AND state = 'waiting' AND kind = 'said' AND event_seq IS NOT NULL "
+                    f"AND COALESCE(text, '') != '' AND NOT {_WAITS_NO_MORE.format(seq='to_tell.event_seq')} ORDER BY id",
+                    (commission_id, commission_id),
+                )
+            ]
+
+        return await self.run(work)
+
+    async def waits_no_more(self, commission_id: str, seqs: Sequence[int]) -> None:
+        """Put on record that what the user said in these rows (``told``) is not to be heard any more: the agent was handed it."""
+        if seqs:
+            await self.run(lambda conn: self._waits_no_more(conn, commission_id, seqs))
+
+    def _waits_no_more(self, conn: sqlite3.Connection, commission_id: str, seqs: Sequence[int]) -> None:
+        """``waits_no_more``, within a transaction; once for each. (Its row in ``to_tell`` says what became of it, and may say so later.)"""
+        rows = conn.execute(
+            f"SELECT seq FROM events WHERE commission_id = ? AND seq IN ({', '.join('?' for _ in seqs)}) AND type = 'told' "
+            "AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$._waits') END "
+            f"AND NOT {_WAITS_NO_MORE.format(seq='events.seq')} ORDER BY seq",
+            (commission_id, *seqs, commission_id),
+        ).fetchall()
+        if rows:
+            self._event(conn, commission_id, "waits_no_more", {"of": [int(row["seq"]) for row in rows]})
 
     async def to_tell_waiting(self, commission_id: str) -> list[ToTell]:
         """Return what a commission is to be told and is not known to have, in the order it was said."""
@@ -373,6 +408,9 @@ class UntoldMixin:
                 conn.execute("UPDATE to_tell SET refused = MAX(refused, ?) WHERE id = ?", (times, row_id))
             for row_id, (state, reason, session_id) in settled.items():
                 self._settle_to_tell(conn, "id = ?", (row_id,), state=state, reason=reason, session_id=session_id, now=now)
+                row = conn.execute("SELECT commission_id, event_seq FROM to_tell WHERE id = ? AND event_seq IS NOT NULL", (row_id,)).fetchone()
+                if row is not None:
+                    self._waits_no_more(conn, row["commission_id"], [int(row["event_seq"])])
 
         await self.run(work)
 

@@ -143,21 +143,21 @@ SHELVED: tuple[str, ...] = ("", "idle", "dismissed")
 AGENT_EVENT_KINDS: tuple[str, ...] = ("duty_changed", "dismissed", "recalled", "model_set", "merged", "level_up", "renamed")
 # Rows of ``events`` that only the journal of a session reads (``nekopower.host.journal``):
 # where a turn and a reply begin, a thought, a question as it is put, a runtime's plan and
-# notices, that a request of it failed and it tries again (``retrying``), and that a session
-# changed; and one that is asked for by name: how much work the
+# notices, that a request of it failed and it tries again (``retrying``), that what the user said
+# is with the agent or given up (``waits_no_more``), and that a session changed; and one that is asked for by name: how much work the
 # commission took so far (``work``), as a runtime tells that says nothing of its requests.
 # Whatever else reads the events of a commission reads them without these (``Ledger.events``,
 # ``_read_latest_tool_calls_conn``), and is handed what it was handed before they were written.
 JOURNAL_ONLY_EVENT_TYPES: tuple[str, ...] = (
     "turn_start", "reply_start", "thinking", "thinking_end", "asked", "plan", "notice", "session_changed",
-    "moved_to_session", "work", "retrying", "taken_back",
+    "moved_to_session", "work", "retrying", "taken_back", "waits_no_more",
 )
 # What only the journal reads of a row others read as well (of a call: what it was on, how its output
 # ends, what of it is kept whole, how much came before a piece; of the end of a commission: which
 # rows are of what the user said and it was not told, and what was handed over with it; of an answer:
-# the question it is to). Left out by ``Ledger.events`` likewise.
+# the question it is to; of what the user said: that it is still to be heard). Left out by ``Ledger.events`` likewise.
 JOURNAL_ONLY_PAYLOAD_KEYS: frozenset[str] = frozenset(
-    {"_tail", "_full", "_subject", "_detail", "_steps", "_after", "_untold", "_question", "_made"}
+    {"_tail", "_full", "_subject", "_detail", "_steps", "_after", "_untold", "_question", "_made", "_waits"}
 )
 # What the rows of a session itself are put under, in place of a commission (``events.commission_id``):
 # that it changed (``session_changed``), a summary of it made while no commission was under way, and
@@ -243,6 +243,11 @@ QUESTIONS_ANSWERED_IN_WORDS = frozenset({"report", "questions"})
 TO_TELL_STATES = frozenset({"waiting", "taken", "acted", "void"})
 # Of these the words are on record elsewhere, in the conversation of whoever took them: kept only until then.
 _TO_TELL_KEPT_UNTIL_TAKEN = ("child", "asked", "host")
+# Whether it is on record that what the user said in the row ``seq`` waits no more to be heard (``waits_no_more``); of the commission given.
+_WAITS_NO_MORE = (
+    "EXISTS (SELECT 1 FROM events AS later, json_each(later.payload, '$.of') AS one WHERE later.commission_id = ? "
+    "AND later.type = 'waits_no_more' AND later.seq > {seq} AND one.value = {seq})"
+)
 # Why what a commission asked to be woken for is dropped with it.
 COMMISSION_OVER_REASON = "its commission is over"
 

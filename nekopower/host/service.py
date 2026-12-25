@@ -841,7 +841,7 @@ class NekoPowerHost:
         return await self.brain.tell(commission_id, text, **seen)
 
     async def take_back(self, commission_id: str, seq: int) -> bool:
-        """Take back a sentence the user said to a commission that has not begun (``SteeringMixin.take_back``)."""
+        """Take back a sentence the user said to a commission that its task agent has not heard (``SteeringMixin.take_back``)."""
         self._first_use()
         return await self.task_agents.take_back(commission_id, seq)
 
@@ -2007,6 +2007,8 @@ class NekoPowerHost:
                 {"text": ((row.more.get("raw") or {}).get("shown") or {}).get("said") or row.text, "said_at": row.created_at}
                 for row in await self.ledger.to_tell_unsaid(commission_id)
             ],
+            # And, by the rows that show it, what the user said to one under way and its task agent does not have yet.
+            "unheard": await self.ledger.unheard(commission_id),
             "has_plan": has_plan,
             "has_diff": has_diff,
             "landed_files": landed_files,

@@ -450,10 +450,28 @@ class _Builder:
 
     def _on_told(self, row: Row, payload: Mapping[str, Any]) -> None:
         human = payload.get("human") is not False
-        self._brief(row, "user" if human else "host", human, str(payload.get("text") or ""))
+        # ``unheard``: the task agent has none of it yet, and may never have, should the user take it back.
+        waits = {"unheard": True} if payload.get("_waits") is True else {}
+        self._brief(row, "user" if human else "host", human, str(payload.get("text") or ""), **waits)
+
+    def _on_waits_no_more(self, row: Row, payload: Mapping[str, Any]) -> None:
+        of = payload.get("of")
+        self._waits_no_more(row, {f"{self.facts.id}:{seq}" for seq in (of if isinstance(of, list) else ())})
+
+    def _waits_no_more(self, row: Row, ids: set[str] | None = None) -> None:
+        """What the user said is with the task agent, or given up; ``ids`` None: all of it."""
+        for entry in self.entries:
+            if (ids is None or entry["id"] in ids) and entry.pop("unheard", None):
+                _bump(entry, row.rowid)
 
     def _on_taken_back(self, row: Row, payload: Mapping[str, Any]) -> None:
-        # (What was said and taken back is no ``told`` any more: there is nothing of it to begin with.)
+        if "text" in payload:
+            # What was said, and is no ``told`` any more: it stood where it was said until it was taken back (below).
+            self._on_told(row, payload)
+            return
+        if "of" in payload:
+            self._gone(row, f"{self.facts.id}:{payload['of']}")
+            return
         if payload.get("to"):
             # That it was taken up again, and with it that what waited before that was no more to be shown as not said:
             # a page has that as of a later row, and takes this for what it is only as of one later still.
@@ -465,6 +483,20 @@ class _Builder:
             return
         # The user took it back before it began: nothing of it is told.
         self.entries = [entry for entry in self.entries if entry["turn"] not in (None, never["id"])]
+
+    def _gone(self, row: Row, id_: str) -> None:
+        """The user took back what they said: nothing of it is told. A page that has it in a turn is told that it is ``gone``; between turns it is not there."""
+        entry = next((each for each in self.entries if each["id"] == id_), None)
+        if entry is None:
+            return
+        if entry["turn"] is None:
+            self.entries = [each for each in self.entries if each is not entry]
+            self.waiting = [each for each in self.waiting if each is not entry]
+            return
+        entry.pop("unheard", None)
+        entry.pop("unsaid", None)
+        entry.update(gone=True, text="")
+        _bump(entry, row.rowid)
 
     def _on_redirected(self, row: Row, payload: Mapping[str, Any]) -> None:
         self.redirects.append(row)
@@ -534,6 +566,9 @@ class _Builder:
 
     def _on_status(self, row: Row, payload: Mapping[str, Any]) -> None:
         self._stands(row, payload)
+        if payload.get("to") in _ENDED:
+            # Over, or stuck, nobody is about to hear it: what was not said is told by ``unsaid``.
+            self._waits_no_more(row)
         untold = payload.get("_untold")
         unsaid = {f"{self.facts.id}:{seq}" for seq in untold} if isinstance(untold, list) else set()
         for changed in unsaid ^ self.unsaid:
@@ -948,7 +983,7 @@ def normalize(facts: Facts, rows: Sequence[Row], children: Mapping[str, Child] |
 
 def outline_of(turn: dict[str, Any], entries: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Return the outline of one turn (``TurnOutline``) from its entries."""
-    brief = next((entry for entry in entries if entry["type"] == "brief"), None)
+    brief = next((entry for entry in entries if entry["type"] == "brief" and "gone" not in entry), None)
     steps = [entry for entry in entries if entry["type"] in ("tool", "thinking", "plan", "ask")]
     counted: dict[str, int] = {}
     subjects: set[tuple[str, str]] = set()

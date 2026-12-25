@@ -321,7 +321,8 @@ class Journal:
         None where nothing is.
         """
         limit = max(1, min(int(limit), PAGE_MAX))
-        everything = await self.entries(session_id)
+        # (What the user took back is told to a page that had it, by ``changes``.)
+        everything = [entry for entry in await self.entries(session_id) if entry.get("gone") is not True]
         older = [entry for entry in everything if before is None or entry["cursor"] < before]
         if len(older) <= limit:
             return {"entries": older, "before": None}

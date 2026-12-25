@@ -460,6 +460,15 @@ class RuntimeEventsMixin:
             except Exception:  # noqa: BLE001 - what was told before stands; what comes next is acted on all the same
                 logger.warning("what a runtime told of commission %s (%s) could not be put down", session.commission_id, kind, exc_info=True)
             return
+        if kind == "handed":
+            # With the agent, though that says only later that it has it: from here on it is not to be had back.
+            await self._note_handed(session, event)
+            return
+        if kind == "withdrawn" or (kind == "error" and event.get("command") == "withdraw"):
+            serial = _number(event.get("serial"))
+            if serial is not None:
+                await self._on_withdrawn(session, serial, event.get("done") is True)
+            return
         if kind == "retrying":
             # For a page alone. It is no sign either that the run is at work or took what it was sent; but it is
             # under way, and what was begun is over: whatever comes next has a row of its own after this one.
@@ -932,6 +941,18 @@ class RuntimeEventsMixin:
         if self._settles and not self._closed:
             # (As the host shuts down, ``_settle_at_close`` writes it.)
             self._spawn(self._write_settled())
+
+    async def _note_handed(self, session: _Session, event: dict[str, Any]) -> None:
+        """Put on record which of the user's sentences a runtime just handed its agent, for a page to say so."""
+        numbers = event.get("inputs")
+        given = [given_as(session, _number(number)) for number in (numbers if isinstance(numbers, list) else ())]
+        seqs = [word.event_seq for each in given if each is not None for word in each.words if word.event_seq is not None]
+        try:
+            await self._ledger.waits_no_more(session.commission_id, seqs)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the page says so once the agent says that it has them
+            logger.warning("noting what the agent of commission %s was handed failed", session.commission_id, exc_info=True)
 
     def _mark_what_it_has(self, session: _Session, upto: int | None) -> None:
         """Note on a commission and its session that they hold what was read outside, where one of its texts up to a number brought that.

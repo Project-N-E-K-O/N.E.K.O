@@ -330,7 +330,7 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
   return {
     session, turns, ready, failed, load, ensure, put, add,
     last: computed(() => [...holds.values()].reduce((most, each) => Math.max(most, each.outline.value?.rev ?? 0, newest(each.entries.value)), 0)),
-    said: () => turns.value.flatMap((each) => each.entries.value.filter((entry): entry is BriefEntry => entry.type === 'brief' && entry.from === 'user')),
+    said: () => turns.value.flatMap((each) => each.entries.value.filter((entry): entry is BriefEntry => entry.type === 'brief' && entry.from === 'user' && !entry.gone)),
     queued: computed(() => {
       const waits = new Map<string, number>()
       for (const { id, entries } of holds.values()) {
