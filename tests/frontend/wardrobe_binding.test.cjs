@@ -179,7 +179,7 @@ test('linked PNGTuber verifies the submitted assets before reload and after runt
     const manager=window.pngtuberManager;
     manager.isLayeredActive=()=>false;
     const warnings=[];
-    Object.assign(ctx,{modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
+    Object.assign(ctx,{restoreOnly:false,selectionGeneration:1,modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
         saveContext:{characterName:'B'}, isCurrentPreview:()=>true, shouldOfferCardFace:false,
         modelSaveResult:{details:{expectedBinding:expected}}, captureSettingsSnapshot:()=>({}),
         showModelManagerToast:message=>warnings.push(message)});
@@ -710,7 +710,7 @@ for (const replaced of [false,true]) {
         const ctx = vm.createContext({...controls, window, document, console:{log(){},error(){}}, t:key=>key,
             currentModelType:'live2d', savingModelType:'live2d', currentLive3dSubType:'', currentModelFiles:{},
             previewInfo:{name:'old'}, currentModelInfo:{name:'old'}, linkedTarget:'B', linkedUid:'uid-b',
-            saveTarget:{characterName:'B',isCurrentPreview:()=>true}, saveContext:{}, bindingOnly:true,
+            saveTarget:{characterName:'B',isCurrentPreview:()=>true}, saveContext:{}, bindingOnly:true, restoreOnly:false,
             hasCharacterTarget:true, positionSuccess:false, recordModelManagerSave(){}, notifyModelManagerCardSaved(){},
             captureSettingsSnapshot:()=>({}), isModelManagerSaveContextCurrent:()=>false,
             RequestHelper:{fetchJson:()=>new Promise(resolve=>{finishPut=resolve;})}});
@@ -826,7 +826,7 @@ test('confirmed save in another family leaves the source intact and releases lin
     ctx.readGroups = name=>({key:ctx.groupKey(name),raw:null,entries:[]});
     ctx.loadGroups();
     assert.equal(ctx.window.commitWardrobeTransfer('B','wrong-uid'),false);
-    Object.assign(ctx,{modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
+    Object.assign(ctx,{restoreOnly:false,selectionGeneration:1,modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
         linkedTarget:'B',linkedUid:'uid-b',savedLinkGroup:null,saveContext:{characterName:'B'},isCurrentPreview:()=>true,
         modelSaveResult:{details:{}},shouldOfferCardFace:false,loadCurrentCharacterModel:async()=>true,
         showStatus(){},showModelManagerToast(){},t:key=>key,captureSettingsSnapshot:()=>({})});
@@ -1129,8 +1129,8 @@ test('losing the destination during source cleanup restores the exact source and
     const messages = [];
     Object.assign(ctx, {saveContext:{characterName:'B'}, linkedUid:'uid-b', shouldOfferCardFace:false,
         t:key=>key, showStatus(){}, showModelManagerToast:message=>messages.push(message)});
-    const save = section('const transferResult = {};', 'await window.refreshWardrobeBindings');
-    Object.assign(ctx,{bindingOnly:true,modelFullySaved:true});
+    const save = section('const transferResult = {};', 'if (!restoreOnly) await window.refreshWardrobeBindings');
+    Object.assign(ctx,{bindingOnly:true,modelFullySaved:true,restoreOnly:false});
     vm.runInNewContext('(function(){'+save+'})()',ctx);
     assert.deepEqual(messages,['wardrobe.transferConflict']);
     assert.equal(ctx.window.hasUnsavedChanges,true);
@@ -1692,17 +1692,84 @@ test('VRM reload requires target settings, replaces the prior motion and preserv
     assert.equal(ctx.persistedVrmAnimationValue,null);
 });
 
+for (const type of ['live2d','live3d','pngtuber']) {
+    test('retrying a committed ' + type + ' link cannot overwrite a newer binding', async () => {
+        let save, server, available=false;
+        const writes=[], reads=[], notices=[];
+        const window={
+            _modelManagerCharacterName:'B', hasUnsavedChanges:true,
+            commitWardrobeTransfer(name,uid,result){writes.push('transfer');result.groupSaved=true;},
+            refreshWardrobeBindings(){writes.push('refresh');}
+        };
+        const ctx={
+            window, linkedTarget:'B', linkedUid:'uid-b', savedLinkGroup:null,
+            currentModelType:type, currentLive3dSubType:'vrm', currentModelInfo:{name:'first'},
+            vrmModelSelect:{value:'first'}, live2dModel:{scale:{}}, live2DPreferencePath:()=>'/first',
+            live2dPreviewStillCurrent:()=>true, getCharacterName:async()=>'B', rememberModelManagerCharacterNameFallback(){},
+            userModelSelectionGeneration:1, modelDisplaySwitchGeneration:1, live2dModelLoadGeneration:1,
+            savePositionBtn:{addEventListener(_,fn){save=fn;}}, savingInProgress:false,
+            modelSaveBlocked:()=>false, optionalPNGTuberSelectionReadyToSave:()=>true, isVrmUploadPreview:()=>false,
+            restorePendingParameterEditorSaveState:async()=>false, clearPendingParameterEditorSaveState(){},
+            captureSettingsSnapshot:()=>({}), modelSelectionChanged:()=>false, isModelManagerSaveContextCurrent:()=>true,
+            captureModelManagerSaveContext:()=>({characterName:'B',modelType:type}),
+            showStatus(){}, showModelManagerToast:msg=>{notices.push(msg);}, t:key=>key,
+            recordModelManagerSave(){writes.push('record');}, notifyModelManagerCardSaved(){writes.push('notify');},
+            saveModelToCharacter:async name=>{
+                writes.push(name);
+                server=name;
+                return {status:'ok',details:{characterName:'B',expectedBinding:{path:name}}};
+            },
+            loadCurrentCharacterModel:async binding=>{
+                reads.push(binding.path);
+                return available && server===binding.path;
+            },
+            console:{error:(_,error)=>{throw error;}}
+        };
+        vm.runInNewContext(section("savePositionBtn.addEventListener('click', async () => {",'// 情感配置伴生'),ctx);
+        await save();
+        assert.deepEqual(writes,['first','record','notify','transfer','refresh']);
+        writes.length=0;
+        server='another-window';
+        available=true;
+        await save();
+        assert.equal(server,'another-window');
+        assert.deepEqual(reads,['first','first']);
+        assert.deepEqual(writes,[]);
+        assert.equal(ctx.linkedUid,'uid-b');
+        assert.equal(notices.at(-1),'wardrobe.groupSavedPreviewFailed');
+
+        // Explicit selection starts a new binding even for the same card.
+        ctx.currentModelInfo={name:'second'};
+        ctx.vrmModelSelect.value='second';
+        ctx.userModelSelectionGeneration++;
+        available=false;
+        await save();
+        assert.deepEqual(writes,['second','record','notify','transfer','refresh']);
+        writes.length=0;
+        available=true;
+        await save();
+        assert.deepEqual(reads,['first','first','second','second']);
+        assert.deepEqual(writes,[]);
+        assert.equal(ctx.linkedUid,null);
+        assert.equal(ctx.savedLinkGroup,null);
+        assert.equal(notices.at(-1),'wardrobe.saved');
+    });
+}
+
 test('transfer preserves the source until a confirmed matching link and successful reload ends link mode', async () => {
     const { ctx, data, prior, group } = await stageCollectionLink();
     assert.equal(ctx.persistGroups(),true);
     assert.equal(data.get('B'),prior);
-    Object.assign(ctx, {modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
+    Object.assign(ctx, {restoreOnly:false,selectionGeneration:1,modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
         linkedTarget:'B',linkedUid:'uid-b',savedLinkGroup:null,saveContext:{characterName:'B',modelType:'live2d',modelKey:'catalog'}, isCurrentPreview:()=>true,
         modelSaveResult:{details:{workshopEntry:'entry'}}, shouldOfferCardFace:true,markModelChangedForCardFacePrompt(){},
         showStatus(){}, showModelManagerToast:message=>notices.push(message), t:key=>key, captureSettingsSnapshot:()=>({}), currentModelInfo:{path:'entry'}});
     const notices=[];
     const code = section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
     const reload = async success => {
+        ctx.savingModelType = ctx.saveContext.modelType;
+        ctx.restoreOnly = vm.runInNewContext('(function(){' +
+            section('const restoreOnly = bindingOnly', 'const savingMessage =') + 'return restoreOnly;})()',ctx);
         ctx.loadCurrentCharacterModel = async () => success;
         await vm.runInNewContext('(async () => {' + code + '})()',ctx);
     };
@@ -1724,10 +1791,7 @@ test('transfer preserves the source until a confirmed matching link and successf
     assert.equal(JSON.parse(committed)[0].card, 'B');
     await reload(false);
     assert.equal(notices.at(-1),'wardrobe.groupSavedPreviewFailed');
-    ctx.saveContext.modelType='pngtuber';
-    await reload(false);
-    assert.equal(notices.at(-1),'live2d.loadCurrentModelFailed');
-    ctx.saveContext.modelType='live2d';
+    assert.equal(ctx.restoreOnly,true);
     assert.equal(data.get('B'),committed);
     assert.equal(data.get('A'), '[]');
     assert.equal(ctx.linkedUid,'uid-b');

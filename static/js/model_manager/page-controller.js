@@ -6999,15 +6999,21 @@ document.addEventListener('DOMContentLoaded', async () => {
             const bindingOnly = linkedTarget === saveContext.characterName;
             const savingModelType = saveContext.modelType;
             const savingLive3dSubType = saveContext.live3dSubType;
+            // Reloading an already committed link must not overwrite a later
+            // binding from another window. Only a new selection starts a new save.
+            const restoreOnly = bindingOnly && savedLinkGroup !== null
+                && savedLinkGroup.name === saveContext.characterName && savedLinkGroup.uid === linkedUid
+                && savedLinkGroup.type === savingModelType && savedLinkGroup.selection === selectionGeneration;
 
             const savingMessage = t('live2d.savingSettings', '正在保存设置...');
             showStatus(savingMessage);
             const savingStatusSeq = window._nekoModelManagerStatusSeq;
             const dismissSavingToast = showModelManagerToast(savingMessage, 0, 'loading');
 
-            const modelSaveResult = savingModelType === 'live2d'
-                ? await saveModelToCharacter(previewInfo.name, previewInfo.item_id, saveTarget)
-                : await saveModelToCharacter(previewInfo.path || previewInfo.name, null, saveTarget);
+            const modelSaveResult = restoreOnly ? savedLinkGroup.result
+                : savingModelType === 'live2d'
+                    ? await saveModelToCharacter(previewInfo.name, previewInfo.item_id, saveTarget)
+                    : await saveModelToCharacter(previewInfo.path || previewInfo.name, null, saveTarget);
             const savedFallbackModelAsExplicitBinding = window._modelManagerLoadedFallbackModel === true;
 
             const modelStatus = modelSaveResult && modelSaveResult.status ? modelSaveResult.status : 'fail';
@@ -7021,8 +7027,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             const modelPartialAndPositionFailedMessage = `${partialMessage}；${positionSaveFailedSuffix}`;
             const modelSavedAtLeastPartially = modelStatus === 'ok' || modelStatus === 'partial';
 
-            if (modelSavedAtLeastPartially) recordModelManagerSave(modelSaveResult.details.characterName);
-            if (hasCharacterTarget && (positionSuccess || modelSavedAtLeastPartially)) {
+            if (!restoreOnly && modelSavedAtLeastPartially) recordModelManagerSave(modelSaveResult.details.characterName);
+            if (!restoreOnly && hasCharacterTarget && (positionSuccess || modelSavedAtLeastPartially)) {
                 notifyModelManagerCardSaved(window._modelManagerReloadCharacterName);
             }
 
@@ -7153,7 +7159,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             );
             if (modelSavedAtLeastPartially && saveContextStillCurrent) {
                 const transferResult = {};
-                if (bindingOnly && modelFullySaved) {
+                if (restoreOnly) {
+                    transferResult.groupSaved = true;
+                } else if (bindingOnly && modelFullySaved) {
                     if (window.commitWardrobeTransfer?.(saveContext.characterName, linkedUid, transferResult) === false) {
                         window.hasUnsavedChanges = true;
                         window._savedModelSnapshot = null;
@@ -7167,14 +7175,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                         showModelManagerToast(warning, duration, 'warning');
                         return;
                     }
-                    if (transferResult.groupSaved) {
-                        savedLinkGroup = { name: saveContext.characterName, uid: linkedUid, type: saveContext.modelType };
-                    } else if (savedLinkGroup?.name === saveContext.characterName && savedLinkGroup.uid === linkedUid
-                        && savedLinkGroup.type === saveContext.modelType) {
-                        transferResult.groupSaved = true;
-                    }
+                    savedLinkGroup = transferResult.groupSaved ? {
+                        name: saveContext.characterName, uid: linkedUid, type: saveContext.modelType,
+                        selection: selectionGeneration, result: modelSaveResult
+                    } : null;
                 }
-                await window.refreshWardrobeBindings?.();
+                if (!restoreOnly) await window.refreshWardrobeBindings?.();
                 if (bindingOnly && modelFullySaved) {
                     const entry = modelSaveResult.details?.workshopEntry;
                     if (!isCurrentPreview() || await loadCurrentCharacterModel(modelSaveResult.details?.expectedBinding) !== true
