@@ -191,6 +191,27 @@ def test_a_run_comes_to_a_turn_with_what_was_said_thought_and_done_in_it():
     assert made.rev == turn["rev"]
 
 
+def test_that_it_tries_again_is_an_entry_of_its_own_between_what_came_before_and_after():
+    rows = _rows(
+        ("turn_start", {}),
+        ("retrying", {}),
+        ("reply_start", {}),
+        ("text", {"text": "Half a sen"}),
+        ("retrying", {}),
+        ("text", {"text": "A whole one."}),
+        ("ended", {"reason": "completed"}),
+    )
+    made = normalize(_facts(), rows)
+    assert [entry["type"] for entry in made.entries] == ["turn", "brief", "retrying", "reply", "retrying", "reply"]
+    first = _by_type(made, "retrying")[0]
+    # What stands of it is when, and in which turn: a page has the words.
+    assert first == {
+        "type": "retrying", "id": f"{CID}:2", "cursor": rows[1].rowid, "rev": rows[1].rowid, "at": rows[1].ts, "turn": f"{CID}/1", "commission": CID,
+    }
+    # No step of the work.
+    assert made.outlines[0]["steps"] == 0 and made.outlines[0]["kinds"] == {}
+
+
 def test_a_call_without_an_end_is_interrupted_with_its_turn_and_one_without_a_start_is_passed_over():
     rows = _rows(
         ("turn_start", {}),
