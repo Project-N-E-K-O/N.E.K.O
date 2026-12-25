@@ -3064,9 +3064,14 @@ class StorageManager:
                         or live_policy["work_dir_kept_days"] != expected_kept_days
                     ):
                         return "policy_changed", 0
-            # (By itself, only once all of it could be looked through in the time there is for that.)
-            if not only_handed and keep and await asyncio.to_thread(nothing_but_handed, target, keep):
-                return "nothing_else", 0
+            if not only_handed and keep:
+                # By itself, this look too has only the time there is for one.
+                by = math.inf if until is None else time.monotonic() + STORAGE_AUTO_CLEAN_SCAN_SECONDS
+                there = await asyncio.to_thread(measure_dir, target, by, handed=keep)
+                if until is not None and not there.whole:
+                    return "scan_incomplete", 0
+                if there.only_handed:
+                    return "nothing_else", 0
 
             hold_guard = getattr(self._task_agents, "workdir_hold_guard", None)
             guard = hold_guard(workdir_hold) if callable(hold_guard) else None

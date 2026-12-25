@@ -207,14 +207,19 @@ async def test_what_is_gone_is_told_where_the_rest_could_not_be_gone_through(wor
         await world.host.clean_transcripts("handed")
 
 
-async def test_by_itself_a_working_directory_is_looked_through_only_in_the_time_there_is(world, monkeypatch):
-    from config import nekopower_settings
-
+@pytest.mark.parametrize("slow", ["the first look", "the look for what was handed over"])
+async def test_by_itself_a_working_directory_is_looked_through_only_in_the_time_there_is(world, monkeypatch, slow):
     _session, done = await world.worked("a.pdf", work__a_pdf=PDF, work__a_txt=SPILLED)
-    monkeypatch.setattr(nekopower_settings, "STORAGE_AUTO_CLEAN_SCAN_SECONDS", -1.0)
-    monkeypatch.setattr(storage, "nothing_but_handed", lambda *_args: pytest.fail("it was gone through to its end"))
+    measure = storage.measure_dir
+
+    def late(path: Path, deadline: float, **more: Any) -> storage.DirStats:
+        assert deadline < float("inf")
+        return measure(path, -1.0 if bool(more.get("handed")) == (slow != "the first look") else deadline, **more)
+
+    monkeypatch.setattr(storage, "measure_dir", late)
     clean = world.host.storage._clean_one_work_dir
     assert await clean("session", DEFAULT_PROJECT, done.session_id, until=world.now) == ("scan_incomplete", 0)
+    assert world.left(Path(done.workdir)) == {"a.pdf", "a.txt"}
 
 
 @pytest.mark.parametrize("way", ["outputs", "expired", "work"])
