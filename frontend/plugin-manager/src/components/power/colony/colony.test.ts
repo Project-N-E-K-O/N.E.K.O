@@ -1531,6 +1531,28 @@ describe('the colony on the home page', () => {
     expect(tagOf('loose')).toBeTruthy()
   })
 
+  it('lets the familiars of the last project there is go through the gate before it says nobody is there', async () => {
+    sized()
+    const all = await api.getBoard()
+    api.getBoard.mockResolvedValue({ ...all, loose: [], channels: [] })
+    await mount(FamiliarColony)
+    await engineThere()
+    const others = [...document.querySelectorAll('[data-cat]')].length - 1
+    expect(others).toBeGreaterThan(0)
+    ;(await toGate('lead'))()
+    await vi.waitFor(() => expect(byTest('colony-part-confirm')).toBeTruthy(), { timeout: 2000 })
+    api.archiveProject.mockResolvedValueOnce({ project: {} })
+    api.getBoard.mockResolvedValue(board({ projects: [], loose: [], channels: [] }))
+    byTest('colony-part-confirm')!.click()
+    await flush()
+    // The others are still on their way: the canvas is there for them, the gate open.
+    expect(document.querySelectorAll('[data-cat].is-leaving').length).toBe(others)
+    expect(byTest('colony-gate')?.classList.contains('on')).toBe(true)
+    expect(byTest('board-empty')).toBeNull()
+    await vi.waitFor(() => expect(byTest('board-empty')).toBeTruthy(), { timeout: 4000 })
+    expect(byTest('colony-field')).toBeNull()
+  })
+
   it('does not offer to send the loose ones away, nor anything while what happened is replayed', async () => {
     sized()
     await mount(FamiliarColony)

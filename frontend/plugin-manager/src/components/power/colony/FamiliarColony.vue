@@ -9,11 +9,11 @@
     </p>
 
     <ColonyCanvas
-      v-if="lands.length"
+      v-if="lands.length || gateOpen"
       :lands="lands" :ask-id="askId" :answering="answering" :failed="failed" :replaying="position !== null" :links="links"
       :opened-team="shownTeamId" :success-enabled="position === null" :parting="atGate"
       @open="open" @open-land="openLand" @ask="asking = $event" @pick-ask="pickedAsk = $event" @answer="answerAbove"
-      @team="toggleTeam" @holding="onHolding" @part="parting = atGate = $event"
+      @team="toggleTeam" @holding="onHolding" @part="parting = atGate = $event" @gate="gateOpen = $event"
     />
     <!-- Nobody there: one asleep, and a word on how they come. -->
     <div v-else-if="loaded && !error" class="empty" data-testid="board-empty">
@@ -154,6 +154,8 @@ const pickedAsk = ref('')
 const parting = ref('')
 // The project one of whose familiars is in the gate: from being dropped there until the user says no, or the board was read without it.
 const atGate = ref('')
+// Somebody is still on the way through the gate: the last project's familiars, too, are seen to go before the canvas does.
+const gateOpen = ref(false)
 const busy = ref('')
 const actionError = ref('')
 rememberAsks()

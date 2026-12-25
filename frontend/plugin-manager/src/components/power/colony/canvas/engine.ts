@@ -350,6 +350,8 @@ export class ColonyEngine {
     this.frozen = frozen
     if (frozen) {
       this.cancelDrag?.()
+      // One let go in the gate, and not asked about yet, is not asked about on what is replayed: it comes out again.
+      if (this.inGate && !this.inGate.gate?.asked) this.giveBack()
       // One let go a moment ago does not gather on what is replayed (nor is a place kept from there): it walks back.
       this.callOffGathering()
       const now = performance.now()
@@ -383,14 +385,19 @@ export class ColonyEngine {
     const rec = this.inGate
     this.inGate = null
     if (!rec?.gate) return
+    if (rec.gate.phase === 'in') { this.host.held(null, 0); this.host.gateAt('far') }
     rec.gate = { ...rec.gate, phase: 'out', t0: performance.now(), mouth: this.host.gateMouth() ?? rec.gate.mouth }
     this.host.gateTook(rec.id, false)
     this.host.gateGulp()
     this.kick()
   }
+  /** Somebody goes into the gate, is in it or comes out: nobody else is picked up meanwhile (it is one at a time there). */
+  private passing() {
+    for (const rec of this.cats.values()) if (rec.gate) return true
+    return false
+  }
   private tellGate() {
-    let busy = !!this.inGate
-    for (const rec of this.cats.values()) if (rec.gate) busy = true
+    let busy = this.passing()
     for (const rec of this.ghosts) if (rec.into) busy = true
     if (busy === this.gateWasBusy) return
     this.gateWasBusy = busy
@@ -1100,7 +1107,7 @@ export class ColonyEngine {
 
   /** Pressing a pad: a click opens what it is of (the page's business); a drag moves the whole group, each by its mass. */
   padDown(key: string, e: PointerEvent) {
-    if (e.button !== 0 || !this.scene || !this.canEdit() || this.endDrags || this.inGate) return
+    if (e.button !== 0 || !this.scene || !this.canEdit() || this.endDrags || this.passing()) return
     const start = { x: e.clientX, y: e.clientY }
     const pointer = e.pointerId
     let dragging = false
@@ -1149,7 +1156,7 @@ export class ColonyEngine {
   /** Pressing a familiar: a click opens it (the page's business); a drag carries it; let go, it waits for its group to gather. */
   catDown(id: string, e: PointerEvent) {
     const rec = this.cats.get(id)
-    if (e.button !== 0 || !rec || rec.leaving || rec.facts.still || !this.canEdit() || !this.scene || this.endDrags || this.inGate) return
+    if (e.button !== 0 || !rec || rec.leaving || rec.facts.still || !this.canEdit() || !this.scene || this.endDrags || this.passing()) return
     const start = { x: e.clientX, y: e.clientY }
     const pointer = e.pointerId
     let dragging = false
@@ -1176,7 +1183,6 @@ export class ColonyEngine {
       if (!dragging) {
         dragging = true
         this.setTip(null)
-        if (rec.gate) { rec.gate = null; this.host.gateTook(null, false) }
         rec.wan = null; rec.hop = null; rec.away = null; rec.body = null; rec.hold = false
         // The group's gathering (for one let go a moment ago) waits while this one is held (`handling`); it
         // starts anew once this one is let go, and goes on as it was where this drag is called off.

@@ -162,6 +162,8 @@ const emit = defineEmits<{
   holding: [held: boolean]
   /** A familiar went into the gate: its project is to be put away (told back by `parting`). */
   part: [land: string]
+  /** The gate opened for somebody to go through it, or closed behind the last: until then the canvas is still needed. */
+  gate: [open: boolean]
 }>()
 const { t, te } = useI18n()
 
@@ -527,7 +529,10 @@ const host: EngineHost = {
     insideId.value = inside ? id : null
   },
   gateGulp() { gulps.value += 1 },
-  gateBusy(on) { gateBusy.value = on },
+  gateBusy(on) {
+    gateBusy.value = on
+    emit('gate', on)
+  },
   parted(id) {
     const land = memberLand.value.get(id)
     if (land && !land.loose) emit('part', land.name)
