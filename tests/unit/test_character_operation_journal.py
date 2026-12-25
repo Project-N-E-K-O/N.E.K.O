@@ -204,7 +204,8 @@ def _in_use(busy: Path):
 
     def rmtree(path, *args, **kwargs):
         if Path(path) != busy.parent:
-            return real_rmtree(path, *args, **kwargs)
+            real_rmtree(path, *args, **kwargs)
+            return
         for entry in sorted(busy.parent.iterdir()):
             if entry == busy:
                 refuse()
