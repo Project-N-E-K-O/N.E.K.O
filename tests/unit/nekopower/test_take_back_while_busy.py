@@ -209,6 +209,24 @@ async def test_what_a_runtime_gives_back_too_late_is_said_after_all(world: World
     assert {state for state, _reason in (await states(world, commission_id)).values()} == {"taken"}
 
 
+@runtimes(BUILTIN, ACP)
+async def test_what_a_runtime_cannot_be_asked_for_is_said_unless_it_can_be_the_next_time(world: World) -> None:
+    """That it could not be asked is no failure of the user's: it is not taken back, and they may try again."""
+    commission_id = await busy(world, A, B)
+
+    async def broken(*_args: Any) -> None:
+        raise OSError("the pipe is broken")
+
+    with world.monkeypatch.context() as patched:
+        patched.setattr(world.host.task_agents._runtime_of(session(world)), "withdraw", broken)
+        assert not await take_back(world, commission_id, A) and not await take_back(world, commission_id, B)
+    assert await world.host.ledger.unheard(commission_id) == [await seq_of(world, commission_id, text) for text in (A, B)]
+    assert await take_back(world, commission_id, A)
+    world.let_go()
+    await world.status(commission_id, "done")
+    as_said(world.heard(), B)
+
+
 @runtimes()
 async def test_what_cannot_be_put_on_record_as_taken_back_is_said(world: World) -> None:
     commission_id = await busy(world, A, B)

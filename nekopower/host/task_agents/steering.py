@@ -236,9 +236,12 @@ class SteeringMixin:
         ):
             return False
         whether = session.withdrawing[given.serial] = asyncio.get_running_loop().create_future()
-        await withdraw(session.session_id, given.serial)
-        # Only the runtime is waited for no longer than that: once it said so, what counts is what is on record.
-        await asyncio.wait([whether], timeout=TAKE_BACK_ANSWER_SECONDS)
+        try:
+            await withdraw(session.session_id, given.serial)
+            # Only the runtime is waited for no longer than that: once it said so, what counts is what is on record.
+            await asyncio.wait([whether], timeout=TAKE_BACK_ANSWER_SECONDS)
+        except Exception:  # noqa: BLE001 - not asked, it says nothing: as one that does not in time
+            logger.warning("asking for what was said to commission %s back failed", word.commission_id, exc_info=True)
         if not whether.done() and session.withdrawing.pop(given.serial, None) is not None:
             return False
         return await whether
