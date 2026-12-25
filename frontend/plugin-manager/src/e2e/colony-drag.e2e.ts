@@ -1,6 +1,6 @@
 import { expect, test, type CDPSession, type Page, type Route } from '@playwright/test'
 import { PREVIEW_ORIGIN, stubCorePluginManagerApis } from './plugin-manager-test-helpers'
-import { bodyPoint, colonyDebug, colonyReady, colonySettled, groupMiddle, pickUp, quietColony } from './colony-review-helpers'
+import { bodyPoint, colonyDebug, colonyReady, colonySettled, groupMiddle, handForGate, pickUp, quietColony } from './colony-review-helpers'
 
 // The colony of the home page in a real browser: what a pointer does there goes through the
 // browser's own events and the frame loop, which a made-up DOM does not have.
@@ -77,31 +77,83 @@ test('the gate closes when the project of the familiar that is held is put away 
   await expect(gate).not.toHaveClass(/(^|\s)on(\s|$)/)
 })
 
-test('a familiar dropped at the gate asks to put its project away and walks back to its group', async ({ page }) => {
+test('a familiar let go in the gate is drawn in, asks to put its project away, and comes out again when that is refused', async ({ page }) => {
   await setup(page, both)
   await page.goto(`${PREVIEW_ORIGIN}/ui/`)
   await colonyReady(page)
   await quietColony(page)
   const gate = page.getByTestId('colony-gate')
+  const cat = page.locator('[data-cat="w1"]')
   await pickUp(page, 'w1', 30, 20, 4)
   await expect(gate).toHaveClass(/(^|\s)on(\s|$)/)
-  const box = (await gate.boundingBox())!
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 })
+  await expect(gate.locator('svg')).toHaveCount(2)
+  // The pointer in the mouth is not enough: the body hangs below it, still outside.
+  const low = await handForGate(page, 'w1')
+  await page.mouse.move(low.mouth.x + low.mouth.width / 2, low.mouth.y + low.mouth.height - 6, { steps: 8 })
+  await expect(gate).toHaveClass(/is-near/)
+  await expect(gate).not.toHaveClass(/is-over/)
+  // The body in the mouth, near its upper rim: the pointer is above it, outside, and it counts.
+  const high = await handForGate(page, 'w1', 0, -0.8)
+  expect(high.y).toBeLessThan(high.mouth.y)
+  await page.mouse.move(high.x, high.y, { steps: 8 })
   await expect(gate).toHaveClass(/is-over/)
-  // Over the gate, the one held is drawn above it, not hidden behind it.
+  // The one held is drawn before the gate, and the gate before everyone else.
   const order = await page.evaluate(() => {
-    const z = (el: Element | null) => Number(getComputedStyle(el!).zIndex)
-    return { cats: z(document.querySelector('.cc-cats')), gate: z(document.querySelector('[data-colony-gate]')) }
+    const z = (el: Element) => Number(getComputedStyle(el).zIndex)
+    const gateZ = z(document.querySelector('[data-colony-gate]')!)
+    return { held: z(document.querySelector('[data-cat="w1"]')!) - gateZ, others: [...document.querySelectorAll('[data-cat]:not([data-cat="w1"])')].map((el) => z(el) - gateZ) }
   })
-  expect(order.cats).toBeGreaterThan(order.gate)
+  expect(order.held).toBeGreaterThan(0)
+  expect(Math.max(...order.others)).toBeLessThan(0)
   await page.mouse.up()
   await expect(page.getByTestId('colony-part-confirm')).toBeVisible()
   await expect(page.getByRole('dialog')).toContainText('Blog')
-  // Not moved: nothing gathers around where it was let go, it goes back.
-  await colonySettled(page)
-  expect((await colonyDebug(page)).manual).toBe(false)
+  // Inside while the user is asked, the gate open.
+  await expect(cat).toHaveCSS('opacity', '0')
+  await expect(gate).toHaveClass(/(^|\s)on(\s|$)/)
+  // Putting a project away is never what Enter does by itself.
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('colony-part-confirm')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
+  // Not put away: it comes out and walks back; nothing gathers around where it was let go.
+  await colonySettled(page)
+  await expect(cat).toHaveCSS('opacity', '1')
+  await expect(gate).not.toHaveClass(/(^|\s)on(\s|$)/)
+  expect((await colonyDebug(page)).manual).toBe(false)
+})
+
+test('once the user said so, the others of the project go through the gate as well, and it closes behind them', async ({ page }) => {
+  let away = false
+  await setup(page, () => ({ success: true, revision: away ? 'one' : 'two', projects: away ? [notes()] : [blog(), notes()], loose: [] }))
+  await page.route('**/console/space/projects/archive', (route) => {
+    away = true
+    return route.fulfill({ json: { success: true, project: { name: 'Blog' } } })
+  })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await colonyReady(page)
+  await quietColony(page)
+  await pickUp(page, 'w1', 30, 20, 4)
+  const to = await handForGate(page, 'w1')
+  await page.mouse.move(to.x, to.y, { steps: 8 })
+  await page.mouse.up()
+  await page.getByTestId('colony-part-confirm').click()
+  await expect(page.locator('[data-tag="project:Blog"].is-leaving')).toHaveCount(1)
+  await expect(page.getByTestId('colony-gate')).toHaveClass(/(^|\s)on(\s|$)/)
+  // Where the last one of them was last seen: in the mouth.
+  const last = await page.locator('[data-cat="lead"]').evaluate(async (el) => {
+    let at = { x: 0, y: 0 }
+    while (el.isConnected) {
+      const box = el.getBoundingClientRect()
+      if (box.width) at = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+    }
+    return at
+  })
+  expect(Math.abs(last.x - (to.mouth.x + to.mouth.width / 2))).toBeLessThan(to.mouth.width / 2)
+  expect(Math.abs(last.y - (to.mouth.y + to.mouth.height / 2))).toBeLessThan(to.mouth.height / 2)
+  await expect(page.locator('[data-cat]')).toHaveCount(1)
+  await expect(page.getByTestId('colony-gate')).not.toHaveClass(/(^|\s)on(\s|$)/)
 })
 
 test('the gate stands in the part of the canvas in view, where the canvas runs on below the window too', async ({ page }) => {
@@ -137,8 +189,8 @@ test('the gate stands in the part of the canvas in view, where the canvas runs o
   expect(now.gateBottom).toBeLessThanOrEqual(now.shownTo)
   expect(now.gateBottom).toBeGreaterThan(now.shownTo - 40)
   // Reached in the same gesture: dropped there, it asks to put its project away.
-  const box = (await gate.boundingBox())!
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 })
+  const to = await handForGate(page, top.id)
+  await page.mouse.move(to.x, to.y, { steps: 8 })
   await expect(gate).toHaveClass(/is-over/)
   await page.mouse.up()
   await expect(page.getByTestId('colony-part-confirm')).toBeVisible()

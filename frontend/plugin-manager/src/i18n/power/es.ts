@@ -675,7 +675,7 @@ const messages: PowerMessages = {
     catLabel: '{name}, {state}. Pulsa Intro para abrir y usa las flechas para mover su grupo.',
     answer: 'Responder…',
     tidy: 'Ordenar posiciones',
-    gate: 'Suelta aquí para despedir (se archiva; puede volver)',
+    gate: 'Suelta para despedir (puede volver)',
     replay: 'Reproducir',
     pause: 'Pausar',
     moment: 'Momento mostrado',

@@ -92,6 +92,26 @@ export const FEEL = {
   DRAG_PX: 5,
   /** How far one press of an arrow key moves a group. */
   NUDGE: 0.3,
+
+  // ── The gate: judged by where the familiar's body is, never by the pointer ──
+  // How far the middle of its body is from the middle of the gate's mouth, in mouths: 1 is the mouth's rim.
+  /** In once the middle of its body is within this. 1: exactly the mouth; larger lets it in earlier. */
+  GATE_IN: 1,
+  /** Out again beyond this. A little more than GATE_IN, so a hand that trembles at the rim does not make it flicker. */
+  GATE_OUT: 1.18,
+  /** The gate stirs once it comes within this. Larger: it answers from further away. */
+  GATE_NEAR: 2.3,
+  /** How large one in the mouth is drawn while still in the hand (share of its size): smaller looks deeper in. */
+  GATE_SHRINK: 0.8,
+  /** How far one in the mouth is drawn towards the middle of it, still in the hand. 0: it stays under the hand; 1: it snaps to the middle. */
+  GATE_PULL: 0.35,
+  /** How quickly those two come and go (1/s). */
+  GATE_EASE: 16,
+  /** Let go in the mouth: how long it takes to be drawn in, and to come out again (ms). */
+  GATE_IN_MS: 460,
+  GATE_OUT_MS: 420,
+  /** How far it turns on the way in (degrees), and back on the way out. */
+  GATE_SPIN: 200,
 }
 
 export type BodyKind = keyof typeof FEEL.BODY

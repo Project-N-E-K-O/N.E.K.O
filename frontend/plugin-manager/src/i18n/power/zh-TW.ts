@@ -675,7 +675,7 @@ const messages: PowerMessages = {
     catLabel: '{name}，{state}。按 Enter 開啟，方向鍵挪動整團',
     answer: '回答…',
     tidy: '整理隊形',
-    gate: '拖到這裡送走（收進封存，以後能回來）',
+    gate: '拖進來送走，以後能回來',
     replay: '重播',
     pause: '暫停',
     moment: '重播到的時刻',

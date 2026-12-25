@@ -682,7 +682,7 @@ const messages = {
     catLabel: '{name}, {state}. Press Enter to open, arrow keys to move its group.',
     answer: 'Answer…',
     tidy: 'Tidy up',
-    gate: 'Drop here to send away (into the archive; it can come back)',
+    gate: 'Drop in to send away (can return)',
     replay: 'Replay',
     pause: 'Pause',
     moment: 'The moment shown',

@@ -11,9 +11,9 @@
     <ColonyCanvas
       v-if="lands.length"
       :lands="lands" :ask-id="askId" :answering="answering" :failed="failed" :replaying="position !== null" :links="links"
-      :opened-team="shownTeamId" :success-enabled="position === null"
+      :opened-team="shownTeamId" :success-enabled="position === null" :parting="atGate"
       @open="open" @open-land="openLand" @ask="asking = $event" @pick-ask="pickedAsk = $event" @answer="answerAbove"
-      @team="toggleTeam" @holding="onHolding" @part="parting = $event"
+      @team="toggleTeam" @holding="onHolding" @part="parting = atGate = $event"
     />
     <!-- Nobody there: one asleep, and a word on how they come. -->
     <div v-else-if="loaded && !error" class="empty" data-testid="board-empty">
@@ -75,7 +75,7 @@
     <ColonyDialogs
       v-if="dialogs"
       :asking="asked" :parting="parting" :busy="busy" :error="actionError"
-      @answer="answer" @part="part" @close-ask="asking = ''" @close-part="parting = ''"
+      @answer="answer" @part="part" @close-ask="asking = ''" @close-part="parting = atGate = ''"
     />
   </section>
 </template>
@@ -116,7 +116,11 @@ import { teamCommissions } from './teamScope'
 import { useBoard } from './useBoard'
 import { KEPT_ENTRIES, useTimeline } from './useTimeline'
 
-const ColonyDialogs = defineAsyncComponent(() => import('./ColonyDialogs.vue'))
+const ColonyDialogs = defineAsyncComponent(() => import('./ColonyDialogs.vue').catch((failure: unknown) => {
+  // Without the dialog nothing can be said yes or no to: whoever is in the gate comes out again.
+  parting.value = atGate.value = ''
+  throw failure
+}))
 
 /**
  * The familiars as a colony: each project a group on a pad of its own (`ColonyCanvas.vue`), who
@@ -148,6 +152,8 @@ const asking = ref('')
 // The question the user chose to look at; the earliest that waits otherwise.
 const pickedAsk = ref('')
 const parting = ref('')
+// The project one of whose familiars is in the gate: from being dropped there until the user says no, or the board was read without it.
+const atGate = ref('')
 const busy = ref('')
 const actionError = ref('')
 rememberAsks()
@@ -466,6 +472,8 @@ async function part() {
   }
   busy.value = ''
   await load()
+  // Gone with its project by now; where the board could not be read it comes out again, as the board still says.
+  if (!parting.value) atGate.value = ''
 }
 
 // With nobody there, the sleeper is drawn by its plain stand-in at first: the familiars' artwork (~96 KB) is not

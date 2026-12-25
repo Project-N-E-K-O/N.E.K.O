@@ -675,7 +675,7 @@ const messages: PowerMessages = {
     catLabel: '{name}, {state}. Pressione Enter para abrir e use as setas para mover o grupo.',
     answer: 'Responder…',
     tidy: 'Arrumar posições',
-    gate: 'Solte aqui para mandar embora (é arquivado; pode voltar)',
+    gate: 'Solte para mandar embora (pode voltar)',
     replay: 'Reproduzir',
     pause: 'Pausar',
     moment: 'Momento exibido',

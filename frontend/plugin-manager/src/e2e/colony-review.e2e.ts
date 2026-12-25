@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { PREVIEW_ORIGIN, stubCorePluginManagerApis } from './plugin-manager-test-helpers'
-import { colonyDebug, colonyReady, colonySettled, groupMiddle, pickUp, quietColony } from './colony-review-helpers'
+import { colonyDebug, colonyReady, colonySettled, groupMiddle, handForGate, pickUp, quietColony } from './colony-review-helpers'
 
 const card = (id: string, over: Record<string, unknown> = {}) => ({
   id,
@@ -257,8 +257,8 @@ test('Escape closes the dialog of putting a project away and leaves the question
   await expect(page.locator('[data-ask-of="one"] [data-ask-bubble]')).toBeVisible()
   await pickUp(page, 'b', 10, 10, 2)
   await expect(page.getByTestId('colony-gate')).toHaveClass(/\bon\b/)
-  const gate = (await page.getByTestId('colony-gate').boundingBox())!
-  await page.mouse.move(gate.x + gate.width / 2, gate.y + gate.height / 2, { steps: 4 })
+  const to = await handForGate(page, 'b')
+  await page.mouse.move(to.x, to.y, { steps: 4 })
   await page.mouse.up()
   await expect(page.getByTestId('colony-part-confirm')).toBeVisible()
   await page.keyboard.press('Escape')

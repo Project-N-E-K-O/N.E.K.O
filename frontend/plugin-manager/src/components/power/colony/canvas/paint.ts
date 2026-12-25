@@ -12,6 +12,10 @@ export const r1 = (v: number) => Math.round(v * 10) / 10
 export const catTransform = (x: number, y: number, size: number) =>
   `translate(${r1(x - size / 2)}px, ${r1(y - size * BODY_Y)}px) scale(${(size / BASE_PX).toFixed(4)})`
 
+/** The same, turned about the middle of its body (one that goes into the gate, or comes out). */
+export const turnedTransform = (x: number, y: number, size: number, degrees: number) =>
+  `translate(${r1(x)}px, ${r1(y)}px) rotate(${r1(degrees)}deg) scale(${(size / BASE_PX).toFixed(4)}) translate(${-BASE_PX / 2}px, ${r1(-BASE_PX * BODY_Y)}px)`
+
 /** What hangs on a familiar: its question mark at its shoulder, what it said above its head. */
 export const hangTransform = (kind: string | undefined, p: { x: number; y: number; size: number; lift: number }) => kind === 'said'
   ? `translate(${r1(p.x)}px, ${r1(p.y - p.size * 0.62 - p.lift)}px) translate(-50%, -100%)`

@@ -675,7 +675,7 @@ const messages: PowerMessages = {
     catLabel: '{name}、{state}。Enter キーで開き、矢印キーでグループごと動かします。',
     answer: '回答する…',
     tidy: '整列させる',
-    gate: 'ここにドロップして送り出す（アーカイブに入り、あとで戻ってこられます）',
+    gate: '入れると送り出します（戻れます）',
     replay: 'リプレイ',
     pause: '一時停止',
     moment: 'リプレイ中の時点',

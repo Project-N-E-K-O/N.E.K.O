@@ -675,7 +675,7 @@ const messages: PowerMessages = {
     catLabel: '{name}, {state}. Enter 키로 열고, 방향키로 무리째 옮겨요.',
     answer: '답하기…',
     tidy: '자리 정돈',
-    gate: '여기에 놓으면 떠나보내요 (보관되며, 나중에 돌아올 수 있어요)',
+    gate: '넣으면 떠나보내요 (돌아올 수 있어요)',
     replay: '다시 보기',
     pause: '일시 정지',
     moment: '다시 보는 시점',

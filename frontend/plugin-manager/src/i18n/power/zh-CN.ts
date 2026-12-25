@@ -675,7 +675,7 @@ const messages: PowerMessages = {
     catLabel: '{name}，{state}。按回车打开，方向键挪动整团',
     answer: '回答…',
     tidy: '整理队形',
-    gate: '拖到这里送走（收进归档，以后能回来）',
+    gate: '拖进来送走，以后能回来',
     replay: '回放',
     pause: '暂停',
     moment: '回放到的时刻',
