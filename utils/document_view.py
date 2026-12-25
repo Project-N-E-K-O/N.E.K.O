@@ -1,0 +1,743 @@
+# -*- coding: utf-8 -*-
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+"""What a page shows of a Word, Excel, PowerPoint or CSV file, as data it draws itself.
+
+``utils.document_parser`` reads the same files for a model, which wants their
+words; this keeps how they are put together: headings, lists and tables of a
+document, the cells of a sheet the way their formats have them read. It gives
+no markup, and nothing in a file is ever run or fetched. The limits on what is
+opened at all (entries, unpacked size, macros, XML entities) are the parser's.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import re
+import zipfile
+import zlib
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any
+from xml.etree import ElementTree as ET
+
+from utils import document_parser as parser
+from utils.document_parser import DocumentParseError
+
+MAX_VIEW_CHARS = 200_000
+MAX_VIEW_BLOCKS = 3_000
+MAX_VIEW_TABLE_ROWS = 500
+MAX_VIEW_TABLE_COLUMNS = 40
+MAX_VIEW_SHEETS = 12
+
+_W = parser._WORD_NS
+_S = parser._SPREADSHEET_NS
+_FALLBACK = parser._MC_NS + "Fallback"
+_MATH_TEXT = "{http://schemas.openxmlformats.org/officeDocument/2006/math}t"
+_MAIN_PARTS = {"docx": "word/document.xml", "xlsx": "xl/workbook.xml", "pptx": "ppt/presentation.xml"}
+
+
+def office_type_of(data: bytes) -> str | None:
+    """Return ``docx``, ``xlsx`` or ``pptx`` for a file that is one and may be opened, or None."""
+    if not data.startswith(b"PK\x03\x04"):
+        return None
+    try:
+        with parser._open_checked_zip(data, "ooxml") as archive:
+            names = set(archive.namelist())
+            for kind, part in _MAIN_PARTS.items():
+                if part in names:
+                    parser._reject_macro_members(archive, part.partition("/")[0] + "/")
+                    return kind
+    except (DocumentParseError, zipfile.BadZipFile, OSError, ValueError):
+        return None
+    return None
+
+
+# -- Word --------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Style:
+    name: str = ""
+    based_on: str = ""
+    outline: int | None = None
+    num_id: str = ""
+    level: int | None = None
+
+
+@dataclass(frozen=True)
+class _Level:
+    start: int = 1
+    form: str = "decimal"
+    text: str = ""
+
+
+@dataclass
+class _Room:
+    """How much more is shown."""
+
+    chars: int = MAX_VIEW_CHARS
+    blocks: int = MAX_VIEW_BLOCKS
+    over: bool = False
+
+    def take(self, text: str) -> str:
+        if len(text) > self.chars:
+            text, self.over = text[: self.chars], True
+        self.chars -= len(text)
+        return text
+
+
+@dataclass
+class _Lists:
+    """The numbering of a document, and how far each of its lists has counted."""
+
+    levels: dict[str, dict[int, _Level]] = field(default_factory=dict)
+    counts: dict[str, dict[int, int]] = field(default_factory=dict)
+
+    def marker(self, num_id: str, level: int) -> str:
+        """Count one more of a list on that level, and return what stands before it."""
+        known = self.levels.get(num_id, {})
+        mine = known.get(level, _Level())
+        counts = self.counts.setdefault(num_id, {})
+        counts[level] = counts.get(level, mine.start - 1) + 1
+        for deeper in [each for each in counts if each > level]:
+            del counts[deeper]
+        if mine.form == "bullet":
+            return "•"
+        if mine.form == "none":
+            return ""
+
+        def number(found: re.Match[str]) -> str:
+            at = int(found.group(1)) - 1
+            of = known.get(at, _Level())
+            return _numeral(counts.get(at, of.start), of.form)
+
+        return re.sub(r"%([1-9])", number, mine.text or f"%{level + 1}.").strip()
+
+
+_HAN = "零一二三四五六七八九"
+
+
+def _numeral(value: int, form: str) -> str:
+    if form in ("lowerLetter", "upperLetter") and value > 0:
+        letters = chr(ord("a") + (value - 1) % 26) * ((value - 1) // 26 + 1)
+        return letters if form == "lowerLetter" else letters.upper()
+    if form in ("lowerRoman", "upperRoman") and 0 < value < 4000:
+        out, left = "", value
+        for worth, sign in ((1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")):
+            out += sign * (left // worth)
+            left %= worth
+        return out if form == "lowerRoman" else out.upper()
+    if form.startswith(("chinese", "taiwanese", "japanese", "ideograph")) and 0 < value < 100:
+        tens, ones = divmod(value, 10)
+        if not tens:
+            return _HAN[ones]
+        return ("" if tens == 1 else _HAN[tens]) + "十" + (_HAN[ones] if ones else "")
+    return f"{value:02d}" if form == "decimalZero" else str(value)
+
+
+def view_docx(data: bytes) -> dict[str, Any]:
+    """Return the body of a Word file as ``{"blocks", "truncated"}``.
+
+    A block is a ``heading`` (with its ``level``), a ``paragraph``, an
+    ``item`` of a list (with its ``level``), each with its ``runs`` and what
+    numbers it as ``marker``; or a ``table`` with its ``rows``. Pictures,
+    notes, headers and footers are left out, and so is what is hidden or was
+    deleted with changes tracked.
+    """
+    with _opened(data, "docx") as archive:
+        root = _read(archive, "word/document.xml")
+        styles = _word_styles(archive)
+        lists = _Lists(_word_lists(archive))
+        room = _Room()
+        blocks: list[dict[str, Any]] = []
+        waiting = _word_blocks(root)
+        for element in waiting:
+            if room.over or len(blocks) >= room.blocks:
+                room.over = True
+                break
+            if element.tag == _W + "tbl":
+                table = _word_table(element, room)
+                if table["rows"]:
+                    blocks.append(table)
+                continue
+            block = _word_paragraph(element, styles, lists, room)
+            if block is not None:
+                blocks.append(block)
+        return {"blocks": blocks, "truncated": room.over}
+
+
+def _opened(data: bytes, kind: str) -> zipfile.ZipFile:
+    archive = parser._open_checked_zip(data, kind)
+    try:
+        parser._require_member(archive, _MAIN_PARTS[kind])
+        parser._reject_macro_members(archive, _MAIN_PARTS[kind].partition("/")[0] + "/")
+    except Exception:
+        archive.close()
+        raise
+    return archive
+
+
+def _read(archive: zipfile.ZipFile, name: str) -> ET.Element:
+    try:
+        return parser._parse_xml(parser._read_xml_member(archive, name))
+    except (zipfile.BadZipFile, zlib.error, OSError, NotImplementedError, RuntimeError) as exc:
+        # A part that is damaged, or packed in a way that is not read here.
+        raise DocumentParseError("invalid_ooxml") from exc
+
+
+def _read_if_there(archive: zipfile.ZipFile, name: str) -> ET.Element | None:
+    return _read(archive, name) if name in archive.namelist() else None
+
+
+def _word_blocks(root: ET.Element) -> Iterator[ET.Element]:
+    """Yield the paragraphs and tables of a document in order, those of text boxes after the paragraph they hang on."""
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.tag in _LEFT_OUT:
+            continue
+        if node.tag == _W + "tbl":
+            yield node
+            continue
+        if node.tag == _W + "p":
+            yield node
+            stack.extend(reversed(list(_boxed(node))))
+            continue
+        stack.extend(reversed(node))
+
+
+_LEFT_OUT = frozenset({_FALLBACK, _W + "del", _W + "moveFrom", _W + "pPr", _W + "rPr"})
+
+
+def _boxed(paragraph: ET.Element) -> Iterator[ET.Element]:
+    """Yield the outermost paragraphs and tables within a paragraph: what stands in its text boxes."""
+    stack = list(reversed(paragraph))
+    while stack:
+        node = stack.pop()
+        if node.tag in _LEFT_OUT or (node.tag == _W + "r" and parser._word_run_is_hidden(node)):
+            continue
+        if node.tag in (_W + "p", _W + "tbl"):
+            yield node
+            continue
+        stack.extend(reversed(node))
+
+
+def _value(parent: ET.Element | None, tag: str) -> str | None:
+    child = None if parent is None else parent.find(_W + tag)
+    return None if child is None else child.attrib.get(_W + "val", "")
+
+
+def _whole(text: str | None) -> int | None:
+    try:
+        return int(text or "")
+    except ValueError:
+        return None
+
+
+def _word_styles(archive: zipfile.ZipFile) -> dict[str, _Style]:
+    root = _read_if_there(archive, "word/styles.xml")
+    styles: dict[str, _Style] = {}
+    for style in () if root is None else root.findall(_W + "style"):
+        properties = style.find(_W + "pPr")
+        numbered = None if properties is None else properties.find(_W + "numPr")
+        styles[style.attrib.get(_W + "styleId", "")] = _Style(
+            name=(_value(style, "name") or "").strip().lower(),
+            based_on=_value(style, "basedOn") or "",
+            outline=_whole(_value(properties, "outlineLvl")),
+            num_id=_value(numbered, "numId") or "",
+            level=_whole(_value(numbered, "ilvl")),
+        )
+    return styles
+
+
+def _style_line(styles: dict[str, _Style], style_id: str) -> Iterator[_Style]:
+    """Yield a style and those it is based on."""
+    seen: set[str] = set()
+    while style_id in styles and style_id not in seen:
+        seen.add(style_id)
+        yield styles[style_id]
+        style_id = styles[style_id].based_on
+
+
+def _word_lists(archive: zipfile.ZipFile) -> dict[str, dict[int, _Level]]:
+    root = _read_if_there(archive, "word/numbering.xml")
+    if root is None:
+        return {}
+
+    def level_of(element: ET.Element) -> _Level:
+        start = _whole(_value(element, "start"))
+        return _Level(1 if start is None else start, _value(element, "numFmt") or "decimal", _value(element, "lvlText") or "")
+
+    kinds = {
+        kind.attrib.get(_W + "abstractNumId", ""): {
+            at: level_of(level) for level in kind.findall(_W + "lvl") if (at := _whole(level.attrib.get(_W + "ilvl"))) is not None
+        }
+        for kind in root.findall(_W + "abstractNum")
+    }
+    lists: dict[str, dict[int, _Level]] = {}
+    for num in root.findall(_W + "num"):
+        levels = dict(kinds.get(_value(num, "abstractNumId") or "", {}))
+        for override in num.findall(_W + "lvlOverride"):
+            at, start = _whole(override.attrib.get(_W + "ilvl")), _whole(_value(override, "startOverride"))
+            if at is None:
+                continue
+            own = override.find(_W + "lvl")
+            if own is not None:
+                levels[at] = level_of(own)
+            if start is not None:
+                was = levels.get(at, _Level())
+                levels[at] = _Level(start, was.form, was.text)
+        lists[num.attrib.get(_W + "numId", "")] = levels
+    return lists
+
+
+def _word_paragraph(
+    paragraph: ET.Element, styles: dict[str, _Style], lists: _Lists, room: _Room
+) -> dict[str, Any] | None:
+    properties = paragraph.find(_W + "pPr")
+    line = list(_style_line(styles, _value(properties, "pStyle") or ""))
+    numbered = None if properties is None else properties.find(_W + "numPr")
+    num_id = _value(numbered, "numId")
+    if num_id is None:
+        num_id = next((style.num_id for style in line if style.num_id), "")
+    level = _whole(_value(numbered, "ilvl"))
+    if level is None:
+        level = next((style.level for style in line if style.level is not None), 0)
+    level = min(max(level, 0), 8)
+    runs = _word_runs(paragraph)
+    # ("0" takes a paragraph out of the list its style puts it in. One with nothing in it counts too.)
+    marker = lists.marker(num_id, level) if num_id and num_id != "0" else ""
+    if not any(run["text"].strip() for run in runs):
+        return None
+    shown = []
+    for run in runs:
+        run["text"] = room.take(run["text"])
+        if run["text"]:
+            shown.append(run)
+    if not shown:
+        return None
+    heading = _heading_level(properties, line)
+    block: dict[str, Any] = {"type": "paragraph", "runs": shown}
+    if heading:
+        block = {"type": "heading", "level": heading, "runs": shown}
+    elif num_id and num_id != "0":
+        block = {"type": "item", "level": level, "runs": shown}
+    if marker:
+        block["marker"] = marker
+    return block
+
+
+def _heading_level(properties: ET.Element | None, line: list[_Style]) -> int:
+    """Return which heading a paragraph is, 1 to 6, or 0 for one that is none."""
+    for style in line:
+        if style.name == "title":
+            return 1
+        found = re.fullmatch(r"heading ([1-9])", style.name)
+        if found:
+            return min(int(found.group(1)), 6)
+    outline = _whole(_value(properties, "outlineLvl"))
+    if outline is None:
+        outline = next((style.outline for style in line if style.outline is not None), None)
+    # (9 is the text's own.)
+    return min(outline + 1, 6) if outline is not None and 0 <= outline < 9 else 0
+
+
+def _word_runs(paragraph: ET.Element) -> list[dict[str, Any]]:
+    """Return the text of a paragraph in pieces that look alike, without that of its text boxes."""
+    runs: list[dict[str, Any]] = []
+    stack = [(child, False, False) for child in reversed(paragraph)]
+    while stack:
+        node, bold, italic = stack.pop()
+        if node.tag in _LEFT_OUT or node.tag in (_W + "p", _W + "tbl"):
+            continue
+        if node.tag == _W + "r":
+            if parser._word_run_is_hidden(node):
+                continue
+            look = node.find(_W + "rPr")
+            bold, italic = _is_on(look, "b"), _is_on(look, "i")
+        text = ""
+        if node.tag in (_W + "t", _MATH_TEXT):
+            text = node.text or ""
+        elif node.tag == _W + "tab":
+            text = "\t"
+        elif node.tag in (_W + "br", _W + "cr"):
+            text = "\n"
+        elif node.tag == _W + "noBreakHyphen":
+            text = "-"
+        if text:
+            if runs and (runs[-1].get("bold", False), runs[-1].get("italic", False)) == (bold, italic):
+                runs[-1]["text"] += text
+            else:
+                runs.append({"text": text, **({"bold": True} if bold else {}), **({"italic": True} if italic else {})})
+        stack.extend((child, bold, italic) for child in reversed(node))
+    return runs
+
+
+def _is_on(look: ET.Element | None, tag: str) -> bool:
+    mark = None if look is None else look.find(_W + tag)
+    return mark is not None and not parser._office_bool_is_false(mark.attrib.get(_W + "val"))
+
+
+def _word_table(table: ET.Element, room: _Room) -> dict[str, Any]:
+    rows: list[list[dict[str, Any]]] = []
+    for row in _within(table, "tr"):
+        if len(rows) >= MAX_VIEW_TABLE_ROWS or room.over:
+            room.over = True
+            break
+        heads = row.find(f"{_W}trPr/{_W}tblHeader") is not None
+        cells: list[dict[str, Any]] = []
+        for cell in _within(row, "tc"):
+            if len(cells) >= MAX_VIEW_TABLE_COLUMNS:
+                room.over = True
+                break
+            properties = cell.find(_W + "tcPr")
+            merged = None if properties is None else properties.find(_W + "vMerge")
+            said: list[str] = []
+            bold = True
+            if merged is None or merged.attrib.get(_W + "val") == "restart":
+                for paragraph in parser._iter_word_paragraphs(cell):
+                    runs = _word_runs(paragraph)
+                    text = "".join(run["text"] for run in runs).strip()
+                    if text:
+                        said.append(text)
+                        bold = bold and all(run.get("bold") for run in runs if run["text"].strip())
+            shown: dict[str, Any] = {"text": room.take("\n".join(said))}
+            if said and (bold or heads):
+                shown["bold"] = True
+            span = _whole(_value(properties, "gridSpan"))
+            if span and span > 1:
+                shown["span"] = min(span, MAX_VIEW_TABLE_COLUMNS)
+            cells.append(shown)
+        if cells:
+            rows.append(cells)
+    return {"type": "table", "rows": rows}
+
+
+def _within(parent: ET.Element, tag: str) -> Iterator[ET.Element]:
+    """Yield the rows of a table or the cells of a row, also those a content control or a tracked change holds."""
+    stack = list(reversed(parent))
+    while stack:
+        node = stack.pop()
+        if node.tag == _W + tag:
+            yield node
+        elif node.tag not in _LEFT_OUT and node.tag not in (_W + "tc", _W + "p", _W + "tbl"):
+            stack.extend(reversed(node))
+
+
+# -- Excel and CSV -----------------------------------------------------------------------------------
+
+_BUILTIN_FORMATS = {
+    1: "0", 2: "0.00", 3: "#,##0", 4: "#,##0.00", 9: "0%", 10: "0.00%", 11: "0.00E+00",
+    18: "h:mm", 19: "h:mm:ss", 20: "h:mm", 21: "h:mm:ss", 22: "yyyy-mm-dd h:mm",
+    37: "#,##0;-#,##0", 38: "#,##0;-#,##0", 39: "#,##0.00;-#,##0.00", 40: "#,##0.00;-#,##0.00",
+    41: "#,##0", 42: "#,##0", 43: "#,##0.00", 44: "#,##0.00", 45: "mm:ss", 46: "[h]:mm:ss", 47: "mm:ss", 48: "0.00E+00",
+    **dict.fromkeys((14, 15, 16, 17, *range(27, 32), 36, *range(50, 59)), "yyyy-mm-dd"),
+    **dict.fromkeys(range(32, 36), "h:mm"),
+}
+_NUMBER_RE = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?")
+
+Cell = str | dict[str, Any]
+
+
+def view_xlsx(data: bytes) -> dict[str, Any]:
+    """Return the sheets of an Excel file as ``{"sheets", "truncated"}``, without those that are hidden.
+
+    A sheet has its ``name``, its ``rows`` and whether there is more of it
+    (``truncated``). A cell is the text it reads as, or ``{"text", "number",
+    "bold"}`` where it is a number or is written in bold. What a formula came
+    to is what was saved with it.
+    """
+    with _opened(data, "xlsx") as archive:
+        book = _read(archive, "xl/workbook.xml")
+        properties = book.find(_S + "workbookPr")
+        since_1904 = properties is not None and str(properties.attrib.get("date1904", "")).casefold() in {"1", "true"}
+        words = _shared_words(archive)
+        looks = _cell_looks(archive)
+        sheets = parser._read_xlsx_sheets(archive)
+        shown = [
+            {"name": sheet["name"], **_sheet_rows(archive, sheet["path"], words, looks, since_1904)}
+            for sheet in sheets[:MAX_VIEW_SHEETS]
+        ]
+        return {"sheets": shown, "truncated": len(sheets) > MAX_VIEW_SHEETS}
+
+
+def _shared_words(archive: zipfile.ZipFile) -> list[str]:
+    root = _read_if_there(archive, "xl/sharedStrings.xml")
+    return [] if root is None else [_rich_text(item) for item in root.findall(_S + "si")]
+
+
+def _rich_text(item: ET.Element) -> str:
+    """Return the text of a string that may be in pieces, without how it is read aloud (``rPh``)."""
+    pieces = [item, *item.findall(_S + "r")]
+    return "".join(found.text or "" for piece in pieces if (found := piece.find(_S + "t")) is not None)
+
+
+def _cell_looks(archive: zipfile.ZipFile) -> list[tuple[str, bool]]:
+    """Return how the cells of each style are written: the format of their numbers, and whether they are bold."""
+    root = _read_if_there(archive, "xl/styles.xml")
+    if root is None:
+        return []
+    own = {
+        _whole(each.attrib.get("numFmtId")): each.attrib.get("formatCode", "")
+        for each in root.findall(f"{_S}numFmts/{_S}numFmt")
+    }
+    bold = [
+        (mark := font.find(_S + "b")) is not None and not parser._office_bool_is_false(mark.attrib.get("val"))
+        for font in root.findall(f"{_S}fonts/{_S}font")
+    ]
+    looks = []
+    for each in root.findall(f"{_S}cellXfs/{_S}xf"):
+        form, font = _whole(each.attrib.get("numFmtId")) or 0, _whole(each.attrib.get("fontId")) or 0
+        looks.append((own.get(form) or _BUILTIN_FORMATS.get(form, ""), 0 <= font < len(bold) and bold[font]))
+    return looks
+
+
+def _sheet_rows(
+    archive: zipfile.ZipFile, path: str, words: list[str], looks: list[tuple[str, bool]], since_1904: bool
+) -> dict[str, Any]:
+    root = _read_if_there(archive, path)
+    rows: list[list[Cell]] = []
+    over = False
+    room = _Room()
+    if root is None:
+        return {"rows": rows, "truncated": over}
+    hidden = [found for column in root.findall(f"{_S}cols/{_S}col") if (found := parser._xlsx_hidden_column_range(column))]
+    for row in root.findall(f"{_S}sheetData/{_S}row"):
+        if str(row.attrib.get("hidden", "")).casefold() in {"1", "true"}:
+            continue
+        cells: dict[int, Cell] = {}
+        at = -1
+        for element in row.findall(_S + "c"):
+            told = parser._xlsx_cell_column_index(element.attrib.get("r", ""))
+            at = at + 1 if told is None else told
+            if parser._xlsx_column_is_hidden(at, hidden):
+                continue
+            cell = _cell_of(element, words, looks, since_1904, room)
+            if cell == "":
+                continue
+            # (What is hidden before it takes no room.)
+            shown_at = at - sum(min(end, at) - start + 1 for start, end in hidden if start <= at)
+            if shown_at >= MAX_VIEW_TABLE_COLUMNS:
+                over = True
+                continue
+            cells[shown_at] = cell
+        if not cells:
+            continue
+        if len(rows) >= MAX_VIEW_TABLE_ROWS or room.over:
+            over = True
+            break
+        rows.append([cells.get(column, "") for column in range(max(cells) + 1)])
+    return {"rows": rows, "truncated": over or room.over}
+
+
+def _cell_of(
+    element: ET.Element, words: list[str], looks: list[tuple[str, bool]], since_1904: bool, room: _Room
+) -> Cell:
+    kind = element.attrib.get("t", "n")
+    raw = parser._child_text(element, _S + "v").strip()
+    style = _whole(element.attrib.get("s")) or 0
+    form, bold = looks[style] if 0 <= style < len(looks) else ("", False)
+    number = False
+    if kind == "s":
+        at = _whole(raw)
+        text = words[at] if at is not None and 0 <= at < len(words) else ""
+    elif kind == "inlineStr":
+        inline = element.find(_S + "is")
+        text = "" if inline is None else _rich_text(inline)
+    elif kind == "b":
+        text = "TRUE" if raw == "1" else "FALSE"
+    elif kind in ("str", "e", "d"):
+        text = raw
+    else:
+        text, number = number_text(raw, form, since_1904=since_1904), bool(raw)
+        if not raw and (formula := parser._child_text(element, _S + "f")):
+            # Written by a program that did not work it out: nothing came of it yet.
+            text = "=" + formula.strip()
+    text = room.take(text)
+    if not text or not (number or bold):
+        return text
+    return {"text": text, **({"number": True} if number else {}), **({"bold": True} if bold else {})}
+
+
+_FORMAT_PIECE_RE = re.compile(r'"([^"]*)"|\\(.)|_.|\*.|\[\$([^\]-]*)[^\]]*\]|(\[[^\]]*\])|(E[+-])|(.)', re.IGNORECASE | re.DOTALL)
+
+
+def number_text(raw: str, form: str, *, since_1904: bool = False) -> str:
+    """Return a number the way its cell's format has it read: with its places, as a share, or as the day it is.
+
+    A date is told as ``2026-12-18``, however it is laid out in the file. A
+    format that is not known here leaves the number as it is.
+    """
+    try:
+        value = Decimal(raw)
+        if not value.is_finite():
+            return raw
+    except InvalidOperation:
+        return raw
+    sections = _sections_of(form)
+    first = sections[0]
+    if not first.strip() or "general" in first.lower() or "@" in first:
+        return _plain_number(value, raw)
+    signs = _signs_of(first)
+    if signs:
+        return _moment(value, first, signs, since_1904) or _plain_number(value, raw)
+    if value < 0 and len(sections) > 1 and sections[1].strip():
+        return _laid_out(-value, sections[1], raw)
+    if value == 0 and len(sections) > 2:
+        return _laid_out(value, sections[2], raw)
+    return ("-" if value < 0 else "") + _laid_out(abs(value), first, raw)
+
+
+def _sections_of(form: str) -> list[str]:
+    """Split a format at its semicolons, not at those within quotes."""
+    parts, quoted, escaped = [""], False, False
+    for char in form:
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char == ";" and not quoted:
+            parts.append("")
+            continue
+        parts[-1] += char
+    return parts
+
+
+def _signs_of(section: str) -> set[str]:
+    """Return which signs of a date or a time are in a format."""
+    signs: set[str] = set()
+    plain = re.sub(r"am/pm|a/p|上午/下午", "", section, flags=re.IGNORECASE)
+    for _quoted, _escaped, _symbol, bracket, power, char in _FORMAT_PIECE_RE.findall(plain):
+        if re.fullmatch(r"\[[hms]+\]", bracket.lower()):
+            signs.add(bracket[1].lower())
+        elif not power and char.lower() in "ymdhs" and char:
+            signs.add(char.lower())
+    return signs
+
+
+def _moment(value: Decimal, section: str, signs: set[str], since_1904: bool) -> str:
+    """Return the day or the time a number stands for, or nothing for one that stands for none."""
+    if not 0 <= value < 2_958_465:
+        return ""
+    seconds = int((value * 86_400).to_integral_value(rounding=ROUND_HALF_UP))
+    if re.search(r"\[[hms]+\]", section.lower()):
+        clock = f"{seconds // 3600}:{seconds // 60 % 60:02d}"
+        return clock + (f":{seconds % 60:02d}" if "s" in signs else "")
+    # Excel has a 29 February 1900 that never was: what is before it counts from a day later.
+    start = datetime(1904, 1, 1) if since_1904 else datetime(1899, 12, 31 if value < 60 else 30)
+    try:
+        at = start + timedelta(seconds=seconds)
+    except OverflowError:
+        return ""
+    timed = bool(signs & set("hs"))
+    dated = bool(signs & set("yd")) or not timed
+    said = []
+    if dated:
+        year, month, day = "y" in signs, "m" in signs, "d" in signs
+        said.append(at.strftime("%Y-%m") if year and month and not day else f"{at.year}" if year and not month else at.strftime("%m-%d") if month and day and not year else at.strftime("%Y-%m-%d"))
+    if timed:
+        said.append(at.strftime("%H:%M:%S" if "s" in signs else "%H:%M"))
+    return " ".join(said)
+
+
+def _plain_number(value: Decimal, raw: str) -> str:
+    """Return a number as a cell without a format shows it: no traces of how it was worked out."""
+    if value == value.to_integral_value() and abs(value) < Decimal(10) ** 15:
+        return str(int(value))
+    size = abs(value)
+    if size >= Decimal(10) ** 15 or size < Decimal("0.00001"):
+        return raw
+    whole = len(str(int(size)))
+    return f"{round(value, max(10 - whole, 0)):f}".rstrip("0").rstrip(".") or "0"
+
+
+def _laid_out(value: Decimal, section: str, raw: str) -> str:
+    """Return a number, which is not below 0, laid out as one section of a format has it."""
+    before, after, pattern, percent = "", "", "", 0
+    for quoted, escaped, symbol, _bracket, power, char in _FORMAT_PIECE_RE.findall(section):
+        if power or char == "/":
+            # A power of ten, or a fraction.
+            return f"{value:.2E}" if power else _plain_number(value, raw)
+        if char and char in "0#?.,":
+            pattern += char
+            continue
+        percent += char == "%"
+        text = quoted or escaped or symbol or char
+        if pattern:
+            after += text
+        else:
+            before += text
+    if not pattern.strip(",."):
+        return (before + after).strip()
+    value *= Decimal(100) ** percent
+    whole, _, places = pattern.partition(".")
+    stripped = whole.rstrip(",")
+    value /= Decimal(1000) ** (len(whole) - len(stripped) + places.count(","))
+    places = places.replace(",", "")
+    try:
+        text = f"{value.quantize(Decimal(1).scaleb(-len(places)), rounding=ROUND_HALF_UP):f}"
+    except InvalidOperation:
+        # Larger than is reckoned with here.
+        return raw
+    number, _, rest = text.partition(".")
+    while rest and places[len(rest) - 1] != "0" and rest.endswith("0"):
+        rest = rest[:-1]
+    number = number.zfill(stripped.count("0"))
+    if number == "0" and "0" not in stripped and rest:
+        number = ""
+    if "," in stripped:
+        number = re.sub(r"(?<=\d)(?=(\d{3})+$)", ",", number)
+    return f"{before}{number}{'.' if rest else ''}{rest}{after}".strip()
+
+
+def view_table(text: str, *, tabs: bool = False) -> dict[str, Any]:
+    """Return a table written as text as ``view_xlsx`` returns a file with one sheet that has no name."""
+    head = text[:4096].splitlines()[0] if text.strip() else ""
+    between = "\t" if tabs else max((",", ";", "\t"), key=head.count)
+    rows: list[list[Cell]] = []
+    over = False
+    room = _Room()
+    try:
+        for row in csv.reader(io.StringIO(text, newline=""), delimiter=between):
+            if not any(value.strip() for value in row):
+                continue
+            if len(rows) >= MAX_VIEW_TABLE_ROWS or room.over:
+                over = True
+                break
+            over = over or len(row) > MAX_VIEW_TABLE_COLUMNS
+            cells: list[Cell] = []
+            for value in row[:MAX_VIEW_TABLE_COLUMNS]:
+                shown = room.take(value.strip())
+                cells.append({"text": shown, "number": True} if _NUMBER_RE.fullmatch(shown) else shown)
+            rows.append(cells)
+    except csv.Error:
+        # A field longer than any is: what was read up to there is shown.
+        over = True
+    return {"sheets": [{"name": "", "rows": rows, "truncated": over or room.over}], "truncated": False}
+
+
+# -- PowerPoint --------------------------------------------------------------------------------------
+
+
+def view_pptx(data: bytes) -> dict[str, Any]:
+    """Return what is written on the slides of a PowerPoint file as ``{"slides", "truncated"}``, without those that are hidden."""
+    with _opened(data, "pptx") as archive:
+        most = parser.MAX_PPTX_SLIDES
+        names = parser._filter_visible_pptx_slide_names(archive, parser._read_pptx_slide_names(archive), limit=most + 1)
+        room = _Room()
+        slides: list[dict[str, Any]] = []
+        for number, name in enumerate(names[:most], start=1):
+            said = parser._extract_drawing_text(parser._read_xml_member(archive, name))
+            lines = [line for line in room.take(said).splitlines() if line.strip()]
+            slides.append({"number": number, "lines": lines})
+            if room.over:
+                break
+        return {"slides": slides, "truncated": room.over or len(names) > most}

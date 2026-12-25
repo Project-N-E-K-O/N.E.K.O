@@ -2350,13 +2350,27 @@ class RuntimeEventsMixin:
         extra_allowed_roots: Sequence[str] = (),
         ephemeral_roots: Sequence[str] = (),
     ) -> tuple[list[dict[str, Any]], str]:
-        """Collect validated local image artifacts for a finished commission report."""
+        """Collect what a finished commission's report hands over: its images, then its other files.
+
+        The second value is the note for whom the images are shown to in the
+        chat. The files are the agency page's to show, so nothing is said of
+        them; where they take too long or cannot be read, the images go on
+        without them.
+        """
         explicit = [str(item).strip() for item in explicit_paths if isinstance(item, str) and item.strip()]
         if not explicit and "![" not in (text or ""):
             return [], ""
         from pathlib import Path
 
+        from config.nekopower_settings import (
+            TASK_AGENT_HANDED_MAX_COUNT,
+            TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
+        )
+        from nekopower.host.handed_files import acollect_handed_files
         from nekopower.host.media_artifacts import acollect_media_artifacts
+
+        # The caller waits that long for all of it. (Less than that, or it would be let go of before the images are had.)
+        by = asyncio.get_running_loop().time() + TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS * 0.8
 
         async def _best_effort_ledger_read(label: str, reader: Callable[[], Awaitable[Any]]) -> Any:
             for attempt in range(2):
@@ -2450,7 +2464,31 @@ class RuntimeEventsMixin:
                 stage_dir=stage_dir,
                 stage_root=durable_outputs,
             )
-            return collected.to_payload_list(), collected.output_hint
+            made = collected.to_payload_list()
+            if explicit:
+                try:
+                    async with asyncio.timeout_at(by):
+                        files, refused = await acollect_handed_files(
+                            explicit_paths=explicit,
+                            allowed_roots=roots,
+                            ephemeral_roots=ephemeral,
+                            stage_dir=stage_dir,
+                            stage_root=durable_outputs,
+                            max_count=TASK_AGENT_HANDED_MAX_COUNT - len(made),
+                        )
+                    made.extend(file.to_dict() for file in files)
+                    if refused:
+                        # (Not by name: a path says where the user keeps things.)
+                        logger.info(
+                            "commission %s: %d of what its report names were not taken as files (%s)",
+                            commission.id, len(refused), ", ".join(sorted({why for _raw, why in refused})),
+                        )
+                except Exception as exc:  # noqa: BLE001 - TimeoutError too: the images and the report go on
+                    logger.warning(
+                        "collecting the files of commission %s failed; continuing without them (exc_type=%s)",
+                        commission.id, type(exc).__name__,
+                    )
+            return made, collected.output_hint
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - media collection must never abort terminal status + text report
@@ -2516,6 +2554,8 @@ class RuntimeEventsMixin:
             return False
         if unless is not None and unless():
             return False
+        from nekopower.host.handed_files import is_file_entry
+
         report = None
         media_artifacts: list[dict[str, Any]] = []
         output_hint = ""
@@ -2550,7 +2590,9 @@ class RuntimeEventsMixin:
             )
             if quiet and delivery != "silent":
                 delivery = "passive"
-            report_media = None if (quiet or delivery == "silent") else (media_artifacts or None)
+            # The chat shows images only. The other files are in the archive, for the agency page.
+            images = [item for item in media_artifacts if not is_file_entry(item)]
+            report_media = None if (quiet or delivery == "silent") else (images or None)
             report_output_hint = "" if (quiet or delivery == "silent") else output_hint
             archive_has_plan = False
             archive_has_diff = bool(has_diff)

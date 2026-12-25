@@ -317,6 +317,9 @@ def _resolve_candidate_in_roots(raw: str, roots: Sequence[Path]) -> Path | None:
     return None
 
 
+resolve_in_roots = _resolve_candidate_in_roots
+
+
 def _decode_markdown_target(raw_target: str) -> str | None:
     """Decode one Markdown image target into a local filesystem path, or None."""
     target = raw_target.strip()
@@ -475,19 +478,20 @@ def validate_image_bytes(
 _validate_image_bytes = validate_image_bytes
 
 
-def _stage_artifact_bytes(
+def stage_artifact_bytes(
     data: bytes,
     *,
     digest: str,
-    mime: str,
+    name: str,
     stage_dir: str | os.PathLike[str],
     anchor_root: str | os.PathLike[str] | None = None,
     forbidden_roots: Sequence[Path] = (),
 ) -> Path | None:
-    """Persist validated bytes atomically inside ``stage_dir`` anchored under ``anchor_root``."""
+    """Persist validated bytes atomically as ``name`` inside ``stage_dir`` anchored under ``anchor_root``."""
     raw_dir = str(stage_dir or "").strip()
-    ext = _MIME_TO_EXT.get(mime)
-    if not raw_dir or _has_forbidden_path_syntax(raw_dir) or not ext:
+    if not raw_dir or _has_forbidden_path_syntax(raw_dir):
+        return None
+    if not name or name in (".", "..") or Path(name).name != name or _has_forbidden_path_syntax(name):
         return None
 
     target_path = Path(raw_dir)
@@ -552,7 +556,7 @@ def _stage_artifact_bytes(
     if any(_is_within_root(resolved_dir, root) or resolved_dir == root for root in forbidden_roots):
         return None
 
-    dest = resolved_dir / f"{digest[:24]}{ext}"
+    dest = resolved_dir / name
     if dest.is_symlink():
         return None
     # Reuse an existing staged copy only when it is a verified regular file with matching digest.
@@ -621,6 +625,24 @@ def _sanitize_alt(alt: str, filename: str) -> str:
     return str(filename or "image")[:_MAX_ALT_CHARS]
 
 
+def ordered_roots(
+    allowed_roots: Iterable[str | os.PathLike[str]], ephemeral: Sequence[Path] = ()
+) -> list[Path]:
+    """Resolve ``allowed_roots`` and order them the way a relative path is looked for in them.
+
+    ``outputs/`` roots come first, then the authorized directories that are
+    about to go (``ephemeral``, resolved already), then the others.
+    """
+
+    def _rank(root: Path) -> int:
+        if root.name.lower() == "outputs":
+            return 0
+        return 1 if any(root == eroot or _is_within_root(root, eroot) for eroot in ephemeral) else 2
+
+    # (``normalize_approved_roots`` has each of them once.)
+    return sorted(_normalize_approved_roots(allowed_roots), key=_rank)
+
+
 def collect_media_artifacts(
     *,
     explicit_paths: Iterable[str | os.PathLike[str] | Mapping[str, Any]] = (),
@@ -646,25 +668,7 @@ def collect_media_artifacts(
     only and never expands read authorization beyond ``allowed_roots``.
     """
     ephemeral = _normalize_approved_roots(ephemeral_roots)
-    approved = _normalize_approved_roots(allowed_roots)
-    roots: list[Path] = []
-    seen_root_keys: set[str] = set()
-
-    def _is_ephemeral_root(root: Path) -> bool:
-        return any(root == eroot or _is_within_root(root, eroot) for eroot in ephemeral)
-
-    # Order strictly within ``allowed_roots``: outputs/ roots first, then
-    # authorized worktree directories (staged durably), then remaining approved roots.
-    ordered_roots = [
-        *[r for r in approved if r.name.lower() == "outputs"],
-        *[r for r in approved if r.name.lower() != "outputs" and _is_ephemeral_root(r)],
-        *[r for r in approved if r.name.lower() != "outputs" and not _is_ephemeral_root(r)],
-    ]
-    for root in ordered_roots:
-        key = os.path.normcase(str(root))
-        if key not in seen_root_keys:
-            seen_root_keys.add(key)
-            roots.append(root)
+    roots = ordered_roots(allowed_roots, ephemeral)
 
     candidates: list[tuple[str, str]] = []
     for entry in explicit_paths or ():
@@ -736,10 +740,10 @@ def collect_media_artifacts(
             if effective_stage_dir is None:
                 rejected.append((raw, "stage_unavailable"))
                 continue
-            staged = _stage_artifact_bytes(
+            staged = stage_artifact_bytes(
                 data,
                 digest=digest,
-                mime=mime,
+                name=f"{digest[:24]}{_MIME_TO_EXT[mime]}",
                 stage_dir=effective_stage_dir,
                 anchor_root=stage_root,
                 forbidden_roots=ephemeral,

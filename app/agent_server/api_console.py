@@ -2960,6 +2960,15 @@ def build_console_router(
             raise _refuse(404, "no_commission")
         return {"success": True, **data}
 
+    def check_artifact_id(artifact_id: str) -> None:
+        if (
+            not artifact_id
+            or artifact_id in (".", "..")
+            or len(artifact_id) > 128
+            or any(not (ch.isascii() and (ch.isalnum() or ch in "._-")) for ch in artifact_id)
+        ):
+            raise _refuse(400, "bad_artifact_id")
+
     @router.get("/commissions/{commission_id}/artifacts")
     async def get_commission_artifacts(commission_id: str) -> dict[str, Any]:
         """Return validated media artifact metadata list for one commission."""
@@ -2971,22 +2980,17 @@ def build_console_router(
 
     @router.get("/commissions/{commission_id}/artifacts/{artifact_id}/content")
     async def get_commission_artifact_content(commission_id: str, artifact_id: str) -> Response:
-        """Stream one validated raster image artifact with strict nosniff headers."""
+        """Stream one validated raster image or PDF artifact with strict nosniff headers."""
+        from nekopower.host.handed_files import PDF_MIME
         from nekopower.host.media_artifacts import SUPPORTED_MEDIA_MIMES
 
-        if (
-            not artifact_id
-            or artifact_id in (".", "..")
-            or len(artifact_id) > 128
-            or any(not (ch.isascii() and (ch.isalnum() or ch in "._-")) for ch in artifact_id)
-        ):
-            raise _refuse(400, "bad_artifact_id")
+        check_artifact_id(artifact_id)
         host = await get_host()
         found = await host.commission_artifact_content(commission_id, artifact_id)
         if found is None:
             raise _refuse(404, "no_artifact")
         data, mime, filename = found
-        if mime not in SUPPORTED_MEDIA_MIMES:
+        if mime not in SUPPORTED_MEDIA_MIMES and mime != PDF_MIME:
             raise _refuse(415, "unsupported_media_type")
         disposition = _format_inline_content_disposition(filename)
         return Response(
@@ -2999,6 +3003,34 @@ def build_console_router(
                 "Content-Disposition": disposition,
             },
         )
+
+    @router.get("/commissions/{commission_id}/artifacts/{artifact_id}/view")
+    async def get_commission_artifact_view(commission_id: str, artifact_id: str) -> dict[str, Any]:
+        """Return what a page shows of a file that was handed over, as data: never the file, nor markup."""
+        check_artifact_id(artifact_id)
+        host = await get_host()
+        view = await host.commission_artifact_view(commission_id, artifact_id)
+        if view is None:
+            raise _refuse(404, "no_artifact")
+        return {"success": True, **view}
+
+    @router.post("/commissions/{commission_id}/artifacts/{artifact_id}/open-folder")
+    async def open_commission_artifact_folder(commission_id: str, artifact_id: str) -> dict[str, Any]:
+        """Show the directory something that was handed over lies in, in the system's file manager."""
+        check_artifact_id(artifact_id)
+        host = await get_host()
+        path = await host.commission_artifact_folder(commission_id, artifact_id)
+        if path is None:
+            raise _refuse(404, "place_missing")
+        opener = open_directory
+        if opener is None:
+            from utils.native_directory import open_directory as opener
+        try:
+            await asyncio.to_thread(opener, path)
+        except Exception as exc:  # noqa: BLE001 - NativeDirectoryError, with its own code
+            logger.warning("showing the directory of a file failed (exc_type=%s)", type(exc).__name__)
+            raise _refuse(500, "open_failed") from None
+        return {"success": True}
 
     # -- the MCP tools, and how each server is set -----------------------------
 
