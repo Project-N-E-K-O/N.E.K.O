@@ -207,6 +207,30 @@ describe('an open journal', () => {
     }
   })
 
+  it('knows when it heard the last of a reply: the words as they come, or the reply as it is put down where they were missed', async () => {
+    const journal = openJournal('s')
+    const reply = { ...all.find((entry) => entry.id === 'r4')!, id: 'r5', turn: 't5', commission: 'c5', cursor: 90, rev: 90, text: '先' } as JournalEntry
+    const heard = () => journal.turns.value.find((turn) => turn.id === reply.turn)?.lastWord.value
+    // What is read from before was not heard just now.
+    await journal.load()
+    expect(journal.turns.value.map((turn) => turn.lastWord.value)).toEqual([0, 0, 0, 0])
+    journal.put(reply)
+    vi.advanceTimersByTime(100_000)
+    const later = Date.now() / 1000
+    journal.put({ ...reply, rev: 91, text: '先看厨房' } as JournalEntry)
+    expect(heard()).toBe(later)
+    vi.advanceTimersByTime(100_000)
+    journal.add({ session: 's', entry: 'r5', type: 'reply', turn: 't5', commission: 'c5', offset: 4, text: '的箱子' })
+    vi.advanceTimersByTime(1000)
+    expect(heard()).toBeGreaterThan(later + 99)
+    // What a step puts out is told by the step.
+    const last = heard()
+    vi.advanceTimersByTime(100_000)
+    journal.add({ session: 's', entry: 'x', type: 'tool', turn: 't5', commission: 'c5', offset: 0, text: '3 箱' })
+    vi.advanceTimersByTime(1000)
+    expect(heard()).toBe(last)
+  })
+
   it('reads a turn where it stands, without what lies between', async () => {
     const journal = openJournal('s')
     await journal.load()

@@ -586,6 +586,65 @@ describe('why the host would not', () => {
   })
 })
 
+describe('a turn in which nothing is heard for long', () => {
+  const START = 1_766_300_000
+  const base = { turn: 'c/1', commission: 'c' }
+  const line = (host: HTMLElement) => host.querySelector('.turn__writing, .still')?.textContent ?? ''
+  /** A minute goes by, and so on: the clock of the window goes along. */
+  const wait = async (seconds: number) => { await vi.advanceTimersByTimeAsync(seconds * 1000); await nextTick() }
+
+  it('says how long, in the place of what else it says there, until something comes', async () => {
+    vi.useFakeTimers({ now: START * 1000 })
+    const journal = openJournal('s')
+    const put = (type: string, id: string, cursor: number, more = {}) => journal.put({ ...base, type, id, cursor, rev: cursor, at: Date.now() / 1000, ...more } as unknown as JournalEntry)
+    const say = (text: string, offset: number) => journal.add({ session: 's', entry: 'c:3', type: 'reply', ...base, offset, text })
+    put('turn', 'c/1', 1, { ended_at: null, end: null })
+    put('reply', 'c:3', 3, { text: '' })
+    const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row, latest: true, fresh: false, since: START })
+    say('先看', 0)
+    await wait(80)
+    say('厨房', 2)
+    await wait(1)
+    expect(line(host)).toBe('正在写')
+    // As long as words come it is writing, however long ago it began.
+    await wait(85)
+    expect(line(host)).toBe('正在写')
+    await wait(10)
+    expect(line(host)).toBe('已经 1 分钟没有动静')
+    await wait(60)
+    expect(line(host)).toBe('已经 2 分钟没有动静')
+    // Not of one that is not at work or not listened to, nor of one that is not the last.
+    await set({ since: null })
+    expect(line(host)).toBe('正在写')
+    await set({ since: START, latest: false })
+    expect(line(host)).toBe('正在写')
+    await set({ latest: true })
+    expect(line(host)).toBe('已经 2 分钟没有动静')
+    say('的箱子', 4)
+    await wait(1)
+    expect(line(host)).toBe('正在写')
+    // In the midst of a step it is the step that takes long; that it tries again says more than either.
+    put('reply', 'c:3', 4, { cursor: 3, text: '先看厨房的箱子' })
+    put('tool', 'c:5', 5, { call_id: 'a', tool: 'bash', tool_kind: 'shell', state: 'running', ended_at: null, subject: 'npm ci', args: '', args_full: null, result: '', result_full: null })
+    await wait(170)
+    expect(line(host)).toBe('')
+    await wait(490)
+    expect(line(host)).toBe('这一步已经跑了 11 分钟')
+    expect(host.querySelector('.still')!.getAttribute('data-still')).toBe('step')
+    await wait(3600)
+    expect(line(host)).toBe('这一步已经跑了 1 小时 11 分')
+    put('retrying', 'c:6', 6)
+    await wait(300)
+    expect(host.querySelectorAll('.turn__writing, .still')).toHaveLength(1)
+    expect(line(host)).toContain('正在重试')
+    // Over, there is nothing left to wait for.
+    put('turn', 'c/1', 7, { cursor: 1, ended_at: Date.now() / 1000, end: 'stopped' })
+    await wait(300)
+    expect(line(host)).toBe('')
+    journal.close()
+  })
+})
+
 describe('a turn that could not be read again', () => {
   it('says so also under what was read before, and only as long as something of it is missing', async () => {
     const view = turnView('c-1/1', dsh.entries as unknown as JournalEntry[], [], null, true)

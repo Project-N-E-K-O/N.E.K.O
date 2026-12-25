@@ -7,7 +7,7 @@
           <div class="stream__turns" :style="{ transform: `translateY(${offset}px)` }">
             <div v-for="item in items" :key="String(item.key)" :ref="measure" :data-index="item.index">
               <TurnBlock
-                :hold="turns[item.index]!" :row="row" :latest="turns[item.index] === latest" :fresh="isFresh(turns[item.index]!.id)" :queued="isWaiting(turns[item.index]!)" :taking="taking"
+                :hold="turns[item.index]!" :row="row" :latest="turns[item.index] === latest" :fresh="isFresh(turns[item.index]!.id)" :queued="isWaiting(turns[item.index]!)" :taking="taking" :since="since"
                 @again="journal.ensure(turns[item.index]!.id)" @back="emit('waiting', $event)"
               />
             </div>
@@ -29,7 +29,12 @@
             <WaitLine v-else-if="item.state === 'going' && item.how === 'start' && now - item.at > WAITED" :word="t('composer.going')" back data-testid="sent-going" @back="emit('back', item.id)" />
           </BriefBubble>
         </div>
-        <p v-if="ready && !turns.length && !waiting.length" class="stream__empty">{{ row.preset ? t('turn.nothingYet', { name: row.name }) : t('outside.talk.empty') }}</p>
+        <!-- It was sent to work, and nothing came of that yet: no turn of it has begun that could say so. -->
+        <div v-if="still" class="stream__still">
+          <SpeakerLine :row="row" :at="since!" live />
+          <StillLine :still="still" />
+        </div>
+        <p v-else-if="ready && !turns.length && !waiting.length" class="stream__empty">{{ row.preset ? t('turn.nothingYet', { name: row.name }) : t('outside.talk.empty') }}</p>
       </div>
     </div>
     <Transition name="latest">
@@ -48,10 +53,14 @@ import { useVirtualizer } from '@tanstack/vue-virtual'
 import { iconArrowDown } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import BriefBubble from './BriefBubble.vue'
+import SpeakerLine from './SpeakerLine.vue'
+import StillLine from './StillLine.vue'
 import TurnBlock from './TurnBlock.vue'
 import WaitLine from './WaitLine.vue'
 import { isBetween, isQueued } from '../journal/journal'
 import type { Journal, TurnHold } from '../journal/journal'
+import { stillOf } from '../journal/still'
+import type { Still } from '../journal/still'
 import type { BriefEntry, SessionRow } from '../journal/types'
 import { useRefusals } from '../refusals'
 import { useAgencyStore } from '../store'
@@ -89,6 +98,25 @@ const unreadable = computed(() => Boolean(props.journal.failed.value) && !ready.
 /** The last turn: a line may stand after it that belongs to none. */
 const latest = computed(() => turns.value.filter((turn) => !isBetween(turn.id)).pop())
 const waiting = computed(() => store.sent.filter((item) => item.session === props.journal.session && item.state !== 'back'))
+
+// -- how long nothing is heard --------------------------------------------------------------------
+/** How long, in seconds, is listened first: of a reply that is being written, the page that was just opened has not heard a word. */
+const LISTENED = 10
+/** From when on every word that is said comes in. Null: not now. */
+const listening = ref<number | null>(null)
+watch(() => ready.value && store.live, (is) => { listening.value = is ? Date.now() / 1000 : null }, { immediate: true })
+/** Since when it is at work, or went on with what the user answered; null where it is not, or was not listened to for long enough to say anything of that. */
+const since = computed(() => (props.row.state === 'working' && props.row.commission?.status === 'working'
+  && listening.value !== null && now.value - listening.value >= LISTENED ? props.row.last_active_at : null))
+/** While no turn is under way: one that is says it itself. The same as long as it says the same, or all would be drawn anew every second. */
+const still = computed<Still | null>((was) => {
+  const before = latest.value?.view.value
+  if (since.value === null || (before && before.end === null)) return null
+  // What was noted meanwhile belongs to no turn: something was heard all the same.
+  const noted = turns.value.filter((turn) => isBetween(turn.id)).flatMap((turn) => turn.entries.value)
+  const is = stillOf(noted, { since: Math.max(since.value, before?.endedAt ?? 0), now: now.value })
+  return is && was?.minutes === is.minutes ? was : is
+})
 
 // Those there when the conversation was opened did not just come in.
 let known = new Set<string>()
@@ -297,6 +325,8 @@ defineExpose({ toLatest, show })
 .stream__inner { opacity: 0; padding: 20px 0 10px; }
 .stream__inner.is-drawn { opacity: 1; transition: opacity calc(var(--nk-t-base) * .5) ease-out; }
 .stream__col, .stream__sent, .stream__empty { width: min(720px, 100% - 48px); margin-inline: auto; }
+.stream__still { display: grid; row-gap: 8px; width: min(720px, 100% - 48px); margin-inline: auto; padding-bottom: 26px; }
+.stream__still > .still { margin-inline-start: 44px; }
 .stream__col { position: relative; }
 .stream__turns { position: absolute; inset: 0 0 auto; }
 .stream__sent { display: grid; row-gap: 12px; padding-bottom: 20px; }

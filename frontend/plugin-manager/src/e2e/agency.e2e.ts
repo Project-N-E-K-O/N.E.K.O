@@ -142,7 +142,7 @@ test('cut off from its service it says that it tries again, until something else
   await expect(line).toHaveCount(0)
   put('retrying', 'c-off:3')
   // Whose service it is: the name of its kind.
-  await expect(line).toHaveText('连不上 DeepSeek Harness 的服务，正在重试')
+  await expect(line).toHaveText('DeepSeek Harness 的请求没成功，正在重试')
   put('brief', 'c-off:4', { from: 'user', human: true, text: '先编书架上的' })
   await expect(page.getByText('先编书架上的')).toBeVisible()
   await expect(line).toBeVisible()
@@ -155,6 +155,54 @@ test('cut off from its service it says that it tries again, until something else
   put('turn', of.turn, { cursor, ended_at: Date.now() / 1000, end: 'failed', reason: '一直连不上' })
   await expect(page.getByTestId('turn-trouble').last()).toContainText('一直连不上')
   await expect(line).toHaveCount(0)
+})
+
+test('at work, and nothing is heard of it: how long is said, also before it began, and the same after the page is loaded anew', async ({ page }) => {
+  const start = Date.now()
+  await page.clock.install({ time: start })
+  const mine = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  const stands = (state: string, status: string, ago: number) => {
+    Object.assign(mine, { state, last_active_at: start / 1000 - ago, rev: mock.state.cursor += 1, commission: { id: 'c-still', title: '编号', status, started_at: start / 1000 - ago, stuck_on_runtime: null } })
+    mock.push('sessions', { sessions: [mine] })
+  }
+  const line = page.getByTestId('still')
+  // Sent to work two minutes ago, and not a word since: there is no turn yet.
+  stands('working', 'working', 110)
+  await open(page)
+  // What is being said just now the page may not have heard yet: it listens first. (Its clock goes on by itself as well: it
+  // is not drawn while that stands still. Far from the ten seconds, a slow computer makes no difference.)
+  await page.clock.runFor(3000)
+  await expect(line).toHaveCount(0)
+  await page.clock.runFor(9000)
+  await expect(line).toHaveText('已经 2 分钟没有动静')
+  await page.reload()
+  await expect(page.locator('.stream__inner.is-drawn')).toBeVisible()
+  await page.clock.runFor(12_000)
+  await expect(line).toHaveText('已经 2 分钟没有动静')
+  // It asks: it is the user's turn then, for as long as they like. Nor is one at work that waits for its turn, or is done, let go of or not yet.
+  for (const [state, status] of [['waiting_user', 'waiting_user'], ['idle', 'queued'], ['working', 'done'], ['idle', 'done']] as const) {
+    stands(state, status, 240)
+    await expect(line).toHaveCount(0)
+    stands('working', 'working', 240)
+    await expect(line).toHaveText('已经 4 分钟没有动静')
+  }
+  // A notice before its turn begins: that is something, whatever the user said to it is not.
+  const between = (type: string, id: string, more = {}) => mock.push('item', { session: 's-xiaodi', entry: { type, id, cursor: mock.state.cursor += 1, at: start / 1000 + 20, turn: null, commission: 'c-still', ...more } })
+  between('brief', 'c-still:a', { from: 'user', human: true, text: '先编书架上的' })
+  await expect(line).toHaveText('已经 4 分钟没有动静')
+  between('notice', 'c-still:b', { code: 'model_fallback', level: 'warn', params: { model: 'other' } })
+  await expect(page.locator('[data-notice="model_fallback"]')).toBeVisible()
+  await expect(line).toHaveCount(0)
+  // The first sign of it: the turn begins, and says from now on itself how long nothing is heard.
+  const of = { turn: 'c-still/1', commission: 'c-still' }
+  const put = (type: string, id: string, more = {}) => mock.push('item', { session: 's-xiaodi', entry: { type, id, cursor: mock.state.cursor += 1, at: start / 1000 + 25, ...of, ...more } })
+  put('turn', of.turn, { ended_at: null, end: null })
+  put('reply', 'c-still:2', { text: '先看一眼书房。' })
+  await expect(page.getByText('先看一眼书房。')).toBeVisible()
+  await expect(line).toHaveCount(0)
+  await page.clock.runFor(95_000)
+  await expect(page.locator('.turn').last().getByTestId('still')).toHaveText('已经 1 分钟没有动静')
+  await expect(line).toHaveCount(1)
 })
 
 test('a question that comes while the user types takes no key meant for the input, and keeps what was typed', async ({ page }) => {

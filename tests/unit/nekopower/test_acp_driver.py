@@ -1005,6 +1005,26 @@ async def test_an_agent_that_tries_again_by_itself_is_told_of_once_until_it_does
     assert len(driver.events.of("retrying")) == 6
 
 
+async def test_an_agent_that_tells_of_the_next_try_is_told_of_once_though_it_takes_that_back_with_each(tmp_path: Path, agent) -> None:
+    driver = agent(kind=dataclasses.replace(KIND, says_retrying=("opencode/retry",)))
+    await driver.started(make_spec(tmp_path))
+    # As OpenCode did offline on 2026-12-25: what it tells of a try is gone as it makes it, and there again for the next.
+    ended = await driver.run("s1", "!offline-between 10\n!fail offline")
+    told = [event["type"] for event in driver.events.events if event["type"] in ("retrying", "text", "ended")]
+    assert told == ["retrying", "ended"] and ended["reason"] == "error" and ended["worked_on"] == []
+    # That nothing is told of a try is none: neither to begin with, nor after it did something else.
+    nothing = '!update {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": %s}}'
+    await driver.run("s1", f"{nothing % 'null'}\n{nothing % '{}'}\n!say got through\n{nothing % 'null'}")
+    assert len(driver.events.of("retrying")) == 1
+    await driver.run("s1", "!offline-between 2\n!say got through\n!offline-between 2")
+    assert len(driver.events.of("retrying")) == 3
+    # The same where its service answers, and says to wait: it is told that it tries again, not why.
+    limited = {"attempt": 1, "nextRetryAt": "2026-12-25T00:10:00.000Z", "error": {"type": "provider.rate-limit", "message": "Too many requests"}}
+    await driver.run("s1", "!update " + json.dumps({"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": limited}}))
+    assert len(driver.events.of("retrying")) == 4
+    assert set(driver.events.of("retrying")[-1]) == {"type", "session_id", "seq"}
+
+
 async def test_an_agent_that_tries_again_while_it_is_being_stopped_is_not_told_of(tmp_path: Path, agent) -> None:
     """The host may have put its commission down as stopped by then: told of, that would begin another turn of it."""
     go_on = tmp_path / "go-on"

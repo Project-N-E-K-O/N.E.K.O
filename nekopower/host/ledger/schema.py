@@ -139,7 +139,7 @@ SHELVED: tuple[str, ...] = ("", "idle", "dismissed")
 AGENT_EVENT_KINDS: tuple[str, ...] = ("duty_changed", "dismissed", "recalled", "model_set", "merged", "level_up", "renamed")
 # Rows of ``events`` that only the journal of a session reads (``nekopower.host.journal``):
 # where a turn and a reply begin, a thought, a question as it is put, a runtime's plan and
-# notices, that it cannot reach its service and tries again (``retrying``), and that a session
+# notices, that a request of it failed and it tries again (``retrying``), and that a session
 # changed; and one that is asked for by name: how much work the
 # commission took so far (``work``), as a runtime tells that says nothing of its requests.
 # Whatever else reads the events of a commission reads them without these (``Ledger.events``,

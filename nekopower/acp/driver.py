@@ -1539,7 +1539,7 @@ class AcpRuntime:
         self._emit(session, protocol.ContextEvent(session_id=session.id, used=used, window=window))
 
     def _tell_retrying(self, session: AcpSession) -> None:
-        """Tell that the agent cannot reach its service and tries again by itself, once until it does something else.
+        """Tell that a request of the agent did not go through and it tries again by itself, once until it does something else.
 
         It says so with every try, for as long as it takes, and each time it
         is told is a row of the ledger. Where nothing was told since the last

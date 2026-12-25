@@ -201,8 +201,10 @@ class Kind:
     # It asks for a sign-in when it cannot reach the network as well, whoever is signed in: which
     # of the two it is, nobody can tell from it.
     asks_sign_in_offline: bool = False
-    # Where it says that it cannot reach its service and tries again by itself: the keys, one inside the
-    # other, to a flag in the ``_meta`` of a ``session_info_update``. Empty: not known to say so.
+    # Where it says that a request to its service did not go through and it tries again by itself: the keys,
+    # one inside the other, to what stands for that in the ``_meta`` of a ``session_info_update``: a flag that
+    # is set, or what it tells of the next try (``updates.is_retrying``). Whyever it is: no network, a limit
+    # reached, an error over there (Codex has one code for the first and the last). Empty: not known to say so.
     says_retrying: tuple[str, ...] = ()
     # What is known to go wrong, for a page to say when it is installed or summoned.
     known_issues: tuple[str, ...] = ()
@@ -352,6 +354,8 @@ CATALOG: tuple[Kind, ...] = (
         # Its sign-in is there; its settings are under another variable (XDG_CONFIG_HOME).
         config_home="XDG_DATA_HOME",
         asks_sign_in_offline=True,
+        # Which try comes next, and when; null as it makes that one, whatever comes of it (seen on 2026-12-25).
+        says_retrying=("opencode/retry",),
         known_issues=(
             "It takes one message at a time; the host holds what comes meanwhile until its turn is over.",
         ),
