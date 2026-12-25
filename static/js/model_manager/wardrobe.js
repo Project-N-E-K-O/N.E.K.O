@@ -846,7 +846,10 @@
                         // initGroups can supply the card's saved model before its first local write.
                         // Seed only that preview baseline, never a removed or reassigned skin.
                         const previous = transfer.originalOwners.get(choice.key);
+                        const partitionChanged = latest.raw !== transfer.destination.raw ||
+                            latest.migration?.raw !== transfer.destination.migration?.raw;
                         if (!transfer.initialKeys.get(owned)?.has(choice.key) || previous?.card ||
+                            (!previous && partitionChanged) ||
                             (previous && !latest.entries.some(g => !g.card && g.name === previous.name &&
                                 g.keys.includes(choice.key)))) {
                             throw new Error('Destination selection changed');
@@ -885,8 +888,10 @@
             if (source && localStorage.getItem(dest.key) !== dest.raw) {
                 throw new Error('Destination changed before source cleanup');
             }
+            // Keep the pre-cleanup revision for compensation and for safe retries.
+            const cleaned = source && { ...source };
             try {
-                if (source) writeGroups(source, transfer.remaining);
+                if (cleaned) writeGroups(cleaned, transfer.remaining);
             } catch (error) {
                 // Never undo another window's intervening destination edit.
                 let rolledBack = false;
@@ -906,6 +911,21 @@
                     }
                 }
                 throw error;
+            }
+            if (cleaned) {
+                try {
+                    if (localStorage.getItem(dest.key) !== dest.raw) {
+                        throw new Error('Destination changed during source cleanup');
+                    }
+                } catch (error) {
+                    // Compensate only our cleanup. Never overwrite a newer revision on either side.
+                    if (localStorage.getItem(cleaned.key) === cleaned.raw) {
+                        localStorage.setItem(cleaned.key, source.raw ?? JSON.stringify([
+                            ...transfer.remaining, JSON.parse(source.group)
+                        ]));
+                    }
+                    throw error;
+                }
             }
             pendingTransfer = null;
             if (dest !== groupSnapshot) {

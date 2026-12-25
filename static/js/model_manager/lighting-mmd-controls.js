@@ -389,18 +389,25 @@
             }
         }
 
+        async function fetchMmdSettings(characterName) {
+            const result = await requestHelper.fetchJson(
+                `/api/characters/catgirl/${encodeURIComponent(characterName)}/mmd_settings`
+            );
+            return result?.success && result.settings ? { characterName, settings: result.settings } : null;
+        }
+
         /**
          * 从服务器加载MMD设置并应用到UI和场景
          * 在切换到MMD模式时调用
          * @returns {Promise} 设置加载完成的 Promise
          */
-        function loadMmdSettingsFromServer({ restoreFor, isSuperseded = () => false } = {}) {
+        function loadMmdSettingsFromServer({ restoreFor, isSuperseded = () => false, mmdSnapshot } = {}) {
             const existingPromise = getMmdSettingsLoadPromise();
             if (existingPromise) {
                 // 普通加载可复用请求，角色恢复必须在旧请求结束后读取目标卡。
                 if (!restoreFor) return existingPromise;
                 return existingPromise.then(() => isSuperseded() ? false :
-                    loadMmdSettingsFromServer({ restoreFor, isSuperseded }));
+                    loadMmdSettingsFromServer({ restoreFor, isSuperseded, mmdSnapshot }));
             }
             const nextPromise = (async () => {
                 try {
@@ -416,10 +423,8 @@
                         setTimer(() => applyMmdSettings(), 100);
                         return;
                     }
-                    const result = await requestHelper.fetchJson(
-                        `/api/characters/catgirl/${encodeURIComponent(characterName)}/mmd_settings`
-                    );
-                    if (isSuperseded() || !result?.success || !result.settings) return false;
+                    const result = mmdSnapshot || await fetchMmdSettings(characterName);
+                    if (isSuperseded() || result?.characterName !== characterName || !result.settings) return false;
                     if (restoreFor) {
                         const settings = result.settings;
                         if (!settings.lighting || !settings.rendering) return false;
@@ -428,6 +433,8 @@
                             lighting: { ...defaultMmdControls.lighting, ...settings.lighting },
                             rendering: { ...defaultMmdControls.rendering, ...settings.rendering }
                         };
+                        // applySettings can toggle the flag, but only loadModel creates the physics engine.
+                        if (restored.physics?.enabled && !win.mmdManager?.currentModel?.physics) return false;
                         if (!loadMmdSettingsToUI(restored)) return false;
                         storage.setItem('mmdSettings', JSON.stringify(restored));
                         win.mmdManager?.applySettings?.(restored);
@@ -589,6 +596,7 @@
             collectMmdSettings,
             applyMmdSettings,
             loadMmdSettingsToUI,
+            fetchMmdSettings,
             loadMmdSettingsFromServer,
             applyLightingValues,
         };

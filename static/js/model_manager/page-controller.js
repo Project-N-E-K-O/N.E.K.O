@@ -561,6 +561,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         setupMmdControlBindings,
         collectMmdSettings,
         loadMmdSettingsToUI,
+        fetchMmdSettings,
         loadMmdSettingsFromServer,
         applyLightingValues,
     } = lightingMmdControls;
@@ -5293,18 +5294,30 @@ document.addEventListener('DOMContentLoaded', async () => {
                         return;
                     }
                 }
-                try {
-                    if (window.MMDLoadingOverlay) {
-                        window.MMDLoadingOverlay.update(loadingSessionId, { stage: 'settings' });
+                if (window.MMDLoadingOverlay) {
+                    window.MMDLoadingOverlay.update(loadingSessionId, { stage: 'settings' });
+                }
+                const restoring = isSuppressedModelManagerChangeEvent(e);
+                let mmdSnapshot = null;
+                if (restoring) {
+                    // Physics is created inside loadModel. Use the target card, never the source cache.
+                    const characterName = await getCharacterName();
+                    if (characterName && !isMmdLoadSuperseded(true)) {
+                        mmdSnapshot = await fetchMmdSettings(characterName);
                     }
-                    const savedMmdSettings = localStorage.getItem('mmdSettings');
-                    if (savedMmdSettings) {
-                        const s = JSON.parse(savedMmdSettings);
-                        if (s.physics?.enabled != null) {
-                            window.mmdManager.enablePhysics = !!s.physics.enabled;
+                    if (isMmdLoadSuperseded(true) || !mmdSnapshot) {
+                        abortSupersededMmdLoad();
+                        return false;
+                    }
+                    window.mmdManager.enablePhysics = mmdSnapshot.settings.physics?.enabled ?? true;
+                } else {
+                    try {
+                        const settings = JSON.parse(localStorage.getItem('mmdSettings') || 'null');
+                        if (settings?.physics?.enabled != null) {
+                            window.mmdManager.enablePhysics = !!settings.physics.enabled;
                         }
-                    }
-                } catch (e) { /* ignore */ }
+                    } catch (e) { /* ignore */ }
+                }
                 if (window.MMDLoadingOverlay) {
                     window.MMDLoadingOverlay.update(loadingSessionId, { stage: 'model' });
                 }
@@ -5344,9 +5357,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     console.warn('[MMD] 播放 wait03 待机动作失败:', e);
                 }
 
-                const restoring = isSuppressedModelManagerChangeEvent(e);
                 const settings = await loadCharacterLighting({
-                    restore: restoring, isMmdSuperseded: () => isMmdLoadSuperseded(true)
+                    restore: restoring, mmdSnapshot, isMmdSuperseded: () => isMmdLoadSuperseded(true)
                 });
                 if (isMmdLoadSuperseded(true)) {
                     abortSupersededMmdLoad();
@@ -5916,8 +5928,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 (charData._reserved?.character_uid || charData.character_uid) !== linkedUid) return false;
             const restoringMmd = options.restore && !!options.isMmdSuperseded;
             if (restoringMmd) {
-                // Only a fresh response for this card can release the link-save guard.
-                const restored = await loadMmdSettingsFromServer({ restoreFor: characterName, isSuperseded });
+                // Apply the same target settings that initialized this model's physics.
+                const restored = await loadMmdSettingsFromServer({
+                    restoreFor: characterName, isSuperseded, mmdSnapshot: options.mmdSnapshot
+                });
                 if (!restored || isSuperseded()) return false;
             } else if (options.restore) {
                 // Missing or partial settings must not inherit the prior character's sliders.

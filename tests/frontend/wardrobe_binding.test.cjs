@@ -472,7 +472,7 @@ for (const replaced of [false,true]) {
 async function stageCollectionLink(extra = [], serverOnly = false) {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/wardrobe.js'), 'utf8');
     const group = {name:'skin',keys:['skin','alternate']};
-    const prior = serverOnly ? null : JSON.stringify([{name:'B', card:'B', keys:['original']}, {name:'custom', keys:['skin']}, ...extra]);
+    const prior = serverOnly ? (extra.length ? JSON.stringify(extra) : null) : JSON.stringify([{name:'B', card:'B', keys:['original']}, {name:'custom', keys:['skin']}, ...extra]);
     const data = new Map([['A',JSON.stringify([group])],['B',prior]]);
     const ctx = {console:{warn(){}}, target:'A', switching:false, panel:{}, family:()=> 'live2d', groups:[group], roster:{B:{}},
         modelKey:option=>option.key, addMode:'', selected:'skin', currentChoice:()=>({key:ctx.selected, group:ctx.activeGroup}),
@@ -638,6 +638,43 @@ test('destination overwritten after publication leaves the source available for 
     assert.equal(data.get('A'),'[]');
 });
 
+test('losing the destination during source cleanup restores the exact source and reports a conflict', async () => {
+    const {ctx, data, group} = await stageCollectionLink();
+    const other = {name:'other',keys:['unchanged']};
+    const before = JSON.stringify([group,other]);
+    data.set('A',before);
+    // First detect an unrelated source edit, then retry with its updated snapshot.
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    const write = ctx.localStorage.setItem;
+    ctx.localStorage.setItem = (key,value) => {
+        if (key === 'A') write('B','[]');
+        write(key,value);
+    };
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(data.get('A'),before);
+    assert.equal(data.get('B'),'[]');
+    ctx.localStorage.setItem = write;
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.deepEqual(JSON.parse(data.get('A')),[other]);
+    assert.deepEqual(JSON.parse(data.get('B'))[0].keys,group.keys);
+});
+
+test('a cleanup conflict does not roll back a newer source edit', async () => {
+    const {ctx, data, group} = await stageCollectionLink();
+    const newer = JSON.stringify([group,{name:'new',keys:['new']}]);
+    const write = ctx.localStorage.setItem;
+    ctx.localStorage.setItem = (key,value) => {
+        write(key,value);
+        if (key === 'A') {
+            write('B','[]');
+            write('A',newer);
+        }
+    };
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(data.get('A'),newer);
+    assert.equal(data.get('B'),'[]');
+});
+
 test('choosing an original destination skin keeps separate edits without transferring the source', async () => {
     const { ctx, data, group } = await stageCollectionLink();
     ctx.commitChoice({key:'added'}, {owner:'B',family:'live2d',mode:'skin',group:ctx.ownedGroup()});
@@ -652,11 +689,11 @@ test('choosing an original destination skin keeps separate edits without transfe
 });
 
 test('a server-only original skin can save separate edits without reviving removed or reassigned skins', async () => {
-    for (const mode of ['first','deleted','reassigned']) {
+    for (const mode of ['first','deleted','serverOnlyDeleted','reassigned']) {
         const {ctx, data, group} = await stageCollectionLink([],mode !== 'deleted');
         ctx.commitChoice({key:'added'}, {owner:'B',family:'live2d',mode:'skin',group:ctx.ownedGroup()});
         ctx.selected = 'original';
-        if (mode === 'deleted') data.set('B','[]');
+        if (mode === 'deleted' || mode === 'serverOnlyDeleted') data.set('B','[]');
         if (mode === 'reassigned') data.set('B',JSON.stringify([{name:'other',keys:['original']}]));
         const prior = data.get('B');
         assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),mode === 'first');
@@ -665,6 +702,18 @@ test('a server-only original skin can save separate edits without reviving remov
             assert.deepEqual(JSON.parse(data.get('B')), [{name:'B',card:'B',keys:['original','added'],last:'original'}]);
         } else assert.equal(data.get('B'),prior);
     }
+});
+
+test('a server-only skin can initialize an unchanged partition alongside existing collections', async () => {
+    const other = {name:'other',keys:['kept']};
+    const {ctx, data, group} = await stageCollectionLink([other],true);
+    ctx.commitChoice({key:'added'}, {owner:'B',family:'live2d',mode:'skin',group:ctx.ownedGroup()});
+    ctx.selected = 'original';
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.deepEqual(JSON.parse(data.get('A')),[group]);
+    assert.deepEqual(JSON.parse(data.get('B')),[
+        {name:'B',card:'B',keys:['original','added'],last:'original'},other
+    ]);
 });
 
 test('preflight rejects source changes and retry preserves unrelated source edits', async () => {
@@ -776,6 +825,45 @@ test('MMD restore fetches the target after an older request and refuses failed o
     assert.equal(urls.at(-1),'/api/characters/catgirl/B/mmd_settings');
     failed = false;
     assert.equal(await reload(),target);
+});
+
+test('MMD restores target physics before loading and verifies the engine before releasing the link', async () => {
+    const {createModelManagerLightingMmdControls} = require('../../static/js/model_manager/lighting-mmd-controls.js');
+    const {ctx, target} = vrmReloadFixture();
+    const calls = [];
+    let enabled = true;
+    const manager = {
+        enablePhysics:false,
+        applySettings(s){this.enablePhysics=s.physics.enabled;},
+        loadModel() {this.currentModel = {physics:this.enablePhysics ? {} : null}; return this.currentModel;}
+    };
+    const storage = {getItem:()=>JSON.stringify({physics:{enabled:false}}),setItem(){}};
+    const controls = createModelManagerLightingMmdControls({
+        window:{mmdManager:manager},document:{getElementById:()=>null},localStorage:storage,setTimeout(){},
+        requestHelper:{async fetchJson(url){
+            calls.push(url);
+            return {success:true,settings:{physics:{enabled},lighting:{},rendering:{}}};
+        }}
+    });
+    Object.assign(ctx,{...controls,localStorage:storage,modelPath:'B.pmx',loadingSessionId:1,
+        _mmdSettingsLoadPromise:null,isMmdLoadSuperseded:()=>false,loadMmdIdleAnimationOptions:async()=>true});
+    ctx.window.mmdManager = manager;
+    ctx.RequestHelper.fetchJson = async()=>({猫娘:{B:target}});
+    const load = ()=>vm.runInContext('(async()=>{' +
+        section('// 预置物理开关','const loadedModel = await window.mmdManager.loadModel') +
+        'window.mmdManager.loadModel(); return mmdSnapshot;})()',ctx);
+    const restore = mmdSnapshot=>ctx.loadCharacterLighting({restore:true,isMmdSuperseded:()=>false,mmdSnapshot});
+    const snapshot = await load();
+    assert.ok(manager.currentModel.physics);
+    assert.equal(await restore(snapshot),target);
+    assert.deepEqual(calls,['/api/characters/catgirl/B/mmd_settings']);
+    manager.currentModel.physics = null;
+    assert.equal(await restore(snapshot),false);
+    enabled = false;
+    const disabled = await load();
+    assert.equal(manager.enablePhysics,false);
+    assert.equal(await restore(disabled),target);
+    assert.equal(await restore({...disabled,characterName:'A'}),false);
 });
 
 test('failed idle catalogs block VRM and MMD restore while successful empty lists are valid', async () => {
