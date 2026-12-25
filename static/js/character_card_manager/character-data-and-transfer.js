@@ -807,11 +807,21 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
             } else {
                 const errData = await tmpResp.json().catch(() => ({}));
                 const reason = characterApiErrorMessage(errData, errData.error || '');
-                showMessage((window.t ? window.t('character.tempSaveFailed', { error: reason }) : '临时保存失败: ' + reason), 'error');
+                const message = window.t ? window.t('character.tempSaveFailed', { error: reason }) : '临时保存失败: ' + reason;
+                if (typeof showAlert === 'function') {
+                    await showAlert(message);
+                } else {
+                    await showAlertDialog(message, { type: 'error' });
+                }
                 return;
             }
         } catch (e) {
-            showMessage((window.t ? window.t('character.tempSaveFailed', { error: e.message }) : '临时保存失败: ' + e.message), 'error');
+            const message = window.t ? window.t('character.tempSaveFailed', { error: e.message }) : '临时保存失败: ' + e.message;
+            if (typeof showAlert === 'function') {
+                await showAlert(message);
+            } else {
+                await showAlertDialog(message, { type: 'error' });
+            }
             return;
         } finally {
             form._creatingTemporary = false;

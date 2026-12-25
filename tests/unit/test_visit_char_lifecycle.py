@@ -41,6 +41,7 @@ from tests.unit.visit_memory_test_helpers import (
     OWN_B,
     PEER_X,
     PEER_Y,
+    TAG_X,
     TAG_Y,
     FakeMemoryServer,
     ln,
@@ -248,6 +249,98 @@ async def test_an_unresolvable_earlier_marker_of_another_character_steps_aside(t
     data = _peers(tmp_path)
     assert data["pending_rename"] == marker
     assert data["pending_rename_queue"] == [stale]
+
+
+async def test_a_parked_ambiguous_marker_still_protects_its_names(tmp_path):
+    roster = await seed_roster(tmp_path, own_char="A")
+    # Y's A -> A2 can never settle: another character X now owns A while Y's records remain under A.
+    stale = {"old": "A", "new": "A2", "uid": CHAR_UID_B}
+    await set_roster_marker(tmp_path, "pending_rename", stale)
+    uid_of = {"A": CHAR_UID_A, "A2": CHAR_UID_B, "B": "e" * 32}
+    unrelated = await lc.begin_rename(tmp_path, "B", "B2", "e" * 32, names=set(uid_of), uid_of=uid_of)
+    assert unrelated == {"old": "B", "new": "B2", "uid": "e" * 32}
+    assert _peers(tmp_path)["pending_rename_queue"] == [stale]
+    assert await lc.settle_rename(
+        tmp_path, unrelated, _loader({"A", "A2", "B2"}, {"A": CHAR_UID_A, "A2": CHAR_UID_B, "B2": "e" * 32}))
+    assert "pending_rename" not in _peers(tmp_path)
+    # Parking the marker must not let A's holder rename it away with Y's unmigrated records.
+    with pytest.raises(lc.RenamePendingElsewhere) as caught:
+        await lc.begin_rename(tmp_path, "A", "A3", CHAR_UID_A,
+                               names={"A", "A2", "A3", "B2"},
+                               uid_of={"A": CHAR_UID_A, "A2": CHAR_UID_B, "A3": "f" * 32, "B2": "e" * 32})
+    assert caught.value.ambiguous == frozenset({"A", "A2"})
+    assert await roster.get_char_entry(PEER_X, "A") is not None
+    data = _peers(tmp_path)
+    assert data["pending_rename"] == stale and "pending_rename_queue" not in data
+
+
+async def test_a_queued_marker_waiting_behind_another_still_protects_its_names(tmp_path):
+    await seed_roster(tmp_path, own_char="A")
+    # A -> B is permanently ambiguous; B -> C waits behind it sharing B, so it is not in pending_markers itself.
+    slot = {"old": "A", "new": "B", "uid": CHAR_UID_A}
+    queued = {"old": "B", "new": "C", "uid": CHAR_UID_B}
+    await set_roster_marker(tmp_path, "pending_rename", slot)
+    await add_roster_marker_item(tmp_path, "pending_rename_queue", queued)
+    uid_of = {"A": "e" * 32, "B": CHAR_UID_A, "C": "f" * 32, "Z": CHAR_UID_B}
+    with pytest.raises(lc.RenamePendingElsewhere):
+        await lc.begin_rename(tmp_path, "C", "D", "f" * 32, names=set(uid_of), uid_of=uid_of)
+    data = _peers(tmp_path)
+    assert data["pending_rename"] == slot
+    assert data["pending_rename_queue"] == [queued]
+
+
+async def test_parking_a_marker_preserves_order_with_dependent_queued_renames(tmp_path):
+    roster = await seed_roster(tmp_path, peer_uid=PEER_X, tag=TAG_X, own_char="A")
+    await seed_roster(tmp_path, peer_uid=PEER_Y, tag=TAG_Y, own_char="B")
+    # B -> C handed B over to A's new name; migration waits for the deleted old C to finish retiring.
+    stuck = {"old": "B", "new": "C", "uid": CHAR_UID_B, "handed_over": ["B"]}
+    queued = {"old": "A", "new": "B", "uid": CHAR_UID_A}
+    retire = lc.retire_item("C", "f" * 32)
+    await set_roster_marker(tmp_path, "pending_rename", stuck)
+    await add_roster_marker_item(tmp_path, "pending_rename_queue", queued)
+    await add_roster_marker_item(tmp_path, "pending_retire", retire)
+    uid_of = {"B": CHAR_UID_A, "C": CHAR_UID_B, "E": "e" * 32}
+    marker = await lc.begin_rename(tmp_path, "E", "F", "e" * 32, names=set(uid_of), uid_of=uid_of)
+    data = _peers(tmp_path)
+    assert data["pending_rename"] == marker
+    # The parked marker stays ahead of the dependent queued rename instead of reversing their order.
+    assert data["pending_rename_queue"] == [stuck, queued]
+    assert await lc.settle_rename(tmp_path, marker, _loader({"B", "C", "F"}, {"B": CHAR_UID_A, "C": CHAR_UID_B, "F": "e" * 32}))
+    assert await lc.reconcile_renames(tmp_path, {"B", "C"}, {"B": CHAR_UID_A, "C": CHAR_UID_B}) == frozenset({"B", "C"})
+    data = _peers(tmp_path)
+    assert data["pending_rename"] == stuck and data["pending_rename_queue"] == [queued]
+    assert await roster.get_char_entry(PEER_X, "A") is not None
+    assert await roster.get_char_entry(PEER_Y, "B") is not None
+    assert await roster.get_char_entry(PEER_X, "B") is None
+    assert await roster.get_char_entry(PEER_Y, "C") is None
+    # Once C's retirement completes, B's records move to C and A's move to B, rather than both landing under C.
+    await remove_roster_marker_item(tmp_path, "pending_retire", retire)
+    assert await lc.reconcile_renames(tmp_path, {"B", "C"}, {"B": CHAR_UID_A, "C": CHAR_UID_B}) == frozenset()
+    assert await roster.get_char_entry(PEER_X, "A") is None
+    assert await roster.get_char_entry(PEER_X, "B") is not None
+    assert await roster.get_char_entry(PEER_Y, "B") is None
+    assert await roster.get_char_entry(PEER_Y, "C") is not None
+
+
+async def test_an_unrelated_rename_ignores_a_failing_queued_marker(tmp_path, monkeypatch):
+    await seed_roster(tmp_path, own_char="S")
+    await set_roster_marker(tmp_path, "pending_rename", {"old": "S", "new": "S2", "uid": CHAR_UID_A})
+    queued = {"old": "P", "new": "Q", "uid": CHAR_UID_B}
+    await add_roster_marker_item(tmp_path, "pending_rename_queue", queued)
+    original = PeerRoster.rename_char
+
+    async def failing(self, old, new):
+        if old == "P":
+            raise OSError("roster locked")
+        return await original(self, old, new)
+
+    monkeypatch.setattr(PeerRoster, "rename_char", failing)
+    uid_of = {"S2": CHAR_UID_A, "Q": CHAR_UID_B, "E": "e" * 32}
+    marker = await lc.begin_rename(tmp_path, "E", "F", "e" * 32, names=set(uid_of), uid_of=uid_of)
+    assert marker == {"old": "E", "new": "F", "uid": "e" * 32}
+    data = _peers(tmp_path)
+    assert data["pending_rename"] == marker
+    assert data["pending_rename_queue"] == [queued]
 
 
 async def test_renaming_a_character_in_a_permanently_ambiguous_marker_reports_its_names(tmp_path):

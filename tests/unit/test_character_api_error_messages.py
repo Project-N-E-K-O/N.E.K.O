@@ -75,7 +75,7 @@ process.stdout.write(JSON.stringify({{ ambiguous, busyByCode, calls, fallback, e
 @pytest.mark.parametrize(
     "relative, markers",
     [
-        ("card-form-and-actions.js", ["characterApiErrorMessage(result", "characterApiErrorMessage(errorJson"]),
+        ("card-form-and-actions.js", ["characterApiErrorMessage(result", "characterApiErrorMessage(errorJson", "characterApiErrorMessage(data"]),
         ("character-data-and-transfer.js", [
             "characterApiErrorMessage(errData", "characterApiErrorMessage(errorData", "characterApiErrorMessage(created",
         ]),

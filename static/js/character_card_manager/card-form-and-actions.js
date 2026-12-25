@@ -4021,7 +4021,7 @@ async function confirmCatgirlDeletion(name, expected, options = {}) {
                 const data = await resp.json();
                 serverMsg = data?.error_code === 'character_delete_target_changed'
                     ? catgirlDeleteTargetChangedMessage()
-                    : data?.error || data?.message || '';
+                    : characterApiErrorMessage(data, '');
             } catch (_) { /* 响应不是 JSON 就退回到默认文案 */ }
             const msg = serverMsg || (window.t ? window.t('character.deleteError') : '删除猫娘时发生错误');
             showMessage(msg, 'error', 6000);

@@ -1650,11 +1650,19 @@ async def test_card_import_of_a_name_in_a_permanently_ambiguous_marker_reports_b
     assert "Gone" not in cm.load_characters()["猫娘"]
 
 
-async def test_workshop_sync_skips_a_permanently_ambiguous_name_and_logs_once(env, tmp_path, caplog):
+async def test_workshop_sync_skips_a_permanently_ambiguous_name_and_logs_once(env, tmp_path, caplog, monkeypatch):
     from tests.unit.test_character_memory_regression import reload_module
 
     cm, _path, _config_dir = env
     await _ambiguous_free_name(env)
+
+    async def counted(config_manager, name, *_args, **_kwargs):
+        calls.append(name)
+        return await real_block_reason(config_manager, name)
+
+    calls: list[str] = []
+    real_block_reason = character_hooks.name_block_reason
+    monkeypatch.setattr(character_hooks, "name_block_reason", counted)
     _init_router_state(cm)
     sync_cards = reload_module("main_routers.workshop_router.sync_cards")
     items = []
@@ -1670,6 +1678,7 @@ async def test_workshop_sync_skips_a_permanently_ambiguous_name_and_logs_once(en
         result = await sync_cards.sync_workshop_character_cards()
     assert result["added"] == 0 and result["skipped"] == 2
     assert "Gone" not in cm.load_characters()["猫娘"]
+    assert calls == ["Gone"]
     messages = [record.getMessage() for record in caplog.records if "同名角色间有无法自动整理的改名" in record.getMessage()]
     assert len(messages) == 1
     assert "Gone" in messages[0] and "Other" in messages[0] and "删除其中一个角色" in messages[0]

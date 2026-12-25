@@ -622,6 +622,9 @@ async def sync_workshop_character_cards(
                                         )
                                 skipped_count += 1
                                 continue
+                            if chara_name in ambiguous_visit_names:
+                                skipped_count += 1
+                                continue
                             from main_routers.visit_router import character_hooks as visit_hooks
 
                             visit_block = await visit_hooks.name_block_reason(config_mgr, chara_name)
