@@ -6949,10 +6949,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 settingsSnapshot: captureSettingsSnapshot()
             }) && isCurrentPreview();
             if (bindingOnly) {
-                const success = modelStatus === 'ok';
-                const message = success ? t('wardrobe.saved', '已保存') : modelMessage || t('live2d.saveFailedGeneral', '保存失败!');
-                showStatus(message, 2000);
-                showModelManagerToast(message, 2600, success ? 'success' : 'error');
+                if (modelStatus !== 'ok') {
+                    const message = modelMessage || t('live2d.saveFailedGeneral', '保存失败!');
+                    showStatus(message, 2000);
+                    showModelManagerToast(message, 2600, 'error');
+                }
             } else if (savingModelType === 'pngtuber') {
                 // PNGTuber stores its lightweight model config and transform together.
                 // Keep the user-facing success text aligned with Live2D's save button.
@@ -7039,7 +7040,19 @@ document.addEventListener('DOMContentLoaded', async () => {
             );
             if (modelSavedAtLeastPartially && saveContextStillCurrent) {
                 if (bindingOnly && modelFullySaved) {
-                    window.commitWardrobeTransfer?.(saveContext.characterName, linkedUid);
+                    if (window.commitWardrobeTransfer?.(saveContext.characterName, linkedUid) === false) {
+                        window.hasUnsavedChanges = true;
+                        window._savedModelSnapshot = null;
+                        if (shouldOfferCardFace) markModelChangedForCardFacePrompt();
+                        const warning = [t('wardrobe.skins', '皮肤切换'), t('wardrobe.unsaved', '未保存'),
+                            t('common.retry', '重试')].join(' · ');
+                        showStatus(warning, 4000);
+                        showModelManagerToast(warning, 4000, 'warning');
+                        return;
+                    }
+                    const message = t('wardrobe.saved', '已保存');
+                    showStatus(message, 2000);
+                    showModelManagerToast(message, 2600, 'success');
                 }
                 await window.refreshWardrobeBindings?.();
                 if (bindingOnly && modelFullySaved) {

@@ -43,7 +43,8 @@ async function verifyCloudsaveRestore(name, ticket) {
                     continue;
                 }
                 const item = detail?.item;
-                if (item?.relation_state === 'matched') break;
+                // The final refresh below already covers the last attempt.
+                if (item?.relation_state === 'matched' || delay === delays.at(-1)) break;
                 // Normalization can change the local fingerprint without an exact
                 // match. Refresh on change but keep checking for a final match.
                 if (item && (sawPendingApply ||

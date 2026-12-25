@@ -195,7 +195,7 @@
         skinOptions = [];
         forms.replaceChildren();
     }
-    function writeGroups(snapshot, entries) {
+    function writeGroups(snapshot, entries, deferMigration = false) {
         if (!snapshot || localStorage.getItem(snapshot.key) !== snapshot.raw ||
             (snapshot.migration && localStorage.getItem(snapshot.migration.key) !== snapshot.migration.raw)) {
             throw new Error('Wardrobe changed in another window');
@@ -203,10 +203,13 @@
         const raw = JSON.stringify(entries);
         localStorage.setItem(snapshot.key, raw);
         snapshot.raw = raw;
-        if (snapshot.migration) {
-            localStorage.removeItem(snapshot.migration.key);
-            snapshot.migration = null;
-        }
+        if (!deferMigration) finishMigration(snapshot);
+    }
+    function finishMigration(snapshot) {
+        const legacy = snapshot.migration;
+        if (!legacy) return;
+        if (localStorage.getItem(legacy.key) === legacy.raw) localStorage.removeItem(legacy.key);
+        snapshot.migration = null;
     }
     function groupWriteFailed(error) {
         console.warn('Cannot store wardrobe', error);
@@ -819,7 +822,6 @@
     // the destination has been written with its original storage revision.
     window.commitWardrobeTransfer = (name, uid) => {
         const transfer = pendingTransfer;
-        pendingTransfer = null;
         if (!transfer || transfer.destination !== groupSnapshot) return;
         // The saved skin may differ from the initial preview, but it must
         // belong to this transfer, not an existing skin of the destination.
@@ -828,20 +830,68 @@
         if (transfer.name !== name || transfer.uid !== uid || transfer.type !== family()
             || groupSnapshot.key !== groupKey(name) || !owned || choice?.group !== owned
             || !transfer.keys.includes(choice.key)) {
+            pendingTransfer = null;
             loadGroups();
             return;
         }
         try {
-            owned.last = choice.key;
-            writeGroups(groupSnapshot, groups);
-            if (transfer.source && transfer.keys.every(key => owned.keys.includes(key))) {
-                writeGroups(transfer.source, transfer.remaining);
+            if (!transfer.keys.every(key => owned.keys.includes(key))) throw new Error('Incomplete transfer');
+            const source = transfer.source;
+            if (source && localStorage.getItem(source.key) !== source.raw) {
+                // On explicit retry, remove only the exact unmodified group.
+                if (!transfer.retry || groupKey(source.owner) !== source.key) throw new Error('Source wardrobe changed');
+                const latest = readGroups(source.owner, true);
+                const remaining = latest.entries.filter(g => JSON.stringify(g) !== source.group);
+                if (latest.raw === null || remaining.length !== latest.entries.length - 1) {
+                    throw new Error('Source collection changed');
+                }
+                transfer.remaining = remaining;
+                source.raw = latest.raw;
             }
+            // Keep the staged preview intact on failure. On retry merge only
+            // explicitly transferred skins into the latest destination.
+            const dest = transfer.retry ? readGroups(name, true) : groupSnapshot;
+            const entries = transfer.retry ? stageSkins(dest.entries, name, transfer.keys, choice.key) : groups;
+            owned.last = choice.key;
+            const before = dest.raw;
+            writeGroups(dest, entries, true);
+            try {
+                if (source) writeGroups(source, transfer.remaining);
+            } catch (error) {
+                // Never undo another window's intervening destination edit.
+                if (localStorage.getItem(dest.key) === dest.raw) {
+                    if (before === null) localStorage.removeItem(dest.key);
+                    else localStorage.setItem(dest.key, before);
+                    dest.raw = before;
+                }
+                throw error;
+            }
+            pendingTransfer = null;
+            if (dest !== groupSnapshot) {
+                dest.entries = entries;
+                loadGroups(dest);
+                activeGroup = ownedGroup();
+            }
+            // Both partitions are committed. Legacy cleanup is best-effort.
+            try { finishMigration(dest); }
+            catch (error) { console.warn('Cannot remove legacy wardrobe', error); }
+            return true;
         } catch (error) {
-            // Concurrent edits win. Keeping both copies is safer than losing a group.
-            groupWriteFailed(error);
+            console.warn('Cannot commit wardrobe transfer', error);
+            transfer.retry = true;
+            return false;
         }
     };
+
+    function stageSkins(entries, name, keys, selected) {
+        let owned = entries.find(group => group.card === name);
+        if (!owned) {
+            owned = {name, card:name, keys:[]};
+            entries.unshift(owned);
+        }
+        owned.last = selected;
+        return mergeInto(entries, owned, keys);
+    }
 
     async function linkCard(name, choice) {
         if (switching || window.wardrobeSaving?.() || !Object.hasOwn(roster, name)
@@ -858,20 +908,13 @@
             const destination = name === target
                 ? { ...source, entries: groups.map(group => ({ ...group, keys: [...group.keys] })) }
                 : readGroups(name, true);
-            const entries = destination.entries;
-            let owned = entries.find(group => group.card === name);
-            if (!owned) {
-                owned = {name, card:name, keys:[]};
-                entries.unshift(owned);
-            }
-            owned.last = choice.key;
-            destination.entries = mergeInto(entries, owned, keys);
+            destination.entries = stageSkins(destination.entries, name, keys, choice.key);
             if (!await window.previewWardrobeCharacter(name, true, uid || null)) return;
             pendingTransfer = {
                 name, uid: uid || null, type: choice.type, keys, destination,
                 // A second link must never flush the first link's unconfirmed preview.
                 source: name !== target && !choice.group.card && pendingTransfer?.destination !== source
-                    ? { key: source.key, raw: source.raw } : null,
+                    ? { key: source.key, raw: source.raw, owner: target, group: JSON.stringify(choice.group) } : null,
                 remaining: groups.filter(group => group !== choice.group)
             };
             target = name;

@@ -305,6 +305,69 @@ test('card list rechecks a slow restore after the cloud iframe closes and dedupl
     assert.equal(reads.length, 3);
 });
 
+test('fingerprint change on the last restore check schedules only one final refresh', async () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../static/js/character_card_manager/sync-and-legacy-memory.js'), 'utf8');
+    const timers = [], cards = [];
+    let reads = 0;
+    const ctx = {console, AbortSignal, setTimeout:fn=>timers.push(fn), hasUnsavedNewCatgirlDraft:()=>false,
+        fetch:async () => ({ok:true, json:async () => ({item:{relation_state:'diverged',
+            local_fingerprint: ++reads === 8 ? 'new' : 'old'}})}),
+        loadCharacterCards:async () => cards.push(reads)
+    };
+    vm.runInNewContext(src.slice(0,src.indexOf('(function initCloudsaveSync()')),ctx);
+    ctx.handleCloudsaveCharacterSync({type:'cloudsave_character_changed', action:'download',
+        character_name:'A', verifyRestore:true, previousFingerprint:'old'});
+    for (let i=0; i<8; i++) {
+        timers.shift()();
+        await new Promise(resolve=>setImmediate(resolve));
+    }
+    assert.deepEqual(cards, [0,8]);
+});
+
+for (const slow of ['roles','list','current_catgirl','card-faces','card-metas']) {
+    test('outdated card refresh cannot publish late ' + slow + ' data', async () => {
+        const src = fs.readFileSync(path.join(__dirname, '../../static/js/character_card_manager/character-data-and-transfer.js'), 'utf8');
+        const noop = () => {};
+        const renders = [];
+        let release, version = 'old';
+        const read = async (stage, result) => {
+            if (stage === slow && version === 'old') await new Promise(resolve => { release = resolve; });
+            return result;
+        };
+        const ctx = vm.createContext({
+            console, window:{addEventListener:noop, setTimeout:noop},
+            document:{readyState:'loading', addEventListener:noop, getElementById:()=>null},
+            scanModels:noop, loadMasterProfile:noop, renderHiddenCatgirls:noop,
+            loadCharacterData:() => read('roles', {猫娘:{A:{description:version}}}),
+            fetch:async url => {
+                const stage = url.split('/').pop();
+                const result = {
+                    list:{success:true, character_cards:[{name:'import', description:version}]},
+                    current_catgirl:{current_catgirl:version},
+                    'card-faces':{success:true, names:[version]},
+                    'card-metas':{success:true, metas:{A:version}}
+                }[stage];
+                return {ok:true, json:()=>read(stage, result)};
+            },
+            renderCharaCardsView:()=>renders.push(ctx.window.characterCards.length)
+        });
+        vm.runInContext(src,ctx);
+        const stale = ctx.loadCharacterCards();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(typeof release, 'function');
+        version = 'new';
+        await ctx.loadCharacterCards();
+        release();
+        await stale;
+        assert.deepEqual(Array.from(ctx.window.characterCards, c=>c.description), ['new','new']);
+        assert.equal(vm.runInContext('globalCharacterCards === window.characterCards',ctx), true);
+        assert.equal(ctx.window._workshopCurrentCatgirl, 'new');
+        assert.deepEqual([...ctx.window._cardFaceNames], ['new']);
+        assert.equal(ctx.window._cardMetas.A, 'new');
+        assert.deepEqual(renders, [2]);
+    });
+}
+
 test('a temporary match cannot hide a rollback and closing a draft flushes the deferred refresh once', async () => {
     const dir = path.join(__dirname, '../../static/js/character_card_manager');
     const src = fs.readFileSync(path.join(dir, 'sync-and-legacy-memory.js'), 'utf8');
@@ -374,10 +437,10 @@ async function stageCollectionLink() {
     const group = {name:'skin',keys:['skin','alternate']};
     const prior = JSON.stringify([{name:'B', card:'B', keys:['original']}, {name:'custom', keys:['skin']}]);
     const data = new Map([['A',JSON.stringify([group])],['B',prior]]);
-    const ctx = {target:'A', switching:false, panel:{}, family:()=> 'live2d', groups:[group], roster:{B:{}},
+    const ctx = {console:{warn(){}}, target:'A', switching:false, panel:{}, family:()=> 'live2d', groups:[group], roster:{B:{}},
         modelKey:option=>option.key, addMode:'', selected:'skin', currentChoice:()=>({key:ctx.selected, group:ctx.activeGroup}),
         groupKey:name=>name, cardUid:()=> 'uid-b',
-        groupSnapshot:{key:'A', raw:data.get('A')}, localStorage:{getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)},
+        groupSnapshot:{key:'A', raw:data.get('A')}, localStorage:{getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)},
         window:{previewWardrobeCharacter:async()=>true}, groupWriteFailed:e=>{throw e;},
         readGroups:key=>({key, raw:data.get(key), entries:JSON.parse(data.get(key) || '[]')}),
         loadGroups(snapshot = ctx.readGroups(ctx.target)){ ctx.groupSnapshot = snapshot; ctx.groups = snapshot.entries; },
@@ -420,6 +483,49 @@ test('an explicitly added skin is saved with the pending collection after confir
     assert.equal(data.get('A'), '[]');
 });
 
+test('a destination conflict keeps added skins for retry without overwriting unrelated edits', async () => {
+    const { ctx, data, group } = await stageCollectionLink();
+    ctx.selected = 'added';
+    ctx.commitChoice({key:'added'}, {owner:'B', family:'live2d', mode:'skin', group:ctx.ownedGroup()});
+    const other = JSON.stringify([{name:'B',card:'B',keys:['original','other']}]);
+    data.set('B',other);
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(data.get('B'),other);
+    assert.deepEqual(JSON.parse(data.get('A')), [group]);
+    assert.ok(ctx.ownedGroup().keys.includes('added'));
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    const [saved] = JSON.parse(data.get('B'));
+    assert.deepEqual(saved.keys, ['original','other','skin','alternate','added']);
+    assert.equal(saved.last,'added');
+    assert.equal(data.get('A'),'[]');
+});
+
+test('preflight rejects source changes and retry preserves unrelated source edits', async () => {
+    const { ctx, data, group, prior } = await stageCollectionLink();
+    const other = {name:'unrelated',keys:['other']};
+    data.set('A',JSON.stringify([group,other]));
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+    assert.equal(data.get('B'),prior);
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.deepEqual(JSON.parse(data.get('A')), [other]);
+});
+
+for (const intervening of [false,true]) {
+    test('failed source write rolls back only its own destination write, concurrent edit=' + intervening, async () => {
+        const { ctx, data, group, prior } = await stageCollectionLink();
+        ctx.localStorage.setItem = (key,value) => {
+            if (key === 'A') {
+                if (intervening) data.set('B','[]');
+                throw new Error('write failed');
+            }
+            data.set(key,value);
+        };
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),false);
+        assert.deepEqual(JSON.parse(data.get('A')), [group]);
+        assert.equal(data.get('B'),intervening ? '[]' : prior);
+    });
+}
+
 test('saving a pre-existing destination skin does not consume an unrelated source collection', async () => {
     const { ctx, data, prior, group } = await stageCollectionLink();
     ctx.selected = 'original';
@@ -436,7 +542,7 @@ test('transfer preserves the source until a confirmed matching link and successf
     Object.assign(ctx, {modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
         linkedTarget:'B',linkedUid:'uid-b',saveContext:{characterName:'B',modelKey:'catalog'}, isCurrentPreview:()=>true,
         modelSaveResult:{details:{workshopEntry:'entry'}}, shouldOfferCardFace:true,markModelChangedForCardFacePrompt(){},
-        showStatus(){}, t:key=>key, captureSettingsSnapshot:()=>({}), currentModelInfo:{path:'entry'}});
+        showStatus(){}, showModelManagerToast(){}, t:key=>key, captureSettingsSnapshot:()=>({}), currentModelInfo:{path:'entry'}});
     const code = section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
     const reload = async success => {
         ctx.loadCurrentCharacterModel = async () => success;
@@ -447,6 +553,12 @@ test('transfer preserves the source until a confirmed matching link and successf
     assert.equal(data.get('B'),prior);
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
     ctx.modelSavedAtLeastPartially = true;
+    data.set('B', '[]');
+    await reload(true);
+    assert.equal(ctx.linkedUid,'uid-b');
+    assert.equal(ctx.window.hasUnsavedChanges,true);
+    assert.equal(data.get('B'),'[]');
+    data.set('B',prior);
     await reload(false);
     assert.equal(JSON.parse(data.get('B'))[0].card, 'B');
     assert.equal(data.get('A'), '[]');
