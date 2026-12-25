@@ -88,7 +88,7 @@ def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
         "(SELECT s.name FROM commissions p JOIN sessions s ON s.id = p.session_id WHERE p.id = c.parent_id) AS filed_by, "
         "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = c.id) AS own, "
         "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions k JOIN events e ON e.commission_id = k.id "
-        " WHERE k.parent_id = c.id AND e.type = 'status') AS children "
+        " WHERE k.parent_id = c.id AND e.type IN ('status', 'taken_back')) AS children "
         "FROM commissions c WHERE c.session_id = ? ORDER BY c.created_at, c.rowid",
         (session_id,),
     ).fetchall()
@@ -151,11 +151,12 @@ def _children(conn: sqlite3.Connection, parent_ids: list[str], upto: int) -> dic
         some = parent_ids[start : start + 400]
         marks = ", ".join("?" for _ in some)
         # How each stood as of ``upto``: where its last change of status by then went, or where the
-        # first after it came from, or (none either side) as it stands.
+        # first after it came from, or (none either side) as it stands. (That it was taken up again and
+        # that taken back leaves no change of status: what is told of it is as new as that all the same.)
         for row in conn.execute(
             "SELECT k.id, k.session_id, k.runtime, s.name, s.preset, s.runtime AS opened_in, "
-            "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = k.id AND e.type = 'status' "
-            "AND e.rowid <= ?) AS rev, "
+            "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = k.id "
+            "AND e.type IN ('status', 'taken_back') AND e.rowid <= ?) AS rev, "
             "COALESCE("
             "(SELECT json_extract(e.payload, '$.to') FROM events e WHERE e.commission_id = k.id AND e.type = 'status' "
             "AND e.rowid <= ? ORDER BY e.rowid DESC LIMIT 1), "

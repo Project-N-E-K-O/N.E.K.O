@@ -22,6 +22,7 @@ work handed in the agency; and what the agency sends beside what it always did (
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 from pathlib import Path
 from typing import Any
@@ -1044,6 +1045,29 @@ async def test_what_happens_as_what_it_is_taken_up_again_for_is_taken_back(agenc
     assert heard.count(left) == 1 and (meanwhile == "not-written" or "try the other scales" not in heard)
     # Gone on with, and not told once more what it is.
     assert heard.count(f"Commission {cid}") == 1
+
+
+async def test_one_whose_sentence_is_taken_back_as_the_host_shuts_down_is_put_down_as_what_is_queued_then(agency, monkeypatch):
+    """There is more it was to go on with: it waits for the next host, as it would have, and the commission is not left queued."""
+    import sqlite3
+
+    client, host, _llm, sid, cid, gate, _before = await _taken_up_again(agency, monkeypatch, "try the other scales", "and the small ones")
+    first = next(entry for entry in await _briefs(client, sid) if entry["turn"] is None)
+    writes, shuts = host.ledger.take_back_going_on, []
+
+    async def writing(*args: Any) -> Any:
+        gate.set()
+        shuts.append(asyncio.ensure_future(host.shutdown()))
+        await wait_until(lambda: host.task_agents._closed, what="the host shutting down")
+        return await writes(*args)
+
+    monkeypatch.setattr(host.ledger, "take_back_going_on", writing)
+    assert await host.take_back(cid, int(first["id"].rpartition(":")[2]))
+    await shuts[0]
+    with contextlib.closing(sqlite3.connect(host.ledger.path)) as conn:
+        assert conn.execute("SELECT status, status_reason FROM commissions WHERE id = ?", (cid,)).fetchone() == ("failed", "the host was shut down")
+        waits = conn.execute("SELECT text FROM to_tell WHERE commission_id = ? AND state = 'waiting'", (cid,)).fetchall()
+    assert waits == [("and the small ones",)]
 
 
 async def test_a_commission_taken_back_before_it_began_is_stopped_and_gone_from_the_journal(agency, monkeypatch):

@@ -214,13 +214,15 @@ class SteeringMixin:
                 if going_on and not self._closed:
                     self._queue.insert(place, commission_id)
                     self.poke_queue()
-                elif not going_on and not self._comes_along(commission_id):
+                elif going_on:
+                    # What is in the queue as the host shuts down fails: this one was not.
+                    await self._ledger.transition(commission_id, "failed", reason=_SHUT_DOWN_REASON, only_from=("queued",))
+                elif not self._comes_along(commission_id):
                     # (Taken up again since, for something else said, what is kept of it is of that.)
                     self._again.discard(commission_id)
                     self._queued_wanted.pop(commission_id, None)
                     self._queued_ready.pop(commission_id, None)
                     self._deferred_queued.discard(commission_id)
-                    self._candidates.pop(commission_id, None)
                     self._excerpts.pop(commission_id, None)
                     self._settle_hold_of(commission_id)
             if taken is None and waits:
