@@ -800,7 +800,10 @@
         if (!current) return false;
         const box = list.getBoundingClientRect();
         const rect = current.getBoundingClientRect();
-        return rect.left < box.right && rect.right > box.left && rect.top < box.bottom && rect.bottom > box.top;
+        // 翻页途中只在边缘露出一小截时，重绘不要把日期拉回来。
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        return x > box.left && x < box.right && y > box.top && y < box.bottom;
     }
 
     function paintToc(revealCurrent) {
@@ -837,8 +840,8 @@
         const top = list.scrollTop;
         const left = list.scrollLeft;
         list.replaceChildren(...nodes);
-        list.scrollTop = top;
-        list.scrollLeft = left;
+        if (list.scrollTop !== top) list.scrollTop = top;
+        if (list.scrollLeft !== left) list.scrollLeft = left;
         const day = currentDay || (feed.days.size ? days[0] : '');
         markCurrentDay(day, { reveal: follow || day !== currentDay });
         if (!holder) return;
@@ -1537,11 +1540,11 @@
         setViewing(name);
     }
 
-    // 回到这一页签：走开时断掉的接着取
-    function resume() {
+    // 后台同步也会恢复读取，只有重新进入历史页时才主动定位当前日期。
+    function resume({ revealCurrent = false } = {}) {
         if (!canRead()) return;
         if (!search) {
-            paintDays({ revealCurrent: true });
+            paintDays({ revealCurrent });
             readOnIfNear();
             return;
         }
@@ -1558,7 +1561,7 @@
         if (wasHistory || tab === 'history') syncOrbitDay();
         if (tab === 'history') {
             loadHistoryCharacters();
-            resume();
+            resume({ revealCurrent: !wasHistory });
             return;
         }
         // 走开了：在路上的都作废，晚到的不往一块看不见的地方画

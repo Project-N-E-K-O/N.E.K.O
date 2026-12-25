@@ -195,9 +195,11 @@ def _line_action(page: Page, row, name: str):
 
 
 def _settle_animations(locator) -> None:
-    """Entrance animations move the box (``translate``); measure only after they have run out."""
+    """Wait for time-based entrances only. Scroll-driven fades may never reach their end."""
     locator.evaluate(
-        "element => Promise.all(element.getAnimations().map(animation => animation.finished.catch(() => null)))"
+        """element => Promise.all(element.getAnimations()
+            .filter(animation => animation.timeline === document.timeline)
+            .map(animation => animation.finished.catch(() => null)))"""
     )
 
 
@@ -16202,6 +16204,29 @@ def test_recent_line_edit_survives_return_to_orbit_after_memo(
 
 
 @pytest.mark.frontend
+def test_recent_open_memo_resumes_after_line_edit_on_entering_orbit(
+    mock_page: Page, running_server: str, seed_memory_file: Path,
+):
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
+    _use_classic_layout(mock_page)
+    _open_recent_talk(mock_page, running_server, seed_memory_file)
+    memo = _edit_memo(mock_page)
+    memo.fill("备忘录草稿")
+    mock_page.locator(RECENT_LINES).nth(2).locator(".chat-bubble").dblclick()
+    line = mock_page.locator(".chat-bubble-inline-input")
+    line.fill("插空修改的一句")
+    line.press("Control+Enter")
+    expect(line).to_have_count(0)
+    memo.focus()
+    mock_page.evaluate("document.documentElement.removeAttribute('data-theme')")
+    expect(mock_page.locator(".recent-orbit-switch")).to_be_visible()
+    expect(memo).to_be_visible()
+    expect(memo).to_be_focused()
+    expect(memo).to_have_value("备忘录草稿")
+    _unsaved(mock_page, 2)
+
+
+@pytest.mark.frontend
 def test_recent_memo_folds_into_one_row_in_a_narrow_window(mock_page: Page, running_server: str, seed_memory_file: Path):
     mock_page.set_viewport_size({"width": 720, "height": 440})
     _open_recent_talk(mock_page, running_server, seed_memory_file)
@@ -16357,6 +16382,48 @@ def _pick_history_option(page: Page, control: str, label: str) -> None:
     expect(page.locator(".nk-select__menu")).to_have_count(0)
     page.locator(f"#memory-history-{control}-select").click()
     page.locator(".nk-select__option", has_text=re.compile(f"^{re.escape(label)}$")).click()
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("layout", ["orbit", "classic", "partly-visible"])
+def test_history_keeps_manual_scroll_on_recent_sync(
+    mock_page: Page, running_server: str, seed_memory_file: Path, layout: str,
+):
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
+    if layout != "orbit":
+        _use_classic_layout(mock_page)
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    rows = _history_days(*[(f"2026-11-{day:02d}", 3) for day in range(1, 29)])
+    _serve_history(mock_page, {"测试猫娘": rows})
+    _open_history(mock_page, running_server)
+    toc = mock_page.locator("#memory-history-toc")
+    current = _current_day(mock_page)
+    expect(current).to_have_attribute("data-day", "2026-11-28")
+    expect(mock_page.locator("#memory-recent-shell")).to_have_attribute("data-recent-state", "ready")
+    if layout == "partly-visible":
+        # Leave only the bottom quarter of the selected row at the edge.
+        visible = toc.evaluate("""el => {
+            const item = el.querySelector('[aria-current="true"]');
+            const top = el.getBoundingClientRect().top;
+            const row = item.getBoundingClientRect();
+            el.scrollTop += row.top - top + row.height * 0.75;
+            return (item.getBoundingClientRect().bottom - top) / row.height;
+        }""")
+        assert 0 < visible < 0.5
+    else:
+        toc.evaluate("el => el.scrollTo(el.scrollWidth, el.scrollHeight)")
+        expect(current).not_to_be_in_viewport()
+    position = "el => [el.scrollLeft, el.scrollTop]"
+    before = toc.evaluate(position)
+    assert max(before) > 0
+    with mock_page.expect_response("**/api/memory/recent_file?**"):
+        mock_page.evaluate("""() => {
+            const channel = new BroadcastChannel('neko_page_channel');
+            channel.postMessage({action: 'recent_memory_changed', catgirl_name: '测试猫娘'});
+            channel.close();
+        }""")
+    expect(current).to_have_attribute("data-day", "2026-11-28")
+    assert toc.evaluate(position) == pytest.approx(before, abs=1)
 
 
 @pytest.mark.frontend

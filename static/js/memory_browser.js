@@ -5622,6 +5622,8 @@
         const edit = recentEdit;
         if (!edit) return;
         recentEdit = null;
+        // 旧布局允许同时编辑聊天和备忘录，结束聊天编辑后仍要能回到草稿。
+        if (recentMemoEdit) selectRecentView('memory-recent-note');
         if (!commit && edit.msg.text !== edit.before) {
             edit.msg.text = edit.before;
             noteRecentChange();
