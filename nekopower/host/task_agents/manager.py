@@ -306,7 +306,9 @@ class TaskAgentManager(
         # the session that has it.
         self._settles: dict[int, tuple[str, str, str | None]] = {}
         # What the user is taking back this moment, by its row (``take_back``): not read back in from the ledger meanwhile.
-        self._taking_back: set[int] = set()
+        # Of a commission that is taken up again, that one: it may have nothing left to go on with, and is not started until
+        # that is known (``_start_next``). Else "".
+        self._taking_back: dict[int, str] = {}
         # What a commission's task agent reported done while more was to be said to it, and nobody was told yet, as
         # the ledger has it (``commissions.reported``): told with how the commission ends (``_end``). (Of one that was
         # started by this process: that reads it in, ``_reported_before``. Of any other only the ledger has it.)

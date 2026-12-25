@@ -415,9 +415,9 @@ def shown(monkeypatch: Any) -> list[str]:
     return files
 
 
-@runtimes(BUILTIN)
-async def test_what_a_commission_is_taken_up_again_for_is_not_taken_back(world: World) -> None:
-    """There would be nothing to go on with. (What was said besides may be.)"""
+@runtimes()
+async def test_what_a_commission_is_taken_up_again_for_is_taken_back(world: World) -> None:
+    """With nothing left to go on with, it stands as it did; and with what is said after that, or besides, it goes on without it."""
     world.script("fails")
     commission_id = await world.dispatch()
     await world.failed(commission_id)
@@ -425,10 +425,17 @@ async def test_what_a_commission_is_taken_up_again_for_is_not_taken_back(world: 
     await add(world, commission_id, A)
     await wait_until(lambda: world.host.task_agents.queued, what="it waiting for a place")
     (seq,) = [event.seq for event in await world.host.ledger.events(commission_id) if event.type == "told"]
-    assert not await world.host.take_back(commission_id, seq)
-    await add(world, commission_id, B)
     assert await world.host.take_back(commission_id, seq)
     world.script()
+    world.room()
+    await world.host.task_agents.settle()
+    assert (await world.host.ledger.get(commission_id)).status == "failed" and not world.host.task_agents.queued
+    await world.read_anew()
+    world.full()
+    await add(world, commission_id, A, B)
+    await wait_until(lambda: world.host.task_agents.queued, what="it waiting for a place again")
+    (seq, _other) = [event.seq for event in await world.host.ledger.events(commission_id) if event.type == "told"]
+    assert await world.host.take_back(commission_id, seq)
     world.room()
     await world.status(commission_id, "done")
     assert told_in(world.heard(), A, B) == [B]

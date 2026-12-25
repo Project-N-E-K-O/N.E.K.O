@@ -1294,6 +1294,44 @@ async def test_a_task_agent_a_commission_started_stands_in_its_journal_as_of_the
     assert (await read(await host.ledger.run(last))).status == "done"
 
 
+async def test_a_task_agent_that_was_taken_up_again_and_that_taken_back_is_told_anew_to_whoever_started_it(hosts, tmp_path):
+    """It stands as it did, and as newer than what a page was told in between: of two, a page keeps the newer."""
+    from nekopower.host.journal import listing
+    from nekopower.host.journal.reader import _children
+    from nekopower.host.journal.stream import _rows_after
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    ledger, sid = host.ledger, (await host.open_session("Lan", "Moving"))["session_id"]
+    parent, _created = await ledger.create(lanlan_name="Lan", title="p", dispatch_text="p", source="console", session_id=sid)
+    child, _created = await ledger.create(lanlan_name="Lan", title="c", dispatch_text="c", source="task_agent", parent_id=parent.id)
+    await ledger.transition(child.id, "working")
+    await ledger.transition(child.id, "failed", reason="test")
+    said = await ledger.to_tell_add(child.id, "said", "try again", noted=("told", {"text": "try again"}))
+    await ledger.transition(child.id, "queued", taken_up_for=said.event_seq)
+
+    async def stands() -> tuple[str, int]:
+        def read(conn: Any) -> Any:
+            return _children(conn, [parent.id], int(conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0]))[child.id]
+
+        shown = await ledger.run(read)
+        return shown.status, shown.rev
+
+    async def listed() -> tuple[int, int]:
+        row = (await listing.rows(host, [sid]))[sid]
+        return row["rev"], row["subagents_running"]
+
+    (was, seen), (row, at_work) = await stands(), await listed()
+    assert at_work == 1
+    assert was == "queued" and (await ledger.take_back_going_on(child.id, said.event_seq))[1].status == "failed"
+    now, rev = await stands()
+    assert now == "failed" and rev > seen
+    # So does the row of the session that started it: none is at work any more.
+    newer, at_work = await listed()
+    assert at_work == 0 and newer > row
+    # And the page that shows who started it is told of that.
+    assert any(sid in row["sessions"] for row in await ledger.run(lambda conn: _rows_after(conn, seen)))
+
+
 async def test_what_the_user_picked_for_a_question_its_session_still_holds_is_on_record_as_the_options_read(hosts, tmp_path):
     host = _builtin(hosts, tmp_path, ScriptedLLM([]))
     sid = (await host.open_session("Lan", "Moving"))["session_id"]

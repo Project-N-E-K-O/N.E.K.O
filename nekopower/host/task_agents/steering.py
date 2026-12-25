@@ -176,29 +176,50 @@ class SteeringMixin:
 
         Only while it is still among what goes along with the work once that
         is given (``tell``): from the moment it is started, its task agent
-        may have it, and nothing is taken back.
+        may have it, and nothing is taken back. Where it is all that the
+        commission is taken up again for, that stands as it did before.
         """
         word = next((word for word in self._untold.of(commission_id) if word.kind == "said" and word.event_seq == seq), None)
         # From here to where it is taken out nothing is awaited: a start takes all of them in one go.
         if word is None or commission_id not in self._queue or commission_id in self._sessions:
             return False
-        if commission_id in self._again and len(self._untold.of(commission_id)) == 1:
-            # It is what the commission is taken up again for: there would be nothing to go on with.
-            return False
         self._untold.drop([word])
-        self._taking_back.add(word.id)
-        writing = asyncio.ensure_future(self._ledger.take_back_said(commission_id, seq))
+        self._taking_back[word.id] = commission_id if commission_id in self._again else ""
+        # Whoever asks may leave; the ledger writes it all the same, and what is on record then is what counts.
+        return await asyncio.shield(self._spawn(self._take_back(word, seq)))
 
-        def look(written: asyncio.Future[bool]) -> None:
-            self._taking_back.discard(word.id)
-            if written.cancelled() or written.exception() is not None:
+    async def _take_back(self, word: Word, seq: int) -> bool:
+        """``take_back``, once the sentence is out of what is to be said."""
+        commission_id, taken = word.commission_id, None
+        try:
+            if self._taking_back[word.id]:
+                more = any(other.wakes for other in self._untold.of(commission_id))
+                taken, stands = await self._ledger.take_back_going_on(commission_id, seq, more=more)
+                if stands is not None:
+                    self._up_no_more(commission_id)
+            else:
+                taken = await self._ledger.take_back_said(commission_id, seq)
+        finally:
+            del self._taking_back[word.id]
+            if taken is None:
                 # On record as still to be said: it is, where it stood, and by whoever the commission is with by now.
                 self._untold.add(word)
                 self._say_soon(commission_id)
+            self.poke_queue()
+        return bool(taken)
 
-        writing.add_done_callback(look)
-        # Whoever asks may leave; the ledger writes it all the same, and what is on record then is what counts.
-        return await asyncio.shield(writing)
+    def _up_no_more(self, commission_id: str) -> None:
+        """Take a commission that was taken up again out of the queue: it stands as it did before."""
+        if commission_id in self._queue:
+            self._queue.remove(commission_id)
+        self._again.discard(commission_id)
+        self._queued_wanted.pop(commission_id, None)
+        self._queued_ready.pop(commission_id, None)
+        self._deferred_queued.discard(commission_id)
+        self._excerpts.pop(commission_id, None)
+        # (What a wake request brought it meanwhile is for whatever its session is at next.)
+        self._give_back_woken(commission_id)
+        self._settle_hold_of(commission_id)
 
     async def tell(
         self,
@@ -376,7 +397,7 @@ class SteeringMixin:
         # round keeps what was said before it began.
         fresh = self._said_before(commission)
         taken = await self._take_up_again(
-            commission.id, still_wanted=still_wanted, excerpt=fresh, allow_queue=allow_queue
+            commission.id, still_wanted=still_wanted, excerpt=fresh, allow_queue=allow_queue, said=word.event_seq,
         )
         if taken or self._closed:
             # (Closed, it is on record, and said once the commission is taken up again.)
@@ -556,6 +577,7 @@ class SteeringMixin:
         same_round: bool = False,
         excerpt: list[Any] | None = None,
         allow_queue: bool = True,
+        said: int | None = None,
     ) -> bool | None:
         """Start a commission's task agent again where its transcript ends, what waits to be said to it its next work.
 
@@ -571,7 +593,8 @@ class SteeringMixin:
         ``excerpt`` is what was said in the main dialogue just before,
         for one that is taken up as a new round: kept for it when this
         call is the one that starts or queues it, and not when it only
-        joins one that is doing so already.
+        joins one that is doing so already. ``said`` is the row of the
+        sentence it is taken up for, where it is for one.
         """
         if self._closed:
             return None
@@ -626,6 +649,7 @@ class SteeringMixin:
                     same_round=same_round,
                     excerpt=excerpt,
                     allow_queue=allow_queue,
+                    said=said,
                 )
             # An earlier sentence is taking it up again or queueing it right
             # now: this one goes along with that rather than starting or
@@ -664,6 +688,7 @@ class SteeringMixin:
                     begun,
                     still_wanted=still_wanted,
                     release_requeue=release_requeue,
+                    said=said,
                 )
             )
         except BaseException:
@@ -741,12 +766,15 @@ class SteeringMixin:
         *,
         still_wanted: Callable[[], bool] | None = None,
         release_requeue: Callable[[], None] | None = None,
+        said: int | None = None,
     ) -> bool:
         # Marked (by the caller) while the status is written: the old
         # session's end meanwhile then keeps the candidate plugins for the retry.
         self._requeueing.add(commission_id)
         try:
-            moved = await self._ledger.transition(commission_id, "queued", reason="taken up again; waiting for a place")
+            moved = await self._ledger.transition(
+                commission_id, "queued", reason="taken up again; waiting for a place", taken_up_for=said,
+            )
         finally:
             if release_requeue is not None:
                 release_requeue()

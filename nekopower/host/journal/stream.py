@@ -474,7 +474,7 @@ def _rows_after(conn: sqlite3.Connection, since: int) -> list[dict[str, Any]]:
             sessions.append(commission_id[len(SESSION_ROWS_PREFIX) :])
         elif row["session_id"]:
             sessions.append(str(row["session_id"]))
-        if row["type"] == "status" and row["parent_session"]:
+        if row["type"] in ("status", "taken_back") and row["parent_session"]:
             sessions.append(str(row["parent_session"]))
         left = str(_parsed(row["payload"]).get("from") or "") if row["type"] == "moved_to_session" else ""
         if left:

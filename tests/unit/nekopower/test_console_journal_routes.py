@@ -22,7 +22,9 @@ work handed in the agency; and what the agency sends beside what it always did (
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -931,6 +933,286 @@ async def test_a_word_is_taken_back_as_it_is_on_record_though_who_asked_is_gone(
         assert untold(host, cid) == [row.text for row in await host.ledger.to_tell_waiting(cid)] == left
     finally:
         gate.set()
+
+
+async def _taken_up_again(agency: Any, monkeypatch: Any, *said: str, ends: str = "failed") -> tuple[Any, ...]:
+    """One that had failed (or got stuck), of which the user says more while another has the only place."""
+    client, host, llm = agency
+    monkeypatch.setattr(host.task_agents, "_max_concurrent", 1)
+    sid = await _session(client, "Packing")
+    report = call("report", {"status": ends, "summary": "the scales are locked"})
+    llm.turns.extend([[report, finish("tool_calls")], [say("so it is"), finish()]])
+    cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "weigh them"}, headers=HEADERS)).json()["commission_id"]
+    await wait_status(host, cid, ends)
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    llm.turns[:] = [[held, say("ok"), finish()]]
+    first = await _session(client)
+    other = (await client.post(f"/console/sessions/{first}/commissions", json={"text": "one"}, headers=HEADERS)).json()["commission_id"]
+    await wait_status(host, other, "working")
+    before = await _as_it_stands(client, host, sid, cid)
+    for text in said:
+        assert (await client.post(f"/console/commissions/{cid}/tell", json={"text": text}, headers=HEADERS)).status_code == 200
+    await wait_until(lambda: cid in host.task_agents._queue, what="it waiting for a place")
+    return client, host, llm, sid, cid, gate, before
+
+
+async def _as_it_stands(client: httpx.AsyncClient, host: Any, sid: str, cid: str) -> Any:
+    """What anybody sees of how a commission went, but for how new it is."""
+    page = (await client.get(f"/console/sessions/{sid}/journal", params={"limit": 80}, headers=HEADERS)).json()
+    stands = await host.ledger.get(cid)
+    return (
+        [{name: value for name, value in entry.items() if name != "rev"} for entry in page["entries"]],
+        (stands.status, stands.status_reason, stands.ended_at), await host.run_of(cid), await host.ledger.stuck_on_runtime(cid),
+    )
+
+
+@pytest.mark.parametrize("ends", ["failed", "blocked"])
+async def test_what_it_is_taken_up_again_for_is_taken_back_and_it_stands_as_before(agency, monkeypatch, ends):
+    client, host, llm, sid, cid, gate, before = await _taken_up_again(agency, monkeypatch, "try the other scales", ends=ends)
+    page = (await client.get(f"/console/sessions/{sid}/journal", params={"limit": 80}, headers=HEADERS)).json()["entries"]
+    # Until it begins, a page has that it waits, with the words it can be taken back by.
+    said, waits = page[-2:]
+    assert (said["text"], said["turn"], waits["type"], waits["code"], waits["turn"]) == ("try the other scales", None, "notice", "queued", None)
+    hub = await host.journal_hub()
+    listens = await hub.connect([sid], None)
+    take = lambda: client.post(f"/console/commissions/{cid}/take-back", json={"entry": said["id"]}, headers=HEADERS)  # noqa: E731
+    assert (await take()).status_code == 200
+    assert await _as_it_stands(client, host, sid, cid) == before
+    assert cid not in host.task_agents._queue and untold(host, cid) == [] and await host.ledger.to_tell_waiting(cid) == []
+    await wait_until(lambda: [note for note in list(listens.queue._queue) if note.event == "removed"], what="the page being told")
+    assert (await take()).status_code == 409
+    # Nothing of it is begun as the place comes free; and said again, it goes on with that alone.
+    asked = len(llm.requests)
+    gate.set()
+    await wait_until(lambda: not host.task_agents.running, what="the other being done")
+    assert len(llm.requests) == asked and (await host.ledger.get(cid)).status == ends
+    llm.turns.extend([[say("ok"), finish()]])
+    assert await host.tell(cid, "try the small ones")
+    await wait_status(host, cid, "done")
+    heard = str(llm.requests[-1])
+    assert "try the small ones" in heard and "try the other scales" not in heard
+
+
+async def test_what_the_host_has_it_go_on_for_is_not_given_up_with_a_sentence_said_besides(agency, monkeypatch):
+    """The user has what it changed merged, and it clashes: it is taken up again for that. What they say then and take back is all that goes."""
+    client, host, llm, sid, cid, gate, _before = await _taken_up_again(agency, monkeypatch, "try the other scales", ends="blocked")
+    agents = host.task_agents
+    said = lambda: [entry["id"] for entry in page if entry["type"] == "brief" and entry["turn"] is None]  # noqa: E731
+    page = await _briefs(client, sid)
+    assert await host.take_back(cid, int(said()[0].rpartition(":")[2]))
+    assert await agents._put_down(cid, "host", "what it changed clashes: merge it") and await agents._take_up_again(cid)
+    assert await host.tell(cid, "and the small ones")
+    page = await _briefs(client, sid)
+    assert await host.take_back(cid, int(said()[0].rpartition(":")[2]))
+    assert (await host.ledger.get(cid)).status == "queued" and list(agents._queue) == [cid]
+    llm.turns.extend([[say("ok"), finish()]])
+    gate.set()
+    await wait_status(host, cid, "done")
+    assert "what it changed clashes: merge it" in str(llm.requests[-1]) and "and the small ones" not in str(llm.requests[-1])
+
+
+async def test_what_was_not_said_before_is_shown_so_again_to_a_page_that_saw_it_wait(agency, monkeypatch):
+    """Taken up again it is to be said, and so shown no more as not said; that taken back, it is as it was, and newer than what the page has."""
+    client, host, _llm, sid, cid, gate, _before = await _taken_up_again(agency, monkeypatch, "try the other scales")
+    try:
+        (seq,) = [int(entry["id"].rpartition(":")[2]) for entry in await _briefs(client, sid) if entry["turn"] is None]
+        assert await host.take_back(cid, seq)
+        # Left over from a run that did not take it, by the end it came to.
+        left = await host.ledger.to_tell_add(cid, "said", "mind the glass", noted=("told", {"text": "mind the glass"}))
+        for status in ("queued", "failed"):
+            await host.ledger.transition(cid, status, reason="the scales are locked")
+
+        async def shown() -> tuple[int, bool]:
+            (entry,) = [each for each in await _briefs(client, sid) if each["text"] == "mind the glass"]
+            return entry["rev"], entry.get("unsaid") is True
+
+        ended, unsaid = await shown()
+        assert unsaid
+        assert await host.tell(cid, "try again")
+        await wait_until(lambda: cid in host.task_agents._queue, what="it waiting for a place")
+        waits, unsaid = await shown()
+        assert waits > ended and not unsaid
+        again = max(event.seq for event in await host.ledger.events(cid) if event.type == "told")
+        assert again != left.event_seq and await host.take_back(cid, again)
+        now, unsaid = await shown()
+        assert now > waits and unsaid
+    finally:
+        gate.set()
+
+
+async def test_one_that_has_more_to_go_on_with_waits_on_until_the_last_of_it_is_taken_back(agency, monkeypatch):
+    client, host, _llm, sid, cid, gate, before = await _taken_up_again(agency, monkeypatch, "try the other scales", "and the small ones")
+    try:
+        ids = [entry["id"] for entry in await _briefs(client, sid) if entry["turn"] is None]
+        for entry, left in zip(ids, (["and the small ones"], []), strict=True):
+            assert (await client.post(f"/console/commissions/{cid}/take-back", json={"entry": entry}, headers=HEADERS)).status_code == 200
+            assert untold(host, cid) == left and (cid in host.task_agents._queue) is bool(left)
+        assert await _as_it_stands(client, host, sid, cid) == before
+    finally:
+        gate.set()
+
+
+@pytest.mark.parametrize("meanwhile", ["said-before", "stopped", "not-written", "a-place-is-free", "woken", "woken-late"])
+async def test_what_happens_as_what_it_is_taken_up_again_for_is_taken_back(agency, monkeypatch, meanwhile):
+    """Nothing said is lost, nothing taken back is heard, and it is started for nothing; it keeps its place meanwhile."""
+    client, host, llm, sid, cid, gate, before = await _taken_up_again(agency, monkeypatch, "try the other scales")
+    agents, writes = host.task_agents, host.ledger.take_back_going_on
+    (word,) = [entry for entry in await _briefs(client, sid) if entry["turn"] is None]
+    seq = int(word["id"].rpartition(":")[2])
+
+    async def woken() -> None:
+        # As one that is due is handed to what waits for a place (``_hand_over``).
+        wake, _refusal = await host.ledger.wake_add(
+            session_id=sid, commission_id=next(iter(agents._sessions)), note="the time has come", due_at=time.time() + 3600, pending_max=9, daily_max=9,
+        )
+        agents._untold.woken(cid, "the time has come", await host.ledger.wakes_fire([wake.id], into=cid))
+
+    async def pending() -> list[str]:
+        return [wake.note for wake in await host.ledger.wakes_pending(session_id=sid)]
+
+    async def writing(*args: Any, **more: Any) -> Any:
+        assert list(agents._queue) == [cid]
+        if meanwhile == "said-before":
+            assert await host.tell(cid, "and the small ones")
+        elif meanwhile == "stopped":
+            await host.abort(cid)
+        elif meanwhile == "not-written":
+            raise OSError("disk full")
+        elif meanwhile == "a-place-is-free":
+            gate.set()
+            await wait_until(lambda: not agents.running, what="the other being done")
+        elif meanwhile == "woken-late":
+            await woken()
+        return await writes(*args, **more)
+
+    monkeypatch.setattr(host.ledger, "take_back_going_on", writing)
+    llm.turns.extend([[say("ok"), finish()], [say("ok"), finish()]])
+    if meanwhile == "woken":
+        # What a wake request brought goes along with it: there is that to go on with.
+        await woken()
+    if meanwhile == "not-written":
+        with pytest.raises(OSError):
+            await host.take_back(cid, seq)
+    else:
+        assert await host.take_back(cid, seq) is (meanwhile != "stopped")
+    if meanwhile in ("stopped", "a-place-is-free", "woken-late"):
+        gate.set()
+        await wait_until(lambda: not agents.running, what="the other being done")
+        assert cid not in agents._queue and (await host.ledger.get(cid)).status == ("cancelled" if meanwhile == "stopped" else "failed")
+        assert not any("try the other scales" in str(request) for request in llm.requests) and untold(host, cid) == []
+        if meanwhile != "stopped":
+            entries, *stands = await _as_it_stands(client, host, sid, cid)
+            # (That it was handed something is told as it is of any other that something was handed to.)
+            assert ([entry for entry in entries if entry.get("code") != "woken"], *stands) == before
+        if meanwhile == "woken-late":
+            # Too late to go along with it: it is for whatever the session is at next, as one that is due right after is.
+            for _ in range(200):
+                if await pending():
+                    break
+                await asyncio.sleep(0.01)
+            assert await pending() == ["the time has come"]
+        return
+    assert list(agents._queue) == [cid]
+    gate.set()
+    await wait_status(host, cid, "done")
+    heard = str(llm.requests[-1])
+    left = {"not-written": "try the other scales", "woken": "the time has come"}.get(meanwhile, "and the small ones")
+    assert heard.count(left) == 1 and (meanwhile == "not-written" or "try the other scales" not in heard)
+    # Gone on with, and not told once more what it is.
+    assert heard.count(f"Commission {cid}") == 1 and await pending() == []
+
+
+async def test_nothing_of_its_session_goes_ahead_of_one_whose_sentence_is_being_taken_back(agency, monkeypatch):
+    """It may keep its turn: what could not be written is still to be said."""
+    client, host, llm, sid, cid, gate, _before = await _taken_up_again(agency, monkeypatch, "try the other scales")
+    agents, other = host.task_agents, next(iter(host.task_agents._sessions))
+    seq = int(next(entry for entry in await _briefs(client, sid) if entry["turn"] is None)["id"].rpartition(":")[2])
+    # As a time that is set for a session files one (``_run_cron_job``).
+    filed, _made = await host.ledger.create(
+        lanlan_name="Neko", title="the pans", dispatch_text="weigh the pans", source="cron", route="task_agent", session_id=sid,
+    )
+    behind = filed.id
+    assert await agents.submit(filed)
+    await wait_until(lambda: list(agents._queue) == [cid, behind], what="both waiting for a place")
+    asked = len(llm.requests)
+    llm.turns.extend([[say("ok"), finish()], [say("ok"), finish()]])
+
+    async def writing(*_args: Any, **_more: Any) -> Any:
+        gate.set()
+        await wait_status(host, other, "done")
+        await wait_until(lambda: other not in agents._sessions, what="the place being free")
+        await asyncio.sleep(0.1)
+        assert list(agents._queue) == [cid, behind] and not agents._sessions
+        raise OSError("disk full")
+
+    monkeypatch.setattr(host.ledger, "take_back_going_on", writing)
+    with pytest.raises(OSError):
+        await host.take_back(cid, seq)
+    await wait_status(host, cid, "done")
+    await wait_status(host, behind, "done")
+    first, second = (str(request) for request in llm.requests[asked:])
+    assert "try the other scales" in first and "weigh the pans" not in first and "weigh the pans" in second
+
+
+async def test_what_is_said_right_after_what_it_is_taken_up_again_for_was_taken_back_takes_it_up_anew(agency, monkeypatch):
+    """Or two are taken back at once: one after the other, as the ledger has them, whoever asked first."""
+    client, host, llm, sid, cid, gate, before = await _taken_up_again(agency, monkeypatch, "try the other scales", "and the small ones")
+    seqs = [int(entry["id"].rpartition(":")[2]) for entry in await _briefs(client, sid) if entry["turn"] is None]
+    assert await asyncio.gather(*(host.take_back(cid, seq) for seq in seqs)) == [True, True]
+    assert not host.task_agents._queue and await _as_it_stands(client, host, sid, cid) == before
+    assert await host.tell(cid, "try the other scales")
+    (seq,) = [int(entry["id"].rpartition(":")[2]) for entry in await _briefs(client, sid) if entry["turn"] is None]
+    begun, going_on, plain = threading.Event(), threading.Event(), host.ledger.run
+
+    async def held(work: Any, **more: Any) -> Any:
+        def on_its_thread(conn: Any) -> Any:
+            begun.set()
+            assert going_on.wait(10), "it was to be written once more had been said"
+            return work(conn)
+
+        monkeypatch.setattr(host.ledger, "run", plain)
+        return await plain(on_its_thread, **more)
+
+    monkeypatch.setattr(host.ledger, "run", held)
+    taking = asyncio.ensure_future(host.take_back(cid, seq))
+    await wait_until(begun.is_set, what="the ledger writing it")
+    telling = asyncio.ensure_future(host.tell(cid, "try the red ones"))
+    await asyncio.sleep(0.05)
+    going_on.set()
+    assert await taking and await telling
+    llm.turns.extend([[say("ok"), finish()]])
+    gate.set()
+    await wait_status(host, cid, "done")
+    heard = str(llm.requests[-1])
+    assert "try the red ones" in heard and "try the other scales" not in heard and heard.count(f"Commission {cid}") == 1
+
+
+async def test_one_whose_sentence_is_taken_back_as_the_host_shuts_down_is_put_down_as_what_is_queued_then(agency, monkeypatch):
+    """There is more it was to go on with: it waits for the next host, as it would have, and the commission is not left queued."""
+    import sqlite3
+
+    client, host, _llm, sid, cid, gate, _before = await _taken_up_again(agency, monkeypatch, "try the other scales", "and the small ones")
+    first = next(entry for entry in await _briefs(client, sid) if entry["turn"] is None)
+    writes, shuts = host.ledger.take_back_going_on, []
+
+    async def writing(*args: Any, **more: Any) -> Any:
+        gate.set()
+        shuts.append(asyncio.ensure_future(host.shutdown()))
+        await wait_until(lambda: host.task_agents._closed, what="the host shutting down")
+        return await writes(*args, **more)
+
+    monkeypatch.setattr(host.ledger, "take_back_going_on", writing)
+    assert await host.take_back(cid, int(first["id"].rpartition(":")[2]))
+    await shuts[0]
+    with contextlib.closing(sqlite3.connect(host.ledger.path)) as conn:
+        assert conn.execute("SELECT status, status_reason FROM commissions WHERE id = ?", (cid,)).fetchone() == ("failed", "the host was shut down")
+        waits = conn.execute("SELECT text FROM to_tell WHERE commission_id = ? AND state = 'waiting'", (cid,)).fetchall()
+    assert waits == [("and the small ones",)]
 
 
 async def test_a_commission_taken_back_before_it_began_is_stopped_and_gone_from_the_journal(agency, monkeypatch):

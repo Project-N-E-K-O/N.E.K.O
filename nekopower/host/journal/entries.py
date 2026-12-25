@@ -454,6 +454,12 @@ class _Builder:
 
     def _on_taken_back(self, row: Row, payload: Mapping[str, Any]) -> None:
         # (What was said and taken back is no ``told`` any more: there is nothing of it to begin with.)
+        if payload.get("to"):
+            # That it was taken up again, and with it that what waited before that was no more to be shown as not said:
+            # a page has that as of a later row, and takes this for what it is only as of one later still.
+            for entry in self.entries:
+                if entry.get("unsaid"):
+                    _bump(entry, row.rowid)
         never = self.unstarted
         if payload.get("all") is not True or self.turn is not None or never is None or never is not self.last_turn:
             return
@@ -562,6 +568,9 @@ class _Builder:
             self.ending = None
             # Taken up again: what is written of it from here on is of another start.
             self.unstarted = None
+            if became == "queued" and payload.get("from") in ("failed", "blocked"):
+                # What the user said that it is taken up for waits, as what they gave it did the first time.
+                self._notice(row, "queued", "info")
             if payload.get("from") in _ENDED or (
                 payload.get("from") == "waiting_user" and self.turn is None and self.last_turn is not None
             ):
