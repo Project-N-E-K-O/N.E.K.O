@@ -1310,6 +1310,32 @@ test('what waits in the queue says so under itself, and goes back into the input
   await expect(scroller(page).getByText('把厨房再称一遍')).toHaveCount(1)
 })
 
+test('what nobody can say yet of a word that is wanted back is told, also once the page was left and come back to; it is in the input as soon as somebody can', async ({ page }) => {
+  await open(page)
+  queue('先称米和面')
+  const waits = page.getByTestId('brief-queued')
+  const bad = page.locator('.session__draft.is-bad')
+  // Taken back, and the answer to that is lost; and nobody can be asked.
+  await page.route('**/take-back', async (route) => {
+    await route.fetch()
+    await route.abort()
+  })
+  const record = /\/console\/commissions\/c-q(\/events)?(\?|$)/
+  await page.route(record, (route) => route.abort())
+  await waits.nth(1).getByRole('button').click()
+  await expect(bad).toBeVisible()
+  await expect(field(page)).toHaveValue('')
+  const other = page.locator('.rail [data-session]:not([data-session="s-xiaodi"])').first()
+  await other.click()
+  await expect(bad).toHaveCount(0)
+  await page.locator('[data-session="s-xiaodi"]').click()
+  await expect(bad).toBeVisible()
+  await page.unroute(record)
+  await expect(field(page)).toHaveValue('先称米和面')
+  await expect(bad).toHaveCount(0)
+  await expect(waits).toHaveCount(1)
+})
+
 test('a double click takes back the one word it is on, and not what is under the pointer once that is gone', async ({ page }) => {
   await open(page)
   queue('先称米和面')

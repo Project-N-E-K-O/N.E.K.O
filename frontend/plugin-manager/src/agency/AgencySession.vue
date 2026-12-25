@@ -166,13 +166,16 @@ const toStop = computed<{ id: string; run: number | null }>((was) => {
  */
 const hold = computed(() => shallowReactive({ commission: toStop.value.id, run: toStop.value.run, stopping: false, unstopped: '' }))
 const stoppable = computed(() => busy.value || hold.value.stopping || Boolean(hold.value.unstopped))
-const wrong = computed(() => [said.value, hold.value.unstopped].filter(Boolean).join(' '))
+/** What was to be taken back, and nobody can say yet whether it was: said for as long as that is so, also where the page was left meanwhile. */
+const unsure = computed(() => store.unsureOf(session))
+const wrong = computed(() => [said.value, hold.value.unstopped, unsure.value ? describe(unsure.value) : ''].filter(Boolean).join(' '))
 /**
  * Something else is done: what went wrong before that is over. Not that something put down as stopped is still open, which
  * nothing but this keeps the button for: until it is stopped, or something else is in hand.
  */
 function letGo(of = hold.value) {
   said.value = ''
+  store.hush(session)
   if (busy.value) of.unstopped = ''
 }
 
@@ -283,6 +286,7 @@ async function backWaiting(entry: BriefEntry) {
     await nextTick()
     composer.value?.focus()
   } catch (failure) {
+    if (failure === unsure.value) return
     // All of it is stopped with that: where it was not, it can be stopped once more, as after any other stop.
     if (entry.given && entry.commission === held.commission) held.unstopped = describe(failure)
     else said.value = describe(failure)

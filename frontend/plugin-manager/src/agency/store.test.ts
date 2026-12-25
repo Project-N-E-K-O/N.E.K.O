@@ -572,32 +572,138 @@ describe('what the user said', () => {
           expect(store.drafts.a).toBe(back)
         })
       }
-      it('where that cannot be read, it stays where it stands; where it does not, it is not lost, and that nobody could say is told', async () => {
-        unread()
-        for (const [shown, back] of [['it here still', undefined], ['it nowhere, and its commission with another familiar', '先称厨房']] as const) {
-          expect(await taken(word, offline, shown)).toBe('told')
+      /** A while, in which the host is asked again. */
+      const wait = async () => { await vi.advanceTimersByTimeAsync(3000); await settle() }
+      for (const shown of Object.keys(shows) as (keyof typeof shows)[]) {
+        // Nobody could say what became of it. What the host has on record as it can be asked again, and what is in the input then.
+        it.each<[string, BriefEntry, unknown, [string | null, number[]?], string | undefined]>([
+          ['a word was taken back', word, offline, ['queued', [30]], '先称厨房'],
+          ['a word was taken back before, and the host said that there is nothing to take back', word, no('begun'), ['queued', [30]], '先称厨房'],
+          ['all of it was stopped', given, offline, ['cancelled'], all],
+          ['all of it was cleared away', given, offline, [null], all],
+          ['a word was heard', word, offline, ['working', [30, 32]], undefined],
+          ['a word was heard, as the host said', word, no('begun'), ['working', [30, 32]], undefined],
+          ['it is done', given, offline, ['done', [30, 32]], undefined],
+        ])(`where nobody can say, that is told and asked until somebody can, where the page shows ${shown}: %s`, async (_what, what, failure, record, back) => {
+          unread()
+          expect(await taken(what, failure, shown)).toBe('told')
+          for (let times = 0; times < 2; times += 1) {
+            await wait()
+            expect(store.unsureOf('a')).toBe(failure)
+            expect(store.drafts.a).toBeUndefined()
+          }
+          onRecord(...record)
+          await wait()
+          expect(store.unsureOf('a')).toBeNull()
           expect(store.drafts.a).toBe(back)
+          // That is all there is to it.
+          vi.mocked(getCommissionDetail).mockClear()
+          pushed.sessions({ sessions: [inHand('c-q')] })
+          await wait()
+          expect(getCommissionDetail).not.toHaveBeenCalled()
+          expect(store.drafts.a).toBe(back)
+        })
+        // The host was at it still as it was asked: it waited. What comes of that is on record later.
+        it.each<[string, BriefEntry, [string | null, number[]?], string | undefined]>([
+          ['a word was taken back after all', word, ['queued', [30]], '先称厨房'],
+          ['all of it was stopped after all', given, ['cancelled'], all],
+          ['it began', word, ['working', [30, 32]], undefined],
+        ])(`where it waited still, it is asked again as something happens, where the page shows ${shown}: %s`, async (_what, what, record, back) => {
+          onRecord('queued', [30, 32])
+          expect(await taken(what, offline, shown)).toBe('told')
+          await wait()
+          expect(store.unsureOf('a')).toBe(offline)
+          // Not for as long as nothing happens.
+          vi.mocked(getCommissionDetail).mockClear()
+          await wait()
+          expect(getCommissionDetail).not.toHaveBeenCalled()
+          expect(store.drafts.a).toBeUndefined()
+          onRecord(...record)
+          pushed.sessions({ sessions: [row('b', { rev: 70 })] })
+          await wait()
+          expect(store.unsureOf('a')).toBeNull()
+          expect(store.drafts.a).toBe(back)
+        })
+      }
+      it('where nobody could say, taken back once more it is back once, whichever of the two did it', async () => {
+        for (const [answer, end] of [[no('begun'), 'quiet'], [offline, 'told'], [null, 'quiet']] as const) {
+          store.drafts.a = ''
+          for (const entry of [given, word]) pushed.item({ session: 'a', entry: { ...entry, rev: store.journal!.last.value + 1 } })
+          unread()
+          await taken(word, offline)
+          if (answer !== offline) onRecord('queued', [30])
+          if (answer) expect(await taken(word, answer)).toBe(end)
+          else await store.takeBackWaiting('a', word)
+          onRecord('queued', [30])
+          await wait()
+          expect(store.drafts.a).toBe('先称厨房')
         }
-        store.drafts.a = ''
-        pushed.item({ session: 'a', entry: { ...word, rev: 60 } })
-        expect(await taken(word, offline, 'another session')).toBe('told')
-        expect(store.drafts.a).toBe('先称厨房')
-        // The host did answer: it was heard, as far as anybody can say.
-        store.drafts.a = ''
-        expect(await taken(word, no('begun'))).toBe('told')
-        expect(store.drafts.a).toBe('')
       })
-      it('where that cannot be read, but the journal can and has it no more, it is not lost: what was shown was of before', async () => {
-        unread()
-        vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [given], cursor: 50 })
-        expect(await taken(word, offline)).toBe('told')
-        expect(store.drafts.a).toBe('先称厨房')
-      })
-      it('taken back once more where it stood still, it is back once', async () => {
+      it('where nobody could say, and then all of it is taken back, and was over by then: the word is not lost', async () => {
         unread()
         await taken(word, offline)
+        onRecord('done', [30])
+        vi.mocked(takeBackCommission).mockResolvedValueOnce({ stopped: false })
+        await store.takeBackWaiting('a', given)
+        await wait()
+        expect(store.drafts.a).toBe('先称厨房')
+      })
+      it('where nobody could say, that is not said any more once the user goes on with something else; it is looked up all the same', async () => {
+        unread()
+        await taken(word, offline)
+        store.hush('b')
+        expect(store.unsureOf('a')).toBe(offline)
+        store.hush('a')
+        await wait()
+        expect(store.unsureOf('a')).toBeNull()
         onRecord('queued', [30])
-        expect(await taken(word, no('begun'))).toBe('quiet')
+        await wait()
+        expect(store.drafts.a).toBe('先称厨房')
+      })
+      it('where nobody could say before the page was loaded anew, it is asked then: also of what was on its way', async () => {
+        for (const answer of [offline, null]) {
+          sessionStorage.clear()
+          unread()
+          vi.mocked(getSessions).mockResolvedValue(list(inHand('c-q'), row('b')))
+          if (answer) await taken(word, answer)
+          else {
+            vi.mocked(takeBackCommission).mockReturnValueOnce(new Promise(() => {}))
+            void store.takeBackWaiting('a', word)
+            await settle()
+          }
+          store.stop()
+          onRecord('queued', [30])
+          setActivePinia(createPinia())
+          store = useAgencyStore()
+          store.show('a')
+          await store.start()
+          await settle()
+          expect(store.drafts.a).toBe('先称厨房')
+          // And not once more with the next one.
+          store.stop()
+          setActivePinia(createPinia())
+          store = useAgencyStore()
+          store.show('a')
+          await store.start()
+          await settle()
+          expect(store.drafts.a).toBe('先称厨房')
+          for (const entry of [given, word]) pushed.item({ session: 'a', entry })
+          store.drafts.a = ''
+        }
+      })
+      it('back in the input, it cannot be taken back again before what is shown is of after that, also where that cannot be read at first', async () => {
+        onRecord('queued', [30])
+        vi.mocked(getOutline).mockRejectedValueOnce(offline)
+        await store.takeBackWaiting('a', word)
+        await settle()
+        expect(store.journal!.said().map((each) => each.id)).toContain(word.id)
+        await store.takeBackWaiting('a', word)
+        expect(store.taking.has('a')).toBe(true)
+        vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [given], cursor: 50 })
+        await wait()
+        expect(store.taking.has('a')).toBe(false)
+        expect(store.journal!.said().map((each) => each.id)).not.toContain(word.id)
+        expect(takeBackCommission).toHaveBeenCalledTimes(1)
         expect(store.drafts.a).toBe('先称厨房')
       })
       it('once at a time, also where the page was left and come back to meanwhile: it is back once', async () => {
