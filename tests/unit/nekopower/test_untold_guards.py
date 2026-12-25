@@ -1483,6 +1483,28 @@ async def test_what_is_said_as_a_session_is_begun_in_place_of_another_comes_afte
     as_said(world.heard()[before:], A, "go on", B, C)
 
 
+@runtimes(BUILTIN, DSH, ACP)
+async def test_what_a_session_took_is_said_again_though_that_it_was_opened_is_not_on_record(world: World) -> None:
+    """That could not be written until its process was gone."""
+    ledger = world.host.ledger
+    writes = ledger.append_event
+
+    async def not_that(commission_id: str, kind: str, payload: Any = None, **more: Any) -> Any:
+        if kind == "opened":
+            raise OSError("the disk is full")
+        return await writes(commission_id, kind, payload, **more)
+
+    world.monkeypatch.setattr(ledger, "append_event", not_that)
+    commission_id = await _took_and_failed(world, A)
+    world.monkeypatch.setattr(ledger, "append_event", writes)
+    assert not [event for event in await ledger.events(commission_id) if event.type == "opened"]
+    before = 0 if world.name == BUILTIN else len(world.heard())
+    await world.goes_on(commission_id)
+    said = "\n".join(world.heard()[before:])
+    as_said([said], A, "go on")
+    assert WORK in said and said.index(WORK) < said.index(A)
+
+
 async def _took_and_failed(world: World, *said: str) -> str:
     """A commission whose session took what was said to it, and that failed; nothing of it is there any more."""
     world.script(held(), "fails")

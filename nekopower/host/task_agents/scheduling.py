@@ -1592,8 +1592,9 @@ class SchedulingMixin:
                 session.begun_anew = kept.begun_anew + 1
                 await self._ledger.update_session(session.session_id, begun_anew=session.begun_anew)
                 there = at_it = False
-            if opened and not there:
-                # Nor is what it was told of the commission since: that is said again with it.
+            if not there and (opened or begun and begun_in != runtime_name):
+                # Nor is what it was told of the commission since: that is said again with it. (Begun anew just now, also
+                # where that it was opened could not be put on record: what it took is.)
                 # (What is said from here on is sent once the session has this, as before.)
                 again = await self._say_anew(commission.id, session.session_id)
                 if again:
