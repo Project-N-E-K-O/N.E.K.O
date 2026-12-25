@@ -53,16 +53,17 @@ for (const subType of ['vrm', 'mmd']) {
         const file = subType === 'vrm' ? 'skin.vrm' : 'skin.pmx';
         const path = '/user_' + subType + '/target/' + file;
         const other = '/user_' + subType + '/other/' + file;
-        const expected = { characterName: 'B', subType, path, value: path };
+        const expected = { characterName: 'B', modelType:'live3d', subType, path, value: path };
         const option = value => ({ value, getAttribute: key => key === 'data-sub-type' ? subType : value });
         const select = { options: [option(other)], selectedIndex: 0,
             get value() { return this.options[this.selectedIndex]?.value || ''; } };
         const avatar = { live3d_sub_type: subType, [subType]: { model_path: path } };
         let runtime = other;
+        const vrmManager = { currentModel: { url: path } };
         const events = [];
         const ctx = {
             window: {}, linkedTarget:'B', linkedUid:'uid-b', userModelSelectionGeneration:0,
-            currentModelType:'live3d', currentLive3dSubType:subType, vrmModelSelect:select,
+            currentModelType:'live3d', currentLive3dSubType:subType, vrmModelSelect:select, vrmManager,
             getCharacterName:async () => 'B', rememberDormantLive2DModelFromCharacterConfig(){},
             RequestHelper:{fetchJson:async () => ({'猫娘':{B:{model_type:'live3d',
                 _reserved:{character_uid:'uid-b', avatar}}}})},
@@ -85,16 +86,60 @@ for (const subType of ['vrm', 'mmd']) {
         avatar[subType].model_path = path;
         assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
         runtime = path;
+        if (subType === 'vrm') {
+            // Requested metadata is still correct when VRMCore silently tries a builtin.
+            vrmManager.currentModel.url = '/static/vrm/' + file;
+            assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
+            assert.deepEqual(events.splice(-1),[path]);
+            vrmManager.currentModel.url = path;
+        }
         assert.equal(await ctx.loadCurrentCharacterModel(expected),true);
         assert.deepEqual(events,[path,path,'ready']);
     });
 }
+
+test('linked Live2D requires the submitted entry even when a fallback loads successfully', async () => {
+    const path = '/user_mods/c/c.model3.json';
+    const other = '/static/live2d/c/c.model3.json';
+    const expected = {characterName:'B', modelType:'live2d', path};
+    const result = {success:true, catgirl_name:'B', model_name:'c', model_info:null};
+    const config = {model_type:'live2d',_reserved:{character_uid:'uid-b'}};
+    const window = { live2dManager: {} };
+    const events = [];
+    let actual = other;
+    const ctx = {
+        window, URLSearchParams, linkedTarget:'B', linkedUid:'uid-b', userModelSelectionGeneration:0,
+        currentModelType:'live2d', modelSelect:{}, getCharacterName:async () => 'B',
+        RequestHelper:{fetchJson:async url => url === '/api/characters' ? {'猫娘':{B:config}} : result},
+        showStatus(){}, t:k=>k, rememberDormantLive2DModelFromCharacterConfig(){},
+        switchModelDisplay:async () => true, getLive2DModelSelection:()=>({}),
+        ensureLive2DOptionForModel:()=>null, live2DStoredPath:p=>p, rememberLive2DSelection(){},
+        loadModel:async () => { events.push('load'); window.live2dManager._lastLoadedModelPath = actual; return true; },
+        InitializationTouchSet(){ events.push('ready'); },
+    };
+    vm.runInNewContext(section('async function loadCurrentCharacterModel(', '// 所有事件监听器已注册'),ctx);
+    assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
+    result.model_info = {path, is_fallback:true};
+    assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
+    result.model_info = {path:other};
+    assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
+    assert.deepEqual(events,[]);
+    result.model_info = {path};
+    assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
+    actual = path;
+    assert.equal(await ctx.loadCurrentCharacterModel(expected),true);
+    result.model_info = {path:other, is_fallback:true};
+    actual = other;
+    assert.equal(await ctx.loadCurrentCharacterModel(),true);
+    assert.deepEqual(events,['load','load','ready','load','ready']);
+});
 
 test('cross-card binding writes identity only, preserving destination PNG placement', async () => {
     const code = section('const linking = linkedTarget === characterName;', 'let lightingResult = null;');
     for (const identity of [{ mmd: 'a.pmx' }, { vrm: 'b.vrm' }, { live2d: 'c' }, { pngtuber: { idle_image:'new.png' } }]) {
         const writes = [];
         const ctx = {
+            window:{live2dManager:{_lastLoadedModelPath:'/user_mods/c/c.model3.json'}},
             document: {getElementById: () => null}, positionPath: '',
             savingModelType: identity.pngtuber ? 'pngtuber' : identity.live2d ? 'live2d' : 'live3d',
             captureSettingsSnapshot: () => ({ live3d: identity.mmd || identity.vrm }),
@@ -110,8 +155,8 @@ test('cross-card binding writes identity only, preserving destination PNG placem
             } },
             createModelSaveResult: (status, message, details) => {
                 assert.equal(details.characterName, 'B');
-                assert.equal(details.expected3D?.path, identity.mmd || identity.vrm);
-                assert.equal(details.expected3D?.value, identity.mmd || identity.vrm);
+                assert.equal(details.expectedBinding?.path, identity.live2d ? '/user_mods/c/c.model3.json' : identity.mmd || identity.vrm);
+                assert.equal(details.expectedBinding?.value, identity.mmd || identity.vrm);
                 return status;
             },
         };

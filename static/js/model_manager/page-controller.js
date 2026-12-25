@@ -2126,6 +2126,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 characterName, modelType: savingModelType, subType: effectiveLive3dSubType,
                 path: positionPath || modelData.vrm || modelData.mmd || modelData.pngtuber?.idle_image
             };
+            // Capture the actual Live2D entry before the PUT. The folder alone
+            // cannot distinguish a builtin from a same-named user model.
+            const expectedBinding = savingModelType === 'live2d'
+                ? { ...reloadTarget, path: window.live2dManager?._lastLoadedModelPath }
+                : submittedSettings && { ...reloadTarget, value: submittedSettings.live3d };
             console.log('[Live2D Save] Sending request to server...');
             const modelResult = await RequestHelper.fetchJson(
                 `/api/characters/catgirl/l2d/${encodeURIComponent(characterName)}`,
@@ -2148,7 +2153,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // send the source's controls if the target could not be restored.
                 return createModelSaveResult('ok', '', {
                     characterName, effectiveLive3dSubType, expectedCharacterUid: modelData.expected_character_uid,
-                    expected3D: submittedSettings ? { ...reloadTarget, value: submittedSettings.live3d } : null,
+                    expectedBinding,
                     workshopEntry: modelData.live2d?.startsWith('/workshop/') ? modelData.live2d : null
                 });
             }
@@ -4151,11 +4156,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // 用户保存的 idle 选择由 loadCharacterLighting 恢复后通过 startIdleRotation 覆盖。
                 //增加 addShadow: false
                 // 【注意】朝向会自动从preferences中加载（在vrm-core.js的loadModel中处理）
-                await loadVrmModelWithCatalogReset(vrmMotionCatalogPlayer, vrmManager, modelUrl, {
+                const loadedVrm = await loadVrmModelWithCatalogReset(vrmMotionCatalogPlayer, vrmManager, modelUrl, {
                     addShadow: false,
                     idleAnimation: '/static/vrm/animation/wait03.vrma.gz'
                 }, selectionJob);
                 if (!isCurrentSelection()) return;
+                if (!loadedVrm || loadedVrm !== vrmManager.currentModel) return false;
                 // 加载新模型后，重置播放状态
                 isVrmAnimationPlaying = false;
                 updateVRMAnimationPlayButtonIcon();
@@ -7156,7 +7162,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 await window.refreshWardrobeBindings?.();
                 if (bindingOnly && modelFullySaved) {
                     const entry = modelSaveResult.details?.workshopEntry;
-                    if (!isCurrentPreview() || await loadCurrentCharacterModel(modelSaveResult.details?.expected3D) !== true
+                    if (!isCurrentPreview() || await loadCurrentCharacterModel(modelSaveResult.details?.expectedBinding) !== true
                         || (entry && window.live2dManager?._lastLoadedModelPath !== entry)) {
                         if (shouldOfferCardFace) markModelChangedForCardFacePrompt();
                         const warning = t('live2d.loadCurrentModelFailed', '加载当前角色模型失败');
@@ -9202,7 +9208,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         return true;
     };
 
-    async function loadCurrentCharacterModel(expected3D = null) {
+    async function loadCurrentCharacterModel(expectedBinding = null) {
         try {
             window._modelManagerLoadedFallbackModel = false;
             // 自动加载链携带的手动选择世代号：本链的任何 await（取角色名、
@@ -9269,12 +9275,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // A link may release its binding-only guard only after restoring the
             // submitted model. Normal startup allows filename/default fallbacks.
-            if (expected3D) {
-                const { subType, path } = expected3D;
+            if (expectedBinding && (characterName !== expectedBinding.characterName
+                || modelType !== expectedBinding.modelType || !expectedBinding.path)) return false;
+            if (expectedBinding && modelType === 'live3d') {
+                const { subType, path, value } = expectedBinding;
                 const stored = catgirlConfig._reserved?.avatar?.[subType]?.model_path
                     || catgirlConfig[subType]?.model_path || catgirlConfig[subType];
-                if (characterName !== expected3D.characterName || modelType !== 'live3d'
-                    || storedLive3dSubType !== subType || !path || stored !== path) return false;
+                if (storedLive3dSubType !== subType || stored !== path) return false;
 
                 const switched = await switchModelDisplay('live3d', subType);
                 const stillCurrent = () => selectionGenerationAtStart === userModelSelectionGeneration
@@ -9286,16 +9293,19 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // Rebuilding the select implicitly picks its first row. Clear it
                 // on a miss so retry cannot submit that unrelated row.
                 const index = Array.from(vrmModelSelect.options).findIndex(option =>
-                    option.value && option.value === expected3D.value && !option.disabled
+                    option.value && option.value === value && !option.disabled
                     && option.getAttribute('data-sub-type') === subType
                     && matchesPath(option.getAttribute('data-path') || option.value));
                 vrmModelSelect.selectedIndex = index;
                 updateVRMModelSelectButtonText();
                 if (index < 0) return false;
                 const loaded = await dispatchModelManagerChange(vrmModelSelect, { suppress: true, waitForLoad: true });
-                if (loaded !== true || !stillCurrent() || vrmModelSelect.value !== expected3D.value
+                if (loaded !== true || !stillCurrent() || vrmModelSelect.value !== value
                     || currentModelInfo?.type !== subType
                     || !matchesPath(currentModelInfo.path)) return false;
+                // VRMCore may retry the same filename under another root. The
+                // catalog selection and currentModelInfo still describe the request.
+                if (subType === 'vrm' && vrmManager?.currentModel?.url !== value) return false;
                 InitializationTouchSet(catgirlConfig);
                 return true;
             }
@@ -9530,6 +9540,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
 
                 const { catgirl_name, model_name, model_info } = currentModelData;
+                if (expectedBinding && (catgirl_name !== characterName || !model_name || !model_info?.path
+                    || model_info.is_fallback || model_info.path !== expectedBinding.path)) return false;
 
                 if (model_name && model_info) {
                     // 如果角色有设置的模型，自动加载
@@ -9557,7 +9569,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                     // 加载模型
                     const loaded = await loadModel(model_name, model_info, model_info.item_id);
-                    if (!loaded) return false;
+                    if (!loaded || (expectedBinding
+                        && window.live2dManager?._lastLoadedModelPath !== expectedBinding.path)) return false;
                     if (currentModelType !== 'live2d'
                         || selectionGenerationAtStart !== userModelSelectionGeneration) return;
 
