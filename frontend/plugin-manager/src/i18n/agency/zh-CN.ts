@@ -67,6 +67,7 @@ const messages: AgencyMessages = {
     schedule: '定时叫醒',
     host: '喵能力',
     writing: '正在写',
+    retrying: '连不上 {kind} 的服务，正在重试',
     toLatest: '回到最新',
     unreadable: '这一段没读出来',
     readAgain: '再读一次',

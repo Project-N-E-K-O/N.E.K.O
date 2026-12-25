@@ -219,9 +219,12 @@ export interface NoticeEntry extends EntryBase {
   detail?: string
 }
 
+/** It cannot reach its service and tries again by itself: how it stands for as long as nothing of its own comes after this. */
+export interface RetryingEntry extends EntryBase { type: 'retrying' }
+
 export type JournalEntry =
   | TurnEntry | BriefEntry | ReplyEntry | ThinkingEntry | ToolEntry | PlanEntry
-  | AskEntry | ReportEntry | CompactedEntry | NoticeEntry
+  | AskEntry | ReportEntry | CompactedEntry | NoticeEntry | RetryingEntry
 
 /** One turn in the table of contents: enough to draw it before its entries are read. */
 export interface TurnOutline {

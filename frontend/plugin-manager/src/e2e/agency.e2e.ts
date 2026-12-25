@@ -127,6 +127,36 @@ test('a word in passing, and stopping it', async ({ page }) => {
   await expect(page.locator('.turn').last().getByTestId('process').first()).toHaveAttribute('data-open', 'true')
 })
 
+test('cut off from its service it says that it tries again, until something else comes of it', async ({ page }) => {
+  await open(page)
+  const of = { turn: 'c-off/1', commission: 'c-off' }
+  const put = (type: string, id: string, more = {}) => {
+    const cursor = mock.state.cursor += 1
+    mock.push('item', { session: 's-xiaodi', entry: { type, id, cursor, at: Date.now() / 1000, ...of, ...more } })
+    return cursor
+  }
+  const line = page.getByTestId('turn-retrying')
+  const cursor = put('turn', of.turn, { ended_at: null, end: null })
+  put('brief', 'c-off:2', { from: 'user', human: true, text: '把书房的箱子编上号' })
+  await expect(page.getByText('把书房的箱子编上号')).toBeVisible()
+  await expect(line).toHaveCount(0)
+  put('retrying', 'c-off:3')
+  // Whose service it is: the name of its kind.
+  await expect(line).toHaveText('连不上 DeepSeek Harness 的服务，正在重试')
+  put('brief', 'c-off:4', { from: 'user', human: true, text: '先编书架上的' })
+  await expect(page.getByText('先编书架上的')).toBeVisible()
+  await expect(line).toBeVisible()
+  mock.push('delta', { session: 's-xiaodi', entry: 'c-off:5', type: 'reply', ...of, text: '这就去编' })
+  await expect(page.getByText('这就去编')).toBeVisible()
+  await expect(line).toHaveCount(0)
+  put('reply', 'c-off:5', { text: '这就去编。' })
+  put('retrying', 'c-off:6')
+  await expect(line).toBeVisible()
+  put('turn', of.turn, { cursor, ended_at: Date.now() / 1000, end: 'failed', reason: '一直连不上' })
+  await expect(page.getByTestId('turn-trouble').last()).toContainText('一直连不上')
+  await expect(line).toHaveCount(0)
+})
+
 test('a question that comes while the user types takes no key meant for the input, and keeps what was typed', async ({ page }) => {
   mock.set('asking')
   const row = structuredClone(mock.state.sessions[0])
