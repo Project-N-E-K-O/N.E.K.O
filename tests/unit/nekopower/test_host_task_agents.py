@@ -4128,6 +4128,8 @@ class RecordingRuntime:
         # The number each text was sent under, in the order of ``sent``.
         self.serials: list[int | None] = []
         self.closed: list[str] = []
+        # Whether what it took is in its record: the session is there to go on in, and else begun anew.
+        self.keeps_a_record = False
 
     async def start(self, spec: Any) -> None:
         self.specs.append(spec)
@@ -4152,6 +4154,10 @@ class RecordingRuntime:
 
     def say(self, session_id: str, kind: str, **fields: Any) -> None:
         """Hand the host one session event, as a runtime does."""
+        if kind == "taken" and self.keeps_a_record:
+            from nekopower.host.paths import TRANSCRIPT_NAME
+
+            (Path(self.specs[-1].session_dir) / TRANSCRIPT_NAME).write_text("{}\n", encoding="utf-8")
         self._on_event({"type": kind, "session_id": session_id, **fields})
 
 
@@ -4278,6 +4284,7 @@ async def _fails_and_goes_on(host: Any, runtime: RecordingRuntime, commission_id
 async def test_what_a_run_refused_or_did_not_take_is_told_with_the_next_in_the_order_it_was_said(hosts, tmp_path):
     host, runtimes = _recording_host(hosts, tmp_path)
     commission, runtime = await _started(host, runtimes)
+    runtime.keeps_a_record = True
     for text in ("one", "two", "three"):
         assert await host.task_agents.tell(commission.id, text)
     # What nobody said stays so, for when it is told again.
@@ -4294,7 +4301,7 @@ async def test_what_a_run_refused_or_did_not_take_is_told_with_the_next_in_the_o
 
     said = await _fails_and_goes_on(host, runtime, commission.id, inputs=4)
 
-    assert said.endswith("one\n\nthree\n\nfour\n\ngo on") and "two" not in said.split("\n\n")
+    assert said == "one\n\nthree\n\nfour\n\ngo on"
 
 
 @pytest.mark.parametrize("by", ["a child", "a note that waited", "a wake"])
@@ -4454,6 +4461,7 @@ async def test_what_was_said_before_a_redirect_is_not_told_again_once_that_was_t
     monkeypatch.setattr(RecordingRuntime, "redirect", redirect, raising=False)
     host, runtimes = _recording_host(hosts, tmp_path)
     commission, runtime = await _started(host, runtimes)
+    runtime.keeps_a_record = True
     assert await host.task_agents.tell(commission.id, "one")
     assert await host.task_agents.tell(commission.id, "from the test runner", human=False)
     assert await host.task_agents.redirect(commission.id, "the other way")
@@ -4472,8 +4480,7 @@ async def test_what_was_said_before_a_redirect_is_not_told_again_once_that_was_t
 
     # Not known to be taken, it stopped nothing for sure: what was said before it is told as well.
     told = ["from the test runner", "two"] if came_to == "taken" else ["one", "from the test runner", "the other way", "two"]
-    assert said.endswith("\n\n".join(["", *told, "go on"]))
-    assert not ({"one", "the other way", "a third way"} - set(told)) & set(said.split("\n\n"))
+    assert said == "\n\n".join([*told, "go on"])
 
 
 async def test_what_is_said_one_after_the_other_as_what_it_started_is_ended_keeps_its_order(hosts, tmp_path, monkeypatch):
@@ -4634,6 +4641,7 @@ async def test_an_answer_that_waits_to_be_handed_over_is_kept_with_what_follows_
     starting = asyncio.ensure_future(agents.submit(commission))
     await asyncio.wait_for(asked.wait(), 10)
     (runtime,) = runtimes
+    runtime.keeps_a_record = True
     if over == "refused":
         runtime.say(commission.id, "error", command="prompt", message="busy", serial=runtime.serials[0])
     elif over == "failed":
