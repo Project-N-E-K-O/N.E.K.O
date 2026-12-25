@@ -22,6 +22,7 @@ Method-only mixin: every instance attribute is initialized in
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import json
 import os
@@ -1772,6 +1773,8 @@ class RuntimeEventsMixin:
         """
         if session.wind_up_left is not None:
             return False
+        if self._results_to_come[session.commission_id]:
+            return True
         return any(not session.awaiting_prompt or not word.answers(session.question_id) for word in self._untold.sayable(session))
 
     @staticmethod
@@ -2664,6 +2667,8 @@ class RuntimeEventsMixin:
             raise
         except Exception:  # noqa: BLE001 - nobody else comes by with it
             logger.warning("what task agent %s handed back cannot be put down; it is tried again", commission.id, exc_info=True)
+            # (Until then there is more to be said to the parent, which is not over with this missing, ``_more_to_say``.)
+            self._results_to_come[parent_id] += 1
             self._spawn(self._hand_on_at_last(parent_id, put_down))
             return
         if word is not None:
@@ -2684,6 +2689,9 @@ class RuntimeEventsMixin:
             except Exception:  # noqa: BLE001 - asked again
                 logger.warning("what was handed back to commission %s cannot be put down yet", parent_id, exc_info=True)
                 continue
+            # (In the index by now: nothing was awaited since.)
+            self._results_to_come[parent_id] -= 1
+            self._results_to_come += collections.Counter()
             if word is not None:
                 await self._say(parent_id, reason="its idle session was closed; a result takes it up again")
             return

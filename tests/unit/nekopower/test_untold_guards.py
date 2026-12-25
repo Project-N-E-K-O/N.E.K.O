@@ -418,29 +418,37 @@ async def test_a_pull_request_it_asked_for_as_more_was_said_is_forgotten_only_by
 
 
 @runtimes(BUILTIN)
-async def test_what_a_task_agent_handed_back_is_said_however_long_it_cannot_be_put_down(world: World) -> None:
-    """It hands it back once: nobody else comes by with it."""
-    agents, ledger, failed = world.host.task_agents, world.host.ledger, []
+@pytest.mark.parametrize("ends", ["", "works", "reports"], ids=["at-work", "its-run-over", "it-reports"])
+async def test_what_a_task_agent_handed_back_is_said_however_long_it_cannot_be_put_down(world: World, ends: str) -> None:
+    """It hands it back once: nobody else comes by with it, and the one it is for is not over without it."""
+    agents, ledger, failed, broken = world.host.task_agents, world.host.ledger, [], [1]
     adds = ledger.to_tell_add
 
     async def not_yet(of: str, kind: str, *args: Any, **more: Any) -> Any:
-        if kind == "child" and len(failed) < 5:
+        if kind == "child" and (broken or len(failed) < 5):
             failed.append(1)
             raise OSError("the disk is full")
         return await adds(of, kind, *args, **more)
 
     world.monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01,))
     world.monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.01)
+    world.monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_MAX_SECONDS", 0.05)
     world.monkeypatch.setattr(ledger, "to_tell_add", not_yet)
-    world.script(held())
+    world.script(held(ends or "works"))
     commission_id = await world.dispatch()
     await world.at_turn(1)
     await hands_back(world, commission_id, FOUND)
-    await wait_until(lambda: agents._untold.of(commission_id), what="it being put down after all")
-    world.let_go()
+    if ends:
+        world.let_go()
+        (session,) = agents._sessions.values()
+        await wait_until(lambda: session.held_end is not None, what="its run being over")
+        assert (await ledger.get(commission_id)).status == "working"
+    broken.clear()
+    await wait_until(lambda: agents._untold.of(commission_id) or len(failed) >= 5 and not agents._results_to_come, what="it being put down after all")
+    if not ends:
+        world.let_go()
     await world.status(commission_id, "done")
     as_said(world.heard(), FOUND)
-    assert len(failed) == 5
 
 
 @runtimes(BUILTIN)
