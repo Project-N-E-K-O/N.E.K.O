@@ -1505,6 +1505,29 @@ async def test_what_a_session_took_is_said_again_though_that_it_was_opened_is_no
     assert WORK in said and said.index(WORK) < said.index(A)
 
 
+@runtimes(BUILTIN, DSH, ACP)
+async def test_what_a_session_begun_anew_is_told_again_is_said_to_be_of_before_with_what_was_asked(world: World) -> None:
+    """Some of it may be done: it is not to be done twice for being said twice. And an answer says nothing without its question."""
+    world.script(Turn("asks"), held(), "fails")
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "waiting_user")
+    assert await world.host.task_agents.answer(commission_id, A)
+    await world.at_turn(2)
+    await add(world, commission_id, B)
+    world.let_go()
+    await world.failed(commission_id)
+    await world.begins_anew(commission_id)
+    before = 0 if world.name == BUILTIN else len(world.heard())
+    await world.goes_on(commission_id)
+    said = "\n".join(world.heard()[before:])
+    (mark,) = set(re.findall(r"^=+ [0-9a-f]{16} =+$", said, re.M))
+    opening, told, now = said.split(mark)
+    assert WORK in opening and "said then and not now" in opening
+    assert f"    You asked: Which colour?\n    The user answered: {A}\n" in told
+    # (Of what was in the turn that failed it is not known whether it was told.)
+    assert "go on" in now and A not in now and told_in([told, now], B) == [B]
+
+
 async def _took_and_failed(world: World, *said: str) -> str:
     """A commission whose session took what was said to it, and that failed; nothing of it is there any more."""
     world.script(held(), "fails")

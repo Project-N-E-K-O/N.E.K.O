@@ -351,6 +351,24 @@ async def test_what_a_session_was_opened_with_is_not_there_once_it_was_begun_ane
     assert await there() == (True, True, one.id)
 
 
+@pytest.mark.parametrize(("question", "asked"), [
+    ({"kind": "report", "question": "Which colour?"}, {"question": "Which colour?"}),
+    ({"kind": "questions", "questions": [{"id": "colour", "question": "Which colour?", "options": [{"label": "Red"}]}], "detail": {"tool": "x"}},
+     {"questions": [{"id": "colour", "question": "Which colour?", "options": [{"label": "Red"}]}]}),
+])
+async def test_what_the_user_was_asked_is_kept_with_what_they_answered(ledger, question, asked):
+    """For a session that did not ask it, whatever else is on record with the answer."""
+    commission = await _commission(ledger)
+    await ledger.transition(commission.id, "working")
+    await ledger.transition(commission.id, "waiting_user", pending_question=json.dumps({**question, "id": "q1"}))
+    row = await ledger.to_tell_answer(commission.id, "q1", "red", more={"raw": {"shown": {"resumed": True}}})
+    assert row.more == {"asked": asked, "raw": {"shown": {"resumed": True}}}
+    await ledger.transition(commission.id, "working")
+    await ledger.to_tell_settle({row.id: ("taken", "", commission.session_id)})
+    (again,) = await ledger.to_tell_move(commission.id, commission.session_id, None, out_of=commission.session_id, taken_too=True)
+    assert (again.text, again.more["asked"], again.more["heard"]) == ("red", asked, True)
+
+
 async def test_when_the_user_said_something_is_when_they_did(ledger, monkeypatch):
     """Not when they were asked, nor when it went to another session."""
     now = [100.0]

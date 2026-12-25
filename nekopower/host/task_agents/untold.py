@@ -79,6 +79,8 @@ class Word:
     # Of one given to a copy: what the user said is on record by this alone.
     only_here: bool = False
     raw: dict[str, Any] = field(default_factory=dict)
+    # And what was asked: ``question`` or ``questions``, as the commission asked it.
+    asked: dict[str, Any] = field(default_factory=dict)
     # A session has it.
     said: bool = False
     # What it says again, in another session. And whether the one it is about was told that already, and has it no more.
@@ -100,7 +102,7 @@ class Word:
         return cls(
             row.commission_id, row.kind, row.text or "", (row.id, 0), id=row.id, tainted=row.tainted,
             from_dialogue=bool(row.more.get("from_dialogue")), noted=row.event_seq is not None, event_seq=row.event_seq,
-            raw=row.more.get("raw") or {}, again_of=row.again_of, heard=row.more.get("heard") is True,
+            raw=row.more.get("raw") or {}, asked=row.more.get("asked") or {}, again_of=row.again_of, heard=row.more.get("heard") is True,
             refused=row.refused, question_id=row.question_id or "",
         )
 

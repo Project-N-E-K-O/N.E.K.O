@@ -303,6 +303,33 @@ def test_what_waits_is_the_same_thing_yet_as_it_is_put_down_anew():
     assert [word.text for word in index.stand_anew("c2", [row(5, "one", 1)])] == ["one"] == [word.text for word in index.of("c2")]
 
 
+def test_what_was_said_before_stands_apart_from_what_is_said_now():
+    from nekopower.host.task_agents.types import said_together
+
+    def word(text: str, *, heard: bool = True, kind: str = "said", **more: Any) -> Word:
+        return Word("c1", kind, text, (1, 0), heard=heard, **more)
+
+    # Nothing said before: as it always was.
+    assert said_together(["the work", word("now", heard=False), "more"]) == "the work\n\nnow\n\nmore"
+    colours = {"questions": [
+        {"id": "colour", "question": "Which colour?", "options": [{"label": "Red"}, "Blue", 3]}, {"id": "why", "question": "And why?"}, "broken",
+    ]}
+    said = said_together([
+        "the work", word("mail the draft\nto Tom"), word("no, leave it", kind="answer", asked={"question": "Delete the old one?"}),
+        word("{\"answers\": []}", kind="answer", asked=colours), word("yes", kind="answer"), word("fix the typo too", heard=False),
+    ])
+    work, rest = said.split("\n\n", 1)
+    (mark,) = set(re.findall(r"^=+ [0-9a-f]{16} =+$", rest, re.M))
+    intro, before, now = rest.split(f"{mark}\n" if f"{mark}\n" in rest else mark, 2)
+    assert work == "the work" and "said then and not now" in intro and mark.strip("= ") in intro
+    assert now.strip() == "fix the typo too"
+    assert before == "".join(f"    {line}\n" for line in [
+        "mail the draft", "to Tom", "", "You asked: Delete the old one?", "The user answered: no, leave it", "",
+        "You asked: [colour] Which colour? (options: Red; Blue; 3)", "[why] And why?", "The user answered: {\"answers\": []}", "",
+        "The user answered something you had asked: yes",
+    ])
+
+
 def test_the_host_never_looks_into_what_a_runtime_has_waiting():
     """What is there is with the session, by the host's own index, and what becomes of it the runtime says (``ended``)."""
     source = "\n".join(path.read_text(encoding="utf-8") for path in Path(untold.__file__).parent.glob("*.py"))

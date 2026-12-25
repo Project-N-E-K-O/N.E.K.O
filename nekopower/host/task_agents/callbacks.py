@@ -884,9 +884,10 @@ class CallbacksMixin:
                 noted["said"] = shown
             try:
                 # (In place of what is there to be said should the call come to nothing: another session is told it once.)
-                given = next((word.id for of, word in live.handed if of == call_id), None)
+                given = next((word for of, word in live.handed if of == call_id), None)
                 await self._ledger.to_tell_add(
-                    session_id, "answer", said, noted=("answered", noted), has_it=live.session_id, again_of=given,
+                    session_id, "answer", said, noted=("answered", noted), has_it=live.session_id,
+                    again_of=given.id if given is not None else None, more={"asked": given.asked} if given is not None else None,
                 )
             except Exception:  # noqa: BLE001 - the answer is the tool's all the same
                 logger.warning("noting what the user answered a copy failed", exc_info=True)

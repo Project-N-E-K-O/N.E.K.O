@@ -127,7 +127,7 @@ class UntoldMixin:
 
         def work(conn: sqlite3.Connection) -> ToTell | None:
             place = conn.execute(
-                "SELECT id FROM to_tell WHERE commission_id = ? AND question_id = ? AND text IS NULL AND state = 'waiting'",
+                "SELECT id, more FROM to_tell WHERE commission_id = ? AND question_id = ? AND text IS NULL AND state = 'waiting'",
                 (commission_id, question_id),
             ).fetchone()
             if place is None:
@@ -136,7 +136,7 @@ class UntoldMixin:
             conn.execute(
                 # (Its place is that of the question; when it was said is now.)
                 "UPDATE to_tell SET text = ?, more = ?, event_seq = ?, created_at = ? WHERE id = ?",
-                (text, _dump(more or {}), seq, self._clock(), place["id"]),
+                (text, _dump({**_load(place["more"]), **(more or {})}), seq, self._clock(), place["id"]),
             )
             return _to_tell_row(conn.execute("SELECT * FROM to_tell WHERE id = ?", (place["id"],)).fetchone())
 

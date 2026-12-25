@@ -374,7 +374,9 @@ async def test_what_is_said_again_to_a_session_begun_anew_chooses_no_opening_too
         await wait_until(lambda: agents.running == [], what="the session being released")
     assert await agents.tell(commission_id, "Go on.")
     await wait_status(host, commission_id, "done")
-    assert "Open the browser.\n\nPlease continue.\n\nGo on." in llm.requests[-1][-1]["content"]
+    assert re.findall(r"Open the browser\.|Please continue\.|Go on\.", llm.requests[-1][-1]["content"]) == [
+        "Open the browser.", "Please continue.", "Go on.",
+    ]
     names = {tool["function"]["name"] for tool in llm.overrides[-1]["tools"]}
     assert names.intersection({"browser_click", "computer"}) == set()
 

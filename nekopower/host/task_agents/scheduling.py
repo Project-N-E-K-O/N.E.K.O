@@ -85,6 +85,7 @@ from .types import (
     _Session,
     _carried_on,
     preset_notes,
+    said_together,
 )
 from .untold import Given, Word, turned_away, wakes_taken_back
 
@@ -2388,21 +2389,18 @@ class SchedulingMixin:
         record as to be said (``Word``); an answer is one of those (``asked``).
         """
 
-        def said(part: "str | Word") -> str:
-            return part.text if isinstance(part, Word) else part
-
         def answers(texts: Sequence["str | Word"]) -> list[Word]:
             return [part for part in texts if isinstance(part, Word) and part.kind == "asked"]
 
         if not answers(parts):
-            yield lambda texts: ("\n\n".join(map(said, texts)), None, False)
+            yield lambda texts: (said_together(texts), None, False)
             return
 
         unavailable = "the session answer could not be authorized for delivery"
 
         def withheld(texts: Sequence["str | Word"], notice: str = DENIED_BY_SETTINGS) -> tuple[str, None, bool]:
             left_out = answers(texts)
-            return "\n\n".join(notice if any(part is each for each in left_out) else said(part) for part in texts), None, False
+            return said_together(notice if any(part is each for each in left_out) else part for part in texts), None, False
 
         owner = session.commission_id
         live = self._permissions.current_run(owner)
@@ -2478,7 +2476,7 @@ class SchedulingMixin:
                     and all(part.commission_id == owner for part in answers(texts))
                 ):
                     record.status = "running"  # The runtime's taken or refusal event settles the row.
-                    return "\n\n".join(map(said, texts)), record, has_tainted
+                    return said_together(texts), record, has_tainted
                 record.status = "denied"
                 if recipient_tainted:
                     record.reason = "tainted_before_delivery"
@@ -2501,7 +2499,8 @@ class SchedulingMixin:
         word.give_to(session)
         if word.kind != "asked":
             await self._send(
-                runtime, session, command, word.text, words=(word,), wakes=word.wakes, human=word.spoken_now, tainted=word.tainted,
+                runtime, session, command, said_together([word]), words=(word,), wakes=word.wakes, human=word.spoken_now,
+                tainted=word.tainted,
             )
             if word.kind == "redirect" and refused:
                 # Refused as that, it is said as more of its work: what the pages show it was told, which its

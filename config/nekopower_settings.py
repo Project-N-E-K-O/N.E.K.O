@@ -682,6 +682,10 @@ are listed as errors and not read."""
 TEMPLATE_MAX_REQUESTS_CAP = 500
 """The most model requests a template may allow one run of a session."""
 
+TASK_AGENT_ASKED_BEFORE_MAX_TOKENS = 800
+"""How much of a question the user answered is said again with the answer, to a session begun anew
+in place of the one that had asked (``Word.heard``): with what was offered, where it was a choice."""
+
 CARD_TITLE_MAX_TOKENS = 16
 """Cap on the title on a session's card (a short name for what it is to the
 user; some 12 tokens are asked for)."""
