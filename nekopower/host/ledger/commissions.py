@@ -759,6 +759,10 @@ class CommissionsMixin:
             # it is: the session may have taken it, and say so in a moment.
             # Where it did not, it is dropped as it would be made pending
             # again: ``_unfire``.)
+        if status in ("done", "cancelled"):
+            # What was said to it and it is not known to have is for nobody now. (Of one that is
+            # stuck it stays: it is told once the user takes it up again.)
+            self._settle_to_tell(conn, "commission_id = ?", (commission_id,), state="void", reason=COMMISSION_OVER_REASON, now=now)
         session_id = changes.get("session_id", current.session_id)
         if session_id:
             # A session is as old as the last change of any commission in it,

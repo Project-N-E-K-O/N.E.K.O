@@ -218,6 +218,18 @@ MESSAGE_STATUSES: tuple[str, ...] = ("queued", "delivered", "void")
 # writes it).
 WAKE_REASONS: tuple[str, ...] = ("message", "timer", "notice_expiry", "external")
 WAKE_STATUSES: tuple[str, ...] = ("pending", "fired", "void")
+# Who said what is on its way to a task agent (``ToTell``): the user, more of its work, the answer to
+# what it asked, or to leave what it is at for something else; another session or the host as a
+# notice; a task agent it started, handing back; a session it asked something; or the host, passing on
+# what others found (the brief of a leader, what a copy of its session did, a check that failed).
+TO_TELL_KINDS = frozenset({"said", "answer", "redirect", "note", "child", "asked", "host"})
+TO_TELL_BY_THE_USER = frozenset({"said", "answer", "redirect"})
+# ``waiting`` until the task agent has it: ``taken`` into its conversation, ``acted`` on (it had begun
+# to, though nothing says that it took it), or ``void`` (nobody is told it any more). None of the last
+# three is ever left again.
+TO_TELL_STATES = frozenset({"waiting", "taken", "acted", "void"})
+# Of these the words are on record elsewhere, in the conversation of whoever took them: kept only until then.
+_TO_TELL_KEPT_UNTIL_TAKEN = ("child", "asked", "host")
 # Why what a commission asked to be woken for is dropped with it.
 COMMISSION_OVER_REASON = "its commission is over"
 
@@ -256,8 +268,13 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # (``account``), and the other runtimes its task agent may have work done in
 # (``partners``); one of an earlier ledger has neither. 24: the sessions the user has in
 # other programs are listed (``outside_sessions``, ``nekopower.host.outside_records``), and what
-# was read of them is in ``events`` under ``outside:``; nothing of an earlier ledger is rewritten.)
-_SCHEMA_VERSION = 24
+# was read of them is in ``events`` under ``outside:``; nothing of an earlier ledger is rewritten. 25: what is to be said to a
+# task agent is on record until it has it (``to_tell``); what was said to the commissions of an
+# earlier ledger that are not over is given its rows.)
+_SCHEMA_VERSION = 25
+# The first version in which what is to be said to a task agent is on record until it has it
+# (``to_tell``): what was said in a ledger of an earlier one is given its rows from ``events``.
+_TO_TELL_SINCE_VERSION = 25
 # The first version in which an inbound external message carries its own dispatch
 # state: the messages of a ledger of an earlier one are given theirs from
 # ``dispatch_pending`` and the approval records.
@@ -493,6 +510,25 @@ CREATE TABLE IF NOT EXISTS wake_requests (
 CREATE INDEX IF NOT EXISTS wakes_pending ON wake_requests (status, due_at);
 CREATE INDEX IF NOT EXISTS wakes_by_session ON wake_requests (session_id, status);
 CREATE INDEX IF NOT EXISTS wakes_by_commission ON wake_requests (commission_id, status);
+-- Whatever the host said it would pass on to a commission's task agent, until that one has it
+-- (``ToTell``). ``id`` is both what it is known by and the order it was said in.
+CREATE TABLE IF NOT EXISTS to_tell (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    commission_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    text TEXT,
+    tainted INTEGER NOT NULL DEFAULT 0,
+    more TEXT NOT NULL DEFAULT '{}',
+    question_id TEXT,
+    again_of INTEGER,
+    event_seq INTEGER,
+    state TEXT NOT NULL DEFAULT 'waiting',
+    reason TEXT NOT NULL DEFAULT '',
+    session_id TEXT,
+    created_at REAL NOT NULL,
+    settled_at REAL
+);
+CREATE INDEX IF NOT EXISTS to_tell_waiting ON to_tell (commission_id, state);
 CREATE TABLE IF NOT EXISTS worktrees (
     id TEXT PRIMARY KEY,
     session_id TEXT,
@@ -1279,6 +1315,39 @@ class WakeRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class ToTell:
+    """One thing the host said it would pass on to a commission's task agent (``to_tell``).
+
+    A row from before anyone is told that it will be passed on, and
+    ``waiting`` until the task agent has it. Which session it is on its way
+    to is not on record: that ends with the process, and it is then said
+    anew to whichever session goes on with the commission.
+    """
+
+    id: int
+    commission_id: str
+    kind: str
+    # As it is sent. None only of an ``answer`` whose question (``question_id``) nobody answered yet:
+    # that has its place among what is said from when it was asked.
+    text: str | None
+    # It brings what was read outside.
+    tainted: bool
+    # What only some kinds need, by name.
+    more: dict[str, Any]
+    question_id: str | None
+    # The row this says once more, in another session than the one that has it.
+    again_of: int | None
+    # The event of the commission that shows it on a page, where one does.
+    event_seq: int | None
+    state: str
+    reason: str
+    # The session that has it.
+    session_id: str | None
+    created_at: float
+    settled_at: float | None
+
+
+@dataclass(frozen=True, slots=True)
 class Resting:
     """What ``Ledger.rest`` wrote: until when the commission rests, and since when."""
 
@@ -1854,6 +1923,7 @@ def _tree(row: sqlite3.Row | None) -> Tree | None:
 
 _MESSAGE_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(Message))
 _WAKE_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(WakeRequest))
+_TO_TELL_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(ToTell))
 
 
 def _message(row: sqlite3.Row | None) -> Message | None:
@@ -1868,6 +1938,13 @@ def _wake(row: sqlite3.Row | None) -> WakeRequest | None:
     if row is None:
         return None
     return WakeRequest(**{name: row[name] for name in _WAKE_COLUMNS})
+
+
+def _to_tell_row(row: sqlite3.Row | None) -> ToTell | None:
+    if row is None:
+        return None
+    values = {name: row[name] for name in _TO_TELL_COLUMNS}
+    return ToTell(**{**values, "tainted": bool(row["tainted"]), "more": _load(row["more"])})
 
 
 def body_hash(text: str) -> str:
@@ -2108,6 +2185,15 @@ class SchemaLifecycleMixin:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     _ledger_facade.backfill_inbound_state_conn(conn, now=self._clock())
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
+                conn.execute("COMMIT")
+            if version < _ledger_facade._TO_TELL_SINCE_VERSION:
+                # All of it or none, before the version is written, so one cut off here is made again.
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    self._fill_to_tell(conn)
                 except BaseException:
                     conn.execute("ROLLBACK")
                     raise

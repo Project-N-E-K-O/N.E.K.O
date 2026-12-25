@@ -1,0 +1,174 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""What is to be said to a commission's task agent, for ``nekopower.host.ledger``: on record until it has it.
+
+Whatever the host says it will pass on (the words of the user, the result
+of a task agent it started, a notice) is a row of ``to_tell`` first, in the
+transaction of the event that shows it on a page, and stays ``waiting``
+until the task agent has it or nobody is to be told it any more. A row
+goes from there to one of ``taken``, ``acted`` and ``void``, once, and no
+other way: every write says ``state = 'waiting'``. The number of a row is
+the order it was said in. ``ToTell`` says what is in one.
+
+What the host keeps in its memory of these (``nekopower.host.task_agents.untold``)
+is read from here, and can be read again at any time.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Mapping
+from typing import Any
+
+from nekopower.host import ledger as _ledger_facade  # noqa: F401 - what a test patches is read through it, as in the other modules
+from .schema import (
+    COMMISSION_OVER_REASON,
+    TO_TELL_KINDS,
+    TO_TELL_STATES,
+    ToTell,
+    _OPENED_IN,
+    _TO_TELL_KEPT_UNTIL_TAKEN,
+    _dump,
+    _load,
+    _to_tell_row,
+)
+
+
+class UntoldMixin:
+    """The rows of ``to_tell``: written, read, and settled once."""
+
+    def _to_tell(self, conn: sqlite3.Connection, commission_id: str, kind: str, text: str | None, **values: Any) -> ToTell:
+        """Write one row, and return it; ``values`` are further columns of it."""
+        if kind not in TO_TELL_KINDS:
+            raise ValueError(f"unknown kind {kind!r}")
+        row = {
+            "commission_id": commission_id, "kind": kind, "text": text, "created_at": self._clock(), **values,
+            "tainted": int(bool(values.get("tainted"))), "more": _dump(values.get("more") or {}),
+        }
+        written = conn.execute(
+            f"INSERT INTO to_tell ({', '.join(row)}) VALUES ({', '.join('?' for _ in row)})", tuple(row.values())
+        )
+        return _to_tell_row(conn.execute("SELECT * FROM to_tell WHERE id = ?", (written.lastrowid,)).fetchone())
+
+    async def to_tell_add(
+        self,
+        commission_id: str,
+        kind: str,
+        text: str,
+        *,
+        noted: tuple[str, dict[str, Any]] | None = None,
+        tainted: bool = False,
+        more: dict[str, Any] | None = None,
+    ) -> ToTell | None:
+        """Put on record what is to be said to a commission, with the event that shows it (``noted``: its type and payload).
+
+        None, with nothing written, for a commission that is done or
+        stopped: nobody is there to be told, and it is not to come up
+        should anything of it be looked at later.
+        """
+
+        def work(conn: sqlite3.Connection) -> ToTell | None:
+            stands = conn.execute("SELECT status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+            if stands is None or stands["status"] in ("done", "cancelled"):
+                return None
+            seq = self._event(conn, commission_id, *noted) if noted is not None else None
+            return self._to_tell(conn, commission_id, kind, text, event_seq=seq, tainted=tainted, more=more)
+
+        return await self.run(work)
+
+    async def to_tell_waiting(self, commission_id: str) -> list[ToTell]:
+        """Return what a commission is to be told and is not known to have, in the order it was said."""
+
+        def work(conn: sqlite3.Connection) -> list[ToTell]:
+            rows = conn.execute(
+                "SELECT * FROM to_tell WHERE commission_id = ? AND state = 'waiting' ORDER BY id", (commission_id,)
+            ).fetchall()
+            return [item for item in map(_to_tell_row, rows) if item is not None]
+
+        return await self.run(work)
+
+    async def to_tell_settle(self, settled: Mapping[int, tuple[str, str, str | None]]) -> None:
+        """Settle rows, each with what became of it: its state, why, and the session that has it. One that is settled stays as it is."""
+        unknown = {state for state, _reason, _session in settled.values()} - (TO_TELL_STATES - {"waiting"})
+        if unknown:
+            raise ValueError(f"not a state a row is settled in: {sorted(unknown)}")
+        if not settled:
+            return
+
+        def work(conn: sqlite3.Connection) -> None:
+            now = self._clock()
+            for row_id, (state, reason, session_id) in settled.items():
+                self._settle_to_tell(conn, "id = ?", (row_id,), state=state, reason=reason, session_id=session_id, now=now)
+
+        await self.run(work)
+
+    def _settle_to_tell(
+        self,
+        conn: sqlite3.Connection,
+        which: str,
+        values: tuple[Any, ...],
+        *,
+        state: str,
+        reason: str = "",
+        session_id: str | None = None,
+        now: float,
+    ) -> None:
+        """Settle the waiting rows ``which`` (SQL, with its ``values``) says. The only way a row leaves ``waiting``."""
+        kept = ", ".join("?" for _ in _TO_TELL_KEPT_UNTIL_TAKEN)
+        conn.execute(
+            "UPDATE to_tell SET state = ?, reason = ?, session_id = ?, settled_at = ?, "
+            f"text = CASE WHEN kind IN ({kept}) THEN '' ELSE text END WHERE state = 'waiting' AND ({which})",
+            (state, reason, session_id, now, *_TO_TELL_KEPT_UNTIL_TAKEN, *values),
+        )
+
+    def _fill_to_tell(self, conn: sqlite3.Connection) -> None:
+        """Give what was said to the commissions of an earlier ledger its rows, those that are not over.
+
+        That ledger did not keep whether the task agent had what the user
+        said. Where the commission was opened in the session it is in, it is
+        taken to have it: said again, it would be there twice. Where it never
+        was, that session has nothing of it, and it waits to be said. Only
+        for what has no row: a ledger that went back to an earlier build has
+        some, and this is done again for what was said there.
+        """
+        now = self._clock()
+        # Over, by a build that knew nothing of these rows.
+        self._settle_to_tell(
+            conn, "commission_id IN (SELECT id FROM commissions WHERE status IN ('done', 'cancelled'))", (),
+            state="void", reason=COMMISSION_OVER_REASON, now=now,
+        )
+        for commission in conn.execute(
+            "SELECT id, session_id FROM commissions WHERE route = 'task_agent' AND status NOT IN ('done', 'cancelled')"
+        ).fetchall():
+            said = conn.execute(
+                "SELECT seq, ts, type, payload FROM events WHERE commission_id = ? AND type IN ('told', 'answered') "
+                "AND seq NOT IN (SELECT event_seq FROM to_tell WHERE commission_id = ? AND event_seq IS NOT NULL) ORDER BY seq",
+                (commission["id"], commission["id"]),
+            ).fetchall()
+            if not said:
+                continue
+            opened = conn.execute(
+                "SELECT 1 FROM events JOIN commissions ON commissions.id = events.commission_id "
+                f"WHERE events.commission_id = ? AND events.type = 'opened' AND {_OPENED_IN} = ? LIMIT 1",
+                (commission["id"], commission["session_id"]),
+            ).fetchone()
+            for event in said:
+                payload = _load(event["payload"])
+                text = str(payload.get("text") or "")
+                if not text.strip():
+                    continue
+                kind = "answer" if event["type"] == "answered" else "note" if payload.get("human") is False else "said"
+                has_it = {"state": "taken", "session_id": commission["session_id"], "settled_at": now} if opened else {}
+                self._to_tell(conn, commission["id"], kind, text, event_seq=event["seq"], created_at=event["ts"], **has_it)
