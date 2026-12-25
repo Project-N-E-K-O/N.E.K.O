@@ -63,6 +63,8 @@ with ``!`` is a step, carried out in order::
     !plan <json entries>     a plan
     !mode <id>               it changed its mode by itself
     !usage <used> <size>     how full its context is
+    !offline <times>         it cannot reach its service and tries again that often, saying so each time as Codex does
+    !gives-up                it says so of an error it does not try again after
     !sleep <seconds>         wait; a cancel ends it
     !until <file>            wait until that file is there (a minute at most); a cancel ends it
     !stop                    it ends the turn as ``cancelled``, though nobody told it to
@@ -445,6 +447,11 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
         elif verb == "usage":
             used, _, size = rest.partition(" ")
             update(session_id, {"sessionUpdate": "usage_update", "used": int(used), "size": int(size)})
+        elif verb == "offline":
+            for tried in range(1, int(rest) + 1):
+                update(session_id, _codex_error(f"Reconnecting... {tried}/{rest}", will_retry=True))
+        elif verb == "gives-up":
+            update(session_id, _codex_error("exceeded retry limit", will_retry=False))
         elif verb == "sleep":
             cancel.wait(float(rest or "1"))
         elif verb == "until":
@@ -459,6 +466,14 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
     if cancel.is_set() and os.environ.get("FAKE_ACP_CANCEL_ERROR") == "1":
         raise RpcError(-32603, "aborted")
     return {"stopReason": "cancelled" if stopped or cancel.is_set() or session["closed"] else "end_turn"}
+
+
+def _codex_error(message: str, *, will_retry: bool) -> dict[str, Any]:
+    """An error of its service, as Codex's adapter tells it (codex-acp 2.17.0, 2026-12-24)."""
+    return {"sessionUpdate": "session_info_update", "_meta": {"codex": {"error": {
+        "message": message, "additionalDetails": "the service cannot be reached", "misalignment": None, "turnId": "turn-1",
+        "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}}, "willRetry": will_retry,
+    }}}}
 
 
 def handle(message: dict[str, Any]) -> None:

@@ -51,6 +51,9 @@ per-session ``seq`` that increases by one:
 * ``notice``      - something a runtime says of itself that is worth showing
   (its mode changed, it started helpers of its own): a ``code`` a page has
   words for, and what it said.
+* ``retrying``    - it cannot reach its service and tries again by itself: how
+  it stands until the next thing it does. Said once for tries that follow
+  one another with nothing between them.
 * ``tool_start`` / ``tool_update`` / ``tool_end`` - one tool call; updates
   arrive while the tool is still running.
 * ``report``      - a structured report made through the ``report`` tool.
@@ -832,6 +835,12 @@ class NoticeEvent(_SessionEvent):
     detail: str = ""
 
 
+class RetryingEvent(_SessionEvent):
+    """The run cannot reach its service and tries again by itself, until the session does something else or ends."""
+
+    type: Literal["retrying"] = "retrying"
+
+
 # ``EndedEvent.error`` of a session whose runtime process went away. Nothing
 # more comes for such a session, not even the end of a close asked for.
 PROCESS_EXITED_ERROR = "the runtime process exited"
@@ -974,6 +983,7 @@ SessionEvent = Union[
     ThinkingEvent,
     PlanEvent,
     NoticeEvent,
+    RetryingEvent,
     ToolStartEvent,
     ToolUpdateEvent,
     ToolEndEvent,
@@ -999,6 +1009,7 @@ RuntimeEvent = Annotated[
         ThinkingEvent,
         PlanEvent,
         NoticeEvent,
+        RetryingEvent,
         ToolStartEvent,
         ToolUpdateEvent,
         ToolEndEvent,
