@@ -63,6 +63,11 @@ def parts_of(parts: Iterable[str]) -> tuple[str, ...]:
     return tuple(part.casefold() for part in same) if _FOLDS else tuple(same)
 
 
+def _one_file(parts: tuple[str, ...]) -> tuple[str, ...]:
+    """Return the parts of a path the same only for what the system takes for the same file."""
+    return parts_of(parts) if sys.platform == "darwin" else tuple(part.casefold() for part in parts) if _FOLDS else parts
+
+
 def _place_of(parts: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return ``(root, place)`` of a directory the host keeps files in: the data folder it is in, and where in it. Of any other, ``((), parts)``."""
     if len(parts) >= 6 and parts[-6] == "task_agents" and parts[-5] in ("projects", "dialogue") and parts[-3] == "sessions":
@@ -81,10 +86,12 @@ class HandedPaths:
 
     ``session_dirs`` are the directories sessions are kept in, as the host has
     them on record: what tells the data folder, where it is and where it was,
-    from a directory a task agent made that looks like it.
+    from a directory a task agent made that looks like it. ``upto`` is how far
+    the record was read.
     """
 
-    def __init__(self, paths: Iterable[str] = (), session_dirs: Iterable[str] = ()) -> None:
+    def __init__(self, paths: Iterable[str] = (), session_dirs: Iterable[str] = (), upto: int = 0) -> None:
+        self.upto = upto
         self._under: defaultdict[tuple[str, ...], list[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]]]
         self._under = defaultdict(list)
         for path in set(paths):
@@ -108,11 +115,13 @@ class HandedPaths:
         """Return the same without what may be another file: what goes when the user is done with what was handed over.
 
         A task agent names what it hands over, and may make a directory in
-        its own that is called like one of another session's.
+        its own that is called like one of another session's. Two files whose
+        names are written differently are two here.
         """
         root, place = _place_of(parts_of(directory.parts))
         return {
-            parts: written for was, parts, written in self._under.get(place, ()) if was == root or was in self._roots
+            _one_file(written): written
+            for was, _parts, written in self._under.get(place, ()) if was == root or was in self._roots
         }
 
 
@@ -131,17 +140,17 @@ def _as_they_are(session_dirs: Iterable[str]) -> list[str]:
     return found
 
 
-async def read_handed_paths(ledger: Any, session_ids: Sequence[str] | None = None) -> HandedPaths:
-    """Return what is on record as handed over: by every commission, or with any end of those of some sessions."""
+async def read_handed_paths(ledger: Any, session_ids: Sequence[str] | None = None, *, after: int = 0) -> HandedPaths:
+    """Return what is on record as handed over: by every commission, or with any end of those of some sessions (``after`` an ``upto``)."""
 
-    def work(conn: sqlite3.Connection) -> tuple[list[str], list[str]]:
+    def work(conn: sqlite3.Connection) -> tuple[list[str], list[str], int]:
         paths: list[str] = []
         for table, column, where in _RECORDS if session_ids is None else _RECORDS[:1]:
             query = f"SELECT {column} FROM {table} WHERE {where} AND {column} IS NOT NULL"
-            asked: list[tuple[str, ...]] = [()]
+            asked: list[tuple[Any, ...]] = [()]
             if session_ids is not None:
-                query += " AND commission_id IN (SELECT id FROM commissions WHERE session_id = ?)"
-                asked = [(session_id,) for session_id in session_ids]
+                query += " AND commission_id IN (SELECT id FROM commissions WHERE session_id = ?) AND +rowid > ?"  # (By the commission: ``+`` keeps it from going by the row.)
+                asked = [(session_id, after) for session_id in session_ids]
             for given in asked:
                 for (listed,) in conn.execute(query, given):
                     entries = json.loads(listed)
@@ -153,10 +162,10 @@ async def read_handed_paths(ledger: Any, session_ids: Sequence[str] | None = Non
         if session_ids is None:
             for table in ("sessions", "commissions"):
                 kept_in += [str(each) for (each,) in conn.execute(f"SELECT DISTINCT session_dir FROM {table} WHERE session_dir != ''")]
-        return paths, kept_in
+        return paths, kept_in, int(conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0] or 0)
 
-    paths, kept_in = await ledger.run(work)
-    return await asyncio.to_thread(lambda: HandedPaths(paths, [*kept_in, *_as_they_are(kept_in)]))
+    paths, kept_in, upto = await ledger.run(work)
+    return await asyncio.to_thread(lambda: HandedPaths(paths, [*kept_in, *_as_they_are(kept_in)], upto))
 
 
 class HandedRecord:
@@ -182,12 +191,14 @@ class HandedRecord:
         """Return what was handed over that lies in a directory, with what these sessions have handed over by now.
 
         To remove those files themselves (``to_remove``), only what surely is
-        one of them, and nothing that came since the round began.
+        one of them, and nothing that was handed over since the round began,
+        also where it took the place of one that was before.
         """
         everything = await self.all()
-        if to_remove:
-            return everything.surely_under(directory)
-        found = everything.under(directory)
+        found = everything.surely_under(directory) if to_remove else everything.under(directory)
         if self._ledger is None or not session_ids:
             return found
-        return {**found, **(await read_handed_paths(self._ledger, session_ids)).under(directory)}
+        since = (await read_handed_paths(self._ledger, session_ids, after=everything.upto)).under(directory)
+        if to_remove:
+            return {parts: written for parts, written in found.items() if parts_of(written) not in since}
+        return {**found, **since}

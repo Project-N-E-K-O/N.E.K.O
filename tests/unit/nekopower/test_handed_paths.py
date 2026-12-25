@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,7 @@ from nekopower.host import handed_paths, storage
 from nekopower.host.handed_files import collect_handed_files
 from nekopower.host.handed_paths import HandedPaths, HandedRecord, parts_of
 from nekopower.host.paths import DEFAULT_PROJECT
-from nekopower.host.storage import format_work_dir_id, remove_dir_safely
+from nekopower.host.storage import format_work_dir_id, remove_dir_safely, remove_handed
 from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
 
 pytestmark = pytest.mark.unit
@@ -161,8 +162,8 @@ async def test_what_is_handed_over_while_a_round_is_under_way_stays(world, monke
     reads: list[Any] = []
     read = handed_paths.read_handed_paths
 
-    async def and_one_more(ledger: Any, session_ids: Any = None) -> HandedPaths:
-        found = await read(ledger, session_ids)
+    async def and_one_more(ledger: Any, session_ids: Any = None, **more: Any) -> HandedPaths:
+        found = await read(ledger, session_ids, **more)
         reads.append(session_ids)
         if session_ids is None:
             await ledger.transition(second.id, "working")
@@ -176,10 +177,52 @@ async def test_what_is_handed_over_while_a_round_is_under_way_stays(world, monke
     assert reads.count(None) == 1 and [session.id] in reads
 
 
+async def test_what_took_the_place_of_a_file_while_they_are_cleaned_stays(world, monkeypatch):
+    _first, _ = await world.worked("a.pdf", outputs__a_pdf=PDF)
+    _second, again = await world.worked("b.pdf", became="blocked", outputs__b_pdf=PDF, work__c_pdf=PDF)
+    read = handed_paths.read_handed_paths
+
+    async def and_once_more(ledger: Any, session_ids: Any = None, **more: Any) -> HandedPaths:
+        found = await read(ledger, session_ids, **more)
+        if session_ids is None:
+            await ledger.transition(again.id, "working")
+            (Path(again.session_dir) / "outputs" / "b.pdf").write_bytes(PDF + b"new")
+            await world.end(again, Path(again.session_dir), Path(again.workdir), "b.pdf")
+        return found
+
+    monkeypatch.setattr(handed_paths, "read_handed_paths", and_once_more)
+    assert (await world.host.clean_transcripts("handed"))["cleaned"] == 1
+    assert (Path(again.session_dir) / "outputs" / "b.pdf").read_bytes() == PDF + b"new"
+
+
+async def test_what_is_gone_is_told_where_the_rest_could_not_be_gone_through(world, monkeypatch):
+    await world.worked("a.pdf", "b.pdf", outputs__a_pdf=PDF, work__b_pdf=PDF)
+
+    async def unreadable(*_args: Any, **_more: Any) -> Any:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(world.host.storage, "_clean_one_work_dir", unreadable)
+    assert await world.host.clean_transcripts("handed") == {"cleaned": 1, "freed_bytes": len(PDF), "skipped": 1}
+    with pytest.raises(sqlite3.OperationalError):
+        await world.host.clean_transcripts("handed")
+
+
+async def test_by_itself_a_working_directory_is_looked_through_only_in_the_time_there_is(world, monkeypatch):
+    from config import nekopower_settings
+
+    _session, done = await world.worked("a.pdf", work__a_pdf=PDF, work__a_txt=SPILLED)
+    monkeypatch.setattr(nekopower_settings, "STORAGE_AUTO_CLEAN_SCAN_SECONDS", -1.0)
+    monkeypatch.setattr(storage, "nothing_but_handed", lambda *_args: pytest.fail("it was gone through to its end"))
+    clean = world.host.storage._clean_one_work_dir
+    assert await clean("session", DEFAULT_PROJECT, done.session_id, until=world.now) == ("scan_incomplete", 0)
+
+
 @pytest.mark.parametrize("way", ["outputs", "expired", "work"])
 async def test_nothing_is_removed_where_the_record_cannot_be_read(world, monkeypatch, way):
+    _without, first = await world.worked()
+    (Path(first.session_dir) / "outputs").rmdir()
     _session, done = await world.worked("a.pdf", outputs__a_pdf=PDF, outputs__a_txt=SPILLED, work__b_txt=SPILLED)
-    everything = world.left(Path(done.session_dir))
+    everything = world.left(world.host.paths.root() / "task_agents")
 
     async def unreadable(*_args: Any) -> HandedPaths:
         raise sqlite3.OperationalError("disk I/O error")
@@ -190,7 +233,8 @@ async def test_nothing_is_removed_where_the_record_cannot_be_read(world, monkeyp
             await world.host.clean_work_dirs([format_work_dir_id("session", DEFAULT_PROJECT, done.session_id)])
         else:
             await world.host.clean_transcripts(way)
-    assert world.left(Path(done.session_dir)) == everything
+    # (Nor of the one before, in which there is nothing that could have been handed over.)
+    assert world.left(world.host.paths.root() / "task_agents") == everything
 
 
 # -- the working directories the host gives ------------------------------------------------------------
@@ -307,6 +351,21 @@ def test_what_goes_lies_in_the_data_folder_itself_where_it_is_or_was():
     assert set(record.surely_under(NEW / place)) == {("c.pdf",), ("d.pdf",)}
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="the two names are one file there")
+def test_of_two_files_whose_names_look_the_same_only_the_one_that_was_handed_over_goes(tmp_path):
+    outputs = tmp_path / "task_agents" / "projects" / "p" / "sessions" / "s1" / "outputs"
+    outputs.mkdir(parents=True)
+    ours, other = outputs / "\u00e9.txt", outputs / "e\u0301.txt"
+    for each in (ours, other):
+        each.write_bytes(b"1")
+    record = HandedPaths([str(ours)])
+    assert remove_handed(outputs, tmp_path, record.surely_under(outputs)) == (1, 0, 1)
+    assert not ours.exists() and other.exists()
+    # And in doubt both stay.
+    ours.write_bytes(b"1")
+    assert storage.measure_dir(outputs, float("inf"), handed=record.under(outputs)).handed_count == 2
+
+
 async def test_no_file_of_another_session_goes_for_one_that_is_called_like_it(world, tmp_path):
     _victim, other = await world.worked(work__secret_txt=SPILLED, outputs__secret_txt=SPILLED)
     _session, done = await world.worked(workdir=tmp_path / "w", work__x_txt=b"x", became="blocked")
@@ -359,7 +418,8 @@ async def test_what_a_session_handed_over_since_is_asked_for_without_going_throu
     await handed_paths.read_handed_paths(Watched(), ["s1"])
     asked = [each for each in asked if each.startswith("SELECT")]
     plans = await world.host.ledger.run(lambda conn: [row[3] for each in asked for row in conn.execute("EXPLAIN QUERY PLAN " + each)])
-    assert plans and not [step for step in plans if step.startswith("SCAN")]
+    assert [step for step in plans if "events" in step and "commission_id=?" in step]
+    assert not [step for step in plans if step.startswith("SCAN") and "commissions" in step]
 
 
 async def test_where_there_is_no_record_nothing_was_handed_over():
@@ -383,11 +443,15 @@ def test_removing_around_what_stays_and_the_other_way_round(tmp_path):
     assert remove_dir_safely(target, tmp_path / "root", handed=handed) == (True, 12)
     assert {each.relative_to(target).as_posix() for each in target.rglob("*")} == {"deep", "deep/er", "deep/er/keep.pdf"}
     tree()
-    assert remove_dir_safely(target, tmp_path / "root", handed=handed, only_handed=True) == (True, 4)
+    assert remove_handed(target, tmp_path / "root", handed) == (1, 0, 4)
     assert (target / "deep" / "er" / "go.txt").exists() and (target / "empty").is_dir()
     # With none on record there is none to remove, and not everything.
-    assert remove_dir_safely(target, tmp_path / "root", only_handed=True) == (True, 0)
+    assert remove_handed(target, tmp_path / "root", {}) == (0, 0, 0)
     assert (target / "go.txt").exists()
+    assert remove_handed(target, tmp_path / "root", given(("deep", "er", "go.txt"))) == (1, 0, 4)
+    assert not (target / "deep").exists() and (target / "gone" / "go.txt").exists()
+    with pytest.raises(ValueError, match="unsafe_path"):
+        remove_handed(tmp_path / "root", tmp_path / "root", handed)
 
 
 def test_a_link_that_took_the_place_of_a_file_is_no_file_that_was_handed_over(tmp_path):
@@ -401,7 +465,7 @@ def test_a_link_that_took_the_place_of_a_file_is_no_file_that_was_handed_over(tm
         pytest.skip("links cannot be made here")
     handed = given(("a.pdf",))
     assert storage.measure_dir(target, float("inf"), handed=handed).handed_count == 0
-    assert remove_dir_safely(target, tmp_path / "root", handed=handed, only_handed=True) == (True, 0)
+    assert remove_handed(target, tmp_path / "root", handed) == (0, 0, 0)
     assert (target / "a.pdf").is_symlink()
     assert remove_dir_safely(target, tmp_path / "root", handed=handed) == (True, 0)
     assert not target.exists() and elsewhere.read_bytes() == PDF

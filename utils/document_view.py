@@ -837,6 +837,10 @@ def _between(text: str) -> str:
     every line. Else it is what has those lines come out alike, in the most
     columns. What stands in a value in quotes is no such sign, whichever it is.
     """
+    for sign in (",", ";", "\t"):
+        if not text.strip(f'{sign}" \r\n'):
+            # There is nothing in all of it but this one and empty quotes. By another they would be read as values.
+            return sign
     # (One with nothing in it stays that: a line of such has nothing to tell.)
     head = _IN_QUOTES_RE.sub(lambda found: "x" if found[0][1:-1].strip() else "", text[:16_384])
 
@@ -862,10 +866,6 @@ def _between(text: str) -> str:
         return (found[0] if len(set(found)) == 1 and found[0] > 1 else 0, found[0] if found else 0)
 
     widths = {sign: widths_by(sign) for sign in (",", ";", "\t")}
-    for sign, found in widths.items():
-        # By this one there is nothing in any line: it is all signs and empty quotes. By another they would be read as values.
-        if not found and sign in head:
-            return sign
     if parts_all(widths["\t"]):
         return "\t"
     if parts_all(widths[";"]) and not parts_all(widths_by(",", re.sub(r"(?<=\d),(?=\d)", ".", head))):

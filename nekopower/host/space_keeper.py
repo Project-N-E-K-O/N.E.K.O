@@ -2723,6 +2723,8 @@ class SpaceKeeper:
     async def _handed_in(self, outputs: Path, session_id: str, record: HandedRecord, *, to_remove: bool = False) -> Handed:
         """Return what of the ``outputs/`` of a session that is held was handed over."""
         if not await asyncio.to_thread(outputs.is_dir):
+            # (Read all the same: where it cannot be, nothing is removed in this round, not even of this one.)
+            await record.all()
             return NOTHING_HANDED
         return await record.under(outputs, [session_id], to_remove=to_remove)
 
@@ -3166,20 +3168,20 @@ class SpaceKeeper:
             return directory.parent.parent
         return None
 
-    async def clean_inactive_outputs_now(self, *, only_handed: bool = False) -> dict[str, Any]:
+    async def clean_inactive_outputs_now(self, *, handed_files: HandedRecord | None = None) -> dict[str, Any]:
         """Remove spilled tool output caches (``outputs/``) of inactive sessions, keeping transcripts and ``work/``.
 
-        What of them was handed over stays; with ``only_handed`` that is what
-        is removed, and all that is, and ``cleaned`` and ``skipped`` count
-        those files instead of the sessions.
+        What of them was handed over stays. With ``handed_files`` (what is on
+        record of those) that is what is removed, and all that is, and
+        ``cleaned`` and ``skipped`` count those files instead of the sessions.
         """
-        from nekopower.host.storage import _classify_path_safety, handed_there, nothing_but_handed, remove_dir_safely
+        from nekopower.host.storage import _classify_path_safety, nothing_but_handed, remove_dir_safely, remove_handed
         from utils.asyncio_executor import to_thread_through_cancellation
 
         if self._session_dir_of is None:
             return {"cleaned": 0, "freed_bytes": 0, "skipped": 0}
         cleaned = skipped = freed = 0
-        handed = HandedRecord(self._ledger)
+        handed = handed_files or HandedRecord(self._ledger)
         after_rowid = 0
         page_size = 500
         while not self._closed:
@@ -3250,27 +3252,24 @@ class SpaceKeeper:
                         continue
                     if not await asyncio.to_thread(lambda p=outputs: p.is_dir() and not p.is_symlink()):
                         continue
-                    stays = await self._handed_in(outputs, session.id, handed, to_remove=only_handed)
-                    before, _size = await asyncio.to_thread(handed_there, outputs, stays)
-                    if only_handed:
-                        nothing = not before
-                    else:
-                        nothing = bool(before) and await asyncio.to_thread(nothing_but_handed, outputs, stays)
-                    if nothing:
-                        # Nothing here of what is to be removed.
+                    stays = await self._handed_in(outputs, session.id, handed, to_remove=handed_files is not None)
+                    if handed_files is not None:
+                        try:
+                            gone, left, item_freed = await to_thread_through_cancellation(remove_handed, outputs, storage_root, stays)
+                        except ValueError:
+                            continue
+                        cleaned, skipped, freed = cleaned + gone, skipped + left, freed + item_freed
+                        continue
+                    if stays and await asyncio.to_thread(nothing_but_handed, outputs, stays):
                         continue
                     try:
                         removed, item_freed = await to_thread_through_cancellation(
-                            remove_dir_safely, outputs, storage_root, handed=stays, only_handed=only_handed
+                            remove_dir_safely, outputs, storage_root, handed=stays
                         )
                     except ValueError:
                         removed, item_freed = False, 0
                     freed += item_freed
-                    if only_handed:
-                        left, _size = await asyncio.to_thread(handed_there, outputs, stays)
-                        cleaned += before - left
-                        skipped += left
-                    elif removed:
+                    if removed:
                         cleaned += 1
                     else:
                         skipped += 1
