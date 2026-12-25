@@ -28,6 +28,8 @@ Layout, under ``<app_docs_dir>/.rollback_tmp/``::
         journal.json    the intent, the progress and the backup map
         00/<name> ...   backups taken before the first destructive step
         late_*/...      backups taken while the operation ran
+        created/...     what the operation had made, when a failed rollback
+                        keeps this directory (``keep_backups``)
 
 Lifecycle of one directory:
 
@@ -64,6 +66,7 @@ import shutil
 import stat
 import tempfile
 import threading
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import datetime, timezone
@@ -631,12 +634,16 @@ class CharacterOperationJournal:
                 return
             self._payload = payload
 
-    def keep_backups(self, reason: str) -> Path:
+    def keep_backups(self, reason: str, created: Iterable[Path] = ()) -> Path:
         """Leaving the block no longer removes the backups: the rollback could not put them all back.
 
         The marker says given up, so launches report the directory and leave
         it alone. The application goes on after a failed request, and putting
         the backups back later would replace what it has written since.
+
+        ``created`` is what the operation had made under a name that is free
+        again. It may be the better copy, so it is kept with the backups; left
+        in place, the next character given that name would inherit it.
         Returns where the backups are.
         """
         with self._lock:
@@ -654,6 +661,15 @@ class CharacterOperationJournal:
                     _leave_deferred_note(self.path)
                 self.path = retired
             self._payload = None
+            for index, entry in enumerate(created):
+                if not os.path.lexists(entry):
+                    continue
+                destination = self.path / "created" / f"{index:02d}" / entry.name
+                try:
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    replace_with_busy_retry(entry, destination)
+                except OSError:  # stays where it is, still whole
+                    logger.error("%s could not be moved to the kept backups in %s", entry, self.path, exc_info=True)
             return self.path
 
     def settle(self) -> None:

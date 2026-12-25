@@ -318,7 +318,11 @@ async def test_case_only_rollback_preserves_original_spelling(stage, old, new):
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_restore_that_fails_deletes_nothing_and_keeps_the_backups(stage):
-    """The memory has moved to the new name and cannot be put back: both copies left have to stay."""
+    """The memory has moved to the new name and cannot be put back: both copies left have to stay.
+
+    The one under the new name goes to the backups: that name is free again,
+    and a new character given it would start with somebody else's memory.
+    """
     cm, crud = stage.cm, stage.crud
     _add_character(cm, "Old", memory="three years")
     crud.notify_memory_server_reload.side_effect = [False, True]
@@ -335,9 +339,11 @@ async def test_restore_that_fails_deletes_nothing_and_keeps_the_backups(stage):
     (kept,) = _journal_dirs(cm)
     error = json.loads(response.body)["error"]
     assert "disk full" in error and str(kept) in error, "the message has to say where the backups are"
-    assert _facts(cm, "New") == {"note": "three years"}, "the only live copy"
-    (backup,) = kept.glob("*/Old/facts.json")
-    assert json.loads(backup.read_text(encoding="utf-8")) == {"note": "three years"}
+    (backup,), (moved,) = kept.glob("*/Old/facts.json"), kept.glob("created/*/New/facts.json")
+    for copy in (backup, moved):
+        assert json.loads(copy.read_text(encoding="utf-8")) == {"note": "three years"}
+    assert not (Path(cm.memory_dir) / "New").exists()
+    assert not (cm.card_faces_dir / "New.png").exists()
     assert (cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old", "one failure does not stop the others"
     assert "Old" in _roster_on_disk(cm)["猫娘"]
 
@@ -366,8 +372,8 @@ async def test_delete_mark_is_gone_before_the_backups_are_given_up(stage):
         marked.append("Gone" in _tombstoned(cm))
         return False
 
-    def keep_then_die(self, reason):
-        real_keep(self, reason)
+    def keep_then_die(self, *args):
+        real_keep(self, *args)
         raise _ProcessKilled
 
     with (
@@ -450,6 +456,19 @@ def test_backups_that_cannot_be_marked_as_kept_leave_the_scan(tmp_path, monkeypa
     assert (kept / "00" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
     assert recover_pending_character_operations(cm) == []
     assert (root / "memory" / "New" / "facts.json").read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.unit
+def test_what_the_operation_made_stays_whole_when_it_cannot_be_moved_to_the_backups(tmp_path):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    created = root / "memory" / "New"
+    (created / "time_indexed.db").write_bytes(b"open")
+    with _in_use(created / "time_indexed.db"), journal:
+        kept = journal.keep_backups("memory restore failed", [created, root / "memory" / "Absent"])
+
+    assert _files(created) == {"facts.json": b"old", "time_indexed.db": b"open"}
+    assert (kept / "00" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+    assert [report["outcome"] for report in recover_pending_character_operations(cm)] == ["abandoned"]
 
 
 @pytest.mark.unit

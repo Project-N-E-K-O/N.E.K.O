@@ -1294,7 +1294,12 @@ async def _rollback_character_operation(
 
     if not files_restored and journal is not None:
         # The only whole copy left: leaving the journal would delete it.
-        kept = await asyncio.to_thread(journal.keep_backups, rollback_errors[0])
+        created = [
+            record["target"] for record in memory_snapshot_records
+            # With the roster still on the new name, what is there is in use.
+            if config_restored and record.get("backup") is None
+        ]
+        kept = await asyncio.to_thread(journal.keep_backups, rollback_errors[0], created)
         rollback_errors.append(f"backups kept in {kept}")
 
     if recent_rename_result is not None:
