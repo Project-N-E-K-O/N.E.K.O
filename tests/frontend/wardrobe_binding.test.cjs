@@ -469,10 +469,10 @@ for (const replaced of [false,true]) {
     });
 }
 
-async function stageCollectionLink(extra = []) {
+async function stageCollectionLink(extra = [], serverOnly = false) {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/wardrobe.js'), 'utf8');
     const group = {name:'skin',keys:['skin','alternate']};
-    const prior = JSON.stringify([{name:'B', card:'B', keys:['original']}, {name:'custom', keys:['skin']}, ...extra]);
+    const prior = serverOnly ? null : JSON.stringify([{name:'B', card:'B', keys:['original']}, {name:'custom', keys:['skin']}, ...extra]);
     const data = new Map([['A',JSON.stringify([group])],['B',prior]]);
     const ctx = {console:{warn(){}}, target:'A', switching:false, panel:{}, family:()=> 'live2d', groups:[group], roster:{B:{}},
         modelKey:option=>option.key, addMode:'', selected:'skin', currentChoice:()=>({key:ctx.selected, group:ctx.activeGroup}),
@@ -481,7 +481,9 @@ async function stageCollectionLink(extra = []) {
         window:{previewWardrobeCharacter:async()=>true}, groupWriteFailed:e=>{throw e;},
         readGroups:key=>({key, raw:data.get(key), entries:JSON.parse(data.get(key) || '[]')}),
         loadGroups(snapshot = ctx.readGroups(ctx.target)){ ctx.groupSnapshot = snapshot; ctx.groups = snapshot.entries; },
-        initGroups(){}, catalog(){}, ownedGroup:()=>ctx.groups.find(g=>g.card===ctx.target), view(){}, sync(){}};
+        initGroups(){
+            if (serverOnly && !ctx.ownedGroup().keys.includes('original')) ctx.ownedGroup().keys.push('original');
+        }, catalog(){}, ownedGroup:()=>ctx.groups.find(g=>g.card===ctx.target), view(){}, sync(){}};
     vm.runInNewContext('let pendingTransfer = null;' +
         src.slice(src.indexOf('function writeGroups('),src.indexOf('function groupWriteFailed('))
         + src.slice(src.indexOf('function persistGroups('),src.indexOf('function thumbnail('))
@@ -649,6 +651,22 @@ test('choosing an original destination skin keeps separate edits without transfe
     assert.equal(saved[0].last,'original');
 });
 
+test('a server-only original skin can save separate edits without reviving removed or reassigned skins', async () => {
+    for (const mode of ['first','deleted','reassigned']) {
+        const {ctx, data, group} = await stageCollectionLink([],mode !== 'deleted');
+        ctx.commitChoice({key:'added'}, {owner:'B',family:'live2d',mode:'skin',group:ctx.ownedGroup()});
+        ctx.selected = 'original';
+        if (mode === 'deleted') data.set('B','[]');
+        if (mode === 'reassigned') data.set('B',JSON.stringify([{name:'other',keys:['original']}]));
+        const prior = data.get('B');
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),mode === 'first');
+        assert.deepEqual(JSON.parse(data.get('A')), [group]);
+        if (mode === 'first') {
+            assert.deepEqual(JSON.parse(data.get('B')), [{name:'B',card:'B',keys:['original','added'],last:'original'}]);
+        } else assert.equal(data.get('B'),prior);
+    }
+});
+
 test('preflight rejects source changes and retry preserves unrelated source edits', async () => {
     const { ctx, data, group, prior } = await stageCollectionLink();
     const other = {name:'unrelated',keys:['other']};
@@ -684,7 +702,7 @@ test('saving a pre-existing destination skin does not consume an unrelated sourc
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
 });
 
-test('VRM reload requires target settings, replaces the prior motion and preserves same-card edits', async () => {
+function vrmReloadFixture() {
     const select = {value:'a.vrma',options:[], set innerHTML(_) {this.options=[];}, appendChild(o){this.options.push(o);}};
     const target = {character_uid:'uid-b',lighting:{ambient:0.4},vrm_animation:'b.vrma'};
     const noop = () => {};
@@ -694,7 +712,7 @@ test('VRM reload requires target settings, replaces the prior motion and preserv
             setAttribute(k,v){this[k]=v;},getAttribute(k){return this[k];}
         })}, console:{log:noop,error:noop}, t:k=>k, showStatus:noop, window:{VRM_DEFAULT_LIGHTING:{main:2}},
         vrmAnimationSelect:select, vrmAnimationSelectBtn:null, getCharacterName:async ()=>'B',
-        loadIdleAnimationOptions:noop, setSelectedIdleAnimations:noop, stopIdleRotation:noop,
+        loadIdleAnimationOptions:async()=>true, setSelectedIdleAnimations:noop, stopIdleRotation:noop,
         applyLightingValues(value){light=value;return ready;}, isCurrentSelection:()=>true,
         isSuppressedModelManagerChangeEvent:()=>true,e:{},loadVrmMotionCatalog:async ()=>[],
         ModelPathHelper:{vrmToUrl:path=>path},mergeVrmAnimationLists:list=>list,
@@ -711,14 +729,152 @@ test('VRM reload requires target settings, replaces the prior motion and preserv
     const reload = () => vm.runInContext('(async()=>{' +
         section('const restoring = isSuppressedModelManagerChangeEvent(e);', "window.dispatchEvent(new Event('wardrobe:3d-ready'))") +
         'return true;})()',ctx);
+    return {ctx, select, target, reload, get light(){return light;},
+        set failed(value){failed=value;}, set ready(value){ready=value;}};
+}
+
+test('MMD restore fetches the target after an older request and refuses failed or stale cache fallback', async () => {
+    const {createModelManagerLightingMmdControls} = require('../../static/js/model_manager/lighting-mmd-controls.js');
+    const {ctx, target} = vrmReloadFixture();
+    const slider = {};
+    const urls = [];
+    let cached, applied, failed = false, stale = false;
+    const controls = createModelManagerLightingMmdControls({
+        window:{mmdManager:{applySettings(value){applied=value;}}},
+        document:{getElementById:id=>id==='mmd-ambient-intensity-slider' ? slider : null},
+        getCharacterName:async()=>'A', setTimeout(){},
+        localStorage:{setItem(k,v){cached=JSON.parse(v);},getItem(){return JSON.stringify(cached);}},
+        requestHelper:{async fetchJson(url) {
+            urls.push(url);
+            if (failed) throw new Error('offline');
+            const old = url.includes('/A/');
+            return {success:true, settings:{lighting:{ambientIntensity:old ? 9 : 2},
+                rendering:{pixelRatio:old ? 2 : 1},physics:{enabled:old}}};
+        }}
+    });
+    const load = controls.loadMmdSettingsFromServer;
+    const old = load();
+    const fresh = load({restoreFor:'B'});
+    await old;
+    assert.equal(await fresh,true);
+    assert.deepEqual(urls,['/api/characters/catgirl/A/mmd_settings','/api/characters/catgirl/B/mmd_settings']);
+    assert.equal(slider.value,2);
+    assert.equal(cached.physics.enabled,false);
+    assert.equal(applied.rendering.pixelRatio,1);
+    assert.equal(applied.rendering.exposure,1);
+    const pending = load({restoreFor:'A',isSuperseded:()=>stale});
+    stale = true;
+    assert.equal(await pending,false);
+    assert.equal(slider.value,2);
+    assert.equal(cached.physics.enabled,false);
+    ctx.RequestHelper.fetchJson = async()=>({猫娘:{B:target}});
+    ctx.loadMmdSettingsFromServer = load;
+    ctx.loadMmdIdleAnimationOptions = async()=>true;
+    const reload = ()=>ctx.loadCharacterLighting({restore:true,isMmdSuperseded:()=>false});
+    failed = true;
     assert.equal(await reload(),false);
+    assert.equal(urls.at(-1),'/api/characters/catgirl/B/mmd_settings');
     failed = false;
-    ready = false;
+    assert.equal(await reload(),target);
+});
+
+test('failed idle catalogs block VRM and MMD restore while successful empty lists are valid', async () => {
+    for (const mmd of [false,true]) {
+        const fixture = vrmReloadFixture();
+        const {ctx, target} = fixture;
+        fixture.failed = false;
+        const options = {appendChild(){}};
+        const container = {querySelectorAll:()=>[],querySelector:selector=>selector==='.idle-animation-options' ? options : null};
+        ctx.document.getElementById = ()=>container;
+        ctx.updateIdleMultiselectHeader = ()=>{};
+        ctx.loadMmdSettingsFromServer = async()=>true;
+        vm.runInContext(section('async function loadIdleAnimationOptions()', 'async function restoreVrmIdleAnimation()')
+            + section('async function loadMmdIdleAnimationOptions()', 'async function restoreMmdIdleAnimation()'),ctx);
+        const reload = ()=>ctx.loadCharacterLighting({restore:true,isMmdSuperseded:mmd ? ()=>false : null});
+        let result;
+        ctx.RequestHelper.fetchJson = async url=>{
+            if (url==='/api/characters') return {猫娘:{B:target}};
+            if (!result) throw new Error('network failure');
+            return result;
+        };
+        assert.equal(await reload(),false);
+        result = {success:false,animations:[]};
+        assert.equal(await reload(),false);
+        result = {success:true,animations:[]};
+        assert.equal(await reload(),target);
+    }
+});
+
+test('opening the VRM motion picker shares a linked reload without interrupting it', async () => {
+    const fixture = vrmReloadFixture();
+    const {ctx, select, reload} = fixture;
+    fixture.failed = false;
+    const fetch = ctx.RequestHelper.fetchJson;
+    const started = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    let loads = 0;
+    ctx.RequestHelper.fetchJson = async url => {
+        if (url === '/api/model/vrm/animations' && ++loads === 1) {
+            started.resolve();
+            await resume.promise;
+        }
+        return fetch(url);
+    };
+    const saving = reload();
+    await started.promise;
+    const picker = ctx.loadVRMAnimations(false);
+    resume.resolve();
+    assert.equal(await saving,true);
+    assert.equal(await picker,true);
+    assert.equal(loads,1);
+    assert.equal(select.value,'b.vrma');
+    select.value = 'a.vrma';
+    await ctx.loadVRMAnimations();
+    assert.equal(loads,2);
+    assert.equal(select.value,'a.vrma');
+});
+
+test('an explicit VRM catalog refresh runs after a restore and a failed restore releases the picker', async () => {
+    const {ctx, select} = vrmReloadFixture();
+    const fetch = ctx.RequestHelper.fetchJson;
+    let loads = 0;
+    ctx.RequestHelper.fetchJson = async url => {
+        if (++loads === 1) throw new Error('offline');
+        return fetch(url);
+    };
+    const failed = ctx.loadVRMAnimations(false,{vrm_animation:'b.vrma'});
+    const picker = ctx.loadVRMAnimations();
+    assert.ok(!await failed);
+    assert.ok(!await picker);
+    assert.equal(loads,1);
+    const restore = ctx.loadVRMAnimations(false,{vrm_animation:'b.vrma'});
+    const refresh = ctx.loadVRMAnimations(true);
+    assert.equal(await restore,true);
+    assert.equal(await refresh,true);
+    assert.equal(loads,3);
+    assert.equal(select.value,'b.vrma');
+});
+
+test('a new character restore still supersedes a pending VRM motion request', async () => {
+    const {ctx, select} = vrmReloadFixture();
+    const older = ctx.loadVRMAnimations(false,{vrm_animation:'a.vrma'});
+    const newer = ctx.loadVRMAnimations(false,{vrm_animation:'b.vrma'});
+    assert.equal(await older,false);
+    assert.equal(await newer,true);
+    assert.equal(select.value,'b.vrma');
+});
+
+test('VRM reload requires target settings, replaces the prior motion and preserves same-card edits', async () => {
+    const fixture = vrmReloadFixture();
+    const {ctx, select, target, reload} = fixture;
     assert.equal(await reload(),false);
-    ready = true;
+    fixture.failed = false;
+    fixture.ready = false;
+    assert.equal(await reload(),false);
+    fixture.ready = true;
     assert.equal(await reload(),true);
-    assert.equal(light.ambient,0.4);
-    assert.equal(light.main,2);
+    assert.equal(fixture.light.ambient,0.4);
+    assert.equal(fixture.light.main,2);
     assert.equal(select.value,'b.vrma');
     assert.equal(ctx.persistedVrmAnimationValue,'b.vrma');
     select.value = 'a.vrma';

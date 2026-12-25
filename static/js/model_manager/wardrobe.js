@@ -843,7 +843,15 @@
                 if (keys.length || hasAdditions) {
                     const latest = readGroups(name, true);
                     if (!latest.entries.some(g => g.card === name && g.keys.includes(choice.key))) {
-                        throw new Error('Destination selection changed');
+                        // initGroups can supply the card's saved model before its first local write.
+                        // Seed only that preview baseline, never a removed or reassigned skin.
+                        const previous = transfer.originalOwners.get(choice.key);
+                        if (!transfer.initialKeys.get(owned)?.has(choice.key) || previous?.card ||
+                            (previous && !latest.entries.some(g => !g.card && g.name === previous.name &&
+                                g.keys.includes(choice.key)))) {
+                            throw new Error('Destination selection changed');
+                        }
+                        keys.unshift(choice.key);
                     }
                     const edits = { ...transfer, keys, source: null };
                     writeGroups(latest, retrySkins(latest.entries, edits, choice.key));

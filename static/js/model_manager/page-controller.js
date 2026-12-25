@@ -4178,7 +4178,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 });
                 if (!isCurrentSelection()) return;
                 if (restoring && !settings) return false;
-                const animationsReady = await loadVRMAnimations(false, restoring ? settings : null);
+                const animationsReady = await loadVRMAnimations(false, restoring ? settings : null, isCurrentSelection);
                 if (!isCurrentSelection()) return;
                 if (restoring && !animationsReady) return false;
 
@@ -4249,7 +4249,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (vrmMotionLocaleRefreshTimer) clearTimeout(vrmMotionLocaleRefreshTimer);
         vrmMotionLocaleRefreshTimer = setTimeout(() => {
             vrmMotionLocaleRefreshTimer = null;
-            void loadVRMAnimations(false);
+            void loadVRMAnimations(true);
         }, 30);
     }
 
@@ -4407,9 +4407,28 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // 加载 VRM 动作列表：用户导入动作与结构化动作清单共用一个选择器。
-    async function loadVRMAnimations(autoPlaySaved = false, restoreSettings = null) {
-        const request = Symbol();
+    async function loadVRMAnimations(refreshCatalog = false, restoreSettings = null, isCurrent = () => true) {
+        // 打开选择器时复用正在恢复的角色动作。上传或切换语言则等恢复完成后再刷新目录。
+        const pending = loadVRMAnimations.latest;
+        if (!restoreSettings && pending?.restore?.isCurrent()) {
+            if (!refreshCatalog) return pending.restore.result;
+            if (!await pending.restore.result || loadVRMAnimations.latest !== pending) return false;
+        }
+
+        const request = {};
         loadVRMAnimations.latest = request;
+        const result = populateVrmAnimations(restoreSettings,
+            () => loadVRMAnimations.latest === request && isCurrent());
+        if (!restoreSettings) return result;
+        request.restore = { result, isCurrent };
+        try {
+            return await result;
+        } finally {
+            delete request.restore;
+        }
+    }
+
+    async function populateVrmAnimations(restoreSettings, isCurrentRequest) {
         try {
             showStatus(t('live2d.vrmAnimation.loading', '正在加载动作列表...'));
             const data = await RequestHelper.fetchJson('/api/model/vrm/animations');
@@ -4419,7 +4438,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             } catch (catalogError) {
                 console.warn('[VRM] 动作清单不可用，保留用户导入动作列表:', catalogError);
             }
-            if (loadVRMAnimations.latest !== request) return false;
+            if (!isCurrentRequest()) return false;
             vrmAnimations = mergeVrmAnimationLists(
                 (data.success && data.animations) ? data.animations : [],
                 catalogAnimations
@@ -4483,7 +4502,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const savedAnimation = restoreSettings
                         ? restoreSettings.vrm_animation
                         : await getSavedVrmAnimationUrl();
-                    if (loadVRMAnimations.latest !== request) return false;
+                    if (!isCurrentRequest()) return false;
                     persistedVrmAnimationValue = (typeof savedAnimation === 'string' && savedAnimation) || null;
                     if (persistedVrmAnimationValue) {
                         const availableValues = new Set(Array.from(vrmAnimationSelect.options)
@@ -4523,7 +4542,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             return true;
         } catch (error) {
-            if (loadVRMAnimations.latest !== request) return false;
+            if (!isCurrentRequest()) return false;
             console.error('加载 VRM 动作列表失败:', error);
             if (vrmAnimationSelect) {
                 vrmAnimationSelect.innerHTML = `<option value="">${t('live2d.loadFailed', '加载失败')}</option>`;
@@ -5649,15 +5668,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         const container = document.getElementById('vrm-idle-animation-multiselect');
         if (!container) {
             console.debug('[VRM IdleAnimation] 待机动作多选元素未找到，跳过加载');
-            return;
+            return false;
         }
         const optionsEl = container.querySelector('.idle-animation-options');
-        if (!optionsEl) return;
+        if (!optionsEl) return false;
 
         try {
             console.log('[VRM IdleAnimation] 正在从 API 加载待机动作列表...');
             const data = await RequestHelper.fetchJson('/api/model/vrm/animations');
-            const animations = (data.success && data.animations) ? data.animations : [];
+            if (!data?.success || !Array.isArray(data.animations)) throw new Error('Invalid idle animation list');
+            const animations = data.animations;
             optionsEl.innerHTML = '';
             optionsEl.onclick = (e) => e.stopPropagation();
 
@@ -5707,6 +5727,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 };
             }
             updateIdleMultiselectHeader(container);
+            return true;
         } catch (error) {
             console.error('[VRM IdleAnimation] 加载待机动作列表失败:', error);
             optionsEl.innerHTML = '';
@@ -5714,6 +5735,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             errEl.className = 'multiselect-item';
             errEl.textContent = t('live2d.loadFailed', '加载失败');
             optionsEl.appendChild(errEl);
+            return false;
         }
     }
 
@@ -5771,15 +5793,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         const container = document.getElementById('mmd-idle-animation-multiselect');
         if (!container) {
             console.debug('[MMD IdleAnimation] 待机动作多选元素未找到，跳过加载');
-            return;
+            return false;
         }
         const optionsEl = container.querySelector('.idle-animation-options');
-        if (!optionsEl) return;
+        if (!optionsEl) return false;
 
         try {
             console.log('[MMD IdleAnimation] 正在从 API 加载待机动作列表...');
             const data = await RequestHelper.fetchJson('/api/model/mmd/animations');
-            const animations = (data.success && data.animations) ? data.animations : [];
+            if (!data?.success || !Array.isArray(data.animations)) throw new Error('Invalid idle animation list');
+            const animations = data.animations;
 
             optionsEl.innerHTML = '';
             optionsEl.onclick = (e) => e.stopPropagation();
@@ -5830,6 +5853,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 };
             }
             updateIdleMultiselectHeader(container);
+            return true;
         } catch (error) {
             console.error('[MMD IdleAnimation] 加载待机动作列表失败:', error);
             optionsEl.innerHTML = '';
@@ -5837,6 +5861,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             errEl.className = 'multiselect-item';
             errEl.textContent = t('common.loadFailed', '加载失败');
             optionsEl.appendChild(errEl);
+            return false;
         }
     }
 
@@ -5889,7 +5914,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!charData) return false;
             if (options.restore && linkedUid &&
                 (charData._reserved?.character_uid || charData.character_uid) !== linkedUid) return false;
-            if (options.restore && !options.isMmdSuperseded) {
+            const restoringMmd = options.restore && !!options.isMmdSuperseded;
+            if (restoringMmd) {
+                // Only a fresh response for this card can release the link-save guard.
+                const restored = await loadMmdSettingsFromServer({ restoreFor: characterName, isSuperseded });
+                if (!restored || isSuperseded()) return false;
+            } else if (options.restore) {
                 // Missing or partial settings must not inherit the prior character's sliders.
                 const lighting = { outlineWidthScale: 1, ...window.VRM_DEFAULT_LIGHTING, ...charData.lighting };
                 if (applyLightingValues(lighting, { requireReady: true }) === false) return false;
@@ -5897,31 +5927,33 @@ document.addEventListener('DOMContentLoaded', async () => {
                 applyLightingValues(charData.lighting);
             }
 
-            // 加载待机动作选项并恢复保存的选择（多选）
-            // 优先读取 snake_case `idle_animation`，这是主保存路径（见 line 1822）实际写入的字段；
-            // 再兼容历史的 `idleAnimations` / `idleAnimation`。与 restoreVrmIdleAnimation 保持一致，
-            // 否则我的 loadModel bootstrap (wait03) 会在此后无法被用户保存的 idle 列表覆盖。
-            await loadIdleAnimationOptions();
-            if (isSuperseded()) return false;
-            let vrmIdleAnims = charData.idle_animation ?? charData.idleAnimations ?? charData.idleAnimation
-                ?? (options.restore && !options.isMmdSuperseded ? [] : null);
-            if (vrmIdleAnims != null) {
-                // 向前兼容: string -> array
-                if (typeof vrmIdleAnims === 'string') vrmIdleAnims = vrmIdleAnims ? [vrmIdleAnims] : [];
-                if (Array.isArray(vrmIdleAnims)) {
-                    const idleAnimationContainer = document.getElementById('vrm-idle-animation-multiselect');
-                    const availableIdleAnimationValues = new Set(Array.from(
-                        idleAnimationContainer?.querySelectorAll('.idle-animation-options input[type="checkbox"]') || []
-                    ).map(input => input.value));
-                    vrmIdleAnims = vrmIdleAnims.map(url =>
-                        normalizeBundledVrmAnimationUrl(url, availableIdleAnimationValues));
-                    setSelectedIdleAnimations('vrm-idle-animation-multiselect', vrmIdleAnims);
-                    if (vrmIdleAnims.length > 0) {
-                        startIdleRotation('vrm', vrmIdleAnims);
-                    } else {
-                        stopIdleRotation('vrm');
+            if (!restoringMmd) {
+                // 加载待机动作选项并恢复保存的选择（多选）
+                // 优先读取 snake_case `idle_animation`，这是主保存路径（见 line 1822）实际写入的字段；
+                // 再兼容历史的 `idleAnimations` / `idleAnimation`。与 restoreVrmIdleAnimation 保持一致，
+                // 否则我的 loadModel bootstrap (wait03) 会在此后无法被用户保存的 idle 列表覆盖。
+                const vrmIdleReady = await loadIdleAnimationOptions();
+                if (isSuperseded() || (options.restore && !vrmIdleReady)) return false;
+                let vrmIdleAnims = charData.idle_animation ?? charData.idleAnimations ?? charData.idleAnimation
+                    ?? (options.restore ? [] : null);
+                if (vrmIdleAnims != null) {
+                    // 向前兼容: string -> array
+                    if (typeof vrmIdleAnims === 'string') vrmIdleAnims = vrmIdleAnims ? [vrmIdleAnims] : [];
+                    if (Array.isArray(vrmIdleAnims)) {
+                        const idleAnimationContainer = document.getElementById('vrm-idle-animation-multiselect');
+                        const availableIdleAnimationValues = new Set(Array.from(
+                            idleAnimationContainer?.querySelectorAll('.idle-animation-options input[type="checkbox"]') || []
+                        ).map(input => input.value));
+                        vrmIdleAnims = vrmIdleAnims.map(url =>
+                            normalizeBundledVrmAnimationUrl(url, availableIdleAnimationValues));
+                        setSelectedIdleAnimations('vrm-idle-animation-multiselect', vrmIdleAnims);
+                        if (vrmIdleAnims.length > 0) {
+                            startIdleRotation('vrm', vrmIdleAnims);
+                        } else {
+                            stopIdleRotation('vrm');
+                        }
+                        console.log('[VRM] 已恢复待机动作:', vrmIdleAnims);
                     }
-                    console.log('[VRM] 已恢复待机动作:', vrmIdleAnims);
                 }
             }
 
@@ -5931,9 +5963,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             const isMmdCharacter = (currentCharacterModelType === 'live3d' || currentCharacterModelType === 'vrm')
                 ? (activeLive3dSubType ? activeLive3dSubType === 'mmd' : !!charData?.mmd)
                 : false;
-            if (isMmdCharacter) {
-                await loadMmdIdleAnimationOptions();
-                if (isSuperseded()) return false;
+            if (options.restore ? restoringMmd : isMmdCharacter) {
+                const mmdIdleReady = await loadMmdIdleAnimationOptions();
+                if (isSuperseded() || (options.restore && !mmdIdleReady)) return false;
                 let mmdIdleAnims = charData.mmd_idle_animations ?? charData.mmd_idle_animation ?? (options.restore ? [] : null);
                 if (mmdIdleAnims != null) {
                     // 向前兼容: string -> array
@@ -7536,7 +7568,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // 重新加载动作列表
                     try {
                         animationsLoaded = false; // 重置标记，强制重新加载
-                        await loadVRMAnimations();
+                        await loadVRMAnimations(true);
                     } catch (error) {
                         console.error('重新加载VRM动作列表失败:', error);
                         showStatus(t('live2d.reloadVRMAnimationsFailed', '文件上传成功，但重新加载动作列表失败'), 3000);

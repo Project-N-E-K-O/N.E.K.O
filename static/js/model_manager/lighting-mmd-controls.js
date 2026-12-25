@@ -15,6 +15,11 @@
         const getCharacterName = deps.getCharacterName || (async () => '');
         const updateMmdOutlineStatusText = deps.updateMmdOutlineStatusText || (() => {});
 
+        // Match config/character_defaults.py without changing physics or idle motions.
+        const defaultMmdControls = {
+            lighting: { ambientIntensity: 3, ambientColor: '#aaaaaa', directionalIntensity: 2, directionalColor: '#ffffff' },
+            rendering: { toneMapping: 7, exposure: 1, outline: true }
+        };
         let internalMmdSettingsLoadPromise = null;
         const getMmdSettingsLoadPromise = deps.getMmdSettingsLoadPromise
             || (() => internalMmdSettingsLoadPromise);
@@ -221,11 +226,7 @@
         // ==================== MMD 控件事件绑定 ====================
         function setupMmdControlBindings() {
             doc.getElementById('mmd-reset-lighting')?.addEventListener('click', () => {
-                // Match config/character_defaults.py without changing physics or idle motions.
-                loadMmdSettingsToUI({
-                    lighting: { ambientIntensity: 3, ambientColor: '#aaaaaa', directionalIntensity: 2, directionalColor: '#ffffff' },
-                    rendering: { toneMapping: 7, exposure: 1, outline: true }
-                });
+                loadMmdSettingsToUI(defaultMmdControls);
                 applyMmdSettings();
                 win.hasUnsavedChanges = true;
             });
@@ -381,8 +382,10 @@
                     }
                 }
                 // physics 和 cursorFollow 由 popup-ui 统一控制，不在此加载
+                return true;
             } catch (e) {
                 console.warn('[MMD Settings] 加载UI设置失败:', e);
+                return false;
             }
         }
 
@@ -391,16 +394,18 @@
          * 在切换到MMD模式时调用
          * @returns {Promise} 设置加载完成的 Promise
          */
-        function loadMmdSettingsFromServer() {
-            // 如果已有进行中的加载，返回同一个 Promise，避免重复请求
+        function loadMmdSettingsFromServer({ restoreFor, isSuperseded = () => false } = {}) {
             const existingPromise = getMmdSettingsLoadPromise();
             if (existingPromise) {
-                return existingPromise;
+                // 普通加载可复用请求，角色恢复必须在旧请求结束后读取目标卡。
+                if (!restoreFor) return existingPromise;
+                return existingPromise.then(() => isSuperseded() ? false :
+                    loadMmdSettingsFromServer({ restoreFor, isSuperseded }));
             }
             const nextPromise = (async () => {
                 try {
                     // 优先使用 getCharacterName() 获取角色名，fallback 到 DOM
-                    let characterName = await getCharacterName();
+                    let characterName = restoreFor || await getCharacterName();
                     if (!characterName) {
                         characterName = doc.getElementById('lanlan-name')?.textContent?.trim();
                     }
@@ -414,23 +419,40 @@
                     const result = await requestHelper.fetchJson(
                         `/api/characters/catgirl/${encodeURIComponent(characterName)}/mmd_settings`
                     );
-                    if (result.success && result.settings) {
+                    if (isSuperseded() || !result?.success || !result.settings) return false;
+                    if (restoreFor) {
+                        const settings = result.settings;
+                        if (!settings.lighting || !settings.rendering) return false;
+                        const restored = {
+                            ...settings,
+                            lighting: { ...defaultMmdControls.lighting, ...settings.lighting },
+                            rendering: { ...defaultMmdControls.rendering, ...settings.rendering }
+                        };
+                        if (!loadMmdSettingsToUI(restored)) return false;
+                        storage.setItem('mmdSettings', JSON.stringify(restored));
+                        win.mmdManager?.applySettings?.(restored);
+                        return true;
+                    } else {
                         // 写入 localStorage 并应用到UI
                         storage.setItem('mmdSettings', JSON.stringify(result.settings));
                         loadMmdSettingsToUI();
                         // 延迟应用到场景（等待 MMD 模型初始化）
                         setTimer(() => applyMmdSettings(), 500);
                         console.log('[MMD Settings] 已从服务器加载MMD设置');
+                        return true;
                     }
                 } catch (e) {
+                    if (restoreFor) {
+                        console.warn('[MMD Settings] 恢复目标角色设置失败:', e);
+                        return false;
+                    }
                     console.warn('[MMD Settings] 从服务器加载MMD设置失败，使用本地缓存:', e);
                     // 服务器加载失败时也尝试应用本地缓存
                     loadMmdSettingsToUI();
                     setTimer(() => applyMmdSettings(), 100);
-                } finally {
-                    setMmdSettingsLoadPromise(null);
+                    return false;
                 }
-            })();
+            })().finally(() => setMmdSettingsLoadPromise(null));
             setMmdSettingsLoadPromise(nextPromise);
             return nextPromise;
         }
