@@ -521,14 +521,16 @@ async def test_what_the_user_adds_and_a_run_that_fails_did_not_take_is_told_with
     # Its opening taken, what came after it not (the run counts what it was given, taken or not).
     assert ends == [(1 if late else 2, 2)]
     events = [event.type for event in await host.ledger.events(commission_id)]
-    assert ("opened" in events, said, untold(manager, commission_id)) == (True, ["run"], ["keep the photos"]), events
+    assert ("opened" in events, said) == (True, ["run"]), events
+    # (Come in after the run was over, it may be in the conversation by now, and is not told again then.)
+    assert untold(manager, commission_id) == ["keep the photos"] or (late and untold(manager, commission_id) == [])
     await wait_until(lambda: not host.task_agents.running, what="the session being released")
 
     llm.turns.clear()
     assert await host.tell(commission_id, "go on")
     await wait_status(host, commission_id, "done", timeout=30)
     asked = json.dumps(llm.requests[-1], default=str)
-    # (Come in after the run was over, it may have got into the conversation as the session was being closed.)
+    # (And it may have got there as the session was being closed, with nobody left to hear of it.)
     times = asked.count("keep the photos")
     assert asked.count(f"Commission {commission_id}") == 1 and (1 <= times <= 2 if late else times == 1), asked
     assert asked.rindex("keep the photos") < asked.rindex("go on")

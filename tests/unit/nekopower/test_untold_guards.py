@@ -366,6 +366,7 @@ async def test_an_answer_the_tool_that_asked_was_given_is_not_said_again(world: 
     await world.failed(commission_id)
     await world.goes_on(commission_id)
     as_said(world.heard(), "go on")
+    assert told_in(world.heard(), A) == []
     (model,) = world.models.values()
     assert A in str([message for message in model.requests[-1] if message["role"] == "tool"])
 
@@ -535,10 +536,12 @@ async def test_what_it_has_where_that_cannot_be_written_down(world: World, gone:
     if gone:
         await world.went_away(cleanly=False)
         await world.open()
-    else:
-        broken.clear()
+    # (Else it cannot be written yet as it is taken up again.)
     await world.goes_on(commission_id)
     assert told_in(world.heard(), A) == ([A, A] if gone else [A])
+    if not gone:
+        broken.clear()
+        await wait_until(lambda: not agents._settles, what="it being written down after all")
 
 
 # -- its session is gone, or its place is another's ---------------------------
@@ -778,6 +781,9 @@ async def test_what_the_user_has_it_do_instead(world: World) -> None:
     # What nobody but a task agent of its said is not taken back by that.
     as_said(world.heard(), C, FOUND, B)
     assert told_in(world.heard(), A) == []
+    assert await world.host.ledger.run(lambda conn: [
+        tuple(row) for row in conn.execute("SELECT kind, state FROM to_tell WHERE commission_id = ? ORDER BY id", (commission_id,))
+    ]) == [("said", "void"), ("child", "taken"), ("redirect", "taken"), ("said", "taken")]
 
 
 # -- the ledger cannot be read as a turn ends ---------------------------------

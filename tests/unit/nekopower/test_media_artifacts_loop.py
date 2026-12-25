@@ -1459,6 +1459,7 @@ async def test_on_report_guards_done_against_redirect_during_media_collection(
             awaiting_prompt=False,
             wind_up_left=None,
             sent_to=None,
+            reported=None,
         )
 
         async def _collect_with_concurrent_redirect(*args: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], str]:

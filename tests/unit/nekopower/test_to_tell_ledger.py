@@ -163,6 +163,7 @@ async def _ledger_of_24(path: Path) -> dict[str, Any]:
     moved = made["moved"] = await _commission(ledger, "moved")
     await ledger.append_event(moved.id, "opened", {"session_id": "the-copy"})
     await ledger.append_event(moved.id, "told", {"text": "keep the logo"})
+    await ledger.append_event(moved.id, "ended", {"reason": "error"})
     await ledger.transition(moved.id, "failed", reason="out of quota")
     # Stands at a question it put to the user.
     asking = made["asking"] = await _commission(ledger, "asking")

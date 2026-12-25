@@ -2283,7 +2283,7 @@ async def test_r3_hardening_regression_guards(monkeypatch: Any, tmp_path: Path) 
         )
         await to_be_said(host2, c_copy.id, "peer msg", kind="note")
         await to_be_said(host2, c_copy.id, "user msg")
-        await host2.task_agents._moved_out_of_copy(c_copy.id, "the-copy", "the-session", "found")
+        await host2.task_agents._moved_to(c_copy.id, "the-session", "found", tainted=False, taken_too=True)
         restored = host2.task_agents._untold.of(c_copy.id)
         assert [(word.text, word.by_the_user) for word in restored] == [("found", False), ("peer msg", False), ("user msg", True)]
 

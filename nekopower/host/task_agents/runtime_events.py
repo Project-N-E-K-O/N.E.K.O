@@ -1114,10 +1114,13 @@ class RuntimeEventsMixin:
         )
         sent_before = session.sent
 
-        # What it was sent and did not know of as it said this (it was on its way, or is not read yet) is still to be
-        # done. Not by one that hands over what it has: nothing more is done there.
+        # What the user said that it was sent and did not know of as it said this (it was on its way, or is not read
+        # yet) is still to be done. Not what anybody else has for it: it says itself that it is done without that.
+        # Nor by one that hands over what it has: nothing more is done there.
         upto = event.get("given")
-        unread = isinstance(upto, int) and len(session.given) > upto and session.wind_up_left is None
+        unread = isinstance(upto, int) and session.wind_up_left is None and any(
+            word.by_the_user and self._untold.holds(word) for given in session.given[upto:] for word in given.words
+        )
 
         def told_more() -> bool:
             return unread or session.sent != sent_before or self._more_to_say(session)
