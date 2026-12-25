@@ -46,7 +46,10 @@ initScrollHoverGuard()
 initNkInteractionFlash()
 initPowerDeepLinkBridge(router)
 
-const app = createApp(App)
+// Router failures only notify current waiters. The tutorial can delay mounting
+// until after the initial route has failed, so subscribe before installing it.
+const initialNavigation = router.isReady().catch(() => undefined)
+const app = createApp(App, { initialNavigation })
 
 const pinia = createPinia()
 app.use(pinia)

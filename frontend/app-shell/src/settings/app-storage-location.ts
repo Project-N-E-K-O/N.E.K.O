@@ -39,6 +39,7 @@ interface StorageMigration extends RetainedCopies {
 }
 
 interface StorageFlags {
+    probe_failed?: boolean;
     selection_required?: boolean;
     recovery_required?: boolean;
     migration_pending?: boolean;
@@ -905,8 +906,9 @@ export function init(): void {
             || (!!bootstrapPayload.migration_pending && !bootstrapPayload.recovery_required);
     }
 
-    async function fetchSystemStatus(): Promise<StorageStatus> {
+    async function fetchSystemStatus(signal?: AbortSignal): Promise<StorageStatus> {
         var response = await fetch('/api/system/status', {
+            signal: signal,
             cache: 'no-store',
             headers: {
                 'Accept': 'application/json'
@@ -917,7 +919,7 @@ export function init(): void {
         }
 
         var payload: StorageStatus = await response.json();
-        if (!payload || payload.ok !== true) {
+        if (!payload || payload.ok !== true || payload.probe_failed === true) {
             throw new Error(
                 translate('storage.systemStatusUnexpected', '存储启动状态接口返回了未识别的结果。')
             );
@@ -960,16 +962,28 @@ export function init(): void {
     }
 
     async function waitForSystemStatus() {
-        var lastError: unknown = null;
+        // One deadline covers startup replies, transport retries and stalled requests.
+        var controller = new AbortController();
+        var timer = window.setTimeout(function () { controller.abort(); }, 180000);
+        try {
+            return await pollSystemStatus(controller.signal);
+        } finally {
+            window.clearTimeout(timer);
+        }
+    }
 
-        for (var attempt = 0; attempt < 20; attempt += 1) {
+    async function pollSystemStatus(signal: AbortSignal) {
+        var failures = 0;
+        while (!signal.aborted) {
             try {
-                var payload = await fetchSystemStatus();
+                var payload = await fetchSystemStatus(signal);
                 if (payload.status !== 'starting') {
                     return payload;
                 }
-            } catch (error) {
-                lastError = error;
+                // A valid startup response is progress, not a transport failure.
+                failures = 0;
+            } catch {
+                if (signal.aborted || ++failures >= 20) break;
             }
 
             setLoadingCopy(
@@ -978,8 +992,7 @@ export function init(): void {
             );
             await sleep(250);
         }
-
-        throw lastError || new Error(
+        throw new Error(
             translate('storage.systemStatusUnavailable', '暂时无法确认本地服务状态，请重试。')
         );
     }
