@@ -99,8 +99,9 @@ class Change:
 
     does: str
     partner: Partner
-    # With ``note``: the one the user had before them as they wrote it; None where the page does not say.
-    was: str | None = None
+    # With ``note``: the one the user had before them as they wrote it, or, where the page cannot tell whether an earlier
+    # one of theirs was kept, each it may be; None where the page does not say.
+    was: tuple[str, ...] | None = None
 
 
 def changes(value: Any, *, known: Collection[str], always: Collection[str] = ()) -> tuple[Change, ...]:
@@ -117,9 +118,9 @@ def changes(value: Any, *, known: Collection[str], always: Collection[str] = ())
             found.append(Change(does, Partner(runtime)))
         elif does in ("add", "note"):
             was = item.get("was") if does == "note" else None
-            if was is not None and not isinstance(was, str):
+            if was is not None and not (isinstance(was, list) and all(isinstance(note, str) for note in was)):
                 raise PartnersRefused("bad_text", field="was")
-            found.extend(Change(does, partner, was) for partner in given([item], known=known, always=always))
+            found.extend(Change(does, partner, None if was is None else tuple(was)) for partner in given([item], known=known, always=always))
         else:
             raise PartnersRefused("bad_text", field="changes")
     return tuple(found)
@@ -138,6 +139,6 @@ def changed(kept: str | None, wanted: Iterable[Change]) -> str:
         runtime = change.partner.runtime
         if change.does == "remove":
             partners.pop(runtime, None)
-        elif change.does == "add" or runtime in partners and change.was in (None, partners[runtime].note):
+        elif change.does == "add" or runtime in partners and (change.was is None or partners[runtime].note in change.was):
             partners[runtime] = change.partner
     return write(partners.values())

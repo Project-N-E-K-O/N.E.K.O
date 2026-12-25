@@ -85,8 +85,8 @@ let sent = new Set<PartnerChange>()
 let made = 0
 function change(kind: string, does: PartnerChange['does'], note = '') {
   // A note takes the place of the one the user had before them, and of no other that was written elsewhere since: not even of one that came here while they wrote.
-  // Where nobody could say whether the last one was kept, it takes the place of whichever is there.
-  const over = doubted.some((one) => one.runtime === kind && one.does === 'note') ? undefined : typed.get(kind) ?? noteIn(last, kind)
+  // (Where nobody could say whether one they wrote before was kept, it is either of the two.)
+  const over = [...new Set([typed.get(kind) ?? noteIn(last, kind), ...doubted.filter((one) => one.runtime === kind && one.does === 'note').flatMap((one) => [one.note, ...(one.was ?? [])])])].filter((each) => each !== undefined)
   typed.delete(kind)
   if (does === 'remove') picked.delete(kind)
   else picked.set(kind, note)
@@ -96,10 +96,9 @@ function change(kind: string, does: PartnerChange['does'], note = '') {
   const still = waits && !sent.has(waits) ? waits : null
   const what = does === 'note' && still?.does === 'add' ? 'add' : does
   const was = what !== 'note' ? undefined : still?.does === 'note' ? still.was : over
-  changes.set(kind, { runtime: kind, does: what, note: tidy(note), ...(was !== undefined && { was }) })
+  changes.set(kind, { runtime: kind, does: what, note: tidy(note), ...(was?.length && { was }) })
   // What went wrong is said until the user does something more, whatever else is kept meanwhile.
   trouble.value = ''
-  doubted = []
   made += 1
   keep()
 }
@@ -107,7 +106,7 @@ const noteIn = (mates: Partners | null, kind: string) => mates?.partners.find((e
 /** Nor is anything left to do where one is gone that only a note was written for. */
 const isDone = ({ runtime, does, note }: PartnerChange, mates: Partners) => noteIn(mates, runtime) === (does === 'remove' ? undefined : note) || (does === 'note' && noteIn(mates, runtime) === undefined)
 /** Another stands there than the one it was written in place of: that was written elsewhere, and stays. */
-const isElsewhere = ({ runtime, does, note, was }: PartnerChange, mates: Partners) => does === 'note' && was !== undefined && ![undefined, note, was].includes(noteIn(mates, runtime))
+const isElsewhere = ({ runtime, does, note, was }: PartnerChange, mates: Partners) => does === 'note' && was !== undefined && ![undefined, note, ...was].includes(noteIn(mates, runtime))
 const toggle = (kind: string) => change(kind, picked.has(kind) ? 'remove' : 'add')
 /** Only what was changed here goes to the host, which changes that and nothing else. What could not be kept is taken back, so that no tick stands for nothing. */
 function keep() {
@@ -131,14 +130,13 @@ function keep() {
       const undone = now && asked.filter((one) => !isDone(one, now))
       if (undone?.length && undone.every((one) => isElsewhere(one, now!))) trouble.value = t('kinds.partners.noteElsewhere')
       else if (!undone || undone.length) failed(error)
-      doubted = now ? [] : asked
+      doubted = now ? [] : [...doubted, ...asked]
       // What was said meanwhile of one that was not added is of nobody.
       if (now) for (const [kind, one] of mine) if (one.does === 'add' && changes.get(kind)?.does === 'note' && noteIn(now, kind) === undefined) changes.delete(kind)
-      // One that was written over a note that was not kept takes the place of what that was to; where nobody can say whether it was, of whatever is there.
+      // One that was written over a note that may not have been kept takes the place of that, or of what that was to.
       for (const [kind, one] of mine) {
         const next = changes.get(kind)
-        if (one.does !== 'note' || next?.does !== 'note' || (now && noteIn(now, kind) !== one.was)) continue
-        changes.set(kind, { ...next, was: now ? one.was : undefined })
+        if (one.does === 'note' && next?.does === 'note' && one.was && next.was) changes.set(kind, { ...next, was: [...new Set([...next.was, ...one.was])] })
       }
       // Where not even that can be read: as it was when the host last said.
       last = now ?? last

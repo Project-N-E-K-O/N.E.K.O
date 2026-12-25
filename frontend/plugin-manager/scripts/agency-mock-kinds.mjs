@@ -121,7 +121,7 @@ export function answerKinds(kinds, method, path, body) {
     for (const { runtime, does, note, was } of body.changes) {
       const there = mates.partners.find((each) => each.runtime === runtime)
       if (does === 'remove') mates.partners = mates.partners.filter((each) => each !== there)
-      else if (there) there.note = does === 'note' && was !== undefined && was !== there.note ? there.note : note
+      else if (there) there.note = does === 'note' && was && !was.includes(there.note) ? there.note : note
       else if (does === 'add') mates.partners.push({ runtime, note, available: true, code: null })
     }
   }

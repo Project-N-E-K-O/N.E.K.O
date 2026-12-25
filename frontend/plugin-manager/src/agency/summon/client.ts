@@ -47,8 +47,8 @@ export interface PartnerChange {
   runtime: string
   does: 'add' | 'note' | 'remove'
   note: string
-  /** With `note`: the one it is written in place of. Where that is another by now, that one stays. */
-  was?: string
+  /** With `note`: what it may take the place of. Where another stands there by now, that one stays. */
+  was?: string[]
 }
 /** Those that are named, and no other: what another window did since stays done. */
 export const changePartners = (session: string, changes: readonly PartnerChange[]) =>
