@@ -570,6 +570,13 @@ async def test_storage_routes_report_inventory_update_policy_open_and_clean(cons
     assert (await client.post("/console/storage/transcripts/clean", headers=HEADERS, json={"mode": "bogus"})).status_code == 400
     tr_clean = (await client.post("/console/storage/transcripts/clean", headers=HEADERS, json={"mode": "expired"})).json()
     assert tr_clean == {"success": True, "cleaned": 0, "freed_bytes": 0, "skipped": 0}
+    # What was handed over goes only by what the page was given of it.
+    assert overview["handed"]["count"] == 0 and overview["handed"]["files"] == []
+    for given in ({}, {"upto": 3}, {"ids": ["a"]}, {"upto": 3, "ids": []}, {"upto": True, "ids": ["a"]}, {"upto": -1, "ids": ["a"]}, {"upto": 3, "ids": [7]}):
+        refused = await client.post("/console/storage/transcripts/clean", headers=HEADERS, json={"mode": "handed", **given})
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (400, "bad_ids")
+    handed = (await client.post("/console/storage/transcripts/clean", headers=HEADERS, json={"mode": "handed", "upto": 3, "ids": ["a"]})).json()
+    assert handed == {"success": True, "cleaned": 0, "freed_bytes": 0, "skipped": 0, "newer": 0}
 
 
 def test_the_sizes_stop_being_added_up_when_their_time_is_over(tmp_path, monkeypatch):

@@ -2282,8 +2282,9 @@ class NekoPowerHost:
         """Return what a page shows of a file a commission handed over (``handed_files.view_of``); None for no such file.
 
         Of one that is not there any more, or is another one by now, ``{"kind":
-        "closed", "why": "gone" | "changed"}``; of several, that one is there still
-        goes before that another is not.
+        "closed", "why": "gone" | "changed"}``, and ``"broken"`` of one that is
+        there and cannot be read; of several, that one is there still goes
+        before that another is not.
         """
         from nekopower.host import handed_files
         from nekopower.host.media_artifacts import aread_validated_media_artifact
@@ -2304,7 +2305,8 @@ class NekoPowerHost:
             if not isinstance(found, str):
                 return found
             whys.add(found)
-        return {"kind": "closed", "why": "changed" if "changed" in whys else "gone"} if whys else None
+        why = next((each for each in ("changed", "broken", "gone") if each in whys), None)
+        return {"kind": "closed", "why": why} if why else None
 
     async def commission_artifact_folder(self, commission_id: str, artifact_id: str) -> Path | None:
         """Return the directory something a commission handed over lies in, or None where it is not there any more.
@@ -3909,9 +3911,9 @@ class NekoPowerHost:
         """Clean tracked left-over worktrees, retry ``discarding`` ones, or remove orphans."""
         return await self.storage.clean_worktrees(ids)
 
-    async def clean_transcripts(self, mode: str = "expired") -> dict[str, Any]:
-        """Clean expired session transcripts (``expired``) or inactive tool output caches (``outputs``)."""
-        return await self.storage.clean_transcripts(mode)
+    async def clean_transcripts(self, mode: str = "expired", seen: Any = None) -> dict[str, Any]:
+        """Clean expired session transcripts (``expired``), inactive tool output caches (``outputs``) or the files handed over that the user was told of (``handed``, ``seen``)."""
+        return await self.storage.clean_transcripts(mode, seen)
 
     async def resolve_storage_open_path(self, kind: str, item_id: str) -> Path:
         """Resolve a storage item id to a directory path that may be opened in the file manager."""

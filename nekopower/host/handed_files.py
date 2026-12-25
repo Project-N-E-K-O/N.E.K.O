@@ -262,7 +262,11 @@ def read_handed_file(
     allowed_roots: Iterable[str | os.PathLike[str]],
     max_bytes: int = TASK_AGENT_HANDED_FILE_MAX_BYTES,
 ) -> tuple[bytes, str] | str:
-    """Return a file that was handed over and its kind, or why it cannot be had: ``gone``, or ``changed`` since."""
+    """Return a file that was handed over and its kind, or why it cannot be had.
+
+    ``gone``, ``changed`` since, or ``broken``: it is there and cannot be
+    read, another program has it to itself or the user may not open it.
+    """
     name, digest = str(entry.get("filename") or ""), str(entry.get("sha256") or "").strip().lower()
     found = is_path_within_approved_roots(str(entry.get("path") or ""), allowed_roots)
     if found is None or not _SHA256_RE.match(digest):
@@ -270,7 +274,9 @@ def read_handed_file(
     data, why = read_regular_file_bounded(found, max_bytes=max_bytes)
     if data is None:
         # It was no larger than that when it was handed over, and had something in it.
-        return "changed" if why in ("too_large", "empty_file") else "gone"
+        if why in ("too_large", "empty_file"):
+            return "changed"
+        return "broken" if os.path.lexists(found) else "gone"
     if not hmac.compare_digest(hashlib.sha256(data).hexdigest(), digest):
         return "changed"
     kind = kind_of(name, data)

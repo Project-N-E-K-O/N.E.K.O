@@ -1134,7 +1134,7 @@ async def test_a_session_in_use_is_not_cleaned_and_a_cleaned_one_is_held_meanwhi
         held.append(commission_id)
         return True
 
-    def removing(directory: Path, commission_id: str) -> str:
+    def removing(directory: Path, commission_id: str, *_handed: Any) -> str:
         seen_held_while_removing.append(commission_id in held and commission_id not in released)
         return remove(directory, commission_id)
 
@@ -1172,7 +1172,7 @@ async def test_a_session_whose_files_could_not_be_removed_is_tried_again_next_ro
     remove = world.keeper._clean_session
     busy = {"yes": True}
 
-    def removing(directory: Path, commission_id: str) -> str:
+    def removing(directory: Path, commission_id: str, *_handed: Any) -> str:
         if commission_id == stuck.id and busy["yes"]:
             return "not_removed"
         return remove(directory, commission_id)
@@ -1284,7 +1284,7 @@ async def test_a_session_that_never_lets_go_does_not_hold_the_later_ones_back(wo
     remove = world.keeper._clean_session
     tried: list[str] = []
 
-    def removing(directory: Path, commission_id: str) -> str:
+    def removing(directory: Path, commission_id: str, *_handed: Any) -> str:
         if commission_id == stuck.id:
             tried.append(commission_id)
             return "not_removed"
@@ -1316,7 +1316,7 @@ async def test_every_session_that_could_not_be_cleaned_stays_remembered_however_
         _fill_session(world.paths.session_dir(commission.id))
     world.clock.now += SPACE_TRANSCRIPT_KEPT_SECONDS + 60
     remove = world.keeper._clean_session
-    world.keeper._clean_session = lambda directory, commission_id: "not_removed"
+    world.keeper._clean_session = lambda directory, commission_id, *_handed: "not_removed"
 
     for _round in range(4):
         await world.keeper.tidy(force=True)
@@ -1349,7 +1349,7 @@ async def test_a_cleaning_that_is_cancelled_holds_the_session_until_the_removing
     remove = world.keeper._clean_session
     released: list[str] = []
 
-    def slow(directory: Path, commission_id: str) -> str:
+    def slow(directory: Path, commission_id: str, *_handed: Any) -> str:
         removing.set()
         go_on.wait(10)
         return remove(directory, commission_id)
@@ -1390,7 +1390,7 @@ async def test_commissions_that_ended_at_one_moment_are_all_reached_across_batch
     looked_at: list[str] = []
     remove = world.keeper._clean_session
 
-    def removing(directory: Path, commission_id: str) -> str:
+    def removing(directory: Path, commission_id: str, *_handed: Any) -> str:
         looked_at.append(commission_id)
         return remove(directory, commission_id)
 
@@ -1417,7 +1417,7 @@ async def test_a_session_of_exactly_the_time_the_scan_reached_is_looked_at_once(
     looked_at: list[str] = []
     remove = world.keeper._clean_session
 
-    def removing(directory: Path, commission_id: str) -> str:
+    def removing(directory: Path, commission_id: str, *_handed: Any) -> str:
         looked_at.append(commission_id)
         return remove(directory, commission_id)
 
@@ -1448,7 +1448,7 @@ async def test_closing_waits_a_bounded_time_for_a_thread_that_removes_files(worl
     remove = world.keeper._clean_session
     released: list[str] = []
 
-    def stuck(directory: Path, commission_id: str) -> str:
+    def stuck(directory: Path, commission_id: str, *_handed: Any) -> str:
         # A storage that does not answer.
         removing.set()
         go_on.wait(20)
@@ -1482,7 +1482,7 @@ async def test_a_remembered_session_that_was_taken_up_again_is_let_go(world):
     _fill_session(world.paths.session_dir(stuck.id))
     world.clock.now += SPACE_TRANSCRIPT_KEPT_SECONDS + 60
     remove = world.keeper._clean_session
-    world.keeper._clean_session = lambda directory, commission_id: "not_removed"
+    world.keeper._clean_session = lambda directory, commission_id, *_handed: "not_removed"
     await world.keeper.tidy(force=True)
     assert (await world.space.read_state())["sessions_to_retry"] == [stuck.id]
 
