@@ -16326,6 +16326,12 @@ def test_history_date_strip_keeps_its_place_when_loading_older_days(
     expect(anchor).to_be_in_viewport(ratio=0.9)
     expect(_current_day(mock_page)).not_to_be_in_viewport()
 
+    # Explicitly picking the same date in the calendar should bring it back into view.
+    mock_page.locator("#memory-history-jump-btn").click()
+    mock_page.locator('#memory-history-calendar [data-date="2026-11-28"]').click()
+    expect(_current_day(mock_page)).to_have_attribute("data-day", "2026-11-28")
+    expect(_current_day(mock_page)).to_be_in_viewport(ratio=0.9)
+
 
 @pytest.mark.frontend
 def test_history_reads_whole_days_and_the_directory_follows(mock_page: Page, running_server: str, seed_memory_file: Path):

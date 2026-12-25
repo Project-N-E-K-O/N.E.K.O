@@ -829,7 +829,9 @@
         list.replaceChildren(...nodes);
         list.scrollTop = top;
         list.scrollLeft = left;
-        markCurrentDay(currentDay || (feed.days.size ? days[0] : ''));
+        // 加载旧记录重绘目录时保留翻到的位置，显式跳转时即使选中同一天也要定位。
+        const day = currentDay || (feed.days.size ? days[0] : '');
+        markCurrentDay(day, { reveal: day !== currentDay });
         if (!holder) return;
         const again = nodes.find(function (node) { return node.getAttribute('data-toc') === holder.getAttribute('data-toc'); });
         (again || nodes[nodes.length - 1] || list).focus({ preventScroll: true });
@@ -871,8 +873,7 @@
         }));
     }
 
-    function markCurrentDay(day) {
-        const previous = currentDay;
+    function markCurrentDay(day, { reveal = true } = {}) {
         currentDay = missedDay ? '' : day;
         let current = null;
         refs.toc.querySelectorAll('.history-day').forEach(function (node) {
@@ -881,8 +882,7 @@
             else node.removeAttribute('aria-current');
             if (on) current = node;
         });
-        // 加载更早的日期会重绘目录，阅读位置没变时保留用户翻到的地方。
-        if (current && previous !== currentDay) revealIn(refs.toc, current);
+        if (current && reveal) revealIn(refs.toc, current);
         if (activeTab === 'history') syncOrbitDay();
     }
 
