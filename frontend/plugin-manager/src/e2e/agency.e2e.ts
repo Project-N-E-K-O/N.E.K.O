@@ -1310,6 +1310,26 @@ test('what waits in the queue says so under itself, and goes back into the input
   await expect(scroller(page).getByText('把厨房再称一遍')).toHaveCount(1)
 })
 
+test('a double click takes back the one word it is on, and not what is under the pointer once that is gone', async ({ page }) => {
+  await open(page)
+  queue('先称米和面')
+  const waits = page.getByTestId('brief-queued')
+  await expect(waits).toHaveCount(2)
+  const box = (await waits.nth(1).getByRole('button').boundingBox())!
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+  await page.mouse.move(x, y)
+  await page.mouse.down({ clickCount: 1 })
+  await page.mouse.up({ clickCount: 1 })
+  await expect(waits).toHaveCount(1)
+  const under = () => page.evaluate(([left, top]) => (document.elementFromPoint(left!, top!) as HTMLButtonElement | null)?.closest('[data-testid="brief-queued"] button:enabled') !== null, [x, y])
+  await expect.poll(under).toBe(true)
+  await page.mouse.down({ clickCount: 2 })
+  await page.mouse.up({ clickCount: 2 })
+  await expect(field(page)).toHaveValue('先称米和面')
+  await expect(waits).toHaveCount(1)
+  expect(mock.state.calls.filter((call) => call.path.endsWith('/take-back')).map((call) => call.body)).toEqual([{ entry: 'c-q:3' }])
+})
+
 /** Started, and nothing is heard of its familiar yet: no turn of it, and it is in no queue. */
 function start(from: 'user' | 'character', text: string) {
   const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
