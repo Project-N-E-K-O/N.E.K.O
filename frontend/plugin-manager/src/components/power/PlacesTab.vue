@@ -539,16 +539,17 @@
         <div v-for="(warn, idx) in pending.warnings" :key="idx" class="confirm-warn" data-testid="storage-confirm-warn">
           {{ warn }}
         </div>
-        <ul v-if="pending.items.length" class="confirm-list">
-          <li v-for="entry in pending.items.slice(0, PREVIEW_LIMIT)" :key="entry.id">
+        <ul v-if="pending.items.length" class="confirm-list" :class="{ 'confirm-list--names': pending.handed }">
+          <!-- (Of what was handed over, every name: it is the last look at them.) -->
+          <li v-for="entry in pending.handed ? pending.items : pending.items.slice(0, PREVIEW_LIMIT)" :key="entry.id">
             <div class="confirm-list__row">
-              <strong>{{ entry.label }}</strong>
-              <span v-if="entry.size" class="muted">{{ entry.size }}</span>
+              <strong class="confirm-list__name">{{ entry.label }}</strong>
+              <span v-if="entry.size" class="confirm-list__size">{{ entry.size }}</span>
             </div>
             <div v-if="entry.path" class="confirm-list__path">{{ entry.path }}</div>
           </li>
         </ul>
-        <p v-if="pending.items.length > PREVIEW_LIMIT" class="muted">
+        <p v-if="!pending.handed && pending.items.length > PREVIEW_LIMIT" class="muted">
           {{ w('storage.list.confirm.andMore', { count: pending.items.length - PREVIEW_LIMIT }) }}
         </p>
       </template>
@@ -1225,7 +1226,7 @@ function askCleanHanded() {
       size: formatBytes(handed.bytes),
     }),
     warnings: [w('storage.list.confirm.handedWarn')],
-    items: [],
+    items: handed.files.map(file => ({ id: `handed:${file.id}`, label: file.name, size: formatBytes(file.bytes) })),
     wtIds: [],
     wdIds: [],
     transcriptMode: 'handed',
@@ -1478,6 +1479,13 @@ defineExpose({ load })
 .confirm-list li { padding: 8px 10px; border-top: 1px solid var(--nk-card-edge); }
 .confirm-list li:first-child { border-top: 0; }
 .confirm-list__row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--nk-fs-sm); }
+/* Names alone, a line each. Seven and a half are seen at once: the half one says that there are more. */
+.confirm-list--names { max-height: 240px; }
+/* (With room at the end for the bar it scrolls by.) */
+.confirm-list--names li { padding: 5px 20px 5px 10px; }
+/* One line, whatever it is called: what does not fit scrolls by under the pointer (static/neko-ui.js). */
+.confirm-list__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.confirm-list__size { flex: none; color: var(--nk-ink-2); font-variant-numeric: tabular-nums; }
 .confirm-list__path { font-family: var(--nk-font-mono); letter-spacing: 0; font-size: var(--nk-fs-xs); color: var(--nk-ink-2); overflow-wrap: anywhere; margin-top: 2px; -webkit-user-select: text; user-select: text; }
 
 @media (max-width: 760px) {

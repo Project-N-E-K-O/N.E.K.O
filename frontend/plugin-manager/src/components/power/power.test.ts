@@ -381,12 +381,25 @@ describe('the folders tab', () => {
     await click(byTest('clean-handed-files'))
     expect(document.querySelector('.confirm-desc')?.textContent).toContain('5.0 MB')
     expect(warned()).toEqual([settings.storage.list.confirm.handedWarn])
+    expect([...document.querySelectorAll('.confirm-list li')].map((each) => each.textContent!.trim())).toEqual(['offer.pdf4.0 MB', 'list.xlsx1.0 MB'])
     await click(byTest('storage-confirm-submit'))
     // Those it was told of, and no others: another one came since, which is said, and the page counts anew.
     expect(api.cleanTranscripts.mock.calls).toEqual([['handed', { upto: 71, ids: ['f1', 'f2'] }]])
     expect(byTest('storage-banner')?.textContent).toContain('5.0 MB')
     expect(byTest('storage-banner')?.textContent).toContain(settings.storage.list.result.newer.replace('{count}', '1'))
     expect(api.getStorage).toHaveBeenCalledTimes(2)
+  })
+
+  it('names every one of them, however many there are', async () => {
+    const files = Array.from({ length: 11 }, (_, at) => ({ id: `f${at}`, name: `${at}.pdf`, bytes: 1024 }))
+    api.getStorage.mockResolvedValue(storageSample({ handed: { count: 11, bytes: 11 * 1024, upto: 1, files } }))
+    api.cleanTranscripts.mockResolvedValue({ cleaned: 11, freed_bytes: 11 * 1024, skipped: 0, newer: 0 })
+    await mount(PlacesTab)
+    await click(byTest('clean-handed-files'))
+    expect([...document.querySelectorAll('.confirm-list__name')].map((each) => each.textContent)).toEqual(files.map((file) => file.name))
+    expect(document.querySelector('[data-testid="storage-confirm-dialog"]')?.textContent).not.toContain(settings.storage.list.confirm.andMore.replace('{count}', '3'))
+    await click(byTest('storage-confirm-submit'))
+    expect(api.cleanTranscripts.mock.calls[0]![1].ids).toHaveLength(11)
   })
 
   it('has nothing to clean where nothing was handed over', async () => {
