@@ -405,6 +405,10 @@
             character_name: detail.character_name || '',
             timestamp: Date.now(),
         };
+        if (payload.verifyRestore) {
+            // All delivery channels share this ID, even for simultaneous same-name downloads.
+            payload.restoreId = globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random();
+        }
 
         try {
             localStorage.setItem(CLOUDSAVE_CHARACTER_SYNC_EVENT_KEY, JSON.stringify(payload));

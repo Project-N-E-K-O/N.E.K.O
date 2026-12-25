@@ -1857,6 +1857,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     let wardrobeInitialLayout = null;
     let linkedTarget = null;
     let linkedUid = null;
+    // A successful transfer consumes its draft even if the subsequent reload fails.
+    let savedLinkGroup = null;
     let characterLoading = true;
     let characterRevision = 0;
     async function saveModelToCharacter(modelName, itemId, { characterName, positionPath, isCurrentPreview }) {
@@ -7165,6 +7167,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                         showModelManagerToast(warning, duration, 'warning');
                         return;
                     }
+                    if (transferResult.groupSaved) {
+                        savedLinkGroup = { name: saveContext.characterName, uid: linkedUid, type: saveContext.modelType };
+                    } else if (savedLinkGroup?.name === saveContext.characterName && savedLinkGroup.uid === linkedUid
+                        && savedLinkGroup.type === saveContext.modelType) {
+                        transferResult.groupSaved = true;
+                    }
                 }
                 await window.refreshWardrobeBindings?.();
                 if (bindingOnly && modelFullySaved) {
@@ -7183,6 +7191,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     window._savedModelSnapshot = captureSettingsSnapshot();
                     linkedTarget = null;
                     linkedUid = null;
+                    savedLinkGroup = null;
                     // A Workshop catalog row and its verified loaded entry can have different keys.
                     if (entry) saveContext.modelKey = currentModelInfo.path || currentModelInfo.url || currentModelInfo.name;
                     saveContext.settingsSnapshot = window._savedModelSnapshot;
@@ -9167,6 +9176,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (keepPreview && name === window._modelManagerCharacterName) {
             linkedTarget = name;
             linkedUid = uid;
+            savedLinkGroup = null;
             markModelChangedForCardFacePrompt();
             return true;
         }
@@ -9176,10 +9186,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (window._modelManagerHasSaved && window._modelManagerCharacterName) {
             sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerCharacterName });
         }
-        const previous = { url: location.href, name: window._modelManagerCharacterName, linkedTarget, linkedUid };
+        const previous = { url: location.href, name: window._modelManagerCharacterName, linkedTarget, linkedUid, savedLinkGroup };
         characterRevision++;
         linkedTarget = keepPreview ? name : null;
         linkedUid = keepPreview ? uid : null;
+        savedLinkGroup = null;
         window.hasUnsavedChanges = false;
         const url = new URL(location.href);
         url.searchParams.set('lanlan_name', name);
@@ -9201,6 +9212,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     window._modelManagerCharacterName = previous.name;
                     linkedTarget = previous.linkedTarget;
                     linkedUid = previous.linkedUid;
+                    savedLinkGroup = previous.savedLinkGroup;
                     rememberModelManagerCharacterNameFallback(previous.name);
                     if (link) link.href = '/live2d_parameter_editor?lanlan_name=' + encodeURIComponent(previous.name);
                     const restored = await loadCurrentCharacterModel();
@@ -9231,30 +9243,43 @@ document.addEventListener('DOMContentLoaded', async () => {
         ]);
     }
 
-    // The runtime permits flat fallback and starts image decoding asynchronously.
-    // Only a binding reload needs proof that the requested preview is usable.
+    // Test-speaking and clicks change the live image source. Probe each distinct
+    // flat asset independently so interactions cannot abort an in-flight decode.
+    function pngtuberAssetReady(src) {
+        return new Promise(resolve => {
+            const image = new Image();
+            const finish = ok => {
+                clearTimeout(timer);
+                image.onload = image.onerror = null;
+                resolve(ok);
+            };
+            const timer = setTimeout(() => finish(false), 10000);
+            image.onerror = () => finish(false);
+            image.onload = async () => {
+                try {
+                    await image.decode?.();
+                    finish(image.naturalWidth > 0);
+                } catch (_) {
+                    finish(false);
+                }
+            };
+            if (/^(?:https?:)?\/\//i.test(src)) image.crossOrigin = 'anonymous';
+            image.src = src;
+        });
+    }
+
     async function pngtuberBindingReady(manager) {
         const config = manager?.config;
         if (!config?.idle_image) return false;
         if (config.layered_metadata || config.metadata) return manager.isLayeredActive?.() === true;
         const image = manager.image;
-        if (!image || image.getAttribute('src') !== config.idle_image) return false;
-        let timeout;
-        try {
-            if (image.decode) {
-                const decoded = await Promise.race([
-                    image.decode().then(() => true),
-                    new Promise(resolve => { timeout = setTimeout(() => resolve(false), 10000); })
-                ]);
-                if (!decoded) return false;
-            }
-            return manager.image === image && manager.config === config && image.complete
-                && image.naturalWidth > 0 && image.getAttribute('src') === config.idle_image;
-        } catch (_) {
-            return false;
-        } finally {
-            clearTimeout(timeout);
-        }
+        if (!image) return false;
+        const sources = new Set([
+            config.idle_image, config.talking_image, config.drag_image, config.click_image,
+            config.happy_image, config.sad_image, config.angry_image, config.surprised_image
+        ].filter(Boolean));
+        const ready = await Promise.all(Array.from(sources, pngtuberAssetReady));
+        return manager.image === image && manager.config === config && ready.every(Boolean);
     }
 
     async function loadCurrentCharacterModel(expectedBinding = null) {

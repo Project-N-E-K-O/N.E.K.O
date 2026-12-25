@@ -6,7 +6,7 @@ const CLOUDSAVE_CHARACTER_SYNC_CHANNEL_NAME = 'neko_cloudsave_character_sync';
 
 // The cloud iframe can close after a timeout while the server is still restoring.
 // Let the card list own the follow-up reads. Never replay a download.
-const pendingRestoreChecks = new Map();
+const pendingRestoreChecks = new Set();
 let cloudsaveCardRefreshPending = false;
 
 function requestCloudsaveCardRefresh() {
@@ -24,19 +24,17 @@ function flushPendingCloudsaveCardRefresh() {
     if (cloudsaveCardRefreshPending) requestCloudsaveCardRefresh();
 }
 
-async function verifyCloudsaveRestore(name, ticket) {
+async function verifyCloudsaveRestore(name, key, previousFingerprint) {
     const delays = [2000, 5000, 10000, 20000, 40000, 60000, 120000, 180000];
     let sawPendingApply = false;
     try {
         for (const delay of delays) {
             await new Promise(resolve => setTimeout(resolve, delay));
-            if (pendingRestoreChecks.get(name) !== ticket) return;
             try {
                 const response = await fetch('/api/cloudsave/character/' + encodeURIComponent(name), {
                     cache: 'no-store', signal: AbortSignal.timeout(15000),
                 });
                 const detail = response.ok && await response.json();
-                if (pendingRestoreChecks.get(name) !== ticket) return;
                 // A reload failure can still roll back a matching snapshot.
                 if (detail?.download_in_progress) {
                     sawPendingApply = true;
@@ -48,10 +46,10 @@ async function verifyCloudsaveRestore(name, ticket) {
                 // Normalization can change the local fingerprint without an exact
                 // match. Refresh on change but keep checking for a final match.
                 if (item && (sawPendingApply ||
-                    (item.local_fingerprint && item.local_fingerprint !== ticket.previousFingerprint))) {
+                    (item.local_fingerprint && item.local_fingerprint !== previousFingerprint))) {
                     requestCloudsaveCardRefresh();
                     sawPendingApply = false;
-                    ticket.previousFingerprint = item.local_fingerprint;
+                    previousFingerprint = item.local_fingerprint;
                 }
             } catch (error) {
                 // A transient read failure says nothing about the original write.
@@ -60,25 +58,23 @@ async function verifyCloudsaveRestore(name, ticket) {
         }
         // Re-read once at the limit too: local normalization can leave a
         // restored snapshot diverged. A refresh does not assert success.
-        if (pendingRestoreChecks.get(name) === ticket) requestCloudsaveCardRefresh();
+        requestCloudsaveCardRefresh();
     } finally {
-        if (pendingRestoreChecks.get(name) === ticket) pendingRestoreChecks.delete(name);
+        pendingRestoreChecks.delete(key);
     }
 }
 
 function handleCloudsaveCharacterSync(data) {
     if (!data || data.type !== CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE) return;
     const name = data.character_name;
-    if (data.action === 'download' && typeof name === 'string' && name) {
-        if (data.verifyRestore === true) {
-            // The storage event and BroadcastChannel deliver the same signal.
-            if (pendingRestoreChecks.has(name)) return;
-            const ticket = { previousFingerprint: data.previousFingerprint };
-            pendingRestoreChecks.set(name, ticket);
-            verifyCloudsaveRestore(name, ticket).catch(e => console.warn('Cloudsave refresh failed:', e));
-        } else {
-            pendingRestoreChecks.delete(name);
-        }
+    // Success and timeout are mutually exclusive outcomes of a single download.
+    // A delayed success from another window must never cancel a pending check.
+    if (data.action === 'download' && typeof name === 'string' && name && data.verifyRestore === true) {
+        const key = JSON.stringify([name, data.restoreId || data.timestamp || null]);
+        if (pendingRestoreChecks.has(key)) return;
+        pendingRestoreChecks.add(key);
+        verifyCloudsaveRestore(name, key, data.previousFingerprint)
+            .catch(e => console.warn('Cloudsave refresh failed:', e));
     }
     requestCloudsaveCardRefresh();
 }

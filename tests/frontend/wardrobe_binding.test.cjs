@@ -16,7 +16,7 @@ test('cancel leaves the URL and pending reload intact, confirmation notifies A b
     const events = [];
     const window = { _modelManagerCharacterName: 'A', _modelManagerHasSaved: true, hasUnsavedChanges: true };
     const ctx = {
-        window, URL, savingInProgress: false, characterLoading: false, characterRevision: 0, linkedTarget: null, linkedUid: null,
+        window, URL, savingInProgress: false, characterLoading: false, characterRevision: 0, linkedTarget: null, linkedUid: null, savedLinkGroup: null,
         t: key => key, showConfirm: async () => false,
         location: { href: 'https://example.test/model_manager?lanlan_name=A' },
         history: { replaceState: (_, title, url) => events.push(url.search) },
@@ -135,7 +135,8 @@ test('linked Live2D requires the submitted entry even when a fallback loads succ
 });
 
 test('linked PNGTuber verifies the submitted assets before reload and after runtime acceptance', async () => {
-    const png = {idle_image:'/static/y/idle.png',talking_image:'/static/y/talk.png',scale:3};
+    const png = {idle_image:'/static/y/idle.png',talking_image:'/static/y/talk.png',scale:3,
+        drag_image:'/static/y/drag.png',happy_image:'https://example.test/happy.png'};
     const metadata = '/static/y/metadata.json';
     const expected = {characterName:'B',modelType:'pngtuber',path:png.idle_image,pngtuber:png,metadata};
     const stored = {...png,layered_metadata:metadata,scale:2,mirror:true};
@@ -150,7 +151,7 @@ test('linked PNGTuber verifies the submitted assets before reload and after runt
     const window = {pngtuberManager:{}};
     let runtime = other;
     const ctx = {window,modelSelect:select,currentModelType:'pngtuber',linkedTarget:'B',linkedUid:'uid-b',
-        setTimeout, clearTimeout, reportWardrobePreview(){},
+        savedLinkGroup:null, setTimeout, clearTimeout, reportWardrobePreview(){},
         userModelSelectionGeneration:0,getCharacterName:async ()=>'B',
         RequestHelper:{fetchJson:async ()=>({'猫娘':{B:{model_type:'pngtuber',
             _reserved:{character_uid:'uid-b',avatar}}}})},
@@ -173,7 +174,7 @@ test('linked PNGTuber verifies the submitted assets before reload and after runt
     assert.deepEqual(events,[]);
     avatar.pngtuber=stored;
     assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
-    runtime={...stored,drag_image:stored.idle_image,click_image:stored.talking_image};
+    runtime={...stored,click_image:stored.talking_image};
     // The runtime can return true and retain the requested metadata after falling back to a flat image.
     const manager=window.pngtuberManager;
     manager.isLayeredActive=()=>false;
@@ -196,12 +197,32 @@ test('linked PNGTuber verifies the submitted assets before reload and after runt
 
     expected.metadata=stored.layered_metadata=runtime.layered_metadata='';
     manager.isLayeredActive=()=>false;
-    manager.image={getAttribute:()=>png.idle_image, complete:true, naturalWidth:50,
-        decode:async()=>{throw new Error('invalid image');}};
-    assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
-    manager.image.decode=async()=>{};
+    manager.image={src:png.idle_image};
+    const probes=[];
+    let broken=png.idle_image, onDecode=()=>{};
+    ctx.Image=class {
+        naturalWidth=50;
+        set src(url) {
+            this.url=url;
+            probes.push([url,this.crossOrigin]);
+            queueMicrotask(()=>url===broken && url!==png.idle_image ? this.onerror() : this.onload());
+        }
+        async decode() {
+            if (this.url===broken) throw new Error('invalid image');
+            onDecode();
+        }
+    };
+    for (broken of [png.idle_image,png.talking_image,png.drag_image,png.happy_image]) {
+        assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
+    }
+    broken=null;
+    probes.length=0;
+    onDecode=()=>{manager.image.src=png.talking_image;};
     assert.equal(await ctx.loadCurrentCharacterModel(expected),true);
-    manager.image.decode=async()=>{ctx.userModelSelectionGeneration++;};
+    assert.equal(manager.image.src,png.talking_image);
+    assert.deepEqual(probes,[[png.idle_image,undefined],[png.talking_image,undefined],
+        [png.drag_image,undefined],[png.happy_image,'anonymous']]);
+    onDecode=()=>{ctx.userModelSelectionGeneration++;};
     assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
     select.options.pop();
     assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
@@ -248,12 +269,13 @@ test('cross-card binding writes identity only, preserving destination PNG placem
 
 test('startup gates card selection and same-card links preserve placement', async () => {
     const window = { _modelManagerCharacterName: 'A' };
-    const ctx = { window, savingInProgress: false, characterLoading: true, linkedTarget: null, linkedUid: null, markModelChangedForCardFacePrompt() {} };
+    const ctx = { window, savingInProgress: false, characterLoading: true, linkedTarget: null, linkedUid: null, savedLinkGroup: {name:"A"}, markModelChangedForCardFacePrompt() {} };
     vm.runInNewContext(section('window.previewWardrobeCharacter =', 'async function loadCurrentCharacterModel'), ctx);
     assert.equal(await window.previewWardrobeCharacter('B'), false);
     ctx.characterLoading = false;
     assert.equal(await window.previewWardrobeCharacter('A', true, 'uid-a'), true);
     assert.equal(ctx.linkedUid, 'uid-a');
+    assert.equal(ctx.savedLinkGroup, null);
     assert.equal(ctx.linkedTarget, 'A');
     assert.equal(window._modelManagerCharacterName, 'A');
 });
@@ -440,6 +462,23 @@ test('unconfirmed cloud writes refresh cards without a blind retry or a false fa
     await assert.rejects(ctx.submitCloudSave('/download', {}), e => e.payload.code === 'ACTIVE_SESSION_BLOCKED');
 });
 
+test('same-name restores get distinct IDs shared by storage and broadcast even within one millisecond', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../static/js/cloudsave_manager.js'), 'utf8');
+    const stored = [], broadcast = [];
+    let id = 0;
+    const ctx = {window:{}, Date:{now:()=>12}, crypto:{randomUUID:()=>String(++id)},
+        CLOUDSAVE_CHARACTER_SYNC_EVENT_KEY:'sync', CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE:'cloudsave_character_changed',
+        localStorage:{setItem:(_, value)=>stored.push(JSON.parse(value).restoreId)},
+        getCloudsaveSyncChannel:()=>({postMessage:data=>broadcast.push(data.restoreId)})};
+    vm.runInNewContext(src.slice(src.indexOf('function notifyCharacterManagerSync('),
+        src.indexOf('function summarizeWarningTitle(')), ctx);
+    const detail = {action:'download',character_name:'A',verifyRestore:true};
+    ctx.notifyCharacterManagerSync(detail);
+    ctx.notifyCharacterManagerSync(detail);
+    assert.deepEqual(stored, ['1','2']);
+    assert.deepEqual(broadcast, stored);
+});
+
 test('card list rechecks a slow restore after the cloud iframe closes and deduplicates sync events', async () => {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/character_card_manager/sync-and-legacy-memory.js'), 'utf8');
     const timers = [], reads = [], cards = [];
@@ -469,11 +508,20 @@ test('card list rechecks a slow restore after the cloud iframe closes and dedupl
     assert.deepEqual(cards, [0,2,3]);
     assert.equal(vm.runInNewContext('pendingRestoreChecks.size',ctx), 0);
     assert.equal(timers.length, 0);
-    ctx.handleCloudsaveCharacterSync(signal);
-    ctx.handleCloudsaveCharacterSync({...signal, verifyRestore:false});
-    timers.shift()();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(reads.length, 3);
+    // Two downloads in different windows can share a name and timestamp.
+    const newer = {...signal, timestamp:12, restoreId:'newer'};
+    ctx.handleCloudsaveCharacterSync(newer);
+    ctx.handleCloudsaveCharacterSync({...newer});
+    ctx.handleCloudsaveCharacterSync({...newer, restoreId:'another'});
+    ctx.handleCloudsaveCharacterSync({...signal, verifyRestore:false, timestamp:13});
+    assert.equal(timers.length, 2);
+    for (const run of timers.splice(0)) {
+        run();
+        await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(reads.length, 5);
+    assert.deepEqual(cards.slice(3), [3,3,3,4,5]);
+    assert.equal(vm.runInNewContext('pendingRestoreChecks.size',ctx), 0);
 });
 
 test('fingerprint change on the last restore check schedules only one final refresh', async () => {
@@ -733,7 +781,7 @@ test('confirmed save in another family leaves the source intact and releases lin
     ctx.loadGroups();
     assert.equal(ctx.window.commitWardrobeTransfer('B','wrong-uid'),false);
     Object.assign(ctx,{modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
-        linkedTarget:'B',linkedUid:'uid-b',saveContext:{characterName:'B'},isCurrentPreview:()=>true,
+        linkedTarget:'B',linkedUid:'uid-b',savedLinkGroup:null,saveContext:{characterName:'B'},isCurrentPreview:()=>true,
         modelSaveResult:{details:{}},shouldOfferCardFace:false,loadCurrentCharacterModel:async()=>true,
         showStatus(){},showModelManagerToast(){},t:key=>key,captureSettingsSnapshot:()=>({})});
     const code = section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
@@ -1603,7 +1651,7 @@ test('transfer preserves the source until a confirmed matching link and successf
     assert.equal(ctx.persistGroups(),true);
     assert.equal(data.get('B'),prior);
     Object.assign(ctx, {modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
-        linkedTarget:'B',linkedUid:'uid-b',saveContext:{characterName:'B',modelKey:'catalog'}, isCurrentPreview:()=>true,
+        linkedTarget:'B',linkedUid:'uid-b',savedLinkGroup:null,saveContext:{characterName:'B',modelType:'live2d',modelKey:'catalog'}, isCurrentPreview:()=>true,
         modelSaveResult:{details:{workshopEntry:'entry'}}, shouldOfferCardFace:true,markModelChangedForCardFacePrompt(){},
         showStatus(){}, showModelManagerToast:message=>notices.push(message), t:key=>key, captureSettingsSnapshot:()=>({}), currentModelInfo:{path:'entry'}});
     const notices=[];
@@ -1626,12 +1674,21 @@ test('transfer preserves the source until a confirmed matching link and successf
     data.set('B',prior);
     await reload(false);
     assert.equal(notices.at(-1),'wardrobe.groupSavedPreviewFailed');
-    assert.equal(JSON.parse(data.get('B'))[0].card, 'B');
+    const committed=data.get('B');
+    assert.equal(JSON.parse(committed)[0].card, 'B');
+    await reload(false);
+    assert.equal(notices.at(-1),'wardrobe.groupSavedPreviewFailed');
+    ctx.saveContext.modelType='pngtuber';
+    await reload(false);
+    assert.equal(notices.at(-1),'live2d.loadCurrentModelFailed');
+    ctx.saveContext.modelType='live2d';
+    assert.equal(data.get('B'),committed);
     assert.equal(data.get('A'), '[]');
     assert.equal(ctx.linkedUid,'uid-b');
     ctx.window.live2dManager = {_lastLoadedModelPath:'entry'};
     await reload(true);
     assert.equal(ctx.linkedUid,null);
+    assert.equal(ctx.savedLinkGroup,null);
     assert.equal(ctx.saveContext.modelKey,'entry');
     assert.equal(notices.at(-1),'wardrobe.saved');
 });
