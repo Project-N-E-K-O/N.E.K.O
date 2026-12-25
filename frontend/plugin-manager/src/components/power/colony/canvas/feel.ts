@@ -112,6 +112,8 @@ export const FEEL = {
   /** Let go in the mouth: how long it takes to be drawn in, and to come out again (ms). */
   GATE_IN_MS: 460,
   GATE_OUT_MS: 420,
+  /** Once it is in, how long until the user is asked (ms): the gate's own flash is seen before the page is dimmed. */
+  GATE_ASK_MS: 340,
   /** How far it turns on the way in (degrees), and back on the way out. */
   GATE_SPIN: 200,
 }

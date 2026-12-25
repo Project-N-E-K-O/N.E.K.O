@@ -46,7 +46,7 @@ function colony(groups: Group[] = ONE, size = { W: 1000, H: 600 }) {
   const host: EngineHost = {
     world, memory, released: () => { told.released += 1 },
     catEl: id => els.get(id) ?? null, padEl: () => null, tagEl: () => null, hangers: () => [], bubbleEl: () => null, tipEl: () => null,
-    linesEl: () => null, gateMouth: () => null, held() {}, gateAt() {}, gateTook() {}, gateBusy() {}, parted() {}, moved: () => { told.moved += 1 }, gone() {},
+    linesEl: () => null, gateMouth: () => null, held() {}, gateAt() {}, gateTook() {}, gateGulp() {}, gateBusy() {}, parted() {}, moved: () => { told.moved += 1 }, gone() {},
     relayout: () => engine.setScene(scene()),
   }
   const engine = new ColonyEngine(host)
@@ -282,10 +282,10 @@ describe('the frame loop', () => {
   /** One that is dragged with a gate there, and all that is said of the gate. */
   function gated() {
     const made = colony(TWO)
-    const said = { near: [] as string[], took: [] as Array<[string | null, boolean]>, busy: [] as boolean[], held: [] as Array<string | null>, parted: [] as string[], gone: [] as string[] }
+    const said = { near: [] as string[], took: [] as Array<[string | null, boolean]>, busy: [] as boolean[], gulps: 0, held: [] as Array<string | null>, parted: [] as string[], gone: [] as string[] }
     Object.assign(made.host, {
       gateMouth: () => ({ ...MOUTH }), gateAt: (how: string) => said.near.push(how), gateTook: (id: string | null, inside: boolean) => said.took.push([id, inside]),
-      gateBusy: (on: boolean) => said.busy.push(on), held: (id: string | null) => said.held.push(id), parted: (id: string) => said.parted.push(id), gone: (id: string) => said.gone.push(id),
+      gateGulp: () => { said.gulps += 1 }, gateBusy: (on: boolean) => said.busy.push(on), held: (id: string | null) => said.held.push(id), parted: (id: string) => said.parted.push(id), gone: (id: string) => said.gone.push(id),
     } satisfies Partial<EngineHost>)
     made.engine.pauseLife(true)
     run(2)
@@ -390,10 +390,15 @@ describe('the frame loop', () => {
     expect(said.parted).toEqual([])
     // Held as it was until it is in: only then nobody is held, and the user is asked.
     expect(said.held.at(-1)).toBe('a')
-    run(40)
+    run(25)
+    // In, and the gate is seen to swallow it before the page is dimmed for the question.
+    expect(said.took.at(-1)).toEqual(['a', true])
+    expect(said.parted).toEqual([])
+    run(20)
     expect(said.parted).toEqual(['a'])
     expect(said.held.at(-1)).toBeNull()
     expect(said.took.at(-1)).toEqual(['a', true])
+    expect(said.gulps).toBe(1)
     expect(cat('a')).toMatchObject({ x: MOUTH.x, y: MOUTH.y, attached: false })
     expect(cat('a').size).toBeLessThan(size * 0.1)
     // While the user is asked: nobody else is picked up, its group gathers nowhere, and it stays.
@@ -412,6 +417,7 @@ describe('the frame loop', () => {
     run(200)
     expect(els.get('a')!.style.zIndex).toBe(String(Math.round(cat('a').y)))
     expect(said.busy).toEqual([true, false])
+    expect(said.gulps).toBe(2)
     expect(cat('a')).toMatchObject({ attached: true, body: false, size })
     expect(Math.hypot(cat('a').x - home.x, cat('a').y - home.y)).toBeLessThan(2)
     expect(engine.debug().manual).toBe(false)
@@ -423,13 +429,15 @@ describe('the frame loop', () => {
     pointer('pointermove', 320, 210)
     pointer('pointermove', ...handFor('a', MOUTH.x, MOUTH.y))
     pointer('pointerup', ...handFor('a', MOUTH.x, MOUTH.y))
-    run(40)
+    run(60)
     engine.setScene(scene([TWO[1]!]))
     // The one inside is gone at once; the rest are still on their way, and the gate is open for them.
     expect(said.gone).toEqual(['a'])
     expect(said.busy).toEqual([true])
     run(400)
     expect([...said.gone].sort()).toEqual(['a', 'b', 'lead'])
+    // Once for each that went through.
+    expect(said.gulps).toBe(3)
     expect(said.busy).toEqual([true, false])
     const [x, y] = els.get('lead')!.style.transform.match(/-?[\d.]+/g)!.map(Number)
     expect(Math.hypot(x! - MOUTH.x, y! - MOUTH.y)).toBeLessThan(20)
@@ -451,7 +459,7 @@ describe('the frame loop', () => {
     pointer('pointermove', ...handFor('a', MOUTH.x, MOUTH.y))
     run(1)
     pointer('pointerup', ...handFor('a', MOUTH.x, MOUTH.y))
-    run(1)
+    run(2)
     expect(said.parted).toEqual(['a'])
     engine.giveBack()
     run(3)

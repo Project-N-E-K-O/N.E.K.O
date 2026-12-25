@@ -86,7 +86,7 @@ test('a familiar let go in the gate is drawn in, asks to put its project away, a
   const cat = page.locator('[data-cat="w1"]')
   await pickUp(page, 'w1', 30, 20, 4)
   await expect(gate).toHaveClass(/(^|\s)on(\s|$)/)
-  await expect(gate.locator('svg')).toHaveCount(2)
+  await expect(gate.locator('.gate__whirl').first()).toBeVisible()
   // The pointer in the mouth is not enough: the body hangs below it, still outside.
   const low = await handForGate(page, 'w1')
   await page.mouse.move(low.mouth.x + low.mouth.width / 2, low.mouth.y + low.mouth.height - 6, { steps: 8 })
@@ -121,7 +121,7 @@ test('a familiar let go in the gate is drawn in, asks to put its project away, a
   await expect(cat).toHaveCSS('opacity', '1')
   await expect(gate).not.toHaveClass(/(^|\s)on(\s|$)/)
   // Closed, it stands still: nothing goes on turning where nobody sees it.
-  await expect(gate.locator('.gate__sky')).toHaveCSS('animation-play-state', 'paused')
+  await expect(gate.locator('.gate__whirl').first()).toHaveCSS('animation-play-state', 'paused')
   expect((await colonyDebug(page)).manual).toBe(false)
 })
 

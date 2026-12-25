@@ -58,6 +58,8 @@ export interface EngineHost {
   gateAt(how: GateNear): void
   /** Who is on the way into the gate or out of it, and whether it is inside; null: nobody any more. */
   gateTook(id: string | null, inside: boolean): void
+  /** Somebody went through the gate's mouth just now, in or out. */
+  gateGulp(): void
   /** Whether anyone is in the gate, on the way into it or on the way out: it stays open. */
   gateBusy(on: boolean): void
   /** A familiar went into the gate: its project is to be put away (once the user says so). Until `giveBack`, it stays there. */
@@ -73,7 +75,7 @@ export interface EngineHost {
 export type GateNear = 'far' | 'near' | 'in'
 export interface Mouth { x: number; y: number; rx: number; ry: number }
 /** On the way into the gate, inside it, or on the way out: from where, since when, and where the mouth is. */
-interface Passage { phase: 'in' | 'inside' | 'out'; t0: number; x: number; y: number; size: number; mouth: Mouth }
+interface Passage { phase: 'in' | 'inside' | 'out'; gulped?: boolean; asked?: boolean; t0: number; x: number; y: number; size: number; mouth: Mouth }
 /** How large one is drawn inside the gate (share of its size): nearly nothing, and not nothing (it grows again from there). */
 const INSIDE = 0.05
 
@@ -383,6 +385,7 @@ export class ColonyEngine {
     if (!rec?.gate) return
     rec.gate = { ...rec.gate, phase: 'out', t0: performance.now(), mouth: this.host.gateMouth() ?? rec.gate.mouth }
     this.host.gateTook(rec.id, false)
+    this.host.gateGulp()
     this.kick()
   }
   private tellGate() {
@@ -501,7 +504,11 @@ export class ColonyEngine {
     for (const rec of [...this.ghosts]) {
       alive = true
       this.catStep(rec, now, dt)
-      if (rec.gone) { this.ghosts.delete(rec); this.host.gone(rec.id) } else join(rec)
+      if (rec.gone) {
+        this.ghosts.delete(rec)
+        if (rec.into) this.host.gateGulp()
+        this.host.gone(rec.id)
+      } else join(rec)
     }
     this.tellGate()
     this.groupsNow.forEach(list => this.rejoin(list))
@@ -753,7 +760,10 @@ export class ColonyEngine {
   private passStep(rec: Rec, now: number, size: number): { x: number; y: number; size: number; turn: number; moving: boolean } {
     const g = rec.gate!
     const least = size * INSIDE
-    if (g.phase === 'inside') return { x: g.mouth.x, y: g.mouth.y, size: least, turn: 0, moving: false }
+    if (g.phase === 'inside') {
+      if (!g.asked && (reduced() || now - g.t0 >= FEEL.GATE_IN_MS + FEEL.GATE_ASK_MS)) { g.asked = true; this.host.parted(rec.id) }
+      return { x: g.mouth.x, y: g.mouth.y, size: least, turn: 0, moving: !g.asked }
+    }
     // The page may be scrolled meanwhile, and the gate goes along.
     g.mouth = this.host.gateMouth() ?? g.mouth
     const M = g.mouth
@@ -766,9 +776,10 @@ export class ColonyEngine {
         this.host.gateTook(rec.id, true)
         this.host.held(null, 0)
         this.host.gateAt('far')
-        this.host.parted(rec.id)
-        return { x: M.x, y: M.y, size: least, turn: 0, moving: false }
+        return { x: M.x, y: M.y, size: least, turn: 0, moving: true }
       }
+      // A little before it is gone, so that the gate gulps as it goes.
+      if (p > 0.66 && !g.gulped) { g.gulped = true; this.host.gateGulp() }
       // To the middle at once, smaller and turning ever faster.
       const near = 1 - (1 - p) ** 3, deep = p ** 2.4
       return { x: g.x + (M.x - g.x) * near, y: g.y + (M.y - g.y) * near, size: g.size + (least - g.size) * deep, turn: FEEL.GATE_SPIN * deep, moving: true }

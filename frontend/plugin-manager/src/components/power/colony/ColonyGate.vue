@@ -1,106 +1,180 @@
 <template>
-  <!-- A window with a cat's ears. Unlit until a familiar's body is in its mouth; then its rim and the star at its corner light up. -->
-  <span class="gate" :class="{ 'is-near': near !== 'far', 'is-lit': near === 'in' }">
+  <!-- A round gate with a cat's ears. Unlit until a familiar comes; the nearer, the brighter and the livelier; what goes through makes it gulp. -->
+  <span ref="gate" class="gate" :class="{ 'is-near': near !== 'far', 'is-lit': near === 'in', 'is-giving': giving }">
+    <i class="gate__halo" /><i ref="ripple" class="gate__ripple" />
     <span class="gate__in">
-      <svg ref="sky" class="gate__sky" viewBox="0 0 400 400">
-        <defs>
-          <radialGradient id="colony-gate-sky"><stop offset="0" class="c0" /><stop offset=".24" class="c1" /><stop offset=".62" class="c2" /><stop offset="1" class="c3" /></radialGradient>
-          <path id="colony-gate-arm" d="M217 200Q223 205 226 210Q229 214 232 221Q234 227 234 236Q235 244 232 254Q230 264 224 275Q218 286 208 297Q198 307 183 316Q168 326 149 332Q129 338 105 339Q81 340 55 334L29 328Q100 318 124 309Q149 300 164 289Q180 279 189 269Q199 259 204 251Q209 243 211 236Q214 230 215 225Q216 220 216 217Q217 213 217 211Q217 208 217 206Q216 204 216 202Z" />
-          <path id="colony-gate-thread" d="M221 215Q221 224 220 229Q218 234 215 240Q212 245 207 251Q202 256 195 261Q188 267 177 270Q167 274 155 276Q142 278 127 276Q112 275 94 269Q77 263 59 252Q40 241 22 222Q44 240 63 250Q82 261 99 266Q116 271 131 272Q146 273 158 271Q170 269 179 265Q188 261 195 257Q202 252 207 247Q212 242 214 237Q217 232 219 227Q220 223 221 219Z" />
-        </defs>
-        <circle cx="200" cy="200" r="200" fill="url(#colony-gate-sky)" />
-        <g v-for="turn in 5" :key="turn" :transform="`rotate(${turn * 72} 200 200)`">
-          <use href="#colony-gate-arm" class="arm" :class="{ 'arm--warm': turn % 2 }" /><use href="#colony-gate-thread" class="thread" />
-        </g>
-        <path v-for="([x, y, r]) in DOTS" :key="x" class="dot" :d="star(x, y, r)" />
-      </svg>
+      <!-- The same whirl twice, the inner one smaller and quicker: it looks deep. -->
+      <img ref="whirl" class="gate__whirl" :src="art.swirl" alt="" :draggable="false">
+      <img ref="core" class="gate__whirl gate__whirl--core" :src="art.swirl" alt="" :draggable="false">
+      <i class="gate__pull" /><i class="gate__pull gate__pull--2" />
+      <i class="gate__shade" />
+      <i ref="flash" class="gate__flash" />
     </span>
-    <svg class="gate__frame" viewBox="0 0 352 352">
-      <defs>
-        <linearGradient id="colony-gate-frame" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="f0" /><stop offset="1" class="f1" /></linearGradient>
-        <linearGradient id="colony-gate-lit"><stop offset="0" class="l0" /><stop offset="1" class="l1" /></linearGradient>
-      </defs>
-      <path class="wood" fill-rule="evenodd" d="M44 296V172C44 144 50 124 59 106C54 82 53 54 59 35C63 22 73 20 83 26C98 35 112 44 124 51A132 132 0 0 1 228 51C240 44 254 35 269 26C279 20 289 22 293 35C299 54 298 82 293 106C302 124 308 144 308 172V296ZM72 296V170A104 104 0 0 1 280 170V296Z" />
-      <path class="ear" d="M74 88C68 68 68 52 71 43C73 38 78 38 82 41C91 46 99 51 106 57C92 65 82 75 74 88ZM278 88C284 68 284 52 281 43C279 38 274 38 270 41C261 46 253 51 246 57C260 65 270 75 278 88Z" />
-      <path class="rim" d="M72 292V170A104 104 0 0 1 280 170V292" /><path class="rim rim--lit" d="M72 292V170A104 104 0 0 1 280 170V292" />
-      <path class="shine" d="M57 214V172C57 156 60 141 66 127" />
-      <rect class="wood" x="24" y="289" width="304" height="33" rx="15" /><path class="shine" d="M42 300H180M196 300H207" />
-      <path class="paw" transform="translate(176 47) scale(1.02)" d="M0 2C5 2 9 7 9 11.5C9 15 6 16 3.4 15.2C1.4 14.6 -1.4 14.6 -3.4 15.2C-6 16 -9 15 -9 11.5C-9 7 -5 2 0 2ZM-12.4 2.4C-14.2 -1.6 -12.8 -4.4 -10.6 -4.8C-8.2 -5.2 -6.6 -2.6 -6.2 .2C-5.8 3 -7 5 -8.8 5.2C-10.4 5.4 -11.6 4.2 -12.4 2.4ZM12.4 2.4C14.2 -1.6 12.8 -4.4 10.6 -4.8C8.2 -5.2 6.6 -2.6 6.2 .2C5.8 3 7 5 8.8 5.2C10.4 5.4 11.6 4.2 12.4 2.4ZM-3.6 -9.4C-1.4 -9.4 0 -7.2 0 -4.6C0 -2 -1.4 0 -3.4 0C-5.6 0 -7 -2 -7 -4.8C-7 -7.4 -5.6 -9.4 -3.6 -9.4ZM3.6 -9.4C1.4 -9.4 0 -7.2 0 -4.6C0 -2 1.4 0 3.4 0C5.6 0 7 -2 7 -4.8C7 -7.4 5.6 -9.4 3.6 -9.4Z" />
-      <path class="corner" :d="star(301, 27, 25)" /><path class="corner corner--small" :d="star(326, 60, 11)" />
-    </svg>
+    <img class="gate__frame gate__frame--rest" :src="art.frame" alt="" :draggable="false">
+    <img class="gate__frame gate__frame--lit" :src="art.frame" alt="" :draggable="false">
+    <i class="gate__rim" /><i class="gate__runner" />
+    <!-- Stars drawn in from around it. -->
+    <span class="gate__motes"><i v-for="([turn, far, wait, size]) in MOTES" :key="turn" :style="{ '--turn': `${turn}deg`, '--far': far, '--wait': `${wait}s`, '--size': `${size}px` }" /></span>
+    <!-- And thrown out where one goes through. -->
+    <span ref="sparks" class="gate__sparks"><i v-for="turn in 9" :key="turn" :style="{ '--size': `${turn % 3 ? 9 : 14}px` }" /></span>
+    <svg class="gate__corner" viewBox="0 0 60 60"><path :d="star(24, 26, 24)" /><path class="is-small" :d="star(49, 50, 10)" /></svg>
   </span>
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useDarkMode } from '@/composables/useDarkMode'
 import type { GateNear } from './canvas/engine'
 
 /**
- * The gate a familiar is dropped into (`ColonyCanvas.vue` places it, and judges what is in it). Its own chunk, read
- * once a familiar is pointed at. Every colour comes from the theme's own (`--nk-*`), so it goes with each of them:
- * by day the sky that shines in, by night the stars outside.
+ * The gate a familiar is dropped into (`ColonyCanvas.vue` places it, and judges what is in it). Its own chunk, read once
+ * a familiar is pointed at. The two pictures of each theme are in `assets/colony/`; all that moves or shines is drawn
+ * here, in the theme's own colours, with nothing but `transform` and `opacity`.
  */
-const props = defineProps<{ near: GateNear }>()
-const DOTS = [[338, 258, 11], [208, 310, 8], [63, 283, 9], [111, 167, 7], [156, 67, 12], [285, 115, 8], [220, 133, 5]] as const
+const props = defineProps<{
+  near: GateNear
+  /** One comes out of it again: the stars are blown out, not drawn in. */
+  giving: boolean
+  /** Counts who went through its mouth, in or out: it gulps each time. */
+  gulps: number
+}>()
+
+const files = import.meta.glob<string>('@/assets/colony/gate-*.webp', { eager: true, query: '?url&no-inline', import: 'default' })
+const byName = new Map(Object.entries(files).map(([path, url]) => [path.slice(path.lastIndexOf('/') + 1, -'.webp'.length), url]))
+const { palette } = useDarkMode()
+const art = computed(() => {
+  const of = (part: string) => byName.get(`gate-${part}-${palette.value}`) ?? byName.get(`gate-${part}-xinghui`)!
+  return { frame: of('frame'), swirl: of('swirl') }
+})
+
+/** Where each star comes from (degrees), from how far (in radii of the gate), when, and how large. Those from below start on the gate: under it stands what it is for. */
+const MOTES = [[8, 1.2, 0, 15], [52, 0.96, -1.1, 11], [97, 0.94, -0.5, 9], [138, 1.32, -1.7, 16], [181, 1.2, -0.9, 10], [226, 1.36, -0.2, 14], [268, 1.18, -1.4, 9], [311, 1.3, -0.7, 12]] as const
 /** A star of four points, its sides drawn in. */
 function star(x: number, y: number, r: number) {
   const c = r * 0.16
   return `M${x} ${y - r}Q${x + c} ${y - c} ${x + r} ${y}Q${x + c} ${y + c} ${x} ${y + r}Q${x - c} ${y + c} ${x - r} ${y}Q${x - c} ${y - c} ${x} ${y - r}Z`
 }
-const sky = ref<SVGElement | null>(null)
-// It turns faster the nearer a familiar comes: the turn that runs is sped up, as another duration would make it jump.
-const TURNS: Record<GateNear, number> = { far: 1, near: 2.2, in: 4 }
+
+const gate = ref<HTMLElement | null>(null)
+const whirl = ref<HTMLElement | null>(null)
+const core = ref<HTMLElement | null>(null)
+const flash = ref<HTMLElement | null>(null)
+const ripple = ref<HTMLElement | null>(null)
+const sparks = ref<HTMLElement | null>(null)
+// It turns faster the nearer one comes: the turn that runs is sped up, as another duration would make it jump.
+const TURNS: Record<GateNear, number> = { far: 1, near: 3, in: 6 }
 watch(() => props.near, (near) => {
-  for (const turn of sky.value?.getAnimations?.() ?? []) turn.playbackRate = TURNS[near]
+  for (const el of [whirl.value, core.value]) for (const turn of el?.getAnimations?.() ?? []) turn.playbackRate = TURNS[near]
+}, { flush: 'post' })
+
+watch(() => props.gulps, () => {
+  if (!gate.value?.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+  const [soft, fade] = ['cubic-bezier(.2, .7, .3, 1)', 'ease-in']
+  gate.value.animate(
+    [{ transform: 'none' }, { transform: 'scale(1.1, .91)', offset: 0.22 }, { transform: 'scale(.95, 1.08)', offset: 0.5 }, { transform: 'scale(1.02, .985)', offset: 0.76 }, { transform: 'none' }],
+    { duration: 600, easing: 'ease-out' },
+  )
+  flash.value?.animate([{ transform: 'scale(.15)', opacity: 0, easing: soft }, { transform: 'scale(.95)', opacity: 1, offset: 0.34, easing: 'ease-in-out' }, { transform: 'scale(1.3)', opacity: 0 }], 640)
+  ripple.value?.animate([{ transform: 'scale(.9)', opacity: 0, easing: soft }, { transform: 'scale(1.12)', opacity: 0.85, offset: 0.3, easing: 'ease-out' }, { transform: 'scale(1.4)', opacity: 0 }], 900)
+  ;[...(sparks.value?.children ?? [])].forEach((spark, i) => {
+    // Never twice the same way: a little off, by how many went before. Downwards not so far: under the gate stands what it is for.
+    const turn = (i * 40 + props.gulps * 17) % 360, down = turn > 25 && turn < 155
+    const at = (radii: number, more: number, size: number) => `rotate(${turn + more}deg) translateX(calc(var(--gate) * ${(down ? Math.min(radii, 0.94) : radii) / 2})) scale(${size})`
+    spark.animate(
+      [{ transform: at(0.6, 0, 0.3), opacity: 0, easing: soft }, { transform: at(1.16, 14, 1.15), opacity: 1, offset: 0.36, easing: fade }, { transform: at(1.3 + ((i * 7) % 4) * 0.07, 26, 0.15), opacity: 0 }],
+      { duration: 820 + (i % 3) * 110 },
+    )
+  })
 }, { flush: 'post' })
 </script>
 
 <style scoped>
 .gate {
-  --line: color-mix(in srgb, var(--nk-ink) 66%, var(--nk-sky-a));
-  --f0: var(--nk-surface-solid); --f1: color-mix(in srgb, var(--nk-sky-a) 78%, var(--nk-surface-solid));
-  --rest: color-mix(in srgb, var(--nk-icon) 38%, var(--nk-sky-a)); --ear: color-mix(in srgb, var(--nk-pink) 52%, var(--nk-surface-solid)); --shine: var(--nk-star);
-  --c0: var(--nk-star); --c1: color-mix(in srgb, var(--nk-sky-a) 50%, var(--nk-star)); --c2: color-mix(in srgb, var(--nk-lit-a) 48%, var(--nk-star)); --c3: color-mix(in srgb, var(--nk-lit-a) 74%, var(--nk-icon));
-  --arm: var(--nk-star); --warm: color-mix(in srgb, var(--nk-pink) 60%, var(--nk-star)); --thread: var(--nk-star); --cut: var(--nk-surface-solid);
+  --gate: var(--cc-door, 176px);
+  --light: var(--nk-lit-a); --light-2: var(--nk-lit-b); --mote: var(--nk-lit-a); --burst: var(--nk-star);
+  /* Unlit: the glass without the sky behind it. */
+  --shade: color-mix(in srgb, var(--nk-ink) 34%, var(--nk-sky-a)); --shade-a: .42; --rest: saturate(.42) brightness(.95); --halo: .42;
   position: absolute; inset: 0; display: block;
 }
-.gate__in { position: absolute; left: 20.2%; top: 18.5%; width: 59.6%; height: 65.5%; overflow: hidden; border-radius: 50% 50% 0 0 / 45.5% 45.5% 0 0; opacity: .86; transition: opacity var(--nk-t-base) var(--nk-ease); }
-.is-near .gate__in { opacity: 1; }
-.gate__sky { position: absolute; left: -20%; top: -4%; width: 140%; aspect-ratio: 1; animation: gate-turn 26s linear infinite; }
-@keyframes gate-turn { to { transform: rotate(-360deg); } }
-.gate__frame { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.c0 { stop-color: var(--c0); } .c1 { stop-color: var(--c1); } .c2 { stop-color: var(--c2); } .c3 { stop-color: var(--c3); }
-.f0 { stop-color: var(--f0); } .f1 { stop-color: var(--f1); } .l0 { stop-color: var(--nk-lit-a); } .l1 { stop-color: var(--nk-lit-b); }
-.arm { fill: var(--arm); opacity: .42; } .arm--warm { fill: var(--warm); opacity: .5; } .thread { fill: var(--thread); opacity: .6; } .dot { fill: var(--nk-star); }
-.wood { fill: url(#colony-gate-frame); stroke: var(--line); stroke-width: 5; stroke-linejoin: round; }
-.ear { fill: var(--ear); } .paw { fill: var(--nk-pink); }
-.rim { fill: none; stroke: var(--rest); stroke-width: 6; }
-.rim--lit { stroke: url(#colony-gate-lit); stroke-width: 8; opacity: 0; transition: opacity var(--nk-t-base) var(--nk-ease); }
-.shine { fill: none; stroke: var(--shine); stroke-width: 6; stroke-linecap: round; opacity: .9; }
+.gate > *, .gate__in > *, .gate__motes > *, .gate__sparks > * { position: absolute; display: block; }
+.gate__frame { inset: 0; width: 100%; height: 100%; }
+.gate__frame--rest { filter: var(--rest); }
+.gate__frame--lit { opacity: 0; transition: opacity var(--nk-t-slow) var(--nk-ease); }
+.is-near .gate__frame--lit { opacity: .7; }
+.is-lit .gate__frame--lit { opacity: 1; }
+
+/* The mouth, a little wider than the frame lets see. */
+.gate__in { left: 15%; top: 15%; width: 70%; height: 70%; overflow: hidden; border-radius: 50%; }
+.gate__whirl { left: -21.43%; top: -21.43%; width: 142.86%; height: 142.86%; max-width: none; animation: gate-turn 30s linear infinite; }
+.gate__whirl--core { scale: .66; opacity: 0; animation-duration: 17s; -webkit-mask: radial-gradient(circle, #000 22%, transparent 35%); mask: radial-gradient(circle, #000 22%, transparent 35%); transition: opacity var(--nk-t-slow) var(--nk-ease); }
+.is-near .gate__whirl--core { opacity: .9; }
+@keyframes gate-turn { to { transform: rotate(360deg); } }
+.gate__shade { inset: 0; background: var(--shade); opacity: var(--shade-a); transition: opacity var(--nk-t-slow) var(--nk-ease); }
+.is-near .gate__shade { opacity: calc(var(--shade-a) * .3); }
+.is-lit .gate__shade { opacity: 0; }
+.gate__flash { inset: 0; border-radius: 50%; background: radial-gradient(circle, white 8%, color-mix(in srgb, var(--burst) 80%, transparent) 34%, transparent 70%); opacity: 0; }
+
+/* Rings that close in on the middle. */
+.gate__pull { inset: 0; border-radius: 50%; background: radial-gradient(closest-side, transparent 52%, color-mix(in srgb, white 62%, var(--light)) 80%, transparent); opacity: 0; }
+.is-near .gate__pull { animation: gate-pull 2.6s cubic-bezier(.5, 0, .9, .6) infinite; }
+.is-near .gate__pull--2 { animation-delay: -1.3s; }
+.is-lit .gate__pull { animation-duration: 1.5s; }
+.is-lit .gate__pull--2 { animation-delay: -.75s; }
+.is-giving .gate__pull { animation-direction: reverse; }
+@keyframes gate-pull { 0% { transform: scale(1); opacity: 0; } 40% { opacity: .42; } 100% { transform: scale(.05); opacity: 0; } }
+
+/* What is lit: the rim of the mouth, and a gleam that runs along it. */
+.gate__rim, .gate__runner {
+  left: 15.8%; top: 15.8%; width: 68.4%; height: 68.4%; border-radius: 50%; opacity: 0; transition: opacity var(--nk-t-base) var(--nk-ease);
+  -webkit-mask: radial-gradient(closest-side, transparent calc(100% - 5px), #000 calc(100% - 4.2px)); mask: radial-gradient(closest-side, transparent calc(100% - 5px), #000 calc(100% - 4.2px));
+}
+.gate__rim { background: linear-gradient(100deg, var(--light), var(--light-2)); }
+.gate__runner { background: conic-gradient(transparent 0 52%, color-mix(in srgb, white 80%, var(--light)) 78%, white 82%, transparent 86%); }
+.is-near .gate__rim { opacity: .35; }
+.is-lit .gate__rim, .is-lit .gate__runner { opacity: 1; }
+.is-lit .gate__runner { animation: gate-turn 1.7s linear infinite; }
+.gate__halo { inset: -5%; border-radius: 50%; background: radial-gradient(closest-side, color-mix(in srgb, var(--light) 60%, transparent) 72%, transparent); opacity: 0; transition: opacity var(--nk-t-slow) var(--nk-ease); }
+.is-near .gate__halo { opacity: calc(var(--halo) * .35); }
+.is-lit .gate__halo { opacity: var(--halo); animation: gate-glow 1.8s ease-in-out infinite alternate; }
+@keyframes gate-glow { from { transform: scale(.97); } to { transform: scale(1.04); } }
+.gate__ripple { inset: 0; border-radius: 50%; background: radial-gradient(closest-side, transparent 80%, color-mix(in srgb, var(--light) 85%, white) 93%, transparent); opacity: 0; }
+
+.gate__motes, .gate__sparks { left: 50%; top: 50%; width: 0; height: 0; }
+.gate__motes { opacity: 0; transition: opacity var(--nk-t-slow) var(--nk-ease); }
+.is-near .gate__motes { opacity: 1; }
+.gate__motes > i, .gate__sparks > i {
+  left: calc(var(--size) / -2); top: calc(var(--size) / -2); width: var(--size); height: var(--size); opacity: 0;
+  background: var(--mote); clip-path: polygon(50% 0, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0 50%, 39% 39%);
+}
+.gate__motes > i:nth-child(3n) { background: var(--light-2); }
+.is-near .gate__motes > i { animation: gate-mote 2.8s cubic-bezier(.45, 0, .8, .7) var(--wait) infinite; }
+.is-lit .gate__motes > i { animation-duration: 1.9s; }
+.is-giving .gate__motes > i { animation-direction: reverse; }
+@keyframes gate-mote {
+  0% { transform: rotate(var(--turn)) translateX(calc(var(--gate) * var(--far) / 2)) scale(.2); opacity: 0; }
+  32% { transform: rotate(calc(var(--turn) + 34deg)) translateX(calc(var(--gate) * var(--far) * .43)) scale(1); opacity: 1; }
+  78% { opacity: 1; }
+  100% { transform: rotate(calc(var(--turn) + 210deg)) translateX(calc(var(--gate) * .03)) scale(.25); opacity: 0; }
+}
+
 /* The star of what is lit: it comes with the light. */
-.corner {
-  fill: var(--nk-lit-b); stroke: var(--cut); stroke-width: 5; paint-order: stroke; opacity: 0; transform: scale(.2) rotate(-40deg); transform-box: fill-box; transform-origin: center;
+.gate__corner { left: 79%; top: -1%; width: 18%; height: 18%; overflow: visible; }
+.gate__corner > path {
+  fill: var(--light-2); stroke: var(--nk-surface-solid); stroke-width: 5; paint-order: stroke; opacity: 0; transform: scale(.2) rotate(-50deg); transform-box: fill-box; transform-origin: center;
   transition: opacity var(--nk-t-base) var(--nk-ease), transform var(--nk-t-slow) var(--nk-ease);
 }
-.corner--small { transition-delay: calc(var(--nk-t-fast) * .6); }
-.is-lit .rim--lit { opacity: 1; }
-.is-lit .corner { opacity: 1; transform: none; }
+.gate__corner > .is-small { transition-delay: calc(var(--nk-t-fast) * .6); }
+.is-lit .gate__corner > path { opacity: 1; transform: none; }
+
 @media (prefers-reduced-motion: reduce) {
-  .gate__sky { animation: none; }
-  .gate__in, .rim--lit, .corner { transition: none; }
+  .gate, .gate * { animation: none !important; transition: none !important; }
+  .gate__motes, .gate__pull { display: none; }
 }
 </style>
 <style>
-/* Nobody in the hand, no gate shown: nothing turns behind it. */
-.cc-gate:not(.on) .gate__sky { animation-play-state: paused; }
-/* By night the frame is of the dark room and the sky is the one outside; only what is lit is of the light's colour. */
-[data-theme="dark"] .gate {
-  --line: color-mix(in srgb, var(--nk-sky-a) 55%, black);
-  --f0: color-mix(in srgb, var(--nk-icon) 40%, var(--nk-sky-b)); --f1: color-mix(in srgb, var(--nk-icon) 13%, var(--nk-sky-b));
-  --rest: color-mix(in srgb, var(--nk-icon) 70%, var(--nk-sky-b)); --ear: color-mix(in srgb, var(--nk-pink) 66%, var(--nk-sky-b)); --shine: color-mix(in srgb, var(--nk-icon) 45%, transparent);
-  --c0: color-mix(in srgb, var(--nk-star) 34%, white); --c1: color-mix(in srgb, var(--nk-icon) 62%, var(--nk-pink)); --c2: color-mix(in srgb, var(--nk-icon) 30%, var(--nk-sky-b)); --c3: color-mix(in srgb, var(--nk-sky-a) 82%, black);
-  --arm: color-mix(in srgb, var(--nk-icon) 88%, var(--nk-sky-b)); --warm: var(--nk-pink); --thread: color-mix(in srgb, var(--nk-star) 60%, white); --cut: var(--nk-sky-a);
-}
-[data-theme="dark"] .gate .corner { fill: var(--nk-star); }
-[data-theme="dark"] .gate .rim--lit { filter: drop-shadow(var(--nk-lit-glow)); }
+/* Nobody in the hand, no gate shown: nothing moves in it. */
+.cc-gate:not(.on) .gate * { animation-play-state: paused; }
+/* By night the room is dark: unlit, the gate is too. */
+[data-theme="dark"] .gate { --light: var(--nk-lit-a); --mote: var(--nk-star); --shade: var(--nk-sky-a); --shade-a: .56; --rest: brightness(.56) saturate(.6); --halo: .66; }
+[data-theme="dark"] .gate__corner > path { fill: var(--nk-star); stroke: var(--nk-sky-a); }
 </style>

@@ -48,7 +48,7 @@
         v-if="parting !== undefined" class="cc-gate" :class="{ on: gateShown, 'is-near': gateNear !== 'far', 'is-over': gateNear === 'in' }"
         :style="{ '--cc-door-size': `${doorSize}px`, ...(gateLift ? { '--cc-gate-lift': `${gateLift}px` } : {}) }" data-colony-gate data-testid="colony-gate" aria-hidden="true"
       >
-        <span class="cc-gate__door"><ColonyGate v-if="gateWanted" :near="gateBusy ? 'in' : gateNear" /></span>
+        <span class="cc-gate__door"><ColonyGate v-if="gateWanted" :near="gateBusy ? 'in' : gateNear" :giving="gateGiving" :gulps="gulps" /></span>
         <!-- Where a familiar's body has to be: apart from the picture, which grows and must not move the mark. -->
         <i ref="mouth" class="cc-gate__mouth" data-gate-mouth />
         <span class="cc-gate__word">{{ t('power.colony.gate') }}</span>
@@ -461,6 +461,9 @@ const gateBusy = ref(false)
 /** The one on its way in or out, or inside: what hangs on it is not shown meanwhile. Inside, it is not shown either. */
 const gateWho = ref<string | null>(null)
 const insideId = ref<string | null>(null)
+/** One was inside and is on its way out again. */
+const gateGiving = ref(false)
+const gulps = ref(0)
 const gateShown = computed(() => gateBusy.value || (!!heldId.value && !!scene?.facts.get(heldId.value)?.partable))
 // How it is drawn is read once a familiar is pointed at: no part of the first screen.
 const gateWanted = ref(false)
@@ -519,9 +522,11 @@ const host: EngineHost = {
   },
   gateAt(how) { gateNear.value = how },
   gateTook(id, inside) {
+    gateGiving.value = !!id && !inside && insideId.value === id
     gateWho.value = id
     insideId.value = inside ? id : null
   },
+  gateGulp() { gulps.value += 1 },
   gateBusy(on) { gateBusy.value = on },
   parted(id) {
     const land = memberLand.value.get(id)
@@ -897,7 +902,7 @@ button.cc-tag__main:focus-visible, .cc-tag__team:focus-visible, .cc-mark:focus-v
 .cc-gate.on .cc-gate__door { transform: none; }
 .cc-gate.is-near .cc-gate__door { transform: scale(1.05); }
 .cc-gate.is-over .cc-gate__door { transform: scale(1.12); }
-.cc-gate__mouth { position: absolute; left: 50%; top: calc(var(--cc-door) * .51); width: calc(var(--cc-door) * .6); height: calc(var(--cc-door) * .68); transform: translate(-50%, -50%); }
+.cc-gate__mouth { position: absolute; left: 50%; top: calc(var(--cc-door) * .5); width: calc(var(--cc-door) * .66); height: calc(var(--cc-door) * .66); transform: translate(-50%, -50%); }
 .cc-gate__word { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
 
 @media (prefers-reduced-motion: reduce) {
