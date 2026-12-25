@@ -190,7 +190,7 @@ async def test_the_command_lines_sessions_come_over_acp_and_the_apps_from_a_copy
 
     def written_to_meanwhile(source, target):
         copy(source, target)
-        os.utime(source, ns=(time.time_ns(), time.time_ns() + len(copies)))
+        os.utime(source, ns=(time.time_ns(), time.time_ns() + len(copies) * 1_000))
         copies.append(source.name)
 
     copies = []
