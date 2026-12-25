@@ -11353,7 +11353,7 @@ def _assert_centers_reachable(controls):
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("width,height", [(1280, 720), (1440, 900)])
+@pytest.mark.parametrize("width,height", [(1080, 650), (1280, 720), (1440, 900), (1920, 1080)])
 def test_memory_browser_orbit_guess_edit_reveals_actions(
     mock_page: Page, running_server: str, seed_memory_file: Path, width: int, height: int,
 ):
@@ -11368,6 +11368,13 @@ def test_memory_browser_orbit_guess_edit_reveals_actions(
     expect(editor).to_be_in_viewport(ratio=0.99)
     expect(acts.get_by_role("button")).to_have_text(["保存并确认", "取消", "遗忘"])
     _assert_centers_reachable(acts.get_by_role("button"))
+    # A clickable button can still be partly hidden by the scroll mask.
+    clearance = acts.evaluate("""actions => {
+        const stage = actions.closest('.profile-stage');
+        const edge = parseFloat(getComputedStyle(stage).getPropertyValue('--orbit-edge')) || 0;
+        return stage.getBoundingClientRect().bottom - actions.getBoundingClientRect().bottom - edge;
+    }""")
+    assert clearance >= -1
 
 
 @pytest.mark.frontend

@@ -2945,7 +2945,8 @@
                     const stage = document.querySelector('#memory-panel-profile .profile-stage');
                     const actions = stage?.querySelector('.profile-ask-acts');
                     if (actions && stage.scrollHeight > stage.clientHeight) {
-                        const below = actions.getBoundingClientRect().bottom - stage.getBoundingClientRect().bottom;
+                        const fade = parseFloat(getComputedStyle(stage).getPropertyValue('--orbit-edge')) || 0;
+                        const below = actions.getBoundingClientRect().bottom - stage.getBoundingClientRect().bottom + fade;
                         if (below > 0) stage.scrollTop += Math.ceil(below);
                     }
                 }),
