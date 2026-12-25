@@ -1930,7 +1930,7 @@ async def test_r2_hardening_misc_reviews_t01_t02_t04_t05_t10_t11_t12_t14_t20_gat
         )
         await host.ledger.transition(comm.id, "working")
 
-        async def fake_ask(_cid: str, _q: dict[str, Any]) -> dict[str, Any]:
+        async def fake_ask(_cid: str, _q: dict[str, Any], **_kw: Any) -> dict[str, Any]:
             return {"text": "", "selected": {"0": ["Request revisions"], "1": ["Approve and keep context"]}}
 
         monkeypatch.setattr(host.task_agents, "_ask", fake_ask)
