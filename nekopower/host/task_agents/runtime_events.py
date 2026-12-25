@@ -2437,10 +2437,10 @@ class RuntimeEventsMixin:
         if kept is not None and target != "cancelled":
             told, before = after(kept, text, artifacts=report_artifacts, delivery=suggested_delivery), after(kept, "")["text"]
             text, report_artifacts = told["text"], told["artifacts"]
+            values["result_summary"] = self._summary(text)
             if target == "done":
                 # (Not one that is stuck: that it be told quietly was wished for work that was done.)
                 suggested_delivery = told["delivery"]
-                values["result_summary"] = self._summary(text)
             if shown is not None:
                 shown = after(kept, shown)["text"]
             if ui_notice is not None and before:

@@ -38,6 +38,7 @@ from nekopower.host.ledger import (
 )
 from nekopower.host.paths import ACP_SESSION_NAME, DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision
+from nekopower.runtime.reported import after
 from .types import (
     _NOT_HANDED_OVER,
     logger,
@@ -440,9 +441,10 @@ class MessagingMixin:
             # It ended with a report and no words after it, in a worktree: what it reported is
             # kept while what it changed is landed (``_dones``), and is not on the commission
             # yet. That is what the turn ended on, and what whoever waits to hear of it is told.
+            # (After what it reported before that and nobody was told, as the user is.)
             landing = self._dones.get(commission_id)
             if landing is not None:
-                said = self._summary(landing.text)
+                said = self._summary(after(self._reported.get(commission_id), landing.text)["text"])
 
         def told(commission: Commission | None) -> tuple[str, str]:
             # ``as_told``: what was kept of a run that is over, for a text

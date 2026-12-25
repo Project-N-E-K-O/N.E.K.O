@@ -465,8 +465,29 @@ async def test_what_it_reported_done_is_told_where_the_host_ends_it_but_not_wher
         await agents.interrupt(commission_id, "its runtime is started again")
     (row,) = await outbox(world.host, "task_result")
     assert row.payload["text"].startswith(FIXED) and row.payload["text"] != FIXED and shown == ["footer.png"]
-    # On the screen as well, ahead of why it stopped.
+    # On the screen as well, ahead of why it stopped, and in what others read of it.
     assert row.payload["ui_notice"]["prefix_text"] == FIXED
+    assert (await world.host.ledger.get(commission_id)).result_summary.startswith(FIXED)
+
+
+@runtimes(BUILTIN)
+async def test_whoever_waits_to_hear_of_a_turn_is_told_what_it_reported_before_it_ended_with_nothing_said(world: World) -> None:
+    from nekopower.host.task_agents.untold import Given
+    from nekopower.host.tree_work import _Done
+
+    agents, heard = world.host.task_agents, []
+    world.script(held())
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    session = await _has_reported(world, commission_id)
+    world.monkeypatch.setattr(agents, "_told", lambda said, _commission: heard.append(said) or (said, "done"))
+    # What it changed in its worktree is being landed; the note that brought the turn asked to hear of it.
+    agents._dones[commission_id] = _Done(text="", reason="", delivery=None, sent=session.sent, reported=agents._reported[commission_id])
+    given = Given(99)
+    given.took = [7]
+    await agents._turn_over(session, "", only=given)
+    assert heard and set(heard) == {FIXED}
+    agents._dones.pop(commission_id)
 
 
 @runtimes(BUILTIN)
