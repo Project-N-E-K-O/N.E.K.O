@@ -208,6 +208,23 @@ appearanceTest('nothing to look at: no dot, no line', async ({ page }) => {
   await expect(page.getByTestId('installed-attention')).toHaveCount(0)
 })
 
+appearanceTest('an unknown Market install version never reads as up to date', async ({ page }) => {
+  await installedFixture(page)
+  const record = plugin('table', 'Snap table', {
+    install_source: { source: 'market', source_detail: { plugin_market_id: '42', version: '', channel: 'stable' } },
+  })
+  await page.route((url) => url.pathname === '/plugins', route =>
+    route.fulfill({ json: { plugins: [record], message: '' } })
+  )
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  await expect(card(page, 'table')).toBeVisible()
+  await page.getByTestId('plugin-list-more-actions').click()
+  await visibleMenu(page).locator('[data-action="checkUpdates"]').click()
+  const drawer = page.getByTestId('plugin-update-drawer')
+  await expect(drawer).toContainText('Some plugins could not be checked')
+  await expect(drawer).not.toContainText('All plugins are up to date')
+})
+
 appearanceTest('the head’s "more" keeps checking for updates, importing and packaging reachable', async ({ page }) => {
   await installedFixture(page)
   await page.emulateMedia({ reducedMotion: 'reduce' })
