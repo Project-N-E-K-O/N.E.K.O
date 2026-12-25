@@ -11425,9 +11425,23 @@ def test_orbit_counter_restarts_for_a_different_character(mock_page: Page, runni
     counter = mock_page.locator('.memory-orbit-companion [data-count-tab="profile"] > span')
     expect(counter).to_have_text("27")
     _open_role_list(mock_page)
+    # Record the replacement counter in the page; the test runner may pause for the entire animation.
+    counts = counter.evaluate_handle("""previous => {
+        const host = previous.closest('.memory-orbit-companion');
+        const values = [];
+        const observer = new MutationObserver(() => {
+            const current = host.querySelector('[data-count-tab="profile"] > span');
+            if (!current || current === previous) return;
+            values.push(Number(current.textContent));
+            if (current.textContent === '27') observer.disconnect();
+        });
+        observer.observe(host, { childList: true, subtree: true, characterData: true });
+        return values;
+    }""")
     mock_page.locator("#memory-file-list .cat-btn", has_text="另一位").click()
     expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text("另一位")
-    expect(counter).to_have_text(re.compile(r"^(?:[0-9]|1[0-9]|2[0-6])$"))
+    mock_page.wait_for_function("values => values.at(-1) === 27", arg=counts, timeout=5000)
+    assert any(0 <= value < 27 for value in counts.json_value())
     expect(counter).to_have_text("27")
 
 
