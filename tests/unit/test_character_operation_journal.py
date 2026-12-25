@@ -386,6 +386,34 @@ async def test_delete_mark_is_gone_before_the_backups_are_given_up(stage):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_delete_mark_that_cannot_be_withdrawn_is_reported_and_the_backups_still_stay(stage):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Keep")
+    _add_character(cm, "Gone")
+    crud.notify_memory_server_reload.side_effect = [False, True]
+    real_save = cm.save_character_tombstones_state
+
+    def save(state):
+        if not state.get("tombstones"):
+            raise OSError("the mark is locked")
+        return real_save(state)
+
+    with (
+        patch.object(cm, "save_character_tombstones_state", side_effect=save),
+        patch.object(crud, "_restore_snapshot_paths", side_effect=OSError("disk full")),
+    ):
+        response = await crud.delete_catgirl("Gone")
+
+    (kept,) = _journal_dirs(cm)
+    error = json.loads(response.body)["error"]
+    assert "memory restore failed: disk full" in error and str(kept) in error
+    assert "tombstones restore failed: the mark is locked" in error
+    assert _journal(cm)["state"] == "abandoned"
+    assert "Gone" in _roster_on_disk(cm)["猫娘"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_roster_that_cannot_be_put_back_keeps_the_memory_it_names(stage):
     """characters.json still says "New", so the memory under that name is the one in use."""
     cm, crud = stage.cm, stage.crud
