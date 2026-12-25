@@ -512,6 +512,29 @@ describe('the frame loop', () => {
     expect(said.parted).toEqual(['a', 'q2'])
   })
 
+  it('does not take one that stands in its mouth for having been out, while it is busy with another', () => {
+    const { engine, host, said, pick, cat } = gated()
+    pick('a', [300, 200])
+    const over = [MOUTH.x, MOUTH.y - cat('a').size * 0.35] as const
+    pointer('pointermove', 320, 210)
+    pointer('pointermove', ...over)
+    pointer('pointerup', ...over)
+    run(60)
+    engine.giveBack()
+    run(3)
+    // The gate opens where b stands (it is asked for every time); b is picked up while a still comes out.
+    const here = { x: cat('b').x, y: cat('b').y, rx: 60, ry: 80 }
+    host.gateMouth = () => ({ ...here })
+    const at = (d: number) => [here.x - here.rx * d, here.y - cat('b').size * 0.35] as const
+    pick('b', at(0))
+    pointer('pointermove', ...at(0.3))
+    run(60)
+    pointer('pointermove', ...at(0.2))
+    pointer('pointerup', ...at(0.2))
+    run(60)
+    expect(said.parted).toEqual(['a'])
+  })
+
   it('goes in and comes out at once with reduced motion', () => {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }))
     const { engine, said, handFor, pick, cat } = gated()

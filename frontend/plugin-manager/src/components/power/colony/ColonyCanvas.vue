@@ -484,6 +484,8 @@ function placeGate() {
   }
   const edge = parseFloat(getComputedStyle(el).getPropertyValue('--nk-s-3')) || 12
   gateLift.value = Math.round(clamp(box.bottom - shownTo, 0, Math.max(0, box.height - gate.offsetHeight - 2 * edge)))
+  // Written at once: where its mouth is may be asked in this very moment.
+  gate.style.setProperty('--cc-gate-lift', `${gateLift.value}px`)
 }
 function followGate(on: boolean) {
   if (on) {
@@ -511,6 +513,8 @@ const host: EngineHost = {
   tipEl: () => tip.value,
   linesEl: () => lines.value,
   gateMouth() {
+    // Not shown yet (the first move of a drag asks before it is): put where it is about to open, not where it last stood.
+    if (!gateShown.value) placeGate()
     const box = mouth.value?.getBoundingClientRect()
     if (!box?.width || !world.value) return null
     const at = world.value.getBoundingClientRect()

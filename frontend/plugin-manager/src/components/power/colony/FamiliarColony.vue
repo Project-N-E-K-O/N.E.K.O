@@ -88,7 +88,7 @@ let firstScreenPast = false
 </script>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { iconMediaPause, iconMediaPlay } from 'virtual:neko-icons'
@@ -117,8 +117,10 @@ import { useBoard } from './useBoard'
 import { KEPT_ENTRIES, useTimeline } from './useTimeline'
 
 const ColonyDialogs = defineAsyncComponent(() => import('./ColonyDialogs.vue').catch((failure: unknown) => {
-  // Without the dialog nothing can be said yes or no to: whoever is in the gate comes out again.
-  parting.value = atGate.value = ''
+  // Without the dialog nothing can be said yes or no to: whoever is in the gate comes out again. It is tried anew the next
+  // time one is needed (one that failed to load stays failed for as long as it is mounted).
+  parting.value = atGate.value = asking.value = ''
+  dialogs.value = false
   throw failure
 }))
 
@@ -152,7 +154,7 @@ const asking = ref('')
 // The question the user chose to look at; the earliest that waits otherwise.
 const pickedAsk = ref('')
 const parting = ref('')
-// The project one of whose familiars is in the gate: from being dropped there until the user says no, or the board was read without it.
+// The project one of whose familiars is in the gate: from being dropped there until the user says no, or it was put away.
 const atGate = ref('')
 // Somebody is still on the way through the gate: the last project's familiars, too, are seen to go before the canvas does.
 const gateOpen = ref(false)
@@ -468,19 +470,27 @@ function keepIt() {
 
 /** Put the project away into the archive: its familiars leave the colony with it. */
 async function part() {
-  if (!parting.value) return
+  const project = parting.value
+  if (!project) return
   busy.value = 'part'
   actionError.value = ''
+  let away = false
   try {
-    await archiveProject(parting.value)
-    parting.value = ''
+    await archiveProject(project)
+    away = true
   } catch (failure) {
-    actionError.value = describe(failure)
+    // Said only while it is still asked about: it may have been called off meanwhile, and another be asked about.
+    if (parting.value === project) actionError.value = describe(failure)
   }
   busy.value = ''
+  if (away) {
+    // Put away: it goes at once, however long the board takes to be read again, and the gate is free for the next.
+    if (board.value) board.value = { ...board.value, projects: board.value.projects?.filter(each => each.name !== project) }
+    if (parting.value === project) parting.value = ''
+    await nextTick()
+    if (atGate.value === project) atGate.value = ''
+  }
   await load()
-  // Gone with its project by now; where the board could not be read it comes out again, as the board still says.
-  if (!parting.value) atGate.value = ''
 }
 
 // With nobody there, the sleeper is drawn by its plain stand-in at first: the familiars' artwork (~96 KB) is not

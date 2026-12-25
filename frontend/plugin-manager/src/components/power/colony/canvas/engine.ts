@@ -1171,9 +1171,11 @@ export class ColonyEngine {
     const carry = (ev: PointerEvent) => {
       const r = this.host.world.getBoundingClientRect()
       rec.drag = { x: ev.clientX - r.left, y: ev.clientY - r.top + this.sizeOf(rec) * 0.35 }
-      const mouth = rec.facts.partable && !this.gateWasBusy ? this.host.gateMouth() : null
-      const d = outOf(mouth, rec.drag)
-      if (d > FEEL.GATE_OUT) wasOut = true
+      const mouth = rec.facts.partable ? this.host.gateMouth() : null
+      const away = outOf(mouth, rec.drag)
+      if (away > FEEL.GATE_OUT) wasOut = true
+      // While somebody else goes through it is as if there were no gate: it takes nobody, and does not stir.
+      const d = this.gateWasBusy ? Infinity : away
       const [gone, whole] = FEEL.GATE_BARE
       rec.bare = clamp((d - gone) / (whole - gone), 0, 1)
       const now: GateNear = wasOut && d <= (near === 'in' ? FEEL.GATE_OUT : FEEL.GATE_IN) ? 'in' : d <= FEEL.GATE_NEAR ? 'near' : 'far'

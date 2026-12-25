@@ -1476,6 +1476,32 @@ describe('the colony on the home page', () => {
     expect(byTest('replay-moment')?.textContent).toBe(words.colony.live)
   })
 
+  it('does not take one that stands where the gate is about to open, lifted into view: the gate is put there first', async () => {
+    sized()
+    vi.spyOn(window, 'innerHeight', 'get').mockImplementation(() => 360)
+    const { props, said } = canvas([pair()])
+    await mount(ColonyCanvas, props)
+    await engineThere()
+    // The canvas runs on below the window by 140 px: the gate is lifted by as much, and its mouth is then where the familiar stands.
+    const kid = colonyEngine()!.debug().cats.find(each => each.id === 'kid')!
+    const rects = vi.mocked(HTMLElement.prototype.getBoundingClientRect).getMockImplementation()!
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (!this.hasAttribute('data-gate-mouth')) return rects.call(this)
+      const lift = parseFloat(byTest('colony-gate')!.style.getPropertyValue('--cc-gate-lift') || '0')
+      return { left: kid.x - 60, top: kid.y + 140 - lift - 60, width: 120, height: 120 } as DOMRect
+    })
+    const at = [kid.x, kid.y - kid.size * 0.35] as const
+    pointer(cat('kid'), 'pointerdown', ...at)
+    pointer(window, 'pointermove', at[0] + 8, at[1] + 4)
+    await flush()
+    expect(byTest('colony-gate')?.classList.contains('on')).toBe(true)
+    expect(byTest('colony-gate')?.classList.contains('is-over')).toBe(false)
+    pointer(window, 'pointermove', at[0] + 10, at[1] + 5)
+    pointer(window, 'pointerup', at[0] + 10, at[1] + 5)
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    expect(said.part).toBeUndefined()
+  })
+
   it('has no gate where whoever shows the colony puts nothing away', async () => {
     sized()
     const { props, said } = canvas([pair()])
@@ -1529,6 +1555,48 @@ describe('the colony on the home page', () => {
     await flush()
     expect(tagOf('project:Blog')).toBeNull()
     expect(tagOf('loose')).toBeTruthy()
+  })
+
+  it('has a project that was put away go at once, however long the board takes to be read again', async () => {
+    sized()
+    await mount(FamiliarColony)
+    await engineThere()
+    ;(await toGate('lead'))()
+    await vi.waitFor(() => expect(byTest('colony-part-confirm')).toBeTruthy(), { timeout: 2000 })
+    api.archiveProject.mockResolvedValueOnce({ project: {} })
+    api.getBoard.mockReturnValue(new Promise(() => {}))
+    byTest('colony-part-confirm')!.click()
+    await flush()
+    expect(tagOf('project:Blog')).toBeNull()
+    // The rest of it on the way through the gate; once they are through it closes, still with nothing read.
+    expect(document.querySelectorAll('[data-cat].is-leaving').length).toBeGreaterThan(0)
+    await vi.waitFor(() => expect(byTest('colony-gate')?.classList.contains('on')).toBe(false), { timeout: 4000 })
+  })
+
+  it.each(['done', 'refused'] as const)('leaves the next question alone when the project that was called off turns out %s', { timeout: 15_000 }, async (outcome) => {
+    sized()
+    const two = board()
+    two.projects!.push({ name: 'Notes', description: '', workdir: 'D:/notes', archived: false, done_today: 0, members: [card({ id: 'notes', name: 'Notes' })] })
+    api.getBoard.mockResolvedValue(two)
+    await mount(FamiliarColony)
+    await engineThere()
+    const asks = (name: string) => vi.waitFor(() => expect(document.body.textContent).toContain(words.colony.partTitle.replace('{project}', name)), { timeout: 2000 })
+    ;(await toGate('lead'))()
+    await asks('Blog')
+    let settle: () => void = () => {}
+    api.archiveProject.mockImplementationOnce(() => new Promise((resolve, reject) => { settle = () => (outcome === 'done' ? resolve({ project: {} }) : reject({ code: 'project_busy', response: { status: 409 } })) }))
+    byTest('colony-part-confirm')!.click()
+    await flush()
+    // Called off while it is on its way, and another put into the gate.
+    ;(byTest('colony-part-confirm')!.previousElementSibling as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(byTest('colony-gate')?.classList.contains('on')).toBe(false), { timeout: 2000 })
+    ;(await toGate('notes'))()
+    await asks('Notes')
+    settle()
+    await flush()
+    expect(document.body.textContent).toContain(words.colony.partTitle.replace('{project}', 'Notes'))
+    expect(cat('notes')!.classList.contains('is-inside')).toBe(true)
+    expect(byTest('colony-part-error')).toBeNull()
   })
 
   it('lets the familiars of the last project there is go through the gate before it says nobody is there', async () => {
