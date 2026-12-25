@@ -71,7 +71,8 @@ EXPECTED_MIXIN_BASES = (
 # _settle_to_tell, _fill_to_tell). 254: what of it a page shows as not told (to_tell_unsaid, _unsaid).
 # 255: the event that shows an answer, written once it is given (to_tell_noted).
 # 256: the event that shows what the user said as a commission ends, written where there is none yet (_shown_by).
-EXPECTED_TOTAL_LEDGER_METHODS = 256
+# 258: what a commission is taken up again for taken back, and that as it was before (take_back_going_on, _take_back).
+EXPECTED_TOTAL_LEDGER_METHODS = 258
 
 # Minimum baseline of configurable/hookable facade symbols routed through
 # ``_ledger_facade.<attr>`` across all five domain submodules. Any additional

@@ -176,29 +176,57 @@ class SteeringMixin:
 
         Only while it is still among what goes along with the work once that
         is given (``tell``): from the moment it is started, its task agent
-        may have it, and nothing is taken back.
+        may have it, and nothing is taken back. Where it is all that the
+        commission is taken up again for, that stands as it did before.
         """
         word = next((word for word in self._untold.of(commission_id) if word.kind == "said" and word.event_seq == seq), None)
         # From here to where it is taken out nothing is awaited: a start takes all of them in one go.
         if word is None or commission_id not in self._queue or commission_id in self._sessions:
             return False
-        if commission_id in self._again and len(self._untold.of(commission_id)) == 1:
-            # It is what the commission is taken up again for: there would be nothing to go on with.
-            return False
         self._untold.drop([word])
         self._taking_back.add(word.id)
-        writing = asyncio.ensure_future(self._ledger.take_back_said(commission_id, seq))
+        place = None
+        if commission_id in self._again:
+            # It may have nothing left to go on with: not started until that is known.
+            place = self._queue.index(commission_id)
+            self._queue.remove(commission_id)
+        # Whoever asks may leave; the ledger writes it all the same, and what is on record then is what counts.
+        return await asyncio.shield(self._spawn(self._take_back(word, seq, place)))
 
-        def look(written: asyncio.Future[bool]) -> None:
+    async def _take_back(self, word: Word, seq: int, place: int | None) -> bool:
+        """``take_back``, once the sentence is out of what is to be said; ``place``: where in the queue the commission was, taken up again and out of that meanwhile."""
+        commission_id, going_on, taken = word.commission_id, True, None
+        try:
+            if place is not None and not any(other.wakes for other in self._untold.of(commission_id)):
+                going_on = await self._ledger.take_back_going_on(commission_id, seq) is None
+            if not going_on:
+                taken = True
+            elif place is not None and not self._untold.of(commission_id):
+                # Taken up again some other way than by the user, and for this alone: there would be nothing to go on with.
+                taken = None
+            else:
+                taken = await self._ledger.take_back_said(commission_id, seq)
+        finally:
             self._taking_back.discard(word.id)
-            if written.cancelled() or written.exception() is not None:
+            # (Not where it was stopped meanwhile: nobody is told anything of it.)
+            waits = place is None or commission_id in self._again
+            if place is not None and waits:
+                if going_on and not self._closed:
+                    self._queue.insert(place, commission_id)
+                    self.poke_queue()
+                elif not going_on:
+                    self._again.discard(commission_id)
+                    self._queued_wanted.pop(commission_id, None)
+                    self._queued_ready.pop(commission_id, None)
+                    self._deferred_queued.discard(commission_id)
+                    self._candidates.pop(commission_id, None)
+                    self._excerpts.pop(commission_id, None)
+                    self._settle_hold_of(commission_id)
+            if taken is None and waits:
                 # On record as still to be said: it is, where it stood, and by whoever the commission is with by now.
                 self._untold.add(word)
                 self._say_soon(commission_id)
-
-        writing.add_done_callback(look)
-        # Whoever asks may leave; the ledger writes it all the same, and what is on record then is what counts.
-        return await asyncio.shield(writing)
+        return bool(taken)
 
     async def tell(
         self,

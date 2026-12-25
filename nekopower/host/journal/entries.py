@@ -562,6 +562,9 @@ class _Builder:
             self.ending = None
             # Taken up again: what is written of it from here on is of another start.
             self.unstarted = None
+            if became == "queued" and payload.get("from") in ("failed", "blocked"):
+                # What the user said that it is taken up for waits, as what they gave it did the first time.
+                self._notice(row, "queued", "info")
             if payload.get("from") in _ENDED or (
                 payload.get("from") == "waiting_user" and self.turn is None and self.last_turn is not None
             ):

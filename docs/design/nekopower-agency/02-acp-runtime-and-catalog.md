@@ -445,7 +445,7 @@ Anthropic 的文档写明：未经批准，第三方产品不能提供 claude.ai
 | 委托办完时还等着（被退回两次的；通知一类） | `its commission is over` | 用户的话只有「被退回两次」会走到这里：没人当场告诉他，会话记录里那一句标着没说到，界面还没显示 |
 | 用户停下委托 | `its commission is over` | 是他停的 |
 | 用户说「改做别的」，前面人说的还没说到 | `the user had it do something else` | 是他改的。使魔交回来的结果、通知不作废 |
-| 用户在开工前收回了这一句（`take_back`，按编号认是哪一句） | `the user took it back` | 是他收的。和会话记录里那一行改成 `taken_back` 在同一笔；写不成就照样说到，已经交给使魔的不能收 |
+| 用户在开工前收回了这一句（`take_back`，按编号认是哪一句） | `the user took it back` | 是他收的。和会话记录里那一行改成 `taken_back` 在同一笔；写不成就照样说到，已经交给使魔的不能收。没办成、卡住的委托，因为这一句才又排上队的（`take_back_going_on`）：收回以后没有别的可说，就回到原来的样子，「又排上队」那一行状态也改成 `taken_back`，看它怎么走过来的地方都像没人说过。之前就剩着没说到的不算「别的可说」，照旧等着 |
 | 换了会话，或原来的会话接不回来、另开了一个，由新的一行替它说 | `said to another session` | 照样会说到 |
 | 问题没人答就过去了（空着的回答位置） | `its question is gone` | 没有话 |
 | 副本里的提问，回答直接给了工具 | `given to the tool that asked` | 说到了。原话另有一行，带回时用 |

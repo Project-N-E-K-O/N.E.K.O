@@ -29,6 +29,7 @@ is read from here, and can be read again at any time.
 from __future__ import annotations
 
 import sqlite3
+import sys
 from collections.abc import Mapping
 from typing import Any
 
@@ -40,6 +41,7 @@ from .schema import (
     TO_TELL_BY_THE_USER,
     TO_TELL_KINDS,
     TO_TELL_STATES,
+    Commission,
     ToTell,
     _OPENED_IN,
     _TO_TELL_KEPT_UNTIL_TAKEN,
@@ -235,24 +237,86 @@ class UntoldMixin:
         own says so, for the journal, which is as new as its latest row.
         """
 
-        def work(conn: sqlite3.Connection) -> bool:
-            row = conn.execute(
-                "SELECT id FROM to_tell WHERE commission_id = ? AND event_seq = ? AND state = 'waiting'", (commission_id, seq)
-            ).fetchone()
-            if row is None:
-                return False
-            taken = conn.execute(
-                "UPDATE events SET type = 'taken_back' WHERE commission_id = ? AND seq = ? AND type = 'told'",
-                (commission_id, seq),
-            ).rowcount
-            if not taken:
-                # (No such sentence of theirs: nothing is written.)
-                return False
-            self._settle_to_tell(conn, "id = ?", (row["id"],), state="void", reason="the user took it back", now=self._clock())
-            self._event(conn, commission_id, "taken_back", {"of": seq})
-            return True
+        return await self.run(lambda conn: self._take_back(conn, commission_id, seq))
 
-        return await self.run(work)
+    def _take_back(self, conn: sqlite3.Connection, commission_id: str, seq: int) -> bool:
+        """``take_back_said``, within a transaction."""
+        row = conn.execute(
+            "SELECT id FROM to_tell WHERE commission_id = ? AND event_seq = ? AND state = 'waiting'", (commission_id, seq)
+        ).fetchone()
+        if row is None:
+            return False
+        taken = conn.execute(
+            "UPDATE events SET type = 'taken_back' WHERE commission_id = ? AND seq = ? AND type = 'told'", (commission_id, seq)
+        ).rowcount
+        if not taken:
+            # (No such sentence of theirs: nothing is written.)
+            return False
+        self._settle_to_tell(conn, "id = ?", (row["id"],), state="void", reason="the user took it back", now=self._clock())
+        self._event(conn, commission_id, "taken_back", {"of": seq})
+        return True
+
+    async def take_back_going_on(self, commission_id: str, seq: int) -> Commission | None:
+        """Take back what a commission that had failed or was stuck is taken up again for, and have it stand as it did before; returns it.
+
+        For one that waits for a place, and only where nothing else was said
+        to it since it was taken up: with that gone there is nothing to go on
+        with. (What waited before that did not set it going.) That it was
+        taken up is on record as taken back too, with what was said: whoever
+        goes by how it went, the journal and the runtime it is stuck on
+        among them, finds it as it was.
+
+        None, with nothing written, where it is not such a one: it goes on
+        with something else, or has begun.
+        """
+
+        def work(conn: sqlite3.Connection) -> Commission | None:
+            def last_move(before: int | None = None) -> tuple[int, dict[str, Any]]:
+                row = conn.execute(
+                    "SELECT seq, payload FROM events WHERE commission_id = ? AND type = 'status' AND seq < ? ORDER BY seq DESC LIMIT 1",
+                    (commission_id, before if before is not None else sys.maxsize),
+                ).fetchone()
+                return (int(row["seq"]), _load(row["payload"])) if row is not None else (0, {})
+
+            stands = conn.execute("SELECT status, ended_at FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+            up, taken_up = last_move()
+            was = taken_up.get("from")
+            _ended, ended = last_move(up)
+            if (
+                stands is None or stands["status"] != "queued" or taken_up.get("to") != "queued"
+                or was not in ("failed", "blocked") or ended.get("to") != was
+            ):
+                return None
+            # (Or was taken up and that taken back before: from then on.)
+            since = conn.execute(
+                "SELECT MAX(seq) AS seq FROM events WHERE commission_id = ? AND seq < ? AND (type = 'status' OR "
+                "(type = 'taken_back' AND json_valid(payload) AND json_extract(payload, '$.to') IS NOT NULL))",
+                (commission_id, up),
+            ).fetchone()["seq"]
+            first = conn.execute(
+                "SELECT MIN(id) AS id FROM to_tell WHERE commission_id = ? AND event_seq > ?", (commission_id, since)
+            ).fetchone()["id"]
+            if first is None or conn.execute(
+                "SELECT 1 FROM to_tell WHERE commission_id = ? AND state = 'waiting' AND COALESCE(text, '') != '' AND id >= ? "
+                "AND event_seq IS NOT ? LIMIT 1",
+                (commission_id, first, seq),
+            ).fetchone() is not None:
+                return None
+            if not self._take_back(conn, commission_id, seq):
+                return None
+            moved = self._transition(conn, commission_id, was, str(ended.get("reason") or ""), {"ended_at": stands["ended_at"]})
+            if not moved.applied:
+                raise RuntimeError(f"a commission taken up again could not stand as it did: {moved.refusal}")
+            # Up and back again: neither is told.
+            conn.execute(
+                "UPDATE events SET type = 'taken_back' WHERE commission_id = ? AND seq >= ? AND type = 'status'", (commission_id, up)
+            )
+            return moved.commission
+
+        commission = await self.run(work)
+        if commission is not None:
+            self._notify(commission, "queued")
+        return commission
 
     async def to_tell_unsaid(self, commission_id: str) -> list[ToTell]:
         """Return what the user said to a commission that is over or stuck and its task agent is not known to have, in the order it was said.
