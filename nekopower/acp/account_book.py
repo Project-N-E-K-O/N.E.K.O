@@ -315,6 +315,7 @@ def _remove_set_aside(root: Path) -> None:
             os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
             function(path)
         except FileNotFoundError:
+            # Gone already, which is what was wanted.
             pass
         except OSError as exc:
             left.append(type(exc).__name__)
