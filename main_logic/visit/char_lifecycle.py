@@ -70,6 +70,7 @@ from main_logic.visit.subjects import (
     clear_roster_marker,
     park_roster_marker,
     promote_roster_marker,
+    promote_roster_marker_sync,
     prune_roster_marker_items,
     read_roster_marker,
     read_roster_marker_sync,
@@ -456,11 +457,12 @@ async def begin_rename(
     async def names_held() -> bool:
         return await is_name_renaming(config_dir, old) or await is_name_renaming(config_dir, new)
 
-    # This character has another queued cloud-import rename, or an earlier marker still holds old/new in the
-    # slot or queue (including a parked ambiguous marker): reconciling the head alone does not settle that
-    # entry. Reconcile the whole queue first; if still pending, reject this rename, or the names stay
-    # intertwined with another character's entries.
-    if await _own_rename_pending(config_dir, old, character_uid, queued_only=True) or await names_held():
+    # This character has another queued cloud-import rename, or an earlier marker holds old/new in the queue
+    # (including a parked ambiguous marker): reconciling the head alone does not settle that entry. Reconcile the
+    # whole queue first; if still pending, reject this rename, or the names stay intertwined with another
+    # character's entries. A slot marker holding old/new is handled by the per-slot reconciliation below, so an
+    # unrelated failing queued marker does not block this rename.
+    if await _own_rename_pending(config_dir, old, character_uid, queued_only=True) or await _queued_names_held(config_dir, old, new):
         pending_markers: list[tuple[Any, frozenset[str]]] = []
         try:
             unsettled = await reconcile_renames(
@@ -979,6 +981,9 @@ def record_renamed_characters_sync(config_dir: str | Path, renamed: Iterable[Map
     by :func:`record_handed_over_names_sync`.
     """
     config_dir = Path(config_dir)
+    # A parked marker must run first: put the queue head back into the empty slot before recording, or a
+    # new marker would take the empty slot ahead of it and reverse the rename order
+    promote_roster_marker_sync(config_dir, PENDING_RENAME, PENDING_RENAME_QUEUE)
     written = 0
     for entry in renamed:
         old, new, uid = entry.get("old"), entry.get("new"), entry.get("uid")

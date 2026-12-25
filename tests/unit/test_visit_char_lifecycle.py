@@ -353,6 +353,29 @@ async def test_renaming_a_character_in_a_permanently_ambiguous_marker_reports_it
     assert caught.value.ambiguous == frozenset({"A", "A2"})
 
 
+async def test_renaming_a_character_in_a_settled_slot_ignores_a_failing_queued_marker(tmp_path, monkeypatch):
+    await seed_roster(tmp_path, own_char="S")
+    await set_roster_marker(tmp_path, "pending_rename", {"old": "S", "new": "S2", "uid": CHAR_UID_A})
+    queued = {"old": "P", "new": "Q", "uid": CHAR_UID_B}
+    await add_roster_marker_item(tmp_path, "pending_rename_queue", queued)
+    original = PeerRoster.rename_char
+
+    async def failing(self, old, new):
+        if old == "P":
+            raise OSError("roster locked")
+        return await original(self, old, new)
+
+    monkeypatch.setattr(PeerRoster, "rename_char", failing)
+    uid_of = {"S2": CHAR_UID_A, "Q": CHAR_UID_B, "S3": "e" * 32}
+    # The slot already holds S -> S2; only the slot needs settling before recording S2 -> S3, leaving the failing unrelated queued P -> Q untouched
+    # (mutation: reconciling the whole queue because the slot holds S2 must fail)
+    marker = await lc.begin_rename(tmp_path, "S2", "S3", CHAR_UID_A, names=set(uid_of), uid_of=uid_of)
+    assert marker == {"old": "S2", "new": "S3", "uid": CHAR_UID_A}
+    data = _peers(tmp_path)
+    assert data["pending_rename"] == marker
+    assert data["pending_rename_queue"] == [queued]
+
+
 # ── Deletion retirement ──────────────────────────────────────────────────────────
 
 

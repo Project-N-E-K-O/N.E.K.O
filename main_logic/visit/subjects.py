@@ -641,6 +641,11 @@ def _promote_marker_sync(path: Path, slot_key: str, queue_key: str) -> Any:
         return copy.deepcopy(item)
 
 
+def promote_roster_marker_sync(config_dir: str | Path, slot_key: str, queue_key: str) -> Any:
+    """Blocking :func:`promote_roster_marker`, for callers already off the event loop (a startup import thread)."""
+    return _promote_marker_sync(Path(config_dir) / VISIT_PEERS_FILENAME, slot_key, queue_key)
+
+
 async def promote_roster_marker(config_dir: str | Path, slot_key: str, queue_key: str) -> Any:
     """Move the first item of the list ``queue_key`` into the empty slot ``slot_key``; return it.
 
@@ -649,8 +654,7 @@ async def promote_roster_marker(config_dir: str | Path, slot_key: str, queue_key
     queue that is not a list, or an unreadable roster, raises
     :class:`RosterCorruptError`.
     """
-    path = Path(config_dir) / VISIT_PEERS_FILENAME
-    return await asyncio.to_thread(_promote_marker_sync, path, slot_key, queue_key)
+    return await asyncio.to_thread(promote_roster_marker_sync, config_dir, slot_key, queue_key)
 
 
 def _rotate_marker_sync(path: Path, slot_key: str, queue_key: str, expected: Any) -> Any:
