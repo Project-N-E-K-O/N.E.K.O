@@ -9268,7 +9268,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    async function pngtuberBindingReady(manager) {
+    async function pngtuberBindingReady(manager, stale) {
         const config = manager?.config;
         if (!config?.idle_image) return false;
         if (config.layered_metadata || config.metadata) return manager.isLayeredActive?.() === true;
@@ -9279,7 +9279,34 @@ document.addEventListener('DOMContentLoaded', async () => {
             config.happy_image, config.sad_image, config.angry_image, config.surprised_image
         ].filter(Boolean));
         const ready = await Promise.all(Array.from(sources, pngtuberAssetReady));
-        return manager.image === image && manager.config === config && ready.every(Boolean);
+        if (!ready.every(Boolean)) return false;
+
+        // setState skips an unchanged src, even if the reused preview failed to
+        // load it. Follow the current state while waiting, without forcing idle.
+        return new Promise(resolve => {
+            const retried = new Set();
+            const finish = ok => {
+                clearTimeout(timer);
+                image.removeEventListener('load', check);
+                image.removeEventListener('error', check);
+                resolve(ok);
+            };
+            const check = () => {
+                if (stale() || window.pngtuberManager !== manager || manager.image !== image
+                    || manager.config !== config) return finish(false);
+                const src = image.getAttribute('src');
+                if (!sources.has(src)) return finish(false);
+                if (!image.complete) return;
+                if (image.naturalWidth > 0) return finish(true);
+                if (retried.has(src)) return finish(false);
+                retried.add(src);
+                image.src = src;
+            };
+            const timer = setTimeout(() => finish(false), 10000);
+            image.addEventListener('load', check);
+            image.addEventListener('error', check);
+            check();
+        });
     }
 
     async function loadCurrentCharacterModel(expectedBinding = null) {
@@ -9413,7 +9440,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 });
                 const manager = window.pngtuberManager;
                 if (!loaded || stale() || pngtuberBindingKey(manager?.config) !== key
-                    || !await pngtuberBindingReady(manager)) return false;
+                    || !await pngtuberBindingReady(manager, stale)) return false;
                 if (stale() || window.pngtuberManager !== manager
                     || currentModelType !== 'pngtuber' || currentModelInfo?.type !== 'pngtuber'
                     || modelSelect.options[modelSelect.selectedIndex] !== selected

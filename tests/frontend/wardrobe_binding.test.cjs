@@ -197,7 +197,10 @@ test('linked PNGTuber verifies the submitted assets before reload and after runt
 
     expected.metadata=stored.layered_metadata=runtime.layered_metadata='';
     manager.isLayeredActive=()=>false;
-    manager.image={src:png.idle_image};
+    manager.image=Object.assign(new EventTarget(), {
+        src:png.idle_image, complete:true, naturalWidth:60,
+        getAttribute(key){return this[key];}
+    });
     const probes=[];
     let broken=png.idle_image, onDecode=()=>{};
     ctx.Image=class {
@@ -222,8 +225,51 @@ test('linked PNGTuber verifies the submitted assets before reload and after runt
     assert.equal(manager.image.src,png.talking_image);
     assert.deepEqual(probes,[[png.idle_image,undefined],[png.talking_image,undefined],
         [png.drag_image,undefined],[png.happy_image,'anonymous']]);
+    // Successful probes cannot repair a reused, broken preview by themselves.
+    let retries=0, recover=false;
+    onDecode=()=>{};
+    manager.image=new EventTarget();
+    const live=manager.image;
+    live.complete=true;
+    live.naturalWidth=0;
+    live.getAttribute=()=>png.idle_image;
+    Object.defineProperty(live,'src',{set(url){
+        assert.equal(url,png.idle_image);
+        retries++;
+        live.complete=false;
+        queueMicrotask(()=>{
+            live.complete=true;
+            live.naturalWidth=recover ? 60 : 0;
+            live.dispatchEvent(new Event(recover ? 'load' : 'error'));
+        });
+    }});
+    await vm.runInNewContext('(async()=>{'+save+'})()',ctx);
+    assert.equal(retries,1);
+    assert.equal(ctx.linkedUid,'uid-b');
+    assert.equal(window._savedModelSnapshot,undefined);
+    assert.deepEqual(warnings,Array(2).fill('live2d.loadCurrentModelFailed'));
+    recover=true;
+    assert.equal(await ctx.loadCurrentCharacterModel(expected),true);
+    assert.equal(retries,2);
+    assert.equal(live.naturalWidth,60);
+
+    live.complete=false;
+    live.naturalWidth=0;
+    const pending=ctx.loadCurrentCharacterModel(expected);
+    await new Promise(resolve=>setImmediate(resolve));
+    live.getAttribute=()=>png.talking_image;
+    live.dispatchEvent(new Event('error')); // stale idle event while speech is loading
+    live.naturalWidth=60;
+    live.complete=true;
+    live.dispatchEvent(new Event('load'));
+    assert.equal(await pending,true);
+    assert.equal(retries,2);
+
+    live.naturalWidth=0;
+    live.getAttribute=()=>png.idle_image;
     onDecode=()=>{ctx.userModelSelectionGeneration++;};
     assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
+    assert.equal(retries,2);
     select.options.pop();
     assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
     assert.equal(select.selectedIndex,-1);
