@@ -11,7 +11,7 @@ import type { JournalEntry } from './types'
 /**
  * In seconds: from when on it is said that nothing is heard. In the runs on a real computer
  * (2026-12-23 to 25: Codex, Claude Code, OpenCode, small jobs) the longest while without a sign was 24
- * where all went well, and 75 and more where the service could not be reached.
+ * where all went well; the six of more than 60 were all where the service could not be reached (75 to 501).
  */
 export const QUIET = 90
 /** The same in the midst of a step: a build or a test takes its time. */
