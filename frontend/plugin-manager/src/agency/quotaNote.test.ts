@@ -4,6 +4,7 @@ import { createPinia } from 'pinia'
 import { createApp, defineComponent, h, nextTick, shallowRef } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18n } from '@/i18n'
+import AllowanceCard from './board/AllowanceCard.vue'
 import OwnGauges from './board/OwnGauges.vue'
 import SmallNumbers from './board/SmallNumbers.vue'
 import type { SessionMeter } from './board/types'
@@ -47,6 +48,9 @@ describe('what is left of an account, as real ones tell it', () => {
     // Whichever of them was told of first.
     const turned = account([...claude(100, 'exhausted')].reverse())
     expect([tightest(turned)!.used_percent, Boolean(spentUntil(turned))]).toEqual([100, true])
+    // Where only the one for some models was told of, nothing is known of the plan: used up, it is not taken for that.
+    const some = account([pool('seven_day_fable', 'exhausted', [meter(100, { status: 'exceeded' })], 'Fable weekly')])
+    expect([tightest(some), lowMeter(some), spentUntil(some)]).toEqual([null, null, null])
   })
   it('is nothing where the plan is used up, though something is left for some models, unless something pays for more', () => {
     expect([codex(100, 'exhausted'), claude(100, 'exhausted'), claude(100, 'exhausted', 'available'), codex(99), claude(99)].map((each) => Boolean(spentUntil(account(each))))).toEqual([true, true, false, false, false])
@@ -77,6 +81,13 @@ describe('what is left of an account, as real ones tell it', () => {
     const host = show(() => () => h(OwnGauges, { own }))
     const bar = host.querySelector<HTMLElement>('.nk-gauge')!
     expect([bar.dataset.tone, bar.style.getPropertyValue('--p')]).toEqual(['high', '40%'])
+  })
+  it('says in its card that it will stop, unless something pays for more; and that nothing is known, where that is so', () => {
+    const card = (pools: Pools) => { const host = show(() => () => h(AllowanceCard, { allowance: { commission: null, own: account(pools), daily: null } })); const said = host.querySelector('.none')?.textContent ?? ''; const big = host.querySelector('.mcard__head strong')!.textContent; unmount!(); return [big, said] }
+    expect(card(codex(91))).toEqual(['9%', '用完了它会停在半路，不会自己换号'])
+    expect(card(claude(91, 'available', 'available'))).toEqual(['9%', ''])
+    // Full again since, and nothing was read of it yet: that is not to have done nothing.
+    expect(card([pool('codex', null, [meter(60, { resets_at: NOW - 10 })])])).toEqual(['—', '现在不知道还剩多少'])
   })
   it('stands under the input in place of what a thing used, which such a kind does not say', () => {
     const numbers = { kind: 'codex', reports: 'context', context: null, speed: null, helpers: [], allowance: { commission: null, own: account(codex(91)), daily: null } } as SessionMeter

@@ -75,7 +75,7 @@ const aloud = computed(() => {
   return {
     context: props.meter?.context ? t('board.aloud.context', { share: shareWords(contextShare.value, locale.value) }) : unknown('context'),
     speed: rate.value !== null ? t('board.aloud.speed', { rate: rateWords(rate.value, locale.value) }) : unknown('speed'),
-    allowance: own.value ? t('kinds.low.left', { share: shareWords(leftIn(own.value) / 100, locale.value) }) : task.value ? t('board.aloud.allowance', { share: taskWords.value }) : unknown('allowance'),
+    allowance: own.value ? t('kinds.low.left', { share: shareWords(leftIn(own.value) / 100, locale.value) }) : !task.value && props.meter?.allowance?.own ? t('kinds.low.unknown') : task.value ? t('board.aloud.allowance', { share: taskWords.value }) : unknown('allowance'),
   }
 })
 </script>

@@ -30,8 +30,10 @@ type Quota = Pick<KindAccount, 'quota'>
 const BESIDE = new Set(['credits', 'extra_usage'])
 /** What the two of them call the plan itself. */
 const PLAN = new Set(['plan', 'codex'])
+/** What Claude Code counts for one family of its models only. It may tell of that before it tells of the plan: until then nothing is known of that. */
+const isOfSome = (pool: string) => pool.startsWith('seven_day_')
 /** The plan itself, which everything it does counts by. There may be others: Claude Code has one of its own for some models, and whichever was told of first stands first. */
-const planOf = (each: Quota) => each.quota?.pools.find((pool) => PLAN.has(pool.id)) ?? each.quota?.pools.find((pool) => !BESIDE.has(pool.id)) ?? null
+const planOf = (each: Quota) => each.quota?.pools.find((pool) => PLAN.has(pool.id)) ?? each.quota?.pools.find((pool) => !BESIDE.has(pool.id) && !isOfSome(pool.id)) ?? null
 /** Something pays for more, once the plan is used up. */
 export const paysBeside = (each: Quota) => (each.quota?.pools ?? []).some((pool) => BESIDE.has(pool.id) && pool.state === 'available')
 /** `of`: what it is a meter of, where that is not the plan itself. */

@@ -26,7 +26,7 @@ const messages: KindsMessages = {
   low: {
     left: '{share} 남음', week: '{name}: 이번 주에 {left}만 남았어요', plain: '{name}: 한도가 {left}만 남았어요', out: '{name}: 한도를 다 썼어요', back: '{said}. {when} 다시 채워져요',
     extra: '{name}: 요금제 한도를 다 써서 지금은 추가 사용량을 쓰고 있어요',
-    full: '{when} 채워짐', stops: '다 쓰면 하던 일이 그 자리에서 멈춰요. 계정이 저절로 바뀌지는 않아요',
+    unknown: '지금은 얼마나 남았는지 알 수 없어요', full: '{when} 채워짐', stops: '다 쓰면 하던 일이 그 자리에서 멈춰요. 계정이 저절로 바뀌지는 않아요',
   },
   her: {
     house: '잘 모르겠으면 우리 집 아이로 해요. 뭐든 조금씩 할 줄 알아요',

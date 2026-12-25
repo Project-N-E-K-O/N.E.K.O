@@ -85,7 +85,8 @@ let sent = new Set<PartnerChange>()
 let made = 0
 function change(kind: string, does: PartnerChange['does'], note = '') {
   // A note takes the place of the one the user had before them, and of no other that was written elsewhere since: not even of one that came here while they wrote.
-  const over = typed.get(kind) ?? noteIn(last, kind)
+  // Where nobody could say whether the last one was kept, it takes the place of whichever is there.
+  const over = doubted.some((one) => one.runtime === kind && one.does === 'note') ? undefined : typed.get(kind) ?? noteIn(last, kind)
   typed.delete(kind)
   if (does === 'remove') picked.delete(kind)
   else picked.set(kind, note)

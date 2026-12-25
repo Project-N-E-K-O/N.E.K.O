@@ -26,7 +26,7 @@ const messages: KindsMessages = {
   low: {
     left: '{share} left', week: '{name} has only {left} left this week', plain: '{name} has only {left} left', out: '{name} is used up', back: '{said}, full again {when}',
     extra: '{name} has used up its plan and is on extra usage now',
-    full: 'back {when}', stops: 'Once it is used up, work stops where it is. The account is never changed for you',
+    unknown: 'What is left is not known right now', full: 'back {when}', stops: 'Once it is used up, work stops where it is. The account is never changed for you',
   },
   her: {
     house: 'Not sure? Take the in-house one. It can do a bit of everything',

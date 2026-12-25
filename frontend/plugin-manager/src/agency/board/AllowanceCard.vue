@@ -1,11 +1,11 @@
 <template>
   <MeterCard
-    :title="t('board.allowance.title')" :big="big" :unit="allowance?.commission ? t('board.allowance.used') : ''" :side="own ? signInName(allowance!.own!, words) : allowance?.commission?.limit ? t('board.of', { used: say(allowance.commission.used), limit: say(allowance.commission.limit) }) : ''"
+    :title="t('board.allowance.title')" :big="big" :unit="allowance?.commission ? t('board.allowance.used') : ''" :side="!task && allowance?.own ? signInName(allowance.own, words) : allowance?.commission?.limit ? t('board.of', { used: say(allowance.commission.used), limit: say(allowance.commission.limit) }) : ''"
     data-testid="allowance-card" @usage="emit('usage')"
   >
     <div class="stack">
       <GaugeRow v-if="task && task.limit" :label="task.title" :value="t('board.allowance.left', { amount: say(Math.max(0, task.limit - task.used)) })" :share="shareOf(task.used, task.limit)" />
-      <template v-else-if="own"><OwnGauges :own="allowance!.own!" /><p class="none">{{ t('kinds.low.stops') }}</p></template>
+      <template v-else-if="!task && allowance?.own"><OwnGauges :own="allowance.own" /><p v-if="!own || !paysBeside(allowance.own)" class="none">{{ t(own ? 'kinds.low.stops' : 'kinds.low.unknown') }}</p></template>
       <p v-else class="none">{{ task ? t('board.allowance.noLimit') : t(allowance ? 'board.allowance.nothing' : 'board.untold') }}</p>
       <DailyGauge v-if="allowance?.daily" :daily="allowance.daily" parts />
     </div>
@@ -21,7 +21,7 @@ import MeterCard from './MeterCard.vue'
 import OwnGauges from './OwnGauges.vue'
 import { amountWords, shareOf, shareWords } from './numbers'
 import type { SessionMeter } from './types'
-import { leftIn, signInName, tightest } from '../summon/accounts'
+import { leftIn, paysBeside, signInName, tightest } from '../summon/accounts'
 import { useWords } from '../words'
 
 /** How much is left: of what one thing may use, or of the account it works with, and of what there is for a day. */

@@ -26,7 +26,7 @@ const messages: KindsMessages = {
   low: {
     left: 'resta {share}', week: '{name} só tem {left} esta semana', plain: '{name} só tem {left}', out: '{name} se esgotou', back: '{said}, volta cheia {when}',
     extra: '{name} esgotou o plano e agora usa consumo extra',
-    full: 'volta {when}', stops: 'Quando se esgota, o trabalho para onde está. A conta nunca é trocada sozinha',
+    unknown: 'Agora não dá para saber quanto resta', full: 'volta {when}', stops: 'Quando se esgota, o trabalho para onde está. A conta nunca é trocada sozinha',
   },
   her: {
     house: 'Em dúvida? Fique com o da casa. Ele sabe um pouco de tudo',

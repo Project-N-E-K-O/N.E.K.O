@@ -987,6 +987,21 @@ describe('whom a familiar may call in', () => {
       unmount!()
     }
   })
+  it('is kept where the one before it was as well, and nobody could say so', async () => {
+    const host = hosted()
+    const write = vi.mocked(changePartners).getMockImplementation()!
+    vi.mocked(changePartners).mockImplementationOnce(async (session, changes) => { await write(session, changes); throw new Error('timeout') })
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    vi.mocked(readPartners).mockRejectedValueOnce(new Error('timeout'))
+    await note('claude-code', '审代码')
+    await settle()
+    expect(document.querySelector('.mates__trouble')).not.toBeNull()
+    await note('claude-code', '审代码和文案')
+    await settle()
+    expect(host.noteOf('claude-code')).toBe('审代码和文案')
+    expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
   it('is one change where it was changed twice before it could be sent, in place of what stood there first', async () => {
     const host = hosted()
     let go: () => void = () => {}
