@@ -544,7 +544,8 @@ async def test_an_answer_the_tool_that_asked_could_do_nothing_with_is_said(world
     await wait_until(lambda: world.turns() >= 2 and session.question is not None, what="its next question")
     assert await world.host.answer(commission_id, B)
     await world.status(commission_id, "done")
-    as_said(world.heard(), A)
+    # (The second its tool gave it: that is not said besides.)
+    assert told_in(world.heard(), A, B) == [A]
     assert await _rows(world, commission_id, "kind", "state") == [("answer", "taken"), ("answer", "taken")]
 
 
