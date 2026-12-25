@@ -98,6 +98,9 @@ def test_profile_labels_with_colon_inside_bold_are_clean(path):
     ("* Files:*.md\n", ["Files: *.md"]),
     # An empty label does not take the next line as its value.
     ("**Name:**\n**Zone:** x\n", ["**Name:**\nZone: x"]),
+    ("a\n§\n**Name:**\n\n**Zone:** x\n§\nb\n", ["a", "**Name:**\n\nZone: x", "b"]),
+    ("**Name:** <!-- hint -->\n**Zone:** x\n", ["**Name:**\nZone: x"]),
+    ("- **Name:** <!-- hint -->\n- **Zone:** x\n", ["Name:", "Zone: x"]),
 ])
 def test_cleaning_profile_labels_keeps_the_entries(content, expected):
     analysis = build_import_candidates([MarkdownSourceFile("USER.md", content)])

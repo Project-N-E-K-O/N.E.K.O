@@ -48,11 +48,11 @@ _LIST_RE = re.compile(r"^\s{0,3}(?:[-+*]|\d+[.)])\s+(.+?)\s*$")
 _FIELD_RE = re.compile(r"^\*{0,2}([^:*]{1,80})\*{0,2}\s*:\s*(.+)$")
 # "- **Name:** Alice": a label whose colon sits inside the emphasis, the style of
 # the OpenClaw USER.md template. _FIELD_RE only knows "**Name**: Alice".
-# An empty label is left alone when another line of the same entry follows:
+# An empty label is left alone when more text of the same entry follows below it:
 # without the emphasis, _FIELD_RE would take that line as its value.
 _BOLD_LABEL_RE = re.compile(
     r"(?m)^([ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?)(\*{1,2})(?!\s)"
-    r"([^:*\n]{1,80}):\2(?!\*)(?![ \t]*\n[ \t]*\S)"
+    r"([^:*\n]{1,80}):\2(?!\*)(?!\s*\n\s*\S)"
 )
 # Hermes section-sign delimiter. Shared by auto-detection and the splitter so
 # the two never disagree on what counts as a delimiter (indentation, boundaries).
@@ -205,6 +205,8 @@ def detect_source_format(files: Iterable[MarkdownSourceFile], requested: str = "
 def _clean_fragment(text: str, *, clean_labels: bool = False) -> str:
     text = text.strip()
     if clean_labels:
+        # Comments go first: "**Name:** <!-- hint -->" is an empty label.
+        text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL).strip()
         text = _BOLD_LABEL_RE.sub(r"\1\3:", text)
     field = _FIELD_RE.match(text)
     if field:
