@@ -969,10 +969,9 @@ async def test_busy_judgment_cannot_skip_a_window_without_a_safe_handoff(judgmen
         # Where the old character's extraction stood went with it.
         assert not state
     else:
-        # A deferral pins the start of a cold window, and so does the pause after votes that
-        # could not be saved; either way nothing counts as read.
-        assert bool(state.get('unread')) == (failure == 'registration')
-        assert bool(state['last_check_ts']) == (failure in ('registration', 'after_votes'))
+        # A deferral keeps the start of a cold window, and so do votes that could not be saved;
+        # either way nothing counts as read.
+        assert bool(state.get('unread')) == bool(state['last_check_ts']) == (failure in ('registration', 'after_votes'))
         assert state['turns_since'] == 1
     assert not state.get('b_tick_counter') and not state.get('last_a_msg_ts')
     w.signal.runtime.reflection_engine.aauto_promote_stale.assert_not_awaited()

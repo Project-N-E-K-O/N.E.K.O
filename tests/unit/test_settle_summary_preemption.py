@@ -1741,7 +1741,13 @@ async def test_with_strong_memory_what_cannot_be_saved_is_not_asked_for_every_ro
         assert await rounds(10.5) == 5
     else:
         assert await rounds(10, 10.5, 11) == 4
-    assert not [key for key in w.signals._signal_check_state[w.name] if key.startswith("unsaved")]
+    assert await w.unread_since() is None and await w.own_lines_owed() is None
+    # The next trouble, long after this one, starts with the short pause again.
+    state = w.signals._signal_check_state[w.name]
+    (work, (longest, _over)), = state["pauses"].items()
+    clock.minute = 60
+    w.signals._pause(state, work)
+    assert longest > state["pauses"][work][0] == 60
 
 
 @pytest.mark.asyncio
@@ -1778,6 +1784,189 @@ async def test_her_own_facts_wait_longer_each_time_while_the_users_are_saved(bac
     w.own_pass.reset_mock(side_effect=True)
     await rounds(*range(20, 30))
     assert set(w.lines(w.own_pass)) == set(range(25))
+
+
+@pytest.fixture
+def talk(backlog, monkeypatch):
+    """Rounds at chosen minutes, each after one more line of the user, or in silence."""
+    from datetime import datetime
+
+    w = backlog
+    w.clock = SimpleNamespace(minute=0)
+    monkeypatch.setattr(w.signals, "_monotonic", lambda: w.clock.minute * 60)
+    # Silence counts as long enough at once, so only what is owed decides whether a round reads.
+    monkeypatch.setattr(
+        w.signals, "_signal_check_should_run", lambda name, _now: w.signals._signal_check_state[name]["turns_since"] > 0)
+    w.rows.clear()
+    began = datetime.now()
+
+    async def say(*minutes):
+        for w.clock.minute in minutes:
+            while (said := datetime.now()) <= (w.rows[-1][0] if w.rows else began):
+                await asyncio.sleep(0)
+            w.rows.append((said, "s", json.dumps(
+                {"type": "human", "data": {"content": f"line {len(w.rows)}"}})))
+            w.signals._signal_check_state.setdefault(w.name, {"turns_since": 0, "last_check_ts": began.isoformat()})
+            w.signals._signal_check_record_turn(w.name)
+            await w.tick()
+
+    async def silence(*minutes):
+        for w.clock.minute in minutes:
+            await w.tick()
+
+    w.say, w.silence, w.began = say, silence, began
+    monkeypatch.setattr(w.signals, "_signal_check_persist_locale", lambda *_, **__: None)
+    return w
+
+
+@pytest.mark.asyncio
+async def test_her_turn_that_falls_into_a_pause_is_not_lost(talk):
+    """Path B runs every third window. One turn fails, the next falls into the pause, then the user is gone."""
+    w = talk
+    w.own_pass.side_effect = OSError("disk full")
+    await w.say(0, 0, 0)
+    assert w.own_pass.await_count == 1
+    w.own_pass.reset_mock(side_effect=True)
+    await w.say(.2, .4, .6)
+    w.own_pass.assert_not_awaited()
+    # Owed on disk, so a restart would not lose it either.
+    assert await w.own_lines_owed() is not None
+    await w.silence(1.5, 2, 3)
+    assert set(w.lines(w.own_pass)) == set(range(6))
+    assert await w.own_lines_owed() is None
+    calls = w.own_pass.await_count
+    await w.silence(20, 40)
+    assert w.own_pass.await_count == calls
+
+
+@pytest.mark.asyncio
+async def test_her_first_window_that_cannot_be_saved_does_not_slide_past_its_messages(talk, monkeypatch):
+    from datetime import timedelta
+
+    w = talk
+    w.own_pass.side_effect = OSError("disk full")
+    await w.say(0, 0, 0)
+    w.own_pass.reset_mock(side_effect=True)
+    # By the next try these lines lie further back than a first window looks.
+    monkeypatch.setattr(w.signals, "_path_b_cold_lookback", lambda: timedelta(0))
+    await w.silence(2)
+    assert set(w.lines(w.own_pass)) == {0, 1, 2}
+
+
+@pytest.mark.asyncio
+async def test_an_old_stretch_that_cannot_be_saved_is_not_asked_for_every_round(talk):
+    from datetime import timedelta
+
+    w = talk
+    old = w.began - timedelta(days=3)
+    w.rows.append((old, "s", json.dumps({"type": "human", "data": {"content": "line 0"}})))
+    await w.kept.read_up_to(w.name, old, more=False, seen=None, own=(old - timedelta(minutes=1), old))
+    w.own_pass.side_effect = OSError("disk full")
+    await w.say(*[0] * 10)
+    assert w.own_pass.await_count == 1
+    w.own_pass.reset_mock(side_effect=True)
+    await w.silence(2, 3)
+    assert set(w.lines(w.own_pass)) == set(range(11))
+    assert await w.own_lines_owed() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unsaved", ["facts", "facts of a synced character", "votes"])
+async def test_a_restart_during_the_pause_loses_no_messages(talk, runtime, monkeypatch, unsaved):
+    """The disk was full, room was made, and the app was started again before the pause was over."""
+    from datetime import datetime, timedelta
+
+    w = talk
+    commit = AsyncMock(return_value=unsaved != "votes")
+    monkeypatch.setattr(w.signals, "_commit_fact_judgments", commit)
+    if unsaved != "votes":
+        w.user_pass.side_effect = (
+            OSError("disk full") if unsaved == "facts"
+            else w.handoff.ExtractionStorageDeferred("extraction_storage_unavailable"))
+
+    def full(*_args):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(runtime.cursor_store, "update_cursors", full)
+        await w.say(0)
+    assert await w.unread_since() is None and w.user_pass.await_count == 1
+    w.user_pass.reset_mock(side_effect=True)
+    commit.return_value = True
+    # Nothing is asked for yet, but where to start is saved as soon as it can be.
+    await w.silence(.7)
+    w.user_pass.assert_not_awaited()
+    assert await w.unread_since() <= w.rows[0][0]
+    # Days pass before the start.
+    w.rows[:] = [(at - timedelta(days=2), *rest) for at, *rest in w.rows]
+    await w.kept.put_off(w.name, w.rows[0][0])
+    w.restart()
+    await w.tick()
+    assert w.lines(w.user_pass) == [0]
+    assert w.rows[0][0] < datetime.now() - timedelta(days=1)
+
+
+@pytest.mark.asyncio
+async def test_an_old_stretch_the_model_cannot_read_does_not_keep_her_new_lines_waiting(talk):
+    """The model's own failure is not an unsaved answer, or the pause it starts would skip what comes next."""
+    from datetime import timedelta
+
+    from memory.facts import FactExtractionFailed
+
+    w = talk
+    old = w.began - timedelta(days=3)
+    w.rows.append((old, "s", json.dumps({"type": "human", "data": {"content": "line 0"}})))
+    await w.kept.read_up_to(w.name, old, more=False, seen=None, own=(old - timedelta(minutes=1), old))
+
+    async def read(_name, messages, *_args, **_kwargs):
+        if any(message.content == "line 0" for message in messages):
+            raise FactExtractionFailed("retired_assertion_context_exceeds_budget")
+        return []
+
+    w.own_pass.side_effect = read
+    await w.say(*range(0, 200, 20))
+    assert set(w.lines(w.own_pass)) >= set(range(1, 9))
+
+
+@pytest.mark.asyncio
+async def test_votes_that_cannot_be_saved_do_not_hold_up_a_new_conversation(talk, runtime, monkeypatch):
+    w = talk
+    monkeypatch.setattr(w.signals, "_judge_pending", w.judge_pending)
+    pending = runtime.fact_store.adetect_pending_signals = AsyncMock(return_value=([{"source_fact_id": "f"}], ["f"]))
+    commit = AsyncMock(return_value=False)
+    monkeypatch.setattr(w.signals, "_commit_fact_judgments", commit)
+    w.signals._signal_check_state[w.name] = {"turns_since": 0, "last_check_ts": w.began.isoformat()}
+    await w.silence(0, .1, .2)
+    assert pending.await_count == 1
+    commit.return_value = True
+    await w.say(.3)
+    assert w.lines(w.user_pass) == [0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during", ["window", "pending"])
+async def test_a_new_character_does_not_inherit_the_pause_of_the_old_one(talk, runtime, monkeypatch, during):
+    """The old one is replaced under the same name while its votes are being saved, which is then refused."""
+    from app.memory_server import routes
+
+    w = talk
+    monkeypatch.setattr(w.signals, "_judge_pending", w.judge_pending)
+    runtime.fact_store.adetect_pending_signals = AsyncMock(return_value=([{"source_fact_id": "f"}], ["f"]))
+    fresh = {"turns_since": 1, "last_check_ts": None}
+
+    async def refused(*_args, **_kwargs):
+        routes._replace_locale_identity(w.name)
+        w.signals._signal_check_state[w.name] = dict(fresh)
+        return False
+
+    monkeypatch.setattr(w.signals, "_commit_fact_judgments", refused)
+    if during == "window":
+        await w.say(0)
+    else:
+        w.signals._signal_check_state[w.name] = {"turns_since": 0, "last_check_ts": w.began.isoformat()}
+        await w.silence(0)
+    assert w.signals._signal_check_state[w.name] == fresh
+    assert await w.unread_since() is None
 
 
 @pytest.mark.asyncio
