@@ -78,7 +78,7 @@ const messages: KindsMessages = {
   partners: {
     title: 'Who can help', about: 'While it works, {name} may call in the kinds ticked here',
     outside: 'They are outside our sandbox and use what your account with their maker allows',
-    from: 'A tick counts from the next task on', note: 'Looks after', noteHint: 'Say, code review', entry: 'Who can help',
+    from: 'A tick counts from the next task on', note: 'Looks after', noteHint: 'Say, code review', noteElsewhere: 'That note was changed in another window, so the other one stays', entry: 'Who can help',
     ours: 'Ours', outsideTitle: 'Other programs',
   },
   runtime: {

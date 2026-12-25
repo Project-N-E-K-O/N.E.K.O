@@ -78,7 +78,7 @@ const messages: KindsMessages = {
   partners: {
     title: '手伝いを頼める相手', about: '選んだ種類は、{name}が作業中に自分で呼べます',
     outside: 'この子たちはサンドボックスの外で動き、それぞれのアカウントの枠を使います',
-    from: '選ぶと、次の用事から有効になります', note: '担当', noteHint: '例：コードレビュー', entry: '手伝いを頼める相手',
+    from: '選ぶと、次の用事から有効になります', note: '担当', noteHint: '例：コードレビュー', noteElsewhere: 'このメモは別のウィンドウで変わっていたので、そちらを残しました', entry: '手伝いを頼める相手',
     ours: '付属の子', outsideTitle: '外部のプログラム',
   },
   runtime: {

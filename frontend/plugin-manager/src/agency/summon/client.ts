@@ -43,7 +43,13 @@ export const removeAccount = (kind: string, id: string) => ask<{ accounts: KindA
 const partnersOf = (session: string) => `/console/familiars/${encodeURIComponent(session)}/partners`
 export const readPartners = (session: string) => get<Partners>(partnersOf(session))
 /** What is done about one kind: `note` is another note of one that is there still, and gives nobody leave that was taken away meanwhile. */
-export interface PartnerChange { runtime: string; does: 'add' | 'note' | 'remove'; note: string }
+export interface PartnerChange {
+  runtime: string
+  does: 'add' | 'note' | 'remove'
+  note: string
+  /** With `note`: the one it is written in place of. Where that is another by now, that one stays. */
+  was?: string
+}
 /** Those that are named, and no other: what another window did since stays done. */
 export const changePartners = (session: string, changes: readonly PartnerChange[]) =>
   request.request<Partners, Partners>({ ...quiet, method: 'patch', url: partnersOf(session), data: { changes } }) as Promise<Partners>

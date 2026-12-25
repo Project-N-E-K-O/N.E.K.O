@@ -4,7 +4,7 @@ import { createPinia } from 'pinia'
 import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 import type { Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { draftFamiliar, getRuntime, getTemplates, installDsh, makeFamiliar, pickDirectory, setDefaultRuntime } from '@/api/console'
+import { draftFamiliar, getCommissionDetail, getRuntime, getTemplates, installDsh, makeFamiliar, pickDirectory, setDefaultRuntime } from '@/api/console'
 import { i18n } from '@/i18n'
 import { openExternalUrl } from '@/utils/openExternal'
 import UnderBar from '../components/UnderBar.vue'
@@ -27,7 +27,7 @@ import SummonScreen from './SummonScreen.vue'
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), query: {} as Record<string, string> }))
 const loadSessions = vi.hoisted(() => vi.fn(async () => true))
-const rowOf_ = vi.hoisted(() => vi.fn<(id: string) => { commission: { status: string } | null } | null>(() => null))
+const rowOf_ = vi.hoisted(() => vi.fn<(id: string) => { commission: { id?: string; status: string } | null } | null>(() => null))
 const held = vi.hoisted(() => ({ handing: null as null | Handing, handingOver: new Set<string>(), drafts: {} as Record<string, string> }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: router.push, replace: router.replace }), useRoute: () => ({ query: router.query }) }))
 vi.mock('../store', async () => {
@@ -39,7 +39,7 @@ vi.mock('@/utils/openExternal', () => ({ openExternalUrl: vi.fn() }))
 vi.mock('./client', () => ({ askOwn: vi.fn(async () => null), listKinds: vi.fn(), readKind: vi.fn(), listAccounts: vi.fn(), readPartners: vi.fn(), changePartners: vi.fn() }))
 vi.mock('@/api/console', async (load) => ({
   ...(await load<typeof import('@/api/console')>()),
-  draftFamiliar: vi.fn(), getRuntime: vi.fn(), getTemplates: vi.fn(), installDsh: vi.fn(), makeFamiliar: vi.fn(), pickDirectory: vi.fn(), setDefaultRuntime: vi.fn(),
+  draftFamiliar: vi.fn(), getCommissionDetail: vi.fn(async () => ({ user_text: '把总表按重量排一下' })), getRuntime: vi.fn(), getTemplates: vi.fn(), installDsh: vi.fn(), makeFamiliar: vi.fn(), pickDirectory: vi.fn(), setDefaultRuntime: vi.fn(),
 }))
 
 const ROWS = [...runtimes.runtimes, ...kinds.runtimes] as unknown as KindRow[]
@@ -528,6 +528,18 @@ describe('summoning another to take something over', () => {
     expect(held.drafts).toEqual({})
     expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
   })
+  it('is in the input where no answer came and what it is at was given to it in another window', async () => {
+    handing()
+    vi.mocked(startCommission).mockRejectedValueOnce({ message: 'timeout' })
+    rowOf_.mockReturnValueOnce({ commission: { id: 'c-theirs', status: 'working' } })
+    vi.mocked(getCommissionDetail).mockResolvedValueOnce({ user_text: '看看有没有新版本' } as never)
+    show(SummonScreen)
+    await settle()
+    await filled()
+    await press('summon-make')
+    expect(getCommissionDetail).toHaveBeenLastCalledWith('c-theirs')
+    expect(held.drafts).toEqual({ 's-new': '把总表按重量排一下' })
+  })
   it('is in the input where it was refused, or went nowhere, though it is on record', async () => {
     for (const [refused, status] of [[refusal('switched_off'), 'cancelled'], [refusal('no_room'), 'failed'], [refusal('not_taken'), 'working'], [{ message: 'timeout' }, 'cancelled']] as const) {
       handing()
@@ -763,14 +775,14 @@ describe('whom a familiar may call in', () => {
     vi.mocked(readPartners).mockImplementation(async () => structuredClone(kept))
     vi.mocked(changePartners).mockImplementation(async (_session, changes) => {
       const list = new Map(kept.partners.map((each) => [each.runtime, each]))
-      for (const { runtime, does, note } of changes) {
+      for (const { runtime, does, note, was } of changes) {
         if (does === 'remove') list.delete(runtime)
-        else if (does === 'add' || list.has(runtime)) list.set(runtime, { runtime, note, display: null, available: true, code: null } as unknown as typeof kept.partners[number])
+        else if (does === 'add' || (list.has(runtime) && [undefined, list.get(runtime)!.note].includes(was))) list.set(runtime, { runtime, note, display: null, available: true, code: null } as unknown as typeof kept.partners[number])
       }
       kept = { ...kept, partners: [...list.values()] }
       return structuredClone(kept)
     })
-    return { elsewhere: (without: string) => { kept = { ...kept, partners: kept.partners.filter((each) => each.runtime !== without) } }, list: () => kept.partners.map((each) => each.runtime) }
+    return { elsewhere: (without: string) => { kept = { ...kept, partners: kept.partners.filter((each) => each.runtime !== without) } }, list: () => kept.partners.map((each) => each.runtime), noted: (runtime: string, note: string) => { kept = { ...kept, partners: kept.partners.map((each) => (each.runtime === runtime ? { ...each, note } : each)) } } }
   }
   it('leaves a note alone that is being written while they are read again', async () => {
     hosted()
@@ -800,7 +812,7 @@ describe('whom a familiar may call in', () => {
     field.dispatchEvent(new Event('input', { bubbles: true }))
     field.dispatchEvent(new Event('change', { bubbles: true }))
     await settle()
-    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'claude-code', does: 'note', note: '审代码' }])
+    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'claude-code', does: 'note', note: '审代码', was: '改前端的活给它' }])
     expect(host.list()).toEqual(['builtin'])
     expect(ticks()).toEqual(['builtin'])
   })
@@ -824,7 +836,7 @@ describe('whom a familiar may call in', () => {
     go()
     await settle()
     await settle()
-    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'codex', does: 'note', note: '审代码' }])
+    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'codex', does: 'note', note: '审代码', was: '' }])
     expect(host.list()).not.toContain('codex')
     expect(ticks()).toEqual(['builtin', 'claude-code'])
   })
@@ -840,7 +852,7 @@ describe('whom a familiar may call in', () => {
     lose()
     await settle()
     await settle()
-    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'codex', does: 'note', note: '审代码' }])
+    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'codex', does: 'note', note: '审代码', was: '' }])
     expect(host.list()).toContain('codex')
     expect(document.querySelector<HTMLInputElement>('.mates li[data-kind="codex"] .mates__note input')!.value).toBe('审代码')
     expect(document.querySelector('.mates__trouble')).toBeNull()
@@ -889,6 +901,24 @@ describe('whom a familiar may call in', () => {
     await settle()
     expect(host.list()).toContain('codex')
     expect(document.querySelector<HTMLInputElement>('.mates li[data-kind="codex"] .mates__note input')!.value).toBe('审代码')
+    // The host has it, as is seen by then: nothing is left to be said.
+    expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
+  it('leaves a note that was written in another window meanwhile, and says so', async () => {
+    const host = hosted()
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    host.noted('claude-code', '写测试')
+    await note('claude-code', '审代码')
+    await settle()
+    const field = () => document.querySelector<HTMLInputElement>('.mates li[data-kind="claude-code"] .mates__note input')!.value
+    expect(field()).toBe('写测试')
+    expect(document.querySelector('.mates__trouble')!.textContent).toContain('在别的窗口改过了')
+    // Now that it was seen, it can be written over.
+    await note('claude-code', '审代码')
+    await settle()
+    expect(field()).toBe('审代码')
+    expect(document.querySelector('.mates__trouble')).toBeNull()
   })
   it('is said not to have been kept, also where something was said of it while it was on its way', async () => {
     hosted()

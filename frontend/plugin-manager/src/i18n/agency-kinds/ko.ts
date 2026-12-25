@@ -78,7 +78,7 @@ const messages: KindsMessages = {
   partners: {
     title: '도움을 청할 상대', about: '{name}: 일하는 중에 선택한 종류를 직접 부를 수 있어요',
     outside: '우리 샌드박스 밖에서 일하고, 그 회사 계정의 한도를 써요',
-    from: '선택하면 다음 일부터 적용돼요', note: '맡은 일', noteHint: '예: 코드 검토', entry: '도움을 청할 상대',
+    from: '선택하면 다음 일부터 적용돼요', note: '맡은 일', noteHint: '예: 코드 검토', noteElsewhere: '이 메모는 다른 창에서 바뀌어서 그쪽 걸 남겼어요', entry: '도움을 청할 상대',
     ours: '함께 온 종류', outsideTitle: '외부 프로그램',
   },
   runtime: {

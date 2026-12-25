@@ -78,7 +78,7 @@ const messages: KindsMessages = {
   partners: {
     title: '可以請誰幫忙', about: '勾上的這幾種，{name}辦事時可以自己叫來幫忙',
     outside: '它們不在我們的沙箱裡，用的是那一家帳號上的額度',
-    from: '勾了就算，從下一件事開始', note: '它負責什麼', noteHint: '例如：審程式碼', entry: '可以請誰幫忙',
+    from: '勾了就算，從下一件事開始', note: '它負責什麼', noteHint: '例如：審程式碼', noteElsewhere: '這句備註在別的視窗改過了，先留著那邊的', entry: '可以請誰幫忙',
     ours: '我們帶的', outsideTitle: '外部程式',
   },
   runtime: {

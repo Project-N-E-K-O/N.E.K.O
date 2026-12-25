@@ -2391,7 +2391,8 @@ def build_console_router(
         """Change some of them and leave the others: ``changes``, each a ``runtime`` and what it ``does``.
 
         ``add`` with a ``note``, ``note`` for another note of one that is
-        there still, or ``remove``.
+        there still, or ``remove``. With ``note``, ``was`` may say which one
+        it is written in place of: where that is another by now, it stays.
         """
         host = await get_host()
         try:

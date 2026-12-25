@@ -75,6 +75,8 @@ function take(mates: Partners) {
 }
 /** What the user changed here and is not kept yet. */
 const changes = new Map<string, PartnerChange>()
+/** Those that went wrong, and nobody could say whether they were made all the same. */
+let doubted: PartnerChange[] = []
 /** Those of them that are on their way to the host. */
 let sent = new Set<PartnerChange>()
 /** How many there were, kept or not: a reading that was asked for before the last one says nothing of it. */
@@ -89,9 +91,13 @@ function change(kind: string, does: PartnerChange['does'], note = '') {
   changes.set(kind, { runtime: kind, does: does === 'note' && waits?.does === 'add' && !sent.has(waits) ? 'add' : does, note: note.trim().replace(/\s+/g, ' ') })
   // What went wrong is said until the user does something more, whatever else is kept meanwhile.
   trouble.value = ''
+  doubted = []
   made += 1
   keep()
 }
+const noteIn = (mates: Partners | null, kind: string) => mates?.partners.find((each) => each.runtime === kind)?.note
+/** Nor is anything left to do where one is gone that only a note was written for. */
+const isDone = ({ runtime, does, note }: PartnerChange, mates: Partners) => noteIn(mates, runtime) === (does === 'remove' ? undefined : note) || (does === 'note' && noteIn(mates, runtime) === undefined)
 const toggle = (kind: string) => change(kind, picked.has(kind) ? 'remove' : 'add')
 /** Only what was changed here goes to the host, which changes that and nothing else. What could not be kept is taken back, so that no tick stands for nothing. */
 function keep() {
@@ -99,19 +105,24 @@ function keep() {
     if (!changes.size) return
     const mine = new Map(changes)
     sent = new Set(mine.values())
+    // A note takes the place of the one the host last had, and of no other that was written elsewhere since.
+    const asked = [...mine.values()].map((one) => { const was = one.does === 'note' ? noteIn(last, one.runtime) : undefined; return was === undefined ? one : { ...one, was } })
     const forget = () => { for (const [kind, one] of mine) if (changes.get(kind) === one) changes.delete(kind) }
     try {
-      last = await changePartners(props.session, [...mine.values()])
+      const now = last = await changePartners(props.session, asked)
       forget()
+      if (asked.some(({ runtime, does, note }) => does === 'note' && ![undefined, note].includes(noteIn(now, runtime)))) trouble.value = t('kinds.partners.noteElsewhere')
+      // Made all the same, as is seen now, or something was said of it since that the host has: nothing went wrong after all.
+      else if (doubted.length && doubted.every((one) => isDone(one, now) || (one.does !== 'remove' && mine.has(one.runtime) && noteIn(now, one.runtime) !== undefined))) trouble.value = ''
+      doubted = []
     } catch (error) {
       forget()
       const now = await readPartners(props.session).catch(() => null)
-      const noteOf = (kind: string) => now?.partners.find((each) => each.runtime === kind)?.note
-      // It may be done, and only the answer was lost: then nothing went wrong. Nor where one is gone that only a note was written for.
-      const isDone = ({ runtime, does, note }: PartnerChange) => noteOf(runtime) === (does === 'remove' ? undefined : note) || (does === 'note' && noteOf(runtime) === undefined)
-      if (!now || ![...mine.values()].every(isDone)) failed(error)
+      // It may be done, and only the answer was lost: then nothing went wrong.
+      if (!now || !asked.every((one) => isDone(one, now))) failed(error)
+      doubted = now ? [] : asked
       // What was said meanwhile of one that was not added is of nobody.
-      if (now) for (const [kind, one] of mine) if (one.does === 'add' && changes.get(kind)?.does === 'note' && noteOf(kind) === undefined) changes.delete(kind)
+      if (now) for (const [kind, one] of mine) if (one.does === 'add' && changes.get(kind)?.does === 'note' && noteIn(now, kind) === undefined) changes.delete(kind)
       // Where not even that can be read: as it was when the host last said.
       last = now ?? last
     }
@@ -130,6 +141,7 @@ async function read() {
     const [kinds, mates] = await Promise.all([listKinds(), readPartners(props.session)])
     if (stale()) return
     trouble.value = ''
+    doubted = []
     take(mates)
     // One that was ticked and has gone since stays in sight: it can only be unticked where it is seen.
     rows.value = kinds.runtimes.filter((each) => isHere(stateOf(each)) || picked.has(each.name))

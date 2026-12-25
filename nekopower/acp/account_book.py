@@ -101,7 +101,7 @@ _GONE = ".gone"
 # And while its account is being removed: put back or given over to be removed, by what becomes of the record.
 _LEAVING = ".leaving"
 # Where what was put aside of its sessions goes then (``sharing.py``), beside the directories of the others. Nobody removes that.
-_STAYED = "before-sharing"
+STAYED = "before-sharing"
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,7 +290,7 @@ def _carry_off(directory: Path) -> Stayed:
     Where it cannot even be looked for, there may be some.
     """
     account = _REGISTERED_ID.match(directory.name)
-    place = directory.parent / _STAYED / (account.group() if account else directory.name)
+    place = directory.parent / STAYED / (account.group() if account else directory.name)
     try:
         moved, left = sharing.carry_off(directory, place)
     except OSError as exc:

@@ -78,7 +78,7 @@ const messages = {
   partners: {
     title: '可以请谁帮忙', about: '勾上的这几种，{name}办事时可以自己叫来帮忙',
     outside: '它们不在我们的沙箱里，用的是那一家账号上的额度',
-    from: '勾了就算，从下一件事开始', note: '它负责什么', noteHint: '比如：审代码', entry: '可以请谁帮忙',
+    from: '勾了就算，从下一件事开始', note: '它负责什么', noteHint: '比如：审代码', noteElsewhere: '这句备注在别的窗口改过了，先留着那边的', entry: '可以请谁帮忙',
     ours: '我们带的', outsideTitle: '外部程序',
   },
   /** The page of the kinds in the console: which one new work goes to first, and what there is. */

@@ -752,6 +752,10 @@ async def test_a_change_of_some_partners_leaves_the_others_as_they_are_by_then(a
     assert await change({"runtime": "builtin", "does": "add"}) == [("other", "front end"), ("builtin", "")]
     assert await change({"runtime": "other", "does": "remove"}) == [("builtin", "")]
     assert await change({"runtime": "builtin", "does": "note", "note": "tidy"}) == [("builtin", "tidy")]
+    # Nor does one take the place of another that was written elsewhere meanwhile: it says which one it was written over.
+    assert await change({"runtime": "builtin", "does": "note", "note": "late", "was": ""}) == [("builtin", "tidy")]
+    assert await change({"runtime": "builtin", "does": "note", "note": "tidy up", "was": "tidy"}) == [("builtin", "tidy up")]
+    assert await change({"runtime": "builtin", "does": "note", "note": "tidy", "was": "tidy up"}) == [("builtin", "tidy")]
     # A note is no leave to ask one in that was taken away.
     assert await change({"runtime": "other", "does": "note", "note": "front end"}) == [("builtin", "tidy")]
     assert await change({"runtime": "other", "does": "remove"}, {"runtime": "builtin", "does": "remove"}) == []
@@ -760,7 +764,7 @@ async def test_a_change_of_some_partners_leaves_the_others_as_they_are_by_then(a
     await at.host.ledger.update_session(mine, partners='[{"runtime":"long-gone"}]')
     assert await change({"runtime": "other", "does": "add"}) == [("long-gone", ""), ("other", "")]
     assert await change({"runtime": "long-gone", "does": "remove"}) == [("other", "")]
-    for wrong in ({"runtime": "nowhere", "does": "add"}, {"runtime": "other", "does": "ask"}, {"does": "remove"}, {"runtime": "other", "does": "note", "note": "x" * 121}):
+    for wrong in ({"runtime": "nowhere", "does": "add"}, {"runtime": "other", "does": "ask"}, {"does": "remove"}, {"runtime": "other", "does": "note", "note": "x" * 121}, {"runtime": "other", "does": "note", "note": "x", "was": 1}):
         assert (await change(wrong, status=400))["code"] in ("partner_unknown", "bad_text")
     assert (await change(status=400))["field"] == "changes"
     assert (await at.json("PATCH", "/familiars/nobody/partners", 404, json={"changes": [{"runtime": "other", "does": "add"}]}))["code"] == "no_session"
