@@ -471,6 +471,72 @@ describe('the frame loop', () => {
     expect(cat('a')).toMatchObject({ body: false, attached: true })
   })
 
+  /** The gate opens below where a stands, clear of it; held, a hangs a third of its size below the hand, and that is in the mouth. */
+  function above() {
+    const made = gated()
+    const { host, cat } = made
+    const drop = cat('a').size * 0.35, at = [cat('a').x, cat('a').y] as const
+    const here = { x: at[0], y: at[1] + drop * 1.9, rx: 60, ry: drop }
+    host.gateMouth = () => ({ ...here })
+    return { ...made, at, here }
+  }
+
+  it('does not take one for hanging in its mouth by being picked up above it, before it was taken out and came back', () => {
+    const { said, pick, at, here } = above()
+    pick('a', at)
+    pointer('pointermove', at[0] + 6, at[1] + 3)
+    run(2)
+    expect(said.near).toEqual(['near'])
+    // The same one, taken out of the mouth and brought back to where that began.
+    pointer('pointermove', at[0] + here.rx * 1.5, at[1])
+    pointer('pointermove', at[0] + 6, at[1] + 3)
+    expect(said.near.at(-1)).toBe('in')
+    pointer('pointercancel', at[0] + 6, at[1] + 3)
+    run(300)
+    // Let go after no more than a nudge: nobody is asked anything.
+    pick('a', at)
+    pointer('pointermove', at[0] + 6, at[1] + 3)
+    pointer('pointerup', at[0] + 6, at[1] + 3)
+    run(60)
+    expect(said.parted).toEqual([])
+  })
+
+  it('takes one that stands above it and is taken straight down into it', () => {
+    const { said, pick, at, here } = above()
+    const middle = [at[0], at[1] + here.ry * 0.9] as const
+    pick('a', at)
+    for (const share of [0.3, 0.6, 1]) pointer('pointermove', at[0], at[1] + (middle[1] - at[1]) * share)
+    expect(said.near).toEqual(['near', 'in'])
+    pointer('pointerup', ...middle)
+    run(60)
+    expect(said.parted).toEqual(['a'])
+  })
+
+  it('does not take one that stands in its mouth for hanging below it when picked up', () => {
+    const { host, said, pick, cat } = gated()
+    const drop = cat('a').size * 0.35, at = [cat('a').x, cat('a').y] as const
+    host.gateMouth = () => ({ x: at[0], y: at[1], rx: 60, ry: drop / 1.5 })
+    pick('a', at)
+    // A quick first move up: its body is where it stood.
+    pointer('pointermove', at[0], at[1] - drop)
+    expect(said.near).toEqual(['near'])
+    pointer('pointercancel', at[0], at[1] - drop)
+  })
+
+  it('does not take one that hangs just below its mouth when picked up for a nudge back up, but does once it was taken away', () => {
+    const { host, said, pick, cat } = gated()
+    const drop = cat('a').size * 0.35, ry = drop / 1.25, at = [cat('a').x, cat('a').y] as const
+    host.gateMouth = () => ({ x: at[0], y: at[1], rx: 60, ry })
+    pick('a', at)
+    pointer('pointermove', at[0], at[1] + 6)
+    pointer('pointermove', at[0], at[1] - ry * 0.3)
+    expect(said.near).toEqual(['near'])
+    pointer('pointermove', at[0], at[1] + ry * 0.6)
+    pointer('pointermove', at[0], at[1] - ry * 0.3)
+    expect(said.near).toEqual(['near', 'in'])
+    pointer('pointercancel', at[0], at[1] - ry * 0.3)
+  })
+
   it('takes one that is flung into the mouth with the very first move', () => {
     const { said, handFor, pick } = gated()
     pick('a', [300, 200])

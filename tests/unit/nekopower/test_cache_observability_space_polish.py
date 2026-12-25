@@ -61,6 +61,7 @@ from nekopower.runtime.loop.messages import (
 from nekopower.runtime.precompact import PrecompactSidecar, read_precompact, write_precompact
 from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.fakes import ScriptedLLM, allow_all, call, finish, make_spec, open_session, say
+from tests.unit.nekopower.host_fakes import was_sent
 from utils import token_tracker as tt
 from utils.llm_client.messages import LLMStreamChunk
 from utils.token_tracker import (
@@ -2002,7 +2003,7 @@ async def test_terminal_fallback_error_attributes_to_fallback_model_not_primary(
             model=("https://api.example/v1", "claude-sonnet-4"),
             fallback_model="gpt-5-mini",
         )
-        sess.sent = 1
+        was_sent(sess, 1)
         mgr._sessions["c-fb"] = sess
         mgr._looked = AsyncMock(return_value=_dummy_commission("c-fb"))  # type: ignore[method-assign]
         mgr._end = AsyncMock(return_value=True)  # type: ignore[method-assign]

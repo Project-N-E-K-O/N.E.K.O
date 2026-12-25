@@ -40,6 +40,8 @@ from tests.unit.nekopower.host_fakes import (
     fake_model,
     make_host,
     scripted_runtime,
+    to_be_said,
+    untold,
     wait_status,
     wait_until,
 )
@@ -953,8 +955,6 @@ async def test_an_answer_that_takes_its_asker_up_again_is_handed_over_as_no_word
     deny = revoke is not None
     # The asker's session was closed while it waited (an idle runtime closes idle sessions):
     # the answer takes it up again, and opens its next turn as no word of the user's either.
-    from nekopower.host.task_agents import _Unsaid
-
     scripts = {PHOTOS: _photos()}
     host = _host(hosts, tmp_path, scripts)
     photos = await _at_rest(host, scripts)
@@ -968,7 +968,7 @@ async def test_an_answer_that_takes_its_asker_up_again_is_handed_over_as_no_word
         return await prompt(session_id, text, **options)
 
     runtime.prompt = noting
-    answer = _Unsaid('[answer from "build": completed] It is under dist/.', photos.id)
+    answer = '[answer from "build": completed] It is under dist/.'
     if revoke == "while_starting":
         # The answer is already queued when the receiving runtime starts.
         start = runtime.start
@@ -989,7 +989,8 @@ async def test_an_answer_that_takes_its_asker_up_again_is_handed_over_as_no_word
             return decision
 
         host.permissions.check = revoke_after_loan
-    assert await host.task_agents._wake_working(photos.id, answer, reason="an answer takes it up again") is True
+    await to_be_said(host, photos.id, answer, kind="asked")
+    assert await host.task_agents._say(photos.id, reason="an answer takes it up again") is True
     await wait_until(lambda: handed, what="it being taken up again")
     [(text, human)] = handed
     assert (answer in text) is not deny
@@ -1004,8 +1005,6 @@ async def test_an_answer_that_takes_its_asker_up_again_is_handed_over_as_no_word
 
 @pytest.mark.parametrize("changes", [1, 2])
 async def test_opening_answer_rechecks_the_run_after_peer_input(hosts, tmp_path, monkeypatch, changes):
-    from nekopower.host.task_agents import _Unsaid
-
     scripts = {PHOTOS: _photos()}
     host = _host(hosts, tmp_path, scripts)
     photos = await _at_rest(host, scripts)
@@ -1039,8 +1038,9 @@ async def test_opening_answer_rechecks_the_run_after_peer_input(hosts, tmp_path,
     monkeypatch.setattr(host.permissions, "check", mark_answer_loan)
     monkeypatch.setattr(host.ledger, "get", get_after_peer_input)
     monkeypatch.setattr(runtime, "prompt", capture_prompt)
-    answer = _Unsaid("the private answer", photos.id)
-    assert await host.task_agents._wake_working(photos.id, answer, reason="answer delivered")
+    answer = "the private answer"
+    await to_be_said(host, photos.id, answer, kind="asked")
+    assert await host.task_agents._say(photos.id, reason="answer delivered")
     await wait_until(lambda: delivered, what="the opening prompt")
     assert changed == changes
     [text] = delivered
@@ -1093,8 +1093,9 @@ async def test_delayed_answer_follows_its_still_working_commission(hosts, tmp_pa
         proceed.set()
         await asyncio.wait_for(sending, 5)
         if change == "closing":
-            assert asker.id in host.task_agents._queue
-            assert "answer fixture" in host.task_agents._resume[asker.id]
+            # It waits until that session is gone, and takes the asker up again then.
+            [waits] = untold(host, asker.id)
+            assert "answer fixture" in waits and not told
             await session.runtime.close(session.session_id)
 
             async def received():
@@ -1147,11 +1148,9 @@ async def test_explicit_runtime_refusal_settles_the_answer_and_retries_once(host
         await wait_until(lambda: len(sent) == 2, what="one redelivery of the refused answer")
         assert sent[0][1] == sent[1][1] and "example answer" in sent[1][1]
         if second_refusal:
-            def unexpected_retry(*args):
-                pytest.fail("a second refusal scheduled a third delivery")
-
-            monkeypatch.setattr(manager, "_wake_closed_parent", unexpected_retry)
             await manager._handle({**error, "serial": sent[1][0]})
+            # A second refusal has it sent there no third time.
+            await manager.settle()
         else:
             await manager._handle({"type": "taken", "session_id": asker.session_id, "inputs": session.sent})
         await asyncio.gather(*manager._control_settlements)

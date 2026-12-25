@@ -124,7 +124,7 @@ async def _has_type(host: Any, commission_id: str, kind: str) -> bool:
 def _news_sent(host: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Note every text the host sends that tells a session what copies of it did, as it is sent."""
     manager = host.task_agents
-    send = manager._send_text
+    send = manager._send
     head = brain_texts.TASK_AGENT_FORKED_WORK.split("{items}")[0]
     sent: list[str] = []
 
@@ -133,7 +133,7 @@ def _news_sent(host: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
             sent.append(str(text))
         return await send(runtime, session, command, text, **kwargs)
 
-    monkeypatch.setattr(manager, "_send_text", noting)
+    monkeypatch.setattr(manager, "_send", noting)
     return sent
 
 
@@ -2152,15 +2152,12 @@ async def test_what_copies_did_is_kept_where_the_ledger_cannot_be_read_and_told_
 
 
 def test_a_text_withdrawn_lets_what_copies_did_it_told_of_go_and_the_later_ones_move_up():
-    from nekopower.host.task_agents import _Session, _withdraw
+    from nekopower.host.task_agents import _Session
+    from nekopower.host.task_agents.untold import Given, turned_away
 
-    session = _Session(commission_id="c")
-    session.sent = 3
-    session.numbered = {10: 1, 11: 2, 12: 3}
-    session.copies_told = {2: ["a"], 3: ["b"]}
-    _withdraw(session, 11)
-    assert session.copies_dropped == ["a"]
-    assert session.copies_told == {2: ["b"]}
+    session = _Session(commission_id="c", given=[Given(10), Given(11, copies=["a"]), Given(12, copies=["b"])])
+    assert turned_away(session, 11).copies == ["a"]
+    assert [given.copies for given in session.given] == [[], ["b"]]
 
 
 async def test_what_the_user_answered_in_the_copy_goes_with_one_stuck_there_to_the_session_itself(hosts, tmp_path):
@@ -2188,8 +2185,8 @@ async def test_what_the_user_answered_in_the_copy_goes_with_one_stuck_there_to_t
     assert done.session_id == first.session_id
     said = "\n".join(_said(scripts[FILES].requests[2]))
     head = brain_texts.TASK_AGENT_TAKEN_UP_FROM_COPY.split("{session}")[0]
-    # With what takes it up: what came of it there, then what the user answered there.
-    assert said.index("look under data/") < said.index(head) < said.index("only the tax columns")
+    # What came of it there, what the user answered there, and then what takes it up.
+    assert said.index(head) < said.index("only the tax columns") < said.index("look under data/")
 
 
 @pytest.mark.parametrize("when", ["judged", "copied", "recorded", "recorded_unnoted"])
@@ -2273,7 +2270,7 @@ async def test_what_copies_did_is_told_again_where_steering_it_in_fails(hosts, t
     }
     host = _host(hosts, tmp_path, scripts)
     manager = host.task_agents
-    send = manager._send_text
+    send = manager._send
     failed: list[bool] = []
 
     async def failing_once(runtime: Any, session: Any, command: str, text: str, **kwargs: Any) -> Any:
@@ -2282,7 +2279,7 @@ async def test_what_copies_did_is_told_again_where_steering_it_in_fails(hosts, t
             raise RuntimeError("the runtime is gone")
         return await send(runtime, session, command, text, **kwargs)
 
-    monkeypatch.setattr(manager, "_send_text", failing_once)
+    monkeypatch.setattr(manager, "_send", failing_once)
     first = await _export_at_work(host, scripts)
     done = await wait_status(host, (await _dispatch(host, FILES)).id, "done")
     await wait_until(lambda: failed, what="the failed steer")
@@ -2309,30 +2306,27 @@ async def test_whether_it_is_a_side_question_is_not_asked_of_one_that_would_not_
 
 
 def test_a_text_withdrawn_lets_what_was_handed_back_it_told_of_go_too():
-    from nekopower.host.task_agents import _Session, _withdraw
+    from nekopower.host.task_agents import _Session
+    from nekopower.host.task_agents.untold import Given, turned_away
 
-    session = _Session(commission_id="c")
-    session.sent = 2
-    session.numbered = {10: 1, 11: 2}
-    session.handed_told = {1: [("h", "copy-1")], 2: [("k", "copy-2")]}
-    _withdraw(session, 10)
-    assert session.handed_dropped == [("h", "copy-1")]
-    assert session.handed_told == {1: [("k", "copy-2")]}
+    session = _Session(commission_id="c", given=[Given(10, handed_back=[("h", "copy-1")]), Given(11, handed_back=[("k", "copy-2")])])
+    assert turned_away(session, 10).handed_back == [("h", "copy-1")]
+    assert [given.handed_back for given in session.given] == [[("k", "copy-2")]]
 
 
 async def test_what_was_handed_back_told_of_in_a_text_the_session_did_not_take_is_told_again(hosts, tmp_path):
     from nekopower.host.task_agents import _Session
+    from nekopower.host.task_agents.untold import Given
 
     host = _host(hosts, tmp_path, {})
     manager = host.task_agents
     session = _Session(commission_id="c", session_id="main")
-    session.copies_dropped = ["done-1"]
-    session.handed_dropped = [("handed-1", "copy-1")]
+    given = Given(1, copies=["done-1"], handed_back=[("handed-1", "copy-1")])
     manager._copies_on_the_way.add("done-1")
-    manager._copies_dropped(session)
+    manager._copies_dropped(session, given)
     assert manager._handed_back_news["main"] == [("handed-1", "copy-1")]
     assert "done-1" not in manager._copies_on_the_way
-    assert session.copies_dropped == [] and session.handed_dropped == []
+    assert given.copies == [] and given.handed_back == []
 
 
 async def test_what_was_said_to_a_taking_up_that_was_called_off_is_not_told_as_said_in_the_copy(hosts, tmp_path):

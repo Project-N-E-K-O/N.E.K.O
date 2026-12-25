@@ -25,15 +25,16 @@ import contextlib
 import logging
 import re
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from nekopower.host import call_audit
-from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Ledger
+from nekopower.host.ledger import ACTIVE_STATUSES, HOST_SHUT_DOWN_REASON, Commission, Ledger
 from nekopower.host.paths import ACP_SESSION_NAME, DSH_SESSION_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS
 from nekopower.runtime_drivers import BUILTIN_CAPABILITIES, legacy_transcript_reason, recorded_capabilities
+from .untold import Given
 
 if TYPE_CHECKING:
     from nekopower.host.task_agents.manager import TaskAgentManager
@@ -85,7 +86,7 @@ _REACHED = "nekopower/reached"
 # What is to be done at that point, by whoever handles the events.
 _THEN = "nekopower/then"
 _CAUGHT_UP_SECONDS = 10.0
-_SHUT_DOWN_REASON = "the host was shut down"
+_SHUT_DOWN_REASON = HOST_SHUT_DOWN_REASON
 # She reads them when she asks how the commission went: they name no period,
 # price or plan (``TASK_AGENT_FAILED_WHY``). The first is before a task agent
 # was ever at work on the commission, the second once one was (in this run,
@@ -348,9 +349,8 @@ class _Session:
     session_id: str = ""
     pr_repository: str = ""
     pr_permit: Callable[[], bool] | None = None
-    # The automatic PR repair and the input number awaiting runtime acknowledgement.
+    # The automatic PR repair whose first message this start sends (``Given.repairs``).
     pr_repair: _PRRepairStart | None = None
-    pr_repair_input: int | None = None
     # The message that opens the commission was sent to the session, and no
     # event has yet shown that the session took it.
     opening_sent: bool = False
@@ -366,9 +366,8 @@ class _Session:
     # tells the task agent that its preset was changed and no event has yet
     # shown that the session took it: on record as what it was started
     # under once one does (``_note_started_as``). None otherwise.
+    # Which of the texts sent to it tells it so: ``Given.tells_preset``.
     started_as: str | None = None
-    # Which of the texts sent to the session tells it so, by its number.
-    started_as_with: int = 0
     # The model this start sends the session to (its ``model_ident``), where its row kept
     # that its task agent last ran on another (``Session.model_was``) and no event has yet
     # shown a run of this start at work: on record as where it ran once one does
@@ -400,8 +399,6 @@ class _Session:
     output_pending: dict[str, int] = field(default_factory=dict)
     # Locally allocated audit references for native todo/goal events of this run.
     control_calls: dict[str, tuple[call_audit.Call, str]] = field(default_factory=dict)
-    # Input number -> pending audit and (for a stand-alone steer) its original envelope.
-    answer_receipts: dict[int, tuple[call_audit.Call, _Unsaid | None]] = field(default_factory=dict)
     # Set while a host callback waits for the user's answer.
     question: asyncio.Future[dict[str, Any]] | None = None
     # Done the moment the answer to that question is in, before whoever
@@ -412,18 +409,20 @@ class _Session:
     # ledger has of it), asked through a tool call or by a report: an
     # answer that was read against another one is not this one's.
     question_id: str = ""
+    # What a host callback asks while it waits for the answer (``question``), as the ledger has it.
+    asks: dict[str, Any] = field(default_factory=dict)
+    # The user's answer to that, from when the tool is given it until ``_ask`` knows by which call.
+    answered: Any = None
+    # The user's answers on their way back to the tool that asked, each by the number of its call: known to have
+    # got there by the end of that call, and by nothing else (``untold.what_became_of``).
+    handed: list[tuple[str, Any]] = field(default_factory=list)
     ask_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # True after a ``waiting`` report: the answer becomes the session's next work.
     awaiting_prompt: bool = False
-    # Whether the run that made that report has ended, and an answer that
-    # arrived before it did.
+    # Whether the run that made that report has ended: an answer that comes before it has waits for that.
     run_ended: bool = False
-    held_answer: str | None = None
-    # An answer sent as the session's next work that no event has yet shown
-    # it took. Should the session close first, it is taken up again with it.
-    untaken_answer: str | None = None
     # Set once the session has been given its first work. Until then, what is
-    # passed on to it waits in the notes, which go to it right after that work.
+    # passed on to it waits, and goes to it right after that work (``_say``).
     ready: bool = False
     closing: bool = False
     # A runtime was asked to open its session and took the request: from
@@ -448,42 +447,20 @@ class _Session:
     # Model requests already counted against the quota before they were
     # sent; that many usage reports are not counted again.
     prepaid_requests: int = 0
-    # Set when the session is closed before its work was given: what was
-    # passed on for that work is kept when the session is released.
-    keep_notes: bool = False
     # How often everything had been stopped when this place was taken
     # (``TaskAgentManager.forget_failed_starts``): a start of it that fails
     # after another stop is not noted as one that failed in its session.
     stops_seen: int = 0
-    # What the first message of this start says that came from the user:
-    # what an earlier failed start kept, the sentence it was given, what was
-    # passed on before it went out. Sending is not taking: it stays until the
-    # session took it, or acts on it, and is kept for the next start when
-    # this one fails before that. (Words alone show neither: see
-    # ``EndedEvent.worked_on``.)
-    # (What is said after that message: ``to_tell``.)
-    carried: list[str] = field(default_factory=list)
-    # Texts sent to the session (prompt and steer). A finished run that had
-    # taken fewer is followed by a run that takes the rest; until that one
-    # ends, the earlier one's end is held here and decides nothing.
-    sent: int = 0
-    wind_up_notice_num: int | None = None
+    # The texts sent to the session, in the order they were (``untold.py``), but for those
+    # its runtime refused. A finished run that had taken fewer is followed by a run that
+    # takes the rest; until that one ends, the earlier one's end is held here and decides
+    # nothing.
+    given: list[Given] = field(default_factory=list)
     held_end: dict[str, Any] | None = None
-    # Every text is sent under a number of its own that is never given
-    # again (``serial`` counts them), which the runtime says with a
-    # refusal. ``numbered`` has, for those that are neither known to be
-    # taken nor refused, which of the texts sent each is: the next may be
-    # on its way before a refusal of this one is heard of, so the one
-    # refused need not be the last one sent (``_withdraw``).
+    # Counts what was sent to it, refused or not: every text goes under a number of its own.
     serial: int = 0
-    numbered: dict[int, int] = field(default_factory=dict)
-    # What was said to the session since its start's own message, and is
-    # said again with the next start where it did not get through
-    # (``_keep_unsent``): by the number of the text, with the serial it was
-    # sent under. Kept until the runtime says that it took the text.
-    to_tell: dict[int, tuple[int, str]] = field(default_factory=dict)
-    # Those of them that the runtime refused.
-    refused_to_tell: list[tuple[int, str]] = field(default_factory=list)
+    # The word to wrap up, where the task agent that started it sent it that (``_graceful_wind_up``).
+    wind_up_notice: Given | None = None
     # How runs ended that may still be said to have taken a text: which
     # run (where the runtime numbers them), which texts it left open as it
     # ended (``EndedEvent.open_inputs``), and what its senders were told
@@ -492,7 +469,7 @@ class _Session:
     # senders are told the same, and not what a later run made of the
     # commission. Kept for as long as one of those texts is neither taken
     # nor given up (``_ends_kept``), and no longer.
-    ends: list[tuple[int | None, frozenset[int], str, str]] = field(default_factory=list)
+    ends: list[tuple[int | None, frozenset[Given], str, str]] = field(default_factory=list)
     # The end of a run (the event) that is being acted on: from where it is
     # taken up until its senders are told. For where whoever handles the
     # events is stopped in between, as the host shuts down
@@ -510,25 +487,6 @@ class _Session:
     # soon: its commission waits for task agents it started, or for
     # background jobs. What is handed to it then starts a turn.
     idle: bool = False
-    # Wake requests whose text was steered into the session and that no
-    # event has yet shown it took. Should the session close first, they are
-    # put back, to be handed over again.
-    handed: dict[int, list[int]] = field(default_factory=dict)
-    # Those among them that it took and whose senders were not yet told
-    # that the turn is over, by the number of the text that brought them:
-    # what the end of a run tells of, as far as that run got, and nothing
-    # else (``_turn_over``).
-    took: dict[int, list[int]] = field(default_factory=dict)
-    # Commissions copies of this session finished that a text steered in
-    # tells of, by the number of that text: told once the session took it
-    # (``_on_taken``), and told again otherwise (``_tell_of_copies``).
-    copies_told: dict[int, list[str]] = field(default_factory=dict)
-    # Those of them in a text it was withdrawn (refused, or never sent).
-    copies_dropped: list[str] = field(default_factory=list)
-    # Likewise the commissions handed back to it that a text tells of, each
-    # with the copy that handed it back: told again where it is not taken.
-    handed_told: dict[int, list[tuple[str, str]]] = field(default_factory=dict)
-    handed_dropped: list[tuple[str, str]] = field(default_factory=list)
     # The commission as the ledger last told of it (every change of its
     # status is told), and as it was let rest since: how it stood when a
     # turn ended, for where the ledger cannot be read just then.
@@ -595,12 +553,16 @@ class _Session:
     # Set when an idle waiting_user runtime is unloaded to free its slot; the
     # ledger stays in waiting_user and cold-resumes when the user answers.
     unloaded_for_wait: bool = False
-    # Question id captured while an idle waiting_user unload is in flight, plus
-    # any answer received during the handoff before ``closed`` releases the slot.
+    # Question id captured while an idle waiting_user unload is in flight: an answer to it is
+    # put on record, and takes the commission up once ``closed`` releases the slot.
     unloaded_question_id: str = ""
-    unloaded_answer: tuple[str, str | None, dict[str, list[str]] | None, bool] | None = None
     # Number of waking background jobs/monitors last reported by the runtime.
     waking_jobs: int = 0
+
+    @property
+    def sent(self) -> int:
+        """How many texts the session was sent, as its runtime counts them."""
+        return len(self.given)
 
 
 # How many ends of runs a session keeps at the most (``_Session.ends``):
@@ -687,12 +649,10 @@ def _ends_kept(session: _Session) -> None:
     given up): however many runs come and go meanwhile, none of which is
     kept for a text it did not name.
     """
-    session.ends = [item for item in session.ends if any(number in session.handed for number in item[1])][
-        -_ENDS_KEPT_MAX:
-    ]
+    session.ends = [item for item in session.ends if any(given.wakes for given in item[1])][-_ENDS_KEPT_MAX:]
 
 
-def _ended_as(session: _Session, event: dict[str, Any], number: int) -> tuple[str, str] | None:
+def _ended_as(session: _Session, event: dict[str, Any], given: Given) -> tuple[str, str] | None:
     """Return what the senders were told of the run that took a text which is said to be taken late; None if not kept.
 
     Which run that was, the runtime says (``run``): the text may have
@@ -703,72 +663,8 @@ def _ended_as(session: _Session, event: dict[str, Any], number: int) -> tuple[st
     if run is not None:
         ended = next((item for item in session.ends if item[0] == run), None)
     else:
-        ended = next((item for item in session.ends if number in item[1]), None)
+        ended = next((item for item in session.ends if given in item[1]), None)
     return (ended[2], ended[3]) if ended is not None else None
-
-
-def _not_refused(session: _Session, upto: int) -> None:
-    """Forget the numbers the texts up to one were sent under: taken, they are not refused any more."""
-    for key in [key for key, value in session.numbered.items() if value <= upto]:
-        del session.numbered[key]
-
-
-def _withdraw(session: _Session, serial: Any) -> list[int]:
-    """Take a text the session did not get out of the count of those sent; returns the wake requests it brought.
-
-    By the number it was sent under (``_Session.numbered``), and with no
-    such number the last one sent, which is what a runtime that names
-    none means. The texts sent after it move up by one: the runtime
-    numbers what it takes, and this one it never took, so what it calls
-    the n-th from here on is what was sent as the n+1-th. A number that
-    is not known (the text was taken, or withdrawn before) withdraws
-    nothing.
-    """
-    if _number(serial) is not None:
-        number = session.numbered.pop(serial, None)
-        if number is None:
-            return []
-    else:
-        number = session.sent
-        for key in [key for key, value in session.numbered.items() if value == number]:
-            del session.numbered[key]
-    wakes = session.handed.pop(number, None) or []
-    said = session.to_tell.pop(number, None)
-    if said is not None:
-        session.refused_to_tell.append(said)
-    if session.started_as is not None and number == session.started_as_with:
-        # The text that tells it of a change of its preset is the one it did not get: it is
-        # not taken to know of it by whatever is taken under that number next, and is told
-        # with its next start.
-        session.started_as = None
-    if session.pr_repair_input is not None:
-        if session.pr_repair_input == number:
-            session.pr_repair_input = None
-        elif session.pr_repair_input > number:
-            session.pr_repair_input -= 1
-    told = session.copies_told.pop(number, None)
-    if told:
-        session.copies_dropped.extend(told)
-    handed = session.handed_told.pop(number, None)
-    if handed:
-        session.handed_dropped.extend(handed)
-    for pending in (
-        session.handed, session.answer_receipts, session.copies_told, session.handed_told, session.to_tell,
-    ):
-        for later in sorted(key for key in pending if key > number):
-            pending[later - 1] = pending.pop(later)
-    for key, value in session.numbered.items():
-        if value > number:
-            session.numbered[key] = value - 1
-    if session.wind_up_notice_num is not None:
-        if session.wind_up_notice_num == number:
-            # Sentinel: the steered wind-up notice itself was refused/withdrawn
-            # and must be re-delivered before consuming wind-up budget.
-            session.wind_up_notice_num = -1
-        elif session.wind_up_notice_num > number:
-            session.wind_up_notice_num -= 1
-    session.sent -= 1
-    return wakes
 
 
 def _numbers(event: dict[str, Any], name: str) -> list[int]:
@@ -780,108 +676,6 @@ def _numbers(event: dict[str, Any], name: str) -> list[int]:
 def _reached(event: dict[str, Any]) -> int | None:
     """Return the last of the texts the end of a run says went to the agent and may be in its conversation; None for none."""
     return max([*_numbers(event, "open_inputs"), *_numbers(event, "worked_on")], default=None)
-
-
-def _not_sent(session: _Session, serial: int) -> None:
-    """Withdraw a text that could not be sent, and leave it to whoever was sending it: it is not kept here as well."""
-    _withdraw(session, serial)
-    session.refused_to_tell = [said for said in session.refused_to_tell if said[0] != serial]
-
-
-def _said_instead(session: _Session, serial: int) -> None:
-    """Keep nothing of what the user said before a redirect (sent under ``serial``) to be told again.
-
-    What the session did not take of it went with the turn that was stopped:
-    the redirect was said instead. What nobody said stays. Called once the
-    session took the redirect: one that is refused stops nothing, and that
-    is told by an event, not by the call that sends it.
-    """
-
-    def stays(said: tuple[int, str]) -> bool:
-        return said[0] >= serial or isinstance(said[1], (_Unsaid, _Found, _NonHumanNote))
-
-    session.to_tell = {number: said for number, said in session.to_tell.items() if stays(said)}
-    session.refused_to_tell = [said for said in session.refused_to_tell if stays(said)]
-
-
-def _refused_answer(session: _Session, event: dict[str, Any]):
-    if not session.answer_receipts or event.get("command") not in ("prompt", "steer", "follow_up"):
-        return None
-    serial = _number(event.get("serial"))
-    number = session.numbered.get(serial) if serial is not None else session.sent
-    return session.answer_receipts.pop(number, None)
-
-
-def _refusal(session: _Session, event: dict[str, Any]) -> list[int]:
-    """Take the text a refusal is about out of the count of those sent; returns the wake requests it brought.
-
-    Refused, the session never took it. What it was to hand over is not
-    left under its number, which the next text gets (and whose being
-    taken would then count for this one). Which text it was, the runtime
-    says (``serial``): the next one may have been sent before this was
-    heard of, and is not the one that was refused. A refusal of anything
-    but a text, or with none sent, takes nothing out.
-    """
-    if event.get("command") in ("prompt", "steer", "follow_up", "redirect") and session.sent > 0:
-        return _withdraw(session, event.get("serial"))
-    return []
-
-
-class _Handed(str):
-    """A text that brings what wake requests were to hand over; ``wakes`` are their ids.
-
-    It goes the way every text for a commission goes (sent at once, kept
-    for when the commission is started, carried over a start that failed),
-    and where it is sent at last, the session is noted to have these
-    requests on their way (``_send_text``).
-    """
-
-    wakes: tuple[int, ...]
-
-    def __new__(cls, text: str, wakes: Iterable[int]) -> "_Handed":
-        made = super().__new__(cls, text)
-        made.wakes = tuple(wakes)
-        return made
-
-
-class _Redirect(str):
-    """What the user said to a session to have it leave what it is at (``redirect``), as it is kept to be told again."""
-
-
-class _Unsaid(str):
-    """A text nobody said: what a model wrote, which the host hands on (the answer of a copy of another session).
-
-    It goes the way every text for a commission goes, as a ``_Handed``
-    does, and wherever it is sent at last it is sent as no word of the
-    user's (``_send_text``): it carries nobody's permissions, and the run
-    it starts is not one the user spoke in.
-    """
-
-    def __new__(cls, text: str, recipient: str) -> "_Unsaid":
-        answer = super().__new__(cls, text)
-        answer.recipient = recipient
-        answer.retried = False
-        answer.from_dialogue = False
-        return answer
-
-
-class _Found(str):
-    """What a copy of a project's session wrote down for a commission it hands back (``_handed_back``).
-
-    A model wrote it, in that commission's own work: it is sent as no word
-    of the user's and is not read for what the user wants of the devices.
-    It is no answer from another session (``_Unsaid``): it goes the way any
-    text of the commission goes.
-    """
-
-
-class _NonHumanNote(str):
-    """A text sent to a session that did not come from a human user (child result, peer message, or system notice).
-
-    Preserves ``human=False`` provenance across queues, ``_resume``,
-    ``_said_while_handed``, and carried-over starts so automated inputs are
-    never misattributed as human speech after cold restarts.
-    """
 
 
 def preset_change_note(was: str, now: str, template: Any, *, in_dsh: bool) -> str:
@@ -951,23 +745,6 @@ def preset_keeps_off_in_dsh(preset: str, template: Any) -> str:
     if not kept_off:
         return ""
     return presets.PRESET_IN_DSH_KEEPS_OFF.format(what=" or ".join(kept_off), now=model_name(preset))
-
-
-def _shows_work_taken(event: dict[str, Any], sent: int) -> bool:
-    """Whether a session event shows the session took everything sent to it.
-
-    A refusal does not, nor does the session closing. The end of a run that
-    took fewer texts than were sent is an earlier run's end.
-    """
-    kind = event.get("type")
-    if kind == "error":
-        return False
-    if kind == "ended":
-        if event.get("reason") == "closed":
-            return False
-        inputs = event.get("inputs")
-        return not isinstance(inputs, int) or inputs >= sent
-    return True
 
 
 def _may_be_a_record(path: str) -> bool:

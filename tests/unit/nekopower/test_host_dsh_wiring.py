@@ -36,7 +36,7 @@ import pytest
 from nekopower.dsh import DshUnavailable
 from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
-from nekopower.host.task_agents import _Handed, _Unsaid, _begun_in, _has_transcript
+from nekopower.host.task_agents import _begun_in, _has_transcript
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
@@ -291,8 +291,8 @@ async def test_dispatch_only_mounts_devices_on_a_supported_related_route(
     ("Summarize the report.", "Open the browser.", {"browser_click"}, True, True),
     ("Take a desktop screenshot.", "Open the browser.", {"computer", "browser_click"}, True, False),
     ("Open the browser.", "Take a desktop screenshot.", {"computer", "browser_click"}, False, False),
-    ("Summarize the report.", _Handed("Open the browser.", ()), set(), None, False),
-    ("Summarize the report.", lambda recipient: _Unsaid("Take a desktop screenshot.", recipient), set(), None, False),
+    ("Summarize the report.", ("host", "Open the browser."), set(), None, False),
+    ("Summarize the report.", ("asked", "Take a desktop screenshot."), set(), None, False),
 ])
 async def test_queued_instructions_choose_the_opening_tools_and_click_target(
     hosts, tmp_path, monkeypatch, dispatch, note, expected, focus, retry,
@@ -318,9 +318,9 @@ async def test_queued_instructions_choose_the_opening_tools_and_click_target(
     queued = await _dispatch(host, dispatch)
     await host.brain.settle()
     assert host.task_agents.queued == [queued]
-    if callable(note):
-        note = note(queued)
-    assert await host.task_agents.tell(queued, note)
+    # Said by the user, or, where it says so, passed on by the host.
+    kind, note = note if isinstance(note, tuple) else ("said", note)
+    assert await host.task_agents.tell(queued, note, kind=kind)
     if retry:
         # A fresh opening takes the same user sentence from the carried inbox.
         make_spec = host.task_agents._spec
@@ -353,7 +353,7 @@ async def test_queued_instructions_choose_the_opening_tools_and_click_target(
     ("点击登录按钮", True, {"browser_click"}), ("click login", True, {"browser_click"}),
     ("截桌面", True, {"computer"}), ("Click the Start menu", True, {"computer"}),
     ("Switch to Notepad, then click OK", True, {"computer"}),
-    (_Handed("点击登录按钮", ()), True, set()),
+    (("host", "点击登录按钮"), True, set()),
 ])
 async def test_relaunch_uses_current_device_intent_after_a_summary(
     hosts, tmp_path, monkeypatch, backend, follow_up, compacted, expected
@@ -375,7 +375,8 @@ async def test_relaunch_uses_current_device_intent_after_a_summary(
         # A previous commission may finish a summary while this one waits to open.
         summary_at = commission.created_at if compacted == "while_queued" else host.ledger._clock()
         await host.ledger.update_session(commission.session_id, compacted_at=summary_at)
-    assert await host.task_agents.tell(commission_id, follow_up)
+    kind, follow_up = follow_up if isinstance(follow_up, tuple) else ("said", follow_up)
+    assert await host.task_agents.tell(commission_id, follow_up, kind=kind)
     await wait_status(host, commission_id, "done")
     assert len(llm.overrides) == 2
     assert bool(host.fake.dsh) == (backend == RUNTIME_DSH)

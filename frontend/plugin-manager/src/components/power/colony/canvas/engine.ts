@@ -1163,17 +1163,24 @@ export class ColonyEngine {
     let dragging = false
     let near: GateNear = 'far'
     let glow = 0
-    // One picked up where the gate opens is not in it yet: it is once it was out of the mouth and came back.
+    // One picked up where the gate opens is not in it yet: it is once the hand took it some way, and it was out of the
+    // mouth by then, or stood outside to begin with (and only hangs in there by being picked up).
     let wasOut = false
+    let stoodOut = false
+    /** Where its body is with the hand there: it hangs below it. */
+    const hangs = (hand: Pt): Pt => {
+      const r = this.host.world.getBoundingClientRect()
+      return { x: hand.x - r.left, y: hand.y - r.top + this.sizeOf(rec) * 0.35 }
+    }
     /** How far a body is from the middle of the mouth, in mouths. */
     const outOf = (mouth: Mouth | null, at: Pt) => (mouth ? Math.hypot((at.x - mouth.x) / mouth.rx, (at.y - mouth.y) / mouth.ry) : Infinity)
     /** Put it under the hand, and say how near the gate its body (not the pointer) is then. */
     const carry = (ev: PointerEvent) => {
-      const r = this.host.world.getBoundingClientRect()
-      rec.drag = { x: ev.clientX - r.left, y: ev.clientY - r.top + this.sizeOf(rec) * 0.35 }
+      rec.drag = hangs({ x: ev.clientX, y: ev.clientY })
       const mouth = rec.facts.partable ? this.host.gateMouth() : null
       const away = outOf(mouth, rec.drag)
-      if (away > FEEL.GATE_OUT) wasOut = true
+      const taken = mouth ? Math.hypot((ev.clientX - start.x) / mouth.rx, (ev.clientY - start.y) / mouth.ry) : 0
+      if (taken >= FEEL.GATE_TAKEN && (stoodOut || away > FEEL.GATE_OUT)) wasOut = true
       // While somebody else goes through it is as if there were no gate: it takes nobody, and does not stir.
       const d = this.gateWasBusy ? Infinity : away
       const [gone, whole] = FEEL.GATE_BARE
@@ -1193,8 +1200,11 @@ export class ColonyEngine {
         dragging = true
         this.setTip(null)
         rec.wan = null; rec.hop = null; rec.away = null; rec.body = null; rec.hold = false
-        // Where it stood, not where the first move takes it: a quick hand may be in the mouth with that already.
-        if (rec.pos) wasOut = outOf(this.host.gateMouth(), rec.pos) > FEEL.GATE_OUT
+        // Where it stood, and where it hangs as it is picked up: not where the first move takes it, since a quick hand
+        // may be in the mouth with that already.
+        const mouth = this.host.gateMouth()
+        stoodOut = !!rec.pos && outOf(mouth, rec.pos) > FEEL.GATE_OUT
+        wasOut = stoodOut && outOf(mouth, hangs(start)) > FEEL.GATE_OUT
         // The group's gathering (for one let go a moment ago) waits while this one is held (`handling`); it
         // starts anew once this one is let go, and goes on as it was where this drag is called off.
         this.heldId = id

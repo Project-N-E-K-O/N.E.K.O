@@ -34,7 +34,7 @@ from starlette.requests import Request
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
 from config.nekopower_settings import QUESTION_HELD_WHILE_SEEN_SECONDS
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say, usage
-from tests.unit.nekopower.host_fakes import make_host, outbox, scripted_runtime, wait_status, wait_until
+from tests.unit.nekopower.host_fakes import make_host, outbox, scripted_runtime, untold, wait_status, wait_until
 from tests.unit.nekopower.test_host_dsh_wiring import Installation
 
 TOKEN = "token-of-this-launch"
@@ -855,7 +855,7 @@ async def test_a_word_that_could_not_be_put_on_record_as_taken_back_is_still_sai
         monkeypatch.setattr(host.ledger, "take_back_said", full)
         with pytest.raises(OSError):
             await host.take_back(cid, int(word["id"].rpartition(":")[2]))
-        assert host.task_agents._notes[cid] == ["the kitchen first", "and the study"]
+        assert untold(host, cid) == ["the kitchen first", "and the study"]
     finally:
         gate.set()
 
@@ -865,13 +865,14 @@ async def test_a_word_said_to_an_earlier_run_is_not_taken_back_for_the_same_word
     _sid, cid, gate = await _behind_another(client, host, llm, monkeypatch)
     try:
         # What that run was told is on record, and nothing of it waits any more.
-        await host.ledger.append_event(cid, "told", {"text": "the kitchen first"})
+        said = await host.ledger.to_tell_add(cid, "said", "the kitchen first", noted=("told", {"text": "the kitchen first"}))
+        await host.ledger.to_tell_settle({said.id: ("taken", "", None)})
         assert await host.tell(cid, "the kitchen first")
         earlier, now = [event.seq for event in await host.ledger.events(cid) if event.type == "told"]
         assert not await host.take_back(cid, earlier)
-        assert host.task_agents._notes[cid] == ["the kitchen first"]
+        assert untold(host, cid) == ["the kitchen first"]
         assert await host.take_back(cid, now)
-        assert not host.task_agents._notes.get(cid)
+        assert not untold(host, cid) and await host.ledger.to_tell_waiting(cid) == []
     finally:
         gate.set()
 
@@ -911,10 +912,10 @@ async def test_a_word_is_taken_back_as_it_is_on_record_though_who_asked_is_gone(
             monkeypatch.setattr(host.ledger, "run", plain)
             going_on.set()
         left = [] if on_record else ["the kitchen first"]
-        await wait_until(lambda: host.task_agents._notes.get(cid, []) == left, what="what is said to it still")
+        await wait_until(lambda: untold(host, cid) == left, what="what is said to it still")
         assert [entry["text"] for entry in await _briefs(client, sid)] == ["weigh them", *left]
         # That is how it stays.
-        assert host.task_agents._notes.get(cid, []) == left
+        assert untold(host, cid) == [row.text for row in await host.ledger.to_tell_waiting(cid)] == left
     finally:
         gate.set()
 

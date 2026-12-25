@@ -212,6 +212,61 @@ def test_that_it_tries_again_is_an_entry_of_its_own_between_what_came_before_and
     assert made.outlines[0]["steps"] == 0 and made.outlines[0]["kinds"] == {}
 
 
+def test_what_the_user_said_and_it_was_not_told_as_it_ended_is_marked_until_it_goes_on():
+    started = [("turn_start", {}), ("told", {"text": "make it blue"}), ("told", {"text": "keep the logo"})]
+    failed = [("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [3]}), ("ended", {"reason": "error"})]
+    goes_on = [("status", {"from": "failed", "to": "queued", "reason": "again"}), ("status", {"from": "queued", "to": "working", "reason": "taken up"})]
+
+    def said(made: Any) -> list[tuple[str, bool, int]]:
+        return [(entry["text"], entry.get("unsaid", False), entry["rev"]) for entry in _by_type(made, "brief")[1:]]
+
+    rows = _rows(*started, *failed, *goes_on)
+    stuck = normalize(_facts(), rows[:5])
+    # (As new as the row that says so: a page that looks on is told.)
+    assert said(stuck) == [("make it blue", False, rows[1].rowid), ("keep the logo", True, rows[3].rowid)]
+    assert _by_type(stuck, "turn")[0]["end"] == "failed"
+    again = normalize(_facts(), rows)
+    assert said(again) == [("make it blue", False, rows[1].rowid), ("keep the logo", False, rows[5].rowid)]
+    # What it was redirected with is shown only from the turn it begins.
+    redirected = normalize(_facts(), _rows(
+        ("turn_start", {}), ("redirected", {"text": "write a summary"}),
+        ("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [2]}), ("ended", {"reason": "error"}),
+    ))
+    assert [(text, unsaid) for text, unsaid, _rev in said(redirected)] == [("write a summary", True)]
+    # An answer is shown with what it answers, and so is that it was not told.
+    asked = [
+        ("turn_start", {}), ("status", {"from": "working", "to": "waiting_user", "reason": "asks"}),
+        ("asked", {"question_id": "q1", "kind": "report", "summary": "Which colour?"}),
+        ("status", {"from": "waiting_user", "to": "queued", "reason": "answered"}), ("answered", {"text": "blue", "resumed": True}),
+        ("status", {"from": "queued", "to": "failed", "reason": "gone", "_untold": [5]}),
+    ]
+    rows = _rows(*asked, ("status", {"from": "failed", "to": "queued", "reason": "again"}))
+    assert [(ask["answer"], ask.get("unsaid")) for ask in _by_type(normalize(_facts(), rows[:6]), "ask")] == [("blue", True)]
+    assert [(ask["answer"], ask.get("unsaid")) for ask in _by_type(normalize(_facts(), rows), "ask")] == [("blue", None)]
+    # Given to the tool that asked, which came to nothing with it: it is the answer it was, and no second thing the user said.
+    given = [
+        *asked[:3], ("tool_answered", {"text": "blue", "choice": ""}), ("status", {"from": "waiting_user", "to": "working", "reason": "answered"}),
+        ("answered", {"text": "blue", "resumed": True, "_question": "q1"}), ("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [6]}),
+    ]
+    made = normalize(_facts(), _rows(*given))
+    assert [(ask["answer"], ask.get("unsaid")) for ask in _by_type(made, "ask")] == [("blue", True)] and said(made) == []
+    # So it is where the next was asked by then, which waits on for an answer of its own.
+    late = [
+        *given[:5], ("status", {"from": "working", "to": "waiting_user", "reason": "asks"}),
+        ("asked", {"question_id": "q2", "kind": "report", "summary": "Which font?"}),
+        ("answered", {"text": "blue", "resumed": True, "_question": "q1"}),
+    ]
+    for ends, stands, state in (("failed", {"_untold": [8]}, "withdrawn"), ("working", {}, "answered")):
+        made = normalize(_facts(), _rows(*late, ("status", {"from": "waiting_user", "to": ends, "reason": "so", **stands})))
+        assert [(ask.get("answer"), ask.get("unsaid"), ask["state"]) for ask in _by_type(made, "ask")] == [
+            ("blue", True if stands else None, "answered"), (None, None, state),
+        ]
+        assert said(made) == []
+    # Done, nobody is told it any more.
+    done = normalize(_facts(), _rows(*started, ("status", {"from": "working", "to": "done", "reason": "ok", "_untold": [2, 3]}), ("ended", {"reason": "completed"})))
+    assert [unsaid for _text, unsaid, _rev in said(done)] == [True, True]
+
+
 def test_a_call_without_an_end_is_interrupted_with_its_turn_and_one_without_a_start_is_passed_over():
     rows = _rows(
         ("turn_start", {}),

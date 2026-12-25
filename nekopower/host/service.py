@@ -126,6 +126,7 @@ from nekopower.host.tree_work import PRRepairGuard
 from nekopower.host.usage_limit import UsageLimitStore
 from nekopower.host.work_limit import WorkLimitStore, view as work_limit_view
 from nekopower.host.wakes import SessionWakes
+from nekopower.runtime.reported import after, kept_of
 
 logger = logging.getLogger(__name__)
 _PR_WORKTREE_SHUTDOWN_WAIT_SECONDS = 5.0
@@ -546,6 +547,8 @@ class NekoPowerHost:
 
         if commission.delivery == "silent":
             return None
+        # What it had reported done by then, and nobody was told (``commissions.reported``).
+        before = after(kept_of(commission.reported), "")["text"]
         llm_text = _texts(HOST_RESTART_FAILED_TEXT, commission.lang or "en")
         shown = TASK_AGENT_FAILED_FALLBACK_EN["hostRestart"]
         ui_notice = {
@@ -554,10 +557,12 @@ class NekoPowerHost:
                     "key": "agent.hudNotice.taskFailed.hostRestart",
                     "fallback": shown,
                 }
-            ]
+            ],
+            **({"prefix_text": before, "joiner": "\n\n"} if before else {}),
         }
         return self.reporter.task_result_report(
             commission,
+            before=before,
             channel=CHANNEL_PLUGIN if commission.route == "plugin" else CHANNEL_TASK_AGENT,
             success=False,
             summary=llm_text,
@@ -1974,6 +1979,13 @@ class NekoPowerHost:
                 "allowed": commission.usage_allowed,
             },
             "ask": page_question(pending_question, commission.lang or "en") if pending_question is not None else None,
+            # What the user said to it and its task agent was not told, of one that is over or stuck: told as that
+            # goes on, or (done) not any more.
+            "untold": [
+                # (An answer in the user's words, and not as the task agent would be told it.)
+                {"text": ((row.more.get("raw") or {}).get("shown") or {}).get("said") or row.text, "said_at": row.created_at}
+                for row in await self.ledger.to_tell_unsaid(commission_id)
+            ],
             "has_plan": has_plan,
             "has_diff": has_diff,
             "landed_files": landed_files,

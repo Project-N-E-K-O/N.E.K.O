@@ -27,6 +27,8 @@ the shapes the agents of the catalog take (design ``02``, section 12):
   ``quota.json`` what is left. Without the variable it knows neither question.
   With ``late`` there, it answers that it does not know who is signed in, and tells it a moment later.
 * ``FAKE_ACP_STEPS``: the steps (a JSON list, as below) of a prompt that has none.
+* ``FAKE_ACP_TURNS=<file>``: a JSON list of such lists, one for each prompt that has none, taken from
+  the file as they are used; a test may write it anew as it goes. With none left, ``FAKE_ACP_STEPS``.
 * ``FAKE_ACP_ECHO_SECONDS``: how long a prompt without steps takes.
 * ``FAKE_ACP_FAIL_FIRST=1``: the first prompt without steps it is sent
   (in its home, whatever process) says a word, then fails.
@@ -286,11 +288,23 @@ def asked(session_id: str, call: dict[str, Any]) -> str:
     return "cancelled"
 
 
+def next_turn() -> list[str]:
+    """The steps of the next turn a test scripted (``FAKE_ACP_TURNS``); none where it scripted no more."""
+    if not os.environ.get("FAKE_ACP_TURNS"):
+        return []
+    with _record_lock, _alone():
+        script = Path(os.environ["FAKE_ACP_TURNS"])
+        turns = json.loads(script.read_text(encoding="utf-8")) if script.exists() else []
+        if turns:
+            script.write_text(json.dumps(turns[1:]), encoding="utf-8")
+    return turns[0] if turns else []
+
+
 def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str, Any]:
     cancel: threading.Event = session["cancel"]
     cancel.clear()
     steps = [line[1:].strip() for line in text.splitlines() if line.startswith("!")]
-    steps = steps or json.loads(os.environ.get("FAKE_ACP_STEPS") or "[]")
+    steps = steps or next_turn() or json.loads(os.environ.get("FAKE_ACP_STEPS") or "[]")
     refuses, refused = os.environ.get("FAKE_ACP_REFUSES"), HOME / "fake-refused"
     if refuses and refuses in text and not refused.exists():
         refused.touch()
@@ -482,6 +496,8 @@ def handle(message: dict[str, Any]) -> None:
     try:
         result = dispatch(method, params)
     except RpcError as exc:
+        if method == "session/prompt":
+            record("prompt-failed", session=params.get("sessionId"))
         data = {} if exc.data is None else {"data": exc.data}
         send({"jsonrpc": "2.0", "id": request_id, "error": {"code": exc.code, "message": exc.message, **data}})
         return
