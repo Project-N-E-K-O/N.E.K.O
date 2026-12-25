@@ -48,7 +48,7 @@
         v-if="parting !== undefined" class="cc-gate" :class="{ on: gateShown, 'is-near': gateNear !== 'far', 'is-over': gateNear === 'in' }"
         :style="{ '--cc-door-size': `${doorSize}px`, ...(gateLift ? { '--cc-gate-lift': `${gateLift}px` } : {}) }" data-colony-gate data-testid="colony-gate" aria-hidden="true"
       >
-        <span class="cc-gate__door"><ColonyGate v-if="gateWanted" :near="gateBusy ? 'in' : gateNear" :giving="gateGiving" :gulps="gulps" /></span>
+        <span class="cc-gate__door"><ColonyGate v-if="gateWanted" :near="gateBusy ? 'in' : gateNear" :glow="gateBusy ? 1 : gateGlow" :giving="gateGiving" :gulps="gulps" /></span>
         <!-- Where a familiar's body has to be: apart from the picture, which grows and must not move the mark. -->
         <i ref="mouth" class="cc-gate__mouth" data-gate-mouth />
         <span class="cc-gate__word">{{ t('power.colony.gate') }}</span>
@@ -458,6 +458,7 @@ const heldId = ref<string | null>(null)
 const lean = ref(0)
 const mouth = ref<HTMLElement | null>(null)
 const gateNear = ref<GateNear>('far')
+const gateGlow = ref(0)
 // Somebody goes into the gate, is in it, or comes out of it.
 const gateBusy = ref(false)
 /** The one on its way in or out, or inside: what hangs on it is not shown meanwhile. Inside, it is not shown either. */
@@ -522,7 +523,10 @@ const host: EngineHost = {
     lean.value = by
     if (!!was !== !!id) emit('holding', !!id)
   },
-  gateAt(how) { gateNear.value = how },
+  gateAt(how, glow) {
+    gateNear.value = how
+    gateGlow.value = glow
+  },
   gateTook(id, inside) {
     gateGiving.value = !!id && !inside && insideId.value === id
     gateWho.value = id

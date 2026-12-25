@@ -282,9 +282,9 @@ describe('the frame loop', () => {
   /** One that is dragged with a gate there, and all that is said of the gate. */
   function gated() {
     const made = colony(TWO)
-    const said = { near: [] as string[], took: [] as Array<[string | null, boolean]>, busy: [] as boolean[], gulps: 0, held: [] as Array<string | null>, parted: [] as string[], gone: [] as string[] }
+    const said = { near: [] as string[], glow: [] as number[], took: [] as Array<[string | null, boolean]>, busy: [] as boolean[], gulps: 0, held: [] as Array<string | null>, parted: [] as string[], gone: [] as string[] }
     Object.assign(made.host, {
-      gateMouth: () => ({ ...MOUTH }), gateAt: (how: string) => said.near.push(how), gateTook: (id: string | null, inside: boolean) => said.took.push([id, inside]),
+      gateMouth: () => ({ ...MOUTH }), gateAt: (how: string, glow: number) => { if (said.near.at(-1) !== how) said.near.push(how); said.glow.push(glow) }, gateTook: (id: string | null, inside: boolean) => said.took.push([id, inside]),
       gateGulp: () => { said.gulps += 1 }, gateBusy: (on: boolean) => said.busy.push(on), held: (id: string | null) => said.held.push(id), parted: (id: string) => said.parted.push(id), gone: (id: string) => said.gone.push(id),
     } satisfies Partial<EngineHost>)
     made.engine.pauseLife(true)
@@ -338,8 +338,14 @@ describe('the frame loop', () => {
     pointer('pointermove', ...at(0.95))
     expect(said.near).toEqual(['near', 'in'])
     pointer('pointermove', ...at(1.3))
+    // The gate is met by more light the nearer it comes, not all at once.
+    said.glow.length = 0
+    for (const d of [4, 3, 2.4, 1.8, 1.25]) pointer('pointermove', ...at(d))
+    expect(said.glow).toEqual([...said.glow].sort((a, b) => a - b))
+    expect(new Set(said.glow).size).toBe(5)
     pointer('pointermove', ...at(4))
-    expect(said.near).toEqual(['near', 'in', 'near', 'far'])
+    expect(said.glow.at(-1)).toBe(0)
+    expect(said.near).toEqual(['near', 'in', 'near', 'far', 'near', 'far'])
     pointer('pointercancel', ...at(4))
   })
 

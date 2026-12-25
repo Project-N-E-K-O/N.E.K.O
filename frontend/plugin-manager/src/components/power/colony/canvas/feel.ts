@@ -103,6 +103,8 @@ export const FEEL = {
   GATE_NEAR: 2.3,
   /** On the way to the gate, the small pad under one torn away shrinks from the second of these, and is gone at the first: the gate's frame would cut it in two. */
   GATE_BARE: [2.6, 3.6] as const,
+  /** The gate lights up by how near it is: dark from the first of these on, fully lit at the second. */
+  GATE_GLOW: [3.4, 1.1] as const,
   /** How large one in the mouth is drawn while still in the hand (share of its size): smaller looks deeper in. */
   GATE_SHRINK: 0.8,
   /** How far one in the mouth is drawn towards the middle of it, still in the hand. 0: it stays under the hand; 1: it snaps to the middle. */

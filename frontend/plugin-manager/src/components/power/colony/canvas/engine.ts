@@ -54,8 +54,8 @@ export interface EngineHost {
   relayout(): void
   /** A familiar is held (or none is): it is drawn as held, leaning by so many degrees. */
   held(id: string | null, lean: number): void
-  /** How near the gate the one held is: far, near, or in its mouth (let go now, it goes in). */
-  gateAt(how: GateNear): void
+  /** How near the gate the one held is: far, near, or in its mouth (let go now, it goes in); and by how much of its light it is met (0 to 1). */
+  gateAt(how: GateNear, glow: number): void
   /** Who is on the way into the gate or out of it, and whether it is inside; null: nobody any more. */
   gateTook(id: string | null, inside: boolean): void
   /** Somebody went through the gate's mouth just now, in or out. */
@@ -308,7 +308,7 @@ export class ColonyEngine {
       if (rec.drag) this.cancelDrag?.()
       // Gone while in the gate, or on the way in: nothing of it is left to walk off, or to come out.
       if (rec.gate && rec.gate.phase !== 'out') {
-        if (rec.gate.phase === 'in') { this.host.held(null, 0); this.host.gateAt('far') }
+        if (rec.gate.phase === 'in') { this.host.held(null, 0); this.host.gateAt('far', 0) }
         this.host.gateTook(null, false)
         this.host.gone(id)
         continue
@@ -385,7 +385,7 @@ export class ColonyEngine {
     const rec = this.inGate
     this.inGate = null
     if (!rec?.gate) return
-    if (rec.gate.phase === 'in') { this.host.held(null, 0); this.host.gateAt('far') }
+    if (rec.gate.phase === 'in') { this.host.held(null, 0); this.host.gateAt('far', 0) }
     rec.gate = { ...rec.gate, phase: 'out', t0: performance.now(), mouth: this.host.gateMouth() ?? rec.gate.mouth }
     this.host.gateTook(rec.id, false)
     this.host.gateGulp()
@@ -697,7 +697,11 @@ export class ColonyEngine {
       ax = b.x - sl.x; ay = b.y - sl.y; alive = true
       const speed = Math.hypot(b.vx, b.vy)
       if (speed > 0.25 * size) { walking = true; if (Math.abs(b.vx) > 0.1 * size) rec.walkDir = b.vx < 0 ? -1 : 1 }
-      if (b.done) rec.body = null
+      if (b.done) {
+        // Home again from the gate: it lands, and its pad gives a little.
+        if (b.front) { this.release(rec); this.bulge(rec) }
+        rec.body = null
+      }
     } else if (rec.away) {
       const a = this.twAt(rec.away, now)
       ax = a.x; ay = a.y
@@ -782,7 +786,7 @@ export class ColonyEngine {
         rec.walkDir = rec.slot.tx < M.x ? -1 : 1
         this.host.gateTook(rec.id, true)
         this.host.held(null, 0)
-        this.host.gateAt('far')
+        this.host.gateAt('far', 0)
         return { x: M.x, y: M.y, size: least, turn: 0, moving: true }
       }
       // A little before it is gone, so that the gate gulps as it goes.
@@ -1161,6 +1165,7 @@ export class ColonyEngine {
     const pointer = e.pointerId
     let dragging = false
     let near: GateNear = 'far'
+    let glow = 0
     // One picked up where the gate opens is not in it yet: it is once it was out of the mouth and came back.
     let wasOut = false
     /** Put it under the hand, and say how near the gate its body (not the pointer) is then. */
@@ -1174,7 +1179,10 @@ export class ColonyEngine {
       rec.bare = clamp((d - gone) / (whole - gone), 0, 1)
       const now: GateNear = wasOut && d <= (near === 'in' ? FEEL.GATE_OUT : FEEL.GATE_IN) ? 'in' : d <= FEEL.GATE_NEAR ? 'near' : 'far'
       rec.over = now === 'in' ? mouth : null
-      if (now !== near) { near = now; this.host.gateAt(now) }
+      // In twentieths: fine enough to be seen as one, and the page is not told of every pixel.
+      const [from, full] = FEEL.GATE_GLOW
+      const light = now === 'in' ? 1 : Math.round(clamp((from - d) / (from - full), 0, 1) * 20) / 20
+      if (now !== near || light !== glow) { near = now; glow = light; this.host.gateAt(now, light) }
     }
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== pointer) return
@@ -1222,7 +1230,7 @@ export class ColonyEngine {
         return
       }
       this.host.held(null, 0)
-      if (near !== 'far') this.host.gateAt('far')
+      if (glow || near !== 'far') this.host.gateAt('far', 0)
       if (rec.drag && rec.sl) {
         // Left where it was let go (with its small pad), waiting for its group to gather; meanwhile
         // another of it can be dragged away. Called off: it walks back.
