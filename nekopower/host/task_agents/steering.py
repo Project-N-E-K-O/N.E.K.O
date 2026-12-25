@@ -214,7 +214,8 @@ class SteeringMixin:
                 if going_on and not self._closed:
                     self._queue.insert(place, commission_id)
                     self.poke_queue()
-                elif not going_on:
+                elif not going_on and not self._comes_along(commission_id):
+                    # (Taken up again since, for something else said, what is kept of it is of that.)
                     self._again.discard(commission_id)
                     self._queued_wanted.pop(commission_id, None)
                     self._queued_ready.pop(commission_id, None)

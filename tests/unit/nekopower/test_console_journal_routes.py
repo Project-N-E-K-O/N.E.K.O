@@ -1042,6 +1042,8 @@ async def test_what_happens_as_what_it_is_taken_up_again_for_is_taken_back(agenc
     heard = str(llm.requests[-1])
     left = {"not-written": "try the other scales", "woken": "the time has come"}.get(meanwhile, "and the small ones")
     assert heard.count(left) == 1 and (meanwhile == "not-written" or "try the other scales" not in heard)
+    # Gone on with, and not told once more what it is.
+    assert heard.count(f"Commission {cid}") == 1
 
 
 async def test_a_commission_taken_back_before_it_began_is_stopped_and_gone_from_the_journal(agency, monkeypatch):
