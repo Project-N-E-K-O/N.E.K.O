@@ -77,7 +77,7 @@ import type { SessionRow } from '../journal/types'
 import { kindOf } from '../kinds'
 import { poseOf, statusOf } from '../sessions/status'
 import { useAgencyStore } from '../store'
-import { isNearly, leftIn, tightest } from '../summon/accounts'
+import { isNearly, leftIn, metersOf, tightest } from '../summon/accounts'
 import { useNow } from '../useNow'
 import { useWords } from '../words'
 
@@ -126,6 +126,8 @@ const using = computed<{ said: string; tone: 'plain' | 'warn' } | null>(() => {
   const { commission: task, own, daily } = props.meter?.allowance ?? {}
   const least = now.value && !task && own ? tightest(own) : null
   if (least) return { said: t('kinds.low.left', { share: shareWords(leftIn(least) / 100, locale.value) }), tone: isNearly(least) ? 'warn' : 'plain' }
+  // Of the plan nothing is known, and something is of what is counted apart: that is in there, and not said for the plan.
+  if (!task && own && metersOf(own).length) return { said: '', tone: 'plain' }
   const today = daily ? standingOf(daily, now.value) : null
   if (!task && !today) return null
   const share = task?.limit ? Math.min(1, shareOf(task.used, task.limit)) : 0

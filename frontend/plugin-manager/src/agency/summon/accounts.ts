@@ -50,9 +50,9 @@ export function hoursOf(window: string | null): number {
   return amount ? Number(amount) * { H: 1, D: 24, W: 168, M: 720 }[unit as 'H'] : 0
 }
 /** The one of the plan that runs out first. */
-export const tightest = (each: Quota): Meter | null => [...planMeters(each)].sort((a, b) => leftIn(a) - leftIn(b))[0] ?? null
+export const tightest = (each: Quota): Meter | null => [...planMeters(each)].sort((a, b) => b.used_percent! - a.used_percent!)[0] ?? null
 /** So little is left of it that it is spoken of. What is full again within hours is not: that would be said over and over. */
-export const lowMeter = (each: Quota): Meter | null => planMeters(each).filter((meter) => meter.used_percent! >= 90 && (!meter.window || hoursOf(meter.window) >= 24)).sort((a, b) => leftIn(a) - leftIn(b))[0] ?? null
+export const lowMeter = (each: Quota): Meter | null => planMeters(each).filter((meter) => meter.used_percent! >= 90 && (!meter.window || hoursOf(meter.window) >= 24)).sort((a, b) => b.used_percent! - a.used_percent!)[0] ?? null
 export const mainMeter = (each: KindAccount): Meter | null => [...planMeters(each)].sort((a, b) => hoursOf(b.window) - hoursOf(a.window))[0] ?? null
 /** Used up: when it is full again, where that was said, and from when on it is not held against it in any case; null where it is not. */
 function spentOf(each: KindAccount): { at: number | null; latest: number } | null {

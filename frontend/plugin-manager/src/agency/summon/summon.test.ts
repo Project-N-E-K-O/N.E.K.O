@@ -1019,6 +1019,30 @@ describe('whom a familiar may call in', () => {
     expect(host.noteOf('claude-code')).toBe('审代码和文案')
     expect(document.querySelector('.mates__trouble')).toBeNull()
   })
+  it('is kept where it was begun after that, and something else was kept before it was done', async () => {
+    const host = hosted()
+    const write = vi.mocked(changePartners).getMockImplementation()!
+    vi.mocked(changePartners).mockImplementationOnce(async (session, changes) => { await write(session, changes); throw new Error('timeout') })
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    vi.mocked(readPartners).mockRejectedValueOnce(new Error('timeout'))
+    await note('claude-code', '审代码')
+    await settle()
+    let go: () => void = () => {}
+    vi.mocked(changePartners).mockImplementationOnce(async (session, changes) => { const kept = await write(session, changes); await new Promise<void>((done) => { go = done }); return kept })
+    await tick('codex')
+    const field = () => document.querySelector<HTMLInputElement>('.mates li[data-kind="claude-code"] .mates__note input')!
+    field().value = '审代码和文案'
+    field().dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    go()
+    await settle()
+    await settle()
+    field().dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    expect(host.noteOf('claude-code')).toBe('审代码和文案')
+    expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
   it('is kept where it was being written still as it was heard that the one before it was not', async () => {
     const host = hosted()
     let fail: () => void = () => {}

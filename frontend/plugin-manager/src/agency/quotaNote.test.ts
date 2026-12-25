@@ -75,6 +75,9 @@ describe('what is left of an account, as real ones tell it', () => {
     expect([...host.querySelectorAll('.left')].map((bar) => bar.classList.contains('left--low'))).toEqual([false, true])
   })
   it('is no more than there is: none only where none is left, and spoken of from a tenth on, not from what is rounded to one', () => {
+    // Of two that are rounded to the same, the one that runs out first is the one that is drawn so.
+    const two = account([pool('codex', null, [meter(79.6, { id: 'a', window: 'PT5H' }), meter(80, { id: 'b' })])])
+    expect([tightest(two)!.id, isNearly(tightest(two)!)]).toEqual(['b', true])
     expect([99.6, 100, 104, 89.6, 90.4].map((used) => leftIn(meter(used)))).toEqual([1, 0, 0, 10, 10])
     expect([89.6, 90].map((used) => Boolean(lowMeter(account(codex(used)))))).toEqual([false, true])
   })

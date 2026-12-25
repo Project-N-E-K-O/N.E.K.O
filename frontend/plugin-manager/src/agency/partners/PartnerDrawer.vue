@@ -60,7 +60,7 @@ const tidy = (note: string) => note.replace(/[\p{White_Space}\u001c-\u001f]+/gu,
 /** The notes that are being written, each with what may have stood there as that was begun: no change yet, and not to be written over. */
 const typed = new Map<string, string[]>()
 function type(kind: string, note: string) {
-  if (!typed.has(kind)) typed.set(kind, [picked.get(kind) ?? ''])
+  if (!typed.has(kind)) typed.set(kind, standing(kind, picked.get(kind) ?? ''))
   picked.set(kind, note)
 }
 /** As the host last had it. */
@@ -85,8 +85,7 @@ let sent = new Set<PartnerChange>()
 let made = 0
 function change(kind: string, does: PartnerChange['does'], note = '') {
   // A note takes the place of the one the user had before them, and of no other that was written elsewhere since: not even of one that came here while they wrote.
-  // (Where nobody could say whether one they wrote before was kept, it is either of the two.)
-  const over = [...new Set([...(typed.get(kind) ?? [noteIn(last, kind)]), ...doubted.filter((one) => one.runtime === kind && one.does === 'note').flatMap((one) => [one.note, ...(one.was ?? [])])])].filter((each) => each !== undefined)
+  const over = typed.get(kind) ?? standing(kind, noteIn(last, kind))
   typed.delete(kind)
   if (does === 'remove') picked.delete(kind)
   else picked.set(kind, tidy(note))
@@ -102,6 +101,8 @@ function change(kind: string, does: PartnerChange['does'], note = '') {
   made += 1
   keep()
 }
+/** What may stand there now: what is shown, or, where nobody could say whether one they wrote before was kept, either of the two. */
+const standing = (kind: string, shown: string | undefined) => [...new Set([shown, ...doubted.filter((one) => one.runtime === kind && one.does === 'note').flatMap((one) => [one.note, ...(one.was ?? [])])])].filter((each) => each !== undefined)
 const noteIn = (mates: Partners | null, kind: string) => mates?.partners.find((each) => each.runtime === kind)?.note
 /** Nor is anything left to do where one is gone that only a note was written for. */
 const isDone = ({ runtime, does, note }: PartnerChange, mates: Partners) => noteIn(mates, runtime) === (does === 'remove' ? undefined : note) || (does === 'note' && noteIn(mates, runtime) === undefined)
