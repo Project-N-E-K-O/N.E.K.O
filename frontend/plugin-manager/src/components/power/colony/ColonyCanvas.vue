@@ -46,7 +46,7 @@
       <!-- Dropped into it, a familiar puts its project away (once the user says so). Among the familiars: before those that stand there, behind the one in the hand. -->
       <div
         v-if="parting !== undefined" class="cc-gate" :class="{ on: gateShown, 'is-near': gateNear !== 'far', 'is-over': gateNear === 'in' }"
-        :style="gateLift ? { '--cc-gate-lift': `${gateLift}px` } : undefined" data-colony-gate data-testid="colony-gate" aria-hidden="true"
+        :style="{ '--cc-door-size': `${doorSize}px`, ...(gateLift ? { '--cc-gate-lift': `${gateLift}px` } : {}) }" data-colony-gate data-testid="colony-gate" aria-hidden="true"
       >
         <span class="cc-gate__door"><ColonyGate v-if="gateWanted" :near="gateBusy ? 'in' : gateNear" /></span>
         <!-- Where a familiar's body has to be: apart from the picture, which grows and must not move the mark. -->
@@ -238,6 +238,8 @@ function markPressed(mark: { id: string; land: string; kind: MarkKind }) {
 }
 const saids = computed(() => present.value.filter(cat => cat.said && cat.id !== asker.value?.id).map(cat => ({ id: cat.id, text: cat.said })))
 const markSize = ref(28)
+// The gate is a little larger than a familiar as they are drawn now, and never so small that one is hard to aim at it.
+const doorSize = ref(176)
 // How large each familiar is shown (whole pixels): its marks are sized for that, though it is laid out at BASE_PX.
 const shownAt = shallowReactive<Record<string, number>>({})
 
@@ -406,6 +408,7 @@ function relayout() {
   height.value = H
   arranged.value = !!memory.manual
   markSize.value = Math.max(26, Math.round(L.s * 0.3))
+  doorSize.value = Math.round(clamp(L.s * 1.35, 124, 176))
   for (const c of L.cats) {
     const px = Math.round(c.size)
     if (shownAt[c.id] !== px) shownAt[c.id] = px
@@ -884,7 +887,7 @@ button.cc-tag__main:focus-visible, .cc-tag__team:focus-visible, .cc-mark:focus-v
 
 .cc-tidy { position: absolute; top: var(--nk-s-3); right: var(--nk-s-3); z-index: 4; }
 .cc-gate {
-  --cc-door: min(176px, calc(var(--cc-room, 440px) * .4));
+  --cc-door: min(var(--cc-door-size), calc(var(--cc-room, 440px) * .4));
   position: absolute; right: var(--nk-s-4); bottom: calc(var(--nk-s-3) + var(--cc-gate-lift, 0px)); z-index: 9000;
   display: flex; flex-direction: column; align-items: center; gap: var(--nk-s-1); pointer-events: none;
   opacity: 0; transition: opacity var(--nk-t-base) var(--nk-ease);
