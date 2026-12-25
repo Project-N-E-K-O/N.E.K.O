@@ -183,6 +183,15 @@ async def test_what_was_handed_over_with_each_end_can_be_had_as_long_as_its_file
     Image.new("RGB", (8, 8), "green").save(outputs / "map.png")
     assert await host.commission_artifact_content(commission.id, shown[0]["id"]) is None
     assert [item["exists"] for item in (await host.commission_artifacts(commission.id))["items"]] == [False]
+    # However many of them are gone, the ends before are gone through once for a list.
+    made = await acollect_media_artifacts(text="", explicit_paths=[str(outputs / name) for name in drawn], allowed_roots=[outputs])
+    await host.ledger.save_commission_full_result(commission.id, "x", artifacts=made.to_payload_list())
+    for name in drawn:
+        (outputs / name).unlink()
+    asked, look = [], host._handed_over_before
+    monkeypatch.setattr(host, "_handed_over_before", lambda of: asked.append(of) or look(of))
+    assert [item["exists"] for item in (await host.commission_artifacts(commission.id))["items"]] == [False, False]
+    assert asked == [commission.id]
 
 
 async def test_the_rows_of_the_sessions_have_the_fields_of_the_fixture_and_say_how_new_they_are(hosts, tmp_path):

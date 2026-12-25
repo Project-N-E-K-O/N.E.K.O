@@ -528,21 +528,29 @@ describe('what the user said', () => {
       // The host has said so: that is not looked up.
       expect(getOutline).not.toHaveBeenCalled()
       expect(store.drafts.a).toBeUndefined()
-      // Gone from here because another familiar has it now.
-      vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 50 })
-      vi.mocked(getSessions).mockResolvedValue(list(row('a', { rev: 41 }), { ...inHand('c-q'), id: 'b' }))
+      // Gone from here because another familiar has it now: since just now, a list that was asked for beside the journal would not have it yet.
+      const slow = later<Awaited<ReturnType<typeof getOutline>>>()
+      vi.mocked(getOutline).mockReturnValueOnce(slow.answer)
       vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
-      await expect(store.takeBackWaiting('a', given)).rejects.toBe(lost)
+      const taken = store.takeBackWaiting('a', given)
+      await settle()
+      vi.mocked(getSessions).mockResolvedValue(list(row('a', { rev: 41 }), { ...inHand('c-q'), id: 'b' }))
+      slow.give({ turns: [], between: [], cursor: 50 })
+      await expect(taken).rejects.toBe(lost)
       expect(store.drafts.a).toBeUndefined()
     })
-    it('from the queue, it is not lost where it is gone, and who may have it now cannot be read: that is said as well', async () => {
-      const given: BriefEntry = { ...brief(30, '再称一遍'), id: 'c-q:30', turn: null, commission: 'c-q', given: true }
+    it.each([
+      ['who may have it now cannot be read', true, () => Promise.reject(new Error('busy'))],
+      ['another one has the commission it was said to, with it or without', false, async () => list(row('a', { rev: 41 }), { ...inHand('c-q'), id: 'b' })],
+      ['its familiar was merged into one that is at something else', true, async () => ({ ...list({ ...inHand('c-z'), id: 'b' }), cursor: 60 })],
+    ])('from the queue, it is not lost where it is gone, and %s: that is said as well', async (_why, given, sessions) => {
+      const word: BriefEntry = { ...brief(30, '再称一遍'), id: 'c-q:30', turn: null, commission: 'c-q', given }
       pushed.sessions({ sessions: [inHand('c-q')] })
-      pushed.item({ session: 'a', entry: given })
+      pushed.item({ session: 'a', entry: word })
       vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 50 })
-      vi.mocked(getSessions).mockRejectedValueOnce(new Error('busy'))
+      vi.mocked(getSessions).mockImplementationOnce(sessions)
       vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
-      await expect(store.takeBackWaiting('a', given)).rejects.toBe(lost)
+      await expect(store.takeBackWaiting('a', word)).rejects.toBe(lost)
       expect(store.drafts.a).toBe('再称一遍')
     })
     it('from the queue, it is back in the input where nobody could say, and it is gone', async () => {

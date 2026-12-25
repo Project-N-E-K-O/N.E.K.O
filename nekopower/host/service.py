@@ -1838,43 +1838,40 @@ class NekoPowerHost:
             return [dict(item) for item in archive.artifacts if isinstance(item, dict)]
         return await self.ledger.get_commission_outbox_artifacts(commission_id)
 
-    async def _handed_over_before(self, commission_id: str, artifact_id: str) -> list[dict[str, Any]]:
-        """Return what a commission handed over by that id with any of its ends, as it was put on record then, the latest first."""
+    async def _handed_over_before(self, commission_id: str) -> dict[str, list[dict[str, Any]]]:
+        """Return what a commission handed over with all of its ends, by id, as it was put on record then: the latest first, each place once."""
 
-        def work(conn: Any) -> list[dict[str, Any]]:
-            found = []
-            for (made,) in conn.execute(
-                "SELECT json_extract(payload, '$._made') FROM events WHERE commission_id = ? AND type = 'status' "
-                "AND json_valid(payload) AND json_extract(payload, '$._made') IS NOT NULL ORDER BY seq DESC",
-                (commission_id,),
-            ):
-                for at, item in enumerate(json.loads(made)):
-                    if isinstance(item, dict) and self._artifact_id_for(at, item) == artifact_id:
-                        found.append(item)
-            return found
+        def work(conn: Any) -> list[str]:
+            return [
+                made
+                for (made,) in conn.execute(
+                    "SELECT json_extract(payload, '$._made') FROM events WHERE commission_id = ? AND type = 'status' "
+                    "AND json_valid(payload) AND json_extract(payload, '$._made') IS NOT NULL ORDER BY seq DESC",
+                    (commission_id,),
+                )
+            ]
 
-        return await self.ledger.run(work)
+        found: dict[str, dict[str, dict[str, Any]]] = {}
+        for made in await self.ledger.run(work):
+            for at, item in enumerate(json.loads(made)):
+                if isinstance(item, dict):
+                    found.setdefault(self._artifact_id_for(at, item), {}).setdefault(str(item.get("path")), item)
+        return {artifact_id: list(places.values()) for artifact_id, places in found.items()}
 
-    async def _artifact_there(
-        self, commission_id: str, artifact_id: str, last: dict[str, Any] | None, allowed_roots: list[Path]
-    ) -> tuple[bytes, Any] | None:
-        """Read what a commission handed over by that id from the first place it is still at; None where it is nowhere.
+    async def _artifact_there(self, places: list[dict[str, Any]], allowed_roots: list[Path]) -> tuple[bytes, Any] | None:
+        """Read what a commission handed over from the first of these places it is still at; None where it is at none.
 
-        ``last`` is what it handed over by that id at its last end, if anything. The journal shows a picture
-        with the end it came with, and the same one may have been handed over twice from two places: every
-        end there was is gone through for that, so only where the last one does not have it.
+        The journal shows a picture with the end it came with, and the same one may have been handed over
+        twice from two places. So where the last end does not have it, those before are looked through
+        (``_handed_over_before``), and only then.
         """
         from nekopower.host.media_artifacts import SUPPORTED_MEDIA_MIMES, aread_validated_media_artifact
 
-        async def first(candidates: list[dict[str, Any]]) -> tuple[bytes, Any] | None:
-            for entry in candidates:
-                loaded = await aread_validated_media_artifact(entry, allowed_roots=allowed_roots)
-                if loaded is not None and loaded[1].mime in SUPPORTED_MEDIA_MIMES:
-                    return loaded
-            return None
-
-        found = await first([last] if last is not None else [])
-        return found or await first(await self._handed_over_before(commission_id, artifact_id))
+        for entry in places:
+            loaded = await aread_validated_media_artifact(entry, allowed_roots=allowed_roots)
+            if loaded is not None and loaded[1].mime in SUPPORTED_MEDIA_MIMES:
+                return loaded
+        return None
 
     def _commission_artifact_roots_sync(self, commission: Commission, session: Any | None) -> list[Path]:
         """Build explicit approved filesystem roots for reading a commission's media artifacts."""
@@ -2183,9 +2180,15 @@ class NekoPowerHost:
             return {"items": []}
         allowed_roots = await self._commission_artifact_roots(commission)
         items: list[dict[str, Any]] = []
+        before: dict[str, list[dict[str, Any]]] | None = None
         for idx, entry in enumerate(entries):
             artifact_id = self._artifact_id_for(idx, entry)
-            exists = await self._artifact_there(commission_id, artifact_id, entry, allowed_roots) is not None
+            exists = await self._artifact_there([entry], allowed_roots) is not None
+            if not exists:
+                # Asked for once, for all of them.
+                if before is None:
+                    before = await self._handed_over_before(commission_id)
+                exists = await self._artifact_there(before.get(artifact_id, []), allowed_roots) is not None
             items.append(
                 {
                     "artifact_id": artifact_id,
@@ -2213,8 +2216,12 @@ class NekoPowerHost:
             return None
         archive = await self.ledger.get_commission_archive(commission_id)
         entries = await self._commission_artifact_entries(commission_id, archive)
-        last = next((entry for idx, entry in enumerate(entries) if self._artifact_id_for(idx, entry) == artifact_id), None)
-        found = await self._artifact_there(commission_id, artifact_id, last, await self._commission_artifact_roots(commission))
+        allowed_roots = await self._commission_artifact_roots(commission)
+        last = [entry for idx, entry in enumerate(entries) if self._artifact_id_for(idx, entry) == artifact_id]
+        found = await self._artifact_there(last, allowed_roots)
+        if found is None:
+            before = await self._handed_over_before(commission_id)
+            found = await self._artifact_there(before.get(artifact_id, []), allowed_roots)
         if found is None:
             return None
         data, artifact = found

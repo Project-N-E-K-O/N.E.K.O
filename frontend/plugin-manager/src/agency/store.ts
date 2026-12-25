@@ -453,15 +453,20 @@ export const useAgencyStore = defineStore('agency', () => {
     // It is pushed that they are gone, where anything is.
     if (!live.value) await readOn(session)
   }
-  /** Read anew, nothing of it is in what is shown any more; nor did it go to another conversation, where it goes on. Null: whether it did cannot be told. */
+  /** Read anew, nothing of it is in what is shown any more; nor did it go to another familiar, that goes on with it. Null: whether it did cannot be told. */
   async function isGone(session: string, words: readonly BriefEntry[]): Promise<boolean | null> {
     const at = journal.value
     if (at?.session !== session) return false
-    // The list as well: where it went may not have been pushed yet.
-    const [, listed] = await Promise.all([readOn(session), loadSessions()])
-    if ([...rows.values()].some((row) => row.id !== session && row.commission?.id === words[0]?.commission)) return false
+    await readOn(session)
     const there = new Set(at.said().map((each) => each.id))
-    return words.some((each) => there.has(each.id)) ? false : listed || null
+    if (words.some((each) => there.has(each.id))) return false
+    // Where it went may not have been pushed yet. After that, not beside it: a list from before it went would not say so.
+    const listed = await loadSessions()
+    const elsewhere = [...rows.values()].some((row) => row.id !== session && row.commission?.id === words[0]?.commission)
+    // Whoever goes on with a commission goes on with what that was given; a word to it may have been taken back before it went.
+    if (elsewhere && words.some((each) => each.given)) return false
+    // One that is listed no more may have been merged into another, that has all that waited for it.
+    return (listed && !elsewhere && rows.has(session)) || null
   }
   /** `run`: the one that began with what is taken back, where its reply told. Gone on with elsewhere since, it is another one. */
   async function callOff(session: string, commission: string, run?: number | null) {
