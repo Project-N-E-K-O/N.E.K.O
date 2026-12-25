@@ -739,6 +739,33 @@ async def test_partners_are_read_and_registered_through_the_console(at: Desk) ->
     assert (await at.json("POST", "/familiars", 400, json={"name": "Attic", "partners": [{"runtime": "nowhere"}]}))["code"] == "partner_unknown"
 
 
+async def test_a_change_of_some_partners_leaves_the_others_as_they_are_by_then(at: Desk) -> None:
+    mine = await at.familiar("Garden", "fake")
+    path = f"/familiars/{mine}/partners"
+
+    async def change(*changes: dict[str, Any], status: int = 200) -> Any:
+        said = await at.json("PATCH", path, status, json={"changes": list(changes)})
+        return [(item["runtime"], item["note"]) for item in said["partners"]] if status == 200 else said
+
+    assert await change({"runtime": "other", "does": "add", "note": " front  end "}) == [("other", "front end")]
+    # What another page did meanwhile stays done, whatever this one still shows.
+    assert await change({"runtime": "builtin", "does": "add"}) == [("other", "front end"), ("builtin", "")]
+    assert await change({"runtime": "other", "does": "remove"}) == [("builtin", "")]
+    assert await change({"runtime": "builtin", "does": "note", "note": "tidy"}) == [("builtin", "tidy")]
+    # A note is no leave to ask one in that was taken away.
+    assert await change({"runtime": "other", "does": "note", "note": "front end"}) == [("builtin", "tidy")]
+    assert await change({"runtime": "other", "does": "remove"}, {"runtime": "builtin", "does": "remove"}) == []
+
+    # One of a runtime there is no more stands in nobody's way, and can be taken away.
+    await at.host.ledger.update_session(mine, partners='[{"runtime":"long-gone"}]')
+    assert await change({"runtime": "other", "does": "add"}) == [("long-gone", ""), ("other", "")]
+    assert await change({"runtime": "long-gone", "does": "remove"}) == [("other", "")]
+    for wrong in ({"runtime": "nowhere", "does": "add"}, {"runtime": "other", "does": "ask"}, {"does": "remove"}, {"runtime": "other", "does": "note", "note": "x" * 121}):
+        assert (await change(wrong, status=400))["code"] in ("partner_unknown", "bad_text")
+    assert (await change(status=400))["field"] == "changes"
+    assert (await at.json("PATCH", "/familiars/nobody/partners", 404, json={"changes": [{"runtime": "other", "does": "add"}]}))["code"] == "no_session"
+
+
 async def test_whom_the_user_registers_is_kept_where_the_runtime_is_not_settled(at: Desk, monkeypatch) -> None:
     """Its preset may name one, and the one new work goes to may be another by the time it starts."""
     kept = await at.familiar("Shop site", "", [{"runtime": "builtin", "note": "tidy"}, {"runtime": "other"}])

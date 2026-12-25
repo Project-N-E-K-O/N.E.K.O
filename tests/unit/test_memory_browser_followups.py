@@ -771,6 +771,71 @@ def test_a_new_backup_survives_its_own_rollout_after_the_clock_is_set_back(tmp_p
     assert kept == {latest, *earlier[1:]}
 
 
+def test_backups_of_deletions_that_never_happened_cost_no_older_one(tmp_path):
+    import config
+    from memory.analytics.snapshots import create_snapshot_sync, finish_sync_delete_rollout, list_snapshots
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+    grant = ["d" * 32, 3]
+
+    def back_up(text, base):
+        _write_json(char_dir / "facts.json", [{"id": "f", "entity": "master", "text": text}])
+        return create_snapshot_sync(
+            NAME, reason="pre_sync_delete", memory_dir=tmp_path, defer_rollout=True,
+            sync_for={"grant": grant, "base": base})["snapshot_id"]
+
+    def kept():
+        return {snap["snapshot_id"] for snap in list_snapshots(NAME, memory_dir=tmp_path)}
+
+    limit = config.MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP
+    # Applied one after the other, each on the base the one before left.
+    used = []
+    for revision in range(1, limit + 1):
+        used.append(back_up(f"state {revision}", [revision, revision * 10]))
+        if revision < limit:
+            finish_sync_delete_rollout(NAME, used[-1], memory_dir=tmp_path)
+    # The last one was applied too, but the process stopped before its backup was settled.
+    base = [limit + 1, (limit + 1) * 10]
+    # Given up three times in a row, with edits in between: the base never moved.
+    for text in ("edited", "edited again", "and again"):
+        pending = back_up(text, base)
+        assert kept() == {*used, pending}
+    # The deletion went through: only now does the oldest one make room.
+    finish_sync_delete_rollout(NAME, pending, memory_dir=tmp_path)
+    assert kept() == {*used[1:], pending}
+
+    # The server lost its history and numbers from the start, or even comes back to the same base.
+    for base_after in ([1, 990], base):
+        latest = back_up(f"after {base_after}", base_after)
+        assert {*used[2:], pending, latest} <= kept()
+        finish_sync_delete_rollout(NAME, latest, memory_dir=tmp_path)
+
+
+def test_sharing_an_older_backup_also_clears_a_deletion_that_never_happened(tmp_path):
+    import config
+    from memory.analytics.snapshots import create_snapshot_sync, finish_sync_delete_rollout, list_snapshots
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+
+    def back_up(rows, base, **kwargs):
+        _write_json(char_dir / "facts.json", [{"id": row, "entity": "master", "text": row} for row in rows])
+        return create_snapshot_sync(
+            NAME, reason="pre_sync_delete", memory_dir=tmp_path, defer_rollout=True,
+            sync_for={"grant": ["d" * 32, 3], "base": base}, **kwargs)["snapshot_id"]
+
+    used = []
+    for revision in range(1, config.MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP + 1):
+        used.append(back_up(["shared", f"only {revision}"] if revision == 1 else [f"only {revision}"], [revision, revision]))
+        finish_sync_delete_rollout(NAME, used[-1], memory_dir=tmp_path)
+    given_up = back_up(["kept"], [9, 9])
+    # A small deletion the oldest backup already covers takes no new one.
+    shared = back_up(["shared", "kept", "new"], [9, 9], reuse_if_holds=[("fact", "master", "shared", "shared")])
+    assert shared == used[0] and given_up not in used
+    finish_sync_delete_rollout(NAME, shared, memory_dir=tmp_path)
+    kept = {snap["snapshot_id"] for snap in list_snapshots(NAME, memory_dir=tmp_path)}
+    assert kept == set(used)
+
+
 def test_a_sync_backup_never_rolls_out_a_restore_point_of_another_bucket(tmp_path):
     from memory.analytics.snapshots import create_snapshot_sync, list_snapshots
 

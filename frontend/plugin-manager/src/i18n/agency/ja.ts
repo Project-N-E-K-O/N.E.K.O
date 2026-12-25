@@ -57,7 +57,7 @@ const messages: AgencyMessages = {
       untried: { short: 'まだ試していません', long: 'この種類はまだ試していません。たずねずに動くことがあります' },
     },
     hears: { now: '作業の途中でも声が届きます', later: '今の用事が終わってから声が届きます' },
-    usage: { full: '使った量が見えます', context: 'どれだけ覚えているかだけ見えます', none: '使った量は見えません' },
+    usage: { full: '使った量が見えます', context: 'どれだけ覚えているかだけ見えます', none: '用事ごとに使った量は見えません' },
   },
   turn: {
     you: 'あなた',

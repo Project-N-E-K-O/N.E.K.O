@@ -32,6 +32,13 @@ export function shownOf(rows: readonly SessionRow[], current: string | null): Se
   return rows.filter((row) => chosen.has(row))
 }
 
+/** Those that were sent out stand below the one that sent them, where both are in the list. */
+export function nested(rows: readonly SessionRow[]): SessionRow[] {
+  const here = new Set(rows.map((row) => row.id))
+  const under = (parent: string | null): SessionRow[] => rows.filter((row) => (row.parent_id && here.has(row.parent_id) ? row.parent_id : null) === parent).flatMap((row) => [row, ...under(row.id)])
+  return under(null)
+}
+
 export function groupSessions(sessions: readonly SessionRow[], options: {
   /** Those that stay among the waiting for a moment after they were answered. */
   held?: ReadonlySet<string>
@@ -60,7 +67,7 @@ export function groupSessions(sessions: readonly SessionRow[], options: {
     if (!rows.length) return
     const folded = !find && options.folded?.has(key)
     const shown = folded ? [] : find || options.open?.has(key) ? rows : shownOf(rows, options.current ?? null)
-    groups.push({ key, kind, name, rows: shown, hidden: folded ? 0 : rows.length - shown.length, total: rows.length })
+    groups.push({ key, kind, name, rows: nested(shown), hidden: folded ? 0 : rows.length - shown.length, total: rows.length })
   }
   for (const [name, rows] of [...projects].sort(([, a], [, b]) => b[0]!.last_active_at - a[0]!.last_active_at)) put(`project:${name}`, 'project', name, rows)
   put('loose', 'loose', '', loose)

@@ -375,21 +375,28 @@ describe('MarketHandoffDialog', () => {
     expect(trackMock).not.toHaveBeenCalled()
   })
 
-  it('compares and submits the recorded Market version even if the manifest disagrees', async () => {
+  it.each([
+    ['0.0.0', 'upgrade', 'confirmUpgrade'],
+    ['0.0.1', 'reinstall', 'confirmReinstall'],
+  ])('binds the installed TOML id and recorded version %s for %s despite different repository and manifest values', async (version, mode, label) => {
+    vi.mocked(fetchMarketPluginDetailed).mockResolvedValueOnce({
+      plugin: { ...samplePlugin, slug: 'paw-pilot', github_repo: 'owner/paw-pilot' },
+      notFound: false,
+    })
     vi.mocked(fetchBridge).mockImplementation(async path => path === '/market/installed'
       ? Response.json({ installed: [{
         plugin_id: 'neko_pawpilot', effective_source: 'market', effective_version: '3.0.0',
-        latest_install_source: { plugin_market_id: '58', version: '0.0.0', channel: 'stable' },
+        latest_install_source: { plugin_market_id: '58', version, channel: 'stable' },
       }] })
       : Response.json({ task_id: 'task-58' }))
     const { root } = mountDialog(request)
     await flush()
-    expect(primary(root).textContent).toBe('market.handoff.confirmUpgrade')
+    expect(primary(root).textContent).toBe(`market.handoff.${label}`)
     primary(root).click()
     await flush()
     const post = vi.mocked(fetchBridge).mock.calls.find(([url]) => url === '/market/install')
     expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({
-      expected_current_version: '0.0.0', mode: 'upgrade', version: '0.0.1',
+      expected_plugin_toml_id: 'neko_pawpilot', expected_current_version: version, mode, version: '0.0.1',
     })
   })
 

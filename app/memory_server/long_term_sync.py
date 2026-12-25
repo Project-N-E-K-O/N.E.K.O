@@ -1160,7 +1160,7 @@ def _merge_views(name, held, binding, base, remote, incoming, *, explicit_clear=
     )
 
 
-def _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary):
+def _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary, *, binding, base):
     """Capture a browser safety snapshot before a sync merge removes local memory text for good.
 
     Entries that only move (cold storage, suppressed or dormant rows) keep
@@ -1180,6 +1180,10 @@ def _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary):
             memory_dir=directory.parent,
             reuse_if_holds=removal_summary['lost_entries'] if small else (),
             defer_rollout=True,
+            sync_for={
+                'grant': [binding['binding_id'], binding['generation']],
+                'base': [base['revision'], (base['document'] or {}).get('completedAt')] if base else None,
+            },
         )
     except OSError as error:
         raise ValueError('long_term_memory_save_failed') from error
@@ -1312,7 +1316,8 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
                         # leaves no event behind that every retry would repeat.
                         assert_cloudsave_writable(runtime._config_manager, operation='sync', target=f'memory/{name}')
                         _create_pre_sync_delete_snapshot(
-                            name, Path(runtime._config_manager.memory_dir) / name, remote, removal_summary)
+                            name, Path(runtime._config_manager.memory_dir) / name, remote, removal_summary,
+                            binding=binding, base=base)
             return True
         operation = f'download:{remote["revision"]}'
         if applied:
@@ -1320,6 +1325,12 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             # index commits. Repair from current views without replacing them.
             with runtime.fact_store._get_lock(name):
                 _replace_fact_index(name, read_views(Path(runtime._config_manager.memory_dir) / name))
+            try:
+                # Or before its backup was counted as used.
+                from memory.analytics.snapshots import count_sync_backups_as_used
+                count_sync_backups_as_used(name, memory_dir=Path(runtime._config_manager.memory_dir))
+            except OSError as error:
+                logger.debug('[LongTermSync] %s: sync backup mark kept: %s', name, error)
             return True
         if own is not None:
             # The published revision is a snapshot this device uploaded and never saw
@@ -1374,7 +1385,8 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             if unpublished:
                 _unpublished_after_apply.add(name)
             # A replay may run long after the check that took the backup.
-            backup = _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary)
+            backup = _create_pre_sync_delete_snapshot(
+                name, directory, remote, removal_summary, binding=binding, base=base)
             # Journal every new shard and every retired file (including a
             # pre-migration flat source and its receipt) before publishing.
             # A retry after index failure restores the entire previous set.

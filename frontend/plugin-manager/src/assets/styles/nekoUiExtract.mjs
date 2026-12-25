@@ -132,6 +132,7 @@ export const NEKO_UI_AGENCY_SECTIONS = [
   { id: 'agency-edge-frames', start: '@keyframes nk-edge-ignite {', end: '@keyframes nk-edge-ignite-inset {' },
   { id: 'agency-shell', start: '/* 面板的外壳出现时的那一层', end: '.nk-streak-enter::after {' },
   { id: 'agency-surface', start: '/* 弹层的进场和离场：窗口、子窗', end: '@keyframes nk-surface-in' },
+  { id: 'agency-chip', start: '/* 小胶囊标签 */', end: '/* 提示条 */' },
   { id: 'agency-statepill', start: '/* 状态胶囊：这一屏只回答一个问题', end: '/* 大方案卡：几条路里选一条' },
   { id: 'agency-screenhead-and-guide', start: '/* 屏标题那一行：一步一屏的页面里', end: '/* ---------- 9.9 ' },
   { id: 'agency-familiars-code-and-board', start: '/* ---------- 9.9 ', end: '/* ---------- 10. 各语言的字体' },

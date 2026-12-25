@@ -28,6 +28,9 @@ export interface TurnView {
   reason: string
   /** Why, by its code, where the page has words of its own for it. */
   code: string
+  /** The sign-in it was stopped by, where that is why. */
+  account: { id: string; name: string } | null
+  resets_at: number | null
   /** What it was told before it began. */
   briefs: BriefEntry[]
   pieces: TurnPiece[]
@@ -161,6 +164,8 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
     end,
     reason: head?.reason ?? '',
     code: head?.code ?? '',
+    account: head?.account ?? null,
+    resets_at: head?.resets_at ?? null,
     briefs: briefs.length || loaded || !outline ? briefs : [briefFrom(outline)],
     pieces,
     files: filesOf(entries),

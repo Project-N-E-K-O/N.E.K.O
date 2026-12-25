@@ -1608,6 +1608,7 @@ def test_extraction_callers_pass_the_conversation_time():
         ("app/memory_server/post_turn.py", "extract_facts"),
         ("app/memory_server/signal_extraction.py", "aextract_facts_and_detect_signals"),
         ("app/memory_server/signal_extraction.py", "aextract_facts_with_known_pool"),
+        ("app/memory_server/signal_extraction.py", "extract_facts"),
     ]
     assert all("conversation_at" in keywords for _, _, keywords in calls)
 

@@ -549,7 +549,7 @@ test('of a kind of which it is not known what it can do, nothing is offered and 
   await expect(page.getByTestId('under-kind')).toBeVisible()
   await expect(page.getByTestId('under-permission')).toHaveCount(0)
   await page.unroute('**/console/runtimes')
-  await expect(page.getByTestId('under-permission')).toContainText('改东西前先问', { timeout: 8_000 })
+  await expect(page.getByTestId('under-permission')).toContainText('每一步都先问', { timeout: 8_000 })
 })
 
 test('narrow, the rest of a large group is a press away as well', async ({ page }) => {

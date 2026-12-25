@@ -94,7 +94,8 @@ from utils.natural_expression_candidates import (
     build_user_review_report,
     normalize_language,
 )
-from . import gates, habitual_phrase_loop, locale_state, outbox_infra, post_turn, review, runtime
+from . import extraction_backlog, gates, habitual_phrase_loop, locale_state, outbox_infra, post_turn, review, runtime
+from . import signal_extraction
 from ._shared import logger, validate_character_name_param
 from utils.character_name import PROFILE_NAME_MAX_UNITS, validate_character_name
 from .rows import _extract_ai_response, _has_human_messages
@@ -579,6 +580,9 @@ def _replace_locale_identity(name: str) -> None:
     pending = _pending_hot_summaries.pop(name, None)
     _published_locale_identities[name] = _PublishedIdentity(pending.boundary_id if pending else retired)
     _held_new_dialog_locales.pop(name, None)
+    # Nor where the old character's extraction stood, which would be saved for the new one.
+    signal_extraction._signal_check_state.pop(name, None)
+    extraction_backlog.forget(name)
     # A new identity cannot inherit the old character's unpersisted turns,
     # even if its name and recent-file generation are unchanged.
     repairs = outbox_infra._volatile_cache_repairs

@@ -2741,19 +2741,35 @@ class NekoPowerHost:
         Raises ``LookupError`` for no such session and ``PartnersRefused``
         for what cannot be registered.
         """
-        from nekopower.host.partners import PartnersRefused, given, write
+        from nekopower.host.partners import given, write
+
+        wanted = given(partners if partners is not None else [], **await self._partners_may_be(session_id))
+        await self.ledger.update_session(session_id, partners=write(wanted))
+        return await self.partners_of(session_id)
+
+    async def change_partners(self, session_id: str, wanted: Any) -> dict[str, Any]:
+        """Change some of whom a session may ask in, and leave the others as they are by then; as ``set_partners`` otherwise.
+
+        A page that is open beside another one knows of no change made there:
+        with the whole list it would undo it, and let one be asked in again
+        that the user had just taken away.
+        """
+        from nekopower.host.partners import changed, changes
+
+        read = changes(wanted, **await self._partners_may_be(session_id))
+        await self.ledger.rewrite_session(session_id, "partners", lambda kept: changed(kept, read))
+        return await self.partners_of(session_id)
+
+    async def _partners_may_be(self, session_id: str) -> dict[str, Any]:
+        """Return which runtimes a session's partners may be of (``known``, ``always``); raises as ``set_partners`` does where it may have none."""
+        from nekopower.host.partners import PartnersRefused
 
         now = await self.partners_of(session_id)
         if now["why_not"] is not None:
             raise PartnersRefused(now["why_not"])
         kept = await self.ledger.get_session(session_id)
         own = await self.task_agents.runtime_meant(kept) if kept is not None else ""
-        wanted = given(
-            partners if partners is not None else [], known=self.task_agents.runtime_names(),
-            always=self._always_asked_in(own) if own else [],
-        )
-        await self.ledger.update_session(session_id, partners=write(wanted))
-        return await self.partners_of(session_id)
+        return {"known": self.task_agents.runtime_names(), "always": self._always_asked_in(own) if own else []}
 
     async def open_member(
         self, lanlan_name: str, project: str, *, preset: str = WORKING_PRESET, title: str = "", duty: str = "",

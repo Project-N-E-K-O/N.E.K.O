@@ -11,7 +11,7 @@ import {
   type MarketInstallContext,
   type MarketInstallMode,
 } from '@/stores/marketInstallTask'
-import { useMarketInstalledStore } from '@/stores/marketInstalled'
+import { useMarketInstalledStore, type InstalledMarketEntry } from '@/stores/marketInstalled'
 import { usePluginStore } from '@/stores/plugin'
 import { confirmBuiltinOverride, confirmManualTakeover } from '@/utils/confirmBuiltinOverride'
 import { extractRepoPluginId } from '@/utils/marketPluginIdentity'
@@ -107,13 +107,14 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
   function marketInstallContext(
     plugin: MarketPlugin,
     mode: MarketInstallMode,
+    installed: InstalledMarketEntry | undefined,
   ): MarketInstallContext {
     return {
       pluginId: String(plugin.id),
       name: plugin.name,
       mode,
       channel: narrowMarketChannel(plugin.latest_channel) === 'beta' ? 'beta' : 'stable',
-      fromVersion: marketInstalled.getInstalledState(plugin)?.latest_install_source?.version || null,
+      fromVersion: installed?.latest_install_source?.version || null,
       toVersion: plugin.version || null,
     }
   }
@@ -180,14 +181,18 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
       return
     }
     marketInstallBusy.value = true
-    const context = marketInstallContext(plugin, mode)
+    // Bind both fields to the same local record before waiting for preferences.
+    const installed = marketInstalled.getInstalledState(plugin)
+    const context = marketInstallContext(plugin, mode, installed)
+    const replacing = mode === 'upgrade' || mode === 'reinstall'
+    const expectedId = (replacing && installed?.plugin_id) || resolveExpectedTomlId(plugin)
     const payload = release
     try {
       if (!payload.package_sha256) {
         ElMessage.error(t('market.installFailed'))
         return
       }
-      const bindVersion = (mode === 'upgrade' || mode === 'reinstall') && effectiveSource === 'market'
+      const bindVersion = replacing && effectiveSource === 'market'
       if (bindVersion && !context.fromVersion) {
         ElMessage.error(t('market.installFailed'))
         return
@@ -204,7 +209,7 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
         ...payload,
         canonical_package_url: payload.package_url,
         plugin_id: String(plugin.rawId),
-        expected_plugin_toml_id: resolveExpectedTomlId(plugin),
+        expected_plugin_toml_id: expectedId,
         ...(bindVersion ? { expected_current_version: context.fromVersion } : {}),
         mode,
         on_conflict: 'fail',

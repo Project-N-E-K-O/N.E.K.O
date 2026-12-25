@@ -34,7 +34,8 @@ def run_script(assertions: str) -> None:
         const documentEvents = {DOMContentLoaded(){}}, windowEvents = {}, intervals = [], dispatchedEvents = [], clearedIntervals=[];
         function element() {
             return {children:[],events:{},dataset:{},open:false, setAttribute(){},
-                appendChild(child){this.children.push(child);}, addEventListener(name,callback){this.events[name]=callback;},
+                appendChild(child){this.children.push(child);child.remove=()=>{this.children=this.children.filter(item=>item!==child);};},
+                addEventListener(name,callback){this.events[name]=callback;},
                 replaceChildren(){this.children=[];},
                 querySelectorAll(selector){const all=this.children.flatMap(child=>[child,...child.querySelectorAll('*')]);
                     if(selector==='*')return all;
@@ -523,6 +524,117 @@ def test_staged_long_term_memory_waits_without_masking_actual_failures(extra_err
         }
     })().catch(error=>{console.error(error);process.exitCode=1;});
     """.replace('LABELS', json.dumps(labels)).replace('EXTRA', json.dumps(extra_error)).replace('ENABLED', json.dumps(enabled)))
+
+
+def test_home_page_says_a_blocked_deletion_waits_until_it_is_answered_or_closed():
+    run_script(r"""(async()=>{
+        const role=(name,uid,wipe,enabled=true)=>({displayName:name,characterSyncId:uid.repeat(32),
+            binding:{enabled,localMemoryDiagnostics:[],channelStatus:{},...(wipe?{longTermWipe:wipe}:{})}});
+        const wipe=(revision,choice=null)=>({bindingId:'d'.repeat(32),generation:3,revision,completedAt:revision*10,choice});
+        let characters=[role('Other','e',wipe(4)),role('Off','f',wipe(5),false),role('Neko','c',wipe(7))];
+        global.fetch=async path=>({ok:true,json:async()=>path.endsWith('/status')?{characters}:{}});
+        const poll=()=>window.nekoChatSync.notifyMediaChanged();
+        const notices=()=>body.children.filter(node=>node.id==='neko-memory-sync-notice');
+        const find=(node,label)=>node.children.find(child=>child.textContent===label);
+
+        // The chat window and the character manager run the same script without the stage: no notice there.
+        await window.nekoChatSync.openSettings('Neko');
+        assert.equal(notices().length,0);
+        body.children[0].close();
+
+        window.live2dManager={};window.handleModelReload=async()=>{};
+        await poll();
+        let [notice]=notices();
+        // The character on stage comes first, one notice at a time.
+        assert.equal(notices().length,1);
+        assert(find(notice,'chatSync.wipeNotice:Neko'));
+        await poll();
+        assert.equal(notices()[0],notice);
+        await find(notice,'chatSync.wipeNoticeOpen').events.click();
+        assert.equal(body.children[0].open,true);
+
+        body.children[0].close();
+
+        // A rename changes the text and the character the button opens, for the same version.
+        characters[2].displayName='Renamed';window.lanlan_config.lanlan_name='Renamed';
+        await poll();
+        [notice]=notices();
+        assert(find(notice,'chatSync.wipeNotice:Renamed'));
+        await find(notice,'chatSync.wipeNoticeOpen').events.click();
+        assert(body.children[0].querySelectorAll('*').some(node=>node.textContent==='chatSync.wipeQuestion'));
+        body.children[0].close();
+        characters[2].displayName='Neko';window.lanlan_config.lanlan_name='Neko';
+        await poll();
+        [notice]=notices();
+
+        // Closing it moves on to the next character and stays closed for that version only.
+        const close=notice.children[notice.children.length-1];
+        assert.equal(close.className,'nk-popup__close');
+        close.events.click();
+        await poll();
+        assert.equal(notices().length,1);
+        assert(find(notices()[0],'chatSync.wipeNotice:Other'));
+        characters=[role('Other','e',wipe(4,'keep')),role('Neko','c',wipe(7))];
+        await poll();
+        assert.equal(notices().length,0);
+        characters=[role('Neko','c',wipe(8))];
+        await poll();
+        assert(find(notices()[0],'chatSync.wipeNotice:Neko'));
+
+        // Labels follow the language, and an applied inbox takes the notice away.
+        window.t=key=>'new '+key;
+        windowEvents.localechange();
+        assert(find(notices()[0],'new chatSync.wipeNotice'));
+        characters=[role('Neko','c',null)];
+        await poll();
+        assert.equal(notices().length,0);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """)
+
+
+def test_an_outdated_status_does_not_bring_a_settled_notice_back():
+    run_script(r"""(async()=>{
+        const wipe={bindingId:'d'.repeat(32),generation:3,revision:7,completedAt:70,choice:null};
+        const answers=[];
+        const status=withWipe=>({characters:[{displayName:'Neko',characterSyncId:'c'.repeat(32),
+            binding:{enabled:true,channelStatus:{},...(withWipe?{longTermWipe:wipe}:{})}}]});
+        global.fetch=async path=>({ok:true,json:()=>path.endsWith('/status')
+            ?new Promise(resolve=>answers.push(resolve)):Promise.resolve({})});
+        window.live2dManager={};window.handleModelReload=async()=>{};
+        const settle=async(index,value)=>{while(!answers[index])await new Promise(setImmediate);answers[index](value);};
+        const notices=()=>body.children.filter(node=>node.id==='neko-memory-sync-notice').length;
+        const early=window.nekoChatSync.notifyMediaChanged(),late=window.nekoChatSync.notifyMediaChanged();
+        await settle(1,status(false));await late;
+        assert.equal(notices(),0);
+        // Asked before the answer was saved, answered after it.
+        await settle(0,status(true));await early;
+        assert.equal(notices(),0);
+        const next=window.nekoChatSync.notifyMediaChanged();
+        await settle(2,status(true));await next;
+        assert.equal(notices(),1);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """)
+
+
+def test_a_dialog_for_another_character_does_not_try_its_model_on_stage():
+    run_script(r"""(async()=>{
+        const role=(name,uid)=>({displayName:name,characterSyncId:uid.repeat(32),binding:{enabled:true,channelStatus:{}}});
+        const asked=[],posts=[];
+        global.fetch=async(path,options)=>{
+            if(path.endsWith('/status'))return{ok:true,json:async()=>({characters:[role('Neko','c'),role('Other','e')]})};
+            if(options&&options.method==='POST')posts.push(path);else asked.push(path);
+            return{ok:true,json:async()=>path.includes('e'.repeat(32))?{candidate:{name:'Other',path:'/m.json',token:'t'}}:{}};
+        };
+        global.document.getElementById=()=>headerButton;
+        window.live2dManager={};window.handleModelReload=async()=>{throw new Error('Not the character on stage');};
+        await window.nekoChatSync.openSettings('Other');
+        asked.length=0;
+        await window.nekoChatSync.notifyMediaChanged();
+        // Reporting a model that never got its turn as failed would drop the download.
+        assert.deepEqual(posts,[]);
+        assert(asked.length&&asked.every(path=>path.includes('c'.repeat(32))));
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """)
 
 
 @pytest.mark.parametrize('choice', ['keep', 'apply'])

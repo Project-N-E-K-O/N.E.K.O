@@ -366,6 +366,51 @@ async def test_local_extraction_pins_identity_before_reading_the_window(window, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('replaced', [False, True])
+async def test_a_reload_puts_the_extraction_off_unless_the_character_changed_too(window, monkeypatch, replaced):
+    """Creating or renaming any character rebuilds the stores under an extraction that waits for the model."""
+    from app.memory_server import routes, runtime as memory_runtime
+    from app.memory_server.extraction_handoff import ExtractionDeferred, ExtractionOwnerChanged, begin_extraction
+
+    monkeypatch.setattr(routes, '_published_locale_identities', {})
+    handoff = await begin_extraction(window.store, NAME)
+    monkeypatch.setattr(memory_runtime, 'fact_store', object())
+    if replaced:
+        routes._replace_locale_identity(NAME)
+    with pytest.raises(ExtractionDeferred) as stopped:
+        await handoff.check_current()
+    assert isinstance(stopped.value, ExtractionOwnerChanged) == replaced
+
+
+@pytest.mark.asyncio
+async def test_an_unfinished_write_puts_the_extraction_off_without_a_writer_too(window, monkeypatch):
+    from unittest.mock import Mock
+
+    from app.memory_server import extraction_handoff
+
+    monkeypatch.setattr(window.native, '_authority', lambda: None)
+    monkeypatch.setattr(extraction_handoff, 'require_consistent_views',
+                        Mock(side_effect=extraction_handoff.LongTermMemoryRecoveryRequired()))
+    with pytest.raises(extraction_handoff.ExtractionDeferred):
+        await extraction_handoff.begin_extraction(window.store, NAME)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fault', ['locked', 'epoch'])
+async def test_a_quarantined_writer_puts_the_extraction_off(window, monkeypatch, fault):
+    from unittest.mock import Mock
+
+    from app.memory_server.extraction_handoff import ExtractionDeferred, ExtractionOwnerChanged, begin_extraction
+    from services.chat_sync.writer import WriterQuarantined
+
+    monkeypatch.setattr(type(window.runtime.writer), fault, Mock(side_effect=WriterQuarantined()))
+    with pytest.raises(ExtractionDeferred) as stopped:
+        await begin_extraction(window.store, NAME)
+    # It lasts until the user acts, so the start of the unread chat has to be kept.
+    assert not isinstance(stopped.value, ExtractionOwnerChanged)
+
+
+@pytest.mark.asyncio
 async def test_index_write_retires_before_periodic_release(window, monkeypatch):
     from memory.timeindex import TimeIndexedMemory
     w = window
@@ -740,6 +785,7 @@ def _judgment_state(w):
 @pytest.mark.parametrize('path', ['pending', 'a'])
 @pytest.mark.parametrize('when_waiting', ['unchanged', 'snapshot', 'replacement', 'paused', 'marker', 'busy'])
 async def test_judgment_rechecks_original_window_under_settlement(judgment, monkeypatch, path, when_waiting):
+    from datetime import datetime, timedelta
     from app.memory_server import routes
     w = judgment
     lock = w.native.runtime._get_settle_lock(NAME)
@@ -781,7 +827,16 @@ async def test_judgment_rechecks_original_window_under_settlement(judgment, monk
     success = when_waiting == 'unchanged'
     assert _judgment_state(w) == ((True, 1.5, 1.5, 2) if success else (False, 1, 1, 0))
     if path == 'a':
-        assert bool(w.signal._signal_check_state[NAME].get('last_check_ts')) == (success or when_waiting == 'busy')
+        state = w.signal._signal_check_state.get(NAME, {})
+        if success or when_waiting == 'busy':
+            assert state['last_check_ts'] and not state['unread']
+        elif when_waiting == 'replacement':
+            # The messages went with the replaced character.
+            assert not state
+        else:
+            # Not read, and a cold start stays where it began instead of following the clock.
+            assert datetime.fromisoformat(state['last_check_ts']) < datetime.now() - timedelta(minutes=9)
+            assert state['unread'] and state['turns_since'] == 1
     if success:
         assert w.owed.exists()
     if when_waiting in ('marker', 'busy'):
@@ -909,8 +964,14 @@ async def test_busy_judgment_cannot_skip_a_window_without_a_safe_handoff(judgmen
         expected = [extra] if failure.startswith('cache_other_entity') else [('shared', 'master'), extra]
         assert sorted((r['id'], r['entity']) for r in batch) == sorted(expected)
         assert [(r['id'], r['entity']) for r in json.loads(w.facts.read_bytes())] == [('shared', 'master')]
-    state = w.signal._signal_check_state[NAME]
-    assert state['last_check_ts'] is None and state['turns_since'] == 1
+    state = w.signal._signal_check_state.get(NAME, {})
+    if failure == 'local_replaced':
+        # Where the old character's extraction stood went with it.
+        assert not state
+    else:
+        # Only a deferral pins the start of a cold window; either way nothing counts as read.
+        assert bool(state.get('unread')) == bool(state['last_check_ts']) == (failure == 'registration')
+        assert state['turns_since'] == 1
     assert not state.get('b_tick_counter') and not state.get('last_a_msg_ts')
     w.signal.runtime.reflection_engine.aauto_promote_stale.assert_not_awaited()
     assert _judgment_state(w) == ((False, 1.5, 1.5, 2) if failure == 'after_votes' else (False, 1, 1, 0))

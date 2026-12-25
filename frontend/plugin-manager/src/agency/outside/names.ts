@@ -1,4 +1,7 @@
-/** The programs whose sessions there may be, in the order their tags take their colors. The two letters are ours. */
+/**
+ * The programs of other makers: a familiar may be of their kind, and the user may have sessions of their own in them. In the order
+ * their tags take their colors: the same color whichever of them are on this computer. The two letters are ours; the names are their makers'.
+ */
 import { registerKinds } from '../kinds'
 
 registerKinds([

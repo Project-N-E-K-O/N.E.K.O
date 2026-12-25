@@ -9,7 +9,7 @@
     />
     <i class="agency__star nk-star" aria-hidden="true" />
     <main class="agency__main">
-      <SessionHead :row="current ? row : null" @menu="toConsole(row)" />
+      <SessionHead :row="current ? row : null" @menu="fromHead" />
       <p v-if="lost" class="agency__lost" role="status" data-testid="agency-lost">{{ t('shell.lost') }}</p>
       <!-- One screen gives way to another by its opacity alone, the old one gone before the new one comes. -->
       <router-view v-slot="{ Component, route: shown }">
@@ -18,13 +18,14 @@
         </Transition>
       </router-view>
     </main>
-    <NewFamiliarDialog v-if="asked" v-model="summoning" @made="made" />
+    <PartnerDrawer v-if="partnersAsked && row" v-model="partners" :key="row.id" :session="row.id" :name="row.name" />
   </div>
 </template>
 
 <script setup lang="ts">
 import 'virtual:neko-ui-agency.css'
 import './prose.css'
+import './summon/catalog'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -41,7 +42,6 @@ import { provideWords } from './words'
  * The agency's window: the familiars on the left, one's conversation (or the colony) beside them.
  * A window of its own, `neko_agency`, apart from the console, whose layout it does not share.
  */
-const NewFamiliarDialog = defineAsyncComponent(() => import('@/components/power/home/NewFamiliarDialog.vue'))
 const { t } = provideWords()
 const { t: tt } = useI18n()
 const store = useAgencyStore()
@@ -56,7 +56,6 @@ const row = computed(() => {
   const theirs = others.rowOf(current.value)
   return store.rowOf(current.value) ?? (theirs ? sessionOf(theirs, t('outside.untitled')) : null)
 })
-watch(current, (session) => store.show(session), { immediate: true, flush: 'sync' })
 watchEffect(() => { document.title = `${row.value?.name ?? t(route.name === 'AgencyUsage' ? 'board.usage.title' : route.name === 'AgencyElsewhere' ? 'outside.title' : 'title')} - ${tt('app.titleSuffix')}` })
 
 const open = (session: string) => void router.push({ name: 'AgencySession', params: { session } })
@@ -66,16 +65,20 @@ function toConsole(of?: SessionRow | null) {
   const to = of ? { path: '/familiars/space', query: { project: of.outside ? undefined : of.project ?? undefined, familiar: of.id, view: 'talk' } } : { path: '/' }
   window.open(router.resolve(to).href, 'neko_plugin_dashboard')
 }
-const asked = ref(false)
-const summoning = ref(false)
-function summon() {
-  asked.value = true
-  summoning.value = true
+const PartnerDrawer = defineAsyncComponent(() => import('./partners/PartnerDrawer.vue'))
+const partnersAsked = ref(false)
+const partners = ref(false)
+watch(current, (session) => {
+  // It was opened for the one before.
+  partners.value = false
+  store.show(session)
+}, { immediate: true, flush: 'sync' })
+function fromHead(what: string) {
+  if (what !== 'partners') return toConsole(row.value)
+  partnersAsked.value = true
+  partners.value = true
 }
-async function made(_project: string, session: string) {
-  await store.loadSessions()
-  open(session)
-}
+const summon = () => void router.push({ name: 'AgencySummon' })
 
 // Said only once it lasts: the first moments of a window have no connection yet.
 const LOST_AFTER_MS = 6000

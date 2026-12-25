@@ -30,6 +30,10 @@ those of its session (``SESSION_ROWS_PREFIX``). What takes long to add up is
 read on a connection of its own, off the event loop and off the ledger's
 thread (``Ledger.read``). No model is asked and nothing is written.
 
+Of a kind that says nothing of its requests, how full the context of its
+sessions is may be told all the same: the latest ``context`` row among those
+of the session, as its runtime said it.
+
 A number a kind of task agent does not report is None, never 0: what a kind
 reports is known from its capabilities (``RuntimeCapabilities.usage``), and a
 request that leaves something out (a runtime that does not say when it asked)
@@ -218,14 +222,16 @@ class UsageBoard:
         kind = session.runtime or (latest.runtime if latest is not None else None) or session.wanted_runtime or RUNTIME_BUILTIN
         can = recorded_capabilities(kind)
         now = self._clock()
-        rows = await self._ledger.read(lambda conn: _of_session(conn, session_id, latest.id if latest else None, now))
+        counted = can.usage == "full"
+        rows = await self._ledger.read(lambda conn: _of_session(conn, session_id, latest.id if latest else None, now, counted))
         told: dict[str, Any] = {
             "kind": kind, "reports": can.usage, "context": None, "speed": None, "allowance": None,
             "helpers": rows["helpers"],
         }
-        if can.usage != "none":
+        if not counted:
+            told["context"] = rows["context"]
+        else:
             told["context"] = await self._context(session, latest, can, rows["last"])
-        if can.usage == "full":
             told["speed"] = rows["speed"]
             told["allowance"] = await self._allowance(session, held or latest, standing)
         return told
@@ -346,8 +352,13 @@ class UsageBoard:
 # -- read off the event loop, on a connection that only reads ----------------
 
 
-def _of_session(conn: sqlite3.Connection, session_id: str, commission_id: str | None, now: float) -> dict[str, Any]:
-    """The latest requests of a session, how its latest turn went, and the task agents its commission started."""
+def _of_session(conn: sqlite3.Connection, session_id: str, commission_id: str | None, now: float, counted: bool) -> dict[str, Any]:
+    """The latest requests of a session, how its latest turn went, and the task agents its commission started.
+
+    Of a kind whose requests are not told one by one (``counted``), how full its context is in place of the first two.
+    """
+    if not counted:
+        return {"context": _context_told(conn, session_id), "helpers": _helpers(conn, commission_id) if commission_id else []}
     recent = _recent(conn, session_id)
     turn = _latest_turn(conn, session_id, now)
     speed = None
@@ -379,6 +390,24 @@ def _of_session(conn: sqlite3.Connection, session_id: str, commission_id: str | 
         "speed": speed,
         "helpers": _helpers(conn, commission_id) if commission_id else [],
     }
+
+
+def _context_told(conn: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
+    """How full the context of a session is, as its runtime said it last; None where it never did.
+
+    It says no more than that: not when it sums up, nor what a request found in its cache.
+    """
+    from nekopower.host.ledger import SESSION_ROWS_PREFIX
+
+    row = conn.execute(
+        "SELECT payload FROM events WHERE commission_id = ? AND type = 'context' ORDER BY seq DESC LIMIT 1",
+        (f"{SESSION_ROWS_PREFIX}{session_id}",),
+    ).fetchone()
+    told = _payload(row["payload"]) if row is not None else {}
+    used, window = _whole(told.get("used")), _whole(told.get("window"))
+    if not used or not window:
+        return None
+    return {"used": used, "window": window, "compact_at": None, "cached": None, "fresh": None}
 
 
 def _recent(conn: sqlite3.Connection, session_id: str) -> list[tuple[float, dict[str, Any]]]:

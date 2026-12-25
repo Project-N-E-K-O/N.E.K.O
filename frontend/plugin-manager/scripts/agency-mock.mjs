@@ -21,6 +21,7 @@ import { createServer } from 'node:http'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { contextOf, crowded, dailyAllowance, meterOf, requestsOf, usageOf } from './agency-mock-board.mjs'
+import { addKinds, answerKinds, kindsOf } from './agency-mock-kinds.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DIST = resolve(HERE, '../dist')
@@ -55,6 +56,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     state.scene = name
     const by = nowSeconds() - FIXTURES_NOW
     state.sessions = moved(read('sessions').sessions, by)
+    state.kinds = kindsOf(read, by)
     state.archived = moved(read('sessions-archived').sessions, by)
     const file = { asking: 'journal-dsh-asking', idle: 'journal-dsh-idle', stuck: 'journal-dsh-stuck', board: 'journal-board', crowded: 'journal-board' }[name] ?? 'journal-dsh'
     state.journals = new Map([
@@ -63,6 +65,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     ])
     const others = moved(read('outside'), by)
     state.outside = others.list
+    addKinds(state.kinds, others.list.abilities)
     state.journals.set('o-1', others.journal)
     const mine = state.sessions.find((row) => row.id === 's-xiaodi')
     if (name === 'home') state.sessions = state.sessions.filter((row) => row.id !== 's-nobody')
@@ -257,14 +260,8 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       request.on('close', () => { clearInterval(beat); state.listeners.delete(listener) })
       return undefined
     }
-    if (path === '/console/runtimes') {
-      const kinds = read('runtimes')
-      const like = kinds.runtimes.find((each) => each.name === 'dsh')
-      for (const { runtime, display, tried } of state.outside.abilities) {
-        kinds.runtimes.push({ ...like, name: runtime, display, sessions: 0, capabilities: { ...like.capabilities, asks_before: 'writes_and_commands', usage: 'context', model_route: 'own', tried } })
-      }
-      return json(kinds)
-    }
+    const ofKinds = answerKinds(state.kinds, request.method, path, body)
+    if (ofKinds) return json(...ofKinds)
     // `state.pace`: how fast the day's allowance goes beside an even pace; null: it is gone, undefined: there is none.
     const daily = state.pace === undefined ? null : dailyAllowance(nowSeconds(), { pace: state.scene === 'empty' ? 0 : state.pace })
     if (path === '/console/usage') return json(usageOf(Number(url.searchParams.get('days') ?? 7), nowSeconds(), { daily, empty: state.scene === 'empty' }))
@@ -287,7 +284,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     if (path === '/console/outside/share') {
       const { runtime, on } = body
       state.outside.abilities.find((each) => each.runtime === runtime).shared = on
-      return json({ success: true, kept: on ? [`D:\\neko\\accounts\\${runtime}\\work\\projects.before-sharing`] : [], differing: [], skipped: [] })
+      return json({ success: true, kept: on ? [`D:\\neko\\accounts\\${runtime}\\work\\projects.before-sharing`] : [], differing: [], skipped: [], elsewhere: [] })
     }
     const theirs = /^\/console\/outside\/([^/]+)(\/open)?$/.exec(path)
     if (theirs) {
@@ -407,7 +404,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     if (path === '/console/templates') return json({ templates: [] })
     if (path === '/console/familiars' && request.method === 'POST') {
       const id = `s-new-${state.sessions.length}`
-      state.sessions.push({ ...clone(state.sessions[0] ?? moved(read('sessions').sessions[5], nowSeconds() - FIXTURES_NOW)), id, name: body.name, runtime: 'builtin', state: 'idle', project: body.name, commission: null, ask: null, doing: '', last_active_at: nowSeconds() })
+      state.sessions.push({ ...clone(state.sessions[0] ?? moved(read('sessions').sessions[5], nowSeconds() - FIXTURES_NOW)), id, name: body.name, runtime: body.runtime || state.kinds.default, state: 'idle', project: body.name, commission: null, ask: null, doing: '', last_active_at: nowSeconds() })
       return json({ project: { name: body.name }, session_id: id })
     }
     if (path === '/plugin/status') return json({ plugins: {} })

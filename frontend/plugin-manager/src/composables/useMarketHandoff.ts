@@ -39,10 +39,13 @@ export function useMarketHandoff() {
 
   // A second push cancels an in-flight navigation. Wait for the previous leave
   // guard and query cleanup so rapid repeats also receive the right acknowledgement.
+  // Observe the initial URL once. Even a failed initial navigation must release later links.
+  const initialNavigation = router.isReady().catch(() => undefined)
   let navigation: Promise<boolean> | undefined
   let clearingQuery: Promise<unknown> | undefined
   function navigateToHandoff(query: Record<string, string>): Promise<boolean> {
     const navigate = async () => {
+      await initialNavigation
       if (clearingQuery) await clearingQuery
       const failure = await router.push({ path: '/plugins', query })
       return !failure

@@ -33,7 +33,7 @@ const messages = {
   place: { failed: '{kind} did not answer this time: {why}', failedAs: '{kind} ({account}) did not answer this time: {why}' },
   why: {
     not_signed_in: 'nobody is signed in', not_installed: 'it is not installed', too_old: 'its version is too old', gone: 'the session is no longer there',
-    folder_gone: 'its folder is no longer there', in_use: 'it is open elsewhere', unsupported: 'it cannot do that', timeout: 'it took too long',
+    folder_gone: 'its folder is no longer there', in_use: 'it is open elsewhere', unsupported: 'it cannot do that', no_links: 'no link can be made on the disk the sessions are on', timeout: 'it took too long',
     failed: 'something went wrong', only_read: 'it can only be read', no_character: 'no character is chosen', not_taken_up: 'it did not take this session up',
   },
   rename: { title: 'Rename', field: 'New name', there: 'It is renamed in {kind} as well', here: '{kind} takes no names from outside: it is renamed here only', save: 'Rename' },
@@ -69,6 +69,9 @@ const messages = {
     kept: 'Done. What there was is kept in: {where}',
     differing: '{count} file with the same name has something else in it and was not fully merged. The original is in the backup | {count} files with the same name have something else in them and were not fully merged. The originals are in the backup',
     skipped: '{names} cannot be used just now. It joins by itself once it can.',
+    elsewhere: 'Not apart yet: {names}. The session folders are linked to another place, and we left them as they are. Choose “Share them” once more to link them to the sessions the sign-in of this computer uses now. After that they can be kept apart. The sessions in the other place stay there.',
+    left: 'What was split off for a moment is kept as a backup in: {where}',
+    partly: 'Not all of it could be merged again. Some of it may be in the backup only',
     done: 'Done', close: 'OK',
   },
 }

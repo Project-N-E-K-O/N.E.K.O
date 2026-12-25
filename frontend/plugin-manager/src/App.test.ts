@@ -12,7 +12,7 @@ const consentLoader = vi.hoisted(() => ({ load: vi.fn() }))
 const push = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', () => ({
   useRoute: () => ({ path: '/plugins', query: {} }),
-  useRouter: () => ({ push, replace: vi.fn() }),
+  useRouter: () => ({ push, replace: vi.fn(), isReady: async () => {} }),
 }))
 vi.mock('./components/common/deferredPanel', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./components/common/deferredPanel')>()
@@ -59,8 +59,8 @@ it.each(['accepted', 'cancelled', 'failed'])('acknowledges the router result for
     detail: { pluginId: 13, version: '1.0.1' },
   }) as CustomEvent & { navigationAccepted?: Promise<boolean> }
   window.dispatchEvent(event)
-  expect(push).toHaveBeenCalledWith({ path: '/plugins', query: { marketPluginId: '13', marketVersion: '1.0.1' } })
   await expect(event.navigationAccepted).resolves.toBe(outcome === 'accepted')
+  expect(push).toHaveBeenCalledWith({ path: '/plugins', query: { marketPluginId: '13', marketVersion: '1.0.1' } })
 })
 
 it('rejects malformed desktop versions before navigation', async () => {

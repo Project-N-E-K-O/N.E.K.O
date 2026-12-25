@@ -5,10 +5,12 @@ import type { Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { answerCommission } from '@/api/console'
 import type { BoardAsk } from '@/api/console'
+import { askFacts } from '@/components/power/ask'
 import type { GivenAnswer } from '@/components/power/ask'
 import { sendAnswer } from '@/components/power/useAskAnswers'
 import { i18n } from '@/i18n'
 import { AGENCY_SIZE, AGENCY_WINDOW, openAgency } from '@/utils/openAgency'
+import { askLine, askTitle } from './asks'
 import AskCard from './components/AskCard.vue'
 import ComposerBox from './components/ComposerBox.vue'
 import ProcessGroup from './components/ProcessGroup.vue'
@@ -27,14 +29,20 @@ import { getWhole, openStream } from './journal/client'
 import { openJournal } from './journal/journal'
 import { turnView } from './journal/turns'
 import type { AskEntry, JournalEntry, KindAbilities, SessionRow, ToolEntry } from './journal/types'
+import type { KindAccount } from './summon/accounts'
+import { checkAccount } from './summon/client'
 import { AGENCY_WORDS, provideWords, russianForm } from './words'
 
 vi.mock('@/api/console', async (load) => ({
   ...(await load<typeof import('@/api/console')>()),
   answerCommission: vi.fn(async () => ({ success: true })),
 }))
-vi.mock('./journal/client', async (load) => ({ ...(await load<typeof import('./journal/client')>()), getWhole: vi.fn() }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('./summon/client', async (load) => ({ ...(await load<typeof import('./summon/client')>()), checkAccount: vi.fn() }))
+vi.mock('./journal/client', async (load) => ({ ...(await load<typeof import('./journal/client')>()), getWhole: vi.fn(), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })),
+  getSessions: vi.fn(async () => ({ sessions: [], next: null, cursor: 0 })), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [] })),
+}))
+const went = vi.hoisted(() => vi.fn())
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: went }) }))
 
 const row = fixture.sessions[0] as unknown as SessionRow
 const ABLE = runtimes.runtimes[0]!.capabilities as KindAbilities
@@ -172,6 +180,7 @@ describe('a question in the place of the input', () => {
   it('never offers for good what cannot be taken back', async () => {
     const { host } = card({ ...permission, detail: { ...permission.detail, irreversible: true } })
     expect(get(host, 'ask-main')!.className).toContain('nk-btn--danger')
+    expect(host.querySelector('.ask__keys')!.textContent).not.toContain('Enter')
     get(host, 'ask-more')!.click()
     await nextTick()
     expect([...host.querySelectorAll<HTMLElement>('[data-answer]')].map((each) => each.dataset.answer)).toEqual(['stop'])
@@ -337,10 +346,10 @@ describe('the input', () => {
   it('offers at work only what its kind can do', async () => {
     const { host, sent, set } = box({ busy: true })
     expect([...host.querySelectorAll<HTMLElement>('[data-pick]')].map((each) => each.dataset.pick)).toEqual(['tell', 'redirect', 'aside'])
-    await set({ abilities: DSH })
+    await set({ abilities: { ...DSH, steer_mid_turn: true } })
     expect(host.querySelectorAll('[data-pick]')).toHaveLength(0)
     expect(host.querySelector('.box__way')!.textContent).toBe('插句话')
-    await set({ abilities: { ...DSH, steer_mid_turn: false } })
+    await set({ abilities: DSH })
     expect(host.querySelector('.box__way')!.textContent).toBe('排在后面说')
     get(host, 'composer-send')!.click()
     expect(sent).toEqual([['排一下', 'tell']])
@@ -505,22 +514,23 @@ describe('why one is stuck', () => {
     expect(why('runtime_not_installed', false)).toBe('它的程序没装，或者被移走了')
     expect(why('something_new', true)).toBe('as the host wrote it')
     expect(why(null, true)).toBe('as the host wrote it')
-    expect(why('account_quota', true)).toBe('它的账号额度用完了')
   })
-  it('is for the house to take over where the kind does not start, and to try again where its account is the matter', () => {
+  it('is for the house to take over where the kind does not start, and to carry on where its account is the matter', () => {
     const offered = (code: string, more = {}) => {
       const mine = entries.filter((entry) => entry.turn === head.id)
       const view = { ...turnView(head.id, mine, [], null, true), briefs: [{ text: '排一下' }] } as unknown as ReturnType<typeof turnView>
       const commission = { ...row.commission!, id: head.commission!, status: 'blocked', stuck_on_runtime: { wanted: 'dsh', code, reason: 'x', ...more } }
       const { host } = show(TurnTail, { view, row: { ...row, commission }, latest: true })
-      const word = get(host, 'trouble-act')?.textContent?.trim() ?? ''
+      const said = [...host.querySelectorAll('.trouble__acts button')].map((one) => one.textContent!.trim())
       unmount?.()
-      return word
+      return said
     }
-    expect(offered('runtime_not_installed')).toBe('改用家里的办')
-    expect(['account_needs_login', 'account_quota'].map((code) => offered(code, { builtin: true }))).toEqual(['再试一次', '再试一次'])
-    // With its account gone it can only be the house's, and not where something was said to it already: no button that is bound to fail.
-    expect([true, false].map((builtin) => offered('account_gone', { builtin }))).toEqual(['改用家里的办', ''])
+    expect(offered('runtime_not_installed')).toEqual(['改用家里的办'])
+    expect(offered('account_needs_login', { builtin: true })).toEqual(['去登录', '接着办'])
+    expect(offered('account_quota', { builtin: true })).toEqual(['接着办', '另请一只'])
+    // With its account gone it is somebody else's; the house's only where nothing was said to it already: no button that is bound to fail.
+    expect(offered('account_gone', { builtin: true })).toEqual(['另请一只', '改用家里的办'])
+    expect(offered('account_gone', { builtin: false })).toEqual(['另请一只'])
   })
 })
 
@@ -559,6 +569,194 @@ describe('what can be done about a turn that went wrong', () => {
     expect(acts(['排一下'], { archived: true })).toBe(false)
     expect(acts([])).toBe(false)
     expect(acts([' '])).toBe(false)
+  })
+})
+
+describe('a turn its sign-in stopped', () => {
+  const NOW = Date.now() / 1000
+  const stopped = (code: string, more: Record<string, unknown> = {}) => {
+    const base = { turn: 't', commission: 'c', at: 1 }
+    const entries = [{ ...base, type: 'turn', id: 't', cursor: 1, ended_at: 2, end: 'blocked', reason: 'usage limit reached', code, account: { id: 'acc_1', name: '公司那个号' }, ...more }, { ...base, type: 'brief', id: 'b', cursor: 2, from: 'user', human: true, text: '排一下' }]
+    return turnView('t', entries as unknown as JournalEntry[], [], null, true)
+  }
+  const told = (view: ReturnType<typeof stopped>, more: Partial<SessionRow> = {}) => {
+    const { host } = show(TurnTail, { view, row: { ...row, runtime: 'codex', ...more }, latest: true })
+    const said = { words: get(host, 'turn-trouble')!.textContent!, ways: [...host.querySelectorAll<HTMLElement>('.trouble__acts button')].map((one) => one.dataset.testid) }
+    unmount?.()
+    return said
+  }
+  it('says which and when it is back, and leaves it to the user what to do', () => {
+    const quota = told(stopped('account_quota', { resets_at: NOW + 3 * 3600 }))
+    expect(quota.words).toContain('用的是「公司那个号」 · 3 小时后回来')
+    expect(quota.words).not.toContain('usage limit')
+    expect(quota.ways).toEqual(['trouble-act', 'trouble-another'])
+    // When it was to be back is past, or was not said.
+    expect(told(stopped('account_quota', { resets_at: NOW - 60 })).words).not.toContain('小时后')
+    expect(told(stopped('account_needs_login')).ways).toEqual(['trouble-signin', 'trouble-act'])
+    // One that is gone cannot go on; and what another sent out is not the user's to give to somebody else.
+    expect(told(stopped('account_gone')).ways).toEqual(['trouble-another'])
+    expect(told(stopped('account_quota'), { parent_id: 's-boss' }).ways).toEqual(['trouble-act'])
+  })
+  const carryOn = async (view: ReturnType<typeof stopped>, read: Partial<KindAccount> | null) => {
+    if (read) vi.mocked(checkAccount).mockResolvedValue({ account: { id: 'acc_1', state: 'ok', quota: null, used_by: [], ...read } as KindAccount })
+    else vi.mocked(checkAccount).mockRejectedValue(new Error('no answer'))
+    const { host } = show(TurnTail, { view, row: { ...row, runtime: 'codex' }, latest: true })
+    const { startCommission } = await import('./journal/client')
+    vi.mocked(startCommission).mockClear()
+    get(host, 'trouble-act')!.click()
+    for (let round = 0; round < 12; round += 1) await Promise.resolve()
+    await nextTick()
+    const came = { waits: get(host, 'trouble-wait')?.textContent ?? '', begun: vi.mocked(startCommission).mock.calls.length }
+    unmount?.()
+    return came
+  }
+  const pools = (state: string, resets_at: number | null) => [{ id: 'p', label: '', state, meters: [{ id: 'm', label: '', used_percent: state === 'exhausted' ? 100 : 4, window: 'PT5H', resets_at, status: state === 'exhausted' ? 'exceeded' : 'ok' }] }] as NonNullable<KindAccount['quota']>['pools']
+  it('is not begun again before there is anything left: how long that takes is said where it stands', async () => {
+    const quota = stopped('account_quota', { resets_at: NOW + 3 * 3600 })
+    expect(await carryOn(quota, null)).toEqual({ waits: '还没到时候，3 小时后额度才回来，想现在试就再点一次', begun: 0 })
+    expect(await carryOn(quota, { quota: { read_at: NOW, pools: pools('exhausted', NOW + 2 * 3600) } })).toEqual({ waits: '额度还没回来，2 小时后再来', begun: 0 })
+    // Something left again before its time; and what was read before it stopped says nothing of now.
+    expect(await carryOn(quota, { quota: { read_at: NOW, pools: pools('available', NOW + 5 * 3600) } })).toEqual({ waits: '', begun: 1 })
+    expect(await carryOn(quota, { quota: { read_at: 0, pools: pools('available', NOW + 5 * 3600) } })).toEqual({ waits: '还没到时候，3 小时后额度才回来，想现在试就再点一次', begun: 0 })
+    // Read while it was at work, before it stopped: neither.
+    expect(await carryOn(stopped('account_quota', { resets_at: NOW + 3 * 3600, at: NOW - 600, ended_at: NOW }), { quota: { read_at: NOW - 300, pools: pools('available', NOW + 5 * 3600) } })).toEqual({ waits: '还没到时候，3 小时后额度才回来，想现在试就再点一次', begun: 0 })
+    expect(await carryOn(stopped('account_quota', { resets_at: NOW - 60 }), null)).toEqual({ waits: '', begun: 1 })
+    expect(await carryOn(stopped('account_quota'), { quota: { read_at: NOW, pools: pools('exhausted', null) } })).toEqual({ waits: '额度还没回来，过一会儿再来', begun: 0 })
+  })
+  it('is tried where the user asks for it a second time, and nobody could say whether there is anything left', async () => {
+    // As with one that says it only while it is at work: what is read of it is of before.
+    vi.mocked(checkAccount).mockResolvedValue({ account: { id: 'acc_1', state: 'ok', quota: { read_at: 1, pools: pools('exhausted', NOW + 3 * 3600) }, used_by: [] } as unknown as KindAccount })
+    const { host } = show(TurnTail, { view: stopped('account_quota', { resets_at: NOW + 3 * 3600 }), row: { ...row, runtime: 'claude-code' }, latest: true })
+    const { startCommission } = await import('./journal/client')
+    vi.mocked(startCommission).mockClear()
+    const pressed = async () => { get(host, 'trouble-act')!.click(); for (let round = 0; round < 12; round += 1) await Promise.resolve(); await nextTick() }
+    await pressed()
+    expect(startCommission).not.toHaveBeenCalled()
+    await pressed()
+    expect(startCommission).toHaveBeenCalledOnce()
+    unmount?.()
+  })
+  it('that may as well be the network says so, is simply tried again, and leads to where one signs in', async () => {
+    const either = stopped('account_or_network')
+    const said = told(either, { runtime: 'opencode' })
+    expect(said.words).toContain('它需要登录，或者连不上网')
+    expect(said.words).not.toContain('要重新登录')
+    expect(said.ways).toEqual(['trouble-act', 'trouble-signin'])
+    vi.mocked(checkAccount).mockClear()
+    expect(await carryOn(either, null)).toEqual({ waits: '', begun: 1 })
+    expect(checkAccount).not.toHaveBeenCalled()
+    const leads = (account: { id: string; name: string } | null) => {
+      const { host } = show(TurnTail, { view: stopped('account_or_network', { account }), row: { ...row, runtime: 'opencode' }, latest: true })
+      went.mockClear()
+      get(host, 'trouble-signin')!.click()
+      unmount?.()
+      return went.mock.calls[0]![0]
+    }
+    // Its page knows nothing against the one that was there before us, and would not say how to sign in; one of ours has that in its menu.
+    expect(leads({ id: 'own', name: '' })).toEqual({ name: 'AgencyKind', params: { kind: 'opencode' }, query: { signin: '1' } })
+    expect(leads(null)).toMatchObject({ query: { signin: '1' } })
+    expect(leads({ id: 'acc_1', name: 'x' })).toEqual({ name: 'AgencyKind', params: { kind: 'opencode' } })
+  })
+  it('is given to another once: not again while that is under way', async () => {
+    const { host } = show(TurnTail, { view: stopped('account_quota', { resets_at: NOW + 3 * 3600 }), row: { ...row, runtime: 'codex' }, latest: true })
+    const { useAgencyStore } = await import('./store')
+    const store = useAgencyStore()
+    const another = () => get(host, 'trouble-another') as HTMLButtonElement
+    expect(another().disabled).toBe(false)
+    store.handingOver.add(row.id)
+    await nextTick()
+    expect(another().disabled).toBe(true)
+    // Nor is it gone on with here meanwhile: it would be done twice.
+    expect((get(host, 'trouble-act') as HTMLButtonElement).disabled).toBe(true)
+    store.handingOver.delete(row.id)
+    unmount?.()
+  })
+  it('is not begun again before the user signed in', async () => {
+    expect(await carryOn(stopped('account_needs_login'), { state: 'needs_login' })).toEqual({ waits: '还没登好，先去登录', begun: 0 })
+    expect(await carryOn(stopped('account_needs_login'), { state: 'ok' })).toEqual({ waits: '', begun: 1 })
+    expect(await carryOn(stopped('account_needs_login'), null)).toEqual({ waits: '', begun: 1 })
+  })
+  it('says the same where it could not begin at all', () => {
+    const commission = { id: 'c', title: '', status: 'blocked', started_at: null, stuck_on_runtime: { wanted: 'codex', code: 'account_needs_login', reason: 'not signed in', account: { id: 'own', name: '' } } }
+    const said = told(stopped('', { reason: '' }), { commission })
+    expect(said.words).toContain('用的是「本机原来的登录」')
+    expect(said.words).not.toContain('家里的')
+    expect(said.ways).toEqual(['trouble-signin', 'trouble-act'])
+  })
+})
+
+describe('what one that was sent out came back with', () => {
+  it('stands in line with the steps it follows, and with what is said where it begins a turn', () => {
+    const base = { turn: 't', commission: 'c', at: 1 }
+    const came = { ...base, type: 'notice', id: 'n', cursor: 9, code: 'child_result', level: 'info', params: { name: '审稿猫/agent-1', status: 'done' }, detail: '改好了' }
+    const call = { ...base, type: 'tool', id: 'k', cursor: 5, call_id: 'k', tool: 'read', tool_kind: 'read', state: 'ok', ended_at: 2, args: '{}', args_full: null, result: '', result_full: null }
+    const placed = (more: unknown[]) => {
+      const view = turnView('t', [{ ...base, type: 'turn', id: 't', cursor: 1, ended_at: 9, end: 'done' }, ...more, came] as unknown as JournalEntry[], [], null, true)
+      const hold = markRaw({ id: 't', view: ref(view), entries: ref([]), failed: ref(false), loaded: ref(true) })
+      const { host } = show(TurnBlock, { hold, row, latest: false, fresh: false })
+      const under = host.querySelector('[data-notice="child_result"]')!.classList.contains('note--under')
+      unmount?.()
+      return under
+    }
+    expect(placed([call])).toBe(true)
+    expect(placed([])).toBe(false)
+  })
+})
+
+describe('an agent of another maker that is to be called in', () => {
+  const ask = { category: 'open_session', options: ['always', 'session', 'once', 'deny'], detail: { runtime: 'claude-code', partner: 'Claude Code', by: '审稿猫', title: '补登录页的用例', tool: 'hand_to_partner', preset: 'worker' } } as unknown as BoardAsk
+  it('is named in what is asked, and what is known of it is not listed under names of ours', () => {
+    const tt = (key: string) => key
+    const of = (key: string) => key.split('.').reduce<unknown>((at, part) => (at as Record<string, unknown> | undefined)?.[part], AGENCY_WORDS['zh-CN'])
+    const words = { t: (key: string, values: Record<string, unknown> = {}) => String(of(key)).replace(/\{(\w+)\}/g, (_, name: string) => String(values[name])), has: (key: string) => of(key) !== undefined }
+    expect(askTitle(ask, '审稿猫', words, tt, () => false)).toBe('审稿猫想请 Claude Code 来帮忙')
+    expect(askLine(ask, words, tt, () => false)).toBe('想请 Claude Code 来帮忙')
+    expect(askFacts(ask, tt, () => false).map((fact) => fact.name)).toEqual(['by', 'title', 'preset'])
+  })
+  it('says whether it changes files, in place of what we call that', () => {
+    const said = (preset: string) => {
+      const { host } = show(AskCard, { row, ask: { ...ask, detail: { ...ask.detail, preset } }, commission: 'c', quiet: 0, stopping: false, answer: async () => {} })
+      const text = get(host, 'ask-card')!.textContent!
+      unmount?.()
+      return text
+    }
+    expect(said('worker')).toContain('它会改文件')
+    expect(said('worker')).toContain('补登录页的用例')
+    expect(said('worker')).not.toContain('职能')
+    expect(said('scout')).toContain('它只看')
+    expect(said('brand_new')).not.toContain('kinds.asks')
+  })
+  it('is not let in by an Enter, and what it works with is said: the agents of the house are', async () => {
+    vi.useFakeTimers()
+    const answer = vi.fn(async () => {})
+    const open = (detail: Record<string, unknown>) => show(AskCard, { row, ask: { ...ask, detail: { ...ask.detail, ...detail } }, commission: 'c', quiet: 0, stopping: false, answer })
+    const enter = async (host: HTMLElement) => { get(host, 'ask-card')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await vi.advanceTimersByTimeAsync(10) }
+    const { host, set } = open({})
+    await vi.advanceTimersByTimeAsync(2_000)
+    // Where another question stood a moment ago the buttons are held back: gone to once they can be.
+    get(host, 'ask-card')!.focus()
+    await set({ ask: { ...ask, id: 'q-after' } })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(host.querySelector('.ask__caution')!.textContent).toBe('它不在我们的沙箱里，花的是你 Claude Code 账号上的额度')
+    expect(host.querySelector('.ask__keys')!.textContent).not.toContain('Enter')
+    expect(document.activeElement).toBe(get(host, 'ask-refuse'))
+    // Not lit, and not red: that is for what is gone for good.
+    expect(get(host, 'ask-main')!.className).toContain('nk-btn--secondary')
+    await enter(host)
+    expect(answer).not.toHaveBeenCalled()
+    // For this project it may be allowed all the same: it can be taken back.
+    get(host, 'ask-more')!.click()
+    await nextTick()
+    expect([...host.querySelectorAll<HTMLElement>('[data-answer]')].map((each) => each.dataset.answer)).toEqual(['session', 'always', 'stop'])
+    get(host, 'ask-main')!.click()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(answer).toHaveBeenCalledTimes(1)
+    unmount?.()
+    const ours = open({ runtime: 'builtin', partner: 'NekoPower' }).host
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(ours.querySelector('.ask__caution')).toBeNull()
+    await enter(ours)
+    expect(answer).toHaveBeenCalledTimes(2)
   })
 })
 
