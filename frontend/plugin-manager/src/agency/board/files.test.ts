@@ -51,16 +51,17 @@ describe('a file that was handed over, beside the talk', () => {
   it('is, as a document, its headings, lists and tables, and says what is left out', async () => {
     const host = await open('清单.docx', { kind: 'document', truncated: false, blocks: [
       { type: 'heading', level: 1, runs: [{ text: 'Moving' }] }, { type: 'heading', level: 6, marker: '1.', runs: [{ text: 'Rooms' }] },
-      { type: 'paragraph', runs: [{ text: 'Mind ' }, { text: 'the glass', bold: true }, { text: ' <b>x</b>', italic: true }] },
+      { type: 'paragraph', runs: [{ text: 'Mind ' }, { text: 'the glass', bold: true }, { text: ' <b>x</b>', italic: true }, { text: 'both', bold: true, italic: true }] },
       { type: 'item', level: 1, marker: '•', runs: [{ text: 'pots' }] },
       { type: 'table', rows: [[{ text: 'Room', bold: true }, { text: 'Boxes', span: 2 }], [{ text: 'Hall' }, { text: '14' }, { text: '3' }]] },
     ] })
     expect(texts(host, 'h3')).toEqual(['Moving'])
     expect(texts(host, 'h6 span > span')).toEqual(['Rooms'])
-    expect(texts(host, 'strong')).toEqual(['the glass'])
+    expect(texts(host, 'strong')).toEqual(['the glass', 'both'])
+    expect(texts(host, 'strong > em')).toEqual(['both'])
     // What looks like markup in it is the text it is.
     expect(host.querySelector('b')).toBeNull()
-    expect(texts(host, 'em')).toEqual([' <b>x</b>'])
+    expect(texts(host, 'em')).toEqual([' <b>x</b>', 'both'])
     expect(host.querySelector<HTMLElement>('.fdoc__item')!.style.getPropertyValue('--in')).toBe('1')
     expect([...host.querySelectorAll('td')].map((cell) => [cell.textContent, cell.className, cell.getAttribute('colspan')])).toEqual([
       ['Room', 'is-bold', null], ['Boxes', '', '2'], ['Hall', '', null], ['14', '', null], ['3', '', null],

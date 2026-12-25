@@ -101,6 +101,34 @@ def test_a_document_keeps_its_headings_its_lists_and_what_is_bold():
     assert found["blocks"][-1]["runs"] == [{"text": "Mind "}, {"text": "the glass", "bold": True}, {"text": ", please", "italic": True}]
 
 
+def test_what_a_style_has_in_bold_or_italics_is_so_and_what_is_said_of_the_words_goes_before_it():
+    styles = (
+        f'<w:styles {W}><w:style w:type="paragraph" w:default="1" w:styleId="N"><w:name w:val="Normal"/><w:rPr><w:i/></w:rPr></w:style>'
+        '<w:style w:type="character" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/></w:rPr></w:style>'
+        '<w:style w:type="character" w:styleId="Mine"><w:name w:val="Mine"/><w:basedOn w:val="Strong"/><w:rPr><w:i/></w:rPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Loud"><w:name w:val="Loud"/><w:rPr><w:b/></w:rPr></w:style></w:styles>'
+    )
+
+    def look(paragraph: str, words: str) -> tuple[bool, bool]:
+        [block] = view.view_docx(docx(p("x", f'<w:pStyle w:val="{paragraph}"/>' if paragraph else "", words), styles=styles))["blocks"]
+        return block["runs"][0].get("bold", False), block["runs"][0].get("italic", False)
+
+    def named(style: str) -> str:
+        return f'<w:rStyle w:val="{style}"/>'
+
+    assert look("Loud", "") == (True, False)
+    # Of a paragraph that names no style: the document's own.
+    assert look("", "") == (False, True)
+    assert look("", named("Strong")) == (True, True)
+    assert look("", named("Mine")) == (True, False)
+    # Words of a bold style stand out in a bold paragraph by not being so.
+    assert look("Loud", named("Strong")) == (False, False)
+    assert look("Loud", named("Strong") + "<w:b/>") == (True, False)
+    assert look("Loud", '<w:b w:val="0"/>') == (False, False)
+    cell = f'<w:tbl><w:tr><w:tc>{p("Head", look=named("Strong"))}</w:tc></w:tr></w:tbl>'
+    assert view.view_docx(docx(cell, styles=styles))["blocks"][0]["rows"] == [[{"text": "Head", "bold": True}]]
+
+
 def test_a_numbered_list_counts_as_word_does():
     body = (
         p("a", of_list(2)) + p("b", of_list(2)) + p("b1", of_list(2, 1)) + p("b2", of_list(2, 1)) + p("c", of_list(2)) + p("c1", of_list(2, 1))
@@ -159,7 +187,8 @@ FORMS = {
     ("1280", "#,##0.00"): "1,280.00", ("0.3", "0%"): "30%", ("0.12345", "0.00%"): "12.35%", ("7", "000"): "007",
     ("-5", "#,##0.00;(#,##0.00)"): "(5.00)", ("-5", "0.0"): "-5.0", ("0", '0;-0;"-"'): "-", ("1234567", "#,##0,"): "1,235",
     ("1280.5", '"¥"#,##0.0"元"'): "¥1,280.5元", ("99", "[$¥-804]#,##0"): "¥99", ("3.10", "0.##"): "3.1", ("3", "0.##"): "3",
-    ("0.5", "#.00"): ".50", ("2", "[Red]0"): "2", ("12", "_(* #,##0_)"): "12", ("12000", "0.00E+00"): "1.20E+4",
+    ("0.5", "#.00"): ".50", ("2", "[Red]0"): "2", ("12", "_(* #,##0_)"): "12", ("12000", "0.00E+00"): "1.20E+04", ("12345.6789", "0.00000E+00"): "1.23457E+04", ("0.00099996", "0.0E-0"): "1.0E-3", ("0", "0.0E+0"): "0.0E+0", ("-12000", "0E+00"): "-1E+04",
+    ("1234567890.1", "General"): "1234567890", ("1234567890.1", ""): "1234567890", ("100.50", ""): "100.5", ("99999999999.5", ""): "100000000000", ("-20.0000000001", ""): "-20",
     ("0.30000000000000004", ""): "0.3", ("46014", "General"): "46014", ("1e-9", "General"): "1e-9", ("12345678901234567890", ""): "12345678901234567890",
     ("0.75", "# ?/?"): "0.75", ("not one", "0"): "not one", ("NaN", "0"): "NaN", ("1e400", "0.00"): "1e400",
     # days and times

@@ -68,6 +68,8 @@ class _Style:
     outline: int | None = None
     num_id: str = ""
     level: int | None = None
+    bold: bool | None = None
+    italic: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -162,7 +164,7 @@ def view_docx(data: bytes) -> dict[str, Any]:
                 room.over = True
                 break
             if element.tag == _W + "tbl":
-                table = _word_table(element, room)
+                table = _word_table(element, styles, room)
                 if table["rows"]:
                     blocks.append(table)
                 continue
@@ -252,7 +254,12 @@ def _word_styles(archive: zipfile.ZipFile) -> dict[str, _Style]:
             outline=_whole(_value(properties, "outlineLvl")),
             num_id=_value(numbered, "numId") or "",
             level=_whole(_value(numbered, "ilvl")),
+            bold=_is_on(style.find(_W + "rPr"), "b"),
+            italic=_is_on(style.find(_W + "rPr"), "i"),
         )
+        if style.attrib.get(_W + "type") == "paragraph" and style.attrib.get(_W + "default") in ("1", "true"):
+            # What a paragraph that names none is written in.
+            styles[""] = styles[style.attrib.get(_W + "styleId", "")]
     return styles
 
 
@@ -263,6 +270,9 @@ def _style_line(styles: dict[str, _Style], style_id: str) -> Iterator[_Style]:
         seen.add(style_id)
         yield styles[style_id]
         style_id = styles[style_id].based_on
+        if not style_id:
+            # Based on none: not on the document's own either.
+            return
 
 
 def _word_lists(archive: zipfile.ZipFile) -> dict[str, dict[int, _Level]]:
@@ -310,7 +320,7 @@ def _word_paragraph(
     if level is None:
         level = next((style.level for style in line if style.level is not None), 0)
     level = min(max(level, 0), 8)
-    runs = _word_runs(paragraph)
+    runs = _word_runs(paragraph, styles)
     # ("0" takes a paragraph out of the list its style puts it in. One with nothing in it counts too.)
     marker = lists.marker(num_id, level) if num_id and num_id != "0" else ""
     if not any(run["text"].strip() for run in runs):
@@ -348,8 +358,9 @@ def _heading_level(properties: ET.Element | None, line: list[_Style]) -> int:
     return min(outline + 1, 6) if outline is not None and 0 <= outline < 9 else 0
 
 
-def _word_runs(paragraph: ET.Element) -> list[dict[str, Any]]:
+def _word_runs(paragraph: ET.Element, styles: dict[str, _Style]) -> list[dict[str, Any]]:
     """Return the text of a paragraph in pieces that look alike, without that of its text boxes."""
+    around = _style_look(styles, _value(paragraph.find(_W + "pPr"), "pStyle") or "")
     runs: list[dict[str, Any]] = []
     stack = [(child, False, False) for child in reversed(paragraph)]
     while stack:
@@ -360,7 +371,13 @@ def _word_runs(paragraph: ET.Element) -> list[dict[str, Any]]:
             if parser._word_run_is_hidden(node):
                 continue
             look = node.find(_W + "rPr")
-            bold, italic = _is_on(look, "b"), _is_on(look, "i")
+            named = _value(look, "rStyle")
+            own = _style_look(styles, named) if named else (False, False)
+            # Bold words of a style in a paragraph of one that is bold stand out by not being so. What is said of the words themselves goes before both.
+            bold, italic = (
+                said if (said := _is_on(look, tag)) is not None else outer != inner
+                for tag, outer, inner in zip(("b", "i"), around, own, strict=True)
+            )
         text = ""
         if node.tag in (_W + "t", _MATH_TEXT):
             text = node.text or ""
@@ -379,12 +396,22 @@ def _word_runs(paragraph: ET.Element) -> list[dict[str, Any]]:
     return runs
 
 
-def _is_on(look: ET.Element | None, tag: str) -> bool:
+def _is_on(look: ET.Element | None, tag: str) -> bool | None:
+    """Whether something is written that way, or None where nothing is said of it."""
     mark = None if look is None else look.find(_W + tag)
-    return mark is not None and not parser._office_bool_is_false(mark.attrib.get(_W + "val"))
+    return None if mark is None else not parser._office_bool_is_false(mark.attrib.get(_W + "val"))
 
 
-def _word_table(table: ET.Element, room: _Room) -> dict[str, Any]:
+def _style_look(styles: dict[str, _Style], style_id: str) -> tuple[bool, bool]:
+    """Return whether a style, with those it is based on, is bold, and whether it is in italics."""
+    line = list(_style_line(styles, style_id))
+    return (
+        next((style.bold for style in line if style.bold is not None), False),
+        next((style.italic for style in line if style.italic is not None), False),
+    )
+
+
+def _word_table(table: ET.Element, styles: dict[str, _Style], room: _Room) -> dict[str, Any]:
     rows: list[list[dict[str, Any]]] = []
     for row in _within(table, "tr"):
         if len(rows) >= MAX_VIEW_TABLE_ROWS or room.over:
@@ -402,7 +429,7 @@ def _word_table(table: ET.Element, room: _Room) -> dict[str, Any]:
             bold = True
             if merged is None or merged.attrib.get(_W + "val") == "restart":
                 for paragraph in parser._iter_word_paragraphs(cell):
-                    runs = _word_runs(paragraph)
+                    runs = _word_runs(paragraph, styles)
                     text = "".join(run["text"] for run in runs).strip()
                     if text:
                         said.append(text)
@@ -656,16 +683,32 @@ def _plain_number(value: Decimal, raw: str) -> str:
     if size >= Decimal(10) ** 15 or size < Decimal("0.00001"):
         return raw
     whole = len(str(int(size)))
-    return f"{round(value, max(10 - whole, 0)):f}".rstrip("0").rstrip(".") or "0"
+    text = f"{round(value, max(10 - whole, 0)):f}"
+    # (Only after the point: the noughts before it are the number's own.)
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def _power_of_ten(value: Decimal, section: str, places: int) -> str:
+    """Return a number, which is not below 0, as ``1.23E+04``, with the places and the figures of the power its format has."""
+    sign, figures = re.search(r"E([+-])([0#?]*)", section, re.IGNORECASE).groups()
+    power = value.adjusted() if value else 0
+    places_of = Decimal(1).scaleb(-places)
+    first = value.scaleb(-power).quantize(places_of, rounding=ROUND_HALF_UP)
+    if first >= 10:
+        power, first = power + 1, (first / 10).quantize(places_of, rounding=ROUND_HALF_UP)
+    before = "-" if power < 0 else "+" if sign == "+" else ""
+    return f"{first:f}E{before}{abs(power):0{max(figures.count('0'), 1)}d}"
 
 
 def _laid_out(value: Decimal, section: str, raw: str) -> str:
     """Return a number, which is not below 0, laid out as one section of a format has it."""
     before, after, pattern, percent = "", "", "", 0
     for quoted, escaped, symbol, _bracket, power, char in _FORMAT_PIECE_RE.findall(section):
-        if power or char == "/":
-            # A power of ten, or a fraction.
-            return f"{value:.2E}" if power else _plain_number(value, raw)
+        if power:
+            return (before + _power_of_ten(value, section, len(pattern.partition(".")[2]))).strip()
+        if char == "/":
+            # A fraction.
+            return _plain_number(value, raw)
         if char and char in "0#?.,":
             pattern += char
             continue

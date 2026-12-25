@@ -2210,6 +2210,8 @@ class NekoPowerHost:
         entries = await self._commission_artifact_entries(commission_id, archive)
         matched = [entry for at, entry in enumerate(entries) if self._artifact_id_for(at, entry) == artifact_id]
         matched += await self._handed_over_before(commission_id, artifact_id)
+        # The last of them is on record twice, and one file may have been handed over time and again: it is looked at once.
+        matched = list({(entry.get("path"), entry.get("sha256")): entry for entry in reversed(matched)}.values())[::-1]
         return matched, await self._commission_artifact_roots(commission) if matched else []
 
     async def commission_artifact_content(

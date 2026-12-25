@@ -328,6 +328,20 @@ async def test_a_picture_that_cannot_be_fetched_says_that_it_is_gone(desk):
     assert (await desk.get(item, "view")).json() == {"success": True, "kind": "closed", "why": "gone"}
 
 
+async def test_a_file_that_was_handed_over_time_and_again_is_read_once(desk, monkeypatch):
+    (desk.outputs / "one.docx").write_bytes(DOCX)
+    for became in ("blocked", "blocked", "done"):
+        await desk.report("one.docx", became=became)
+        if became == "blocked":
+            await desk.host.ledger.transition(desk.at, "working")
+    [item] = [each["artifact_id"] for each in await desk.listed()]
+    (desk.outputs / "one.docx").write_bytes(docx(p("another")))
+    read, reads = handed_files.read_handed_file, []
+    monkeypatch.setattr(handed_files, "read_handed_file", lambda entry, **given: reads.append(entry["path"]) or read(entry, **given))
+    assert (await desk.get(item, "view")).json()["why"] == "changed"
+    assert len(reads) == 1
+
+
 async def test_nothing_is_had_by_an_id_it_never_had(desk):
     (desk.outputs / "one.docx").write_bytes(DOCX)
     await desk.report("one.docx")
