@@ -14,6 +14,7 @@ import GaugeRow from './GaugeRow.vue'
 import { shareWords } from './numbers'
 import type { OwnQuota } from './types'
 import { backWords, isNearly, leftIn, metersOf, windowWords } from '../summon/accounts'
+import { useNow } from '../useNow'
 import { useWords } from '../words'
 
 /** What is left of the user's account a familiar works with: a line for each thing it is counted by. */
@@ -21,7 +22,9 @@ const props = defineProps<{ own: OwnQuota }>()
 const words = useWords()
 const { t } = words
 const { locale } = useI18n()
-const meters = computed(() => metersOf(props.own))
+const now = useNow()
+// (Also where nothing new was read of it since: what is full again is not told any more.)
+const meters = computed(() => (now.value ? metersOf(props.own) : []))
 </script>
 
 <style scoped>

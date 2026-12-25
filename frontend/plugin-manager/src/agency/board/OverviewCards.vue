@@ -124,7 +124,7 @@ const helping = computed<{ said: string; tone: 'plain' | 'warn' }>(() => {
 /** The number that stands under the input too; where the day is what runs out, that one. */
 const using = computed<{ said: string; tone: 'plain' | 'warn' } | null>(() => {
   const { commission: task, own, daily } = props.meter?.allowance ?? {}
-  const least = !task && own ? tightest(own) : null
+  const least = now.value && !task && own ? tightest(own) : null
   if (least) return { said: t('kinds.low.left', { share: shareWords(leftIn(least) / 100, locale.value) }), tone: isNearly(least) ? 'warn' : 'plain' }
   const today = daily ? standingOf(daily, now.value) : null
   if (!task && !today) return null

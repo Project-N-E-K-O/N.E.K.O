@@ -1019,6 +1019,37 @@ describe('whom a familiar may call in', () => {
     expect(host.noteOf('claude-code')).toBe('审代码和文案')
     expect(document.querySelector('.mates__trouble')).toBeNull()
   })
+  it('is kept where it was being written still as it was heard that the one before it was not', async () => {
+    const host = hosted()
+    let fail: () => void = () => {}
+    vi.mocked(changePartners).mockImplementationOnce(() => new Promise((_done, failing) => { fail = () => failing(new Error('timeout')) }))
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    await note('claude-code', '审代码')
+    const field = () => document.querySelector<HTMLInputElement>('.mates li[data-kind="claude-code"] .mates__note input')!
+    field().value = '审代码和文案'
+    field().dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    fail()
+    await settle()
+    await settle()
+    expect(field().value).toBe('审代码和文案')
+    field().dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    expect(host.noteOf('claude-code')).toBe('审代码和文案')
+    expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
+  it('is told from another by what is a space to the host, and by nothing else', async () => {
+    const host = hosted()
+    // It was kept with what is no space to the host; a page takes it for one.
+    host.noted('claude-code', '\uFEFF旧的')
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    await note('claude-code', ' 审\u0085代码\u3000\u001f 和文案 ')
+    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'claude-code', does: 'note', note: '审 代码 和文案', was: ['\uFEFF旧的'] }])
+    expect(host.noteOf('claude-code')).toBe('审 代码 和文案')
+    expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
   it('does not take the place of one from another window either, where nobody could say whether the one before it was kept', async () => {
     // It waits for that already, or is written after it.
     for (const waits of [true, false]) {

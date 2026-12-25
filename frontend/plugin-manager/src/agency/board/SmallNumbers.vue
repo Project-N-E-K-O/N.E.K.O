@@ -35,6 +35,7 @@ import { amountWords, rateWords, shareOf, shareWords, toneOf } from './numbers'
 import type { SessionMeter } from './types'
 import { strong, piecesOf } from '../strong'
 import { isNearly, leftIn, tightest } from '../summon/accounts'
+import { useNow } from '../useNow'
 import { useWords } from '../words'
 
 const props = defineProps<{ session: string; meter: SessionMeter | null }>()
@@ -66,7 +67,8 @@ const nearly = computed(() => {
 const rate = computed(() => props.meter?.speed?.last?.rate ?? props.meter?.speed?.turn?.rate ?? null)
 const task = computed(() => props.meter?.allowance?.commission ?? null)
 /** Of a kind that does not say what one thing used: what is left of the account it works with. */
-const own = computed(() => (!task.value && props.meter?.allowance?.own ? tightest(props.meter.allowance.own) : null))
+const now = useNow()
+const own = computed(() => (now.value && !task.value && props.meter?.allowance?.own ? tightest(props.meter.allowance.own) : null))
 const taskShare = computed(() => (own.value ? Math.min(1, own.value.used_percent! / 100) : task.value?.limit ? Math.min(1, shareOf(task.value.used, task.value.limit)) : 0))
 const tone = computed(() => (own.value && isNearly(own.value) && taskShare.value < 1 ? 'high' : toneOf(taskShare.value)))
 const taskWords = computed(() => (!task.value ? t('board.unknown') : task.value.limit ? shareWords(taskShare.value, locale.value) : amountWords(task.value.used, locale.value)))

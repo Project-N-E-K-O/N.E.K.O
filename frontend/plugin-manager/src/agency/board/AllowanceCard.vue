@@ -22,6 +22,7 @@ import OwnGauges from './OwnGauges.vue'
 import { amountWords, shareOf, shareWords } from './numbers'
 import type { SessionMeter } from './types'
 import { leftIn, paysBeside, signInName, tightest } from '../summon/accounts'
+import { useNow } from '../useNow'
 import { useWords } from '../words'
 
 /** How much is left: of what one thing may use, or of the account it works with, and of what there is for a day. */
@@ -33,7 +34,8 @@ const { locale } = useI18n()
 const say = (amount: number) => amountWords(amount, locale.value)
 const task = computed(() => props.allowance?.commission ?? null)
 /** Of a kind that does not say what one thing used: what is left of the account it works with. */
-const own = computed(() => (!task.value && props.allowance?.own ? tightest(props.allowance.own) : null))
+const now = useNow()
+const own = computed(() => (now.value && !task.value && props.allowance?.own ? tightest(props.allowance.own) : null))
 const big = computed(() => (own.value ? shareWords(leftIn(own.value) / 100, locale.value) : !task.value ? t('board.unknown') : task.value.limit ? shareWords(shareOf(task.value.used, task.value.limit), locale.value) : say(task.value.used)))
 </script>
 

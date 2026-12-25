@@ -89,6 +89,22 @@ describe('what is left of an account, as real ones tell it', () => {
     // Full again since, and nothing was read of it yet: that is not to have done nothing.
     expect(card([pool('codex', null, [meter(60, { resets_at: NOW - 10 })])])).toEqual(['—', '现在不知道还剩多少'])
   })
+  it('is not told any more once it is full again, also where nothing new was read of it by then', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(NOW * 1000)
+      const own = account([pool('codex', null, [meter(91, { resets_at: NOW + 30 })])])
+      const allowance = { commission: null, own, daily: null }
+      const numbers = { kind: 'codex', reports: 'context', context: null, speed: null, helpers: [], allowance } as SessionMeter
+      const host = show(() => () => [h(OwnGauges, { own }), h(SmallNumbers, { session: 's', meter: numbers }), h(AllowanceCard, { allowance })])
+      const told = () => [host.querySelectorAll('.nk-gauge').length, host.querySelector('[data-testid="number-allowance"]')!.textContent, host.querySelector('.mcard__head strong')!.textContent]
+      expect(told()).toEqual([2, '还剩 9%', '9%'])
+      await vi.advanceTimersByTimeAsync(32_000)
+      expect(told()).toEqual([0, '—', '—'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
   it('stands under the input in place of what a thing used, which such a kind does not say', () => {
     const numbers = { kind: 'codex', reports: 'context', context: null, speed: null, helpers: [], allowance: { commission: null, own: account(codex(91)), daily: null } } as SessionMeter
     const host = show(() => () => h(SmallNumbers, { session: 's', meter: numbers }))

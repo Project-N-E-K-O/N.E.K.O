@@ -55,12 +55,12 @@ const groups = computed(() => [
 const mayHave = ref(false)
 const trouble = ref('')
 const failed = (error: unknown) => { trouble.value = refusedWords(error, words, tt, te).said }
-/** As the host keeps a note. */
-const tidy = (note: string) => note.trim().replace(/\s+/g, ' ')
-/** The notes that are being written, each with the one that stood there as that was begun: no change yet, and not to be written over. */
-const typed = new Map<string, string>()
+/** As the host keeps a note: what is a space to it is, which is not the same as `\s`. */
+const tidy = (note: string) => note.replace(/[\p{White_Space}\u001c-\u001f]+/gu, ' ').replace(/^ | $/g, '')
+/** The notes that are being written, each with what may have stood there as that was begun: no change yet, and not to be written over. */
+const typed = new Map<string, string[]>()
 function type(kind: string, note: string) {
-  if (!typed.has(kind)) typed.set(kind, tidy(picked.get(kind) ?? ''))
+  if (!typed.has(kind)) typed.set(kind, [picked.get(kind) ?? ''])
   picked.set(kind, note)
 }
 /** As the host last had it. */
@@ -86,10 +86,10 @@ let made = 0
 function change(kind: string, does: PartnerChange['does'], note = '') {
   // A note takes the place of the one the user had before them, and of no other that was written elsewhere since: not even of one that came here while they wrote.
   // (Where nobody could say whether one they wrote before was kept, it is either of the two.)
-  const over = [...new Set([typed.get(kind) ?? noteIn(last, kind), ...doubted.filter((one) => one.runtime === kind && one.does === 'note').flatMap((one) => [one.note, ...(one.was ?? [])])])].filter((each) => each !== undefined)
+  const over = [...new Set([...(typed.get(kind) ?? [noteIn(last, kind)]), ...doubted.filter((one) => one.runtime === kind && one.does === 'note').flatMap((one) => [one.note, ...(one.was ?? [])])])].filter((each) => each !== undefined)
   typed.delete(kind)
   if (does === 'remove') picked.delete(kind)
-  else picked.set(kind, note)
+  else picked.set(kind, tidy(note))
   // One that is still to be added is added with what is said of it by then. One that is on its way is not added once more
   // by that: it may be taken away in another window in between.
   const waits = changes.get(kind)
@@ -136,7 +136,11 @@ function keep() {
       // One that was written over a note that may not have been kept takes the place of that, or of what that was to.
       for (const [kind, one] of mine) {
         const next = changes.get(kind)
-        if (one.does === 'note' && next?.does === 'note' && one.was && next.was) changes.set(kind, { ...next, was: [...new Set([...next.was, ...one.was])] })
+        if (one.does !== 'note' || !one.was) continue
+        if (next?.does === 'note' && next.was) changes.set(kind, { ...next, was: [...new Set([...next.was, ...one.was])] })
+        // So does one that is still being written.
+        const begun = typed.get(kind)
+        if (begun) typed.set(kind, [...begun, ...one.was])
       }
       // Where not even that can be read: as it was when the host last said.
       last = now ?? last
