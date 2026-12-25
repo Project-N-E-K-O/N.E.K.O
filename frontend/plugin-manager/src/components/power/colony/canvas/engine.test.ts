@@ -325,9 +325,12 @@ describe('the frame loop', () => {
     expect(said.parted).toEqual(['b'])
   })
 
-  it('does not flicker at the rim of the gate, and one picked up in its mouth is not in it before it was out', () => {
-    const { said, handFor, pick } = gated()
-    const at = (d: number) => handFor('a', MOUTH.x - MOUTH.rx * d, MOUTH.y)
+  it('does not flicker at the rim of the gate, and one that stands in its mouth is not in it before it was out', () => {
+    const { host, said, cat, pick } = gated()
+    // The gate opens where the familiar stands.
+    const here = { x: cat('a').x, y: cat('a').y, rx: 60, ry: 80 }
+    host.gateMouth = () => ({ ...here })
+    const at = (d: number) => [here.x - here.rx * d, here.y - cat('a').size * 0.35] as const
     pick('a', at(0.2))
     pointer('pointermove', ...at(0.5))
     pointer('pointermove', ...at(0.3))
@@ -407,11 +410,8 @@ describe('the frame loop', () => {
     expect(said.gulps).toBe(1)
     expect(cat('a')).toMatchObject({ x: MOUTH.x, y: MOUTH.y, attached: false })
     expect(cat('a').size).toBeLessThan(size * 0.1)
-    // While the user is asked: nobody else is picked up, its group gathers nowhere, and it stays.
-    pick('b', [300, 200])
-    pointer('pointermove', 340, 240)
+    // While the user is asked: its group gathers nowhere, and it stays.
     run(60)
-    expect(cat('b').held).toBe(false)
     expect(engine.debug().pending).toEqual([])
     expect(cat('a').x).toBe(MOUTH.x)
     engine.giveBack()
@@ -471,26 +471,45 @@ describe('the frame loop', () => {
     expect(cat('a')).toMatchObject({ body: false, attached: true })
   })
 
-  it('lets one at a time through: nobody is picked up while one is still coming out', () => {
-    const { engine, said, handFor, pick, cat } = gated()
+  it('takes one that is flung into the mouth with the very first move', () => {
+    const { said, handFor, pick } = gated()
     pick('a', [300, 200])
-    pointer('pointermove', 320, 210)
     pointer('pointermove', ...handFor('a', MOUTH.x, MOUTH.y))
+    expect(said.near).toEqual(['in'])
     pointer('pointerup', ...handFor('a', MOUTH.x, MOUTH.y))
     run(60)
-    engine.giveBack()
-    run(5)
-    pick('b', [300, 200])
-    pointer('pointermove', 340, 240)
-    run(2)
-    expect(cat('b').held).toBe(false)
-    run(30)
-    expect(said.took.at(-1)).toEqual([null, false])
-    pick('b', [300, 200])
-    pointer('pointermove', 340, 240)
-    run(2)
-    expect(cat('b').held).toBe(true)
-    pointer('pointercancel', 340, 240)
+    expect(said.parted).toEqual(['a'])
+  })
+
+  it('takes one at a time, and lets the others be dragged elsewhere meanwhile', () => {
+    const { engine, said, handFor, pick, cat, scene } = gated()
+    const into = (id: string) => {
+      pick(id, [300, 200])
+      pointer('pointermove', 320, 210)
+      pointer('pointermove', ...handFor(id, MOUTH.x, MOUTH.y))
+      run(2)
+    }
+    into('a')
+    pointer('pointerup', ...handFor('a', MOUTH.x, MOUTH.y))
+    run(60)
+    // One inside: another is dragged, and the gate does not take it.
+    into('q2')
+    expect(cat('q2').held).toBe(true)
+    pointer('pointerup', ...handFor('q2', MOUTH.x, MOUTH.y))
+    run(60)
+    expect(said.parted).toEqual(['a'])
+    // Nor while the others of the project are still on their way in; the one that comes out is not caught again.
+    engine.setScene(scene([TWO[1]!]))
+    into('q2')
+    pointer('pointerup', ...handFor('q2', MOUTH.x, MOUTH.y))
+    run(400)
+    expect(said.parted).toEqual(['a'])
+    expect(said.busy).toEqual([true, false])
+    // Closed behind them, it takes the next.
+    into('q2')
+    pointer('pointerup', ...handFor('q2', MOUTH.x, MOUTH.y))
+    run(60)
+    expect(said.parted).toEqual(['a', 'q2'])
   })
 
   it('goes in and comes out at once with reduced motion', () => {

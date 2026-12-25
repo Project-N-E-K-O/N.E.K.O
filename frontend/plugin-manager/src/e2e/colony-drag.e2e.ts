@@ -132,6 +132,11 @@ test('once the user said so, the others of the project go through the gate as we
     away = true
     return route.fulfill({ json: { success: true, project: { name: 'Blog' } } })
   })
+  // The board is slow to be read again, slower than the dialog is to fade out (which says of itself that it closed).
+  await page.route('**/console/board*', async (route) => {
+    if (away) await new Promise((resolve) => setTimeout(resolve, 900))
+    await route.fallback()
+  })
   await page.goto(`${PREVIEW_ORIGIN}/ui/`)
   await colonyReady(page)
   await quietColony(page)

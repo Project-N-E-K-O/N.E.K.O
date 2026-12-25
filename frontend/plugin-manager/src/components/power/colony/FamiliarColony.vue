@@ -75,7 +75,7 @@
     <ColonyDialogs
       v-if="dialogs"
       :asking="asked" :parting="parting" :busy="busy" :error="actionError"
-      @answer="answer" @part="part" @close-ask="asking = ''" @close-part="parting = atGate = ''"
+      @answer="answer" @part="part" @close-ask="asking = ''" @close-part="keepIt"
     />
   </section>
 </template>
@@ -459,6 +459,11 @@ function answerAbove(id: string, given: GivenAnswer) {
   // What was said of the last answer is not about this one.
   said.value = ''
   if (commission?.status === 'waiting_user') void answerOne({ id: commission.id, ask: commission.ask }, given)
+}
+
+/** The dialog was closed. It says so of itself as well, once it has faded out after a yes: then it is not a no. */
+function keepIt() {
+  if (parting.value) parting.value = atGate.value = ''
 }
 
 /** Put the project away into the archive: its familiars leave the colony with it. */

@@ -199,6 +199,7 @@ export class ColonyEngine {
   private heldId: string | null = null
   /** The one let go in the gate's mouth, until it is given back or its project is gone. */
   private inGate: Rec | null = null
+  /** Somebody goes into the gate, is in it or comes out: it takes nobody else meanwhile (anyone may be dragged elsewhere). */
   private gateWasBusy = false
   private lines = new Map<string, SVGLineElement>()
   private samples: number[] = []
@@ -391,13 +392,9 @@ export class ColonyEngine {
     this.host.gateGulp()
     this.kick()
   }
-  /** Somebody goes into the gate, is in it or comes out: nobody else is picked up meanwhile (it is one at a time there). */
-  private passing() {
-    for (const rec of this.cats.values()) if (rec.gate) return true
-    return false
-  }
   private tellGate() {
-    let busy = this.passing()
+    let busy = false
+    for (const rec of this.cats.values()) if (rec.gate) busy = true
     for (const rec of this.ghosts) if (rec.into) busy = true
     if (busy === this.gateWasBusy) return
     this.gateWasBusy = busy
@@ -1111,7 +1108,7 @@ export class ColonyEngine {
 
   /** Pressing a pad: a click opens what it is of (the page's business); a drag moves the whole group, each by its mass. */
   padDown(key: string, e: PointerEvent) {
-    if (e.button !== 0 || !this.scene || !this.canEdit() || this.endDrags || this.passing()) return
+    if (e.button !== 0 || !this.scene || !this.canEdit() || this.endDrags || this.inGate?.gate?.phase === 'in') return
     const start = { x: e.clientX, y: e.clientY }
     const pointer = e.pointerId
     let dragging = false
@@ -1160,7 +1157,7 @@ export class ColonyEngine {
   /** Pressing a familiar: a click opens it (the page's business); a drag carries it; let go, it waits for its group to gather. */
   catDown(id: string, e: PointerEvent) {
     const rec = this.cats.get(id)
-    if (e.button !== 0 || !rec || rec.leaving || rec.facts.still || !this.canEdit() || !this.scene || this.endDrags || this.passing()) return
+    if (e.button !== 0 || !rec || rec.leaving || rec.facts.still || !this.canEdit() || !this.scene || this.endDrags || rec.gate || this.inGate?.gate?.phase === 'in') return
     const start = { x: e.clientX, y: e.clientY }
     const pointer = e.pointerId
     let dragging = false
@@ -1168,12 +1165,14 @@ export class ColonyEngine {
     let glow = 0
     // One picked up where the gate opens is not in it yet: it is once it was out of the mouth and came back.
     let wasOut = false
+    /** How far a body is from the middle of the mouth, in mouths. */
+    const outOf = (mouth: Mouth | null, at: Pt) => (mouth ? Math.hypot((at.x - mouth.x) / mouth.rx, (at.y - mouth.y) / mouth.ry) : Infinity)
     /** Put it under the hand, and say how near the gate its body (not the pointer) is then. */
     const carry = (ev: PointerEvent) => {
       const r = this.host.world.getBoundingClientRect()
       rec.drag = { x: ev.clientX - r.left, y: ev.clientY - r.top + this.sizeOf(rec) * 0.35 }
-      const mouth = rec.facts.partable ? this.host.gateMouth() : null
-      const d = mouth ? Math.hypot((rec.drag.x - mouth.x) / mouth.rx, (rec.drag.y - mouth.y) / mouth.ry) : Infinity
+      const mouth = rec.facts.partable && !this.gateWasBusy ? this.host.gateMouth() : null
+      const d = outOf(mouth, rec.drag)
       if (d > FEEL.GATE_OUT) wasOut = true
       const [gone, whole] = FEEL.GATE_BARE
       rec.bare = clamp((d - gone) / (whole - gone), 0, 1)
@@ -1192,6 +1191,8 @@ export class ColonyEngine {
         dragging = true
         this.setTip(null)
         rec.wan = null; rec.hop = null; rec.away = null; rec.body = null; rec.hold = false
+        // Where it stood, not where the first move takes it: a quick hand may be in the mouth with that already.
+        if (rec.pos) wasOut = outOf(this.host.gateMouth(), rec.pos) > FEEL.GATE_OUT
         // The group's gathering (for one let go a moment ago) waits while this one is held (`handling`); it
         // starts anew once this one is let go, and goes on as it was where this drag is called off.
         this.heldId = id
