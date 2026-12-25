@@ -405,9 +405,11 @@ async def test_link_only_preserves_latest_placement_and_checks_card_uid(monkeypa
         'preserve_pngtuber_placement': True,
         'expected_character_uid': uid,
     }
-    response, _, saved = await _call_update(monkeypatch, payload, characters)
+    payload['pngtuber']['metadata'] = '/static/pngtuber/default/metadata.json'
+    response, body, saved = await _call_update(monkeypatch, payload, characters)
     assert response.status_code == 200
     png = get_reserved(_single_saved_catgirl(saved), 'avatar', 'pngtuber')
+    assert body['pngtuber_layered_metadata'] == png['layered_metadata'] == payload['pngtuber']['metadata']
     assert (png['scale'], png['offset_x'], png['mirror']) == (2, 17, True)
     assert png['idle_image'] == payload['pngtuber']['idle_image']
 

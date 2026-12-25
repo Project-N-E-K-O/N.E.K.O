@@ -2153,7 +2153,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // send the source's controls if the target could not be restored.
                 return createModelSaveResult('ok', '', {
                     characterName, effectiveLive3dSubType, expectedCharacterUid: modelData.expected_character_uid,
-                    expectedBinding,
+                    expectedBinding: modelData.pngtuber ? {
+                        ...reloadTarget, pngtuber: modelData.pngtuber,
+                        metadata: modelResult.pngtuber_layered_metadata
+                    } : expectedBinding,
                     workshopEntry: modelData.live2d?.startsWith('/workshop/') ? modelData.live2d : null
                 });
             }
@@ -2461,7 +2464,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (chainStale()) {
                     return false;
                 }
-                await selectAndPreviewFirstPNGTuberModelAfterModeSwitch(options.preferredPNGTuberConfig || null);
+                if (!options.deferPNGTuberPreview) {
+                    await selectAndPreviewFirstPNGTuberModelAfterModeSwitch(options.preferredPNGTuberConfig || null);
+                }
             } catch (error) {
                 console.error('加载PNGTuber模型列表失败:', error);
             }
@@ -9208,6 +9213,20 @@ document.addEventListener('DOMContentLoaded', async () => {
         return true;
     };
 
+    // Match appearance assets, never placement. Runtime fills omitted states
+    // from idle/talking, while the server may infer a sibling metadata file.
+    function pngtuberBindingKey(config, metadata) {
+        const path = value => String(value || '').trim().replace(/\\/g, '/');
+        const idle = path(config?.idle_image);
+        if (!idle) return null;
+        const talking = path(config.talking_image) || idle;
+        return JSON.stringify([
+            idle, talking, path(config.drag_image) || idle, path(config.click_image) || talking,
+            path(config.happy_image), path(config.sad_image), path(config.angry_image),
+            path(config.surprised_image), path(metadata ?? (config.layered_metadata || config.metadata))
+        ]);
+    }
+
     async function loadCurrentCharacterModel(expectedBinding = null) {
         try {
             window._modelManagerLoadedFallbackModel = false;
@@ -9307,6 +9326,39 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // catalog selection and currentModelInfo still describe the request.
                 if (subType === 'vrm' && vrmManager?.currentModel?.url !== value) return false;
                 InitializationTouchSet(catgirlConfig);
+                return true;
+            }
+
+            if (modelType === 'pngtuber' && expectedBinding) {
+                const submitted = expectedBinding.pngtuber;
+                const key = pngtuberBindingKey(submitted, expectedBinding.metadata);
+                if (!hasValidPNGTuber || !key || pngtuberBindingKey(pngtuberConfig) !== key) return false;
+
+                // Ordinary startup may pick a remembered model or match just one
+                // image. A linked reload must never preview that fallback.
+                const stale = () => selectionGenerationAtStart !== userModelSelectionGeneration;
+                const switched = await switchModelDisplay('pngtuber', '', {
+                    deferPNGTuberPreview: true, isStale: stale
+                });
+                if (switched !== true || stale() || currentModelType !== 'pngtuber' || !modelSelect) return false;
+                const catalogKey = pngtuberBindingKey(submitted);
+                const index = Array.from(modelSelect.options).findIndex(option => {
+                    if (!option.value || option.disabled || option.dataset.modelType !== 'pngtuber'
+                        || option.dataset.optionalUnavailable === 'true') return false;
+                    try {
+                        return pngtuberBindingKey(JSON.parse(option.getAttribute('data-pngtuber'))) === catalogKey;
+                    } catch (_) { return false; }
+                });
+                modelSelect.selectedIndex = index;
+                updateLive2DModelSelectButtonText();
+                if (index < 0) return false;
+                const selected = modelSelect.options[index];
+                const loaded = await loadSelectedPNGTuberOption(selected, { markDirty: false, characterConfig: pngtuberConfig });
+                if (!loaded || stale() || currentModelType !== 'pngtuber' || currentModelInfo?.type !== 'pngtuber'
+                    || modelSelect.options[modelSelect.selectedIndex] !== selected
+                    || pngtuberBindingKey(currentModelInfo.pngtuber) !== key
+                    || pngtuberBindingKey(window.pngtuberManager?.config) !== key) return false;
+                showStatus(t('live2d.pngtuberCharacterLoaded', '已加载角色 ' + characterName + ' 的 PNGTuber 模型', { name: characterName }), 2000);
                 return true;
             }
 

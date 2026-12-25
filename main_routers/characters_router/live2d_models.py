@@ -1235,11 +1235,15 @@ async def update_catgirl_l2d(name: str, request: Request):
         else:
             message = f'已更新角色 {name} 的Live2D模型为 {live2d_model}'
 
-        return JSONResponse(content={
+        result = {
             'success': True,
             'message': message,
             'applied_runtime': applied_runtime,
-        })
+        }
+        if model_type_str == 'pngtuber' and data.get('preserve_pngtuber_placement') is True:
+            # Only the server knows which sibling metadata file was inferred.
+            result['pngtuber_layered_metadata'] = pngtuber_payload['layered_metadata']
+        return JSONResponse(content=result)
 
     except MaintenanceModeError:
         raise

@@ -134,6 +134,54 @@ test('linked Live2D requires the submitted entry even when a fallback loads succ
     assert.deepEqual(events,['load','load','ready','load','ready']);
 });
 
+test('linked PNGTuber verifies the submitted assets before reload and after runtime acceptance', async () => {
+    const png = {idle_image:'/static/y/idle.png',talking_image:'/static/y/talk.png',scale:3};
+    const metadata = '/static/y/metadata.json';
+    const expected = {characterName:'B',modelType:'pngtuber',path:png.idle_image,pngtuber:png,metadata};
+    const stored = {...png,layered_metadata:metadata,scale:2,mirror:true};
+    const avatar = {pngtuber:stored};
+    const other = {...png,talking_image:'/static/y/other.png'};
+    const option = config => ({dataset:{modelType:'pngtuber'},value:config.talking_image,
+        getAttribute:()=>JSON.stringify(config)});
+    const select = {options:[option(other),option(png)],selectedIndex:0,
+        get value(){return this.options[this.selectedIndex]?.value || '';},
+        set value(val){this.selectedIndex=this.options.findIndex(o=>o.value===val);}};
+    const events = [];
+    const window = {pngtuberManager:{}};
+    let runtime = other;
+    const ctx = {window,modelSelect:select,currentModelType:'pngtuber',linkedTarget:'B',linkedUid:'uid-b',
+        userModelSelectionGeneration:0,getCharacterName:async ()=>'B',
+        RequestHelper:{fetchJson:async ()=>({'猫娘':{B:{model_type:'pngtuber',
+            _reserved:{character_uid:'uid-b',avatar}}}})},
+        rememberDormantLive2DModelFromCharacterConfig(){}, showStatus(){},t:k=>k,
+        switchModelDisplay:async (_,__,opts)=>{events.push('switch');return opts.deferPNGTuberPreview;},
+        updateLive2DModelSelectButtonText(){},
+        loadSelectedPNGTuberOption:async (selected,{characterConfig})=>{
+            events.push(selected);
+            ctx.currentModelInfo={type:'pngtuber',pngtuber:characterConfig};
+            window.pngtuberManager.config=runtime;
+            return true;
+        },
+    };
+    vm.runInNewContext(section('function pngtuberBindingKey(', '// 所有事件监听器已注册'),ctx);
+    for(const changed of [null,other,{...stored,idle_image:'else.png'},
+        {...stored,talking_image:'else.png'},{...stored,layered_metadata:'else.json'}]){
+        avatar.pngtuber=changed;
+        assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
+    }
+    assert.deepEqual(events,[]);
+    avatar.pngtuber=stored;
+    assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
+    runtime={...stored,drag_image:stored.idle_image,click_image:stored.talking_image};
+    assert.equal(await ctx.loadCurrentCharacterModel(expected),true);
+    assert.deepEqual(events,['switch',select.options[1],'switch',select.options[1]]);
+    assert.equal(ctx.currentModelInfo.pngtuber.scale,2);
+    assert.equal(ctx.currentModelInfo.pngtuber.mirror,true);
+    select.options.pop();
+    assert.equal(await ctx.loadCurrentCharacterModel(expected),false);
+    assert.equal(select.selectedIndex,-1);
+});
+
 test('cross-card binding writes identity only, preserving destination PNG placement', async () => {
     const code = section('const linking = linkedTarget === characterName;', 'let lightingResult = null;');
     for (const identity of [{ mmd: 'a.pmx' }, { vrm: 'b.vrm' }, { live2d: 'c' }, { pngtuber: { idle_image:'new.png' } }]) {
@@ -151,11 +199,15 @@ test('cross-card binding writes identity only, preserving destination PNG placem
             RequestHelper: { fetchJson: async (url, options) => {
                 if (!options) return { '猫娘': { B: { pngtuber: {scale: 2, offset_x: 17} } } };
                 writes.push([url, JSON.parse(options.body)]);
-                return { success: true };
+                return { success: true, pngtuber_layered_metadata:'metadata.json' };
             } },
             createModelSaveResult: (status, message, details) => {
                 assert.equal(details.characterName, 'B');
-                assert.equal(details.expectedBinding?.path, identity.live2d ? '/user_mods/c/c.model3.json' : identity.mmd || identity.vrm);
+                assert.equal(details.expectedBinding?.path, identity.live2d ? '/user_mods/c/c.model3.json' : identity.mmd || identity.vrm || identity.pngtuber?.idle_image);
+                if (identity.pngtuber) {
+                    assert.equal(details.expectedBinding.pngtuber.idle_image,'new.png');
+                    assert.equal(details.expectedBinding.metadata,'metadata.json');
+                }
                 assert.equal(details.expectedBinding?.value, identity.mmd || identity.vrm);
                 return status;
             },
