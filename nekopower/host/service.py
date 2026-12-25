@@ -3645,6 +3645,8 @@ class NekoPowerHost:
 
     def places(self) -> list[dict[str, Any]]:
         """Return where the host keeps what, for showing it: ``key`` and ``path``, in the order shown."""
+        from nekopower.acp.account_book import STAYED
+
         root = self.paths.root()
         return [
             {"key": "task_agents", "path": str(root / "task_agents")},
@@ -3653,6 +3655,8 @@ class NekoPowerHost:
             {"key": "browser_profile", "path": str(root / "browser_profile")},
             {"key": "browser_headless_profile", "path": str(root / "browser_headless_profile")},
             {"key": "worktrees", "path": str(self.paths.worktrees_dir())},
+            # What was put aside for accounts that are removed: the host never removes it, so the user is to find it.
+            {"key": "account_backups", "path": str(self.paths.familiar_accounts() / STAYED)},
         ]
 
     # -- disk space management --------------------------------------------

@@ -2,7 +2,8 @@
   <el-dialog v-model="open" :title="title" width="480px" append-to-body :close-on-click-modal="false" @opened="settle">
     <form ref="desk" class="desk" @submit.prevent="onEnter">
       <template v-if="task === 'command' || task === 'kept'">
-        <p class="desk__say">{{ task === 'kept' ? t(keptAbout) : command!.then ? t('kinds.bring.signinThen', { then: command!.then }) : t('kinds.bring.signinHow') }}</p>
+        <template v-if="task === 'kept'"><p v-for="about in keptAbout" :key="about" class="desk__say">{{ t(about) }}</p></template>
+        <p v-else class="desk__say">{{ command!.then ? t('kinds.bring.signinThen', { then: command!.then }) : t('kinds.bring.signinHow') }}</p>
         <div class="desk__run">
           <code class="desk__command nk-selectable">{{ toCopy }}</code>
           <button type="button" class="nk-winbtn desk__copy" :aria-label="t(copied ? 'kinds.bring.copied' : 'kinds.bring.copy')" :title="t(copied ? 'kinds.bring.copied' : 'kinds.bring.copy')" data-testid="account-copy" @click="copy"><NekoIcon :icon="copied ? iconCheck : iconCopy" :size="16" /></button>
@@ -84,8 +85,9 @@ const busy = ref(false)
 const trouble = ref('')
 const command = ref<Pick<SignIn, 'command' | 'then'> | null>(null)
 const kept = ref<readonly string[]>([])
-/** That it is there, or that all of it is once the host has started again. */
-const keptAbout = ref('')
+/** That it is there, or that all of it is once the host has started again; and that not all of the rest could be deleted. */
+const keptAbout = ref<readonly string[]>([])
+const UNDELETED = 'kinds.desk.undeletedAbout'
 /** What is to be copied: the command, or where the folders are. */
 const toCopy = computed(() => (task.value === 'kept' ? kept.value.join('\n') : command.value?.command ?? ''))
 /** The host wants it said first, whatever was reckoned here. */
@@ -94,7 +96,7 @@ const wanted = ref(false)
 const warned = computed(() => task.value === 'add' && way.value === 'subscription' && (wanted.value || props.accounts.some((each) => (each.login === 'subscription' && each.state !== 'refused') || (each.login === 'own' && each.state === 'ok'))))
 const title = computed(() => {
   if (task.value === 'command') return t('kinds.bring.signinTitle')
-  if (task.value === 'kept') return t('kinds.desk.removed')
+  if (task.value === 'kept') return t(keptAbout.value.includes(UNDELETED) ? 'kinds.desk.undeleted' : 'kinds.desk.removed')
   if (task.value === 'remove') return t('kinds.desk.remove', { name: accountName(one.value!, words) })
   if (task.value === 'add') return t('kinds.desk.add')
   return t(`kinds.page.menu.${task.value}`)
@@ -158,11 +160,12 @@ async function done(isOver: () => boolean): Promise<boolean> {
   if (task.value === 'remove') {
     const left = await removeAccount(props.kind, id)
     tell(left.accounts, isOver)
-    if (!left.kept?.length) return true
-    // Theirs, and nowhere else perhaps: where it is has to be told, also to whoever put this away.
-    const about = left.kept_later ? 'kinds.desk.keptLater' : 'kinds.desk.kept'
-    if (isOver()) ElMessage({ message: `${t(about)} ${left.kept.join(' ')}`, duration: 0, showClose: true })
-    else [kept.value, keptAbout.value, task.value] = [left.kept, about, 'kept']
+    // Theirs, and nowhere else perhaps; or their sign-in, which was said to be deleted: where it is has to be told, also to whoever put this away.
+    const about = [...(left.kept?.length ? [left.kept_later ? 'kinds.desk.keptLater' : 'kinds.desk.kept'] : []), ...(left.undeleted ? [UNDELETED] : [])]
+    const where = [...(left.kept ?? []), ...(left.undeleted ? [left.undeleted] : [])]
+    if (!about.length) return true
+    if (isOver()) ElMessage({ message: [...about.map((each) => t(each)), ...where].join(' '), duration: 0, showClose: true })
+    else [kept.value, keptAbout.value, task.value] = [where, about, 'kept']
     return isOver()
   }
   const { account } = await (task.value === 'add' ? addKey(props.kind, name.value.trim(), given.value)

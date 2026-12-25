@@ -228,12 +228,14 @@ class UsageBoard:
             "kind": kind, "reports": can.usage, "context": None, "speed": None, "allowance": None,
             "helpers": rows["helpers"],
         }
+        own = await self._own(kind, session)
         if not counted:
             told["context"] = rows["context"]
+            told["allowance"] = {"commission": None, "own": own, "daily": None} if own is not None else None
         else:
             told["context"] = await self._context(session, latest, can, rows["last"])
             told["speed"] = rows["speed"]
-            told["allowance"] = await self._allowance(session, held or latest, standing)
+            told["allowance"] = await self._allowance(session, held or latest, standing, own)
         return told
 
     async def _context(self, session: Any, latest: Any, can: Any, last: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -267,7 +269,19 @@ class UsageBoard:
             logger.warning("reading the window of a session failed", exc_info=True)
         return None
 
-    async def _allowance(self, session: Any, commission: Any, standing: Any) -> dict[str, Any] | None:
+    async def _own(self, kind: str, session: Any) -> dict[str, Any] | None:
+        """What is left of the user's account the session works with, as its agent said it last; None where nothing is said of one."""
+        from nekopower.host.familiar_accounts import OWN
+
+        # (One begun before accounts were kept works with the user's own sign-in.)
+        account = session.account or (OWN if session.runtime else "")
+        try:
+            return await self._host.accounts.left(kind, account) if account else None
+        except Exception:  # noqa: BLE001 - the rest is told all the same
+            logger.warning("reading what is left of an account failed", exc_info=True)
+            return None
+
+    async def _allowance(self, session: Any, commission: Any, standing: Any, own: dict[str, Any] | None) -> dict[str, Any] | None:
         of_commission = None
         if commission is not None:
             if standing is None:
@@ -285,9 +299,9 @@ class UsageBoard:
                 "ended_at": commission.ended_at,
             }
         daily = await self._daily(True) if session.model_free else None
-        if of_commission is None and daily is None:
+        if of_commission is None and daily is None and own is None:
             return None
-        return {"commission": of_commission, "own": None, "daily": daily}
+        return {"commission": of_commission, "own": own, "daily": daily}
 
     async def _daily(self, metered: bool | None) -> dict[str, Any] | None:
         if self._free_quota is None:

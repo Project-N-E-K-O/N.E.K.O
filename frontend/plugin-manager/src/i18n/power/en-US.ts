@@ -321,6 +321,7 @@ const messages = {
         dsh: 'DeepSeek Harness',
         browser_profile: 'Browser profile of familiars',
         browser_headless_profile: 'Headless browser profile of familiars',
+        account_backups: 'Session backups of removed accounts',
       },
     },
     storage: {

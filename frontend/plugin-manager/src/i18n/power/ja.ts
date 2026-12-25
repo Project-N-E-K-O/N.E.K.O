@@ -314,6 +314,7 @@ const messages: PowerMessages = {
         dsh: 'DeepSeek Harness',
         browser_profile: '使い魔のブラウザープロファイル',
         browser_headless_profile: '使い魔のヘッドレスブラウザープロファイル',
+        account_backups: '削除したアカウントが残したセッションのバックアップ',
       },
     },
     storage: {

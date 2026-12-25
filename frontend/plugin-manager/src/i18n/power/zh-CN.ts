@@ -314,6 +314,7 @@ const messages: PowerMessages = {
         dsh: 'DeepSeek Harness',
         browser_profile: '使魔的浏览器资料目录',
         browser_headless_profile: '使魔的无头浏览器资料目录',
+        account_backups: '删掉的账号留下的会话备份',
       },
     },
     storage: {

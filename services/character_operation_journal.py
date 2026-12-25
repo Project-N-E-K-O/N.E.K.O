@@ -28,6 +28,8 @@ Layout, under ``<app_docs_dir>/.rollback_tmp/``::
         journal.json    the intent, the progress and the backup map
         00/<name> ...   backups taken before the first destructive step
         late_*/...      backups taken while the operation ran
+        created/...     what the operation had made, when a failed rollback
+                        keeps this directory (``keep_backups``)
 
 Lifecycle of one directory:
 
@@ -38,6 +40,9 @@ Lifecycle of one directory:
 * leaving the ``with`` block once the operation reached an outcome inside the
   process (committed, or failed and rolled back) removes the marker first and
   the backups after it;
+* a rollback inside the process that could not put every backup back keeps
+  both, marked as given up (``keep_backups``): they are the only whole copy,
+  and the application runs on, so no launch puts them over what it writes;
 * a directory still holding an ``active`` marker at launch belongs to a
   process that died mid-operation:
   :func:`recover_pending_character_operations` rolls it back when
@@ -53,6 +58,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import filecmp
 import json
 import logging
 import os
@@ -60,12 +66,14 @@ import shutil
 import stat
 import tempfile
 import threading
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from utils.file_utils import atomic_write_json
+from utils.file_utils import _create_exclusive_temp_file, atomic_write_json, replace_with_busy_retry
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -100,8 +108,8 @@ STATE_ABANDONED = "abandoned"
 
 STEP_PREPARED = "prepared"
 # Noted when the in-process rollback starts. From then on characters.json no
-# longer tells how far the operation got (the rollback rewrites it last), so
-# a process that dies inside the rollback is rolled back at launch too.
+# longer tells how far the operation got (the rollback rewrites it), so a
+# process that dies inside the rollback is rolled back at launch too.
 STEP_ROLLING_BACK = "rolling_back"
 
 # A launch that could not finish a recovery leaves the marker for the next
@@ -264,6 +272,124 @@ def flush_tree(path: Path, *, up_to: Path | None = None) -> None:
     _flush_tree(Path(path), up_to=up_to)
 
 
+def _same_entry(live: Path, saved: Path) -> bool:
+    """Whether a file or symlink already is what its backup holds (never true for a directory)."""
+    try:
+        if live.is_symlink() or saved.is_symlink():
+            return os.readlink(live) == os.readlink(saved)
+        return filecmp.cmp(live, saved, shallow=False)
+    except OSError:
+        return False
+
+
+def _copy_over(source: str | Path, target: str | Path) -> None:
+    """Put a finished copy of a file or symlink in place of ``target``; a failure leaves ``target`` as it was."""
+    target = Path(target)
+    descriptor, staged = _create_exclusive_temp_file(target.parent)
+    os.close(descriptor)
+    try:
+        if os.path.islink(source):
+            os.unlink(staged)  # a link can only be made under a free name
+            shutil.copy2(source, staged, follow_symlinks=False)
+        else:
+            shutil.copy2(source, staged)
+            _flush_file(Path(staged))
+        replace_with_busy_retry(staged, target)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(staged)
+        raise
+
+
+def restore_from_backup(target: Path, backup: Path) -> None:
+    """Put everything ``backup`` holds back at ``target`` without deleting anything first.
+
+    Entry by entry, and only what is missing or differs. A file another
+    program keeps open can be neither deleted nor replaced on Windows, but
+    normally it is the one entry the failed operation did not get to, so it
+    needs no restoring and the ones around it come back. An entry that cannot
+    be restored does not stop the others; the failure is raised at the end.
+    What ``backup`` does not hold stays: see :func:`remove_additions`.
+    """
+    if backup.is_dir() and not backup.is_symlink():
+        if target.is_symlink():
+            raise FileExistsError(errno.EEXIST, "a link stands where a directory has to be restored", str(target))
+
+        def unchanged(folder: str, names: list[str]) -> list[str]:
+            live = target / Path(folder).relative_to(backup)
+            return [name for name in names if _same_entry(live / name, Path(folder) / name)]
+
+        shutil.copytree(
+            backup, target, symlinks=True, ignore=unchanged, copy_function=_copy_over, dirs_exist_ok=True,
+        )
+        if _DIRECTORY_SYNC_AVAILABLE:
+            for folder, _dirnames, _filenames in os.walk(target, onerror=_raise_walk_error):
+                _flush_directory(Path(folder))
+    elif not _same_entry(target, backup):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _copy_over(backup, target)
+    if target.name not in os.listdir(target.parent):
+        # A rename that only changed the case: where the filesystem ignores
+        # case the entry answers to both names, but it still has the new one.
+        from utils.character_memory import two_step_samefile_rename
+
+        two_step_samefile_rename(target, target)
+    _flush_directory(target.parent)
+
+
+def take_back(original: Path, moved: Path, moved_backup: Path | None) -> None:
+    """Move what a rename took from ``original`` to ``moved`` back, never over something.
+
+    Best effort, ahead of :func:`restore_from_backup`, which compares it all
+    with the backup and copies only what is still missing or differs. Copying
+    everything instead needs room for the memory a third time, next to the
+    backup and the moved files. ``moved_backup`` is what stood at ``moved``
+    before the rename; that stays there.
+    """
+    entries = [(moved, original)] if moved_backup is None else []
+    if moved.is_dir() and not moved.is_symlink():
+        try:
+            original.mkdir(parents=True, exist_ok=True)
+            names = os.listdir(moved)
+        except OSError as exc:
+            logger.warning("could not move %s back, copying the backup instead: %r", moved, exc)
+            return
+        entries = [
+            (moved / name, original / name) for name in names
+            if moved_backup is None or not os.path.lexists(moved_backup / name)
+        ]
+    for source, target in entries:
+        if os.path.lexists(source) and not os.path.lexists(target):
+            try:
+                replace_with_busy_retry(source, target)
+            except OSError as exc:
+                logger.warning("could not move %s back, copying the backup instead: %r", source, exc)
+
+
+def find_additions(target: Path, backup: Path | None) -> list[Path]:
+    """What stands at ``target`` but not in its backup, the topmost entry of each."""
+    if backup is None:
+        return [target] if os.path.lexists(target) else []
+    additions: list[Path] = []
+    if backup.is_dir() and not backup.is_symlink() and target.is_dir() and not target.is_symlink():
+        for name in os.listdir(target):
+            if os.path.lexists(backup / name):
+                additions += find_additions(target / name, backup / name)
+            else:
+                additions.append(target / name)
+    return additions
+
+
+def remove_additions(target: Path, backup: Path | None) -> None:
+    """Remove what stands at ``target`` but not in its backup.
+
+    Only for after every backup of the operation is back in place: until then
+    what the operation created may be the only live copy.
+    """
+    for entry in find_additions(target, backup):
+        _remove_path(entry)
+
+
 def _deferred_note(directory: Path) -> Path:
     return directory.with_name(directory.name + _DEFERRED_NOTE_SUFFIX)
 
@@ -371,6 +497,7 @@ class CharacterOperationJournal:
             tempfile.mkdtemp(prefix=f"{prefix}{JOURNALED_DIR_TAG}", dir=str(backup_root))
         )
         self._payload: dict[str, Any] | None = None
+        self._keep_backups = False
         # Backups already flushed, with what was counted in each.
         self._flushed: dict[str, dict[str, int] | None] = {}
         self._lock = threading.Lock()
@@ -379,6 +506,8 @@ class CharacterOperationJournal:
         return str(self.path)
 
     def __exit__(self, exc_type, exc, traceback) -> bool:
+        if self._keep_backups:
+            return False
         # Ordinary exceptions and cancellation only leave the block after the
         # transaction rolled back or committed, exactly as the temporary
         # directory it replaces was cleaned up. Anything else (interpreter
@@ -387,6 +516,11 @@ class CharacterOperationJournal:
         if exc_type is None or issubclass(exc_type, (Exception, asyncio.CancelledError)):
             self.settle()
         return False
+
+    @property
+    def started(self) -> bool:
+        """Whether the intent is on disk; before that the operation has changed nothing."""
+        return self._payload is not None
 
     def _encode_target(self, target: Path) -> dict[str, str]:
         relative = _relative_under(self._data_root, target)
@@ -537,6 +671,44 @@ class CharacterOperationJournal:
                 return
             self._payload = payload
 
+    def keep_backups(self, reason: str, created: Iterable[Path] = ()) -> Path:
+        """Leaving the block no longer removes the backups: the rollback could not put them all back.
+
+        The marker says given up, so launches report the directory and leave
+        it alone. The application goes on after a failed request, and putting
+        the backups back later would replace what it has written since.
+
+        ``created`` is what the operation had made under a name that is free
+        again. It may be the better copy, so it is kept with the backups; left
+        in place, the next character given that name would inherit it.
+        Returns where the backups are.
+        """
+        with self._lock:
+            if self._payload is None:
+                return self.path
+            self._keep_backups = True
+            # Ahead of the marker: a launch still undoes the operation for a
+            # process that dies here, and does nothing any more after it.
+            for index, entry in enumerate(created):
+                destination = self.path / "created" / f"{index:02d}" / entry.name
+                try:
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    replace_with_busy_retry(entry, destination)
+                except OSError:  # stays where it is, still whole
+                    logger.error("%s could not be moved to the kept backups in %s", entry, self.path, exc_info=True)
+            payload = dict(self._payload, state=STATE_ABANDONED, last_error=reason[:500])
+            try:
+                _write_journal(self.path, payload)
+            except Exception:  # noqa: BLE001 - handled by taking the journal out of the scan
+                logger.error("character operation journal %s could not be marked as given up", self.path, exc_info=True)
+                retired = _retire_directory(self.path)
+                if retired == self.path:
+                    # Still in the scan: the next launch at least deletes nothing.
+                    _leave_deferred_note(self.path)
+                self.path = retired
+            self._payload = None
+            return self.path
+
     def settle(self) -> None:
         """The operation reached an outcome inside this process: drop marker and backups."""
         with self._lock:
@@ -622,9 +794,9 @@ class _Recovery:
             if has_new and not rollback_started and self._renamed_memory_is_missing():
                 # The roster is written after the memory moved. Her memory under
                 # neither name while its backup exists means the in-process
-                # rollback had begun (it clears the new name first) and its
-                # note never reached the disk: completing the rename now would
-                # drop the only copy left.
+                # rollback of an older build had begun (it cleared the new
+                # name first) and its note never reached the disk: completing
+                # the rename now would drop the only copy left.
                 rollback_started = True
                 # Inferred rather than recorded, so as careful as after a
                 # deferred launch: what stands at a target is kept aside.
@@ -807,13 +979,8 @@ class _Recovery:
                 if os.path.lexists(backup):
                     if deferred:
                         self._set_aside(target)
-                    else:
-                        _remove_path(target)
-                    if backup.is_dir() and not backup.is_symlink():
-                        shutil.copytree(backup, target, symlinks=True, dirs_exist_ok=True)
-                    else:
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(backup, target, follow_symlinks=False)
+                    restore_from_backup(target, backup)
+                    remove_additions(target, backup)
                     _flush_tree(target)
                 self._mark_done(item)
             except Exception as exc:  # noqa: BLE001 - collected, the first one is raised below
@@ -1433,7 +1600,11 @@ __all__ = [
     "SET_ASIDE_DIR_PREFIX",
     "carry_pending_character_operations",
     "defer_pending_character_operations",
+    "find_additions",
     "flush_tree",
     "migrate_renamed_card_file",
     "recover_pending_character_operations",
+    "remove_additions",
+    "restore_from_backup",
+    "take_back",
 ]

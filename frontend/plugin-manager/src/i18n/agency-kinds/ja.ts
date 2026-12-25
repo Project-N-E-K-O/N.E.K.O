@@ -22,6 +22,12 @@ const messages: KindsMessages = {
     windowHours: '{count} 時間', windowDays: '{count} 日', noQuota: 'この種類は残量を知らせません', unknown: '未確認', signedIn: 'ログイン中', unread: 'アカウントを読み込めませんでした',
     inHours: '{count} 時間後', inDays: '{count} 日後',
   },
+  /** Little is left of an account that is at work. */
+  low: {
+    left: '残り {share}', week: '{name}は今週あと {left} です', plain: '{name}はあと {left} です', out: '{name}は使い切りました', back: '{said}。{when}に満タンに戻ります',
+    extra: '{name}はプランの分を使い切り、今は追加分を使っています',
+    unknown: '今は残りがわかりません', full: '{when}に戻る', stops: '使い切ると、作業は途中で止まります。アカウントが勝手に切り替わることはありません',
+  },
   her: {
     house: '迷ったら、うちの子がいいよ。何でも少しずつできるから',
     account: '{busy}は{who}が使用中。{free}にしよう', accountPlain: '使用中のがあるよ。今回は、空いてるのにしよう', first: '最初の',
@@ -78,7 +84,7 @@ const messages: KindsMessages = {
   partners: {
     title: '手伝いを頼める相手', about: '選んだ種類は、{name}が作業中に自分で呼べます',
     outside: 'この子たちはサンドボックスの外で動き、それぞれのアカウントの枠を使います',
-    from: '選ぶと、次の用事から有効になります', note: '担当', noteHint: '例：コードレビュー', entry: '手伝いを頼める相手',
+    from: '選ぶと、次の用事から有効になります', note: '担当', noteHint: '例：コードレビュー', noteElsewhere: 'このメモは別のウィンドウで変わっていたので、そちらを残しました', entry: '手伝いを頼める相手',
     ours: '付属の子', outsideTitle: '外部のプログラム',
   },
   runtime: {
@@ -103,6 +109,7 @@ const messages: KindsMessages = {
     keep: '追加', save: '保存', cancel: 'キャンセル', later: 'あとで', signedIn: 'ログインしました',
     notYet: 'まだログインが確認できません。終わったらもう一度押してください', unanswered: 'ログインできたか確認できませんでした。そのまま使ってみてください',
     remove: '「{name}」を削除', removeAbout: 'このパソコンから、そのログインと、そのアカウントの会話も消えます。提供元からはログアウトしません', waiting: '会話を読んでいるプログラムの終了を待っています。長くて3分ほどかかります',
+    undeleted: 'アカウントは削除しましたが、フォルダーが残っています', undeletedAbout: '最後のフォルダーに、ログインのファイルが残っているかもしれません。次の起動時に続きを削除します。急ぐときは、自分で削除してもかまいません',
     removed: '削除しました。バックアップは残っています', kept: '会話の共有を始める前のバックアップは消していません。ほかにはない会話が入っていることがあります。いまはここにあり、不要なら自分で消せます', keptLater: '会話の共有を始める前のバックアップは消していません。ほかにはない会話が入っていることがあります。一部をほかのプログラムが使っているため、次の起動ですべてここに移り、ログイン用のファイルもそのときに消えます',
     removeUsed: '{names}が使っています。消すと元の会話を続けられず、次の用事で止まります', between: '、',
   },
@@ -123,6 +130,7 @@ const messages: KindsMessages = {
   /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
   stuck: {
     login: { what: 'アカウントの再ログインが必要です', row: '再ログインが必要', how: 'ログインしたら、戻って続けられます' },
+    key: { what: 'キーが使えません', row: 'キーが使えません', how: 'キーを変えたら、戻って続けられます' },
     either: { what: 'ログインが必要か、ネットワークにつながっていません', row: 'ログインか接続の問題', how: 'どちらなのかは見分けられません。つながったら続けて、それでもだめならログインしてください' },
     gone: { what: '使っていたアカウントが削除されました', row: 'アカウントが削除済み', how: '別の子を呼んで、この用事を任せられます' },
     quota: { what: 'アカウントの利用枠を使い切りました', row: '利用枠を使い切り', how: '利用枠が戻るのを待って続けるか、別の子を呼んでこの用事を任せられます' },

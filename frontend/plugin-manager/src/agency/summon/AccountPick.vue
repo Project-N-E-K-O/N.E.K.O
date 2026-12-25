@@ -9,7 +9,7 @@
       <span class="accounts__name" :title="accountName(each, words)">{{ accountName(each, words) }}</span>
       <span class="accounts__using">{{ usingWords(each, words) }}</span>
       <span v-if="!usable(each)" class="accounts__out">{{ outWords(each) }}</span>
-      <span v-else-if="mainMeter(each)" class="accounts__left"><LeftBar :left="leftIn(mainMeter(each)!)" :low="mainMeter(each)!.status !== 'ok'" /><b class="nk-num">{{ leftIn(mainMeter(each)!) }}%</b></span>
+      <span v-else-if="mainMeter(each)" class="accounts__left"><LeftBar :left="leftIn(mainMeter(each)!)" :low="isNearly(mainMeter(each)!)" /><b class="nk-num">{{ leftIn(mainMeter(each)!) }}%</b></span>
     </button>
   </div>
 </template>
@@ -18,7 +18,7 @@
 import LeftBar from '../components/LeftBar.vue'
 import { useWords } from '../words'
 import { computed } from 'vue'
-import { accountName, backWords, hoursOf, leftIn, mainMeter, spentUntil, usable, usingWords } from './accounts'
+import { accountName, backWords, hoursOf, isNearly, leftIn, mainMeter, spentUntil, usable, usingWords } from './accounts'
 import type { KindAccount } from './accounts'
 
 /** Which of the user's sign-ins it works with: chosen here, looked after on the kind's own page. */
