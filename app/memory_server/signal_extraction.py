@@ -582,6 +582,8 @@ async def _restore_unread_window(name: str) -> None:
         # position by now, if the file could not be read at first. The two are kept apart: what
         # was said with strong memory off is not a backlog.
         state['b_owed'] = {'last_b_check_ts': own[0], 'last_a_msg_ts': own[1], 'b_follows_backlog': True}
+        # Taken over once: it can stay on disk after it was read, while the file cannot be written.
+        state['own_kept'] = own
         _keep_awake(state)
     last = state.get('last_check_ts')
     if start is None or last is not None and datetime.fromisoformat(last) <= start:
@@ -949,6 +951,8 @@ async def _read_owed_path_b(name: str, state: dict) -> None:
     """The stretch left from before. It lies behind A already and needs nothing of A's round."""
     if state.get('b_owed') is None or _is_paused(state, 'own'):
         return
+    if _signal_check_state.get(name) is not state:
+        return  # Another character took over the name, and this was not said to it.
     if not await _read_path_b_to_the_end(name, state['b_owed']):
         _pause(state, 'own')
     if not _path_b_is_behind(state['b_owed']):

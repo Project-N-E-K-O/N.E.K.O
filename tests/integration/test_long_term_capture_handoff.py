@@ -754,6 +754,7 @@ def judgment(window, monkeypatch):
 
 def _judge_tick(w, monkeypatch, path, *, legacy=False):
     if path == 'pending':
+        monkeypatch.setattr(w.signal, '_signal_check_state', {NAME: {'turns_since': 0, 'last_check_ts': None}})
         return w.signal._judge_pending(NAME)
 
     from datetime import datetime
@@ -845,7 +846,7 @@ async def test_judgment_rechecks_original_window_under_settlement(judgment, monk
         w.store._facts.clear()
         # By the time it is asked for again, the pause after the failed save is over.
         paused = w.signal._signal_check_state.get(NAME, {}).pop('pauses', {})
-        assert ('judge' in paused) == (path == 'a' and when_waiting == 'marker')
+        assert ('judge' in paused) == (when_waiting == 'marker')
         await w.signal._judge_pending(NAME)
         assert _judgment_state(w) == (True, 1.5, 1.5, 2)
         assert w.owed.exists()

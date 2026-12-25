@@ -2010,23 +2010,70 @@ async def test_a_place_that_cannot_be_saved_does_not_send_the_page_every_round(t
     assert await w.unread_since() is None
 
 
-@pytest.mark.asyncio
-async def test_a_paused_window_holds_up_neither_her_old_lines_nor_the_waiting_votes(talk, runtime, monkeypatch):
+@pytest.fixture
+async def owed(talk, runtime, monkeypatch):
+    """A line of days ago still owed to path B, a fact waiting for its votes, and a user window that cannot be saved."""
     from datetime import timedelta
 
     w = talk
     monkeypatch.setattr(w.signals, "_judge_pending", w.judge_pending)
-    pending = runtime.fact_store.adetect_pending_signals = AsyncMock(return_value=([{"source_fact_id": "f"}], ["f"]))
+    runtime.fact_store.adetect_pending_signals = AsyncMock(return_value=([{"source_fact_id": "f"}], ["f"]))
     monkeypatch.setattr(w.signals, "_commit_fact_judgments", AsyncMock(return_value=True))
     old = w.began - timedelta(days=3)
     w.rows.append((old, "s", json.dumps({"type": "human", "data": {"content": "line 0"}})))
     await w.kept.read_up_to(w.name, old, more=False, seen=None, own=(old - timedelta(minutes=1), old))
     w.user_pass.side_effect = OSError("disk full")
+    return w
+
+
+@pytest.mark.asyncio
+async def test_a_paused_window_holds_up_neither_her_old_lines_nor_the_waiting_votes(owed, runtime):
+    w = owed
+    pending = runtime.fact_store.adetect_pending_signals
     await w.say(0)
     assert w.user_pass.await_count == 1 and pending.await_count == w.own_pass.await_count == 0
     await w.silence(.5)
     assert w.user_pass.await_count == 1 and pending.await_count == 1 and w.lines(w.own_pass) == [0]
     assert await w.own_lines_owed() is None and await w.unread_since() <= w.rows[1][0]
+
+
+@pytest.mark.asyncio
+async def test_her_old_lines_are_read_once_though_their_place_cannot_be_saved(owed, runtime, monkeypatch):
+    """The stretch stays on disk after it was read, and every round looks there for what is owed."""
+    w = owed
+
+    def in_use(*_args):
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(runtime.cursor_store, "update_cursors", in_use)
+        await w.say(0)
+        await w.silence(*[.5] * 30, 20, 40)
+        assert w.own_pass.await_count == 1
+        assert await w.own_lines_owed() is not None
+    w.user_pass.reset_mock(side_effect=True)
+    await w.silence(60, 61)
+    assert await w.own_lines_owed() is None and await w.unread_since() is None
+
+
+@pytest.mark.asyncio
+async def test_lines_owed_by_the_old_character_are_not_read_from_the_new_one(owed, monkeypatch):
+    """The name changes hands while the votes of the paused round are being saved."""
+    from app.memory_server import routes
+
+    w = owed
+    fresh = {"turns_since": 1, "last_check_ts": None}
+
+    async def replaced(*_args, **_kwargs):
+        routes._replace_locale_identity(w.name)
+        w.signals._signal_check_state[w.name] = dict(fresh)
+        return False
+
+    await w.say(0)
+    monkeypatch.setattr(w.signals, "_commit_fact_judgments", replaced)
+    await w.silence(.5)
+    w.own_pass.assert_not_awaited()
+    assert w.signals._signal_check_state[w.name] == fresh
 
 
 @pytest.mark.asyncio
