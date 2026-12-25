@@ -73,6 +73,8 @@ class Word:
     # Of an answer: that it was given is on record as an event of the commission; and what of it only the tool
     # that asked can read, should that take it after all.
     noted: bool = False
+    # Of an answer: the tool that asked was given it, and nothing says yet that the session has that.
+    handed: bool = False
     raw: dict[str, Any] = field(default_factory=dict)
     # A session has it.
     said: bool = False

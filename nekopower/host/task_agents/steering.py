@@ -350,7 +350,8 @@ class SteeringMixin:
             commission.id, still_wanted=still_wanted, excerpt=fresh, allow_queue=allow_queue
         )
         if taken or self._closed:
-            return bool(taken)
+            # (Closed, it is on record, and said once the commission is taken up again.)
+            return bool(taken) or self._untold.holds(word)
         if fresh and self._excerpts.get(commission.id) is fresh:
             del self._excerpts[commission.id]
         if still_wanted is not None and not still_wanted():
@@ -1665,24 +1666,23 @@ class SteeringMixin:
         (``_return_later``), and before any of a commission is read again. A
         process that ends before that says it once more, at worst.
         """
-        settles, refused = dict(self._settles), dict(self._refusals)
-        if not settles and not refused:
-            return True
-        try:
-            await self._ledger.to_tell_settle(settles, refused)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - kept, and tried again
-            logger.warning("putting on record what became of what was said failed; it is tried again", exc_info=True)
-            if self._returning is None or self._returning.done():
-                self._returning = self._spawn(self._return_later())
-            return False
-        for row_id in settles:
-            self._settles.pop(row_id, None)
-        for row_id, times in refused.items():
-            if self._refusals.get(row_id) == times:
-                # (Else it was turned away once more meanwhile.)
-                del self._refusals[row_id]
+        # (Again for what came to be settled, or was turned away once more, while the rest was written.)
+        while self._settles or self._refusals:
+            settles, refused = dict(self._settles), dict(self._refusals)
+            try:
+                await self._ledger.to_tell_settle(settles, refused)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - kept, and tried again
+                logger.warning("putting on record what became of what was said failed; it is tried again", exc_info=True)
+                if self._returning is None or self._returning.done():
+                    self._returning = self._spawn(self._return_later())
+                return False
+            for row_id in settles:
+                self._settles.pop(row_id, None)
+            for row_id, times in refused.items():
+                if self._refusals.get(row_id) == times:
+                    del self._refusals[row_id]
         return True
 
     async def _not_told_after_all(self, words: list[Word], reason: str) -> None:

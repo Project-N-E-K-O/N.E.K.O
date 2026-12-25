@@ -106,10 +106,13 @@ class CallbacksMixin:
                 # back to as it was said, ``_cb_ask_user``.)
                 has_it = [word for word in self._untold.of(commission_id) if word.kind == "answer" and word.given_to is session]
                 if session.carries_on_for is None:
-                    self._settled(has_it, "taken", session_id=session.session_id)
+                    # Settled once the session goes on with it (``_note_what_became``): a host that is gone before
+                    # that leaves it to be said.
+                    for word in has_it:
+                        word.handed = True
                 else:
                     self._settled(has_it, "void", reason="given to the tool that asked")
-                await self._write_settled()
+                    await self._write_settled()
                 return answer
             finally:
                 self._cancel_wait_unload(commission_id)

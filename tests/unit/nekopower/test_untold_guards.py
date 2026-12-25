@@ -391,6 +391,21 @@ async def test_what_it_reported_done_is_told_where_what_was_said_then_comes_to_n
     assert ends == [("failed", ["footer.png"])]
 
 
+@runtimes(BUILTIN)
+async def test_what_it_reported_done_is_told_where_it_may_use_no_more(world: World) -> None:
+    agents = world.host.task_agents
+    world.script(held())
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    (session,) = agents._sessions.values()
+    session.reported = {"status": "ready", "summary": FIXED, "details": None, "delivery": None, "artifacts": None}
+    session.wind_up_left = 0
+    assert await agents._wind_up_step(session) == {"stop": True}
+    await world.status(commission_id, "blocked")
+    (told,) = [row.payload["text"] for row in await outbox(world.host, "task_result")]
+    assert told.startswith(FIXED) and told != FIXED
+
+
 @runtimes()
 @pytest.mark.parametrize("when", ["as-its-end-is-looked-at", "as-it-is-written-down", "as-that-cannot-be-written"])
 async def test_what_is_said_as_it_is_put_down_as_done(world: World, when: str) -> None:
@@ -485,7 +500,7 @@ async def test_an_answer_the_tool_that_asked_was_given_is_not_said_again(world: 
 
 
 @runtimes(BUILTIN)
-@pytest.mark.parametrize("gone", ["its-session", "the-host"])
+@pytest.mark.parametrize("gone", ["its-session", "the-host", "the-host-a-moment-later"])
 async def test_an_answer_the_tool_that_asked_never_got_is_said(world: World, gone: str) -> None:
     """Its session was closed to give its place back as it waited; or the host is gone with the answer in its hand."""
     agents = world.host.task_agents
@@ -505,7 +520,16 @@ async def test_an_answer_the_tool_that_asked_never_got_is_said(world: World, gon
     async def cut_off(*_args: Any) -> None:
         await never.wait()
 
-    world.monkeypatch.setattr(agents, "_note_tool_answer", cut_off)
+    if gone == "the-host":
+        world.monkeypatch.setattr(agents, "_note_tool_answer", cut_off)
+    else:
+        # The answer is on its way back to the tool, and the session has nothing of it.
+        moves = world.host.ledger.transition
+
+        async def until_then(of: str, status: str, **values: Any) -> Any:
+            return await cut_off() if status == "working" else await moves(of, status, **values)
+
+        world.monkeypatch.setattr(world.host.ledger, "transition", until_then)
     assert await world.host.answer(commission_id, A)
     await world.went_away(cleanly=False)
     await world.open()
