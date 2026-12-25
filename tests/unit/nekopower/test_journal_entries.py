@@ -161,6 +161,12 @@ def test_what_the_user_said_and_it_was_not_told_as_it_ended_is_marked_until_it_g
     assert _by_type(stuck, "turn")[0]["end"] == "failed"
     again = normalize(_facts(), rows)
     assert said(again) == [("make it blue", False, rows[1].rowid), ("keep the logo", False, rows[5].rowid)]
+    # What it was redirected with is shown only from the turn it begins.
+    redirected = normalize(_facts(), _rows(
+        ("turn_start", {}), ("redirected", {"text": "write a summary"}),
+        ("status", {"from": "working", "to": "failed", "reason": "gone", "_untold": [2]}), ("ended", {"reason": "error"}),
+    ))
+    assert [(text, unsaid) for text, unsaid, _rev in said(redirected)] == [("write a summary", True)]
     # Done, nobody is told it any more.
     done = normalize(_facts(), _rows(*started, ("status", {"from": "working", "to": "done", "reason": "ok", "_untold": [2, 3]}), ("ended", {"reason": "completed"})))
     assert [unsaid for _text, unsaid, _rev in said(done)] == [True, True]

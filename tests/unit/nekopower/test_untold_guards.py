@@ -335,6 +335,30 @@ async def test_what_somebody_else_said_meanwhile_was_passed_on(world: World) -> 
     as_said(world.heard(), A, B)
 
 
+@runtimes(BUILTIN, DSH, ACP)
+async def test_each_of_what_it_reported_is_told_once_whoever_kept_it(world: World) -> None:
+    """The first with something in its queue, the second with something on its way to it, and then the last."""
+    agents, last = world.host.task_agents, "the logo is where it was"
+    acts, said = agents._on_report, []
+
+    async def told_first(session: Any, event: dict[str, Any]) -> None:
+        if not said and event.get("status") == "ready" and BLUE in event["summary"]:
+            said.append(B)
+            await add(world, session.commission_id, B)
+        await acts(session, event)
+
+    world.monkeypatch.setattr(agents, "_on_report", told_first)
+    world.script(held("reports", says=FIXED), Turn("reports", says=BLUE), Turn("reports", says=last))
+    commission_id = await world.dispatch()
+    await world.at_turn(1)
+    await add(world, commission_id, A)
+    world.let_go()
+    await world.status(commission_id, "done")
+    as_said(world.heard(), A, B)
+    (told,) = [row.payload["text"] for row in await outbox(world.host, "task_result")]
+    assert told_in([told], FIXED, BLUE, last) == [FIXED, BLUE, last]
+
+
 @runtimes()
 @pytest.mark.parametrize("when", ["as-its-end-is-looked-at", "as-it-is-written-down"])
 async def test_what_is_said_as_it_is_put_down_as_done(world: World, when: str) -> None:
