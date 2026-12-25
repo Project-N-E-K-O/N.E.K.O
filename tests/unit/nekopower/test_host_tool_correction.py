@@ -832,8 +832,11 @@ def test_what_every_request_of_a_session_carries_stays_within_what_was_measured(
     # another (none of them has the group): as above.
     # With the optional ``topic`` parameter on ``note_lesson`` (+44 tokens for roles offered
     # ``note_lesson``): lead 10447, general 10574, worker 10667, child worker 9442, team worker 9463.
+    # With ``report.artifacts`` saying that files other than pictures are taken too, and which (84
+    # tokens, 34 before): lead 10517, general 10644, worker 10737, scout 7458, planner 7472,
+    # inspector 8782; those started by another have no such parameter.
     most = {
-        "lead": 10475, "general": 10605, "worker": 10695, "scout": 7415, "planner": 7430, "inspector": 8738,
+        "lead": 10545, "general": 10672, "worker": 10765, "scout": 7486, "planner": 7500, "inspector": 8810,
         "child worker": 9470, "child scout": 7195, "team worker": 9490, "team scout": 7225,
     }
     assert {name: total for name, (total, _each) in heads.items() if total > most[name]} == {}
