@@ -362,6 +362,27 @@ async def test_the_folder_is_that_of_the_one_that_is_shown(desk):
     assert (await desk.get(item, "view")).json()["why"] == "gone"
 
 
+async def test_a_file_that_is_there_and_cannot_be_read_is_not_said_to_be_gone(desk, monkeypatch):
+    for folder in (desk.outputs, desk.work):
+        (folder / "a.docx").write_bytes(DOCX)
+    await desk.report(str(desk.work / "a.docx"), became="blocked")
+    await desk.host.ledger.transition(desk.at, "working")
+    await desk.report(str(desk.outputs / "a.docx"))
+    [item] = [each["artifact_id"] for each in await desk.listed()]
+    read = handed_files.read_regular_file_bounded
+    held = (desk.outputs / "a.docx").resolve()
+    monkeypatch.setattr(handed_files, "read_regular_file_bounded", lambda path, **given: (None, "unreadable") if path == held else read(path, **given))
+    # The one before it can be read.
+    assert (await desk.get(item, "view")).json()["kind"] == "document"
+    (desk.work / "a.docx").unlink()
+    assert (await desk.get(item, "view")).json() == {"success": True, "kind": "closed", "why": "broken"}
+    (desk.work / "a.docx").write_bytes(docx(p("another")))
+    assert (await desk.get(item, "view")).json()["why"] == "changed"
+    (desk.work / "a.docx").unlink()
+    held.unlink()
+    assert (await desk.get(item, "view")).json()["why"] == "gone"
+
+
 async def test_the_same_bytes_under_another_kind_of_name_are_another_file(desk):
     (desk.outputs / "a.txt").write_bytes(b"# x")
     (desk.outputs / "a.md").write_bytes(b"# x")

@@ -862,6 +862,10 @@ def _between(text: str) -> str:
         return (found[0] if len(set(found)) == 1 and found[0] > 1 else 0, found[0] if found else 0)
 
     widths = {sign: widths_by(sign) for sign in (",", ";", "\t")}
+    for sign, found in widths.items():
+        # By this one there is nothing in any line: it is all signs and empty quotes. By another they would be read as values.
+        if not found and sign in head:
+            return sign
     if parts_all(widths["\t"]):
         return "\t"
     if parts_all(widths[";"]) and not parts_all(widths_by(",", re.sub(r"(?<=\d),(?=\d)", ".", head))):

@@ -392,12 +392,17 @@ TABLES = {
     "semicolons, nothing in quotes before them": ('""\na;b\n1;2', 0, ["a", "b"]),
     "semicolons, blanks in quotes before them": ('"   "\na;b\n1;2', 1, ["1", "2"]),
     "one column": ("a\nb\nc", 1, ["b"]),
+    "semicolons, nothing but empty quotes": ('"";""\n"";""', None, []),
+    "commas, nothing but empty quotes": ('"",""\n"",""', None, []),
+    "tabs, nothing but empty quotes": ('""\t""', None, []),
+    "semicolons, nothing but empty quotes at first": ('"";""\na;b', 0, ["a", "b"]),
 }
 
 
 @pytest.mark.parametrize(("text", "line", "reads"), TABLES.values(), ids=list(TABLES))
 def test_what_stands_between_the_values_of_a_table_is_told(text, line, reads):
-    row = view.view_table(text)["sheets"][0]["rows"][line]
+    rows = view.view_table(text)["sheets"][0]["rows"]
+    row = rows if line is None else rows[line]
     assert [cell if isinstance(cell, str) else cell["text"] for cell in row] == reads
 
 
