@@ -16,6 +16,7 @@ import pytest
 from fastapi import FastAPI
 
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
+from nekopower.acp.catalog import CATALOG
 from nekopower.dsh import DshUnavailable
 from nekopower.dsh.profile import DshPluginError
 
@@ -75,8 +76,6 @@ async def a_model() -> dict[str, Any]:
 @pytest.fixture
 async def console(tmp_path: Path, monkeypatch) -> Any:
     """``(client, host, opened)``: a client of the routes, the host behind them, the directories shown."""
-    # Every agent of the catalog, whatever system this runs on.
-    monkeypatch.setenv("NEKO_ACP_UNVERIFIED_KINDS", "1")
     installation = Installation()
     host = make_host(tmp_path, None, dsh=installation, task_agent_model=a_model)
     host.installation = installation
@@ -163,7 +162,7 @@ async def test_every_runtime_is_listed_with_what_it_can_do_and_the_default_is_se
     builtin, dsh, *others = seen["runtimes"]
     # Then the agents of the catalog, each by the name it goes by on a page; its own name is the ledger's.
     assert [(item["name"], item["display"]) for item in others] == [
-        ("codex", "Codex"), ("claude-code", "Claude Code"), ("opencode", "OpenCode"),
+        (kind.id, kind.display) for kind in CATALOG
     ]
     assert (builtin["name"], builtin["installed"], builtin["default"]) == ("builtin", True, True)
     assert (dsh["name"], dsh["installed"], dsh["default"], dsh["sessions"], dsh["last_error"]) == ("dsh", False, False, 0, None)
@@ -476,7 +475,7 @@ async def test_the_places_are_listed_with_what_they_hold_and_only_they_are_opene
     (space / "AGENTS.md").write_text("123", encoding="utf-8")
 
     places = {place["key"]: place for place in (await client.get("/console/places", headers=HEADERS)).json()["places"]}
-    assert list(places) == ["task_agents", "space", "dsh", "browser_profile", "browser_headless_profile", "worktrees"]
+    assert list(places) == ["task_agents", "space", "dsh", "browser_profile", "browser_headless_profile", "worktrees", "account_backups"]
     assert places["space"] == {"key": "space", "path": str(space), "exists": True, "bytes": 8, "bytes_whole": True}
     assert places["dsh"]["exists"] is False and places["dsh"]["bytes"] is None
 

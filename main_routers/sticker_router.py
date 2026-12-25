@@ -145,6 +145,8 @@ async def create_sticker(
                 prepared.data,
                 language=language,
                 filename=file.filename,
+                require_label=user_label is None,
+                require_description=user_desc is None,
             )
             vision_status = vision.status
             if final_label is None:

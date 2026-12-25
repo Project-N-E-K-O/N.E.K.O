@@ -13,6 +13,7 @@ from main_logic.voice_turn.audio_input import ProcessedVoiceFrame, VoiceInputAud
 from main_logic.voice_turn.contracts import SpeechActivityEvent
 from main_logic.voice_turn.contracts import AsrSubmitStatus
 from tests.fake_clock import patch_module_asyncio
+from tests.support.loop_waits import wait_until
 from tests.unit.asr_runtime._scenarios import _start_runtime_with_callback_candidates
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.runtime]
@@ -149,9 +150,7 @@ async def test_mute_cancels_waiting_recovery_without_reopening(monkeypatch):
         )
         operation = runtime._asr_recovery
         assert operation is not None
-        async with asyncio.timeout(1):
-            while not sessions[0].close.await_count:
-                await asyncio.sleep(0)
+        await wait_until(lambda: sessions[0].close.await_count, 1, poll=0)
         await runtime.suspend("hard_mute")
         await asyncio.gather(operation.task, return_exceptions=True)
         assert runtime._asr_recovery is None
@@ -226,9 +225,7 @@ async def test_fresh_recovery_audio_waits_for_connect_then_preserves_order(monke
         sessions[1].stream_audio.assert_not_awaited()
         release.set()
         await asyncio.wait_for(operation.task, 2)
-        async with asyncio.timeout(1):
-            while not sessions[1].stream_audio.await_count:
-                await asyncio.sleep(0)
+        await wait_until(lambda: sessions[1].stream_audio.await_count, 1, poll=0)
         assert b"".join(call.args[0] for call in sessions[1].stream_audio.await_args_list) == first + second
         observers["on_prepare_turn"].assert_awaited_once()
     finally:
@@ -400,9 +397,7 @@ async def test_old_sentence_tail_is_suppressed_until_existing_pause_boundary(mon
         detector._feed_result = DetectorFeedResult((SpeechActivityEvent.SPEECH_STARTED,), True)
         fresh = b"\x04\x00" * 512
         await runtime.submit(ProcessedVoiceFrame(fresh, 16000, 1.0, False), ingress_token=ingress)
-        async with asyncio.timeout(1):
-            while not sessions[1].stream_audio.await_count:
-                await asyncio.sleep(0)
+        await wait_until(lambda: sessions[1].stream_audio.await_count, 1, poll=0)
         assert b"".join(call.args[0] for call in sessions[1].stream_audio.await_args_list) == fresh
     finally:
         await runtime.close()
@@ -462,9 +457,7 @@ async def test_first_fresh_frame_survives_completed_recovery_before_waiter_resum
         resume_waiter.set()
         result = await asyncio.wait_for(frame_task, 1)
         assert result.status is AsrSubmitStatus.ACCEPTED
-        async with asyncio.timeout(1):
-            while not sessions[1].stream_audio.await_count:
-                await asyncio.sleep(0)
+        await wait_until(lambda: sessions[1].stream_audio.await_count, 1, poll=0)
         assert b"".join(call.args[0] for call in sessions[1].stream_audio.await_args_list) == fresh
     finally:
         resume_waiter.set()
@@ -518,9 +511,7 @@ async def test_recovery_deadline_preserves_accepted_delivery_then_blocks_when_id
         assert observers["on_prepare_turn"].await_count == prepare_count
         sessions[1].stream_audio.assert_not_awaited()
         release.set()
-        async with asyncio.timeout(1):
-            while not observers["on_failure"].await_count:
-                await asyncio.sleep(0)
+        await wait_until(lambda: observers["on_failure"].await_count, 1, poll=0)
         observers["on_final"].assert_awaited_once()
         assert not cancelled.is_set()
         assert runtime._asr_session is None

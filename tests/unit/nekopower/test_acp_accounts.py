@@ -10,7 +10,7 @@ import pytest
 from nekopower.acp.accounts import AccountRefused, environment_of, key_of, ways_of
 from nekopower.acp.catalog import CATALOG
 from nekopower.acp.connection import AcpError
-from nekopower.acp.standing import Identity, ask, quota_gone, read_auth, read_quota
+from nekopower.acp.standing import Identity, ask, back_at, quota_gone, read_auth, read_quota
 
 FAKE = Path(__file__).with_name("fake_acp.py")
 
@@ -18,11 +18,12 @@ FAKE = Path(__file__).with_name("fake_acp.py")
 @pytest.mark.parametrize("kind", CATALOG, ids=lambda kind: kind.id)
 def test_every_kind_is_pointed_at_a_directory_by_the_variable_it_is_known_by(kind) -> None:
     ways = ways_of(kind.id)
-    assert ways is not None and kind.config_home in ways.home
+    # (Nothing points Antigravity at another directory: it has the user's own sign-in, and no account besides.)
+    assert ways is not None and (kind.config_home in ways.home if kind.config_home else not ways.home)
     # A variable that is set for the account is not among those taken away for it.
     assert not set(ways.home) & set(ways.overrides)
     if ways.subscription == "many":
-        assert ways.sign_in
+        assert ways.sign_in or ways.sign_in_then
 
 
 def test_what_the_user_set_for_all_programs_does_not_go_before_the_account(tmp_path: Path) -> None:
@@ -169,3 +170,15 @@ async def test_an_agent_is_asked_and_ended_and_one_that_knows_no_answer_is_no_er
 
     gone = await ask((str(tmp_path / "no such program"),), cwd=str(tmp_path), env=environment, quota=True, now=1.0, timeout=5.0)
     assert gone.state == "unknown"
+
+
+def test_when_there_is_something_left_again_goes_by_the_plan_where_that_is_used_up() -> None:
+    def pool(name: str, at: float | None, state: str = "exhausted") -> dict[str, Any]:
+        return {"id": name, "label": None, "state": state, "meters": [{"id": "m", "status": "exceeded" if state == "exhausted" else "ok", "resets_at": at}]}
+
+    # Of some models only, or paid beside it: back later, or never said when.
+    assert back_at([pool("seven_day_fable", 900.0), pool("plan", 500.0), pool("extra_usage", None)]) == 500.0
+    assert back_at([pool("codex", 500.0), pool("credits", None)]) == 500.0
+    # Where there is something left of the plan, it was that of those models that ran out.
+    assert back_at([pool("plan", 500.0, "available"), pool("seven_day_fable", 900.0)]) == 900.0
+    assert back_at([pool("of-another-maker", 700.0)]) == 700.0 and back_at(None) is None

@@ -46,7 +46,7 @@ function colony(groups: Group[] = ONE, size = { W: 1000, H: 600 }) {
   const host: EngineHost = {
     world, memory, released: () => { told.released += 1 },
     catEl: id => els.get(id) ?? null, padEl: () => null, tagEl: () => null, hangers: () => [], bubbleEl: () => null, tipEl: () => null,
-    linesEl: () => null, gateEl: () => null, held() {}, gateOver() {}, parted() {}, moved: () => { told.moved += 1 }, gone() {},
+    linesEl: () => null, gateMouth: () => null, held() {}, gateAt() {}, gateTook() {}, gateGulp() {}, gateBusy() {}, parted() {}, moved: () => { told.moved += 1 }, gone() {},
     relayout: () => engine.setScene(scene()),
   }
   const engine = new ColonyEngine(host)
@@ -275,5 +275,280 @@ describe('the frame loop', () => {
     pointer('pointermove', 150, 100)
     pointer('pointerup', 150, 100)
     expect(engine.debug().manual).toBe(true)
+  })
+
+  // The gate: its mouth in the corner, 60 by 80 around (900, 480).
+  const MOUTH = { x: 900, y: 480, rx: 60, ry: 80 }
+  /** One that is dragged with a gate there, and all that is said of the gate. */
+  function gated() {
+    const made = colony(TWO)
+    const said = { near: [] as string[], glow: [] as number[], took: [] as Array<[string | null, boolean]>, busy: [] as boolean[], gulps: 0, held: [] as Array<string | null>, parted: [] as string[], gone: [] as string[] }
+    Object.assign(made.host, {
+      gateMouth: () => ({ ...MOUTH }), gateAt: (how: string, glow: number) => { if (said.near.at(-1) !== how) said.near.push(how); said.glow.push(glow) }, gateTook: (id: string | null, inside: boolean) => said.took.push([id, inside]),
+      gateGulp: () => { said.gulps += 1 }, gateBusy: (on: boolean) => said.busy.push(on), held: (id: string | null) => said.held.push(id), parted: (id: string) => said.parted.push(id), gone: (id: string) => said.gone.push(id),
+    } satisfies Partial<EngineHost>)
+    made.engine.pauseLife(true)
+    run(2)
+    const cat = (id: string) => made.engine.debug().cats.find(c => c.id === id)!
+    /** The hand holds it above the middle of its body: where the hand is for its body to be at a point. */
+    const handFor = (id: string, x: number, y: number) => [x, y - cat(id).size * 0.35] as const
+    const pick = (id: string, at: readonly [number, number]) => made.engine.catDown(id, { button: 0, pointerId: 1, clientX: at[0], clientY: at[1] } as PointerEvent)
+    return { ...made, said, cat, handFor, pick }
+  }
+
+  it('lets a familiar into the gate by where its body is, not by where the pointer is', () => {
+    const { said, handFor, pick, cat } = gated()
+    const reach = cat('a').size * 0.35
+    expect(reach).toBeGreaterThan(20)
+    pick('a', [300, 200])
+    pointer('pointermove', 320, 210)
+    run(2)
+    // The pointer in the middle of the lower half of the mouth: the body hangs below it, out of the mouth.
+    const [x, y] = [MOUTH.x, MOUTH.y + MOUTH.ry - 4]
+    pointer('pointermove', x, y)
+    run(2)
+    expect(cat('a').y).toBeGreaterThan(MOUTH.y + MOUTH.ry)
+    expect(said.near.at(-1)).toBe('near')
+    pointer('pointerup', x, y)
+    run(60)
+    expect(said.parted).toEqual([])
+    // The pointer above the mouth, the body in it: let go there, it goes in.
+    pick('b', [300, 200])
+    pointer('pointermove', 320, 210)
+    const above = handFor('b', MOUTH.x, MOUTH.y - MOUTH.ry + 4)
+    expect(above[1]).toBeLessThan(MOUTH.y - MOUTH.ry)
+    pointer('pointermove', ...above)
+    run(2)
+    expect(said.near.at(-1)).toBe('in')
+    pointer('pointerup', ...above)
+    run(60)
+    expect(said.parted).toEqual(['b'])
+  })
+
+  it('does not flicker at the rim of the gate, and one that stands in its mouth is not in it before it was out', () => {
+    const { host, said, cat, pick } = gated()
+    // The gate opens where the familiar stands.
+    const here = { x: cat('a').x, y: cat('a').y, rx: 60, ry: 80 }
+    host.gateMouth = () => ({ ...here })
+    const at = (d: number) => [here.x - here.rx * d, here.y - cat('a').size * 0.35] as const
+    pick('a', at(0.2))
+    pointer('pointermove', ...at(0.5))
+    pointer('pointermove', ...at(0.3))
+    expect(said.near).toEqual(['near'])
+    pointer('pointermove', ...at(1.3))
+    pointer('pointermove', ...at(0.95))
+    pointer('pointermove', ...at(1.1))
+    pointer('pointermove', ...at(0.95))
+    expect(said.near).toEqual(['near', 'in'])
+    pointer('pointermove', ...at(1.3))
+    // The gate is met by more light the nearer it comes, not all at once.
+    said.glow.length = 0
+    for (const d of [4, 3, 2.4, 1.8, 1.25]) pointer('pointermove', ...at(d))
+    expect(said.glow).toEqual([...said.glow].sort((a, b) => a - b))
+    expect(new Set(said.glow).size).toBe(5)
+    pointer('pointermove', ...at(4))
+    expect(said.glow.at(-1)).toBe(0)
+    expect(said.near).toEqual(['near', 'in', 'near', 'far', 'near', 'far'])
+    pointer('pointercancel', ...at(4))
+  })
+
+  it('takes the small pad from under one that comes to the gate, and gives it back further away', () => {
+    const { engine, host, world, handFor, pick } = gated()
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path') as unknown as SVGPathElement
+    world.append(path)
+    host.padEl = key => (key === 'p' ? path : null)
+    host.relayout()
+    /** How wide the last ring of the path is: the small pad's. */
+    const wide = () => {
+      const xs = path.getAttribute('d')!.split('M').at(-1)!.match(/-?[\d.]+/g)!.map(Number).filter((_, i) => i % 2 === 0)
+      return Math.max(...xs) - Math.min(...xs)
+    }
+    // From the far side of the gate, a long way from its group: torn from its pad, with a small one of its own.
+    const at = (d: number) => handFor('a', MOUTH.x + MOUTH.rx * d, MOUTH.y)
+    pick('a', [300, 200])
+    pointer('pointermove', 320, 210)
+    pointer('pointermove', ...at(5))
+    run(90)
+    expect(engine.debug().cats.find(c => c.id === 'a')!.carry).toBe(true)
+    const whole = wide()
+    expect(whole).toBeGreaterThan(30)
+    pointer('pointermove', ...at(2.4))
+    run(90)
+    expect(wide()).toBeLessThan(4)
+    pointer('pointermove', ...at(5))
+    run(90)
+    expect(wide()).toBeCloseTo(whole, 0)
+    pointer('pointercancel', ...at(5))
+  })
+
+  it('draws the one let go in the gate in before it asks, keeps it there, and lets it out again when it is not put away', () => {
+    const { engine, said, handFor, pick, cat, els } = gated()
+    const home = engine.debug().targets.a!
+    const size = cat('a').size
+    pick('a', [300, 200])
+    pointer('pointermove', 320, 210)
+    pointer('pointermove', ...handFor('a', MOUTH.x - 20, MOUTH.y))
+    run(30)
+    // In the hand and in the mouth: a little smaller, a little further in than the hand has it.
+    expect(cat('a').size).toBeLessThan(size * 0.85)
+    expect(cat('a').x).toBeGreaterThan(MOUTH.x - 20)
+    pointer('pointerup', ...[MOUTH.x - 20, MOUTH.y - size * 0.35])
+    run(8)
+    expect(said.took).toEqual([['a', false]])
+    expect(said.busy).toEqual([true])
+    expect(said.parted).toEqual([])
+    // Held as it was until it is in: only then nobody is held, and the user is asked.
+    expect(said.held.at(-1)).toBe('a')
+    run(25)
+    // In, and the gate is seen to swallow it before the page is dimmed for the question.
+    expect(said.took.at(-1)).toEqual(['a', true])
+    expect(said.parted).toEqual([])
+    run(20)
+    expect(said.parted).toEqual(['a'])
+    expect(said.held.at(-1)).toBeNull()
+    expect(said.took.at(-1)).toEqual(['a', true])
+    expect(said.gulps).toBe(1)
+    expect(cat('a')).toMatchObject({ x: MOUTH.x, y: MOUTH.y, attached: false })
+    expect(cat('a').size).toBeLessThan(size * 0.1)
+    // While the user is asked: its group gathers nowhere, and it stays.
+    run(60)
+    expect(engine.debug().pending).toEqual([])
+    expect(cat('a').x).toBe(MOUTH.x)
+    engine.giveBack()
+    run(32)
+    // Out of it, and still before the gate, which only now closes.
+    expect(said.took.at(-1)).toEqual([null, false])
+    expect(cat('a').body).toBe(true)
+    expect(els.get('a')!.style.zIndex).toBe('9999')
+    run(200)
+    expect(els.get('a')!.style.zIndex).toBe(String(Math.round(cat('a').y)))
+    expect(said.busy).toEqual([true, false])
+    expect(said.gulps).toBe(2)
+    expect(cat('a')).toMatchObject({ attached: true, body: false, size })
+    expect(Math.hypot(cat('a').x - home.x, cat('a').y - home.y)).toBeLessThan(2)
+    expect(engine.debug().manual).toBe(false)
+  })
+
+  it('takes the others of a project that is put away through the gate too, and nobody else', () => {
+    const { engine, said, handFor, pick, scene, els } = gated()
+    pick('a', [300, 200])
+    pointer('pointermove', 320, 210)
+    pointer('pointermove', ...handFor('a', MOUTH.x, MOUTH.y))
+    pointer('pointerup', ...handFor('a', MOUTH.x, MOUTH.y))
+    run(60)
+    engine.setScene(scene([TWO[1]!]))
+    // The one inside is gone at once; the rest are still on their way, and the gate is open for them.
+    expect(said.gone).toEqual(['a'])
+    expect(said.busy).toEqual([true])
+    run(400)
+    expect([...said.gone].sort()).toEqual(['a', 'b', 'lead'])
+    // Once for each that went through.
+    expect(said.gulps).toBe(3)
+    expect(said.busy).toEqual([true, false])
+    const [x, y] = els.get('lead')!.style.transform.match(/-?[\d.]+/g)!.map(Number)
+    expect(Math.hypot(x! - MOUTH.x, y! - MOUTH.y)).toBeLessThan(20)
+    // Nothing left to give back; one that leaves later goes its usual way.
+    engine.giveBack()
+    engine.setScene(scene([{ ...TWO[1]!, bodies: TWO[1]!.bodies.slice(0, 1) }]))
+    run(400)
+    const [x2, y2] = els.get('q2')!.style.transform.match(/-?[\d.]+/g)!.map(Number)
+    expect(Math.hypot(x2! - MOUTH.x, y2! - MOUTH.y)).toBeGreaterThan(100)
+    expect(said.busy).toEqual([true, false])
+  })
+
+  it('lets one that is not asked about yet out again when what happened is replayed, and asks nothing then', () => {
+    const { engine, said, handFor, pick, cat } = gated()
+    pick('a', [300, 200])
+    pointer('pointermove', 320, 210)
+    pointer('pointermove', ...handFor('a', MOUTH.x, MOUTH.y))
+    pointer('pointerup', ...handFor('a', MOUTH.x, MOUTH.y))
+    run(10)
+    engine.setFrozen(true)
+    expect(said.held.at(-1)).toBeNull()
+    run(200)
+    expect(said.parted).toEqual([])
+    expect(said.busy).toEqual([true, false])
+    expect(cat('a')).toMatchObject({ body: false, attached: true })
+  })
+
+  it('takes one that is flung into the mouth with the very first move', () => {
+    const { said, handFor, pick } = gated()
+    pick('a', [300, 200])
+    pointer('pointermove', ...handFor('a', MOUTH.x, MOUTH.y))
+    expect(said.near).toEqual(['in'])
+    pointer('pointerup', ...handFor('a', MOUTH.x, MOUTH.y))
+    run(60)
+    expect(said.parted).toEqual(['a'])
+  })
+
+  it('takes one at a time, and lets the others be dragged elsewhere meanwhile', () => {
+    const { engine, said, handFor, pick, cat, scene } = gated()
+    const into = (id: string) => {
+      pick(id, [300, 200])
+      pointer('pointermove', 320, 210)
+      pointer('pointermove', ...handFor(id, MOUTH.x, MOUTH.y))
+      run(2)
+    }
+    into('a')
+    pointer('pointerup', ...handFor('a', MOUTH.x, MOUTH.y))
+    run(60)
+    // One inside: another is dragged, and the gate does not take it.
+    into('q2')
+    expect(cat('q2').held).toBe(true)
+    pointer('pointerup', ...handFor('q2', MOUTH.x, MOUTH.y))
+    run(60)
+    expect(said.parted).toEqual(['a'])
+    // Nor while the others of the project are still on their way in; the one that comes out is not caught again.
+    engine.setScene(scene([TWO[1]!]))
+    into('q2')
+    pointer('pointerup', ...handFor('q2', MOUTH.x, MOUTH.y))
+    run(400)
+    expect(said.parted).toEqual(['a'])
+    expect(said.busy).toEqual([true, false])
+    // Closed behind them, it takes the next.
+    into('q2')
+    pointer('pointerup', ...handFor('q2', MOUTH.x, MOUTH.y))
+    run(60)
+    expect(said.parted).toEqual(['a', 'q2'])
+  })
+
+  it('does not take one that stands in its mouth for having been out, while it is busy with another', () => {
+    const { engine, host, said, pick, cat } = gated()
+    pick('a', [300, 200])
+    const over = [MOUTH.x, MOUTH.y - cat('a').size * 0.35] as const
+    pointer('pointermove', 320, 210)
+    pointer('pointermove', ...over)
+    pointer('pointerup', ...over)
+    run(60)
+    engine.giveBack()
+    run(3)
+    // The gate opens where b stands (it is asked for every time); b is picked up while a still comes out.
+    const here = { x: cat('b').x, y: cat('b').y, rx: 60, ry: 80 }
+    host.gateMouth = () => ({ ...here })
+    const at = (d: number) => [here.x - here.rx * d, here.y - cat('b').size * 0.35] as const
+    pick('b', at(0))
+    pointer('pointermove', ...at(0.3))
+    run(60)
+    pointer('pointermove', ...at(0.2))
+    pointer('pointerup', ...at(0.2))
+    run(60)
+    expect(said.parted).toEqual(['a'])
+  })
+
+  it('goes in and comes out at once with reduced motion', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }))
+    const { engine, said, handFor, pick, cat } = gated()
+    const home = engine.debug().targets.a!
+    pick('a', [300, 200])
+    pointer('pointermove', 320, 210)
+    pointer('pointermove', ...handFor('a', MOUTH.x, MOUTH.y))
+    run(1)
+    pointer('pointerup', ...handFor('a', MOUTH.x, MOUTH.y))
+    run(2)
+    expect(said.parted).toEqual(['a'])
+    engine.giveBack()
+    run(3)
+    expect(cat('a').x).toBeCloseTo(home.x, 0)
+    expect(engine.running).toBe(false)
   })
 })

@@ -51,6 +51,7 @@ from plugin.core.rpc import RpcContext
 from plugin.sdk.shared.permissions import PLUGIN_PERMISSION_DENIED
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.messaging.handlers import messenger as zmq_messenger
+from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
 from tests.unit.nekopower.messenger_dispatch_helpers import (
     dispatch_now,
@@ -2397,8 +2398,8 @@ async def test_round5_messenger_bridge_marshals_cross_loop_calls_onto_host_loop(
 
         worker = threading.Thread(target=_plugin_thread_worker, daemon=True)
         worker.start()
-        wait_deadline = time.monotonic() + 5.0
-        while worker.is_alive() and time.monotonic() < wait_deadline:
+        wait_budget = WaitBudget(5.0)
+        while worker.is_alive() and not wait_budget.spent():
             await asyncio.sleep(0.01)
         if worker.is_alive():
             if plugin_loop_ref and plugin_task_ref and not plugin_loop_ref[0].is_closed():
@@ -3509,8 +3510,8 @@ async def test_round10_pre_exec_retention_runtime_replay_and_source_accepted(
             # The channel's own timer retries once the backoff has passed: no restart needed.
             for expected_attempts in (2, 3):
                 clock.now = max(clock.now, quota_state["next_attempt_at"]) + 0.01
-                deadline = time.monotonic() + 2.0
-                while turn_attempts < expected_attempts and time.monotonic() < deadline:
+                budget = WaitBudget(2.0)
+                while turn_attempts < expected_attempts and not budget.spent():
                     await asyncio.sleep(0.02)
                 await adapter.drain_pending_dispatches()
                 quota_state = await state_by_external(host.ledger, "m_r10_quota")
@@ -3721,8 +3722,8 @@ async def test_round11_codex_and_coderabbit_fixes(
                 },
             )
             assert acc_retry["accepted"] is True
-            deadline = time.monotonic() + 2.0
-            while time.monotonic() < deadline:
+            budget = WaitBudget(2.0)
+            while not budget.spent():
                 if (await state_by_external(host.ledger, "m_r11_claim_retry"))["status"] == "done":
                     break
                 clock.now += 0.05

@@ -80,7 +80,8 @@
 - 替没选中的角色干活时，在 `language_context(...)` 同一行加 `prompt_character(name)`。
 - 不标：指用户的、指别的角色的、名词本身的语法性、禁词表和关键词表、`======` 标记行、第二节那几种固定写法。
 - 整词整句地标，不把一个词切开；两边的占位符要一样。
-- 「猫娘 / catgirl」的男性写法用中性词：猫猫（修饰用「猫系」）、neko、ja 猫っ子、ko 고양이 수인、ru неко。
+- 给人看或给模型看的文字里不许出现 catgirl：英文一律写 neko，日文界面写 ネコ（守卫：`tests/unit/test_neko_wording.py`）。代码标识符、接口路径和存档字段不在此列。
+- 「猫娘」的男性写法用中性词：猫猫（修饰用「猫系」）、ja 猫っ子、ko 고양이 수인、ru неко。
 
 守卫：`tests/unit/test_prompt_gender_markers.py`；记忆服务里 `language_context` 和 `prompt_character` 成对，见 `tests/unit/test_memory_prompt_gender.py`。
 

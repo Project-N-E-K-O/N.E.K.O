@@ -28,6 +28,8 @@ from main_logic.omni_realtime_client import _gemini_support, _openai_live
 from main_logic.omni_realtime_client._live_dialogue import LiveResult
 from main_logic.omni_realtime_client._transport_contract import RealtimeTransportKind
 
+from tests.support.loop_waits import wait_until
+
 
 class Socket:
     def __init__(self, *, ready=True):
@@ -787,9 +789,7 @@ async def test_live_activation_wakes_once_and_releases_paid_connection(
         )
         activation = factory.runtimes[0]
         await activation.tick(now=activation.idle_deadline + 1)
-        async with asyncio.timeout(2):
-            while client.ws is not None or not client.waiting_for_voice_activation:
-                await asyncio.sleep(0.01)
+        await wait_until(lambda: client.ws is None and client.waiting_for_voice_activation, 2)
         assert len(sockets) == 1
         await asyncio.shield(client._close_task)
         if provider == "openai":

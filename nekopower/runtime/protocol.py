@@ -51,6 +51,9 @@ per-session ``seq`` that increases by one:
 * ``notice``      - something a runtime says of itself that is worth showing
   (its mode changed, it started helpers of its own): a ``code`` a page has
   words for, and what it said.
+* ``retrying``    - a request to its service did not go through, and it tries
+  again by itself: how it stands until the next thing it does. Said once for tries that follow
+  one another with nothing between them.
 * ``tool_start`` / ``tool_update`` / ``tool_end`` - one tool call; updates
   arrive while the tool is still running.
 * ``report``      - a structured report made through the ``report`` tool.
@@ -279,10 +282,18 @@ class TaskAgentSpec(_Strict):
     # Which of the accounts registered for its runtime the session works with
     # (``own``: the sign-in the user had there already); empty for a runtime that is given none.
     account: str = Field(default="", exclude_if=lambda value: not value)
+    # The agent's own id of a session the user began in its program, which this one goes on in
+    # (design ``08``): that session is taken up, or the start fails. No other is begun in its
+    # place, and nothing is said in it that the user did not say.
+    resume_only: str = Field(default="", exclude_if=lambda value: not value)
     # The partners the session may ask in with a tool of the host's
     # (``hand_to_partner``), by their runtimes; empty for a session that has
     # none, or that reaches them through the gateway.
     partners: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    # The commission the session is started for. A runtime that keeps something of a commission
+    # with the session tells by it whose that is: one that is taken up again may be opened once
+    # more (``opening``), where nothing of what was said is there. No model is told of it.
+    commission_id: str = Field(default="", exclude_if=lambda value: not value)
 
 
 # ---------------------------------------------------------------------------
@@ -637,6 +648,9 @@ class ReportEvent(_SessionEvent):
     delivery: ReportDelivery | None = None
     artifacts: list[str] | None = None
     create_pr: bool = False
+    # Of a ``progress``: the session said it is done, and more waits for it. What it
+    # asked the user before that needs no answer any more.
+    done_so_far: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class UsageEvent(_SessionEvent):
@@ -669,6 +683,38 @@ class UsageEvent(_SessionEvent):
     # Wall-clock epoch seconds when this model request began (used by host
     # prompt-cache TTL learning so generation latency never inflates ttl_low).
     request_started_at: float | None = None
+    # How long the request took, how long the first of the answer took to come,
+    # and which model answered. Only shown (``host/usage_board.py``); left out
+    # by a runtime that does not know.
+    duration_ms: int | None = None
+    first_output_ms: int | None = None
+    model: str | None = None
+
+
+class ContextEvent(_SessionEvent):
+    """How full the conversation is, from a runtime that does not tell of its requests one by one (``UsageEvent``).
+
+    0 where that is not known (any more): the conversation began anew, and nothing was said of it yet.
+    """
+
+    type: Literal["context"] = "context"
+    used: int
+    window: int
+
+
+class WorkEvent(_SessionEvent):
+    """How much work the commission took so far, from a runtime that measures that (``nekopower/acp/limits.py``): all of it, each time.
+
+    The host keeps the latest with the commission and hands it back where
+    that is gone on with (``budget`` with ``standing``, ``took``).
+    """
+
+    type: Literal["work"] = "work"
+    seconds: float
+    messages: int
+    # Up to where the user let it go on, of what they were asked about.
+    seconds_allowed: float | None = None
+    messages_allowed: int | None = None
 
 
 class EphemeralAnswerEvent(_SessionEvent):
@@ -786,6 +832,12 @@ class NoticeEvent(_SessionEvent):
     detail: str = ""
 
 
+class RetryingEvent(_SessionEvent):
+    """A request of the run to its service did not go through, and it tries again by itself, until the session does something else or ends."""
+
+    type: Literal["retrying"] = "retrying"
+
+
 # ``EndedEvent.error`` of a session whose runtime process went away. Nothing
 # more comes for such a session, not even the end of a close asked for.
 PROCESS_EXITED_ERROR = "the runtime process exited"
@@ -812,8 +864,13 @@ class EndedEvent(_SessionEvent):
     reason: EndReason
     # Stop reason of the last model response of the run, when there was one.
     stop_reason: str | None = None
-    # Text of the last model response of the run.
+    # Text of the last model response of the run. With what the session said it
+    # had done before, where that was told as a step only as more was waiting
+    # for it, and nothing was reported since; ``artifacts`` are those of that,
+    # and ``delivery`` how it wished that to be told.
     text: str = ""
+    artifacts: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    delivery: str | None = Field(default=None, exclude_if=lambda value: value is None)
     error: str | None = None
     error_kind: ErrorKind | None = None
     # Up to which of the texts the session was given this run is accounted
@@ -832,6 +889,14 @@ class EndedEvent(_SessionEvent):
     # runtime that may say so late lists the text here. (One that knows of
     # every text as its run ends, like the built-in one, lists none.)
     open_inputs: list[int] = Field(default_factory=list)
+    # Of the texts this run was handed and that no ``taken`` was said of,
+    # those it had begun to act on as it failed (it called a tool, or asked
+    # whether it may): told again, they might be done twice, so what is told
+    # again for not having got through leaves them out. Words alone are no
+    # sign of it: nothing is done by them, and some agents say what went
+    # wrong as a reply before their turn fails. (A runtime that says
+    # ``taken`` before it acts on a text, like the built-in one, lists none.)
+    worked_on: list[int] = Field(default_factory=list)
     # Background jobs of the session not yet gone when the run finished.
     jobs: int = 0
     # Those of them that tell the session when they finish, which starts its
@@ -911,11 +976,14 @@ SessionEvent = Union[
     ThinkingEvent,
     PlanEvent,
     NoticeEvent,
+    RetryingEvent,
     ToolStartEvent,
     ToolUpdateEvent,
     ToolEndEvent,
     ReportEvent,
     UsageEvent,
+    ContextEvent,
+    WorkEvent,
     EphemeralAnswerEvent,
     ModelCapabilityEvent,
     ModelFallbackEvent,
@@ -934,11 +1002,14 @@ RuntimeEvent = Annotated[
         ThinkingEvent,
         PlanEvent,
         NoticeEvent,
+        RetryingEvent,
         ToolStartEvent,
         ToolUpdateEvent,
         ToolEndEvent,
         ReportEvent,
         UsageEvent,
+        ContextEvent,
+        WorkEvent,
         EphemeralAnswerEvent,
         ModelCapabilityEvent,
         ModelFallbackEvent,

@@ -1,4 +1,5 @@
 /** Moments and spans as the agency says them. */
+import type { Counted } from './journal/turns'
 import type { Words } from './words'
 
 /** How long ago, in one unit: a few minutes are "6 分", not "6 分 12 秒". */
@@ -25,8 +26,15 @@ export function clockWords(seconds: number): string {
   const minutes = Math.floor((whole % 3600) / 60)
   return hours ? `${hours}:${two(minutes)}:${two(whole % 60)}` : `${minutes}:${two(whole % 60)}`
 }
+/** What was done, in one line: `看了 4 个文件，搜了 2 次`. */
+export function doneWords({ named, more }: { named: readonly Counted[]; more: boolean }, { t, n }: Pick<Words, 't' | 'n'>): string {
+  const words = named.map(({ kind, count }) => n(`process.${kind}`, count)).join(t('process.and'))
+  return more ? t('process.more', { list: words }) : words || t('process.none')
+}
 /** The time of day; with the day before it when that is not today. */
 export function momentWords(at: number, now: number, locale: string): string {
+  // Another program may not say when it was.
+  if (at <= 0) return ''
   const then = new Date(at * 1000)
   const today = new Date(now * 1000)
   const time = then.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false })

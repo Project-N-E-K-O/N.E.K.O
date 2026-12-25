@@ -2517,6 +2517,12 @@ and the plugin server and the runtime are shut down right afterwards."""
 # Outbox
 # ---------------------------------------------------------------------------
 
+QUESTION_HELD_WHILE_SEEN_SECONDS = 60.0
+"""How long a question of work handed in the agency waits before she passes it
+on, while a page on the screen shows the session that asks: the user reads it
+there. Not answered by then, she tells them all the same (a window on the
+screen is not somebody in front of it); no page showing it any more, at once."""
+
 OUTBOX_RETRY_BASE_SECONDS = 1.0
 OUTBOX_RETRY_MAX_SECONDS = 300.0
 """Reports that could not be delivered are retried after 1 s, 2 s, 4 s ...,
@@ -2831,6 +2837,10 @@ once it is done. For a kind whose catalog record gives no number of its own
 (``Kind.tool_call_seconds``): agents give such a call up after a minute or
 so, and the answer has to be in before."""
 
+ACP_SAID_BEFORE_ERROR_MAX_TOKENS = 200
+"""Token budget for what an agent said of a turn that failed, where the error
+it answered with says nothing itself: it goes with the reason on record."""
+
 ACP_WORK_LIMIT_SECONDS = 4 * 3600
 """How long one commission may be at work in an agent that does not report
 what its model requests used, before the user is asked whether it is to go
@@ -2865,6 +2875,19 @@ ACP_REFUSED_TURNS_LIMIT = 3
 asked for was not allowed its commission is put down as stuck, and the user
 told so. After each one before that it is told to go on without it
 (``ACP_NOT_ALLOWED_GO_ON``). Counted anew from whatever the host sends it."""
+
+# The sessions the user has in other programs (docs/design/nekopower-agency/08-outside-sessions.md).
+# How long the list of them is taken as it is, in seconds, before looking at it asks the programs anew.
+OUTSIDE_LIST_SECONDS = 600.0
+# How many days back it goes, and how many it asks one account of one program for, unless the user asks for more.
+OUTSIDE_LIST_DAYS = 30
+OUTSIDE_LIST_MAX = 500
+# How often one that a page shows is looked at for something new, in seconds.
+OUTSIDE_FOLLOW_SECONDS = 5.0
+# The most rows of one session that are kept: the latest of a longer one.
+OUTSIDE_ROWS_MAX = 20_000
+# For how many days what was read of one is kept after it was last looked at.
+OUTSIDE_KEPT_DAYS = 30
 
 # ---------------------------------------------------------------------------
 # Task-agent media artifacts (inline delivery & image-gen plugin contract)

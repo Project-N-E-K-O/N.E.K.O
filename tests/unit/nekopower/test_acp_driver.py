@@ -286,6 +286,101 @@ async def test_a_process_that_ends_ends_its_sessions_which_are_taken_up_later(tm
     assert again["resumed"] is True and driver.launches == 2
 
 
+_CALLS = '!update {{"sessionUpdate": "{kind}", "toolCallId": "{id}", "title": "a tool", "status": "{status}"}}\n'
+
+
+@pytest.mark.parametrize("kind", ["tool_call", "tool_call_update"])
+async def test_a_call_told_of_between_two_turns_is_no_act_of_the_next(tmp_path: Path, agent, kind: str) -> None:
+    """A helper that goes on by itself calls something while nothing is under way, and is told of again in the next turn."""
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one")
+    call = {"toolCallId": "beside", "title": "a tool", "status": "in_progress"}
+    driver.runtime._on_update(driver.runtime._sessions["s1"], {"sessionUpdate": kind, **call})
+    goes_on = _CALLS.format(kind="tool_call_update", id="beside", status="in_progress")
+    ended = await driver.run("s1", f"{goes_on}!fail out of sorts")
+    assert (ended["reason"], ended["worked_on"]) == ("error", [])
+    # Begun under its id in a turn, and not over as that ends: of that turn from then on, and of none after it.
+    begins = _CALLS.format(kind="tool_call", id="beside", status="in_progress")
+    ended = await driver.run("s1", f"{begins}!fail out of sorts")
+    assert (ended["reason"], ended["worked_on"]) == ("error", [3])
+    ended = await driver.run("s1", f"{goes_on}!fail out of sorts")
+    assert (ended["reason"], ended["worked_on"]) == ("error", [])
+
+
+async def test_an_agent_that_asks_whether_it_may_has_begun_to_act(tmp_path: Path, agent) -> None:
+    """Also where it told of no call before it asked."""
+    driver = agent(HostCallbacks(decide_permission=_refuse))
+    await driver.started(make_spec(tmp_path))
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", f"!until {gate}\n!fail out of sorts")
+    async with asyncio.timeout(20):
+        while not driver.record("session/prompt"):
+            await asyncio.sleep(0.01)
+    session = driver.runtime._sessions["s1"]
+    await driver.runtime._on_request(session.process, "session/request_permission", {
+        "sessionId": session.agent_id,
+        "toolCall": {"toolCallId": "c1", "title": "npm test", "kind": "execute", "rawInput": {"command": "npm test"}},
+        "options": [{"optionId": "no", "name": "no", "kind": "reject_once"}],
+    })
+    gate.touch()
+    ended = await driver.events.wait_ended("s1")
+    assert (ended["reason"], ended["worked_on"]) == ("error", [1])
+    # It was a call of that turn: told of again in the next, it is no act of that one.
+    late = _CALLS.format(kind="tool_call_update", id="c1", status="completed")
+    ended = await driver.run("s1", f"{late}!fail out of sorts")
+    assert (ended["reason"], ended["worked_on"]) == ("error", [])
+
+
+@pytest.mark.parametrize("goes", ["!fail out of sorts", "!crash"])
+@pytest.mark.parametrize(("begins", "worked_on"), [
+    ("", []),
+    # Words alone: some say what went wrong so, before the turn fails.
+    ("!say The service is busy.\n", []), ("!think let me see\n", []),
+    (_CALLS.format(kind="tool_call", id="new", status="pending"), [2]),
+    (_CALLS.format(kind="tool_call", id="new", status="completed"), [2]),
+    (_CALLS.format(kind="tool_call_update", id="new", status="in_progress"), [2]),
+    (_CALLS.format(kind="tool_call_update", id="new", status="completed"), [2]),
+    # Its ids may begin anew with each turn.
+    (_CALLS.format(kind="tool_call", id="over", status="pending"), [2]),
+    # Of a call of the turn before, which went on beside this one, or was over then.
+    (_CALLS.format(kind="tool_call_update", id="on", status="in_progress"), []),
+    (_CALLS.format(kind="tool_call_update", id="on", status="completed"), []),
+    (_CALLS.format(kind="tool_call_update", id="over", status="completed"), []),
+    # Told of more than once, too.
+    (_CALLS.format(kind="tool_call_update", id="on", status="in_progress") * 2, []),
+    (_CALLS.format(kind="tool_call_update", id="on", status="in_progress")
+     + _CALLS.format(kind="tool_call_update", id="on", status="completed"), []),
+    (_CALLS.format(kind="tool_call_update", id="over", status="completed") * 2, []),
+], ids=["no-sign", "words", "a-thought", "a-call", "a-call-that-is-over", "a-call-begun-by-an-update", "a-call-told-of-as-it-ends", "a-call-by-an-old-id", "goes-on", "ends-late", "ended-twice",
+    "goes-on-and-on", "goes-on-and-ends", "ended-three-times"])
+async def test_a_failed_run_says_which_texts_the_agent_had_begun_to_act_on(
+    tmp_path: Path, agent, begins: str, worked_on: list[int], goes: str,
+) -> None:
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    one = "one\n" + "".join(
+        _CALLS.format(kind="tool_call", id=call, status=status) for call, status in (("on", "in_progress"), ("over", "completed"))
+    )
+    ended = await driver.run("s1", one)
+    assert (ended["worked_on"], ended["open_inputs"]) == ([], [])
+    gate = tmp_path / "gate"
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", f"{begins}!until {gate}\n{goes}")
+    async with asyncio.timeout(20):
+        while len(driver.record("session/prompt")) < 2:
+            await asyncio.sleep(0.01)
+    # Said meanwhile, for a turn that never comes: a run that failed goes on with nothing of itself.
+    await driver.runtime.steer("s1", "three")
+    gate.touch()
+    ended = await driver.events.wait_ended("s1", start=position)
+    # (Whether it is in its conversation is not known, either way.)
+    assert (ended["reason"], ended["worked_on"], ended["open_inputs"]) == ("error", worked_on, [2])
+    await asyncio.sleep(0.1)
+    assert len(driver.record("session/prompt")) == 2
+    assert [event["inputs"] for event in driver.events.of("taken")] == [1]
+
+
 async def test_what_comes_while_a_turn_is_under_way_waits_for_the_next(tmp_path: Path, agent) -> None:
     driver = agent()
     await driver.started(make_spec(tmp_path))
@@ -397,6 +492,8 @@ async def test_where_the_host_cannot_be_told_the_run_says_itself_why_it_stopped(
     async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         if payload["work"].get("standing"):
             return {"allow": True}
+        # Said while the host is being told: not sent, as the host closes the session of a run that failed.
+        await driver.runtime.steer("s1", "do it without the tests")
         raise RuntimeError("the ledger is locked")
 
     driver = agent(HostCallbacks(decide_permission=_refuse, **({"budget": budget} if fails else {})), **_REFUSED_AGAIN)
@@ -404,7 +501,8 @@ async def test_where_the_host_cannot_be_told_the_run_says_itself_why_it_stopped(
     ended = await driver.run("s1", "one", opening=True)
     # Not as stopped, of which the user would hear nothing.
     assert ended["reason"] == "error" and "3 turns in a row ended because something it asked for was not allowed" in ended["error"]
-    assert len(driver.record("session/prompt")) == 3
+    await asyncio.sleep(0.1)
+    assert len(driver.record("session/prompt")) == 3 and [event["inputs"] for event in driver.events.of("taken")] == [1]
 
 
 async def test_what_was_said_before_an_agent_stopped_by_itself_is_in_its_session(tmp_path: Path, agent) -> None:
@@ -679,14 +777,20 @@ async def test_a_call_that_takes_longer_than_it_may_is_answered_and_its_result_s
 # ---------------------------------------------------------------------------
 
 
-def _budget(replies: list[dict[str, Any] | None]):
+def _took(events: Recorder) -> dict[str, Any]:
+    """What the commission took so far, as the driver told it last and the host keeps it."""
+    return {key: value for key, value in events.of("work")[-1].items() if key not in ("type", "session_id", "seq")}
+
+
+def _budget(replies: list[dict[str, Any] | None], kept: list[Recorder] | None = None):
+    """A host that is asked: ``replies`` in turn. ``kept``: what was told of the commission, where it is gone on with."""
     asked: list[dict[str, Any]] = []
 
     async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         del session_id
         if payload["work"].get("standing"):
             # A commission opened: nothing was refused of it.
-            return {"allow": True}
+            return {"allow": True, **({"took": _took(kept[0])} if kept and kept[0].of("work") else {})}
         asked.append(payload["work"])
         reply = replies.pop(0) if replies else None
         # None: the user allowed more, which the host says in so many words.
@@ -788,41 +892,52 @@ async def test_at_the_time_limit_the_turn_is_stopped_before_the_user_is_asked_an
 async def test_a_commission_taken_up_in_another_process_goes_on_with_what_it_took(tmp_path: Path, agent, monkeypatch) -> None:
     monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 2)
     monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
-    asked, budget = _budget([None])
+    kept: list[Recorder] = []
+    asked, budget = _budget([None], kept)
     driver = agent(HostCallbacks(budget=budget))
+    kept.append(driver.events)
     spec = make_spec(tmp_path)
     await driver.started(spec)
     await driver.run("s1", "one", opening=True)
     await driver.run("s1", "two")
     await driver.runtime.shutdown()
-    note = json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))
-    assert note["work"]["messages"] == 2
+    # Told after each turn, and not kept here: it is of the commission, and not of the session.
+    assert [event["messages"] for event in driver.events.of("work")] == [1, 2] and "work" not in _noted(spec)
     assert (await driver.started(spec))["resumed"] is True
     await driver.run("s1", "three")
     assert asked == [{"measure": "messages", "used": 2.0, "more": 2.0}]
+    # That the user let it go on is told with what it took: gone on with once more, it is not asked again.
+    assert _took(driver.events)["messages_allowed"] == 4
+    await driver.runtime.shutdown()
+    await driver.started(spec)
+    await driver.run("s1", "four")
+    assert len(asked) == 1 and _took(driver.events)["messages"] == 4
 
 
-@pytest.mark.parametrize("opening", [True, False], ids=["next-commission", "same-commission"])
-async def test_the_limits_are_of_a_commission_the_next_one_in_a_session_taken_up_begins_anew(
-    tmp_path: Path, agent, monkeypatch, opening: bool
+@pytest.mark.parametrize("same", [False, True], ids=["another-commission", "same-commission"])
+@pytest.mark.parametrize("sessions", ["resume", "close"], ids=["taken-up", "begun-anew"])
+async def test_the_limits_are_of_a_commission_whatever_session_it_is_worked_on_in(
+    tmp_path: Path, agent, monkeypatch, same: bool, sessions: str
 ) -> None:
-    """A session that did one commission is taken up in another process, its count read back from its note.
+    """Opened again, it goes on from what the host says it took, whether the agent takes its session up or has to begin one.
 
-    The next commission opened in it begins with what the settings allow;
-    the one under way, gone on with, goes on with what it took.
+    Another commission opened in the session took nothing yet, whatever the one before it did.
     """
     monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 2)
     monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
-    asked, budget = _budget([None])
-    driver = agent(HostCallbacks(budget=budget))
+    kept: list[Recorder] = []
+    asked, budget = _budget([None], kept)
+    driver = agent(HostCallbacks(budget=budget), FAKE_ACP_SESSIONS=sessions)
     spec = make_spec(tmp_path)
     await driver.started(spec)
     await driver.run("s1", "one", opening=True)
     await driver.run("s1", "two")
     await driver.runtime.shutdown()
-    assert (await driver.started(spec))["resumed"] is True
-    await driver.run("s1", "next", opening=opening)
-    assert asked == ([] if opening else [{"measure": "messages", "used": 2.0, "more": 2.0}])
+    kept[:] = [driver.events] if same else []
+    assert (await driver.started(spec))["resumed"] is (sessions == "resume")
+    await driver.run("s1", "next", opening=True)
+    assert asked == ([{"measure": "messages", "used": 2.0, "more": 2.0}] if same else [])
+    assert _took(driver.events)["messages"] == (3 if same else 1)
     assert len(driver.record("session/prompt")) == 3
 
 
@@ -836,6 +951,350 @@ async def test_a_commission_gone_on_with_in_a_session_begun_anew_is_counted_stil
     await driver.run("s1", "one")
     await driver.run("s1", "two")
     assert [item["measure"] for item in asked] == ["messages"]
+
+
+async def test_what_a_commission_took_is_not_told_of_another_session_that_has_its_id_by_now(tmp_path: Path, agent, monkeypatch) -> None:
+    """A run given up on may end only after another session was opened by that id, for another commission perhaps."""
+    from nekopower.acp.driver import AcpSession
+    from nekopower.acp.limits import WorkMeter
+
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    driver = agent(HostCallbacks())
+    old, new = (AcpSession(make_spec(tmp_path), asyncio.get_running_loop().create_future()) for _ in range(2))
+    old.meter, old.context = WorkMeter.from_settings(), (1000, 200_000)
+    driver.runtime._sessions["s1"] = new
+    driver.runtime._tell_after_turn(old)
+    assert driver.events.events == []
+    # In none any more (its process went): the end is still to be told, and this before it.
+    del driver.runtime._sessions["s1"]
+    driver.runtime._tell_after_turn(old)
+    assert [event["type"] for event in driver.events.events] == ["work", "context"]
+
+
+async def test_how_full_the_context_is_is_told_a_hundredth_at_a_time_and_as_it_is_once_the_turn_is_over(tmp_path: Path, agent) -> None:
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    said = [(20_000, 200_000), (20_000, 200_000), (21_999, 200_000), (22_000, 200_000), (0, 200_000), (10**400, 200_000), (5, 10**12), (22_100, 200_000), (9_000, 200_000), (9_500, 200_000)]
+    await driver.run("s1", "\n".join(f"!usage {used} {size}" for used, size in said))
+    # Nothing used is taken for not said, and so is what no context has. The last is told as the turn ends.
+    told = [(event["used"], event["window"]) for event in driver.events.of("context")]
+    assert told == [(20_000, 200_000), (22_000, 200_000), (9_000, 200_000), (9_500, 200_000)]
+    # Another model's window is told at once; the same as before is not told again.
+    await driver.run("s1", "!usage 9500 200000\n!usage 9500 1000000")
+    assert [(event["used"], event["window"]) for event in driver.events.of("context")][len(told):] == [(9_500, 1_000_000)]
+    assert [event["type"] for event in driver.events.events][-2:] == ["taken", "ended"] and not driver.events.of("usage")
+
+
+RETRIES = dataclasses.replace(KIND, says_retrying=("codex", "error", "willRetry"))
+
+
+async def test_an_agent_that_tries_again_by_itself_is_told_of_once_until_it_does_something_else(tmp_path: Path, agent) -> None:
+    driver = agent(kind=RETRIES)
+    await driver.started(make_spec(tmp_path))
+    # As Codex did offline on 2026-12-24: four tries, another way to its service, five tries, what went wrong as a reply.
+    ended = await driver.run("s1", "!offline 4\n!say another way\n!offline 5\n!say cannot be reached\n!fail offline")
+    told = [event["type"] for event in driver.events.events if event["type"] in ("retrying", "text", "ended")]
+    assert told == ["retrying", "text", "retrying", "text", "ended"]
+    assert ended["reason"] == "error" and ended["worked_on"] == []
+    # Taken up again it went on so, six more: told of four times in all, of the fifteen.
+    await driver.run("s1", "!offline 4\n!say another way\n!offline 2")
+    assert len(driver.events.of("retrying")) == 4
+    # In the next turn anew, though it did nothing else in the one before.
+    await driver.run("s1", "!offline 3")
+    await driver.run("s1", "!offline 3")
+    assert len(driver.events.of("retrying")) == 6
+
+
+async def test_an_agent_that_tells_of_the_next_try_is_told_of_once_though_it_takes_that_back_with_each(tmp_path: Path, agent) -> None:
+    driver = agent(kind=dataclasses.replace(KIND, says_retrying=("opencode/retry",)))
+    await driver.started(make_spec(tmp_path))
+    # As OpenCode did offline on 2026-12-25: what it tells of a try is gone as it makes it, and there again for the next.
+    ended = await driver.run("s1", "!offline-between 10\n!fail offline")
+    told = [event["type"] for event in driver.events.events if event["type"] in ("retrying", "text", "ended")]
+    assert told == ["retrying", "ended"] and ended["reason"] == "error" and ended["worked_on"] == []
+    # That nothing is told of a try is none: neither to begin with, nor after it did something else.
+    nothing = '!update {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": %s}}'
+    await driver.run("s1", f"{nothing % 'null'}\n{nothing % '{}'}\n!say got through\n{nothing % 'null'}")
+    assert len(driver.events.of("retrying")) == 1
+    await driver.run("s1", "!offline-between 2\n!say got through\n!offline-between 2")
+    assert len(driver.events.of("retrying")) == 3
+    # The same where its service answers, and says to wait: it is told that it tries again, not why.
+    limited = {"attempt": 1, "nextRetryAt": "2026-12-25T00:10:00.000Z", "error": {"type": "provider.rate-limit", "message": "Too many requests"}}
+    await driver.run("s1", "!update " + json.dumps({"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": limited}}))
+    assert len(driver.events.of("retrying")) == 4
+    assert set(driver.events.of("retrying")[-1]) == {"type", "session_id", "seq"}
+
+
+async def test_an_agent_that_tries_again_while_it_is_being_stopped_is_not_told_of(tmp_path: Path, agent) -> None:
+    """The host may have put its commission down as stopped by then: told of, that would begin another turn of it."""
+    go_on = tmp_path / "go-on"
+    driver = agent(kind=RETRIES, FAKE_ACP_IGNORE_CANCEL="1")
+    await driver.started(make_spec(tmp_path))
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", f"!until {go_on}\n!offline 2\n!say stopped at last")
+    await _with_the_agent(driver)
+    await driver.runtime.abort("s1")
+    go_on.touch()
+    await driver.events.wait_ended("s1", 20, start=position)
+    # (What it says is told as ever: that much of it came in.)
+    assert driver.events.of("retrying") == [] and "stopped at last" in _texts(driver.events)
+
+
+async def test_an_agent_is_not_told_to_try_again_where_it_gave_up_or_where_nobody_knows_how_it_says_so(tmp_path: Path, agent) -> None:
+    driver = agent(kind=RETRIES)
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", '!gives-up\n!update {"sessionUpdate": "session_info_update", "title": "Tidy", "_meta": {"codex": {"error": true}}}')
+    assert driver.events.of("retrying") == []
+    await driver.runtime.shutdown()
+    other = agent()
+    await other.started(make_spec(tmp_path, "s2"))
+    await other.run("s2", "!offline 3")
+    assert other.events.of("retrying") == []
+
+
+def _reports(driver: Any) -> list[dict[str, Any]]:
+    return [{key: event.get(key) for key in ("status", "summary", "details", "artifacts", "create_pr", "delivery") if event.get(key)}
+            for event in driver.events.of("report")]
+
+
+async def _with_the_agent(driver: Any) -> None:
+    """Wait until a turn is: what is said from there on waits for the next."""
+    async with asyncio.timeout(20):
+        while not driver.runtime._sessions["s1"].in_turn:
+            await asyncio.sleep(0.01)
+
+
+async def _reported_with_more_waiting(tmp_path: Path, driver: Any, first: dict[str, Any], then: str, **spec: Any) -> None:
+    """A turn reports what ``first`` says once ``then`` was sent to the session, which is what its next turn is of."""
+    await driver.started(make_spec(tmp_path, **spec))
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", f"!until {gate}\n!host report {json.dumps(first)}\n!say Have a look.")
+    await _with_the_agent(driver)
+    await driver.runtime.steer("s1", then)
+    gate.touch()
+
+
+async def test_a_commission_is_not_over_while_more_was_said_of_it(tmp_path: Path, agent) -> None:
+    """The agent reports it done before it sees what the user added: that is a step, and the whole is told once that is done as well."""
+    _seen, report = _reporting()
+    driver = agent(HostCallbacks(report=report))
+    more = {"status": "ready", "summary": "and in blue", "artifacts": ["b.png", "a.png"]}
+    await _reported_with_more_waiting(
+        tmp_path, driver,
+        {"status": "ready", "summary": "drew it", "details": "on paper", "artifacts": ["a.png"], "create_pr": True, "delivery": "passive"},
+        "make it blue\n!host report " + json.dumps(more),
+    )
+    assert (await driver.events.wait_ended("s1", 20))["reason"] == "completed"
+    assert _reports(driver) == [
+        {"status": "progress", "summary": "drew it", "details": "on paper"},
+        {"status": "ready", "summary": "drew it\n\nand in blue", "details": "on paper", "artifacts": ["a.png", "b.png"], "delivery": "passive"},
+    ]
+    # What it may have asked the user before needs no answer any more: the host is told so of the step.
+    assert [event.get("done_so_far") for event in driver.events.of("report")] == [True, None]
+    # Whether it is over is the host's to say, which it is not if more was said just then: what is told next is all of it.
+    await driver.run("s1", '!host report {"status": "ready", "summary": "and bigger"}')
+    assert [event["summary"] for event in driver.events.of("report")][2:] == ["drew it\n\nand in blue\n\nand bigger"]
+    # The next commission is another.
+    await driver.run("s1", '!host report {"status": "ready", "summary": "anew"}', opening=True)
+    assert _reports(driver)[3:] == [{"status": "ready", "summary": "anew"}]
+
+
+@pytest.mark.parametrize("again", [True, False])
+async def test_a_pull_request_is_opened_only_if_what_was_added_leaves_it_wanted(tmp_path: Path, agent, again: bool) -> None:
+    """The user may have added that there be none: asked for before that, it is not once more is said."""
+    driver = agent(HostCallbacks(report=_reporting()[1]))
+    more = {"status": "ready", "summary": "and in blue", **({"create_pr": True} if again else {})}
+    await _reported_with_more_waiting(
+        tmp_path, driver, {"status": "ready", "summary": "drew it", "create_pr": True}, "no pull request\n!host report " + json.dumps(more),
+    )
+    await driver.events.wait_ended("s1", 20)
+    assert [event["create_pr"] for event in driver.events.of("report")] == [False, again]
+
+
+_DREW = "drew it\non paper"
+
+
+@pytest.mark.parametrize(("then", "told", "text"), [
+    # It did what was added, and says so without a report: the host ends it as any run that reports nothing.
+    ("make it blue\n!say It is blue now.", [], f"{_DREW}\n\nIt is blue now."),
+    ("make it blue\n!think about it", [], _DREW),
+    ('!host report {"status": "blocked", "summary": "no blue left"}', [{"status": "blocked", "summary": "drew it\n\nno blue left", "details": "on paper", "artifacts": ["a.png"]}], ""),
+    ('!host report {"status": "waiting", "summary": "which blue?"}\n!host report {"status": "progress", "summary": "half way"}',
+     [{"status": "waiting", "summary": "which blue?"}, {"status": "progress", "summary": "half way"}], _DREW),
+    ("make it blue\n!fail out of sorts", [], ""),
+], ids=["says-so", "says-nothing", "blocked", "asks", "fails"])
+async def test_what_was_done_before_is_told_with_how_it_ends(tmp_path: Path, agent, then: str, told: list[dict[str, Any]], text: str) -> None:
+    driver = agent(HostCallbacks(report=_reporting()[1]))
+    first = {"status": "ready", "summary": "drew it", "details": "on paper", "artifacts": ["a.png"], "delivery": "passive"}
+    await _reported_with_more_waiting(tmp_path, driver, first, then)
+    ended = await driver.events.wait_ended("s1", 20)
+    assert _reports(driver) == [{"status": "progress", "summary": "drew it", "details": "on paper"}, *told]
+    assert (ended["text"], ended.get("artifacts"), ended.get("delivery")) == (text, *((["a.png"], "passive") if text else (None, None)))
+
+
+async def test_what_was_done_before_the_agent_asked_goes_with_what_it_reports_after(tmp_path: Path, agent) -> None:
+    _seen, report = _reporting()
+    driver = agent(HostCallbacks(report=report))
+    await _reported_with_more_waiting(tmp_path, driver, {"status": "ready", "summary": "drew it"}, '!host report {"status": "waiting", "summary": "which blue?"}')
+    await driver.events.wait_ended("s1", 20)
+    assert (await driver.run("s1", "the shop is open\n!say I see."))["text"] == "drew it\n\nI see."
+    assert [report["status"] for report in _reports(driver)] == ["progress", "waiting"]
+    await driver.run("s1", 'light blue\n!host report {"status": "ready", "summary": "in light blue"}')
+    assert _reports(driver)[2:] == [{"status": "ready", "summary": "drew it\n\nin light blue"}]
+
+
+@pytest.mark.parametrize(("sessions", "resumed"), [("resume", True), ("close", False)], ids=["taken-up", "begun-anew"])
+async def test_what_was_done_before_outlasts_the_session_being_let_go_of(tmp_path: Path, agent, sessions: str, resumed: bool) -> None:
+    """As it waits for the user, say: nobody answers within the few minutes an idle process is kept."""
+    driver = agent(HostCallbacks(report=_reporting()[1]), FAKE_ACP_SESSIONS=sessions)
+    await _reported_with_more_waiting(
+        tmp_path, driver, {"status": "ready", "summary": "drew it", "artifacts": ["a.png"]}, '!host report {"status": "waiting", "summary": "which blue?"}',
+        commission_id="draw",
+    )
+    await driver.events.wait_ended("s1", 20)
+
+    async def let_go_and_taken_up(commission: str) -> None:
+        position = len(driver.events.events)
+        await driver.runtime.close("s1")
+        await driver.events.wait_ended("s1", 20, start=position)
+        assert (await driver.started(make_spec(tmp_path, commission_id=commission)))["resumed"] is resumed
+
+    await let_go_and_taken_up("draw")
+    # In a session that knows nothing of it the host opens it once more.
+    await driver.run("s1", 'light blue\n!host report {"status": "ready", "summary": "in light blue"}', opening=not resumed)
+    assert _reports(driver)[2:] == [{"status": "ready", "summary": "drew it\n\nin light blue", "artifacts": ["a.png"]}]
+    # Another commission is told nothing of it, whether or not it is opened, and it is gone from the note with that.
+    for commission, opening in (("greet", False), ("draw", True)):
+        await let_go_and_taken_up(commission)
+        assert (await driver.run("s1", "!say Good night.", opening=opening))["text"] == "Good night."
+
+
+@pytest.mark.parametrize("commission", ["", "draw"])
+async def test_what_a_commission_before_had_done_is_not_told_of_the_next(tmp_path: Path, agent, commission: str) -> None:
+    _seen, report = _reporting()
+    driver = agent(HostCallbacks(report=report))
+    await _reported_with_more_waiting(tmp_path, driver, {"status": "ready", "summary": "drew it"}, "!fail out of sorts", commission_id=commission)
+    await driver.events.wait_ended("s1", 20)
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", '!host report {"status": "ready", "summary": "swept the floor"}', opening=True)
+    await driver.events.wait_ended("s1", 20, start=position)
+    assert _reports(driver)[1:] == [{"status": "ready", "summary": "swept the floor"}]
+
+
+async def test_one_that_is_being_stopped_has_nothing_more_to_go_on_with(tmp_path: Path, agent) -> None:
+    """What was said meanwhile gets no turn then: what it reports is how it ends."""
+    driver = agent(HostCallbacks(report=_reporting()[1]))
+    await driver.started(make_spec(tmp_path))
+    await driver.runtime.prompt("s1", f"!until {tmp_path / 'never'}")
+    await _with_the_agent(driver)
+    await driver.runtime.steer("s1", "make it blue")
+    session = driver.runtime._sessions["s1"]
+    session.aborting = True
+    driver.runtime._on_report(session, {"status": "ready", "summary": "drew it"})
+    assert _reports(driver) == [{"status": "ready", "summary": "drew it"}]
+    session.aborting = False
+    await driver.runtime.abort("s1")
+    await driver.events.wait_ended("s1", 20)
+
+
+@pytest.mark.parametrize("status", ["blocked", "failed", "waiting"])
+async def test_one_that_cannot_go_on_says_so_whatever_else_was_said(tmp_path: Path, agent, status: str) -> None:
+    _seen, report = _reporting()
+    driver = agent(HostCallbacks(report=report))
+    await _reported_with_more_waiting(tmp_path, driver, {"status": status, "summary": "no paper"}, "make it blue")
+    await driver.events.wait_ended("s1", 20)
+    assert _reports(driver) == [{"status": status, "summary": "no paper"}]
+
+
+async def test_what_was_done_before_is_noted_by_the_end_of_the_run(tmp_path: Path, agent) -> None:
+    """Not only as the session is let go of: a host that ends abruptly has not lost it then."""
+    driver = agent(HostCallbacks(report=_reporting()[1]))
+    spec, gate = make_spec(tmp_path), tmp_path / "gate"
+    await driver.started(spec)
+    await driver.run("s1", "hello")
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", f'!until {gate}\n!host report {{"status": "ready", "summary": "drew it"}}')
+    await _with_the_agent(driver)
+    await driver.runtime.steer("s1", '!host report {"status": "waiting", "summary": "which blue?"}')
+    gate.touch()
+    await driver.events.wait_ended("s1", 20, start=position)
+    assert _noted(spec)["reported"] == {"summary": "drew it"}
+
+
+async def test_what_was_said_of_the_rest_is_told_though_a_later_turn_says_nothing(tmp_path: Path, agent) -> None:
+    driver = agent(HostCallbacks(report=_reporting()[1]))
+    gate = tmp_path / "blue"
+    await _reported_with_more_waiting(tmp_path, driver, {"status": "ready", "summary": "drew it"}, f"make it blue\n!until {gate}\n!say It is blue.")
+    async with asyncio.timeout(20):
+        while driver.runtime._sessions["s1"].turn < 2:
+            await asyncio.sleep(0.01)
+    await driver.runtime.steer("s1", "thank you\n!think of nothing")
+    gate.touch()
+    assert (await driver.events.wait_ended("s1", 20))["text"] == "drew it\n\nIt is blue."
+    assert driver.runtime._sessions["s1"].turn == 3
+
+
+_BARE = {"code": -32603, "message": "Internal error", "data": {"message": "Codex turn failed."}}
+
+
+def _unnumbered(*pieces: str) -> str:
+    return "\n".join(
+        "!update " + json.dumps({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": piece}}) for piece in pieces
+    )
+
+
+@pytest.mark.parametrize(("steps", "error", "told"), [
+    # As Codex does it: what went wrong is a message of its own, without a number, before an error that says nothing.
+    (_unnumbered("Warning: on another way now.\n\n", "It cannot reach its service. Check\nyour network.\n\n"), _BARE,
+     "Internal error: It cannot reach its service. Check your network."),
+    # One that numbers no message may say it in pieces.
+    (_unnumbered("Warning.\n", "\nIt cannot ", "reach its service."), _BARE, "Internal error: It cannot reach its service."),
+    (_unnumbered("I will look at the header.") + '\n!call {"title": "read"}', _BARE, "Internal error"),
+    # What it said of its work is no reason, and neither is what another turn ended with.
+    ("!say I will look at the header.", _BARE, "Internal error"),
+    ("", _BARE, "Internal error"),
+    ("!say-bare It cannot reach its service.", {"code": -32603, "message": "Internal error: the disk is full"}, "Internal error: the disk is full"),
+    ("!say-bare It cannot reach its service.", {"code": -32602, "message": "bad input"}, "bad input"),
+], ids=["said-first", "in-pieces", "said-of-its-work", "a-reply", "nothing-said", "says-it-itself", "another-error"])
+async def test_a_turn_that_fails_without_a_reason_is_told_with_what_the_agent_said_of_it(tmp_path: Path, agent, steps: str, error: dict[str, Any], told: str) -> None:
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "!say-bare Something else altogether.")
+    ended = await driver.run("s1", f"{steps}\n!error {json.dumps(error)}")
+    assert (ended["reason"], ended["error"]) == ("error", told)
+
+
+@pytest.mark.parametrize(("sessions", "resumed"), [("resume", True), ("close", False)], ids=["taken-up", "begun-anew"])
+async def test_how_full_the_context_was_is_not_said_of_a_session_begun_anew(tmp_path: Path, agent, sessions: str, resumed: bool) -> None:
+    driver = agent(FAKE_ACP_SESSIONS=sessions)
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    # Of the first one nothing was said that would be wrong now.
+    assert driver.events.of("context") == []
+    await driver.run("s1", "!usage 9500 200000")
+    await driver.runtime.shutdown()
+    assert (await driver.started(spec))["resumed"] is resumed
+    assert [event["used"] for event in driver.events.of("context")] == ([9500] if resumed else [9500, 0])
+    await driver.run("s1", "!usage 1200 200000")
+    assert [event["used"] for event in driver.events.of("context")][-1] == 1200
+
+
+async def test_what_a_session_begun_anew_said_of_its_context_as_it_began_stands(tmp_path: Path, agent, monkeypatch) -> None:
+    driver = agent(FAKE_ACP_SESSIONS="close")
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "!usage 9500 200000")
+    await driver.runtime.shutdown()
+    opened = driver.runtime._session_opened
+
+    async def says_so_at_once(session: Any, answer: Any) -> None:
+        # As some do, before anything is asked of them.
+        driver.runtime._on_update(session, {"sessionUpdate": "usage_update", "used": 700, "size": 200_000})
+        await opened(session, answer)
+
+    monkeypatch.setattr(driver.runtime, "_session_opened", says_so_at_once)
+    assert (await driver.started(spec))["resumed"] is False
+    assert [event["used"] for event in driver.events.of("context")] == [9500, 700]
 
 
 async def test_a_kind_that_reports_its_tokens_is_not_limited_by_time_or_messages(tmp_path: Path, agent, monkeypatch) -> None:
@@ -874,7 +1333,8 @@ async def test_both_limits_are_looked_at_before_a_message_is_sent(tmp_path: Path
     session = AcpSession(make_spec(tmp_path), asyncio.get_running_loop().create_future())
     # One of the runtime's own: what it is let do is for it alone (``_past``).
     driver.runtime._sessions[session.id] = session
-    # A commission taken up with both used up.
+    # A commission with both used up, after its first turn here.
+    session.turn = 1
     session.meter = WorkMeter(seconds_allowed=10, messages_allowed=3, seconds_step=10, messages_step=3, seconds=10, messages=3)
     assert await driver.runtime._admit(session)
     assert [item["measure"] for item in asked] == ["time", "messages"] and session.meter.messages == 4
@@ -917,13 +1377,11 @@ async def test_an_agent_that_does_not_stop_when_told_is_ended_and_nobody_is_aske
     asked, budget = _budget([])
     driver = agent(HostCallbacks(budget=budget), FAKE_ACP_IGNORE_CANCEL="1")
     await driver.started(make_spec(tmp_path))
-    spec_dir = driver.runtime._sessions["s1"].spec.session_dir
     ended = await driver.run("s1", "!sleep 30", timeout=20, opening=True)
     assert driver.record("ignored-cancel") and asked == []
     assert ended["reason"] == "error" and driver.runtime.process_ids == []
-    # What it took is kept, for the session taken up later to go on from.
-    note = json.loads(Path(spec_dir, NOTE_FILE).read_text(encoding="utf-8"))
-    assert note["work"]["seconds"] >= 0.3
+    # What it took is told before that, for the commission to go on from.
+    assert _took(driver.events)["seconds"] >= 0.3 and [event["type"] for event in driver.events.events][-2:] == ["work", "ended"]
 
 
 async def test_a_session_that_was_stopped_is_not_set_going_again_by_a_late_result(tmp_path: Path, agent, monkeypatch) -> None:
@@ -1330,13 +1788,13 @@ async def test_a_turn_stopped_while_the_user_is_asked_for_more_is_not_gone_on_wi
     note = driver.runtime._note_briefed
 
     async def slow_note(session: Any) -> None:
-        # What it took is written slowly: its run ends only after the stop.
+        # That it was told what heads a session is written slowly: its run ends only after the stop.
         await noted.wait()
         await note(session)
 
     await driver.started(make_spec(tmp_path))
     driver.runtime._note_briefed = slow_note
-    await driver.runtime.prompt("s1", "!sleep 30", opening=True)
+    await driver.runtime.prompt("s1", "!say on it\n!sleep 30", opening=True)
     await asyncio.wait_for(asked.wait(), 20)
     await driver.runtime.abort("s1")
     noted.set()
@@ -1344,7 +1802,7 @@ async def test_a_turn_stopped_while_the_user_is_asked_for_more_is_not_gone_on_wi
     # The user allows more only now: the turn that was stopped is not gone on with.
     answered.set()
     await asyncio.sleep(1.0)
-    assert [row["text"] for row in driver.record("session/prompt")] == ["!sleep 30"]
+    assert [row["text"] for row in driver.record("session/prompt")] == ["!say on it\n!sleep 30"]
     assert len(driver.events.of("ended")) == 1
 
 
@@ -1515,25 +1973,19 @@ async def test_a_session_given_up_that_the_agent_keeps_takes_its_process_out_of_
 async def test_what_a_turn_took_is_kept_when_the_process_goes_in_it(tmp_path: Path, agent, monkeypatch) -> None:
     monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
     monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
-    asked, budget = _budget([])
+    kept: list[Recorder] = []
+    asked, budget = _budget([], kept)
     driver = agent(HostCallbacks(budget=budget))
-    note = driver.runtime._note_briefed
-
-    async def slow_note(session: Any) -> None:
-        # Written slowly: the end is told only once it is.
-        await asyncio.sleep(0.3)
-        await note(session)
-
-    driver.runtime._note_briefed = slow_note
+    kept.append(driver.events)
     spec = make_spec(tmp_path)
     await driver.started(spec)
     await driver.run("s1", "one", opening=True)
     assert (await driver.run("s1", "!crash"))["reason"] == "error"
-    kept = json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))
-    assert kept["work"]["messages"] == 2
-    # Taken up as soon as the end is told: it goes on from that count.
+    # Told before the end is: whoever takes it up as soon as that is told goes on from that count.
+    assert [event["type"] for event in driver.events.events][-2:] == ["work", "ended"]
     assert (await driver.started(spec))["resumed"] is True
-    assert driver.runtime._sessions["s1"].meter.messages == 2
+    await driver.run("s1", "go on")
+    assert _took(driver.events)["messages"] == 3
 
 
 async def test_after_the_turn_to_hand_over_in_a_late_result_is_waited_for_by_nobody(tmp_path: Path, agent, monkeypatch) -> None:
@@ -1559,6 +2011,28 @@ async def test_after_the_turn_to_hand_over_in_a_late_result_is_waited_for_by_nob
     assert len(driver.record("session/prompt")) == 2 and len(driver.events.of("ended")) == 2
     (notice,) = driver.events.of("notice")
     assert (notice["code"], notice["params"]) == ("late_result_held", {"tool": "note_lesson"})
+
+
+async def test_a_late_result_of_the_turn_to_hand_over_in_is_noted_by_the_end_of_it(tmp_path: Path, agent, monkeypatch) -> None:
+    """It goes with what the host sends next: a host that ends abruptly before that has not lost it."""
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
+    _asked, budget = _budget([{"notice": "[From the host] Hand over now."}])
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(0.6)
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(budget=budget, note_lesson=note_lesson))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "one", opening=True)
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    # Its result comes in while it is still at that turn, and sets nothing going any more.
+    await driver.run("s1", f"!host note_lesson {json.dumps(lesson)}\n!sleep 1.5")
+    assert len(driver.record("session/prompt")) == 2
+    assert [item["tool"] for item in _noted(spec)["late"]] == ["note_lesson"]
 
 
 async def test_an_agent_that_goes_while_the_user_is_asked_for_more_is_told_gone_at_once(tmp_path: Path, agent, monkeypatch) -> None:
@@ -1610,15 +2084,21 @@ async def test_a_process_that_goes_while_a_turn_is_noted_is_told_gone_once_it_is
     await asyncio.wait_for(writing.wait(), 10)
     driver.runtime._sessions["s1"].process.connection.kill()
     assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "error"
-    # Taken up as soon as the end is told: it goes on from what the turn took.
+    # What the turn took was told before it was noted what the agent has by now; and taken up as soon as
+    # the end is told, it knows that.
+    assert _took(driver.events)["messages"] == 1 and [event["type"] for event in driver.events.events].index("work") < len(driver.events.events) - 1
     driver.runtime._note_briefed = note
     assert (await driver.started(spec))["resumed"] is True
-    assert driver.runtime._sessions["s1"].meter.messages == 1
+    assert driver.runtime._sessions["s1"].briefed is True
 
 
 @pytest.mark.parametrize("said", [False, True], ids=["nothing-else-queued", "the-host-said-more"])
 async def test_a_late_result_waiting_as_its_turn_fails_sets_nothing_going(tmp_path: Path, agent, monkeypatch, said: bool) -> None:
-    """It came in before the turn went wrong, and waits for the next: that is not begun by it."""
+    """It came in before the turn went wrong, and waits for the next: that is not begun by it.
+
+    Nor by what the host said meanwhile. It is not said to be taken, and
+    the host, which closes the session now, tells it again.
+    """
     monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
 
     async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1642,19 +2122,17 @@ async def test_a_late_result_waiting_as_its_turn_fails_sets_nothing_going(tmp_pa
     gate.write_text("go", encoding="utf-8")
     ended = await driver.events.wait_ended("s1", 10)
     assert ended["reason"] == "error"
-    if said:
-        # The turn it goes in, however long that takes to begin.
-        await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "completed", timeout=20)
-    else:
-        # Nothing is under way, and nothing waits to be: no turn is to come.
-        await asyncio.sleep(0)
-        session = driver.runtime._sessions["s1"]
-        assert session.run is None and session.queue == []
-    # What the host said is sent, as ever, and what came of the call goes with it.
-    after = [row["text"] for row in driver.record("session/prompt")[1:]]
-    assert len(after) == (1 if said else 0) and all(_late_then(text, "and one more thing") for text in after)
+    # Nothing is under way, and nothing waits to be: no turn is to come.
+    await asyncio.sleep(0)
+    session = driver.runtime._sessions["s1"]
+    assert session.run is None and session.queue == []
+    assert len(driver.record("session/prompt")) == 1 and driver.events.of("taken") == []
     (notice,) = driver.events.of("notice")
     assert (notice["code"], notice["params"]) == ("late_result_held", {"tool": "note_lesson"})
+    # What came of the call goes with what the host says next.
+    await driver.run("s1", "go on")
+    (after,) = [row["text"] for row in driver.record("session/prompt")[1:]]
+    assert _late_then(after, "go on") and "and one more thing" not in after
 
 
 async def test_a_late_result_of_a_turn_that_failed_sets_nothing_going(tmp_path: Path, agent, monkeypatch) -> None:
@@ -2143,6 +2621,23 @@ def _next_note_held(monkeypatch) -> tuple[threading.Event, threading.Event]:
     return held, go_on
 
 
+async def test_what_is_reported_while_the_note_is_written_is_noted_before_the_session_is_let_go_of(tmp_path: Path, agent, monkeypatch) -> None:
+    driver, spec = agent(), make_spec(tmp_path)
+    await driver.started(spec)
+    session = driver.runtime._sessions["s1"]
+    held, go_on = _next_note_held(monkeypatch)
+    writing = asyncio.ensure_future(driver.runtime._note(session))
+    try:
+        assert await asyncio.to_thread(held.wait, 10)
+        driver.runtime._keep_reported(session, {"summary": "drew it"})
+    finally:
+        go_on.set()
+    await asyncio.wait_for(writing, 20)
+    assert "reported" not in _noted(spec)
+    await _closed(driver)
+    assert _noted(spec)["reported"] == {"summary": "drew it"}
+
+
 async def test_shutting_down_waits_for_the_close_of_a_session_whose_process_went_meanwhile(tmp_path: Path, agent, monkeypatch) -> None:
     """It is in no process any more, and what it is owed is still being noted."""
     driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60, FAKE_ACP_CLOSE_SECONDS="30")
@@ -2320,8 +2815,8 @@ async def test_a_note_with_something_else_where_a_list_belongs_still_takes_the_s
     assert (await driver.started(spec)).get("resumed") is True
 
 
-async def test_what_a_commission_took_stays_on_record_where_the_host_could_not_say(tmp_path: Path, agent, monkeypatch) -> None:
-    """Its count is let go of then; noted for what the agent is owed, the session still says what it took."""
+async def test_a_commission_the_host_could_not_say_anything_of_is_told_nothing_new_of(tmp_path: Path, agent, monkeypatch) -> None:
+    """Its count is let go of then: what was told of it before stands, and is not told as nothing."""
     can_say = True
 
     async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -2339,14 +2834,13 @@ async def test_what_a_commission_took_stays_on_record_where_the_host_could_not_s
     session.stopped_upto = session.turn
     driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
     await _closed(driver)
-    took = _noted(spec)["work"]
+    took = _took(driver.events)
     assert took["messages"] == 2
     assert (await driver.started(spec))["resumed"] is True
     can_say = False
     assert (await driver.run("s1", "go on"))["reason"] == "error"
     await _closed(driver)
-    noted = _noted(spec)
-    assert noted["work"]["messages"] == 2 and noted["work"]["seconds"] >= took["seconds"] and len(noted["late"]) == 1
+    assert _took(driver.events) == took and len(_noted(spec)["late"]) == 1
 
 
 async def test_a_session_begun_anew_is_told_no_late_result_of_the_one_before(tmp_path: Path, agent, monkeypatch) -> None:
@@ -2401,9 +2895,9 @@ async def test_a_process_that_goes_while_a_stopped_turn_is_noted_is_told_gone_wi
     await driver.started(make_spec(tmp_path))
     driver.runtime._note_briefed = slow_note
     position = len(driver.events.events)
-    # Stopped at the time limit; while what it took is written, and the user is asked for more, the process goes.
-    await driver.runtime.prompt("s1", "!sleep 30", opening=True)
-    # Both under way: the user is asked for more, and what the turn took is being written.
+    # Stopped at the time limit; while it is written that it has its first message, and the user is asked for more, the process goes.
+    await driver.runtime.prompt("s1", "!say on it\n!sleep 30", opening=True)
+    # Both under way.
     await asyncio.wait_for(writing.wait(), 10)
     await asyncio.wait_for(asked.wait(), 10)
     driver.runtime._sessions["s1"].process.connection.kill()
@@ -2548,9 +3042,36 @@ async def test_what_a_turn_that_went_wrong_took_is_kept(tmp_path: Path, agent, m
     await driver.started(spec)
     await driver.run("s1", "one", opening=True)
     assert (await driver.run("s1", "!fail out of sorts"))["reason"] == "error"
-    # Kept before the end is told: a session taken up for the same work goes on from it.
-    note = json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))
-    assert note["work"]["messages"] == 2
+    # Told before the end is: a session taken up for the same work goes on from it.
+    assert [event["type"] for event in driver.events.events][-2:] == ["work", "ended"] and _took(driver.events)["messages"] == 2
+
+
+async def test_what_is_said_as_the_end_of_a_failed_run_is_being_seen_to_is_not_sent(tmp_path: Path, agent, monkeypatch) -> None:
+    """The run has gone wrong, and its end is not told yet: what the host sends then begins no other."""
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    _asked, budget = _budget([])
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    # It is sent what came late with the turn that fails: that it is owed that still is written before the end is told.
+    session = driver.runtime._sessions["s1"]
+    session.stopped_upto = session.turn
+    driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
+    held, go_on = _next_note_held(monkeypatch)
+    position = len(driver.events.events)
+    try:
+        await driver.runtime.prompt("s1", "!fail out of sorts")
+        assert await asyncio.to_thread(held.wait, 10)
+        await driver.runtime.steer("s1", "and one more thing")
+    finally:
+        go_on.set()
+    assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "error"
+    await asyncio.sleep(0.1)
+    assert [row["text"].splitlines()[-1] for row in driver.record("session/prompt")] == ["one", "!fail out of sorts"]
+    # What the host sends once it was told begins one, as ever.
+    await driver.run("s1", "go on")
+    assert _late_then(driver.record("session/prompt")[-1]["text"], "go on")
 
 
 async def test_a_command_an_agent_wraps_in_a_shell_is_asked_about_where_commands_are_allowed(tmp_path: Path) -> None:

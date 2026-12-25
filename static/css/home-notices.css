@@ -9,6 +9,7 @@
 
 /* ---------- 提示条共用的底 ---------- */
 #neko-feedback-upgrade-notice,
+#neko-memory-sync-notice,
 #neko-avatar-drop-overlay,
 .neko-jukebox-loader-toast {
   display: flex;
@@ -27,19 +28,22 @@
   --nk-refract-opacity: var(--notice-refract);
 }
 
-/* ---------- 反馈设备要升级（static/feedback-upgrade-notice.js） ----------
+/* ---------- 反馈设备要升级（static/feedback-upgrade-notice.js）、
+   记忆同步等用户决定（frontend/app-shell/src/chat/app-chat-sync.ts） ----------
    放在哪、最高多高在 index.css 里（要按桌面宠物窗口看得见的那一块算）。 */
-#neko-feedback-upgrade-notice {
+:is(#neko-feedback-upgrade-notice, #neko-memory-sync-notice) {
   flex-wrap: wrap;
   row-gap: 8px;
   padding-right: 10px;
 }
-#neko-feedback-upgrade-notice > .neko-notice-upgrade-text { flex: 1 1 180px; min-width: 0; }
-#neko-feedback-upgrade-notice > .nk-btn { flex: none; max-width: 100%; text-decoration: none; }
+:is(#neko-feedback-upgrade-notice, #neko-memory-sync-notice) > :is(.neko-notice-upgrade-text, .neko-notice-action-text) { flex: 1 1 180px; min-width: 0; }
+:is(#neko-feedback-upgrade-notice, #neko-memory-sync-notice) > .nk-btn { flex: none; max-width: 100%; text-decoration: none; }
+/* 按钮折到下一行时靠右，和弹窗的底栏一样 */
+#neko-memory-sync-notice > .nk-btn { margin-left: auto; }
 /* 桌面宠物窗口裁得很小、又有一半伸到屏幕外时，看得见的只剩两百来像素：收掉记号、字小一号，按钮要露得出来 */
 @media (max-width: 360px), (max-height: 260px) {
-  #neko-feedback-upgrade-notice { row-gap: 6px; padding: 8px 12px; border-radius: var(--nk-r-card); font: var(--nk-type-hint); line-height: 1.4; letter-spacing: normal; }
-  #neko-feedback-upgrade-notice > .neko-notice-mark { display: none; }
+  :is(#neko-feedback-upgrade-notice, #neko-memory-sync-notice) { row-gap: 6px; padding: 8px 12px; border-radius: var(--nk-r-card); font: var(--nk-type-hint); line-height: 1.4; letter-spacing: normal; }
+  :is(#neko-feedback-upgrade-notice, #neko-memory-sync-notice) > .neko-notice-mark { display: none; }
 }
 
 /* ---------- 拖文件到她身上时跟着鼠标的气泡（static/avatar/avatar-drop-intake.js） ----------

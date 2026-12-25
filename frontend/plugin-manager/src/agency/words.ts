@@ -13,14 +13,42 @@ import pt from '@/i18n/agency/pt'
 import ru from '@/i18n/agency/ru'
 import zhCN from '@/i18n/agency/zh-CN'
 import zhTW from '@/i18n/agency/zh-TW'
+import kindsEnUS from '@/i18n/agency-kinds/en-US'
+import kindsEs from '@/i18n/agency-kinds/es'
+import kindsJa from '@/i18n/agency-kinds/ja'
+import kindsKo from '@/i18n/agency-kinds/ko'
+import kindsPt from '@/i18n/agency-kinds/pt'
+import kindsRu from '@/i18n/agency-kinds/ru'
+import kindsZhCN from '@/i18n/agency-kinds/zh-CN'
+import kindsZhTW from '@/i18n/agency-kinds/zh-TW'
+import outsideEnUS from '@/i18n/agency-outside/en-US'
+import outsideEs from '@/i18n/agency-outside/es'
+import outsideJa from '@/i18n/agency-outside/ja'
+import outsideKo from '@/i18n/agency-outside/ko'
+import outsidePt from '@/i18n/agency-outside/pt'
+import outsideRu from '@/i18n/agency-outside/ru'
+import outsideZhCN from '@/i18n/agency-outside/zh-CN'
+import outsideZhTW from '@/i18n/agency-outside/zh-TW'
 
-export const AGENCY_WORDS = { 'zh-CN': zhCN, 'zh-TW': zhTW, 'en-US': enUS, ja, ko, ru, es, pt } as const
+export const AGENCY_WORDS = {
+  'zh-CN': { ...zhCN, kinds: kindsZhCN, outside: outsideZhCN }, 'zh-TW': { ...zhTW, kinds: kindsZhTW, outside: outsideZhTW },
+  'en-US': { ...enUS, kinds: kindsEnUS, outside: outsideEnUS }, ja: { ...ja, kinds: kindsJa, outside: outsideJa },
+  ko: { ...ko, kinds: kindsKo, outside: outsideKo }, ru: { ...ru, kinds: kindsRu, outside: outsideRu },
+  es: { ...es, kinds: kindsEs, outside: outsideEs }, pt: { ...pt, kinds: kindsPt, outside: outsidePt },
+} as const
 
 export interface Words {
   t: (key: string, values?: Record<string, unknown>) => string
   /** With how many: `{count}` is the number, and the form of the word goes by it. */
   n: (key: string, count: number, values?: Record<string, unknown>) => string
   has: (key: string) => boolean
+  /** A sentence in which something stands out: between `**` in our own words, never in what is put into them. */
+  said: (key: string, values?: Record<string, unknown>, count?: number) => Said[]
+}
+/** A piece of a sentence. */
+export interface Said {
+  text: string
+  strong: boolean
 }
 const WORDS: InjectionKey<Words> = Symbol('the agency’s words')
 
@@ -34,6 +62,14 @@ export function russianForm(count: number, forms: number): number {
   return one === 1 ? 0 : 2
 }
 
+/** Stands for an asterisk of a value while the sentence is taken apart. */
+/** Stands for an asterisk of a name's own: a character that none of the names has. */
+function starFor(values: readonly string[]): string {
+  let code = 0xe000
+  while (values.some((value) => value.includes(String.fromCharCode(code)))) code += 1
+  return String.fromCharCode(code)
+}
+
 function make(): Words {
   const composer = useI18n({
     useScope: 'local', inheritLocale: true, fallbackLocale: 'zh-CN', missingWarn: false, fallbackWarn: false,
@@ -43,10 +79,19 @@ function make(): Words {
     t: (key: string, values?: Record<string, unknown>, options?: { plural: number }) => string
     te: (key: string) => boolean
   }
+  const t: Words['t'] = (key, values) => composer.t(key, values ?? {})
+  const n: Words['n'] = (key, count, values) => composer.t(key, { ...values, count, n: count }, { plural: count })
   return {
-    t: (key, values) => composer.t(key, values ?? {}),
-    n: (key, count, values) => composer.t(key, { ...values, count, n: count }, { plural: count }),
+    t,
+    n,
     has: (key) => composer.te(key),
+    said(key, values = {}, count) {
+      // A name may have asterisks of its own: those are not ours.
+      const star = starFor(Object.values(values).map(String))
+      const kept = Object.fromEntries(Object.entries(values).map(([name, value]) => [name, String(value).replaceAll('*', star)]))
+      return (count === undefined ? t(key, kept) : n(key, count, kept)).split('**')
+        .map((text, at) => ({ text: text.replaceAll(star, '*'), strong: at % 2 === 1 })).filter((piece) => piece.text)
+    },
   }
 }
 /** For the window: makes them, and hands them to everything in it. */

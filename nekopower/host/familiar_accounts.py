@@ -26,7 +26,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
-from nekopower.runtime_drivers import AccountRefused, RuntimeAccounts, accounts_of
+from nekopower.runtime_drivers import AccountRefused, RuntimeAccounts, Stayed, accounts_of
 
 # How many of the sessions that work with an account a page is told of.
 USED_BY_MAX = 20
@@ -34,18 +34,24 @@ USED_BY_MAX = 20
 _LOOKED_AT = 200
 # The account every runtime that is given some has: the sign-in the user had there already.
 OWN = "own"
+_BY_KEY = "key"
 
 _WITH_ACCOUNT = (
     "FROM sessions s WHERE COALESCE(NULLIF(s.runtime, ''), s.wanted_runtime) = ? "
     # One begun before accounts were kept works with the user's own sign-in.
     "AND (s.account = ? OR (? = 'own' AND s.account = '' AND COALESCE(s.runtime, '') != '')) "
 )
+_NOT_OUTSIDE = " AND s.kind != 'outside'"
 
 
-def _using(conn: sqlite3.Connection, runtime: str, account_id: str, most: int = -1) -> list[str]:
-    """The sessions that work with an account, the one last in use first (``most`` of them); those put away among them."""
+def _using(conn: sqlite3.Connection, runtime: str, account_id: str, most: int = -1, *, outside: bool = True) -> list[str]:
+    """The sessions that work with an account, the one last in use first (``most`` of them); those put away among them.
+
+    Without ``outside``, none that the user goes on with from another program.
+    """
     return [str(row["id"]) for row in conn.execute(
-        f"SELECT s.id {_WITH_ACCOUNT} AND s.status != 'cleared' ORDER BY s.last_active_at DESC, s.rowid DESC LIMIT ?",
+        f"SELECT s.id {_WITH_ACCOUNT} AND s.status != 'cleared'{'' if outside else _NOT_OUTSIDE} "
+        "ORDER BY s.last_active_at DESC, s.rowid DESC LIMIT ?",
         (runtime, account_id, account_id, most),
     )]
 
@@ -77,11 +83,14 @@ class FamiliarAccounts:
         *,
         rows: Callable[[Iterable[str]], Awaitable[Mapping[str, Mapping[str, Any]]]],
         instance: Callable[[str], Any],
+        let_go_of_outside: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._ledger = ledger
         self._drivers = drivers
         self._rows = rows
         self._instance = instance
+        # Ends what is up for an account to look at the sessions it has (``outside.py``).
+        self._let_go_of_outside = let_go_of_outside
         for book in self._books():
             book.bind(working=self._working, let_go=self._let_go)
 
@@ -108,7 +117,11 @@ class FamiliarAccounts:
 
     async def _let_go(self, runtime: str, account_id: str) -> bool:
         running = self._instance(runtime)
-        return running is None or await running.let_go_of(account_id)
+        if running is not None and not await running.let_go_of(account_id):
+            return False
+        if self._let_go_of_outside is not None:
+            await self._let_go_of_outside(runtime, account_id)
+        return True
 
     # -- what a page is told ----------------------------------------------
 
@@ -134,11 +147,20 @@ class FamiliarAccounts:
             return {"id": account_id, "name": ""}
         except AccountRefused as exc:
             return {"id": account_id, "name": "", **({"gone": True} if exc.code == "no_account" else {})}
-        return {"id": account_id, "name": account.shown_name}
+        # (One it is given a key for is not signed in to: a page says something else where it is refused.)
+        return {"id": account_id, "name": account.shown_name, **({"key": True} if account.login == _BY_KEY else {})}
 
-    async def view(self, runtime: str, account: Any) -> dict[str, Any]:
-        """An account as a page gets it, with the sessions that work with it (not those put away)."""
-        using = await self._ledger.run(lambda conn: _using(conn, runtime, account.id, _LOOKED_AT))
+    async def left(self, runtime: str, account_id: str) -> dict[str, Any] | None:
+        """``{"id", "name", "quota"}`` of an account, as its agent last told it; None where nothing is known of what is left of it."""
+        try:
+            account = await self.of(runtime).account(runtime, account_id)
+        except (LookupError, AccountRefused):
+            return None
+        return {"id": account.id, "name": account.shown_name, "quota": account.quota} if account.quota else None
+
+    async def view(self, runtime: str, account: Any, *, outside: bool = True) -> dict[str, Any]:
+        """An account as a page gets it, with the sessions that work with it (not those put away; without ``outside``, none of another program)."""
+        using = await self._ledger.run(lambda conn: _using(conn, runtime, account.id, _LOOKED_AT, outside=outside))
         rows = await self._rows(using) if using else {}
         used_by = [
             {"session_id": session_id, "name": row.get("name") or "", "state": row.get("state") or "asleep"}
@@ -147,12 +169,12 @@ class FamiliarAccounts:
         ]
         return self.of(runtime).to_json(account, used_by[:USED_BY_MAX])
 
-    async def listing(self, runtime: str) -> dict[str, Any]:
+    async def listing(self, runtime: str, *, outside: bool = True) -> dict[str, Any]:
         """``{"accounts", "default"}`` of a runtime, as they were last known; nothing is asked of its program."""
         book = self.of(runtime)
         accounts = await book.accounts(runtime)
         return {
-            "accounts": [await self.view(runtime, account) for account in accounts],
+            "accounts": [await self.view(runtime, account, outside=outside) for account in accounts],
             "default": await book.default(runtime),
         }
 
@@ -162,10 +184,11 @@ class FamiliarAccounts:
         await self._shown_changed(runtime, account_id)
         return account
 
-    async def remove(self, runtime: str, account_id: str) -> None:
-        """Remove an account; the rows of the sessions that work with it say so."""
-        await self.of(runtime).remove(runtime, account_id)
+    async def remove(self, runtime: str, account_id: str) -> Stayed:
+        """Remove an account; the rows of the sessions that work with it say so. Returns where what was put aside of its sessions is now."""
+        stayed = await self.of(runtime).remove(runtime, account_id)
         await self._shown_changed(runtime, account_id)
+        return stayed
 
     async def _shown_changed(self, runtime: str, account_id: str) -> None:
         using = await self._ledger.run(lambda conn: _using(conn, runtime, account_id))

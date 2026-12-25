@@ -43,8 +43,6 @@ from nekopower.runtime_drivers import EventSink, RuntimeAccounts, RuntimeCapabil
 
 # Where a session directory notes which session of the agent is its own; ``driver.NOTE_FILE``, read without importing it.
 NOTE_FILE = "acp-session.json"
-# A switch for development: set to 1, the kinds that were never tried on a real computer are registered too.
-UNVERIFIED_VARIABLE = "NEKO_ACP_UNVERIFIED_KINDS"
 NOT_INSTALLED_BY_THIS_BUILD = "installing it is left to the user in this build: see its maker's instructions"
 
 
@@ -76,6 +74,8 @@ def capabilities_of(kind: Kind) -> RuntimeCapabilities:
         usage=kind.usage,
         asks_before=kind.shown_asks_before,
         model_route="own",
+        # On this system: what it asks about before it does it can hang on that.
+        tried=kind.verified_here,
     )
 
 
@@ -101,6 +101,7 @@ class AcpKindDriver:
         environment: Mapping[str, str] | None = None,
         factory: Callable[[EventSink, Any, "AcpKindDriver"], Any] | None = None,
         accounts: RuntimeAccounts | None = None,
+        state_dir: Path | Callable[[], Path] | None = None,
     ) -> None:
         from nekopower.acp.catalog import Finder
 
@@ -114,6 +115,8 @@ class AcpKindDriver:
         self._factory = factory
         # The accounts registered for it, in the book of every kind; None: the user's own sign-in only.
         self.accounts = accounts
+        # Where a file a kind is started with is kept.
+        self._state_dir = state_dir
 
     # -- what the host asks of a registered runtime ------------------------
 
@@ -134,9 +137,28 @@ class AcpKindDriver:
         found = self.finder.found(again=True)
         return AcpLaunch(
             argv=(*found.command, *self.kind.args, *self.kind.cautious.args),
-            env={**found.env, **self.kind.cautious.env},
+            env={**found.env, **self.kind.cautious.env, **self._settings()},
             version=found.version,
+            # What says that it runs inside of Antigravity: it would use the sessions of the desktop app then.
+            unset=tuple(name for name in os.environ if name.upper().startswith("ANTIGRAVITY_"))
+            if self.kind.id == "antigravity" else (),
+            through=self._through(),
         )
+
+    def _through(self) -> Callable[[Any], None] | None:
+        """What has a kind speak ACP that does not by itself."""
+        if self.kind.id != "zcode":
+            return None
+        from nekopower.acp.zcode_bridge import translated
+
+        return translated
+
+    def _settings(self) -> dict[str, str]:
+        """What a kind is started with that takes a file of the host's. Blocking."""
+        if self.kind.id != "qwen-code" or self._state_dir is None:
+            return {}
+        source = self._state_dir
+        return qwen_settings(Path(source() if callable(source) else source))
 
     def installed(self) -> bool:
         return self.finder.look()[0] is not None
@@ -238,27 +260,43 @@ class AcpKindDriver:
         raise AcpUnavailable(NOT_INSTALLED_BY_THIS_BUILD)
 
 
-def unverified_kinds_registered() -> bool:
-    """Whether the kinds no one tried on a real computer yet are registered too (``NEKO_ACP_UNVERIFIED_KINDS``)."""
-    return os.environ.get(UNVERIFIED_VARIABLE, "").strip().lower() in ("1", "true", "yes")
+# What Qwen Code is started with by default: a folder is trusted only once it was chosen, and none ever was
+# (``qwen_settings``). Its lowest layer of settings: the user's own are over it.
+_QWEN_DEFAULTS = {"security": {"folderTrust": {"enabled": True}}}
+
+
+def qwen_settings(directory: Path) -> dict[str, str]:
+    """Return the variables Qwen Code is started with so that it does not read the settings of the folder it works in. Blocking.
+
+    Those can name a command that is run as a session is opened
+    (``tools.discoveryCommand``), and it trusts every folder unless it is
+    told otherwise: there is no argument for it, so it is given a file.
+    """
+    from utils.file_utils import atomic_write_json
+
+    directory.mkdir(parents=True, exist_ok=True)
+    defaults = directory / "qwen-defaults.json"
+    atomic_write_json(defaults, _QWEN_DEFAULTS)
+    return {
+        "QWEN_CODE_SYSTEM_DEFAULTS_PATH": str(defaults),
+        # Not there, and never written.
+        "QWEN_CODE_TRUSTED_FOLDERS_PATH": str(directory / "qwen-trusted-folders.json"),
+    }
 
 
 def catalog_drivers(*, accounts_root: Path | Callable[[], Path] | None = None) -> tuple[AcpKindDriver, ...]:
-    """Return a driver for every kind of the catalog that was tried on a real computer of this system, in its order.
+    """Return a driver for every kind of the catalog, in its order.
 
-    One that was not (``Kind.verified_here``) is not registered: no page
-    lists it, no work goes to it, and it cannot be made the default. For
-    trying one out, ``NEKO_ACP_UNVERIFIED_KINDS=1`` registers them all. What
-    a kind can do is known by its name either way (``shipped_capabilities``),
-    for a session on record that ran in it. None is looked for or started.
+    One that was never tried on a computer of this system
+    (``Kind.verified_here``) as well (owner, 2026-12-24): a page says so of it,
+    and the user tells of what goes wrong. None is looked for or started.
 
     With ``accounts_root`` they share one book of the accounts registered for
     them, kept there (``account_book.py``); nothing is read or made before it is asked for.
     """
     from nekopower.acp.catalog import CATALOG
 
-    every = unverified_kinds_registered()
-    drivers = {kind.id: AcpKindDriver(kind) for kind in CATALOG if kind.verified_here or every}
+    drivers = {kind.id: AcpKindDriver(kind, state_dir=accounts_root) for kind in CATALOG}
     if accounts_root is not None:
         from nekopower.acp.account_book import AccountBook
 

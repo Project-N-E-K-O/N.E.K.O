@@ -1,17 +1,22 @@
 <template>
   <div class="stream">
     <div ref="scroller" class="stream__scroll" :class="{ 'is-behind': behind }" tabindex="-1" data-testid="talk" @scroll.passive="onScroll" @wheel.passive="leave" @keydown="leave">
-      <div ref="inner" class="stream__inner" :class="{ 'is-drawn': drawn }">
+      <!-- What the user said themselves, and that nothing can be read, wait for nothing. -->
+      <div ref="inner" class="stream__inner" :class="{ 'is-drawn': drawn || unreadable || waiting.length }">
         <div class="stream__col" :style="{ height: `${total}px` }">
           <div class="stream__turns" :style="{ transform: `translateY(${offset}px)` }">
             <div v-for="item in items" :key="String(item.key)" :ref="measure" :data-index="item.index">
               <TurnBlock
-                :hold="turns[item.index]!" :row="row" :latest="turns[item.index] === latest" :fresh="isFresh(turns[item.index]!.id)"
-                @again="journal.ensure(turns[item.index]!.id)"
+                :hold="turns[item.index]!" :row="row" :latest="turns[item.index] === latest" :fresh="isFresh(turns[item.index]!.id)" :queued="isWaiting(turns[item.index]!)" :taking="taking" :since="since"
+                @again="journal.ensure(turns[item.index]!.id)" @back="emit('waiting', $event)"
               />
             </div>
           </div>
         </div>
+        <p v-if="unreadable" class="stream__empty stream__empty--bad" role="status">
+          {{ describe(journal.failed.value) }}
+          <button type="button" class="textlink" @click="journal.load()">{{ t('turn.readAgain') }}</button>
+        </p>
         <!-- What was said and is not among the entries yet. -->
         <div v-if="waiting.length" class="stream__sent">
           <BriefBubble v-for="item in waiting" :key="item.id" :from="t('turn.you')" time="" :text="item.text" :state="item.state === 'failed' ? 'failed' : null" fresh>
@@ -20,15 +25,18 @@
               <button type="button" class="textlink" @click="emit('back', item.id)">{{ t('composer.takeBack') }}</button>
               <button type="button" class="textlink" @click="store.forget(item.id)">{{ t('composer.letGo') }}</button>
             </span>
+            <!-- Nothing is heard of it: the user need not wait for that. -->
+            <WaitLine v-else-if="item.state === 'going' && item.how === 'start' && now - item.at > WAITED" :word="t('composer.going')" back data-testid="sent-going" @back="emit('back', item.id)" />
           </BriefBubble>
         </div>
-        <p v-if="ready && !turns.length && !waiting.length" class="stream__empty">{{ t('turn.nothingYet', { name: row.name }) }}</p>
+        <!-- It was sent to work, and nothing came of that yet: no turn of it has begun that could say so. -->
+        <div v-if="still" class="stream__still">
+          <SpeakerLine :row="row" :at="since!" live />
+          <StillLine :still="still" />
+        </div>
+        <p v-else-if="ready && !turns.length && !waiting.length" class="stream__empty">{{ row.preset ? t('turn.nothingYet', { name: row.name }) : t('outside.talk.empty') }}</p>
       </div>
     </div>
-    <p v-if="journal.failed.value && !ready" class="stream__empty stream__empty--bad" role="status">
-      {{ describe(journal.failed.value) }}
-      <button type="button" class="textlink" @click="journal.load()">{{ t('turn.readAgain') }}</button>
-    </p>
     <Transition name="latest">
       <button v-if="behind" type="button" class="nk-btn nk-btn--secondary nk-btn--sm stream__latest" data-testid="to-latest" @click="toLatest">
         <NekoIcon :icon="iconArrowDown" class="stream__down" /><span>{{ t('turn.toLatest') }}</span>
@@ -41,40 +49,74 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import { iconArrowDown } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
-import { describeConsoleError } from '@/components/power/powerFormat'
 import BriefBubble from './BriefBubble.vue'
+import SpeakerLine from './SpeakerLine.vue'
+import StillLine from './StillLine.vue'
 import TurnBlock from './TurnBlock.vue'
-import { isBetween } from '../journal/journal'
-import type { Journal } from '../journal/journal'
-import type { SessionRow } from '../journal/types'
+import WaitLine from './WaitLine.vue'
+import { isBetween, isQueued } from '../journal/journal'
+import type { Journal, TurnHold } from '../journal/journal'
+import { stillOf } from '../journal/still'
+import type { Still } from '../journal/still'
+import type { BriefEntry, SessionRow } from '../journal/types'
+import { useRefusals } from '../refusals'
 import { useAgencyStore } from '../store'
 import { provideChosen } from '../useChosen'
+import { useNow } from '../useNow'
 import { useWords } from '../words'
+import { motionSuppressed } from '@/motion/runtime'
 
 /**
  * The conversation. Only the turns near the screen are drawn. At the end it goes along with what
  * is written; scrolled up it stays where it is, and what is read in above does not move it.
  */
-const props = defineProps<{ journal: Journal; row: SessionRow }>()
-/** What could not be sent is wanted back in the input. */
-const emit = defineEmits<{ back: [id: number] }>()
+const props = defineProps<{ journal: Journal; row: SessionRow; taking?: boolean }>()
+/** What could not be sent is wanted back in the input; or what waits for its turn. */
+const emit = defineEmits<{ back: [id: number]; waiting: [entry: BriefEntry] }>()
 const { t } = useWords()
-const { t: tt, te } = useI18n()
 const store = useAgencyStore()
-provideChosen()
-const describe = (failure: unknown) => describeConsoleError(failure, tt, te)
+const chosen = provideChosen()
+const describe = useRefusals()
+const now = useNow()
+/** How long, in seconds, something said may be on its way before that is worth a word. */
+const WAITED = 2.5
 
 const scroller = ref<HTMLElement | null>(null)
 const inner = ref<HTMLElement | null>(null)
-const turns = computed(() => props.journal.turns.value)
+const turns = computed(() => props.journal.turns.value.filter((turn) => !isBetween(turn.id) || !turn.entries.value.every(isQueued)))
+/** What stands there is said to a commission that is still in the queue. Being started, it is that no more, though no turn of it has begun. */
+function isWaiting({ id, entries }: TurnHold) {
+  const commission = isBetween(id) ? entries.value[0]?.commission : null
+  const held = props.row.commission
+  return Boolean(commission) && props.journal.queued.value.has(commission!) && (held?.id !== commission || held?.status === 'queued')
+}
 const ready = computed(() => props.journal.ready.value)
+const unreadable = computed(() => Boolean(props.journal.failed.value) && !ready.value)
 /** The last turn: a line may stand after it that belongs to none. */
 const latest = computed(() => turns.value.filter((turn) => !isBetween(turn.id)).pop())
-const waiting = computed(() => store.sent.filter((item) => item.session === props.journal.session))
+const waiting = computed(() => store.sent.filter((item) => item.session === props.journal.session && item.state !== 'back'))
+
+// -- how long nothing is heard --------------------------------------------------------------------
+/** How long, in seconds, is listened first: of a reply that is being written, the page that was just opened has not heard a word. */
+const LISTENED = 10
+/** From when on every word that is said comes in. Null: not now. */
+const listening = ref<number | null>(null)
+watch(() => ready.value && store.live, (is) => { listening.value = is ? Date.now() / 1000 : null }, { immediate: true })
+/** Since when it is at work, or went on with what the user answered; null where it is not, or was not listened to for long enough to say anything of that. */
+const since = computed(() => (props.row.state === 'working' && props.row.commission?.status === 'working'
+  && listening.value !== null && now.value - listening.value >= LISTENED ? props.row.last_active_at : null))
+/** While no turn is under way: one that is says it itself. The same as long as it says the same, or all would be drawn anew every second. */
+const still = computed<Still | null>((was) => {
+  const before = latest.value?.view.value
+  if (since.value === null || (before && before.end === null)) return null
+  // What was noted meanwhile belongs to no turn: something was heard all the same.
+  const noted = turns.value.filter((turn) => isBetween(turn.id)).flatMap((turn) => turn.entries.value)
+  const is = stillOf(noted, { since: Math.max(since.value, before?.endedAt ?? 0), now: now.value })
+  return is && was?.minutes === is.minutes ? was : is
+})
 
 // Those there when the conversation was opened did not just come in.
 let known = new Set<string>()
@@ -201,11 +243,13 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', look)
 })
 // Shown once it stands at its end: not at the top first and jumping down.
-watch(ready, async (now) => {
-  if (!now) return
+// Read before it is mounted, as it is where the page before fades out first, it waits for that.
+watch([ready, scroller], async ([now, there]) => {
+  if (!now || !there || drawn.value) return
   await nextTick()
   stick()
   if (!scroller.value) return
+  cancelAnimationFrame(frame)
   frame = requestAnimationFrame(() => { stick(); drawn.value = true; look() })
 }, { immediate: true })
 watch(() => waiting.value.length, (now, before) => {
@@ -233,7 +277,37 @@ watch([() => latest.value?.id ?? '', () => {
   const last = view?.pieces.filter((piece) => piece.kind === 'reply').pop()
   return view?.end && last?.kind === 'reply' ? last.text : ''
 }], ([of, text]) => { if (drawn.value && (text || of !== aloud.value.of)) aloud.value = { of, text } })
-defineExpose({ toLatest })
+/** For how long a place that was gone to is kept in sight while what is around it is still being drawn. */
+const FINDING_MS = 500
+/** To something that was done, wherever it is: its turn is drawn, the process it is in opens, and it stands a third of the way down. */
+async function show({ turn, entry }: { turn: string; entry: string }) {
+  const index = turns.value.findIndex((each) => each.id === turn)
+  if (index < 0) return
+  follow.value = false
+  await props.journal.ensure(turn)
+  const within = turns.value[index]?.view.value.pieces.find((piece) => piece.kind === 'process' && piece.steps.some((step) => step.id === entry))
+  if (within) for (const id of [within.id, `${within.id}:all`]) chosen.set(id, true)
+  virtual.value.scrollToIndex(index, { align: 'start' })
+  const until = performance.now() + FINDING_MS
+  let found: HTMLElement | null = null
+  let going = true
+  const mine = () => { going = false }
+  const el = scroller.value
+  el?.addEventListener('wheel', mine, { passive: true, once: true })
+  while (going && el && performance.now() < until) {
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    const here = el.querySelector<HTMLElement>(`[data-entry="${CSS.escape(entry)}"]`)
+    if (!here) continue
+    if (!found) {
+      if (!motionSuppressed()) here.animate([{ backgroundColor: 'var(--nk-primary-soft)' }, { backgroundColor: 'var(--nk-primary-soft)', offset: .6 }, { backgroundColor: 'transparent' }], 1800)
+      here.querySelector<HTMLElement>('.step__line')?.focus({ preventScroll: true })
+    }
+    found = here
+    el.scrollTop += here.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientHeight / 3
+  }
+  el?.removeEventListener('wheel', mine)
+}
+defineExpose({ toLatest, show })
 </script>
 
 <style scoped>
@@ -251,12 +325,14 @@ defineExpose({ toLatest })
 .stream__inner { opacity: 0; padding: 20px 0 10px; }
 .stream__inner.is-drawn { opacity: 1; transition: opacity calc(var(--nk-t-base) * .5) ease-out; }
 .stream__col, .stream__sent, .stream__empty { width: min(720px, 100% - 48px); margin-inline: auto; }
+.stream__still { display: grid; row-gap: 8px; width: min(720px, 100% - 48px); margin-inline: auto; padding-bottom: 26px; }
+.stream__still > .still { margin-inline-start: 44px; }
 .stream__col { position: relative; }
 .stream__turns { position: absolute; inset: 0 0 auto; }
 .stream__sent { display: grid; row-gap: 12px; padding-bottom: 20px; }
 .stream__lost { display: flex; gap: 12px; color: var(--nk-danger); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .stream__empty { padding: 24vh 0 0; text-align: center; color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
-.stream__empty--bad { position: absolute; inset: 0 0 auto; }
+.stream__empty--bad { padding-bottom: 24px; }
 .stream__latest { position: absolute; right: max(24px, calc((100% - 720px) / 2)); bottom: 10px; z-index: 2; background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-1); }
 .stream__down { width: 14px; height: 14px; stroke-width: 2; }
 .stream__aloud { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

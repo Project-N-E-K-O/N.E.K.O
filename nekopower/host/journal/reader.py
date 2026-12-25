@@ -40,6 +40,8 @@ from typing import Any
 
 from nekopower.host.journal.entries import Child, Facts, Normalized, Row, normalize
 from nekopower.host.journal.fulltext import FIELDS, FullTexts
+from nekopower.host.outside_records import key_of
+from nekopower.outside.follow import AT, UNTIMED
 
 # How many commissions' entries are kept made.
 _KEPT = 400
@@ -90,7 +92,12 @@ def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
         "FROM commissions c WHERE c.session_id = ? ORDER BY c.created_at, c.rowid",
         (session_id,),
     ).fetchall()
-    return [
+    theirs = conn.execute(
+        "SELECT COALESCE(MAX(rowid), 0) FROM events WHERE commission_id = ?", (key_of(session_id),)
+    ).fetchone()[0]
+    # What was said in it before it was gone on with here, and in its own program since: as of one more commission.
+    outside = [_Mark(Facts(id=key_of(session_id), source="outside", dispatch_text="", status="done"), 0.0, int(theirs), 0)]
+    return (outside if theirs else []) + [
         _Mark(
             Facts(
                 id=str(row["id"]),
@@ -108,6 +115,13 @@ def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
     ]
 
 
+def _later(turn: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether a turn ended after another; by the order of their rows where it is not known of both when they did."""
+    if turn["ended_at"] and other["ended_at"]:
+        return (turn["ended_at"], turn["rev"]) > (other["ended_at"], other["rev"])
+    return turn["rev"] > other["rev"]
+
+
 def _last_row(conn: sqlite3.Connection) -> int:
     return int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])
 
@@ -122,8 +136,11 @@ def _rows(conn: sqlite3.Connection, commission_ids: list[str], upto: int) -> dic
             "AND rowid <= ? ORDER BY rowid",
             (*some, upto),
         ):
+            payload = _parsed(row["payload"])
+            # Of a session of another program: when it was said there, not when it was read here; 0 where that is not told.
+            at = payload.get(AT, 0.0 if payload.get(UNTIMED) else row["ts"])
             found[str(row["commission_id"])].append(
-                Row(int(row["rowid"]), int(row["seq"]), float(row["ts"]), str(row["type"]), _parsed(row["payload"]))
+                Row(int(row["rowid"]), int(row["seq"]), float(at), str(row["type"]), payload)
             )
     return found
 
@@ -200,10 +217,14 @@ class Journal:
 
     async def _commissions(self, session_id: str) -> tuple[list[_Mark], dict[str, Normalized], list[dict[str, Any]]]:
         """The commissions of a session with what each comes to, and the entries of the session itself."""
+        return (await self._as_of(session_id))[:3]
+
+    async def _as_of(self, session_id: str) -> tuple[list[_Mark], dict[str, Normalized], list[dict[str, Any]], int]:
+        """``_commissions``, and the last row there was when they were read."""
         marks, between, upto = await self._ledger.run(
             lambda conn: (_marks(conn, session_id), _between(conn, session_id), _last_row(conn))
         )
-        return marks, await self._ensure(marks, upto), between
+        return marks, await self._ensure(marks, upto), between, upto
 
     async def _ensure(self, marks: list[_Mark], upto: int) -> dict[str, Normalized]:
         """What each of these commissions comes to: as kept, or read and made anew where something newer is on record.
@@ -279,13 +300,17 @@ class Journal:
     # -- what a page reads -------------------------------------------------
 
     async def outline(self, session_id: str) -> dict[str, Any]:
-        """Return ``{"turns", "between"}``: an outline of every turn, and whatever belongs to no turn, whole."""
-        marks, made, between = await self._commissions(session_id)
+        """Return ``{"turns", "between", "cursor"}``: an outline of every turn, and whatever belongs to no turn, whole.
+
+        ``cursor`` is the last row there was then: what a page has that is no
+        newer and is not in it is not of this session any more.
+        """
+        marks, made, between, upto = await self._as_of(session_id)
         turns = sorted((outline for mark in marks for outline in made[mark.facts.id].outlines), key=lambda each: each["first"])
         loose = [entry for mark in marks for entry in made[mark.facts.id].entries if entry["turn"] is None]
         loose.extend(between)
         loose.sort(key=_order)
-        return {"turns": turns, "between": loose}
+        return {"turns": turns, "between": loose, "cursor": upto}
 
     async def page(self, session_id: str, *, before: int | None, limit: int) -> dict[str, Any]:
         """Return ``{"entries", "before"}``: the latest ``limit`` entries that begin before ``before``, the first first.
@@ -401,7 +426,7 @@ class Journal:
             for turn in (entry for entry in made.entries if entry["type"] == "turn" and entry["end"] is not None):
                 if turn["end"] in ("done", "failed", "blocked") and turn["rev"] > read_cursor:
                     unread = True
-                if latest is None or (turn["ended_at"] or 0, turn["rev"]) > (latest["ended_at"] or 0, latest["rev"]):
+                if latest is None or _later(turn, latest):
                     latest = turn
             reply = next((entry for entry in reversed(made.entries) if entry["type"] == "reply" and entry["text"].strip()), None)
             if reply is not None and reply["rev"] > said_at:

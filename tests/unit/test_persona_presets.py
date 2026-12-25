@@ -387,8 +387,8 @@ def test_selectable_persona_cards_are_complete_in_every_locale(locale):
     [
         ("zh-CN", ("自然对话", "温柔陪伴", "沙雕网友", "知心姐姐", "元气猫娘", "病弱妹妹", "傲娇小猫", "毒舌学妹", "优雅执事")),
         ("zh-TW", ("自然對話", "溫柔陪伴", "沙雕網友", "知心姐姐", "元氣貓娘", "病弱妹妹", "傲嬌小貓", "毒舌學妹", "優雅執事")),
-        ("en", ("Natural Chat", "Gentle Companion", "Chaotic Online Friend", "Understanding Older Sister", "Genki Catgirl", "Frail Little Sister", "Tsundere Cat", "Sharp-Tongued Junior", "Elegant Butler")),
-        ("ja", ("自然な会話", "優しい寄り添い", "カオスなネット友達", "心優しいお姉さん", "元気な猫娘", "病弱な妹", "ツンデレ子猫", "毒舌な後輩", "優雅な執事")),
+        ("en", ("Natural Chat", "Gentle Companion", "Chaotic Online Friend", "Understanding Older Sister", "Genki Neko", "Frail Little Sister", "Tsundere Cat", "Sharp-Tongued Junior", "Elegant Butler")),
+        ("ja", ("自然な会話", "優しい寄り添い", "カオスなネット友達", "心優しいお姉さん", "元気なネコ", "病弱な妹", "ツンデレ子猫", "毒舌な後輩", "優雅な執事")),
         ("ko", ("자연스러운 대화", "다정한 동반자", "혼돈의 온라인 친구", "마음을 읽는 언니", "발랄한 캣걸", "병약한 여동생", "츤데레 고양이", "독설 후배", "우아한 집사")),
         ("ru", ("Естественное общение", "Нежное сопровождение", "Хаотичная подруга из сети", "Понимающая старшая сестра", "Энергичная неко", "Болезненная младшая сестра", "Цундэрэ-кошка", "Острая на язык младшекурсница", "Элегантная дворецкая")),
         ("es", ("Charla natural", "Compañía cálida", "Amiga caótica de internet", "Hermana mayor comprensiva", "Neko enérgica", "Hermana menor delicada", "Gata tsundere", "Compañera menor mordaz", "Mayordoma elegante")),

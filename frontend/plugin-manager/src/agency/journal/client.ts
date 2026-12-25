@@ -15,7 +15,10 @@ import type {
 const quiet: ErrorDisplayRequestConfig = { suppressErrorMessage: true }
 const get = <T>(url: string, params?: Record<string, string | number | boolean>) =>
   request.get<T, T>(url, { ...quiet, params }) as Promise<T>
-const post = <T>(url: string, data: unknown) => request.request<T, T>({ ...quiet, method: 'post', url, data }) as Promise<T>
+const post = <T>(url: string, data: unknown, timeout?: number) =>
+  request.request<T, T>({ ...quiet, method: 'post', url, data, ...(timeout ? { timeout } : {}) }) as Promise<T>
+/** In a session of another program, what was said there meanwhile is read first; given up on sooner, it would be done all the same, and said again be done twice. */
+const PATIENCE = 160_000
 const of = (session: string) => `/console/sessions/${encodeURIComponent(session)}`
 
 export const getSessions = (params: { archived?: boolean; before?: number } = {}) => get<SessionList>('/console/sessions', params)
@@ -26,9 +29,9 @@ export const getChanges = (session: string, since: number, limit = 200) => get<J
 export const getWhole = (session: string, ref: FullRef, offset = 0) =>
   get<JournalText>(`${of(session)}/journal/content`, { commission: ref.commission, seq: ref.seq, field: ref.field, offset })
 export const markRead = (session: string, cursor: number) => post<{ success: boolean }>(`${of(session)}/read`, { cursor })
-/** Give a familiar that has nothing in hand something to do. */
+/** Give a familiar that has nothing in hand something to do. `run`: which run of it that begins. */
 export const startCommission = (session: string, text: string) =>
-  post<{ commission_id: string }>(`${of(session)}/commissions`, { text })
+  post<{ commission_id: string; run?: number | null }>(`${of(session)}/commissions`, { text }, PATIENCE)
 /** Have what is stuck on a kind that cannot be started done by a familiar of the house. */
 export const useBuiltin = (commission: string) =>
   post<{ success: boolean }>(`/console/commissions/${encodeURIComponent(commission)}/use-builtin`, {})
@@ -41,7 +44,7 @@ export type StreamHandlers = { [K in keyof StreamEvents]: (event: StreamEvents[K
 }
 const RETRY_MS = 1500
 const RETRY_MOST_MS = 30_000
-const EVENTS = ['sessions', 'item', 'delta', 'ask', 'gap'] as const
+const EVENTS = ['sessions', 'item', 'delta', 'ask', 'outside', 'removed', 'gap'] as const
 
 /** A connection, and the number of the last thing heard on it: the next one is asked to go on from there. */
 export interface Line { close: () => void; last: () => string }
@@ -49,8 +52,9 @@ export interface Line { close: () => void; last: () => string }
 /**
  * Listen: to the sessions, and to what happens in `session` when one is shown; after `after`, where
  * something was heard before. What comes twice that way replaces itself: every entry keeps its id.
+ * `visible`: the window is on the screen, and what is shown is before the user's eyes.
  */
-export function openStream(session: string | null, handlers: StreamHandlers, after = ''): Line {
+export function openStream(session: string | null, handlers: StreamHandlers, after = '', visible = false): Line {
   if (typeof EventSource !== 'function') {
     handlers.lost()
     return { close: () => {}, last: () => after }
@@ -60,6 +64,7 @@ export function openStream(session: string | null, handlers: StreamHandlers, aft
   const query = () => {
     const asked = new URLSearchParams()
     if (session) asked.set('session', session)
+    if (visible) asked.set('visible', 'true')
     if (last) asked.set('after', last)
     const text = asked.toString()
     return text && `?${text}`

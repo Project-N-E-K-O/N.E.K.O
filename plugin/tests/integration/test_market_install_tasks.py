@@ -29,6 +29,8 @@ from plugin.server.infrastructure.host_state_store import HostStateStore
 from plugin.server.infrastructure.package_sources import DownloadPreferences
 from plugin.server.routes import market_bridge as bridge
 
+from tests.support.loop_waits import WaitBudget
+
 pytestmark = pytest.mark.plugin_integration
 
 _PUBLISHED = "2026-04-15T10:30:00.000000Z"
@@ -262,10 +264,10 @@ async def test_preview_decision_uses_the_downloaded_archive_and_original_task(in
     market.replace.side_effect = replace
     task_id = await market.enqueue(mode="upgrade", expected_current_version="1.0.0")
     path = f"/market/tasks/{task_id}"
-    async with asyncio.timeout(5):
-        while (state := await market.status(task_id))["status"] != "awaiting_confirmation":
-            assert state["completed_at"] is None, state
-            await asyncio.sleep(0.01)
+    budget = WaitBudget(5)
+    while (state := await market.status(task_id))["status"] != "awaiting_confirmation":
+        assert state["completed_at"] is None and not budget.spent(), state
+        await asyncio.sleep(0.01)
     preview = state["upgrade_preview"]
     assert (preview["current_version"], preview["target_version"]) == ("1.0.0", "2.0.0")
     assert market.package.is_file()

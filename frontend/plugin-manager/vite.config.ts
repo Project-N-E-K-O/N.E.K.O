@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 
@@ -21,6 +22,8 @@ const NEKO_UI_JS_PATH = fileURLToPath(new URL('../../static/neko-ui.js', import.
 const NEKO_UI_ASSETS_DIR = fileURLToPath(new URL('../../static/assets/ui', import.meta.url))
 // 事务所头像用的小猫图（首页任务小窗那一套）
 const NEKO_HUD_FAMILIARS_DIR = fileURLToPath(new URL('../../static/assets/familiars/hud', import.meta.url))
+// 同一只朴素的小猫，大三倍：选种类的舞台和种类页用
+const NEKO_STAGE_FAMILIARS_DIR = fileURLToPath(new URL('../../static/assets/familiars/stage', import.meta.url))
 const VIRTUAL_NEKO_UI_ID = 'virtual:neko-ui-core.css'
 const RESOLVED_VIRTUAL_NEKO_UI_ID = `\0${VIRTUAL_NEKO_UI_ID}`
 const VIRTUAL_NEKO_BLACKGOLD_ID = 'virtual:neko-ui-blackgold.css'
@@ -275,7 +278,12 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url)),
       '@neko-ui-assets': NEKO_UI_ASSETS_DIR,
       '@neko-hud-familiars': NEKO_HUD_FAMILIARS_DIR,
+      '@neko-stage-familiars': NEKO_STAGE_FAMILIARS_DIR,
     },
+  },
+  test: {
+    // 每个测试文件跑完，取消它留下的定时器
+    setupFiles: ['./src/test/leftoverTimers.ts'],
   },
   build: {
     rolldownOptions: {
@@ -289,6 +297,9 @@ export default defineConfig({
             // Keep the router's dependency closure stable as optional dialogs
             // change shared chunks, so it stays outside the bootstrap budget.
             { name: 'vue-router', test: /[\\/]node_modules[\\/]vue-router[\\/]/ },
+            // The same for the look of the buttons: nearly every page has one, and which of the first
+            // two stylesheets it lands in would change with who else shares it.
+            { name: 'el-button', test: /[\\/]element-plus[\\/](?:theme-chalk[\\/](?:src[\\/])?el-button\.css|es[\\/]components[\\/]button[\\/]style)/ },
           ],
         },
       },
@@ -305,6 +316,7 @@ export default defineConfig({
         fileURLToPath(new URL('../../static/css', import.meta.url)),
         fileURLToPath(new URL('../../static/assets/ui', import.meta.url)),
         NEKO_HUD_FAMILIARS_DIR,
+        NEKO_STAGE_FAMILIARS_DIR,
       ],
     },
     proxy: {

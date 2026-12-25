@@ -53,7 +53,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -66,6 +66,8 @@ from nekopower.acp.accounts import (
 from nekopower.acp.catalog import KINDS, Found, Kind
 from nekopower.acp.errors import AcpUnavailable
 from nekopower.acp.standing import STATE_NEEDS_LOGIN, STATE_OK, STATE_UNKNOWN, Identity, Standing
+from nekopower.outside import sharing
+from nekopower.runtime_drivers import Stayed
 from utils.asyncio_executor import to_thread_through_cancellation
 
 logger = logging.getLogger(__name__)
@@ -98,6 +100,8 @@ _REGISTERED_ID = re.compile(r"acc_[0-9a-f]{8}")
 _GONE = ".gone"
 # And while its account is being removed: put back or given over to be removed, by what becomes of the record.
 _LEAVING = ".leaving"
+# Where what was put aside of its sessions goes then (``sharing.py``), beside the directories of the others. Nobody removes that.
+STAYED = "before-sharing"
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,24 +284,56 @@ def _settle_leaving(root: Path, registered: Collection[str]) -> None:
             logger.warning("an account's directory was left half removed (%s)", type(exc).__name__)
 
 
+def _carry_off(directory: Path) -> Stayed:
+    """Move what was put aside of an account's sessions out of its directory, which must stay where not all of it went. Blocking.
+
+    Where it cannot even be looked for, there may be some.
+    """
+    account = _REGISTERED_ID.match(directory.name)
+    place = directory.parent / STAYED / (account.group() if account else directory.name)
+    try:
+        moved, left = sharing.carry_off(directory, place)
+    except OSError as exc:
+        logger.warning("what was put aside of a removed account's sessions could not be looked for yet (%s)", type(exc).__name__)
+        return Stayed((str(place),), later=True)
+    if moved:
+        logger.info("what was put aside of a removed account's sessions stays: %s", ", ".join(map(str, moved)))
+    return Stayed((str(place),), later=True) if left else Stayed(tuple(map(str, moved)))
+
+
 def _remove_set_aside(root: Path) -> None:
-    """Remove every directory that was set aside; one that cannot be is tried again next time. Blocking.
+    """Remove every directory that was set aside; what of it cannot be is tried again next time. Blocking.
 
     What a link in it leads to stays: ``rmtree`` removes a link, a junction as well, and does not follow it.
+    So does what was put aside of its sessions, or nothing of it is removed.
+    One file that cannot be removed keeps none of the others: the user's sign-in is among them.
     """
+    left: list[str] = []
+
     def clear_read_only(function: Callable[[str], Any], path: str, _info: Any) -> None:
-        os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
-        function(path)
+        try:
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+            function(path)
+        except FileNotFoundError:
+            # Gone already, which is what was wanted.
+            pass
+        except OSError as exc:
+            left.append(type(exc).__name__)
 
     try:
         found = [entry.path for entry in os.scandir(root) if entry.name.endswith(_GONE)]
     except OSError:
         return
     for path in found:
+        left.clear()
         try:
-            shutil.rmtree(path, onerror=clear_read_only)
+            if _carry_off(Path(path)).later:
+                continue
+            shutil.rmtree(sharing.fs_path(path), onerror=clear_read_only)
         except OSError as exc:
-            logger.info("what a removed account left cannot be removed yet (%s)", type(exc).__name__)
+            left.append(type(exc).__name__)
+        if left:
+            logger.warning("%d of what a removed account left cannot be removed yet (%s)", len(left), ", ".join(sorted(set(left))))
 
 
 def _user_environment() -> dict[str, str]:
@@ -565,7 +601,7 @@ class AccountBook:
         None where it is not installed, or has no sign-in.
         """
         ways = self._ways_of(runtime) if self.has_accounts(runtime) else None
-        if ways is None or not ways.sign_in:
+        if ways is None or not (ways.sign_in or ways.sign_in_then):
             return None
         try:
             program = await asyncio.to_thread(self._find, runtime)
@@ -622,7 +658,7 @@ class AccountBook:
         sign-in already and the user was not told what that means (``understood``).
         """
         ways = self._ways(runtime)
-        if ways.subscription != "many" or not ways.sign_in:
+        if ways.subscription != "many" or not (ways.sign_in or ways.sign_in_then):
             raise AccountRefused("account_subscription_unsupported")
         name = self._name(name)
         program = await self._program(runtime)
@@ -732,6 +768,23 @@ class AccountBook:
 
     def _change_of(self, runtime: str, account_id: str) -> asyncio.Lock:
         return self._changing.setdefault((runtime, account_id), asyncio.Lock())
+
+    @contextlib.asynccontextmanager
+    async def held(self, runtime: str, account_id: str) -> AsyncIterator[None]:
+        """Hold an account while something is done with what its directory has: nothing is up with it, and whatever is to be started waits (``environment``).
+
+        Raises ``AccountRefused``: ``account_in_use`` where something is at
+        work with it, ``account_busy`` while somebody signs in as it, or who
+        is signed in is being asked.
+        """
+        async with self._change_of(runtime, account_id):
+            if (runtime, account_id) in self._waiting or (runtime, account_id) in self._asking:
+                raise AccountRefused("account_busy")
+            if (await self.account(runtime, account_id)).state == STATE_SIGNING_IN:
+                # In a terminal of their own: there was no window for it here.
+                raise AccountRefused("account_busy")
+            await self._end_processes(runtime, account_id)
+            yield
 
     async def _end_processes(self, runtime: str, account_id: str) -> None:
         """End the processes that are up for an account; raises ``AccountRefused`` where something came to be at work in one."""
@@ -895,15 +948,19 @@ class AccountBook:
             return False
         return True
 
-    async def remove(self, runtime: str, account_id: str) -> None:
-        """Remove an account, its directory and its key. Nobody is signed out with its maker."""
+    async def remove(self, runtime: str, account_id: str) -> Stayed:
+        """Remove an account, its directory and its key. Nobody is signed out with its maker.
+
+        What was put aside as its sessions came to be shared is not removed
+        with it: returns where that is.
+        """
         self._ways(runtime)
         async with self._change_of(runtime, account_id):
             await self._free(runtime, account_id)
             await self._end_processes(runtime, account_id)
-            await self._take_away(runtime, account_id)
+            return await self._take_away(runtime, account_id)
 
-    async def _take_away(self, runtime: str, account_id: str) -> None:
+    async def _take_away(self, runtime: str, account_id: str) -> Stayed:
         """Take an account's directory, record and key away, or none of them: where the record stays, nothing need be written to undo it."""
         directory = self._root() / account_id
         # (Not among those that are to be removed yet: another account's removal clears these away.)
@@ -913,19 +970,26 @@ class AccountBook:
             with contextlib.suppress(FileNotFoundError):
                 os.rename(source, target)
 
-        def clear() -> None:
+        def clear() -> Stayed:
+            stayed, gone = Stayed(), None
             with contextlib.suppress(OSError):
-                _set_aside(leaving)
+                # (Here, where nobody else clears it away: whoever removed it is to be told.)
+                if leaving.exists():
+                    stayed = _carry_off(leaving)
+                gone = _set_aside(leaving)
             _remove_set_aside(leaving.parent)
+            rest = next((each for each in (gone, leaving) if each is not None and each.exists()), None)
+            return replace(stayed, undeleted=str(rest)) if rest is not None and not stayed.later else stayed
 
-        async def see_through() -> None:
+        async def see_through() -> Stayed:
             # The account is gone: what cannot be taken away now is as the host starts again (``_read_table``).
             try:
                 await self._put_key(account_id, None)
             except (OSError, AccountRefused) as exc:
                 logger.warning("the key of a removed account could not be taken away yet (%s)", type(exc).__name__)
             finally:
-                await asyncio.to_thread(clear)
+                stayed = await asyncio.to_thread(clear)
+            return stayed
 
         try:
             try:
@@ -940,7 +1004,7 @@ class AccountBook:
             else:
                 await see_through()
             raise
-        await see_through()
+        return await see_through()
 
     # -- working with one ----------------------------------------------------
 
@@ -956,6 +1020,10 @@ class AccountBook:
                 raise AccountRefused("account_needs_login")
         directory = await asyncio.to_thread(_make_directory, self._root(), account, ways)
         return environment_of(ways, environment, directory, key)
+
+    def points_at(self, runtime: str, account_id: str) -> dict[str, str]:
+        """Return the variables that say where a registered account's directory is, whatever state the account is in. Makes nothing, and looks at nothing."""
+        return variables_of(self._ways(runtime), self._root() / account_id)
 
     async def environment(self, runtime: str, account_id: str) -> dict[str, str]:
         """Return the environment a kind's process is started with to work as an account.

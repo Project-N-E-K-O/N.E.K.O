@@ -22,6 +22,7 @@ Method-only mixin: every instance attribute is initialized in
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 import os
 import uuid
@@ -43,7 +44,8 @@ from .types import (
     _STOPPABLE_CHILD_STATUSES,
     _Session,
     _carried_on,
-    _withdraw,
+    _not_sent,
+    _Redirect,
     _Handed,
     _Unsaid,
     _Found,
@@ -171,8 +173,46 @@ class SteeringMixin:
             return
         if session.question is not None and not session.question.done():
             session.question.cancel()
+        # What it did not take goes with it, whatever its run says as it stops.
+        session.to_tell, session.refused_to_tell = {}, []
         # Closing stops the run, kills its background jobs and frees the place.
         await self._close_session(session)
+
+    async def take_back(self, commission_id: str, seq: int) -> bool:
+        """Take back what the user said (the row ``seq``) to a commission that waits for its turn. Returns whether it was.
+
+        Only while it is still among what goes along with the work once that
+        is given (``tell``): from the moment it is started, its task agent
+        may have it, and nothing is taken back.
+        """
+        rows = [
+            row for row in await self._ledger.events(commission_id, after=seq - 1)
+            if row.type == "told" and row.payload.get("human") is not False
+        ]
+        if not rows or rows[0].seq != seq:
+            return False
+        text = str(rows[0].payload.get("text") or "")
+        # From here to where it is taken out nothing is awaited: a start takes all of them in one go.
+        waits = self._notes.get(commission_id, []) if commission_id in self._queue else []
+        # (What is not the user's own is a kind of its own.)
+        same = [at for at, note in enumerate(waits) if type(note) is str and note == text]
+        # Said more than once in the same words, it is the one that as many of them come after as on record.
+        later = sum(str(row.payload.get("text") or "") == text for row in rows[1:])
+        if later >= len(same):
+            # Those that wait were all said after it: it went to an earlier run of it.
+            return False
+        at = same[len(same) - 1 - later]
+        note = waits.pop(at)
+        writing = asyncio.ensure_future(self._ledger.take_back_said(commission_id, seq))
+
+        def look(written: asyncio.Future[bool]) -> None:
+            if written.cancelled() or written.exception() is not None or not written.result():
+                # On record as said still (that could not be written, or another page was first): it is said.
+                self._notes.setdefault(commission_id, []).insert(at, note)
+
+        writing.add_done_callback(look)
+        # Whoever asks may leave; the ledger writes it all the same, and what is on record then is what counts.
+        return await asyncio.shield(writing)
 
     async def tell(
         self,
@@ -390,7 +430,7 @@ class SteeringMixin:
                 # Still the commission's, and on its way out meanwhile (closed to rest, say): what
                 # is steered in now is lost with it.
                 return False
-            await self._send_text(self._runtime_of(session), session, "steer", outbound, human=human)
+            await self._send_text(self._runtime_of(session), session, "steer", outbound, human=human, keep=True)
             return True
         return False
 
@@ -428,7 +468,8 @@ class SteeringMixin:
     async def _holds_something(self, commission: Commission) -> bool:
         """Whether something was said in the session a commission is worked on in, in whichever runtime (or it is gone)."""
         kept = await self._ledger.get_session(commission.session_id)
-        if kept is None:
+        if kept is None or await self._outside_of(kept) is not None:
+            # What the user began in another program is there, whether or not it could be taken up here.
             return True
 
         def owner() -> str | None:
@@ -512,6 +553,7 @@ class SteeringMixin:
         # What was said to it before it was moved: not what was said to a
         # taking up that was called off after (it is said again, if at all).
         said_there = await self._told_in_copy(commission.id, before=moved_at)
+        self._leave_out_what_is_told(commission.id, said_there)
         nonce = secrets.token_hex(8)
         found = _Found(
             frame(
@@ -525,6 +567,32 @@ class SteeringMixin:
             )
         )
         return [found, *said_there]
+
+    def _leave_out_what_is_told(self, commission_id: str, told: list[str]) -> None:
+        """Take out of what is kept for a commission's next start what ``told`` says anyway, one for one.
+
+        What was said to it in a copy is read from the ledger: kept as not
+        taken there as well, it would be said twice. What ``told`` has no
+        word of stays: what a task agent it started came to, and what was
+        said since it left the copy (for a taking up that failed), also
+        where that is the same words once more. Its old session may be on
+        its way out yet, and keep what it did not take only then.
+        """
+        left = collections.Counter(str(text) for text in told)
+
+        def stays(text: str) -> bool:
+            if left[str(text)] <= 0:
+                return True
+            left[str(text)] -= 1
+            return False
+
+        kept = [text for text in self._carried.pop(commission_id, []) if stays(text)]
+        if kept:
+            self._carried[commission_id] = kept
+        session = self._sessions.get(commission_id)
+        if session is not None:
+            session.refused_to_tell = [said for said in session.refused_to_tell if stays(said[1])]
+            session.to_tell = {number: said for number, said in session.to_tell.items() if stays(said[1])}
 
     async def _last_back_from_copy(self, commission_id: str, main: str) -> tuple[str, int] | None:
         """Return the copy a commission was last moved out of to the session itself (``back_from_copy``), and that event's number; None for none."""
@@ -972,6 +1040,7 @@ class SteeringMixin:
         session.sent += 1
         number = session.sent
         session.numbered[serial] = number
+        session.to_tell[number] = (serial, _Redirect(text))
         session.idle = False
         try:
             await runtime.redirect(
@@ -983,10 +1052,10 @@ class SteeringMixin:
             )
             return True
         except asyncio.CancelledError:
-            _withdraw(session, serial)
+            _not_sent(session, serial)
             raise
         except Exception:  # noqa: BLE001 - withdraw unsent input so earlier run ends are not stalled
-            _withdraw(session, serial)
+            _not_sent(session, serial)
             logger.warning("soft redirect for commission %s failed", commission_id, exc_info=True)
             return False
 
@@ -1317,6 +1386,7 @@ class SteeringMixin:
                         self._note_quota(False, now=checked_at)
                     else:
                         self._note_quota(False)
+            self._note_request_of_session(session_id, {**usage_ev, "ephemeral": True})
 
         ask_id = uuid.uuid4().hex
         side_ask_root = await asyncio.to_thread(self._paths.side_ask_temp_dir)
@@ -1429,6 +1499,10 @@ class SteeringMixin:
                         "context_tokens": 0,
                         "summary": is_summary,
                         "fallback": is_fallback,
+                        # Only shown (``host/usage_board.py``).
+                        "duration_ms": _ev_get(event, "duration_ms", None),
+                        "first_output_ms": _ev_get(event, "first_output_ms", None),
+                        "model": _ev_get(event, "model", None),
                     }
                     tracker_model = (
                         side_ask_fallback_model if is_fallback and side_ask_fallback_model else side_ask_primary_model
@@ -1685,7 +1759,7 @@ class SteeringMixin:
         for idx, note in enumerate(notes):
             note_human = not isinstance(note, (_Handed, _Unsaid, _Found, _NonHumanNote, self._TaintedNote))
             try:
-                sent = await self._send_text(runtime, session, "steer", note, human=note_human)
+                sent = await self._send_text(runtime, session, "steer", note, human=note_human, keep=True)
             except asyncio.CancelledError:
                 self._notes[commission_id] = [*notes[idx:], *self._notes.get(commission_id, [])]
                 session.keep_notes = True
@@ -1715,6 +1789,11 @@ class SteeringMixin:
     async def _handoff_preserved_notes(self, commission_id: str) -> None:
         """Hand off notes preserved across a session close/failure without silent drop."""
         if self._closed:
+            return
+        session = self._sessions.get(commission_id)
+        starting = commission_id in self._taking_up and (session is None or not session.ready and not session.closing)
+        if commission_id in self._queue or commission_id in self._requeueing or starting:
+            # On its way back: they go along with its work, in the order they were said.
             return
         notes = self._notes.get(commission_id)
         if not notes:

@@ -39,6 +39,7 @@ from nekopower.host import call_audit
 from nekopower.host.capabilities import CapabilityRegistry
 from nekopower.host.execution_audit import ExecutionAudit
 from nekopower.host.ledger import (
+    SESSION_KIND_OUTSIDE,
     UNDER_WAY_STATUSES,
     Commission,
     Ledger,
@@ -81,6 +82,7 @@ from .types import (
     _Beside,
     _Session,
     _number,
+    _reached,
     _ended_as,
     _refused_answer,
     _refusal,
@@ -250,6 +252,8 @@ class TaskAgentManager(
             registry=registry,
             host_root=paths.root,
         )
+        # Reads on a session the user has in another program before a task agent goes on in it (``OutsideSessions.ready``).
+        self.outside_ready: Callable[[str], Awaitable[None]] | None = None
         self._enabled = enabled
         self._max_concurrent = max_concurrent
         self._lessons: LessonSink = lessons or space or LedgerLessonSink(ledger)
@@ -1371,6 +1375,9 @@ class TaskAgentManager(
         by name is the runtime the session was made for, and, where whoever
         made it named none, the one its preset names.
         """
+        if kept.kind == SESSION_KIND_OUTSIDE:
+            # The user goes on with it where it is, however much was done in it from here: nothing takes that one's place.
+            return Destination(str(kept.wanted_runtime or kept.runtime or begun_in), "asked")
         parent_runtime = None
         if commission.parent_id is not None:
             # Where the task agent that started it runs: told by the ledger,
@@ -1729,6 +1736,8 @@ class TaskAgentManager(
         summary: bool = False,
         fallback: bool = False,
         fallback_model: str = "",
+        duration_ms: int | None = None,
+        first_output_ms: int | None = None,
     ) -> bool:
         """Record dialogue turn usage on the session row and account against free quota when metered.
 
@@ -1792,6 +1801,23 @@ class TaskAgentManager(
                     still_allowed = False
             if explicit_denial:
                 self._note_quota(False, now=now)
+        self._note_request_of_session(
+            session_id,
+            {
+                "input": input_tokens,
+                "output": output_tokens,
+                "cache_read": cache_read,
+                "cache_write": cache_write,
+                "context_tokens": context_tokens or 0,
+                "summary": summary,
+                "fallback": fallback,
+                "prefix_changed": prefix_changed,
+                "request_started_at": request_started_at,
+                "duration_ms": duration_ms,
+                "first_output_ms": first_output_ms,
+                "model": resolved_model,
+            },
+        )
         # Observe prompt-cache TTL only AFTER ledger usage and free quota metering commit,
         # so turn-deadline cancellation during capability-store locking cannot drop billing.
         if count_request and not fallback and self._model_capabilities is not None and model:
@@ -2146,6 +2172,9 @@ class TaskAgentManager(
             elif event.get("type") == "tool_end":
                 self._finish_control_event(session, event)
             elif event.get("type") == "ended":
+                reached = _reached(event)
+                if reached is not None:
+                    self._commit_pending_input_taint(session.commission_id, reached)
                 self._owe_end(session, event)
         for session in list(self._sessions.values()):
             # What it took in a run that was not seen to end: told with how

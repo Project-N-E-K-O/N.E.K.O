@@ -118,7 +118,7 @@ async def test_a_familiar_works_with_the_account_it_was_made_for_and_the_next_on
     one = await _with_key(client, "key-one", name="work")
     chosen = await _familiar(client, "Shop site", account=one)
     unsaid = await _familiar(client, "Garden")
-    assert (await _row(client, chosen))["account"] == {"id": one, "name": "work"}
+    assert (await _row(client, chosen))["account"] == {"id": one, "name": "work", "key": True}
     # Nobody named one, and it has not begun: which it will be is not known.
     assert (await _row(client, unsaid))["account"] is None
 
@@ -149,6 +149,14 @@ async def test_a_session_begun_before_accounts_were_kept_stays_with_the_users_ow
     await _worked(host, await _familiar(client, "Garden", account=other))
     await _worked(host, session_id)
     assert (await host.ledger.get_session(session_id)).account == "own"
+    # What is left of it is told once its agent said something of it.
+    assert await host.accounts.left("fake", "own") is None and await host.accounts.left("fake", "nobody") is None
+    assert await host.accounts.left("builtin", "own") is None
+    await host.accounts.of("fake").note_quota("fake", "own", {"pools": [{"poolId": "p", "state": "available"}]})
+    left = await host.accounts.left("fake", "own")
+    assert left["id"] == "own" and [pool["id"] for pool in left["quota"]["pools"]] == ["p"]
+    # A page has it with how the session stands.
+    assert (await _json(client.get(f"/console/sessions/{session_id}/meter")))["allowance"] == {"commission": None, "own": left, "daily": None}
 
 
 async def test_a_member_is_made_in_a_runtime_and_with_an_account_as_the_user_says(at) -> None:
@@ -228,6 +236,34 @@ async def test_a_commission_that_runs_out_of_quota_is_stuck_till_the_user_sees_t
     assert len(turns) == 1 and turns[0]["end"] == "blocked" and turns[0]["code"] == "account_quota"
 
 
+async def test_one_that_asks_for_a_sign_in_offline_is_stuck_and_its_account_is_not_blamed(at) -> None:
+    host, client, driver = at
+    driver.kind = replace(KIND, asks_sign_in_offline=True)
+    one = await _with_key(client, "key-one", name="work")
+    session_id = await _familiar(client, "Shop site", account=one)
+    steps = driver.environment["FAKE_ACP_STEPS"]
+    driver.environment["FAKE_ACP_STEPS"] = json.dumps(["error " + json.dumps({"code": -32000, "message": "Authentication required"})])
+    commission = await _worked(host, session_id, "blocked")
+    stuck = await host.task_agents.stuck_on_runtime(commission)
+    assert (stuck["code"], stuck["account"]) == ("account_or_network", {"id": one, "name": "work"})
+    accounts = (await _json(client.get("/console/runtimes/fake/accounts")))["accounts"]
+    assert "needs_login" not in [account["state"] for account in accounts if account["id"] == one]
+    # The network is back: told to go on, it does.
+    driver.environment["FAKE_ACP_STEPS"] = steps
+    assert await host.tell(commission.id, "go on")
+    assert (await wait_status(host, commission.id, "done", timeout=30)).runtime == "fake"
+
+
+def test_the_pages_have_words_for_whatever_is_the_matter_with_an_account() -> None:
+    from nekopower.host.runtimes import ACCOUNT_REFUSALS
+
+    languages = sorted((Path(__file__).parents[3] / "frontend/plugin-manager/src/i18n/agency").glob("*.ts"))
+    assert languages
+    for language in languages:
+        said = language.read_text(encoding="utf-8")
+        assert [code for code in sorted(ACCOUNT_REFUSALS) if f"{code}: '" not in said] == [], language.name
+
+
 async def test_work_no_one_named_a_runtime_for_goes_to_the_built_in_one_where_nobody_is_signed_in(at) -> None:
     host, _client, driver = at
     driver.environment["FAKE_ACP_AUTH"] = "required"
@@ -295,7 +331,7 @@ async def test_the_page_of_a_runtime_says_how_the_user_signs_in_to_the_program_t
 
 
 async def test_accounts_are_listed_changed_and_removed_through_the_console(at) -> None:
-    host, client, _driver = at
+    _host, client, driver = at
     base = "/console/runtimes/fake/accounts"
     assert (await client.get(base, headers={TOKEN_HEADER: "another"})).status_code == 403
     assert (await _json(client.get("/console/runtimes/nowhere/accounts"), 404))["code"] == "no_runtime"
@@ -326,8 +362,13 @@ async def test_accounts_are_listed_changed_and_removed_through_the_console(at) -
     ):
         refused = await _json(request, status)
         assert refused["code"] == code and {key: refused.get(key) for key in more} == more
+    aside = driver.accounts._root() / account_id / "projects.before-sharing"
+    aside.mkdir(parents=True)
     left = await _json(client.delete(f"{base}/{account_id}"))
     assert len(left["accounts"]) == 2
+    # What was put aside of its sessions is the user's: it stays, and the page is told where.
+    assert [Path(path).name for path in left["kept"]] == [aside.name] and Path(left["kept"][0]).is_dir()
+    assert left["kept_later"] is False and left["undeleted"] is None
 
 
 async def test_a_page_that_is_open_hears_of_an_account_renamed_or_removed(at, monkeypatch) -> None:
@@ -352,9 +393,9 @@ async def test_a_page_that_is_open_hears_of_an_account_renamed_or_removed(at, mo
 
     await _json(client.patch(f"/console/runtimes/fake/accounts/{one}", json={"name": "paid"}))
     sent = await told()
-    assert (sent["id"], sent["account"]) == (mine, {"id": one, "name": "paid"})
+    assert (sent["id"], sent["account"]) == (mine, {"id": one, "name": "paid", "key": True})
     renamed = await _row(client, mine)
-    assert renamed["account"] == {"id": one, "name": "paid"} and renamed["rev"] > before["rev"]
+    assert renamed["account"] == {"id": one, "name": "paid", "key": True} and renamed["rev"] > before["rev"]
     await _json(client.delete(f"/console/runtimes/fake/accounts/{one}"))
     sent = await told()
     assert (sent["id"], sent["account"]["gone"]) == (mine, True)
@@ -425,13 +466,13 @@ async def test_the_limits_of_work_are_set_each_by_itself_and_hold_for_what_begin
     seen: list[tuple[float, int]] = []
     from nekopower.acp.driver import AcpRuntime
 
-    begin = AcpRuntime._fresh_count
+    begin = AcpRuntime._count_from
 
-    def noted(self: Any, session: Any, **how: Any) -> None:
-        begin(self, session, **how)
+    def noted(self: Any, session: Any, standing: Any) -> None:
+        begin(self, session, standing)
         seen.append((session.meter.seconds_allowed, session.meter.messages_allowed))
 
-    monkeypatch.setattr(AcpRuntime, "_fresh_count", noted)
+    monkeypatch.setattr(AcpRuntime, "_count_from", noted)
     await _worked(host, session_id)
     assert seen == [(3600.0, 25)]
     # Back to the default, and only what was named.

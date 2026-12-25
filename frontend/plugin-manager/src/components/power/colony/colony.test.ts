@@ -98,12 +98,12 @@ function pointer(target: EventTarget | null, type: string, x: number, y: number,
 }
 /**
  * The canvas is 800 wide at the top left of the page (the page lays nothing out here, so it is told);
- * the gate is the 100 by 40 at its bottom right.
+ * the gate's mouth is the 100 by 40 at its bottom right.
  */
 function sized() {
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('cc') ? 800 : 0 })
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    const gate = this.hasAttribute('data-colony-gate')
+    const gate = this.hasAttribute('data-gate-mouth')
     const box = gate ? { left: 700, top: 460, width: 100, height: 40 } : { left: 0, top: 0, width: 800, height: 500 }
     return { ...box, right: box.left + box.width, bottom: box.top + box.height, x: box.left, y: box.top, toJSON: () => box } as DOMRect
   })
@@ -113,6 +113,16 @@ const colonyEngine = () => (byTest('colony-field') as (HTMLElement & { __colony?
 async function engineThere() {
   await vi.waitFor(() => expect(colonyEngine()).toBeTruthy(), { timeout: 3000 })
   await frames()
+}
+/** Take a familiar to the gate and let go there: its body, which hangs below the pointer, in the middle of the mouth. */
+async function toGate(id: string) {
+  const size = colonyEngine()!.debug().cats.find(each => each.id === id)!.size
+  const at = [750, 480 - size * 0.35] as const
+  pointer(cat(id), 'pointerdown', 300, 300)
+  pointer(window, 'pointermove', 320, 310)
+  pointer(window, 'pointermove', ...at)
+  await flush()
+  return () => pointer(window, 'pointerup', ...at)
 }
 /** A few frames of the loop, and what the page does with them. */
 async function frames() {
@@ -335,7 +345,7 @@ function canvas(lands: Territory[], over: Record<string, unknown> = {}) {
   const said: Record<string, unknown[][]> = {}
   const told = (name: string) => (...args: unknown[]) => { (said[name] ??= []).push(args) }
   const props = {
-    lands, askId: null, replaying: false, answering: {}, failed: {},
+    lands, askId: null, replaying: false, answering: {}, failed: {}, parting: '',
     onOpen: told('open'), onOpenLand: told('openLand'), onAsk: told('ask'), onPickAsk: told('pickAsk'), onAnswer: told('answer'),
     onTeam: told('team'), onHolding: told('holding'), onPart: told('part'),
     ...over,
@@ -981,15 +991,23 @@ describe('the colony canvas', () => {
     await flush()
     expect(byTest('colony-gate')?.classList.contains('on')).toBe(true)
     expect(byTest('colony-gate')?.classList.contains('is-over')).toBe(false)
-    pointer(window, 'pointermove', 750, 480)
-    await flush()
+    pointer(window, 'pointercancel', 320, 310)
+    const drop = await toGate('kid')
     expect(byTest('colony-gate')?.classList.contains('is-over')).toBe(true)
-    pointer(window, 'pointerup', 750, 480)
+    drop()
+    // It is drawn in first; asked about once it is inside.
+    expect(said.part).toBeUndefined()
+    await vi.waitFor(() => expect(said.part).toEqual([['Blog']]), { timeout: 2000 })
+    state.props = { ...state.props, parting: 'Blog' }
     await flush()
-    expect(said.part).toEqual([['Blog']])
-    // It walks back where it stands: the group is not gathered elsewhere for it.
+    // There it stays, in an open gate, until it is said what becomes of it; the group is not gathered elsewhere for it.
+    expect(cat('kid')!.classList.contains('is-inside')).toBe(true)
+    expect(byTest('colony-gate')?.classList.contains('on')).toBe(true)
     expect(colonyEngine()!.debug().pending).toEqual([])
-    expect(byTest('colony-gate')?.classList.contains('on')).toBe(false)
+    state.props = { ...state.props, parting: '' }
+    await flush()
+    expect(cat('kid')!.classList.contains('is-inside')).toBe(false)
+    await vi.waitFor(() => expect(byTest('colony-gate')?.classList.contains('on')).toBe(false), { timeout: 2000 })
     // Dropped anywhere else it is only put down.
     pointer(cat('kid'), 'pointerdown', 300, 300)
     pointer(window, 'pointermove', 320, 310)
@@ -1458,27 +1476,78 @@ describe('the colony on the home page', () => {
     expect(byTest('replay-moment')?.textContent).toBe(words.colony.live)
   })
 
+  it('does not take one that stands where the gate is about to open, lifted into view: the gate is put there first', async () => {
+    sized()
+    vi.spyOn(window, 'innerHeight', 'get').mockImplementation(() => 360)
+    const { props, said } = canvas([pair()])
+    await mount(ColonyCanvas, props)
+    await engineThere()
+    // The canvas runs on below the window by 140 px: the gate is lifted by as much, and its mouth is then where the familiar stands.
+    const kid = colonyEngine()!.debug().cats.find(each => each.id === 'kid')!
+    const rects = vi.mocked(HTMLElement.prototype.getBoundingClientRect).getMockImplementation()!
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (!this.hasAttribute('data-gate-mouth')) return rects.call(this)
+      const lift = parseFloat(byTest('colony-gate')!.style.getPropertyValue('--cc-gate-lift') || '0')
+      return { left: kid.x - 60, top: kid.y + 140 - lift - 60, width: 120, height: 120 } as DOMRect
+    })
+    const at = [kid.x, kid.y - kid.size * 0.35] as const
+    pointer(cat('kid'), 'pointerdown', ...at)
+    pointer(window, 'pointermove', at[0] + 8, at[1] + 4)
+    await flush()
+    expect(byTest('colony-gate')?.classList.contains('on')).toBe(true)
+    expect(byTest('colony-gate')?.classList.contains('is-over')).toBe(false)
+    pointer(window, 'pointermove', at[0] + 10, at[1] + 5)
+    pointer(window, 'pointerup', at[0] + 10, at[1] + 5)
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    expect(said.part).toBeUndefined()
+  })
+
+  it('has no gate where whoever shows the colony puts nothing away', async () => {
+    sized()
+    const { props, said } = canvas([pair()])
+    await mount(ColonyCanvas, { ...props, parting: undefined })
+    await engineThere()
+    pointer(cat('kid'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 320, 310)
+    pointer(window, 'pointermove', 750, 440)
+    await flush()
+    expect(byTest('colony-gate')).toBeNull()
+    pointer(window, 'pointerup', 750, 440)
+    await frames()
+    expect(said.part).toBeUndefined()
+    expect(cat('kid')!.classList.contains('is-inside')).toBe(false)
+  })
+
   it('sends a project away only once the user said so, and says why when it stays', async () => {
     sized()
     await mount(FamiliarColony)
     await engineThere()
-    pointer(cat('lead'), 'pointerdown', 300, 300)
-    pointer(window, 'pointermove', 320, 310)
-    pointer(window, 'pointermove', 750, 480)
-    await flush()
+    const drop = await toGate('lead')
     // Whom it waits for is read when it is picked up, and the gate shows.
     expect(api.getWaits).toHaveBeenCalledTimes(1)
     expect(byTest('colony-gate')?.classList.contains('on')).toBe(true)
-    pointer(window, 'pointerup', 750, 480)
+    drop()
+    const asked = () => expect(document.body.textContent).toContain(words.colony.partTitle.replace('{project}', 'Blog'))
+    await vi.waitFor(asked, { timeout: 2000 })
     await flush()
     expect(api.archiveProject).not.toHaveBeenCalled()
-    expect(document.body.textContent).toContain(words.colony.partTitle.replace('{project}', 'Blog'))
+    expect(cat('lead')!.classList.contains('is-inside')).toBe(true)
+    // Said no: it comes out of the gate again.
+    ;(byTest('colony-part-confirm')!.previousElementSibling as HTMLButtonElement).click()
+    await flush()
+    expect(cat('lead')!.classList.contains('is-inside')).toBe(false)
+    await vi.waitFor(() => expect(byTest('colony-gate')?.classList.contains('on')).toBe(false), { timeout: 2000 })
+    ;(await toGate('lead'))()
+    await vi.waitFor(asked, { timeout: 2000 })
+    await flush()
 
     api.archiveProject.mockRejectedValueOnce({ code: 'project_busy', response: { status: 409 } })
     byTest('colony-part-confirm')!.click()
     await flush()
     expect(api.archiveProject).toHaveBeenCalledWith('Blog')
     expect(byTest('colony-part-error')?.textContent).toContain(words.errors.project_busy)
+    // Not put away, and still asked about: it stays in the gate.
+    expect(cat('lead')!.classList.contains('is-inside')).toBe(true)
 
     api.archiveProject.mockResolvedValueOnce({ project: {} })
     api.getBoard.mockResolvedValue(board({ projects: [] }))
@@ -1486,6 +1555,106 @@ describe('the colony on the home page', () => {
     await flush()
     expect(tagOf('project:Blog')).toBeNull()
     expect(tagOf('loose')).toBeTruthy()
+  })
+
+  it('has a project that was put away go at once, however long the board takes to be read again', async () => {
+    sized()
+    await mount(FamiliarColony)
+    await engineThere()
+    ;(await toGate('lead'))()
+    await vi.waitFor(() => expect(byTest('colony-part-confirm')).toBeTruthy(), { timeout: 2000 })
+    api.archiveProject.mockResolvedValueOnce({ project: {} })
+    api.getBoard.mockReturnValue(new Promise(() => {}))
+    byTest('colony-part-confirm')!.click()
+    await flush()
+    expect(tagOf('project:Blog')).toBeNull()
+    // The rest of it on the way through the gate; once they are through it closes, still with nothing read.
+    expect(document.querySelectorAll('[data-cat].is-leaving').length).toBeGreaterThan(0)
+    await vi.waitFor(() => expect(byTest('colony-gate')?.classList.contains('on')).toBe(false), { timeout: 4000 })
+  })
+
+  it.each(['done', 'refused'] as const)('takes nothing back when the dialog is closed after the yes: %s, and it is seen what came of it', async (outcome) => {
+    sized()
+    await mount(FamiliarColony)
+    await engineThere()
+    ;(await toGate('lead'))()
+    await vi.waitFor(() => expect(byTest('colony-part-confirm')).toBeTruthy(), { timeout: 2000 })
+    let settle: () => void = () => {}
+    api.archiveProject.mockImplementationOnce(() => new Promise((resolve, reject) => { settle = () => (outcome === 'done' ? resolve({ project: {} }) : reject({ code: 'project_busy', response: { status: 409 } })) }))
+    byTest('colony-part-confirm')!.click()
+    await flush()
+    ;(byTest('colony-part-confirm')!.previousElementSibling as HTMLButtonElement).click()
+    await flush()
+    // On its way: still in the gate, out of reach of the keys as well.
+    expect(cat('lead')!.classList.contains('is-inside')).toBe(true)
+    expect(cat('lead')!.hasAttribute('inert')).toBe(true)
+    if (outcome === 'done') api.getBoard.mockResolvedValue(board({ revision: 'r2', projects: [] }))
+    settle()
+    await flush()
+    if (outcome === 'done') {
+      expect(tagOf('project:Blog')).toBeNull()
+      // Read anew as a whole, not as what changed since a board that still had it.
+      expect(api.getBoard).toHaveBeenLastCalledWith('')
+    } else {
+      expect(byTest('colony-ask-notice')?.textContent).toContain(words.errors.project_busy)
+      await vi.waitFor(() => expect(cat('lead')!.hasAttribute('inert')).toBe(false), { timeout: 2000 })
+      // Tried again: why the last try was refused is said no more.
+      await vi.waitFor(() => expect(byTest('colony-gate')!.classList.contains('on')).toBe(false), { timeout: 2000 })
+      ;(await toGate('lead'))()
+      await vi.waitFor(() => {
+        byTest('colony-part-confirm')!.click()
+        expect(api.archiveProject).toHaveBeenCalledTimes(2)
+      }, { timeout: 2000 })
+      await flush()
+      expect(byTest('colony-ask-notice')).toBeNull()
+    }
+  })
+
+  it('keeps what the user was writing to one of a project that was put away and is there again by the time that is told', async () => {
+    sized()
+    await mount(FamiliarColony)
+    await engineThere()
+    ;(await toGate('lead'))()
+    await vi.waitFor(() => expect(byTest('colony-part-confirm')).toBeTruthy(), { timeout: 2000 })
+    let settle: () => void = () => {}
+    api.archiveProject.mockImplementationOnce(() => new Promise(resolve => { settle = () => resolve({ project: {} }) }))
+    byTest('colony-part-confirm')!.click()
+    await flush()
+    ;(byTest('colony-part-confirm')!.previousElementSibling as HTMLButtonElement).click()
+    await flush()
+    ;(document.querySelector('[data-ask-of="kid"] [data-testid="bubble-more"]') as HTMLElement).click()
+    await flush()
+    const note = () => { const at = byTest('familiar-note')!; return (at.matches('input') ? at : at.querySelector('input')) as HTMLInputElement }
+    note().value = 'Only on the test site'
+    note().dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    api.getBoard.mockResolvedValue(board({ revision: 'r2' }))
+    settle()
+    await flush()
+    expect(api.getBoard).toHaveBeenLastCalledWith('')
+    expect(note().value).toBe('Only on the test site')
+  })
+
+  it('lets the familiars of the last project there is go through the gate before it says nobody is there', async () => {
+    sized()
+    const all = await api.getBoard()
+    api.getBoard.mockResolvedValue({ ...all, loose: [], channels: [] })
+    await mount(FamiliarColony)
+    await engineThere()
+    const others = [...document.querySelectorAll('[data-cat]')].length - 1
+    expect(others).toBeGreaterThan(0)
+    ;(await toGate('lead'))()
+    await vi.waitFor(() => expect(byTest('colony-part-confirm')).toBeTruthy(), { timeout: 2000 })
+    api.archiveProject.mockResolvedValueOnce({ project: {} })
+    api.getBoard.mockResolvedValue(board({ projects: [], loose: [], channels: [] }))
+    byTest('colony-part-confirm')!.click()
+    await flush()
+    // The others are still on their way: the canvas is there for them, the gate open.
+    expect(document.querySelectorAll('[data-cat].is-leaving').length).toBe(others)
+    expect(byTest('colony-gate')?.classList.contains('on')).toBe(true)
+    expect(byTest('board-empty')).toBeNull()
+    await vi.waitFor(() => expect(byTest('board-empty')).toBeTruthy(), { timeout: 4000 })
+    expect(byTest('colony-field')).toBeNull()
   })
 
   it('does not offer to send the loose ones away, nor anything while what happened is replayed', async () => {

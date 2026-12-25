@@ -16,6 +16,7 @@ from nekopower.acp.accounts import OWN, AccountRefused, AccountWays, KeyField
 from nekopower.acp.catalog import Detect, Found, Kind
 from nekopower.acp.errors import AcpUnavailable
 from nekopower.acp.standing import Identity, Standing
+from nekopower.outside import sharing
 
 FAKE = Path(__file__).with_name("fake_acp.py")
 KIND = "fake"
@@ -408,6 +409,107 @@ async def test_a_removed_account_leaves_nothing_and_what_it_links_to_stays(desk:
     assert await desk.book.default(KIND) == OWN and len(await desk.book.accounts(KIND)) == 1
 
 
+async def test_what_was_put_aside_as_its_sessions_came_to_be_shared_is_not_removed_with_an_account(desk: Desk, tmp_path: Path, monkeypatch) -> None:
+    async def shares(said: str) -> tuple[str, Path]:
+        account = await desk.book.add_key(KIND, {"key": said})
+        await desk.book.environment(KIND, account.id)
+        home, own = desk.directory(account.id), tmp_path / "own"
+        for place, line in ((home, said), (own, "the user's own")):
+            (place / "projects").mkdir(parents=True, exist_ok=True)
+            (place / "projects" / "one.jsonl").write_text(f"{line}\n", encoding="utf-8")
+        done = sharing.share(own, home, ("projects",))
+        assert done.differing == ["one.jsonl"] and len(done.kept) == 1
+        # And what was in the way as a link was made again.
+        (home / "projects.parting").mkdir()
+        (home / "projects.parting" / "two.jsonl").write_text(f"{said} too\n", encoding="utf-8")
+        return account.id, own
+
+    first, own = await shares("only here")
+    kept = await desk.book.remove(KIND, first)
+    place = desk.root / "before-sharing" / first
+    assert kept.later is False and sorted(kept.folders) == [str(place / "projects.before-sharing"), str(place / "projects.parting")]
+    assert (place / "projects.before-sharing" / "one.jsonl").read_text(encoding="utf-8") == "only here\n"
+    assert (place / "projects.parting" / "two.jsonl").read_text(encoding="utf-8") == "only here too\n"
+    # What the link led to is the user's, and stays where it was; of the account there is nothing left.
+    assert (own / "projects" / "one.jsonl").read_text(encoding="utf-8") == "the user's own\n"
+    assert sorted(entry.name for entry in desk.root.iterdir() if entry.is_dir()) == ["before-sharing"]
+
+    # Where one of them cannot be moved, nothing else is removed, and it is told where all of it is to be: it is seen to as the host starts again.
+    second, _own = await shares("nor this")
+    move = os.rename
+
+    def held(source: Any, target: Any) -> None:
+        if Path(source).name == "projects.before-sharing":
+            raise PermissionError("a program has it open")
+        move(source, target)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "rename", held)
+        stayed = await desk.book.remove(KIND, second)
+        assert (stayed.folders, stayed.later) == ((str(desk.root / "before-sharing" / second),), True)
+        assert [item.id for item in await desk.again().accounts(KIND)] == [OWN]
+        assert list(desk.root.rglob("projects.before-sharing/one.jsonl")) != []
+        assert (desk.root / "before-sharing" / second / "projects.parting" / "two.jsonl").exists()
+    assert [item.id for item in await desk.again().accounts(KIND)] == [OWN]
+    # Nor where it cannot be looked for: there may be some.
+    third, _own = await shares("nor that")
+
+    def closed(_home: Path) -> Any:
+        raise PermissionError("it cannot be read")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(sharing, "_walk", closed)
+        stayed = await desk.book.remove(KIND, third)
+        assert (stayed.folders, stayed.later) == ((str(desk.root / "before-sharing" / third),), True)
+        assert list(desk.root.rglob("projects.before-sharing/one.jsonl")) != []
+    await desk.again().accounts(KIND)
+    assert (desk.root / "before-sharing" / third / "projects.before-sharing" / "one.jsonl").exists()
+    assert (desk.root / "before-sharing" / second / "projects.before-sharing" / "one.jsonl").read_text(encoding="utf-8") == "nor this\n"
+    assert sorted(entry.name for entry in desk.root.iterdir() if entry.is_dir()) == ["before-sharing"]
+
+
+async def test_an_account_is_removed_whatever_its_program_put_how_far_down(desk: Desk) -> None:
+    """Codex keeps a repository of plugins in it: longer than 260 characters, a path is no path to Windows unless it is told so."""
+    account = await desk.book.add_key(KIND, {"key": "k"})
+    await desk.book.environment(KIND, account.id)
+    home = desk.directory(account.id)
+    (home / "auth.json").write_text("{}", encoding="utf-8")
+    far = home / ".tmp"
+    while len(str(far)) < 300:
+        far = far / "a-folder-of-some-plugin"
+    os.makedirs(sharing.fs_path(far))
+    Path(sharing.fs_path(far / "one.md")).write_text("x", encoding="utf-8")
+    removed = await desk.book.remove(KIND, account.id)
+    assert (removed.folders, removed.later, removed.undeleted) == ((), False, "")
+    assert [entry.name for entry in desk.root.iterdir() if entry.is_dir()] == []
+
+
+async def test_what_cannot_be_removed_of_an_account_keeps_nothing_else_of_it_and_is_told(desk: Desk, monkeypatch) -> None:
+    account = await desk.book.add_key(KIND, {"key": "k"})
+    await desk.book.environment(KIND, account.id)
+    home = desk.directory(account.id)
+    (home / ".tmp").mkdir()
+    (home / ".tmp" / "held.bin").write_text("x", encoding="utf-8")
+    (home / "auth.json").write_text("{}", encoding="utf-8")
+    unlink = os.unlink
+
+    def held(path: Any, *args: Any, **more: Any) -> None:
+        if Path(path).name == "held.bin":
+            raise PermissionError("a program has it open")
+        unlink(path, *args, **more)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "unlink", held)
+        removed = await desk.book.remove(KIND, account.id)
+        rest = Path(removed.undeleted)
+        assert rest.parent == desk.root and removed.later is False
+        # What stood after it is gone all the same: the sign-in is among that.
+        assert [str(each.relative_to(rest)) for each in rest.rglob("*") if each.is_file()] == [str(Path(".tmp") / "held.bin")]
+    # It is seen to as the host starts again.
+    await desk.again().accounts(KIND)
+    assert not rest.exists()
+
+
 @pytest.mark.parametrize("file", ["accounts.json", "keys.json"])
 @pytest.mark.parametrize("how", ["fails", "goes away"])
 async def test_an_account_is_removed_whole_or_not_at_all(desk: Desk, monkeypatch, file: str, how: str) -> None:
@@ -712,3 +814,49 @@ async def test_two_accounts_of_one_kind_are_asked_at_once_and_each_says_its_own(
         account_id: ("ok", address) for account_id, address in names.items()
     }
     await desk.book.close()
+
+
+async def test_an_account_is_not_held_while_somebody_signs_in_or_is_being_asked_about(desk: Desk) -> None:
+    begun = await desk.book.add_subscription(KIND, understood=True)
+
+    async def hold() -> None:
+        async with desk.book.held(KIND, begun.account.id):
+            pass
+
+    assert (await refusal(hold())).code == "account_busy"
+    desk.signs_in(begun.account.id, Standing(state="ok", identity=Identity(email="a@example.com")))
+    await desk.closes_window()
+    await hold()
+    asking = asyncio.ensure_future(desk.book.check(KIND, begun.account.id))
+    while not desk.book._asking:
+        await asyncio.sleep(0)
+    assert (await refusal(hold())).code == "account_busy"
+    await asking
+    await hold()
+
+
+async def test_an_account_somebody_signs_in_as_in_their_own_terminal_is_not_held_either(desk: Desk) -> None:
+    desk.has_windows = False
+    begun = await desk.book.add_subscription(KIND, understood=True)
+
+    async def hold() -> None:
+        async with desk.book.held(KIND, begun.account.id):
+            pass
+
+    assert not begun.window and (await refusal(hold())).code == "account_busy"
+    # Nobody waits for it for ever.
+    desk.now += account_book.SIGN_IN_SECONDS + 1
+    await hold()
+
+
+async def test_a_kind_that_is_signed_in_to_from_within_can_have_several_accounts(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    desk = Desk(tmp_path / "accounts", ways={KIND: replace(WAYS, sign_in=(), sign_in_then="/auth")}.get)
+    try:
+        begun = await desk.book.add_subscription(KIND, understood=True)
+        # It is opened as it is, and the user is told what to say to it there.
+        assert begun.window and desk.windows[0].argv == ("agent",) and begun.then == "/auth"
+        assert (await desk.book.own_sign_in(KIND))["then"] == "/auth"
+    finally:
+        await desk.book.close()

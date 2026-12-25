@@ -22,7 +22,6 @@ import base64
 import json
 import queue
 import threading
-import time
 from functools import partial
 
 import httpx2 as httpx
@@ -31,6 +30,8 @@ import pytest
 
 from main_logic import tts_client
 from utils.config_manager import get_config_manager
+
+from tests.support.loop_waits import WaitBudget
 
 
 class ControlledQueue:
@@ -52,12 +53,11 @@ class ControlledQueue:
 
 
 def _wait_for_queue_item(q, predicate, timeout=5.0):
-    deadline = time.time() + timeout
+    budget = WaitBudget(timeout)
     seen = []
-    while time.time() < deadline:
-        remaining = max(0.01, deadline - time.time())
+    while not budget.spent():
         try:
-            item = q.get(timeout=remaining)
+            item = q.get(timeout=0.1)
         except queue.Empty:
             continue
         seen.append(item)

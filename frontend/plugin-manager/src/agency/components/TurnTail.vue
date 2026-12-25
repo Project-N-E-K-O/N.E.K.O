@@ -1,6 +1,6 @@
 <template>
   <div v-if="view.files.length || view.artifacts.length || trouble" class="tail">
-    <ul v-if="files.length || view.artifacts.length" class="tail__files" data-testid="turn-files">
+    <ul v-if="files.length" class="tail__files" data-testid="turn-files">
       <li v-for="file in files" :key="file.path">
         <NekoIcon :icon="iconFile" class="tail__icon" /><span class="tail__path">{{ file.path }}</span>
         <span class="tail__count">
@@ -10,93 +10,155 @@
         </span>
       </li>
       <li v-if="view.files.length > SHOWN && !all"><button type="button" class="textlink" @click="all = true">{{ n('tail.moreFiles', view.files.length - SHOWN) }}</button></li>
-      <li v-for="item in view.artifacts" :key="item.id" class="tail__made">
-        <a v-if="isPicture(item.mime) && !unseen.has(item.id)" class="tail__picture" :href="urlOf(item.id)" target="_blank" rel="noopener noreferrer" @click="handleExternalLinkClick($event, urlOf(item.id))"><img :src="urlOf(item.id)" :alt="item.name" loading="lazy" @error="unseen.add(item.id)"></a>
-        <template v-else><NekoIcon :icon="iconGift" class="tail__icon" /><span class="tail__path">{{ item.name }}</span></template>
-        <span class="tail__count">{{ formatBytes(item.bytes) }}</span>
-      </li>
     </ul>
+    <MadeList v-if="view.artifacts.length" look="talk" :commission="view.commission ?? ''" :made="view.artifacts" data-testid="turn-made" @open="look?.({ commission: view.commission ?? '', made: view.artifacts, at: $event })" />
     <!-- What went wrong, why, and what can be done about it. -->
     <div v-if="trouble" class="trouble" :data-trouble="trouble.kind" data-testid="turn-trouble">
-      <strong>{{ trouble.what }}</strong>
-      <p v-if="trouble.why">{{ trouble.why }}</p>
+      <strong><span v-if="trouble.kind !== 'stopped'" class="nk-fam__mark nk-fam__mark--bad trouble__mark" aria-hidden="true"><NekoIcon :icon="iconExclaim" class="nk-icon--bold" /></span>{{ trouble.what }}</strong>
+      <p v-if="trouble.why"><SaidText :text="trouble.why" /></p>
       <p v-if="trouble.how">{{ trouble.how }}</p>
-      <div v-if="latest && !row.archived && trouble.act" class="trouble__acts">
-        <button type="button" class="nk-btn nk-btn--sm" :class="trouble.kind === 'stuck' ? 'nk-btn--primary' : 'nk-btn--secondary'" :disabled="busy" data-testid="trouble-act" @click="act">
-          <span>{{ trouble.act }}</span>
+      <div v-if="latest && !row.archived && trouble.acts.length" class="trouble__acts">
+        <button v-for="one in trouble.acts" :key="one.id" type="button" class="nk-btn nk-btn--sm" :class="one.main ? 'nk-btn--primary' : 'nk-btn--secondary'" :disabled="busy || (one.id !== 'signin' && store.handingOver.has(row.id))" :data-testid="`trouble-${one.id}`" @click="act(one.id)">
+          <span>{{ one.word }}</span>
         </button>
         <span v-if="said" class="trouble__said" role="status">{{ said }}</span>
+        <span v-else-if="wait" class="trouble__wait" role="status" data-testid="trouble-wait">{{ wait }}</span>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, inject, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { iconFile, iconGift } from 'virtual:neko-icons'
+import { useRouter } from 'vue-router'
+import { iconExclaim, iconFile } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
-import { getCommissionArtifactContentUrl } from '@/api/console'
-import { describeConsoleError, formatBytes } from '@/components/power/powerFormat'
-import { handleExternalLinkClick } from '@/utils/openExternal'
+import { describeConsoleError } from '@/components/power/powerFormat'
+import SaidText from './SaidText.vue'
+import MadeList from '../board/MadeList.vue'
+import { VIEW } from '../here'
 import { useBuiltin } from '../journal/client'
 import type { TurnView } from '../journal/turns'
 import type { SessionRow } from '../journal/types'
 import { kindOf } from '../kinds'
+import { accountStop } from '../sessions/status'
 import { useAgencyStore } from '../store'
+import { strong } from '../strong'
+import { backWords, signInName, spentUntil } from '../summon/accounts'
+import { checkAccount } from '../summon/client'
 import { useWords } from '../words'
+import { useOutsideWords } from '../outside/words'
 
 /** What came of a turn: the files it changed, what it handed over; and a word on one that did not get done. */
 const props = defineProps<{ view: TurnView; row: SessionRow; latest: boolean }>()
-const { t, n, has } = useWords()
+const words = useWords()
+const { t, n, has } = words
 const { t: tt, te } = useI18n()
 const store = useAgencyStore()
+const router = useRouter()
+const notTakenUp = useOutsideWords()
 const SHOWN = 6
 const all = ref(false)
-/** Pictures that cannot be fetched any more: a line like any other file. */
-const unseen = reactive(new Set<string>())
+const look = inject(VIEW, null)
 const files = computed(() => (all.value ? props.view.files : props.view.files.slice(0, SHOWN)))
-const urlOf = (id: string) => getCommissionArtifactContentUrl(props.view.commission ?? '', id)
-/** What the host gives out of what was handed over: these four, and nothing else. */
-const PICTURES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
-const isPicture = (mime: string) => PICTURES.has(mime.split(';', 1)[0]!.trim().toLowerCase())
 
 const stuck = computed(() => {
   const commission = props.row.commission
   return props.latest && commission && commission.id === props.view.commission ? commission.stuck_on_runtime ?? null : null
 })
 /** Why, in the page's own words where it has some; what the host wrote is for people who know its names. */
-const whyOf = (code: string | null | undefined, reason: string) => (code && has(`trouble.why.${code}`) ? t(`trouble.why.${code}`) : reason)
-const words = computed(() => props.view.briefs[props.view.briefs.length - 1]?.text.trim() ?? '')
-/** Its sign-in stands in the way: it goes on once the user has seen to that. With one that was removed it never does, and the house takes it where it can. */
-const ofAccount = computed(() => Boolean(stuck.value?.code?.startsWith('account_')) && !(stuck.value?.code === 'account_gone' && stuck.value.builtin))
-const trouble = computed(() => {
-  if (stuck.value && !ofAccount.value) {
-    const kind = kindOf(stuck.value.wanted).full ?? t('kind.house')
-    return { kind: 'stuck', what: t('trouble.stuck', { kind }), why: whyOf(stuck.value.code, stuck.value.reason), how: t('trouble.stuckHow', { kind }), act: t('trouble.useHouse') }
+const whyOf = (code: string | null | undefined, reason: string) => (code && has(`trouble.why.${code}`) ? t(`trouble.why.${code}`) : notTakenUp(code) || reason)
+const asked = computed(() => props.view.briefs[props.view.briefs.length - 1]?.text.trim() ?? '')
+interface Trouble { kind: string; what: string; why: string; how: string; acts: { id: 'act' | 'signin' | 'another' | 'house'; word: string; main?: boolean }[] }
+/**
+ * Its sign-in stands in the way: what of it, and the ways on. All of them are the user's to take, and
+ * none stands out where another sign-in would do: we never change to one, nor say that it is what to do.
+ */
+const stopped = computed(() => {
+  const from = stuck.value ?? (props.view.end === 'blocked' ? props.view : null)
+  const stop = accountStop(from?.code, props.row.account)
+  return from && stop ? { stop, kind: stuck.value?.wanted ?? props.row.runtime, account: from.account ?? null, back: from.resets_at ?? null } : null
+})
+/** When it stopped, not when it began: it may well have been told in between that there was something left. */
+const stoppedAt = computed(() => props.view.endedAt ?? props.view.at)
+const isAhead = (at: number | null): at is number => at !== null && at > Date.now() / 1000
+function ofAccount(): Trouble | null {
+  const from = stopped.value
+  if (!from) return null
+  const { stop } = from
+  const which = from.account && stop !== 'gone' ? t('kinds.stuck.which', { account: signInName(from.account, words) }) : ''
+  const back = stop === 'quota' && isAhead(from.back) ? strong(t('kinds.stuck.back', { when: backWords(from.back, words) })) : ''
+  const carry = asked.value && stop !== 'gone' ? [{ id: 'act' as const, word: t('kinds.stuck.carry') }] : []
+  // One that another sent out is that one's to give to somebody else.
+  const another = asked.value && !props.row.parent_id ? [{ id: 'another' as const, word: t('kinds.stuck.another'), main: stop === 'gone' }] : []
+  // Not of what was only out of its quota for now: then it is to go on where it was.
+  const house = stop === 'gone' && stuck.value?.builtin ? [{ id: 'house' as const, word: t('trouble.useHouse') }] : []
+  return {
+    kind: 'account', what: t(`kinds.stuck.${stop}.what`), why: [which, back].filter(Boolean).join(' · '), how: t(`kinds.stuck.${stop}.how`),
+    acts: stop === 'login' || stop === 'key' ? [{ id: 'signin', word: t(stop === 'key' ? 'kinds.page.menu.key' : 'kinds.stuck.signin'), main: true }, ...carry]
+      : stop === 'either' ? [...carry.map((one) => ({ ...one, main: true })), { id: 'signin', word: t('kinds.stuck.signin') }] : [...carry, ...another, ...house],
   }
-  const end = stuck.value ? 'blocked' : props.view.end
-  const { code, reason } = stuck.value ?? props.view
-  const why = whyOf(code, reason)
-  // Without words it was told there is nothing to try again with, and without its account it cannot.
-  const again = words.value && code !== 'account_gone' ? t('trouble.again') : ''
-  if (end === 'failed') return { kind: 'failed', what: t('trouble.failed'), why, how: '', act: again }
-  if (end === 'blocked') return { kind: 'blocked', what: t('trouble.blocked'), why, how: '', act: again }
-  if (end === 'stopped') return { kind: 'stopped', what: t('trouble.stopped'), why: '', how: '', act: '' }
+}
+const trouble = computed((): Trouble | null => {
+  const account = ofAccount()
+  if (account) return account
+  if (stuck.value) {
+    const kind = kindOf(stuck.value.wanted).full ?? t('kind.house')
+    return { kind: 'stuck', what: t('trouble.stuck', { kind }), why: whyOf(stuck.value.code, stuck.value.reason), how: t('trouble.stuckHow', { kind }), acts: [{ id: 'act', word: t('trouble.useHouse'), main: true }] }
+  }
+  const { end } = props.view
+  const why = whyOf(props.view.code, props.view.reason)
+  // Without words it was told there is nothing to try again with.
+  const again: Trouble['acts'] = asked.value ? [{ id: 'act', word: t('trouble.again') }] : []
+  if (end === 'failed') return { kind: 'failed', what: t('trouble.failed'), why, how: '', acts: again }
+  if (end === 'blocked') return { kind: 'blocked', what: t('trouble.blocked'), why, how: '', acts: again }
+  if (end === 'stopped') return { kind: 'stopped', what: t('trouble.stopped'), why: '', how: '', acts: [] }
   return null
 })
 const busy = ref(false)
 const said = ref('')
-async function act() {
+/** What is being waited for, where carrying on now would only end as it did. */
+const wait = ref('')
+let pressed = false
+/** Its program is asked first, which uses nothing up: the user may have signed in meanwhile, or there may be something left again before its time. */
+async function stillStopped(): Promise<string> {
+  const { stop, kind, account, back } = stopped.value!
+  // Nobody can say (a key is not seen to be good before it is worked with): it is tried, and says so again.
+  if (stop === 'either' || stop === 'key') return ''
+  const read = account ? await checkAccount(kind, account.id).then((answer) => answer.account, () => null) : null
+  if (stop === 'login') return read && read.state !== 'ok' && read.state !== 'unknown' ? t('kinds.stuck.notSignedIn') : ''
+  const spent = read && spentUntil(read)
+  if (read?.quota && read.quota.read_at > stoppedAt.value) return !spent ? '' : isAhead(spent.at) ? t('kinds.stuck.notBackUntil', { when: backWords(spent.at, words) }) : t('kinds.stuck.notBack')
+  // What was read before it stopped says nothing of now, and many a program says what is left only while it is at work.
+  // Then all there is to go by is when it was to be back; whoever asks a second time may know better, and it is tried.
+  if (!isAhead(back) || pressed) return ''
+  pressed = true
+  return t('kinds.stuck.notDueYet', { when: backWords(back, words) })
+}
+async function act(what: Trouble['acts'][number]['id']) {
   if (busy.value) return
+  const { row } = props
+  if (what === 'signin') {
+    const { kind, stop, account } = stopped.value!
+    // Of the sign-in that was there before us nothing is known to be wrong then: that it is to be signed in to is said along.
+    return void router.push({ name: 'AgencyKind', params: { kind }, ...(stop === 'either' && (account?.id ?? 'own') === 'own' ? { query: { signin: '1' } } : {}) })
+  }
+  if (what === 'another') {
+    const { kind, stop, account, back } = stopped.value!
+    store.handing = { session: row.id, kind, text: asked.value, workdir: row.workdir ?? '', spent: stop === 'quota' && account ? { id: account.id, at: back, since: stoppedAt.value } : null }
+    return void router.push({ name: 'AgencySummon', query: { kind, hand: row.id } })
+  }
   busy.value = true
   said.value = ''
+  wait.value = ''
   try {
-    if (trouble.value?.kind === 'stuck') {
+    if (what === 'act' && stopped.value && (wait.value = await stillStopped())) return
+    if (trouble.value?.kind === 'stuck' || what === 'house') {
       await useBuiltin(props.view.commission ?? '')
       if (!store.live) await store.loadSessions()
     } else {
-      await store.say(props.row.id, words.value, 'start')
+      await store.say(row.id, asked.value, 'start')
     }
   } catch (failure) {
     said.value = describeConsoleError(failure, tt, te)
@@ -113,16 +175,17 @@ async function act() {
 .tail__icon { width: 14px; height: 14px; color: var(--nk-ink-3); }
 .tail__path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink); font: 400 12.5px/1.5 var(--nk-font-mono); letter-spacing: 0; }
 .tail__count { display: inline-flex; flex: none; gap: 6px; font: var(--nk-type-value); font-size: var(--nk-fs-xs); letter-spacing: 0; color: var(--nk-ink-3); }
-.tail__made img { display: block; max-width: 240px; max-height: 160px; border-radius: var(--nk-r-ctl); box-shadow: 0 0 0 .75px var(--nk-card-edge); }
 .plus { color: var(--nk-ok); }
 .minus { color: var(--nk-danger); }
 .textlink { padding: 0; border: 0; background: none; cursor: pointer; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .textlink:hover { color: var(--nk-hover-ink); text-decoration: underline; text-underline-offset: 3px; }
 .trouble { display: grid; justify-items: start; row-gap: 4px; padding: 14px 18px 16px; border-radius: var(--nk-r-card); background: var(--nk-card); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); }
-.trouble strong { color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
+.trouble > strong { display: flex; align-items: center; gap: 9px; color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
 .trouble p { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
 .trouble__acts { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+.trouble__mark { position: static; flex: none; }
+.trouble__wait { color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .trouble__said { color: var(--nk-danger); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .trouble[data-trouble="stopped"] { padding: 0; background: none; box-shadow: none; }
-.trouble[data-trouble="stopped"] strong { color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.trouble[data-trouble="stopped"] > strong { color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 </style>

@@ -68,6 +68,15 @@ test('42 张图都在，名字和 manifest 一致，目录里没有多余的东�
     });
 });
 
+test('事务所用的 5 张大图也在，名字和 manifest 一致，目录里没有多余的东西', () => {
+    const dir = path.join(ROOT, 'static', 'assets', 'familiars', 'stage');
+    const want = manifest.stage.poses.map((pose) => manifest.stage.role + '-' + pose);
+    assert.equal(want.length, 5);
+    assert.deepEqual(manifest.stage.sprites, want, RERUN);
+    assert.deepEqual(fs.readdirSync(dir).sort(), want.map((n) => n + '.webp').sort(), '目录里的文件和 manifest.json 对不上，' + RERUN);
+    want.forEach((n) => assert.equal(fs.readFileSync(path.join(dir, n + '.webp')).toString('ascii', 8, 12), 'WEBP', n + '.webp 不是 WebP'));
+});
+
 test('职业和姿态和喵能力页的职业表一致', () => {
     // 职业表在 familiarIdentity.ts 的 PROFESSIONS（familiarArt.ts 转手导出），ROLE_PARTS 按职业列配件
     const identity = fs.readFileSync(IDENTITY_TS, 'utf8');

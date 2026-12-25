@@ -10,8 +10,9 @@ export interface AgencyMock {
     archived: Loose[]
     journals: Map<string, Loose[]>
     cursor: number
-    listeners: Set<{ response: ServerResponse; sessions: string[] }>
+    listeners: Set<{ response: ServerResponse; sessions: string[]; visible: boolean }>
     calls: { method: string; path: string; body: Loose }[]
+    kinds?: Loose
   }
   server: Server
   set: (scene: string) => void

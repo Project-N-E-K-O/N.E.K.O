@@ -61,8 +61,8 @@ requests apart. What a host can count on, and where dsh makes it differ:
   is reported (``model_capability``), for the sessions the host starts
   later; the session itself stays in its dsh process, which was started
   for the window it has.
-* ``usage`` reports what the model endpoint reported for each request
-  (``forward.py``).
+* ``usage`` reports what the model endpoint reported for each request, and
+  how long the request took as the forwarder saw it (``forward.py``).
 * ``TaskAgentSpec.goal``, ``limits``, ``image_retention`` and
   ``image_pools`` have no counterpart in dsh and are not applied.
 
@@ -76,7 +76,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 import os
 from collections.abc import Callable, Hashable, Mapping
@@ -89,7 +88,7 @@ from nekopower.acp.connection import AcpConnection, AcpError
 from nekopower.acp.driver import AcpRuntime, LaunchPlan, Timeouts, _numbers_of as _numbers_of
 from nekopower.dsh import profile
 from nekopower.dsh.endpoint import LocalEndpoint, PluginCommand
-from nekopower.dsh.forward import ModelForwarder, unsupported_reason
+from nekopower.dsh.forward import ModelForwarder, Took, unsupported_reason
 from nekopower.dsh.host_tools import HostTools
 from nekopower.dsh.profile import SESSION_FILE as SESSION_FILE, DshLaunch as DshLaunch, DshUnavailable, Shape
 from nekopower.runtime import protocol
@@ -206,12 +205,8 @@ def _shape_tag(shape: Shape) -> str:
 
 
 def _read_session_file(session_dir: str) -> dict[str, Any] | None:
-    """Blocking: return what the session file says, or None."""
-    try:
-        data = json.loads(Path(session_dir, SESSION_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+    """Blocking: return what the session file says, or None where there is none; raises where it cannot be read just now."""
+    return acp._read_note(session_dir, SESSION_FILE)
 
 
 def _write_session_file(
@@ -222,6 +217,8 @@ def _write_session_file(
     slot: int = -1,
     briefed: bool = False,
     previous: tuple[str, ...] = (),
+    reported: dict[str, Any] | None = None,
+    wanted: Callable[[], bool] = lambda: True,
 ) -> None:
     """Blocking: note which dsh session belongs to a session directory.
 
@@ -233,13 +230,13 @@ def _write_session_file(
     without it is told again. ``previous`` are dsh sessions the directory
     had before this one, which dsh could not resume; they are kept so that
     what dsh may still hold of them is removed with the rest
-    (``DshInstallation.forget_session``).
+    (``DshInstallation.forget_session``). ``reported`` is what its
+    commission reported done and is told once the rest is
+    (``AcpSession.reported``). Not put in the place of the one there once it
+    is no longer ``wanted``: the session may have been taken up since.
     """
     from config.nekopower_settings import DSH_VERSION
 
-    directory = Path(session_dir)
-    directory.mkdir(parents=True, exist_ok=True)
-    temporary = directory / f"{SESSION_FILE}.tmp"
     note = {
         "session": dsh_id,
         "workdir": workdir,
@@ -247,9 +244,9 @@ def _write_session_file(
         "slot": slot,
         "briefed": briefed,
         "previous": list(previous),
+        **({"reported": reported} if reported is not None else {}),
     }
-    temporary.write_text(json.dumps(note, ensure_ascii=False), encoding="utf-8")
-    os.replace(temporary, directory / SESSION_FILE)
+    acp._write_note(session_dir, note, wanted, SESSION_FILE)
 
 
 def _gone(error: AcpError) -> bool:
@@ -355,7 +352,7 @@ class DshRuntime(AcpRuntime):
 
     # -- events -----------------------------------------------------------
 
-    def _on_usage(self, session_id: str, metadata: dict[str, Any]) -> None:
+    def _on_usage(self, session_id: str, metadata: dict[str, Any], took: Took) -> None:
         from nekopower.runtime.model import usage_from_metadata
 
         session = self._sessions.get(session_id)
@@ -377,6 +374,9 @@ class DshRuntime(AcpRuntime):
                 total_tokens=usage.total_tokens,
                 context_tokens=prompt_tokens + usage.output,
                 context_window=session.spec.model.context_window,
+                duration_ms=took.duration_ms,
+                first_output_ms=took.first_output_ms,
+                model=session.spec.model.model,
             ),
         )
 
@@ -623,6 +623,8 @@ class DshRuntime(AcpRuntime):
 
         assert isinstance(session, _Session)
         kind = update.get("sessionUpdate")
+        if kind == "tool_call":
+            self._heard(session, acts=True)
         if kind == "agent_message_chunk":
             content = update.get("content")
             text = str(content.get("text") or "") if isinstance(content, dict) and content.get("type") == "text" else ""
@@ -1153,19 +1155,26 @@ class DshRuntime(AcpRuntime):
         return DSH_FIRST_MESSAGE.replace("<<INSTRUCTIONS>>", "\n\n".join(parts)).replace("<<WORK>>", work)
 
     async def _note(self, session: Any) -> None:
-        """Write the note that ties a session directory to its dsh session."""
+        """Write the note that ties a session directory to its dsh session; one at a time, as in ``AcpRuntime._note``."""
         spec = session.spec
         # Waited for also when this is cancelled (``shutdown`` giving up a
         # start): a note written late would replace what came after it.
-        await to_thread_through_cancellation(
-            _write_session_file,
-            spec.session_dir,
-            session.dsh_id,
-            spec.workdir,
-            slot=session.slot,
-            briefed=session.briefed,
-            previous=session.previous,
-        )
+        async with session.note_lock:
+            if session.note_over:
+                return
+            session.note_behind, reported = True, session.reported
+            await to_thread_through_cancellation(
+                _write_session_file,
+                spec.session_dir,
+                session.dsh_id,
+                spec.workdir,
+                slot=session.slot,
+                briefed=session.briefed,
+                previous=session.previous,
+                reported=self._reported_note(session),
+                wanted=lambda: not session.note_over,
+            )
+            session.note_behind = session.reported is not reported
 
     async def _note_briefed(self, session: Any) -> None:
         try:

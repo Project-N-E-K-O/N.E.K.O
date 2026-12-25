@@ -1,0 +1,55 @@
+/** What the pages of the kinds ask of the host: the kinds there are, the sign-ins in one, whom a familiar may call in. */
+import request from '@/utils/request'
+import type { ErrorDisplayRequestConfig } from '@/utils/request'
+import type { AccountKey, KindAccount } from './accounts'
+import type { KindRow } from './kindRow'
+
+const quiet: ErrorDisplayRequestConfig = { suppressErrorMessage: true }
+const get = <T>(url: string) => request.get<T, T>(url, quiet) as Promise<T>
+const kindAt = (name: string) => `/console/runtimes/${encodeURIComponent(name)}`
+
+/** `may_have`: whether one can be ticked for it at all. `applies`: from when a tick holds. */
+export interface Partners {
+  partners: { runtime: string; display?: string | null; note: string; available: boolean; code: string | null }[]
+  always: string[]
+  may_have: boolean
+  why_not: string | null
+  applies: 'next_commission'
+}
+
+export const listKinds = () => get<{ default: string; runtimes: KindRow[] }>('/console/runtimes')
+/** Looked at anew each time; the list may be half a minute old. */
+export const readKind = (name: string) => get<{ runtime: KindRow }>(kindAt(name)).then((answer) => answer.runtime)
+export const listAccounts = (name: string) => get<{ accounts: KindAccount[]; default: string | null }>(`${kindAt(name)}/accounts`)
+const accountAt = (name: string, id: string) => `${kindAt(name)}/accounts/${encodeURIComponent(id)}`
+/** Its program may have to be started, twice over, and what is being read of an account's sessions is waited for: as long as the console's own server waits. */
+const CHANGE_MS = 330_000
+const ask = <T>(method: 'post' | 'patch' | 'delete', url: string, data?: unknown) => request.request<T, T>({ ...quiet, method, url, data, timeout: CHANGE_MS }) as Promise<T>
+/** `window`: one was opened for the user to sign in in. Where none could be, `command` is what they run themselves, and `then` what they type after it. */
+export interface SignIn { account: KindAccount; window: boolean; command: string; then: string | null }
+/** `understood`: the user was told what a second sign-in of the same kind does and does not do. */
+export const addSignIn = (kind: string, name: string, understood: boolean) => ask<SignIn>('post', `${kindAt(kind)}/accounts`, { login: 'subscription', name, understood })
+export const addKey = (kind: string, name: string, key: AccountKey) => ask<{ account: KindAccount }>('post', `${kindAt(kind)}/accounts`, { login: 'key', name, ...key })
+/** Has its program asked who is signed in and what is left. That takes seconds, and uses nothing up. */
+export const checkAccount = (kind: string, id: string) => ask<{ account: KindAccount }>('post', `${accountAt(kind, id)}/check`)
+/** Asks whether the sign-in that was there before us holds now; null where that is not known. */
+export const askOwn = (kind: string) => checkAccount(kind, 'own').then((answer) => answer.account, () => null)
+export const signInAgain = (kind: string, id: string) => ask<SignIn>('post', `${accountAt(kind, id)}/login`, {})
+/** What is left out of `key` stays as it is. */
+export const changeKey = (kind: string, id: string, key: AccountKey) => ask<{ account: KindAccount }>('post', `${accountAt(kind, id)}/login`, key)
+export const renameAccount = (kind: string, id: string, name: string) => ask<{ account: KindAccount }>('patch', accountAt(kind, id), { name })
+/** `kept`: where the folders are now that were put aside as its sessions came to be shared; they are not removed with it. `kept_later`: where all of them are once the host has started again. `undeleted`: where the rest of it is, where not all of it could be deleted. */
+export const removeAccount = (kind: string, id: string) => ask<{ accounts: KindAccount[]; default: string; kept?: string[]; kept_later?: boolean; undeleted?: string | null }>('delete', accountAt(kind, id))
+const partnersOf = (session: string) => `/console/familiars/${encodeURIComponent(session)}/partners`
+export const readPartners = (session: string) => get<Partners>(partnersOf(session))
+/** What is done about one kind: `note` is another note of one that is there still, and gives nobody leave that was taken away meanwhile. */
+export interface PartnerChange {
+  runtime: string
+  does: 'add' | 'note' | 'remove'
+  note: string
+  /** With `note`: what it may take the place of. Where another stands there by now, that one stays. */
+  was?: string[]
+}
+/** Those that are named, and no other: what another window did since stays done. */
+export const changePartners = (session: string, changes: readonly PartnerChange[]) =>
+  request.request<Partners, Partners>({ ...quiet, method: 'patch', url: partnersOf(session), data: { changes } }) as Promise<Partners>

@@ -84,6 +84,9 @@ class Detect:
     places: tuple[str, ...] = ()
     # What it is run with to say its version; empty for a program that cannot say it.
     version_args: tuple[str, ...] = ("--version",)
+    # Of its desktop app, where that has its command line in it: the app's program, and the script beside it. Such a
+    # program (Electron) runs a script as Node does where it is told to. Looked for last.
+    apps: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +198,14 @@ class Kind:
     # It opens a session though nobody is signed in, and says so only at the first turn: it is
     # asked who is signed in before a session is opened.
     opens_unsigned: bool = False
+    # It asks for a sign-in when it cannot reach the network as well, whoever is signed in: which
+    # of the two it is, nobody can tell from it.
+    asks_sign_in_offline: bool = False
+    # Where it says that a request to its service did not go through and it tries again by itself: the keys,
+    # one inside the other, to what stands for that in the ``_meta`` of a ``session_info_update``: a flag that
+    # is set, or what it tells of the next try (``updates.is_retrying``). Whyever it is: no network, a limit
+    # reached, an error over there (Codex has one code for the first and the last). Empty: not known to say so.
+    says_retrying: tuple[str, ...] = ()
     # What is known to go wrong, for a page to say when it is installed or summoned.
     known_issues: tuple[str, ...] = ()
     verified: tuple[Verified, ...] = ()
@@ -260,6 +271,9 @@ def _opencode_asks(workdir: str) -> dict[str, Any]:
 # host on a real computer on 2026-12-23 (``verified``): a small task, a stop,
 # work after it, and the session taken up once the host had started again.
 #
+# ``usage`` is what was seen: all three said how full their context is with their
+# requests (``usage_update``), and nothing of what each request used.
+#
 # ``asks_before`` is what was seen: all three asked before they wrote a file or
 # ran a command that changes anything. A command that only reads they may run
 # unasked (Claude Code and Codex know some that do), as they read files.
@@ -277,14 +291,15 @@ CATALOG: tuple[Kind, ...] = (
         cautious=Cautious(modes=("read-only",), settings=("CODEX_CONFIG", _codex_folder)),
         # Which folder is not to be trusted is said to a process as it starts.
         sessions_per_process=1,
-        # Its documents say it reports how full its context is, and its account's quota; the host
-        # receives none of it yet (no event carries it until the usage work adds one).
-        usage="none",
+        # It says how full its context is. (What is left of its account's quota is asked apart: ``standing.py``.)
+        usage="context",
         asks_before="writes_and_commands",
         verified=(Verified("windows", "codex-acp 2.17.0 (Codex 0.179.0)", "2026-12-23"),),
         resume=True,
         images=True,
         config_home="CODEX_HOME",
+        # With every error of its service: whether it goes on by itself (``ErrorNotification`` of its app server).
+        says_retrying=("codex", "error", "willRetry"),
         known_issues=(
             "A session is bound to the model provider it was opened with; taken up with another, it fails.",
         ),
@@ -308,7 +323,8 @@ CATALOG: tuple[Kind, ...] = (
         cautious=Cautious(
             modes=("default",), session_meta={"claudeCode": {"options": {"settingSources": ["user"]}}},
         ),
-        usage="none",
+        # What it says of costs besides is no money on a subscription, and is not told (``updates.py``).
+        usage="context",
         asks_before="writes_and_commands",
         verified=(Verified("windows", "claude-agent-acp 0.119.2 (Claude Code 2.1.355)", "2026-12-23"),),
         resume=True,
@@ -329,16 +345,267 @@ CATALOG: tuple[Kind, ...] = (
         cautious=Cautious(
             env={"OPENCODE_CONFIG_PROJECT_DISABLE": "1"}, settings=("OPENCODE_CONFIG_CONTENT", _opencode_asks),
         ),
-        # Its documents say it reports tokens and cost; the host receives none of it yet.
-        usage="none",
+        # Its documents say it reports tokens and cost as well: not in what ACP has a place for.
+        usage="context",
         asks_before="writes_and_commands",
         verified=(Verified("windows", "OpenCode 2.6.7", "2026-12-23"),),
         resume=True,
         images=True,
         # Its sign-in is there; its settings are under another variable (XDG_CONFIG_HOME).
         config_home="XDG_DATA_HOME",
+        asks_sign_in_offline=True,
+        # Which try comes next, and when; null as it makes that one, whatever comes of it (seen on 2026-12-25).
+        says_retrying=("opencode/retry",),
         known_issues=(
             "It takes one message at a time; the host holds what comes meanwhile until its turn is over.",
+        ),
+    ),
+    # The kinds of the second batch (owner, 2026-12-24): from their makers' documents and, where it is
+    # open, the source of 2026-12-24. None was started.
+    Kind(
+        id="qwen-code",
+        display="Qwen Code",
+        detect=Detect(
+            names=("qwen",),
+            # Its installers: scripts/installation/INSTALLATION_GUIDE.md (standalone), npm, Homebrew.
+            places=(
+                "%LOCALAPPDATA%\\qwen-code\\bin", "%APPDATA%\\npm", "~/.local/bin", "~/.npm-global/bin",
+                "/opt/homebrew/bin", "/usr/local/bin",
+            ),
+        ),
+        # The official registry has no other; ``--experimental-skills`` is no longer needed (research 12).
+        args=("--acp",),
+        install_help="https://qwenlm.github.io/qwen-code-docs/en/users/quickstart",
+        # npm ``engines`` of 0.31.0. The standalone one brings its own.
+        needs_node="22.0.0",
+        # The version whose source was read; nothing is known of older ones.
+        min_version="0.30.9",
+        # ``default`` is its mode that asks (packages/core/src/config/approval-mode.ts: plan, default,
+        # auto-edit, auto, yolo; acpAgent.ts offers all five). ``plan`` does no work.
+        # That the folder's settings are not read is up to ``provider.py``: see ``qwen_settings_file``.
+        cautious=Cautious(args=("--approval-mode", "default"), modes=("default",)),
+        # acpAgent.ts keeps a map of sessions, each with the settings of its own folder.
+        sessions_per_process=0,
+        # acp-integration/session/emitters/MessageEmitter.ts: ``usage_update`` after each request of the session's own.
+        usage="context",
+        # acpAgent.ts, ``initialize``: resume, load, list, delete, close, fork; image.
+        resume=True,
+        images=True,
+        config_home="QWEN_HOME",
+        known_issues=(
+            "Where the user's own settings say that folders need no trust (security.folderTrust.enabled: false), "
+            "the settings of the project are read, and can name commands that are run as a session is opened.",
+        ),
+    ),
+    Kind(
+        id="kimi-code",
+        display="Kimi Code",
+        detect=Detect(
+            # The retired Python one has the same name; it is 1.x, and too old by ``min_version``.
+            names=("kimi",),
+            # Its installers put it into ~/.kimi-code/bin on every system (install.sh, install.ps1).
+            places=("~/.kimi-code/bin", "%APPDATA%\\npm", "~/.local/bin", "~/.npm-global/bin", "/usr/local/bin"),
+        ),
+        args=("acp",),
+        install_help="https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started.html",
+        # npm ``engines`` of 2.11.0; its documents say 22.19.0. The installers' one needs no Node.
+        needs_node="24.15.0",
+        # Its service, which the sessions of a user are read from, needs 2.7.0 (docs/en/customization/other-agents.md);
+        # what a project says of it waits for the folder to be trusted since 2.1.0 (changelog, #3964).
+        min_version="2.7.0",
+        cautious=Cautious(
+            env={
+                # A project's MCP servers and rules are read only in a folder the user trusted in it
+                # (docs/en/customization/mcp.md, "Workspace trust"); hooks are never a project's (hooks.md).
+                # This variable would trust any folder.
+                "KIMI_CODE_TRUST_WORKSPACE": "0",
+                # Tasks that are due begin turns of their own as a session is taken up again.
+                "KIMI_DISABLE_CRON": "1",
+            },
+            # packages/acp-server/src/modes.ts: default ("Manual approvals"), plan, auto, yolo.
+            modes=("default",),
+        ),
+        # packages/acp-server/src/server.ts: one process, sessions of any folder.
+        sessions_per_process=0,
+        # packages/acp-server/src/session.ts: ``usage_update``, with how full its context is.
+        usage="context",
+        # docs/en/reference/kimi-acp.md: load, resume, list, close, delete, fork; image.
+        resume=True,
+        images=True,
+        config_home="KIMI_CODE_HOME",
+        known_issues=(
+            "In a folder the user has trusted in Kimi Code itself, the project's MCP servers are started, and its rules "
+            "can let commands by unasked. It has no switch against that.",
+            "It may begin a turn by itself (once a task in the background is over, say); what is sent to it meanwhile "
+            "is refused with turn.agent_busy.",
+            "On Windows it needs Git Bash.",
+        ),
+    ),
+    Kind(
+        id="codebuddy",
+        display="CodeBuddy Code",
+        detect=Detect(
+            names=("codebuddy", "cbc"),
+            # docs/cli/installation: the native one on Windows and elsewhere, npm, Homebrew.
+            places=(
+                "%LOCALAPPDATA%\\codebuddy\\bin", "%APPDATA%\\npm", "~/.local/bin", "~/.npm-global/bin",
+                "/opt/homebrew/bin", "/usr/local/bin",
+            ),
+        ),
+        args=("--acp",),
+        install_help="https://www.workbuddy.ai/docs/cli/installation",
+        # docs/cli/installation: "Node.js 18.20 or higher"; its package names none.
+        needs_node="18.20.0",
+        # From this version on it no longer deletes sessions of more than 30 days ago by itself (changelog 2.189.0).
+        min_version="2.189.0",
+        cautious=Cautious(
+            # docs/cli/permission-modes: ``default`` lets by only reading inside a trusted folder.
+            # docs/cli/cli-reference: ``--setting-sources``; the project's settings can name hooks, run as a
+            # session begins. MCP servers of a project it asks about by itself (docs/cli/mcp).
+            args=("--permission-mode", "default", "--setting-sources", "user"),
+            modes=("default",),
+        ),
+        # docs/cli/acp: "one process, one project directory"; ``session/new`` has to name the folder it was started in.
+        # Its other program, ``codebuddy-acp-server``, has no such limit (since 2.190.0); not used here.
+        sessions_per_process=1,
+        usage="none",
+        # Of its own description of ``session/load``, ``session/resume`` and ``session/prompt`` (/api/openapi.json).
+        # Others saw no ``resume`` in its greeting (2.185.0): the driver takes ``load`` then.
+        resume=True,
+        images=True,
+        config_home="CODEBUDDY_CONFIG_DIR",
+        known_issues=(
+            "Its sign-in is one for the whole computer: changing the account in it changes it for whatever is running.",
+            "A project's .codebuddy/models.json goes before the user's own, and can send the work to another service. "
+            "Whether --setting-sources leaves it out is not documented.",
+        ),
+    ),
+    Kind(
+        id="qoder",
+        display="Qoder",
+        detect=Detect(
+            # ``qodercli`` first: the ``qoder`` its installer writes on Windows is a .cmd that goes through
+            # PowerShell, and npm's starts Node twice.
+            names=("qodercli", "qoder"),
+            # Where its installer puts it is not documented: this is what two public projects look in
+            # (codeg-acp/src/acp/qoder.rs, RabiRoute).
+            places=("~/.qoder/bin", "%APPDATA%\\npm", "~/.local/bin", "~/.npm-global/bin", "/usr/local/bin"),
+        ),
+        args=("--acp",),
+        install_help="https://docs.qoder.com/cli/installation",
+        # npm ``engines`` of 1.2.4. The installer's one needs no Node.
+        needs_node="20.9.0",
+        # Before it, ``--setting-sources`` still had a project's MCP servers loaded (changelog 1.1.110).
+        min_version="1.1.110",
+        cautious=Cautious(
+            # docs/cli/permissions: ``default`` asks; one in the user's settings or in QODER_PERMISSION_MODE
+            # is below what is on the command line (README). docs/cli/hooks: without its source named, a
+            # project's file is not read for hooks.
+            args=("--permission-mode", "default", "--setting-sources", "user"),
+            # Others found the id ``default`` in what it offers (1.1.80, 1.1.91); the documents name none for ACP.
+            modes=("default",),
+        ),
+        # Not documented. Another project found with 1.1.28 that its shell works where the process was started,
+        # whatever folder the session is given (cc-stand, docs/external-execution-sessions.md).
+        sessions_per_process=1,
+        usage="none",
+        # Not documented; three public projects have load, resume, list, close, delete and fork in its greeting
+        # (1.1.41, 1.1.79, 1.1.91). docs/cli/acp: "Multimodal: supports images".
+        resume=True,
+        images=True,
+        config_home="QODER_CONFIG_DIR",
+        known_issues=(
+            "It is not to be had for Windows on arm64.",
+        ),
+    ),
+    # Qoder for China: a program of its own, with an account, a directory and variables of its own
+    # (https://docs.qoder.cn/cli/ ; npm @qodercn-ai/qoderclicn 1.2.4). Everything else as above.
+    Kind(
+        id="qoder-cn",
+        display="Qoder CN",
+        detect=Detect(
+            names=("qoderclicn", "qodercn"),
+            places=("~/.qoder-cn/bin", "%APPDATA%\\npm", "~/.local/bin", "~/.npm-global/bin", "/usr/local/bin"),
+        ),
+        args=("--acp",),
+        install_help="https://docs.qoder.cn/cli/installation",
+        needs_node="20.9.0",
+        min_version="1.1.110",
+        cautious=Cautious(args=("--permission-mode", "default", "--setting-sources", "user"), modes=("default",)),
+        sessions_per_process=1,
+        usage="none",
+        resume=True,
+        images=True,
+        config_home="QODERCN_CONFIG_DIR",
+        known_issues=(
+            "It is not to be had for Windows on arm64.",
+        ),
+    ),
+    Kind(
+        id="zcode",
+        display="ZCode",
+        # Its command line, where the user has it, else the one in its desktop app, which puts none on the search path
+        # (packages/desktop: electron-builder.config.js, scripts/desktop-product-identity.mjs).
+        detect=Detect(
+            names=("zcode",), places=("~/.local/bin", "%APPDATA%\\npm", "/usr/local/bin"),
+            apps=(
+                ("%LOCALAPPDATA%\\Programs\\ZCode\\ZCode.exe", "resources/glm/zcode.cjs"),
+                ("%PROGRAMFILES%\\ZCode\\ZCode.exe", "resources/glm/zcode.cjs"),
+                ("/Applications/ZCode.app/Contents/MacOS/ZCode", "../Resources/glm/zcode.cjs"),
+                ("~/Applications/ZCode.app/Contents/MacOS/ZCode", "../Resources/glm/zcode.cjs"),
+                ("/opt/ZCode/zcode", "resources/glm/zcode.cjs"),
+            ),
+        ),
+        # Not ACP: ``zcode_bridge`` is put between.
+        args=("app-server", "--stdio"),
+        install_help="https://zcode.z.ai/",
+        # What ``--version`` says of the one in the desktop app 4.2.0; the published command line says 4.2.0.
+        min_version="0.16.0",
+        # apps/zcode-cli: ``build`` asks before files are written and before commands not known to only read.
+        cautious=Cautious(modes=("build",)),
+        usage="none",
+        resume=True,
+        images=True,
+        config_home="ZCODE_DATA_BASE_DIR",
+        known_issues=(
+            "It works here with an API key in its settings only. Signed in with an account (Z.ai, or a coding plan), it "
+            "lets only its own desktop app send model requests.",
+            "What the user always allowed for a project in ZCode itself it does not ask about.",
+        ),
+    ),
+    Kind(
+        id="antigravity",
+        display="Antigravity",
+        detect=Detect(
+            names=("agy",),
+            # Where its installers put it (docs/getting-started, docs/cli/troubleshooting).
+            places=("%LOCALAPPDATA%\\agy\\bin", "~/.local/bin"),
+        ),
+        args=("acp",),
+        install_help="https://antigravity.google/docs/getting-started?tab=cli",
+        # From this version on what it runs is run in the folder a session is taken up in (release notes of 1.6.1);
+        # before 1.5.28 it went on by itself with sessions another program had at work.
+        min_version="1.6.1",
+        cautious=Cautious(
+            # docs/cli/troubleshooting: else it may put a newer one in its own place while it runs.
+            env={"AGY_CLI_DISABLE_AUTO_UPDATE": "true"},
+            # docs/ide/extensions/acp: default ("Ask before edits and commands"), accept-edits, auto, plan.
+            modes=("default",),
+        ),
+        # It takes several. One each, as one that had a session open does not see what was said in it elsewhere
+        # since, and writes over it (google-antigravity/antigravity-cli#1884, seen by others with 1.6.0).
+        sessions_per_process=1,
+        # It reports how full its context is since 1.5.8; the host receives none of it.
+        usage="none",
+        # docs/ide/extensions/acp: loading, resuming, listing, forking, closing; images and more in a prompt.
+        resume=True,
+        images=True,
+        known_issues=(
+            "A session of it must not be gone on with in a terminal and here at the same time: what was said in one "
+            "of the two is lost, and it warns of nothing.",
+            "The commands a project names in .agents/hooks.json are run unasked. It has no documented switch against that.",
+            "What the user's own settings allow it does not ask about (permissions.allow in ~/.gemini/antigravity-cli/settings.json).",
+            "Its sign-in is one for the whole computer, shared with its desktop app.",
         ),
     ),
 )
@@ -404,6 +671,16 @@ def _which(detect: Detect, search: Sequence[str] | None, environment: Mapping[st
         found = shutil.which(name, path=places) if places else None
         if found:
             return found
+    return None
+
+
+def _in_an_app(detect: Detect) -> tuple[str, str] | None:
+    """Return the program of a desktop app that is installed, and the command line it has in it."""
+    for program, script in detect.apps:
+        at = Path(_expanded(program))
+        inside = at.parent / script
+        if at.is_file() and inside.is_file():
+            return str(at), os.path.normpath(inside)
     return None
 
 
@@ -515,16 +792,21 @@ def find(
     # list of runtimes is looked at, before the user chose it for anything. (At work it has the user's.)
     environment = env_without_secrets(env_for_task_agent_subprocess(environment if environment is not None else os.environ))
     path = _which(kind.detect, search, environment)
+    env: dict[str, str] = {}
+    command: tuple[str, ...] = ()
+    if path is None and search is None and (app := _in_an_app(kind.detect)) is not None:
+        path, command = app[0], app
+        env["ELECTRON_RUN_AS_NODE"] = "1"
+        environment = {**environment, **env}
     if path is None:
         raise _unfit(
             f"{kind.display} is not installed (looked for {', '.join(kind.detect.names)})",
             "runtime_not_installed", kind.detect.names[0], need=kind.min_version,
         )
-    command = command_for(path, environment)
+    command = command or command_for(path, environment)
     _node_fits(kind.display, command, kind.needs_node, environment)
     version = ask_version(command, kind.detect.version_args, environment)
     _fit(kind.display, kind.detect.names[0], version, kind.min_version)
-    env: dict[str, str] = {}
     if kind.requires is not None:
         required = kind.requires
         other = _which(required.detect, search, environment)

@@ -21,6 +21,7 @@ from websockets.protocol import State
 from main_logic.core import LLMSessionManager
 from main_logic.tts_client import TTS_PRECONNECT_SENTINEL, _preconnect
 from main_logic.tts_client.workers import _step_protocol
+from tests.support.loop_waits import WaitBudget
 from tests.unit.test_free_tts_connection_lifetime import (
     _OPENING,
     _Requests,
@@ -102,8 +103,8 @@ def _sent_types(socket):
 
 def _wait(predicate, timeout=2.0):
     def check():
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline and not predicate():
+        budget = WaitBudget(timeout)
+        while not budget.spent() and not predicate():
             time.sleep(0.005)
 
     return check

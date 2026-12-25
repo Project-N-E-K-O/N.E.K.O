@@ -3,7 +3,7 @@ import fixture from '../fixtures/sessions.json'
 import type { SessionRow } from '../journal/types'
 import { kindOf, registerKinds, tagClass } from '../kinds'
 import { groupSessions, SHOWN_PRESSING } from './groups'
-import { poseOf, statusOf } from './status'
+import { accountStop, poseOf, statusOf } from './status'
 
 const rows = fixture.sessions as unknown as SessionRow[]
 const row = (id: string, more: Partial<SessionRow> = {}): SessionRow => ({ ...rows[5]!, id, name: id, last_active_at: 0, ...more })
@@ -22,6 +22,8 @@ describe('what a line shows', () => {
   it('goes on saying that one is stuck after it was looked at', () => {
     const commission = { ...rows[0]!.commission!, status: 'blocked', stuck_on_runtime: { wanted: 'dsh', reason: 'gone' } }
     expect(statusOf(row('a', { commission }))).toBe('failed')
+    // (As the host has them: `ACCOUNT_REFUSALS` in nekopower/host/runtimes.py.)
+    expect(['account_needs_login', 'account_or_network', 'account_gone', 'account_quota', 'gone'].map((code) => accountStop(code, null))).toEqual(['login', 'either', 'gone', 'quota', null])
     expect(statusOf(row('a', { commission, state: 'waiting_user' }))).toBe('waiting')
   })
   it('draws one whose changes wait to be merged as such, but not over a question', () => {
@@ -79,6 +81,7 @@ describe('kinds', () => {
     expect(tagClass('six')).toEqual(['nk-ktag--1', 'nk-ktag--hollow'])
   })
   it('marks one it does not know by its first letters', () => {
-    expect(kindOf('zcode')).toMatchObject({ full: 'zcode', tag: 'ZC' })
+    expect(kindOf('zcode')).toMatchObject({ full: 'Zcode', short: 'Zcode', tag: 'ZC' })
+    expect(kindOf('gemini-cli')).toMatchObject({ full: 'Gemini CLI', tag: 'GE' })
   })
 })

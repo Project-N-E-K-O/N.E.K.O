@@ -9,7 +9,8 @@
  *   node scripts/agency-mock.mjs [--port 4191] [--scene working]     then open http://127.0.0.1:4191/ui/agency
  *   VITE_BACKEND_URL=http://127.0.0.1:4191 npm run dev                the same as the backend of the dev server
  *
- * Scenes: home, working, asking, idle, stuck, long, empty. While it runs, another is chosen with
+ * Scenes: home, working, asking, idle, stuck, long, empty, board (a familiar of the house in the middle of a longer thing),
+ * crowded (the same with more to it than there is room for). While it runs, another is chosen with
  * `POST /__mock/scene {"name": "asking"}`: load the page anew after that. A scene is another past, and not what came
  * of the last one; a page that knows newer rows keeps those. Anything can be pushed with
  * `POST /__mock/push {"event": "item", "data": {…}}`. What is sent to a familiar that has nothing
@@ -19,6 +20,8 @@ import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { contextOf, crowded, dailyAllowance, meterOf, requestsOf, usageOf } from './agency-mock-board.mjs'
+import { addKinds, answerKinds, kindsOf } from './agency-mock-kinds.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DIST = resolve(HERE, '../dist')
@@ -28,7 +31,7 @@ const FIXTURES_NOW = 1_766_300_000
 
 const read = (name) => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8'))
 const clone = (value) => JSON.parse(JSON.stringify(value))
-const TIMES = new Set(['at', 'ended_at', 'started_at', 'last_active_at'])
+const TIMES = new Set(['at', 'ended_at', 'started_at', 'last_active_at', 'created_at', 'updated_at', 'asked_at'])
 /** The same with every moment moved, so that "now" in it is now. */
 function moved(value, by) {
   if (Array.isArray(value)) return value.map((each) => moved(each, by))
@@ -41,7 +44,7 @@ const RM_ASK = read('stream').find((each) => each.event === 'ask' && each.data.s
 const REFUSED = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080])
 
 export function createMock({ scene = 'working', pace = 260 } = {}) {
-  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], log: [], written: new Map(), timers: new Set(), waiting: new Map() }
+  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], log: [], written: new Map(), timers: new Set(), waiting: new Map(), pace: 0.8, left: { trees: [], pullRequest: null } }
   const nowSeconds = () => Date.now() / 1000
 
   function set(name) {
@@ -53,12 +56,17 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     state.scene = name
     const by = nowSeconds() - FIXTURES_NOW
     state.sessions = moved(read('sessions').sessions, by)
+    state.kinds = kindsOf(read, by)
     state.archived = moved(read('sessions-archived').sessions, by)
-    const file = { asking: 'journal-dsh-asking', idle: 'journal-dsh-idle', stuck: 'journal-dsh-stuck' }[name] ?? 'journal-dsh'
+    const file = { asking: 'journal-dsh-asking', idle: 'journal-dsh-idle', stuck: 'journal-dsh-stuck', board: 'journal-board', crowded: 'journal-board' }[name] ?? 'journal-dsh'
     state.journals = new Map([
       ['s-xiaodi', moved(read(file).entries, by)],
       ['s-zhencha', moved(read('journal-builtin').entries, by)],
     ])
+    const others = moved(read('outside'), by)
+    state.outside = others.list
+    addKinds(state.kinds, others.list.abilities)
+    state.journals.set('o-1', others.journal)
     const mine = state.sessions.find((row) => row.id === 's-xiaodi')
     if (name === 'home') state.sessions = state.sessions.filter((row) => row.id !== 's-nobody')
     if (name === 'asking' || name === 'home') {
@@ -74,7 +82,10 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       mine.commission = { id: 'c-7', title: '把总表按重量排一下', status: 'blocked', started_at: null, stuck_on_runtime: { wanted: 'dsh', code: 'runtime_not_installed', reason: 'dsh is not installed' } }
     }
     if (name === 'empty') state.sessions = []
+    if (['board', 'crowded'].includes(name)) Object.assign(mine, { runtime: 'builtin', model: 'free-agent', doing: '在核对厨房那几箱' })
+    state.left = name === 'crowded' ? crowded(state.sessions, state.journals.get('s-xiaodi')) : { trees: [], pullRequest: null }
     if (name === 'long') state.journals.set('s-xiaodi', longJournal(nowSeconds()))
+    for (const { commission } of state.sessions) if (commission) commission.run ??= 1
     // A session is as far as the latest of its entries; what is new in it was not read.
     for (const row of state.sessions) {
       if (!state.journals.has(row.id)) continue
@@ -103,7 +114,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     for (const listener of state.listeners) send(listener, row)
   }
   function send(listener, { id, event, data }) {
-    if (['item', 'delta', 'usage'].includes(event) && !listener.sessions.includes(data.session)) return
+    if (['item', 'delta', 'usage', 'removed'].includes(event) && !listener.sessions.includes(data.session)) return
     listener.response.write(`${id === null ? '' : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
   }
   const rowOf = (id) => state.sessions.find((row) => row.id === id)
@@ -134,7 +145,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     const turnId = `${commission}/1`
     const turn = put(session, { type: 'turn', id: turnId, cursor: ++state.cursor, at: nowSeconds(), turn: turnId, commission, ended_at: null, end: null, usage: { requests: 0, tokens: 0 } })
     put(session, entry('brief', turnId, commission, { from: 'user', human: true, text }))
-    change(session, { state: 'working', unread: false, last_failed: false, doing: '在想怎么办', commission: { id: commission, title: text.slice(0, 40), status: 'working', started_at: nowSeconds(), stuck_on_runtime: null } })
+    change(session, { state: 'working', unread: false, last_failed: false, doing: '在想怎么办', commission: { id: commission, title: text.slice(0, 40), status: 'working', run: state.cursor, started_at: nowSeconds(), stuck_on_runtime: null } })
     const thought = entry('thinking', turnId, commission, { text: '', full: null, ended_at: null })
     const looked = entry('tool', turnId, commission, { call_id: 'a', tool: 'read', tool_kind: 'read', state: 'running', ended_at: null, subject: 'notes/todo.md', args: '{"path": "notes/todo.md"}', args_full: null, result: '', result_full: null })
     const ran = entry('tool', turnId, commission, { call_id: 'b', tool: 'bash', tool_kind: 'shell', state: 'running', ended_at: null, subject: 'python tidy.py', args: 'python tidy.py', args_full: null, result: '', result_full: null })
@@ -198,11 +209,12 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       const subjects = new Set()
       for (const step of steps) {
         const kind = step.type === 'tool' ? step.tool_kind : step.type === 'plan' ? 'todo' : step.type
+        if (['edit', 'write'].includes(kind) && ['failed', 'denied'].includes(step.state)) continue
         if (['read', 'edit', 'write'].includes(kind)) {
           if (subjects.has(`${kind}:${step.subject}`)) continue
           subjects.add(`${kind}:${step.subject}`)
         }
-        kinds[kind] = (kinds[kind] ?? 0) + 1
+        kinds[kind] = (kinds[kind] ?? 0) + (kind === 'agent' ? Math.max(1, step.children?.length ?? 0) : 1)
       }
       turns.push({
         turn: head.id, commission: head.commission, first: head.cursor, last: Math.max(...mine.map((each) => each.cursor)), rev: Math.max(...mine.map((each) => each.rev)), at: head.at, ended_at: head.ended_at, end: head.end,
@@ -211,7 +223,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         files_changed: new Set(mine.flatMap((each) => (each.files ?? []).map((file) => file.path))).size,
       })
     }
-    return { turns, between: entries.filter((each) => each.turn === null) }
+    return { turns, between: entries.filter((each) => each.turn === null), cursor: state.cursor }
   }
   async function bodyOf(request) {
     let text = ''
@@ -241,7 +253,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     if (path === '/console/stream') {
       response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
       response.write('retry: 300\n\n')
-      const listener = { response, sessions: url.searchParams.getAll('session') }
+      const listener = { response, sessions: url.searchParams.getAll('session'), visible: url.searchParams.get('visible') === 'true' }
       // Come back after a break: the browser says in a header where it was, a connection made anew in its address. The header counts.
       const after = request.headers['last-event-id'] ?? url.searchParams.get('after')
       if (after) for (const row of state.log) if (row.id > Number(after)) send(listener, row)
@@ -250,8 +262,43 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       request.on('close', () => { clearInterval(beat); state.listeners.delete(listener) })
       return undefined
     }
-    if (path === '/console/runtimes') return json(read('runtimes'))
+    const ofKinds = answerKinds(state.kinds, request.method, path, body)
+    if (ofKinds) return json(...ofKinds)
+    // `state.pace`: how fast the day's allowance goes beside an even pace; null: it is gone, undefined: there is none.
+    const daily = state.pace === undefined ? null : dailyAllowance(nowSeconds(), { pace: state.scene === 'empty' ? 0 : state.pace })
+    if (path === '/console/usage') return json(usageOf(Number(url.searchParams.get('days') ?? 7), nowSeconds(), { daily, empty: state.scene === 'empty' }))
+    if (path === '/console/usage/requests') return json(state.scene === 'empty' ? { requests: [], next: null } : requestsOf(url.searchParams, nowSeconds()))
     if (path === '/console/sessions') return json({ success: true, sessions: url.searchParams.get('archived') === 'true' ? state.archived : state.sessions, next: null, cursor: state.cursor })
+    if (path === '/console/outside') {
+      const days = Number(url.searchParams.get('days') ?? 30)
+      const wants = (name) => url.searchParams.get(name) === 'true'
+      const find = (url.searchParams.get('find') ?? '').toLowerCase()
+      const account = url.searchParams.get('account') ?? ''
+      const sessions = state.outside.sessions.filter((row) => !row.continued && row.hidden === wants('hidden') && (wants('archived') || !row.archived)
+        && (!days || row.updated_at > nowSeconds() - days * 86_400) && (!account || row.accounts.includes(account)) && (!find || `${row.title} ${row.workdir}`.toLowerCase().includes(find)))
+      const kinds = {}
+      for (const row of sessions) kinds[row.runtime] = (kinds[row.runtime] ?? 0) + 1
+      const without = url.searchParams.getAll('without')
+      const told = sessions.filter((row) => !without.includes(row.runtime))
+      return json({ success: true, ...state.outside, sessions: told, total: told.length, kinds })
+    }
+    if (path === '/console/outside/refresh') return json({ success: true })
+    if (path === '/console/outside/share') {
+      const { runtime, on } = body
+      state.outside.abilities.find((each) => each.runtime === runtime).shared = on
+      return json({ success: true, kept: on ? [`D:\\neko\\accounts\\${runtime}\\work\\projects.before-sharing`] : [], differing: [], skipped: [], elsewhere: [] })
+    }
+    const theirs = /^\/console\/outside\/([^/]+)(\/open)?$/.exec(path)
+    if (theirs) {
+      const row = state.outside.sessions.find((each) => each.id === theirs[1])
+      if (!row) return refuse('no_session', 404)
+      if (request.method === 'DELETE') {
+        state.outside.sessions = state.outside.sessions.filter((each) => each !== row)
+        return json({ success: true })
+      }
+      if (request.method === 'PATCH') Object.assign(row, body)
+      return json({ success: true, session: row, there: request.method === 'PATCH' && !('hidden' in body) })
+    }
     const session = /^\/console\/sessions\/([^/]+)\/(.+)$/.exec(path)
     if (session) {
       const [, id, what] = session
@@ -277,6 +324,11 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         const page = older.slice(-limit)
         return json({ entries: page, before: older.length > page.length ? page[0].cursor : null })
       }
+      if (what === 'meter' || what === 'meter/context') {
+        const row = rowOf(id)
+        if (!row) return refuse('no_session', 404)
+        return json(what === 'meter' ? meterOf(row, state.sessions, nowSeconds(), { daily: row.runtime === 'builtin' ? daily : null, accounts: state.kinds.accounts }) : contextOf(row))
+      }
       if (what === 'read') {
         const row = rowOf(id)
         if (row) { Object.assign(row, { read_cursor: body.cursor, unread: false, last_failed: false }); push('sessions', { sessions: [row] }) }
@@ -284,7 +336,14 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       }
       if (what === 'commissions') {
         if (['working', 'waiting_user'].includes(rowOf(id)?.state)) return refuse('session_busy')
-        return json({ commission_id: actOut(id, body.text) })
+        const other = state.outside.sessions.find((each) => each.id === id)
+        if (other && !rowOf(id)) {
+          // Said something to, it is one of the house's own from here on.
+          state.sessions.push({ ...clone(state.sessions[0] ?? moved(read('sessions').sessions[5], nowSeconds() - FIXTURES_NOW)), id, name: other.title, runtime: other.runtime, preset: 'general', avatar: 'general', title: other.title, leader: false, project: other.project || null, parent_id: null, workdir: other.workdir, ask: null, asks_behind: 0, unread: false, subagents_running: 0, cursor: revOf(id), read_cursor: revOf(id) })
+          other.continued = true
+        }
+        const made = actOut(id, body.text)
+        return json({ commission_id: made, run: holding(made)?.commission.run ?? null })
       }
     }
     const commission = /^\/console\/commissions\/([^/]+)\/(.+)$/.exec(path)
@@ -294,6 +353,8 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       if (!row) return refuse('not_found', 404)
       const acting = state.waiting.get(id)
       const turn = acting?.turnId ?? state.journals.get(row.id)?.filter((each) => each.type === 'turn').pop()?.id
+      // Over, it stays what it is: there was nothing to stop.
+      const over = row.commission.status === 'done'
       const stop = () => {
         if (acting) { acting.cancel(); acting.over('stopped') } else {
           const head = state.journals.get(row.id)?.filter((each) => each.type === 'turn').pop()
@@ -321,8 +382,29 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         return json({ success: true, note_taken: body.note ? true : null, ...(body.then_stop && { stopped: true }) })
       }
       if (what === 'stop') {
+        // Another run of it than the page means is not stopped.
+        if (body.run !== undefined && body.run !== row.commission.run) return refuse('not_taken')
+        if (over) return json({ status: 'done', stopped: false })
         stop()
-        return json({ status: 'cancelled' })
+        return json({ status: 'cancelled', stopped: true })
+      }
+      if (what === 'take-back') {
+        // One sentence of those that wait, or all of what never began: nothing of it is left.
+        const list = state.journals.get(row.id) ?? []
+        const word = body.entry ? list.find((each) => each.id === body.entry && each.turn === null) : null
+        if (body.entry && !word) return refuse('begun')
+        if (!word && body.run !== undefined && body.run !== row.commission.run) return refuse('not_taken')
+        if (!word && over) return json({ status: 'done', stopped: false })
+        const began = list.some((each) => each.type === 'turn' && each.commission === id)
+        if (word || !began) {
+          state.journals.set(row.id, list.filter((each) => (word ? each !== word : each.commission !== id)))
+          state.cursor += 1
+          push('removed', { session: row.id })
+          if (word) return json({ success: true })
+        }
+        if (began) stop()
+        else change(row.id, { state: 'idle', ask: null, commission: { ...row.commission, status: 'cancelled' } })
+        return json({ status: 'cancelled', stopped: true })
       }
       if (what === 'use-builtin') {
         const text = state.journals.get(row.id)?.filter((each) => each.type === 'brief').pop()?.text ?? ''
@@ -331,15 +413,24 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         return json({ success: true })
       }
     }
+    if (commission && commission[2] === 'plan') return json({ available: false, content: '' })
+    if (commission && commission[2] === 'diff') return json({ available: false, reason: 'no_worktree_baseline', files: [] })
+    if (commission && commission[2] === 'artifacts') {
+      const told = state.journals.get(holding(commission[1])?.id) ?? []
+      const items = told.filter((each) => each.type === 'report' && each.commission === commission[1]).flatMap((each) => each.artifacts)
+      return json({ items: items.map((item) => ({ artifact_id: item.id, name: item.name, mime: item.mime, size_bytes: item.bytes, caption: '', exists: true, preview_url: null })) })
+    }
     if (path.includes('/artifacts/')) {
       response.writeHead(200, { 'content-type': 'image/webp', 'cache-control': 'no-store' })
       createReadStream(resolve(HERE, '../src/assets/agency/yui-chibi.webp')).pipe(response)
       return undefined
     }
+    if (path === '/console/worktrees') return json({ worktrees: state.left.trees })
+    if (path.endsWith('/pull-request')) return json({ pull_request: path.includes('s-xiaodi') ? state.left.pullRequest : null })
     if (path === '/console/templates') return json({ templates: [] })
     if (path === '/console/familiars' && request.method === 'POST') {
       const id = `s-new-${state.sessions.length}`
-      state.sessions.push({ ...clone(state.sessions[0] ?? moved(read('sessions').sessions[5], nowSeconds() - FIXTURES_NOW)), id, name: body.name, runtime: 'builtin', state: 'idle', project: body.name, commission: null, ask: null, doing: '', last_active_at: nowSeconds() })
+      state.sessions.push({ ...clone(state.sessions[0] ?? moved(read('sessions').sessions[5], nowSeconds() - FIXTURES_NOW)), id, name: body.name, runtime: body.runtime || state.kinds.default, state: 'idle', project: body.name, commission: null, ask: null, doing: '', last_active_at: nowSeconds() })
       return json({ project: { name: body.name }, session_id: id })
     }
     if (path === '/plugin/status') return json({ plugins: {} })

@@ -1,37 +1,41 @@
 <template>
   <div class="agency" :class="{ 'agency--strip': strip, 'is-dragging': dragging }" :style="{ '--rail-w': `${strip ? STRIP : width}px` }">
-    <SessionRail ref="rail" :current="current" :strip="strip" @home="router.push({ name: 'Agency' })" @open="open" @summon="summon" @console="toConsole()" />
-    <!-- The edge between the two can be moved; nothing is drawn there. -->
+    <SessionRail ref="rail" :current="current" :strip="strip" :elsewhere="route.name === 'AgencyElsewhere'" :at-usage="route.name === 'AgencyUsage'" @elsewhere="router.push({ name: 'AgencyElsewhere' })" @usage="router.push({ name: 'AgencyUsage' })" @home="router.push({ name: 'Agency' })" @open="open" @summon="summon" @console="toConsole()" />
+    <!-- The edge between the two can be moved. -->
     <div
       v-if="!strip" class="agency__edge" role="separator" aria-orientation="vertical" tabindex="0" :aria-label="t('shell.resize')"
       :aria-valuenow="width" :aria-valuemin="NARROWEST" :aria-valuemax="WIDEST"
       @pointerdown="grab" @keydown.left.prevent="setWidth(width - 12)" @keydown.right.prevent="setWidth(width + 12)" @dblclick="setWidth(USUAL)"
     />
+    <i class="agency__star nk-star" aria-hidden="true" />
     <main class="agency__main">
-      <SessionHead :row="current ? row : null" @menu="toConsole(row)" />
+      <SessionHead :row="current ? row : null" @menu="fromHead" />
       <p v-if="lost" class="agency__lost" role="status" data-testid="agency-lost">{{ t('shell.lost') }}</p>
       <!-- One screen gives way to another by its opacity alone, the old one gone before the new one comes. -->
       <router-view v-slot="{ Component, route: shown }">
         <Transition name="agency-swap" mode="out-in">
-          <component :is="Component" :key="shown.fullPath" class="agency__screen" v-on="shown.name === 'Agency' ? { summon, open } : {}" />
+          <component :is="Component" :key="shown.fullPath" class="agency__screen" v-on="shown.name === 'Agency' ? { summon, open } : shown.name === 'AgencyUsage' || shown.name === 'AgencyElsewhere' ? { open } : {}" />
         </Transition>
       </router-view>
     </main>
-    <NewFamiliarDialog v-if="asked" v-model="summoning" @made="made" />
+    <PartnerDrawer v-if="partnersAsked && row" v-model="partners" :key="row.id" :session="row.id" :name="row.name" />
   </div>
 </template>
 
 <script setup lang="ts">
 import 'virtual:neko-ui-agency.css'
 import './prose.css'
+import './summon/catalog'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { rememberAsks } from '@/components/power/ask'
 import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
+import { RESTORE_WINDOW } from '@/utils/openAgency'
 import SessionHead from './components/SessionHead.vue'
 import SessionRail from './components/SessionRail.vue'
 import type { SessionRow } from './journal/types'
+import { sessionOf, useOutsideStore } from './outside/store'
 import { useAgencyStore } from './store'
 import { provideWords } from './words'
 
@@ -39,7 +43,6 @@ import { provideWords } from './words'
  * The agency's window: the familiars on the left, one's conversation (or the colony) beside them.
  * A window of its own, `neko_agency`, apart from the console, whose layout it does not share.
  */
-const NewFamiliarDialog = defineAsyncComponent(() => import('@/components/power/home/NewFamiliarDialog.vue'))
 const { t } = provideWords()
 const { t: tt } = useI18n()
 const store = useAgencyStore()
@@ -48,26 +51,35 @@ const router = useRouter()
 rememberAsks()
 
 const current = computed(() => (route.name === 'AgencySession' ? String(route.params.session) : null))
-const row = computed(() => (current.value ? store.rowOf(current.value) : null))
-watch(current, (session) => store.show(session), { immediate: true, flush: 'sync' })
-watchEffect(() => { document.title = `${row.value?.name ?? t('title')} - ${tt('app.titleSuffix')}` })
+const others = useOutsideStore()
+const row = computed(() => {
+  if (!current.value) return null
+  const theirs = others.rowOf(current.value)
+  return store.rowOf(current.value) ?? (theirs ? sessionOf(theirs, t('outside.untitled')) : null)
+})
+watchEffect(() => { document.title = `${row.value?.name ?? t(route.name === 'AgencyUsage' ? 'board.usage.title' : route.name === 'AgencyElsewhere' ? 'outside.title' : 'title')} - ${tt('app.titleSuffix')}` })
 
 const open = (session: string) => void router.push({ name: 'AgencySession', params: { session } })
 /** The console has a window of its own as well: this one stays where it is. */
 function toConsole(of?: SessionRow | null) {
-  const to = of ? { path: '/familiars/space', query: { project: of.project ?? undefined, familiar: of.id, view: 'talk' } } : { path: '/' }
+  // (One of another program is a member of no project: there it is among those that belong to none.)
+  const to = of ? { path: '/familiars/space', query: { project: of.outside ? undefined : of.project ?? undefined, familiar: of.id, view: 'talk' } } : { path: '/' }
   window.open(router.resolve(to).href, 'neko_plugin_dashboard')
 }
-const asked = ref(false)
-const summoning = ref(false)
-function summon() {
-  asked.value = true
-  summoning.value = true
+const PartnerDrawer = defineAsyncComponent(() => import('./partners/PartnerDrawer.vue'))
+const partnersAsked = ref(false)
+const partners = ref(false)
+watch(current, (session) => {
+  // It was opened for the one before.
+  partners.value = false
+  store.show(session)
+}, { immediate: true, flush: 'sync' })
+function fromHead(what: string) {
+  if (what !== 'partners') return toConsole(row.value)
+  partnersAsked.value = true
+  partners.value = true
 }
-async function made(_project: string, session: string) {
-  await store.loadSessions()
-  open(session)
-}
+const summon = () => void router.push({ name: 'AgencySummon' })
 
 // Said only once it lasts: the first moments of a window have no connection yet.
 const LOST_AFTER_MS = 6000
@@ -136,12 +148,23 @@ function onKey(event: KeyboardEvent) {
   event.preventDefault()
 }
 
+/** Asked for in another window while this one is minimized (`openAgency`). */
+async function onMessage(event: MessageEvent) {
+  if (event.origin !== window.location.origin || event.data?.type !== RESTORE_WINDOW) return
+  try {
+    await window.nekoWindowControl?.restoreIfMinimized?.()
+  } catch {
+    // The shell of another version: it stays where it is.
+  }
+}
+
 const BOOT_SHELL = 'plugin-manager-boot-shell'
 let stopWaiting: (() => void) | null = null
 onMounted(() => {
   void store.start()
   window.addEventListener('resize', fit)
   window.addEventListener('keydown', onKey)
+  window.addEventListener('message', onMessage)
   // The picture shown before the application was there (index.html) goes once this one stands.
   stopWaiting = waitForPendingPaletteBoot(() => document.getElementById(BOOT_SHELL)?.remove())
 })
@@ -152,6 +175,7 @@ onBeforeUnmount(() => {
   if (losing) clearTimeout(losing)
   window.removeEventListener('resize', fit)
   window.removeEventListener('keydown', onKey)
+  window.removeEventListener('message', onMessage)
 })
 </script>
 
@@ -160,9 +184,21 @@ onBeforeUnmount(() => {
   position: relative; display: grid; grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100vh; overflow: hidden;
   background: var(--nk-glass-ice); color: var(--nk-ink); isolation: isolate;
 }
+/* The sky of the list runs out into the glass beside it: half gone at the edge, all of it 66px further on. */
+.agency::before {
+  content: ""; position: absolute; inset: 0 auto 0 0; width: calc(var(--rail-w) + 66px); z-index: -1; pointer-events: none;
+  background: var(--nk-nav-veil), var(--nk-refract, none) left / 520% 100% no-repeat, var(--nk-glass-sky); background-blend-mode: normal, multiply, normal;
+  mask: linear-gradient(90deg, #000 calc(100% - 132px), rgb(0 0 0 / .86) calc(100% - 108px), rgb(0 0 0 / .5) calc(100% - 66px), rgb(0 0 0 / .16) calc(100% - 26px), transparent);
+}
+/* Where the edge is, half way down: a divider on end, two short lines that fade out and a star. */
+.agency::after {
+  content: ""; position: absolute; left: var(--rail-w); top: 50%; width: 1px; height: 220px; translate: 0 -50%; pointer-events: none; background: var(--nk-line-strong);
+  mask: linear-gradient(180deg, transparent, #000 calc(50% - 14px), transparent calc(50% - 14px) calc(50% + 14px), #000 calc(50% + 14px), transparent);
+}
+.agency__star { position: absolute; left: calc(var(--rail-w) + .5px); top: 50%; width: 13px; height: 13px; translate: -50% -50%; pointer-events: none; color: var(--nk-primary); }
 .agency__main { position: relative; display: grid; grid-template-rows: 56px minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; isolation: isolate; }
-/* The light that comes through the glass, as on the console's own pages. */
-.agency__main::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: var(--nk-refract, none) center / cover no-repeat; mix-blend-mode: multiply; opacity: var(--nk-refract-opacity, 0); }
+/* The light that comes through the glass, as on the console's own pages. It fades in where the sky runs out. */
+.agency__main::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: var(--nk-refract, none) center / cover no-repeat; mix-blend-mode: multiply; opacity: var(--nk-refract-opacity, 0); mask: linear-gradient(90deg, transparent, rgb(0 0 0 / .5) 44px, #000 110px); }
 .agency__screen { grid-row: 2; min-width: 0; min-height: 0; }
 .agency__edge { position: absolute; left: calc(var(--rail-w) - 4px); top: 56px; bottom: 0; z-index: 5; width: 8px; cursor: col-resize; touch-action: none; outline: none; }
 .agency__edge::after { content: ""; position: absolute; inset: 0 3px; border-radius: 2px; background: var(--nk-line-strong); opacity: 0; transition: opacity var(--nk-t-base) var(--nk-ease); }

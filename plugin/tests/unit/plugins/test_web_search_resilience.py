@@ -11,6 +11,7 @@ import pytest
 from plugin.plugins import web_search
 from plugin.plugins.web_search import _resilience as resilience
 from tests.fake_clock import patch_module_clock
+from tests.support.loop_waits import WaitBudget
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -1014,9 +1015,9 @@ async def test_auto_mode_falls_back_immediately_when_primary_throttle_exceeds_bu
 
 
 async def _wait_until(predicate, *, timeout: float = 2.0) -> None:
-    deadline = asyncio.get_running_loop().time() + timeout
+    budget = WaitBudget(timeout)
     while not predicate():
-        assert asyncio.get_running_loop().time() < deadline
+        assert not budget.spent()
         await asyncio.sleep(0)
 
 

@@ -9,11 +9,11 @@
     </p>
 
     <ColonyCanvas
-      v-if="lands.length"
+      v-if="lands.length || gateOpen"
       :lands="lands" :ask-id="askId" :answering="answering" :failed="failed" :replaying="position !== null" :links="links"
-      :opened-team="shownTeamId" :success-enabled="position === null"
+      :opened-team="shownTeamId" :success-enabled="position === null" :parting="atGate"
       @open="open" @open-land="openLand" @ask="asking = $event" @pick-ask="pickedAsk = $event" @answer="answerAbove"
-      @team="toggleTeam" @holding="onHolding" @part="parting = $event"
+      @team="toggleTeam" @holding="onHolding" @part="parting = atGate = $event" @gate="gateOpen = $event"
     />
     <!-- Nobody there: one asleep, and a word on how they come. -->
     <div v-else-if="loaded && !error" class="empty" data-testid="board-empty">
@@ -75,7 +75,7 @@
     <ColonyDialogs
       v-if="dialogs"
       :asking="asked" :parting="parting" :busy="busy" :error="actionError"
-      @answer="answer" @part="part" @close-ask="asking = ''" @close-part="parting = ''"
+      @answer="answer" @part="part" @close-ask="asking = ''" @close-part="keepIt"
     />
   </section>
 </template>
@@ -88,7 +88,7 @@ let firstScreenPast = false
 </script>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { iconMediaPause, iconMediaPlay } from 'virtual:neko-icons'
@@ -116,7 +116,13 @@ import { teamCommissions } from './teamScope'
 import { useBoard } from './useBoard'
 import { KEPT_ENTRIES, useTimeline } from './useTimeline'
 
-const ColonyDialogs = defineAsyncComponent(() => import('./ColonyDialogs.vue'))
+const ColonyDialogs = defineAsyncComponent(() => import('./ColonyDialogs.vue').catch((failure: unknown) => {
+  // Without the dialog nothing can be said yes or no to: whoever is in the gate comes out again. It is tried anew the next
+  // time one is needed (one that failed to load stays failed for as long as it is mounted).
+  parting.value = atGate.value = asking.value = ''
+  dialogs.value = false
+  throw failure
+}))
 
 /**
  * The familiars as a colony: each project a group on a pad of its own (`ColonyCanvas.vue`), who
@@ -148,6 +154,10 @@ const asking = ref('')
 // The question the user chose to look at; the earliest that waits otherwise.
 const pickedAsk = ref('')
 const parting = ref('')
+// The project one of whose familiars is in the gate: from being dropped there until the user says no, or it was put away.
+const atGate = ref('')
+// Somebody is still on the way through the gate: the last project's familiars, too, are seen to go before the canvas does.
+const gateOpen = ref(false)
 const busy = ref('')
 const actionError = ref('')
 rememberAsks()
@@ -453,18 +463,52 @@ function answerAbove(id: string, given: GivenAnswer) {
   if (commission?.status === 'waiting_user') void answerOne({ id: commission.id, ask: commission.ask }, given)
 }
 
+/**
+ * The dialog was closed. It says so of itself as well, once it has faded out after a yes: then it is not a no. Nor is it one
+ * while the yes is on its way: closing takes nothing back, and the familiar stays in the gate until it is known what came of it.
+ */
+function keepIt() {
+  if (!parting.value) return
+  if (onItsWay !== parting.value) atGate.value = ''
+  parting.value = ''
+}
+/** The project whose putting away was asked for and not answered yet. */
+let onItsWay = ''
+
 /** Put the project away into the archive: its familiars leave the colony with it. */
 async function part() {
-  if (!parting.value) return
+  const project = parting.value
+  // Once is enough: an answer given to another meanwhile leaves the button free to be pressed again.
+  if (!project || onItsWay === project) return
   busy.value = 'part'
-  actionError.value = ''
+  onItsWay = project
+  // Why another try was not taken is not said of this one.
+  actionError.value = said.value = ''
+  let away = false
   try {
-    await archiveProject(parting.value)
-    parting.value = ''
+    await archiveProject(project)
+    away = true
   } catch (failure) {
-    actionError.value = describe(failure)
+    // Said in the dialog, or above the colony where that was closed meanwhile: then the familiar comes out as well.
+    if (parting.value === project) actionError.value = describe(failure)
+    else {
+      said.value = describe(failure)
+      if (atGate.value === project) atGate.value = ''
+    }
   }
+  onItsWay = ''
   busy.value = ''
+  if (away) {
+    // Put away: it goes at once, however long the board takes to be read again, and the gate is free for the next.
+    // (With no revision: what it is read as next is taken whole, also where the same project came back meanwhile.)
+    // One of it being answered in full stays until then: what is written there goes with it, and it may be there again.
+    const now = board.value
+    const written = now?.projects?.some(each => each.name === project && each.members.some(card => card.id === asking.value))
+    if (now) board.value = { ...now, revision: '', projects: written ? now.projects : now.projects?.filter(each => each.name !== project) }
+    if (parting.value === project) parting.value = ''
+    await nextTick()
+    if (atGate.value === project) atGate.value = ''
+  }
   await load()
 }
 

@@ -1,6 +1,7 @@
 // 紧凑聊天条表情包接口与共享状态工具：统一对接 /api/stickers（无末尾斜杠），
 // 提供 8 语错误映射、标签长度规则（< 7 字，上限 6 字）以及跨窗口/跨标签页入库刷新通知。
 import { i18n } from '../../i18n';
+import { toolbarMutationFetch } from './compactToolbarMutation';
 
 export const STICKER_LABEL_MAX_CHARS = 6;
 export const STICKER_DESCRIPTION_MAX_CHARS = 200;
@@ -12,6 +13,8 @@ export const STICKER_ACCEPTED_MIME = 'image/png,image/gif,image/webp,image/jpeg'
 const STICKER_SYNC_CHANNEL = 'neko-user-stickers-sync';
 const STICKER_SYNC_STORAGE_KEY = 'neko.userStickers.updatedAt';
 const STICKER_SYNC_EVENT = 'neko:stickers-updated';
+// The local CustomEvent already delivered the update to this window.
+const STICKER_SYNC_SOURCE = Math.random().toString(36).slice(2);
 
 export type UserStickerKind = 'builtin' | 'custom';
 
@@ -41,6 +44,9 @@ export type UserStickerLimits = {
 };
 
 export type UserStickerCatalog = {
+  degraded: boolean;
+  orderAvailable: boolean;
+  hiddenBuiltinsAvailable: boolean;
   items: UserStickerItem[];
   order: string[];
   hiddenBuiltins: string[];
@@ -76,6 +82,12 @@ export class StickerApiError extends Error {
   }
 }
 
+export function isUnconfirmedStickerWrite(error: unknown): boolean {
+  if (!(error instanceof StickerApiError)) return true;
+  if (error.code === 'manifest_corrupted') return false;
+  return error.status < 400 || error.status === 408 || error.status >= 500;
+}
+
 export function getCurrentUiLanguage(): string {
   if (typeof window === 'undefined') return 'zh-CN';
   const win = window as typeof window & { i18next?: { language?: string } };
@@ -94,12 +106,37 @@ export function clampStickerLabelDraft(raw: string, maxChars = STICKER_LABEL_MAX
   return Array.from(String(raw || '').replace(/[\r\n\t]+/g, ' ')).slice(0, maxChars).join('');
 }
 
+// Match the server's control-character cleanup before deciding which fields need vision.
+export function trimStickerText(raw: string): string {
+  return String(raw || '').replace(/\p{Cc}+/gu, ' ').trim();
+}
+
 export function clampStickerLabel(raw: string, maxChars = STICKER_LABEL_MAX_CHARS): string {
-  return Array.from(String(raw || '').replace(/[\r\n\t]+/g, ' ').trim()).slice(0, maxChars).join('');
+  return Array.from(trimStickerText(raw)).slice(0, maxChars).join('');
 }
 
 export function clampStickerDescription(raw: string, maxChars = STICKER_DESCRIPTION_MAX_CHARS): string {
   return Array.from(String(raw || '')).slice(0, maxChars).join('');
+}
+
+function normalizeStickerWhitespace(raw: string): string {
+  return raw.replace(/\p{Cs}/gu, '').replace(/[\p{Cc}\p{White_Space}]+/gu, ' ').replace(/^ | $/g, '');
+}
+
+// Mirror prompts_sticker.py for comparisons without rewriting the text while typing.
+export function normalizeStickerField(field: 'label' | 'description', raw: string): string {
+  const limit = field === 'label' ? STICKER_LABEL_MAX_CHARS : STICKER_DESCRIPTION_MAX_CHARS;
+  let text = normalizeStickerWhitespace(raw);
+  if (field === 'label') {
+    text = text.replace(/^["'“”‘’「」【】\[\]()]+|["'“”‘’「」【】\[\]()]+$/gu, '');
+  }
+  return Array.from(text).slice(0, limit).join('').replace(/^ +| +$/g, '');
+}
+
+export function matchesStickerField(field: 'label' | 'description', draft: string, stored: string): boolean {
+  // Removing wrappers twice can strip a literal bracket from a catalog label.
+  // Check whitespace-only edits first, then apply the write rules to the draft alone.
+  return normalizeStickerWhitespace(draft) === stored || normalizeStickerField(field, draft) === stored;
 }
 
 export function formatStickerErrorMessage(code?: string, fallback?: string): string {
@@ -131,6 +168,11 @@ export function formatStickerErrorMessage(code?: string, fallback?: string): str
       return i18n('chat.stickerErrManifestCorrupted', 'Sticker library needs recovery before saving');
     case 'maintenance_mode':
       return i18n('chat.stickerErrMaintenance', 'Cloud backup is busy; please try again shortly');
+    case 'csrf_validation_failed':
+      return i18n('chat.stickerErrVerification', 'Could not verify this request. Please try again.');
+    case 'upload_unconfirmed':
+      return i18n('chat.stickerSaveUnconfirmed',
+        'Could not confirm the save. Check your stickers before retrying to avoid duplicate uploads or image analysis.');
     default:
       return fallback || i18n('chat.stickerErrGeneric', 'Sticker request failed. Please try again');
   }
@@ -176,12 +218,7 @@ function normalizeLimits(raw: unknown): UserStickerLimits {
   };
 }
 
-function normalizeCatalogPayload(data: Record<string, unknown>): UserStickerCatalog {
-  const rawItems = Array.isArray(data.items) ? data.items : [];
-  const parsedItems = rawItems.map(normalizeStickerItem).filter((item): item is UserStickerItem => item !== null);
-  const order = Array.isArray(data.order)
-    ? data.order.filter((sid): sid is string => typeof sid === 'string' && sid.length > 0)
-    : parsedItems.map(item => item.id);
+export function orderStickerItems(parsedItems: UserStickerItem[], order: string[]): UserStickerItem[] {
   const byId = new Map(parsedItems.map(item => [item.id, item] as const));
   const items: UserStickerItem[] = [];
   const seen = new Set<string>();
@@ -198,10 +235,28 @@ function normalizeCatalogPayload(data: Record<string, unknown>): UserStickerCata
       seen.add(item.id);
     }
   }
+  return items;
+}
+
+function normalizeCatalogPayload(data: Record<string, unknown>): UserStickerCatalog {
+  const rawItems = Array.isArray(data.items) ? data.items : [];
+  const parsedItems = rawItems.map(normalizeStickerItem).filter((item): item is UserStickerItem => item !== null);
+  const order = Array.isArray(data.order)
+    ? data.order.filter((sid): sid is string => typeof sid === 'string' && sid.length > 0)
+    : parsedItems.map(item => item.id);
   const hiddenBuiltins = Array.isArray(data.hiddenBuiltins)
     ? data.hiddenBuiltins.filter((sid): sid is string => typeof sid === 'string' && sid.length > 0)
-    : [];
+    : parsedItems.filter(item => item.kind === 'builtin' && item.hidden).map(item => item.id);
+  const degraded = data.degraded === true;
+  const items = orderStickerItems(parsedItems, order);
+  for (const item of items) {
+    if (item.kind === 'builtin') item.hidden = hiddenBuiltins.includes(item.id);
+  }
   return {
+    degraded,
+    // Older servers do not distinguish partial reads from default preferences.
+    orderAvailable: !degraded || (data.orderAvailable === true && Array.isArray(data.order)),
+    hiddenBuiltinsAvailable: !degraded || (data.hiddenBuiltinsAvailable === true && Array.isArray(data.hiddenBuiltins)),
     items,
     order,
     hiddenBuiltins,
@@ -264,38 +319,51 @@ export async function uploadUserSticker(
   const name = options.filename || (file instanceof File && file.name ? file.name : 'sticker.png');
   form.append('file', file, name);
   const cleanLabel = options.label ? clampStickerLabel(options.label) : '';
-  const cleanDesc = options.description ? options.description.trim() : '';
+  const cleanDesc = options.description ? trimStickerText(options.description) : '';
   if (cleanLabel) form.append('label', cleanLabel);
   if (cleanDesc) form.append('description', cleanDesc);
   form.append('auto_describe', options.autoDescribe === false ? 'false' : 'true');
   form.append('language', options.language || getCurrentUiLanguage());
 
-  const response = await fetch('/api/stickers', {
-    method: 'POST',
-    credentials: 'same-origin',
-    body: form,
-  });
-  const payload = await parseJsonResponse(response);
-  const item = normalizeStickerItem(payload.item);
-  if (!item) {
-    throw new StickerApiError('invalid_response', formatStickerErrorMessage('invalid_response'), response.status);
+  try {
+    const response = await toolbarMutationFetch('/api/stickers', {
+      method: 'POST',
+      timeoutMs: 45_000,
+      credentials: 'same-origin',
+      body: form,
+    });
+    const payload = await parseJsonResponse(response);
+    const item = normalizeStickerItem(payload.item);
+    if (payload.ok !== true || !item) {
+      throw new StickerApiError('invalid_response', formatStickerErrorMessage('invalid_response'), response.status);
+    }
+    notifyStickersCatalogUpdated();
+    return {
+      item,
+      visionStatus: typeof payload.visionStatus === 'string' ? payload.visionStatus : (item.visionStatus || 'manual'),
+    };
+  } catch (error) {
+    if (!isUnconfirmedStickerWrite(error)) throw error;
+    // Creating another sticker could repeat external analysis. Only refresh the list.
+    notifyStickersCatalogUpdated();
+    throw new StickerApiError('upload_unconfirmed', formatStickerErrorMessage('upload_unconfirmed'),
+      error instanceof StickerApiError ? error.status : 0);
   }
-  notifyStickersCatalogUpdated();
-  return {
-    item,
-    visionStatus: typeof payload.visionStatus === 'string' ? payload.visionStatus : (item.visionStatus || 'manual'),
-  };
 }
 
 export async function updateUserSticker(
   stickerId: string,
   patch: { label?: string; description?: string },
+  beforeSend?: () => void,
 ): Promise<UserStickerItem> {
   const body: Record<string, string> = {};
   if (typeof patch.label === 'string') body.label = clampStickerLabel(patch.label);
-  if (typeof patch.description === 'string') body.description = patch.description.trim();
-  const response = await fetch(`/api/stickers/${encodeURIComponent(stickerId)}`, {
+  if (typeof patch.description === 'string') body.description = trimStickerText(patch.description);
+  const response = await toolbarMutationFetch(`/api/stickers/${encodeURIComponent(stickerId)}`, {
     method: 'PATCH',
+    beforeSend,
+    // Another window may have changed the same field while the token expired.
+    onCsrfFailure: 'refresh-only',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -309,9 +377,10 @@ export async function updateUserSticker(
   return item;
 }
 
-export async function deleteUserSticker(stickerId: string): Promise<string> {
-  const response = await fetch(`/api/stickers/${encodeURIComponent(stickerId)}`, {
+export async function deleteUserSticker(stickerId: string, beforeSend?: () => void): Promise<string> {
+  const response = await toolbarMutationFetch(`/api/stickers/${encodeURIComponent(stickerId)}`, {
     method: 'DELETE',
+    beforeSend,
     credentials: 'same-origin',
   });
   const payload = await parseJsonResponse(response);
@@ -326,14 +395,17 @@ export async function updateUserStickerPreferences(patch: {
   order?: string[];
   hiddenBuiltins?: string[];
   language?: string;
-}): Promise<UserStickerCatalog> {
+}, beforeSend?: () => void): Promise<UserStickerCatalog> {
   const body: Record<string, unknown> = {
     language: patch.language || getCurrentUiLanguage(),
   };
   if (Array.isArray(patch.order)) body.order = patch.order;
   if (Array.isArray(patch.hiddenBuiltins)) body.hiddenBuiltins = patch.hiddenBuiltins;
-  const response = await fetch('/api/stickers/order', {
+  const response = await toolbarMutationFetch('/api/stickers/order', {
     method: 'PUT',
+    beforeSend,
+    // A full list can go stale while another window updates its preferences.
+    onCsrfFailure: 'refresh-only',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -356,7 +428,7 @@ export function notifyStickersCatalogUpdated(): void {
   try {
     if (typeof BroadcastChannel !== 'undefined') {
       const channel = new BroadcastChannel(STICKER_SYNC_CHANNEL);
-      channel.postMessage({ type: 'updated', ts: Date.now() });
+      channel.postMessage({ type: 'updated', ts: Date.now(), source: STICKER_SYNC_SOURCE });
       channel.close();
     }
   } catch {
@@ -381,7 +453,9 @@ export function subscribeStickersCatalogUpdated(onUpdate: () => void): () => voi
   try {
     if (typeof BroadcastChannel !== 'undefined') {
       channel = new BroadcastChannel(STICKER_SYNC_CHANNEL);
-      channel.onmessage = () => onUpdate();
+      channel.onmessage = event => {
+        if (event.data?.source !== STICKER_SYNC_SOURCE) onUpdate();
+      };
     }
   } catch {
     channel = null;

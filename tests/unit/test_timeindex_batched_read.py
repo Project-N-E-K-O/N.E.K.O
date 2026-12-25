@@ -981,6 +981,43 @@ def restored_index(timeindex_module, tmp_path, monkeypatch):
         engine.dispose()
 
 
+@pytest.mark.parametrize("problem", ["no database", "no access", "engine", "query"])
+def test_a_strict_timeframe_read_tells_a_failure_from_an_empty_window(timeindex_module, tmp_path, monkeypatch, problem):
+    path = tmp_path / "chat.db"
+    manager = timeindex_module.TimeIndexedMemory(recent_history_manager=None)
+    manager._resolve_expected_db_path = lambda *_a, **_kw: str(path)
+    if problem == "no database":
+        # A character nobody has talked to yet.
+        assert manager.retrieve_original_by_timeframe("cat", _START, _END, strict=True) == []
+        return
+    path.write_bytes(b"")
+    engine = create_engine(f"sqlite:///{path}")
+    if problem == "no access":
+        stat = timeindex_module.os.stat
+
+        def denied(target, *args, **kwargs):
+            if str(target) == str(path):
+                raise PermissionError("denied")
+            return stat(target, *args, **kwargs)
+
+        monkeypatch.setattr(timeindex_module.os, "stat", denied)
+        manager._ensure_engine_exists = lambda *_a, **_kw: False
+    elif problem == "engine":
+        manager._ensure_engine_exists = lambda *_a, **_kw: False
+    else:
+        # The table is missing, so the query itself fails.
+        manager._ensure_engine_exists = lambda *_a, **_kw: True
+        manager.engines["cat"] = engine
+    try:
+        assert manager.retrieve_original_by_timeframe("cat", _START, _END) == []
+        with pytest.raises(Exception) as failed:
+            manager.retrieve_original_by_timeframe("cat", _START, _END, strict=True)
+        assert (failed.type is timeindex_module.TimeIndexUnavailableError) == (problem == "engine")
+        assert (failed.type is PermissionError) == (problem == "no access")
+    finally:
+        engine.dispose()
+
+
 def test_index_repair_accepts_concurrent_timestamp_migration(timeindex_module, restored_index):
     manager, engine = restored_index
     migrated = []

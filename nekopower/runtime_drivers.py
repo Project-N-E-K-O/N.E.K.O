@@ -24,6 +24,7 @@ being installed, for a session on record that ran in it.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -105,6 +106,8 @@ class RuntimeCapabilities:
     # For whoever shows the runtime. The host does not rely on it.
     asks_before: AsksBefore = "every_tool"
     model_route: ModelRoute = "host"
+    # It was seen at work in the host on a real computer. Of one that was not, ``asks_before`` is what its papers say.
+    tried: bool = True
 
     def to_json(self) -> dict[str, bool | str]:
         """Return what a page shows and goes by: every flag and code, without the hooks of the host."""
@@ -156,6 +159,18 @@ class AccountRefused(ValueError):
         super().__init__(code)
 
 
+@dataclass(frozen=True, slots=True)
+class Stayed:
+    """What was put aside of the sessions of an account that was removed: there may be some in it that are nowhere else, so it stays."""
+
+    # The folders it is in now; with ``later`` the one all of it is in once the host has started again.
+    folders: tuple[str, ...] = ()
+    later: bool = False
+    # Where the rest of its directory is, its sign-in files perhaps among it, where not all of that could be removed: it is
+    # tried again as the host starts. (With ``later`` nothing of it was removed, and this is not said.)
+    undeleted: str = ""
+
+
 class RuntimeAccounts(Protocol):
     """The accounts the user registered for the runtimes that are given some (``nekopower/acp/account_book.py``).
 
@@ -178,8 +193,10 @@ class RuntimeAccounts(Protocol):
     async def sign_in(self, runtime: str, account_id: str) -> Any: ...
     async def change_key(self, runtime: str, account_id: str, given: Mapping[str, Any]) -> Any: ...
     async def check(self, runtime: str, account_id: str) -> Any: ...
+    def points_at(self, runtime: str, account_id: str) -> dict[str, str]: ...
+    def held(self, runtime: str, account_id: str) -> AbstractAsyncContextManager[None]: ...
     async def rename(self, runtime: str, account_id: str, name: str) -> Any: ...
-    async def remove(self, runtime: str, account_id: str) -> None: ...
+    async def remove(self, runtime: str, account_id: str) -> Stayed: ...
     async def close(self) -> None: ...
 
 

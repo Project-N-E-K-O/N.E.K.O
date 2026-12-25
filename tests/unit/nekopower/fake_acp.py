@@ -34,6 +34,9 @@ the shapes the agents of the catalog take (design ``02``, section 12):
 * ``FAKE_ACP_CANCEL_ERROR=1``: a turn it is told to stop ends in an error, not ``cancelled``.
 * ``FAKE_ACP_BEGINS_WITH=<file>``: a turn begins once that file is there (a minute at most); one
   stopped before that is answered ``cancelled`` like any other.
+* ``FAKE_ACP_REFUSES=<words>``: the first prompt with these words is answered with an error, without a
+  word of it; with ``FAKE_ACP_REFUSES_ONCE_IN=<file>`` once that file is there (a minute at most), and
+  with ``FAKE_ACP_REFUSES_SAYING=<text>`` it says that as a reply first, as Codex and Claude Code do.
 * ``FAKE_ACP_EXIT_SECONDS``: how long it takes to exit once its input ends.
 * ``FAKE_ACP_CLOSE_FAILS=1``: ``session/close`` fails, and the session stays.
 * ``FAKE_ACP_CLOSE_SECONDS``: how long ``session/close`` takes to answer; the session stays till then.
@@ -58,6 +61,9 @@ with ``!`` is a step, carried out in order::
     !plan <json entries>     a plan
     !mode <id>               it changed its mode by itself
     !usage <used> <size>     how full its context is
+    !offline <times>         it cannot reach its service and tries again that often, saying so each time as Codex does
+    !offline-between <times>  the same as OpenCode does: which try comes next, gone again as it makes that one
+    !gives-up                it says so of an error it does not try again after
     !sleep <seconds>         wait; a cancel ends it
     !until <file>            wait until that file is there (a minute at most); a cancel ends it
     !stop                    it ends the turn as ``cancelled``, though nobody told it to
@@ -72,6 +78,7 @@ A prompt without steps is answered with ``echo: <the prompt>``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -81,6 +88,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -98,8 +106,32 @@ _sessions: dict[str, dict[str, Any]] = {}
 _DEFAULT_OPTIONS = "allow_once=fake-yes,allow_always=fake-forever,reject_once=fake-no,reject_always=fake-never"
 
 
+@contextlib.contextmanager
+def _alone() -> Iterator[None]:
+    """Hold the record against the other processes that note in it: on Windows two that append at once write over each other.
+
+    The system lets go of it for one that is killed meanwhile.
+    """
+    with RECORD.with_suffix(".lock").open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            while True:
+                handle.seek(0)
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.002)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def record(kind: str, **fields: Any) -> None:
-    with _record_lock:
+    with _record_lock, _alone():
         with RECORD.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps({"kind": kind, "pid": os.getpid(), **fields}, ensure_ascii=False) + "\n")
 
@@ -259,6 +291,16 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
     cancel.clear()
     steps = [line[1:].strip() for line in text.splitlines() if line.startswith("!")]
     steps = steps or json.loads(os.environ.get("FAKE_ACP_STEPS") or "[]")
+    refuses, refused = os.environ.get("FAKE_ACP_REFUSES"), HOME / "fake-refused"
+    if refuses and refuses in text and not refused.exists():
+        refused.touch()
+        once_in, deadline = os.environ.get("FAKE_ACP_REFUSES_ONCE_IN"), time.monotonic() + 60
+        while once_in and not Path(once_in).exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        saying = os.environ.get("FAKE_ACP_REFUSES_SAYING")
+        if saying:
+            update(session_id, {"sessionUpdate": "agent_message_chunk", "messageId": uuid.uuid4().hex, "content": {"type": "text", "text": saying}})
+        raise RpcError(-32603, "Internal error: the service is busy")
     begins_with = os.environ.get("FAKE_ACP_BEGINS_WITH")
     deadline = time.monotonic() + 60
     while begins_with and not Path(begins_with).exists() and time.monotonic() < deadline:
@@ -392,6 +434,16 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
         elif verb == "usage":
             used, _, size = rest.partition(" ")
             update(session_id, {"sessionUpdate": "usage_update", "used": int(used), "size": int(size)})
+        elif verb == "offline":
+            for tried in range(1, int(rest) + 1):
+                update(session_id, _codex_error(f"Reconnecting... {tried}/{rest}", will_retry=True))
+        elif verb == "gives-up":
+            update(session_id, _codex_error("exceeded retry limit", will_retry=False))
+        elif verb == "offline-between":
+            for tried in range(1, int(rest) + 1):
+                update(session_id, _opencode_retry(tried))
+                # As it makes that try, and whatever comes of it.
+                update(session_id, _opencode_retry(None))
         elif verb == "sleep":
             cancel.wait(float(rest or "1"))
         elif verb == "until":
@@ -406,6 +458,21 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
     if cancel.is_set() and os.environ.get("FAKE_ACP_CANCEL_ERROR") == "1":
         raise RpcError(-32603, "aborted")
     return {"stopReason": "cancelled" if stopped or cancel.is_set() or session["closed"] else "end_turn"}
+
+
+def _codex_error(message: str, *, will_retry: bool) -> dict[str, Any]:
+    """An error of its service, as Codex's adapter tells it (codex-acp 2.17.0, 2026-12-24)."""
+    return {"sessionUpdate": "session_info_update", "_meta": {"codex": {"error": {
+        "message": message, "additionalDetails": "the service cannot be reached", "misalignment": None, "turnId": "turn-1",
+        "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}}, "willRetry": will_retry,
+    }}}}
+
+
+def _opencode_retry(attempt: int | None) -> dict[str, Any]:
+    """Which try comes next, or that none is waited for, as OpenCode tells it (2.6.7, 2026-12-25)."""
+    return {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": None if attempt is None else {
+        "attempt": attempt, "error": {"type": "provider.transport", "message": "the service cannot be reached"}, "nextRetryAt": "2026-12-25T00:00:00.000Z",
+    }}}
 
 
 def handle(message: dict[str, Any]) -> None:

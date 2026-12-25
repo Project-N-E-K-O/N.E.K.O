@@ -8,6 +8,7 @@ import pytest
 
 from main_logic import tts_client
 from main_logic.tts_client.workers import qwen
+from tests.support.loop_waits import wait_until
 from tests.unit.session_handoff_harness import MemoryConfig, drain_manager, make_full_manager
 
 
@@ -93,9 +94,7 @@ async def test_normal_owned_text_reaches_audio_with_real_qwen_worker(monkeypatch
             manager._retire_tts_runtime(old)
             await manager.ensure_tts_pipeline_alive()
             assert manager._snapshot_tts_runtime() is not old
-        async with asyncio.timeout(2):
-            while not manager.tts_ready:
-                await asyncio.sleep(0.005)
+        await wait_until(lambda: manager.tts_ready, 2)
         assert manager._tts_active_provider_key == "qwen"
         await client.on_new_message()
         await client.on_text_delta("This is a normal audible response.", True)

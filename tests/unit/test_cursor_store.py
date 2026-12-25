@@ -163,3 +163,64 @@ async def test_concurrent_async_sets_do_not_corrupt_file(tmp_path):
     fresh = _fresh_store(str(tmp_path))
     for i, k in enumerate(keys):
         assert await fresh.aget_cursor("小天", k) == base + timedelta(minutes=i)
+
+
+def test_an_update_edits_several_cursors_as_one_step(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    store = _fresh_store(str(tmp_path))
+    base = datetime(2026, 4, 17, 5, 23, 0)
+    store.set_cursor("小天", "rebuttal_checked_until", base)
+
+    def earliest(minutes):
+        value = base + timedelta(minutes=minutes)
+        store.update_cursors("小天", lambda cursors: cursors.update(start=min(value, cursors.get("start", value))))
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(earliest, [7, 3, 9, 1, 5, 8, 2, 6]))
+    assert _fresh_store(str(tmp_path)).get_cursor("小天", "start") == base + timedelta(minutes=1)
+
+    store.update_cursors("小天", lambda cursors: cursors.pop("start"))
+    with patch("memory.cursors.atomic_write_json") as write:
+        store.update_cursors("小天", lambda cursors: cursors.pop("start", None))
+    write.assert_not_called()
+    with patch("memory.cursors.atomic_write_json", side_effect=OSError("disk full")), pytest.raises(OSError):
+        store.update_cursors("小天", lambda cursors: cursors.clear())
+    for current in (store, _fresh_store(str(tmp_path))):
+        assert current.get_cursor("小天", "start") is None
+        assert current.get_cursor("小天", "rebuttal_checked_until") == base
+
+
+def test_a_file_that_cannot_be_read_is_not_taken_for_an_empty_one(tmp_path):
+    ts = datetime(2026, 4, 17, 5, 23, 0)
+    _fresh_store(str(tmp_path)).set_cursor("小天", "extraction_unread_since", ts)
+    store = _fresh_store(str(tmp_path))
+    with patch("memory.cursors.open", side_effect=PermissionError("in use"), create=True):
+        assert store.get_cursor("小天", "extraction_unread_since") is None
+        with pytest.raises(OSError):
+            store.read_cursors("小天")
+        # Writing now would leave only the new cursor in the file.
+        with pytest.raises(OSError):
+            store.set_cursor("小天", "rebuttal_checked_until", ts)
+    store.set_cursor("小天", "rebuttal_checked_until", ts)
+    assert store.read_cursors("小天") == {"extraction_unread_since": ts, "rebuttal_checked_until": ts}
+
+
+def test_two_stores_do_not_write_back_what_the_other_changed(tmp_path):
+    """A reload builds a second store while calls into the first are still running."""
+    ts = datetime(2026, 4, 17, 5, 23, 0)
+    old, new = _fresh_store(str(tmp_path)), _fresh_store(str(tmp_path))
+    assert new.get_cursor("小天", "extraction_unread_since") is None
+    old.set_cursor("小天", "extraction_unread_since", ts)
+    new.set_cursor("小天", "rebuttal_checked_until", ts)
+    assert new.read_cursors("小天") == {"extraction_unread_since": ts, "rebuttal_checked_until": ts}
+    assert old._get_lock("小天") is new._get_lock("小天")
+
+
+def test_reading_does_not_create_the_directory_of_a_character_that_is_gone(tmp_path):
+    store = _fresh_store(str(tmp_path))
+    assert store.read_cursors("小天") == {} and store.get_cursor("小天", "rebuttal_checked_until") is None
+    store.update_cursors("小天", lambda cursors: None)
+    assert not (tmp_path / "小天").exists()
+    store.set_cursor("小天", "rebuttal_checked_until", datetime(2026, 4, 17, 5, 23, 0))
+    assert (tmp_path / "小天" / "cursors.json").is_file()
