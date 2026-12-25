@@ -1005,6 +1005,21 @@ async def test_an_agent_that_tries_again_by_itself_is_told_of_once_until_it_does
     assert len(driver.events.of("retrying")) == 6
 
 
+async def test_an_agent_that_tries_again_while_it_is_being_stopped_is_not_told_of(tmp_path: Path, agent) -> None:
+    """The host may have put its commission down as stopped by then: told of, that would begin another turn of it."""
+    go_on = tmp_path / "go-on"
+    driver = agent(kind=RETRIES, FAKE_ACP_IGNORE_CANCEL="1")
+    await driver.started(make_spec(tmp_path))
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", f"!until {go_on}\n!offline 2\n!say stopped at last")
+    await _with_the_agent(driver)
+    await driver.runtime.abort("s1")
+    go_on.touch()
+    await driver.events.wait_ended("s1", 20, start=position)
+    # (What it says is told as ever: that much of it came in.)
+    assert driver.events.of("retrying") == [] and "stopped at last" in _texts(driver.events)
+
+
 async def test_an_agent_is_not_told_to_try_again_where_it_gave_up_or_where_nobody_knows_how_it_says_so(tmp_path: Path, agent) -> None:
     driver = agent(kind=RETRIES)
     await driver.started(make_spec(tmp_path))

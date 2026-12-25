@@ -1513,8 +1513,12 @@ class AcpRuntime:
             session.context = updates.context_of(update) or session.context
             self._tell_context(session)
         elif kind == "session_info_update":
-            # (Of a turn under way only: between two it holds nothing up.)
-            if session.in_turn and self._kind is not None and updates.is_retrying(update, self._kind.says_retrying):
+            # Of a turn that goes on only: between two it holds nothing up, and one that is being stopped may be
+            # over for the host by now, which would begin another for it.
+            if (
+                session.in_turn and not self._stopping(session) and self._kind is not None
+                and updates.is_retrying(update, self._kind.says_retrying)
+            ):
                 self._tell_retrying(session)
 
     def _tell_context(self, session: AcpSession) -> None:
