@@ -98,6 +98,22 @@ describe('a file that was handed over, beside the talk', () => {
     host.querySelectorAll<HTMLElement>('[data-testid="file-sheets"] button')[1]!.click()
     await nextTick()
     expect(texts(host, 'td')).toEqual(['y'])
+    unmount!()
+    // After the last of them there are more all the same.
+    const many = await open('a.xlsx', { kind: 'sheets', truncated: true, sheets: [{ name: 'Big', truncated: true, large: true, rows: [] }] })
+    expect(texts(many, '.fview__note')).toEqual([words.why.large, words.cut])
+  })
+
+  it('that is a picture after all is that, and says what became of it where it is gone in that while', async () => {
+    const host = await open('a.png', { kind: 'picture' })
+    expect(host.querySelector('img')!.getAttribute('src')).toMatch(/\/artifacts\/a1\/content$/)
+    vi.mocked(getCommissionArtifactView).mockResolvedValue({ kind: 'closed', why: 'gone' })
+    host.querySelector('img')!.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(host.textContent).toContain(words.unread)
+    host.querySelector('button')!.click()
+    await settle()
+    expect(host.querySelector('[data-testid="file-closed"]')!.textContent).toBe(words.why.gone)
   })
 
   it('of one sheet has nothing to choose', async () => {

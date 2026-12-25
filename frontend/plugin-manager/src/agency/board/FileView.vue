@@ -11,7 +11,7 @@
       <!-- There is no such place any more for one that is gone. -->
       <FileFolder v-if="view.why !== 'gone'" here :commission="commission" :item="item.id" />
     </div>
-    <img v-else-if="view.kind === 'picture'" :src="content" :alt="item.name">
+    <img v-else-if="view.kind === 'picture'" :src="content" :alt="item.name" @error="unread">
     <!-- The browser's own viewer, without its bars: as wide as there is room. -->
     <iframe v-else-if="view.kind === 'pdf'" class="fview__pdf" :src="`${content}#toolbar=0&navpanes=0&view=FitH`" :title="item.name" />
     <template v-else>
@@ -69,6 +69,11 @@ async function read() {
     if (here) lost.value = true
   }
 }
+/** It was there a moment ago: asked for again, it is said what became of it. */
+function unread() {
+  view.value = null
+  lost.value = true
+}
 void read()
 /** One sheet of it is too large; the others may be seen. */
 const large = computed(() => view.value?.kind === 'sheets' && Boolean(view.value.sheets[sheet.value]?.large))
@@ -82,7 +87,7 @@ const empty = computed(() => {
 /** There is more of what is shown than is shown. (That sheets are left out is said on the last of them.) */
 const cut = computed(() => {
   const now = view.value
-  if (now?.kind === 'sheets') return !large.value && Boolean(now.sheets[sheet.value]?.truncated || (now.truncated && sheet.value === now.sheets.length - 1))
+  if (now?.kind === 'sheets') return Boolean((now.sheets[sheet.value]?.truncated && !large.value) || (now.truncated && sheet.value === now.sheets.length - 1))
   return Boolean(now && 'truncated' in now && now.truncated)
 })
 </script>

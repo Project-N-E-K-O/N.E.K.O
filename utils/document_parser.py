@@ -1137,6 +1137,9 @@ def _xlsx_cell_column_index(reference: str) -> int | None:
     index = 0
     for char in match.group(1).upper():
         index = index * 26 + (ord(char) - ord("A") + 1)
+        if index > MAX_XLSX_COLUMNS:
+            # Not reckoned on: a reference may be of any length.
+            return None
     if index <= 0 or index > MAX_XLSX_COLUMNS:
         return None
     return index - 1

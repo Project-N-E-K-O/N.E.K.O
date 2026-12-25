@@ -444,6 +444,9 @@ def _word_table(table: ET.Element, styles: dict[str, _Style], room: _Room) -> di
         if len(rows) >= MAX_VIEW_TABLE_ROWS or room.over:
             room.over = True
             break
+        if row.find(f"{_W}trPr/{_W}del") is not None:
+            # Taken out with changes tracked: that is said of the row, and not of the words in it.
+            continue
         heads = row.find(f"{_W}trPr/{_W}tblHeader") is not None
         cells: list[dict[str, Any]] = []
         for cell in _within(row, "tc"):
@@ -780,18 +783,19 @@ def _laid_out(value: Decimal, section: str) -> str | None:
 
     Not done are fractions, and figures with words between them (``0000-00-00``).
     """
-    before, after, pattern, percent = "", "", "", 0
+    before, after, pattern, percent, powered = "", "", "", 0, False
     for quoted, escaped, symbol, _bracket, power, char in _FORMAT_PIECE_RE.findall(section):
         if power:
-            places = len(pattern.partition(".")[2])
-            return (before + _power_of_ten(value, section, places)).strip() if places <= 20 else None
+            powered = True
+            continue
         if char == "/":
             # A fraction.
             return None
         if char and char in "0#?.,":
-            if after:
+            if after or (powered and char in ".,"):
                 return None
-            pattern += char
+            if not powered:
+                pattern += char
             continue
         percent += char == "%"
         text = quoted or escaped or symbol or char
@@ -802,6 +806,9 @@ def _laid_out(value: Decimal, section: str) -> str | None:
     if not pattern.strip(",."):
         return (before + after).strip()
     value *= Decimal(100) ** percent
+    if powered:
+        places = len(pattern.partition(".")[2])
+        return f"{before}{_power_of_ten(value, section, places)}{after}".strip() if places <= 20 else None
     whole, _, places = pattern.partition(".")
     stripped = whole.rstrip(",")
     value /= Decimal(1000) ** (len(whole) - len(stripped) + places.count(","))

@@ -208,6 +208,8 @@ def test_a_table_of_a_document_has_its_cells_and_no_word_twice():
     )
     found = view.view_docx(docx(p("before") + table + p("after")))
     assert [block["type"] for block in found["blocks"]] == ["paragraph", "table", "paragraph"]
+    gone = "<w:tbl><w:tr><w:trPr><w:del w:id=\"1\"/></w:trPr>" + tc("taken out") + "</w:tr><w:tr><w:trPr><w:ins w:id=\"2\"/></w:trPr>" + tc("put in") + "</w:tr></w:tbl>"
+    assert view.view_docx(docx(gone))["blocks"][0]["rows"] == [[{"text": "put in"}]]
     assert found["blocks"][1]["rows"] == [
         [{"text": "Room", "bold": True}, {"text": "Boxes", "span": 2}],
         [{"text": "Hall"}, {"text": "14"}, {"text": "3"}],
@@ -238,7 +240,7 @@ FORMS = {
     ("1280", "#,##0.00"): "1,280.00", ("0.3", "0%"): "30%", ("0.12345", "0.00%"): "12.35%", ("7", "000"): "007",
     ("-5", "#,##0.00;(#,##0.00)"): "(5.00)", ("-5", "0.0"): "-5.0", ("0", '0;-0;"-"'): "-", ("1234567", "#,##0,"): "1,235",
     ("1280.5", '"¥"#,##0.0"元"'): "¥1,280.5元", ("99", "[$¥-804]#,##0"): "¥99", ("3.10", "0.##"): "3.1", ("3", "0.##"): "3",
-    ("0.5", "#.00"): ".50", ("2", "[Red]0"): "2", ("12", "_(* #,##0_)"): "12", ("12000", "0.00E+00"): "1.20E+04", ("12345.6789", "0.00000E+00"): "1.23457E+04", ("0.00099996", "0.0E-0"): "1.0E-3", ("0", "0.0E+0"): "0.0E+0", ("-12000", "0E+00"): "-1E+04",
+    ("0.5", "#.00"): ".50", ("2", "[Red]0"): "2", ("12", "_(* #,##0_)"): "12", ("12000", "0.00E+00"): "1.20E+04", ("12345.6789", "0.00000E+00"): "1.23457E+04", ("0.00099996", "0.0E-0"): "1.0E-3", ("0", "0.0E+0"): "0.0E+0", ("0.12", "0.0E+00%"): "1.2E+01%", ("1200", '0.0E+00" kg"'): "1.2E+03 kg", ("1200", "0.0E+0.0"): "1200", ("-12000", "0E+00"): "-1E+04",
     ("1234567890.1", "General"): "1234567890", ("1234567890.1", ""): "1234567890", ("100.50", ""): "100.5", ("-1e300", "0.00"): "-1e300", ("-0.75", "# ?/?"): "-0.75", ("-1e300", "0;(0)"): "-1e300",
     # The money formats Excel has of its own, in full.
     ("0", '_(* #,##0.00_);_(* \\(#,##0.00\\);_(* "-"??_);_(@_)'): "-", ("0", '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)'): "$-",
@@ -305,6 +307,12 @@ def test_a_sheet_that_hides_the_same_columns_over_and_over_is_told_as_quickly():
     cols = '<cols><col min="1" max="2" hidden="1"/>' + '<col min="2" max="16384" hidden="1"/>' * 3 + '<col min="99999" max="99999" hidden="1"/></cols>'
     assert view.view_xlsx(xlsx({"a": f'{cols}<sheetData><row><c r="A1"><v>1</v></c></row></sheetData>'}))["sheets"][0]["rows"] == []
     assert view._places([(1, 2), (2, 3), (5, 5)])[:8] == [0, None, None, None, 1, None, 2, 3]
+
+
+def test_where_a_cell_stands_is_not_reckoned_out_to_any_length():
+    from utils import document_parser as parser
+
+    assert [parser._xlsx_cell_column_index(at) for at in ("A1", "xfd9", "XFE1", "A" * 3_000_000, "12")] == [0, 16_383, None, None, None]
 
 
 def test_what_stands_beyond_the_last_column_takes_no_room_from_what_is_shown(monkeypatch):
