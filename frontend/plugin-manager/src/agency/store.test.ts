@@ -520,6 +520,11 @@ describe('what the user said', () => {
       vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
       await expect(store.takeBackWaiting('a', given)).rejects.toBe(lost)
       expect(store.drafts.a).toBeUndefined()
+      // Nor can that be read: it stands there for the user all the same, to be taken back once more.
+      vi.mocked(getOutline).mockRejectedValueOnce(new Error('busy'))
+      vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
+      await expect(store.takeBackWaiting('a', given)).rejects.toBe(lost)
+      expect(store.drafts.a).toBeUndefined()
       // Not stopped, and not even down as that: it goes on.
       const kept = { response: { status: 500, data: { detail: { code: 'stop_unclosed', status: 'queued' } } } }
       vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [], cursor: 0 }).mockClear()
@@ -570,13 +575,18 @@ describe('what the user said', () => {
         vi.mocked(getOutline).mockResolvedValue({ turns: [], between, cursor: 50, epoch })
         vi.mocked(getJournal).mockResolvedValue({ entries: [], before: null, epoch })
         vi.mocked(getChanges).mockResolvedValue({ entries: [], next: null, epoch })
-        vi.mocked(takeBackCommission).mockRejectedValueOnce(lost)
       }
+      vi.mocked(takeBackCommission).mockRejectedValueOnce(lost).mockRejectedValueOnce(lost).mockRejectedValueOnce(lost)
       pushed.item({ session: 'a', entry: word })
       written(1, [word])
       await expect(store.takeBackWaiting('a', word)).rejects.toBe(lost)
       expect(store.drafts.a).toBeUndefined()
-      written(2, [])
+      // While the list was read, that is.
+      written(1, [])
+      vi.mocked(getSessions).mockImplementationOnce(async () => { written(2, [word]); await store.readOn('a'); return list(row('a'), row('b')) })
+      await expect(store.takeBackWaiting('a', word)).rejects.toBe(lost)
+      expect(store.drafts.a).toBeUndefined()
+      written(3, [])
       await store.takeBackWaiting('a', word)
       expect(store.drafts.a).toBe('再称一遍')
     })

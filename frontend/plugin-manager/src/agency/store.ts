@@ -465,9 +465,11 @@ export const useAgencyStore = defineStore('agency', () => {
     // It was written anew meanwhile, and what was here is of before: that tells nothing.
     if (journal.value !== at) return isGone(session, words)
     const there = new Set(at.said().map((each) => each.id))
+    // Also where it could not be read: it stands there for the user, who can take it back once more. Given back as well, there would be one more of it each time.
     if (words.some((each) => there.has(each.id))) return false
     // Where it went may not have been pushed yet. After that, not beside it: a list from before it went would not say so.
     const listed = await loadSessions()
+    if (journal.value !== at && journal.value?.session === session) return isGone(session, words)
     const elsewhere = [...rows.values()].some((row) => row.id !== session && row.commission?.id === words[0]?.commission)
     // Whoever goes on with a commission goes on with what that was given; a word to it may have been taken back before it went.
     if (elsewhere && words.some((each) => each.given)) return false
