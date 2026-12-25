@@ -555,7 +555,7 @@ export const useAgencyStore = defineStore('agency', () => {
     const all = new Set(marks.map((each) => each.id))
     const commission = marks[0]!.commission
     try {
-      const { status } = await getCommissionDetail(commission)
+      const { status, session_id: at } = await getCommissionDetail(commission)
       // What it was given is taken back by stopping it, and of one that is stopped nobody hears a word.
       if (status === 'cancelled') return { gone: all, waits: false }
       const gone = new Set<string>()
@@ -566,8 +566,8 @@ export const useAgencyStore = defineStore('agency', () => {
         const { items } = await getCommissionEvents(commission, { after: seq - 1, limit: 1 })
         if (items[0]?.seq !== seq) gone.add(id)
       }
-      // (Nor has it begun while the user is asked who is to do it.)
-      return { gone, waits: status === 'queued' || status === 'waiting_user' }
+      // (Nor has it begun while the user is asked who is to do it: it is in no session then. At work, it asks from one.)
+      return { gone, waits: status === 'queued' || (status === 'waiting_user' && !at) }
     } catch (failure) {
       if (consoleErrorCode(failure) === 'no_commission') return { gone: all, waits: false }
       throw failure

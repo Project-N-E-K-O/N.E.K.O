@@ -64,8 +64,8 @@ watch(text, (now) => {
   if (!el || now === el.value) return
   if (composed !== null) {
     if (now.startsWith(composed)) came = now.slice(composed.length).replace(/^\n/, '')
-  } else if (document.activeElement === el) {
-    // Whoever writes goes on where they were, and not behind that.
+  } else if (document.activeElement === el && now.startsWith(el.value)) {
+    // Whoever writes goes on where they were, and not behind what came. (Something else in its place is gone on with at its end.)
     const { selectionStart, selectionEnd } = el
     void nextTick(() => el.setSelectionRange(selectionStart, selectionEnd))
   }

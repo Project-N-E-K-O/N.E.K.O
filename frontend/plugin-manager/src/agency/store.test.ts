@@ -514,9 +514,9 @@ describe('what the user said', () => {
       const no = (code: string, status = 409) => ({ response: { status, data: { detail: { code } } } })
       const offline = new Error('Network Error')
       /** What the host has on record: how the commission stands (null: it was cleared away), and the rows of what was said to it. */
-      function onRecord(status: string | null, rows: number[] = []) {
+      function onRecord(status: string | null, rows: number[] = [], session: string | null = null) {
         const asked = <T>(answer: T) => async () => { if (status === null) throw no('no_commission', 404); return answer as never }
-        vi.mocked(getCommissionDetail).mockImplementation(asked({ id: 'c-q', status }))
+        vi.mocked(getCommissionDetail).mockImplementation(asked({ id: 'c-q', status, session_id: session }))
         // Something else is on record of it after that.
         vi.mocked(getCommissionEvents).mockImplementation((_id, { after = 0 } = {}) => asked({ items: [...rows, 40].filter((seq) => seq > after).slice(0, 1).map((seq) => ({ seq })) })())
       }
@@ -635,6 +635,15 @@ describe('what the user said', () => {
         pushed.sessions({ sessions: [row('b', { rev: 70 })] })
         await wait()
         expect(store.drafts.a).toBe('先称厨房')
+      })
+      it('at work, and asking the user something, it has begun: that is all there is to it, also where it is stopped later', async () => {
+        onRecord('waiting_user', [30, 32], 'a')
+        expect(await taken(word, no('begun'))).toBe('told')
+        expect(store.unsureOf('a')).toBeNull()
+        onRecord('cancelled', [30, 32], 'a')
+        pushed.sessions({ sessions: [row('b', { rev: 70 })] })
+        await wait()
+        expect(store.drafts.a).toBeUndefined()
       })
       it('where nobody could say, taken back once more it is back once, whichever of the two did it', async () => {
         for (const [answer, end] of [[no('begun'), 'quiet'], [offline, 'told'], [null, 'quiet']] as const) {

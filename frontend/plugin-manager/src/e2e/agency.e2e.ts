@@ -1376,8 +1376,11 @@ test('what is back in the input while a word is composed is not sent with that, 
   await page.getByTestId('composer-send').click()
   await expect.poll(told).toEqual(['看书房'])
   await expect(field(page)).toHaveValue('先称米和面')
+  // What is written next goes behind it, and not in its midst.
+  await page.keyboard.type('再称油')
+  await expect(field(page)).toHaveValue('先称米和面再称油')
   await page.getByTestId('composer-send').click()
-  await expect.poll(told).toEqual(['看书房', '先称米和面'])
+  await expect.poll(told).toEqual(['看书房', '先称米和面再称油'])
   await expect(field(page)).toHaveValue('')
 })
 
