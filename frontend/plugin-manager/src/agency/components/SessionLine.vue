@@ -3,7 +3,7 @@
     type="button" class="line" :class="{ 'line--strip': strip, 'line--nested': nested && !strip, 'line--more': nested === 'more' && !strip }" :aria-current="current ? 'true' : undefined" :aria-label="aloud" :title="strip ? row.name : undefined"
     :data-session="row.id" :data-status="status"
   >
-    <FamiliarBadge :avatar="row.avatar" :preset="row.preset" :runtime="row.runtime" :pose="poseOf(row)" :mark="mark" />
+    <FamiliarBadge :avatar="row.avatar" :preset="row.preset" :runtime="row.runtime" :pose="poseOf(row)" :mark="mark" moves />
     <template v-if="!strip">
       <span class="line__text">
         <span class="line__name">{{ row.name }}</span>
