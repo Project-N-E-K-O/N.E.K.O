@@ -235,8 +235,14 @@ async def test_mmd_settings_keep_card_specific_fields_and_report_uid(monkeypatch
     cm = DummyConfigManager(chars)
     monkeypatch.setattr(live2d_models_module, "get_config_manager", lambda: cm)
     monkeypatch.setattr(live2d_models_module, "character_config_mutation_lock", asyncio.Lock())
+    rejected = await live2d_models_module.update_catgirl_mmd_settings(
+        name, DummyRequest({"expected_character_uid": "replaced", "rendering": {"exposure": 4}})
+    )
+    assert rejected.status_code == 409
+    before = json.loads((await live2d_models_module.get_catgirl_mmd_settings(name)).body)
+    assert before["settings"]["rendering"]["exposure"] == 2
     response = await live2d_models_module.update_catgirl_mmd_settings(
-        name, DummyRequest({"rendering": {"exposure": 1.2}})
+        name, DummyRequest({"expected_character_uid": card["_reserved"]["character_uid"], "rendering": {"exposure": 1.2}})
     )
     assert response.status_code == 200
     result = json.loads((await live2d_models_module.get_catgirl_mmd_settings(name)).body)

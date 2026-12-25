@@ -26,7 +26,7 @@ test('cancel leaves the URL and pending reload intact, confirmation notifies A b
         captureSettingsSnapshot: () => ({}),
         loadCurrentCharacterModel: async () => { events.push(window._modelManagerCharacterName); return true; },
     };
-    vm.runInNewContext(section('window.previewWardrobeCharacter =', 'async function loadCurrentCharacterModel'), ctx);
+    vm.runInNewContext(section('window.confirmWardrobeDiscard =', 'async function loadCurrentCharacterModel'), ctx);
     window._modelManagerModelChangedSinceSave = true;
     assert.equal(await window.previewWardrobeCharacter('B'), false);
     assert.equal(window._modelManagerModelChangedSinceSave,true);
@@ -226,7 +226,7 @@ test('embedded morphs require the selected model path, not just a matching basen
 test('wardrobe storage follows UID across renames and rejects a stale write', () => {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/wardrobe.js'), 'utf8');
     const values = new Map([['neko.wardrobe.live2d.v1:A', JSON.stringify([{card:'A',name:'A',keys:['skin']}])]]);
-    const ctx = {roster:{A:{character_uid:'u1'}}, family:()=> 'live2d',
+    const ctx = {window:{},roster:{A:{character_uid:'u1'}}, family:()=> 'live2d',
         localStorage:{getItem:key=>values.get(key) ?? null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)}};
     vm.runInNewContext(src.slice(src.indexOf('const cardUid ='),src.indexOf('function thumbnail(')),ctx);
     const preview = ctx.readGroups('A', true);
@@ -472,28 +472,28 @@ for (const replaced of [false,true]) {
     });
 }
 
-async function stageCollectionLink(extra = [], serverOnly = false) {
+async function stageCollectionLink(extra = [], serverOnly = false, type = 'live2d') {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/wardrobe.js'), 'utf8');
     const group = {name:'skin',keys:['skin','alternate']};
     const prior = serverOnly ? (extra.length ? JSON.stringify(extra) : null) : JSON.stringify([{name:'B', card:'B', keys:['original']}, {name:'custom', keys:['skin']}, ...extra]);
     const data = new Map([['A',JSON.stringify([group])],['B',prior]]);
-    const ctx = {console:{warn(){}}, target:'A', switching:false, panel:{}, family:()=> 'live2d', groups:[group], roster:{B:{}},
+    const ctx = {console:{warn(){}}, target:'A', switching:false, panel:{}, family:()=>type, groups:[group], roster:{B:{}},
         modelKey:option=>option.key, addMode:'', selected:'skin', currentChoice:()=>({key:ctx.selected, group:ctx.activeGroup}),
         groupKey:name=>name, cardUid:()=> 'uid-b',
         groupSnapshot:{key:'A', raw:data.get('A')}, localStorage:{getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)},
         window:{previewWardrobeCharacter:async()=>true}, groupWriteFailed:e=>{throw e;},
         readGroups:key=>({key, raw:data.get(key), entries:JSON.parse(data.get(key) || '[]')}),
-        loadGroups(snapshot = ctx.readGroups(ctx.target)){ ctx.groupSnapshot = snapshot; ctx.groups = snapshot.entries; },
+        forms:{replaceChildren(){}}, wide:{matches:true}, savedOptions:options=>options.slice(0,1),
         initGroups(){
             if (serverOnly && !ctx.ownedGroup().keys.includes('original')) ctx.ownedGroup().keys.push('original');
         }, catalog(){}, ownedGroup:()=>ctx.groups.find(g=>g.card===ctx.target), view(){}, sync(){}};
     vm.runInNewContext('let pendingTransfer = null;' +
-        src.slice(src.indexOf('class WardrobeConflictError'),src.indexOf('function groupWriteFailed('))
+        src.slice(src.indexOf('function loadGroups('),src.indexOf('function groupWriteFailed('))
         + src.slice(src.indexOf('function persistGroups('),src.indexOf('function thumbnail('))
         + src.slice(src.indexOf('function commitChoice('),src.indexOf('function binding(name)'))
-        + src.slice(src.indexOf('function mergeKeys('),src.indexOf('window.wardrobePreferredOption ='))
+        + src.slice(src.indexOf('function mergeKeys('),src.indexOf('function translateIntent('))
         + src.slice(src.indexOf('window.commitWardrobeTransfer ='),src.indexOf('function showBinding(')), ctx);
-    await ctx.linkCard('B', {key:'skin',owner:'A',type:'live2d',group});
+    await ctx.linkCard('B', {key:'skin',owner:'A',type,group});
     assert.deepEqual(JSON.parse(data.get('A')), [group]);
     assert.equal(data.get('B'),prior);
     assert.equal(ctx.ownedGroup().card,'B');
@@ -523,6 +523,75 @@ test('an explicitly added skin is saved with the pending collection after confir
     assert.deepEqual(saved.keys, ['original','skin','alternate','added']);
     assert.equal(saved.last, 'added');
     assert.equal(data.get('A'), '[]');
+});
+
+for (const [from, to] of [['live2d','live3d'],['live3d','pngtuber'],['pngtuber','live2d']]) {
+    test('staged collection survives ' + from + ' to ' + to + ' and back', async () => {
+        const {ctx, data, prior} = await stageCollectionLink([],false,from);
+        const draft = ctx.groupSnapshot;
+        ctx.catalog = ()=>[{key:'original'},{key:'skin'},{key:'added'}];
+        ctx.commitChoice({key:'added'}, {owner:'B',family:from,mode:'skin',group:ctx.ownedGroup()});
+        ctx.commitChoice({key:'extra',text:'extra'}, {owner:'B',family:from,mode:'manage'});
+        ctx.family = ()=>to;
+        ctx.loadGroups();
+        assert.notEqual(ctx.groupSnapshot,draft);
+        assert.equal(ctx.window.wardrobeStagedOption(to),null);
+        ctx.previewType = to;
+        ctx.window.confirmWardrobeDiscard = async()=>false;
+        const check = section('if (window.wardrobeHasForeignDraft?.(', 'let positionSuccess = false;');
+        assert.equal(await vm.runInNewContext('(async()=>{'+check+'return true;})()',ctx),undefined);
+        ctx.family = ()=>from;
+        assert.equal(ctx.window.wardrobeHasForeignDraft(from),false);
+        ctx.loadGroups();
+        assert.equal(ctx.groupSnapshot,draft);
+        assert.equal(ctx.window.wardrobePreferredOption(from).key,'added');
+        ctx.activeGroup = ctx.ownedGroup();
+        ctx.selected = 'added';
+        ctx.persistGroups();
+        assert.equal(data.get('B'),prior);
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+        assert.equal(data.get('A'),'[]');
+        const saved = JSON.parse(data.get('B'));
+        assert.deepEqual(saved[0].keys,['original','skin','alternate','added']);
+        assert.ok(saved.some(g=>g.name==='extra'));
+    });
+}
+
+test('confirmed save in another family leaves the source intact and releases link mode after reload', async () => {
+    const {ctx,data,prior,group} = await stageCollectionLink();
+    ctx.family = ()=>'pngtuber';
+    ctx.groupKey = name=>'png:'+name;
+    ctx.readGroups = name=>({key:ctx.groupKey(name),raw:null,entries:[]});
+    ctx.loadGroups();
+    assert.equal(ctx.window.commitWardrobeTransfer('B','wrong-uid'),false);
+    Object.assign(ctx,{modelSavedAtLeastPartially:true,saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,
+        linkedTarget:'B',linkedUid:'uid-b',saveContext:{characterName:'B'},isCurrentPreview:()=>true,
+        modelSaveResult:{details:{}},shouldOfferCardFace:false,loadCurrentCharacterModel:async()=>true,
+        showStatus(){},showModelManagerToast(){},t:key=>key,captureSettingsSnapshot:()=>({})});
+    const code = section('if (modelSavedAtLeastPartially && saveContextStillCurrent)', 'if (modelFullySaved && saveContextStillCurrent)');
+    await vm.runInNewContext('(async()=>{'+code+'})()',ctx);
+    assert.equal(ctx.linkedTarget,null);
+    assert.equal(ctx.linkedUid,null);
+    assert.equal(ctx.window.hasUnsavedChanges,false);
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),undefined);
+    assert.equal(data.get('B'),prior);
+    assert.deepEqual(JSON.parse(data.get('A')),[group]);
+});
+
+test('cancelling a second link leaves independent edits in the first draft', async () => {
+    const {ctx,data,prior} = await stageCollectionLink();
+    ctx.commitChoice({key:'extra',text:'extra'}, {owner:'B',family:'live2d',mode:'manage'});
+    ctx.activeGroup = ctx.ownedGroup();
+    ctx.roster.C = {};
+    let confirms = 0;
+    ctx.window.confirmWardrobeDiscard = async()=>{confirms++;return false;};
+    await ctx.linkCard('C',{key:'skin',owner:'B',type:'live2d',group:ctx.activeGroup});
+    assert.equal(confirms,1);
+    assert.equal(ctx.target,'B');
+    assert.equal(data.get('B'),prior);
+    assert.equal(data.has('C'),false);
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b'),true);
+    assert.ok(JSON.parse(data.get('B')).some(g=>g.name==='extra'));
 });
 
 test('saving outside the staged group fails without discarding the transfer', async () => {
@@ -904,7 +973,8 @@ test('ordinary MMD loads cannot import another window’s settings through the s
 test('MMD Save retries only its failed load and keeps edits across failures and in-flight changes', async () => {
     const {createModelManagerLightingMmdControls} = require('../../static/js/model_manager/lighting-mmd-controls.js');
     let name = 'A', online = false, duringFetch, reset, reads = 0;
-    const slider = {addEventListener(){}}, color = {addEventListener(){}}, outline = {addEventListener(){}};
+    const control = ()=>({addEventListener(event,fn){this[event]=()=>fn({target:this});}});
+    const slider = control(), color = control(), outline = control();
     const applied = [], writes = [];
     const controls = createModelManagerLightingMmdControls({
         window:{mmdManager:{applySettings:s=>applied.push(s)}},
@@ -928,15 +998,17 @@ test('MMD Save retries only its failed load and keeps edits across failures and 
         section('let mmdSettingsResult = null;', 'const modelDisplayName =')+'return mmdSettingsResult?.success;})()',ctx);
     assert.equal(await controls.loadMmdSettingsFromServer(),false);
     slider.value = '4';
+    slider.input();
     assert.equal(await save(),false);
     assert.equal(slider.value,'4');
     online = true;
-    duringFetch = ()=>{outline.checked=false;};
+    duringFetch = ()=>{outline.checked=false;outline.change();};
     assert.equal(await save(),true);
     assert.equal(writes[0].lighting.ambientIntensity,4);
     assert.equal(writes[0].lighting.ambientColor,'#111111');
     assert.equal(writes[0].rendering.outline,false);
-    assert.deepEqual(applied[0],writes[0]);
+    assert.deepEqual(applied.at(-1),writes[0]);
+    const appliedCount = applied.length;
     assert.equal(await save(),true);
     assert.equal(reads,3);
 
@@ -952,7 +1024,7 @@ test('MMD Save retries only its failed load and keeps edits across failures and 
     duringFetch = ()=>{current=false;};
     assert.equal(await save(),undefined);
     assert.equal(writes.length,2);
-    assert.equal(applied.length,1);
+    assert.equal(applied.length,appliedCount);
     assert.equal(color.value,'#aaaaaa');
     current = true;
     ctx.settingsSkipped = false;
@@ -967,6 +1039,33 @@ test('MMD Save retries only its failed load and keeps edits across failures and 
     online = true;
     assert.equal(await save(),false);
     assert.equal(writes.length,3);
+});
+
+test('MMD retry preserves explicit defaults and rejects a same-name replacement', async () => {
+    const {createModelManagerLightingMmdControls} = require('../../static/js/model_manager/lighting-mmd-controls.js');
+    const slider = {addEventListener(_,fn){this.edit=value=>{this.value=value;fn({target:this});};}};
+    const color = {addEventListener(){}};
+    let uid;
+    const controls = createModelManagerLightingMmdControls({
+        window:{},document:{getElementById:()=>null},mmdAmbientIntensitySlider:slider,mmdAmbientColorPicker:color,
+        localStorage:{getItem:()=>'{}',setItem(){}},setTimeout(){},
+        requestHelper:{async fetchJson(){return {success:!!uid,character_uid:uid,
+            settings:{lighting:{ambientIntensity:2,ambientColor:'#123456'},rendering:{}}};}}
+    });
+    controls.setupMmdControlBindings();
+    assert.equal(await controls.loadMmdSettingsFromServer({ordinaryFor:'A',expectedUid:'original'}),false);
+    slider.edit('5');
+    slider.edit('3');
+    uid = 'replacement';
+    await controls.retryMmdSettingsForSave('A',()=>true);
+    assert.throws(()=>controls.collectMmdSettings('A'));
+    assert.equal(controls.getMmdSettingsUid('A'),'original');
+    uid = 'original';
+    await controls.retryMmdSettingsForSave('A',()=>true);
+    const saved = controls.collectMmdSettings('A');
+    assert.equal(saved.expected_character_uid,uid);
+    assert.equal(saved.lighting.ambientIntensity,3);
+    assert.equal(saved.lighting.ambientColor,'#123456');
 });
 
 test('ordinary MMD requests are scoped to a card, ignore stale responses and tolerate cache quota errors', async () => {

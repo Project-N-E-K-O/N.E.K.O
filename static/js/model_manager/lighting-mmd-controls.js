@@ -228,19 +228,20 @@
             doc.getElementById('mmd-reset-lighting')?.addEventListener('click', () => {
                 loadMmdSettingsToUI(defaultMmdControls);
                 // Reset explicitly chooses every default, even when already displayed.
-                if (failedMmdLoad) failedMmdLoad.baseline = null;
+                if (failedMmdLoad) failedMmdLoad.resetAll = true;
                 applyMmdSettings();
                 win.hasUnsavedChanges = true;
             });
             // --- MMD 光照 ---
             const mmdLightSliders = [
-                { el: mmdAmbientIntensitySlider, valId: 'mmd-ambient-intensity-value', fmt: v => v.toFixed(1) },
-                { el: mmdDirectionalIntensitySlider, valId: 'mmd-directional-intensity-value', fmt: v => v.toFixed(1) },
-                { el: mmdExposureSlider, valId: 'mmd-exposure-value', fmt: v => v.toFixed(2) }
+                { el: mmdAmbientIntensitySlider, field: 'ambientIntensity', valId: 'mmd-ambient-intensity-value', fmt: v => v.toFixed(1) },
+                { el: mmdDirectionalIntensitySlider, field: 'directionalIntensity', valId: 'mmd-directional-intensity-value', fmt: v => v.toFixed(1) },
+                { el: mmdExposureSlider, field: 'exposure', valId: 'mmd-exposure-value', fmt: v => v.toFixed(2) }
             ];
-            mmdLightSliders.forEach(({ el, valId, fmt }) => {
+            mmdLightSliders.forEach(({ el, field, valId, fmt }) => {
                 if (el) {
                     el.addEventListener('input', (e) => {
+                        failedMmdLoad?.edited.add(field);
                         const v = parseFloat(e.target.value);
                         const valEl = doc.getElementById(valId);
                         if (valEl) valEl.textContent = fmt ? fmt(v) : v;
@@ -252,11 +253,12 @@
 
             // 颜色选择器
             [
-                { el: mmdAmbientColorPicker, valId: 'mmd-ambient-color-value' },
-                { el: mmdDirectionalColorPicker, valId: 'mmd-directional-color-value' }
-            ].forEach(({ el, valId }) => {
+                { el: mmdAmbientColorPicker, field: 'ambientColor', valId: 'mmd-ambient-color-value' },
+                { el: mmdDirectionalColorPicker, field: 'directionalColor', valId: 'mmd-directional-color-value' }
+            ].forEach(({ el, field, valId }) => {
                 if (el) {
                     el.addEventListener('input', (e) => {
+                        failedMmdLoad?.edited.add(field);
                         const valEl = doc.getElementById(valId);
                         if (valEl) valEl.textContent = e.target.value;
                         applyMmdSettings();
@@ -268,6 +270,7 @@
             // 色调映射
             if (mmdTonemappingSelect) {
                 mmdTonemappingSelect.addEventListener('change', (e) => {
+                    failedMmdLoad?.edited.add('toneMapping');
                     applyMmdSettings();
                     // 无色调映射时禁用曝光滑块
                     const value = parseInt(e.target.value);
@@ -287,6 +290,7 @@
             // 描边开关
             if (mmdOutlineToggle) {
                 mmdOutlineToggle.addEventListener('change', () => {
+                    failedMmdLoad?.edited.add('outline');
                     updateMmdOutlineStatusText();
                     applyMmdSettings();
                     win.hasUnsavedChanges = true;
@@ -301,11 +305,16 @@
         let loadedMmdOwner = null;
         let failedMmdLoad = null;
         let activeMmdRequest = null;
+        function getMmdSettingsUid(characterName) {
+            return activeMmdRequest?.characterName === characterName ? activeMmdRequest.uid : null;
+        }
         function collectMmdSettings(characterName) {
             if (characterName && loadedMmdOwner !== characterName) {
                 throw new Error('MMD settings have not loaded for this character');
             }
+            const uid = characterName && getMmdSettingsUid(characterName);
             return {
+                ...(uid ? { expected_character_uid: uid } : {}),
                 lighting: {
                     ambientIntensity: mmdAmbientIntensitySlider ? parseFloat(mmdAmbientIntensitySlider.value) : 3,
                     ambientColor: mmdAmbientColorPicker ? mmdAmbientColorPicker.value : '#aaaaaa',
@@ -403,7 +412,7 @@
         async function retryMmdSettingsForSave(characterName, isCurrentPreview) {
             const failure = failedMmdLoad;
             if (!failure || failure.characterName !== characterName || failure.stale()) return;
-            const result = await fetchMmdSettings(characterName);
+            const result = await fetchMmdSettings(characterName, failure.uid);
             if (failure !== failedMmdLoad || failure.stale() || !isCurrentPreview()) return;
             if (!result?.settings.lighting || !result.settings.rendering) return;
 
@@ -413,7 +422,7 @@
             for (const section of ['lighting', 'rendering']) {
                 merged[section] = { ...defaultMmdControls[section], ...result.settings[section] };
                 for (const [key, value] of Object.entries(local[section])) {
-                    if (!failure.baseline || value !== failure.baseline[section][key]) {
+                    if (failure.resetAll || failure.edited.has(key)) {
                         merged[section][key] = value;
                     }
                 }
@@ -423,6 +432,7 @@
                 return;
             }
             applyMmdSettings();
+            activeMmdRequest.uid = result.uid;
             loadedMmdOwner = characterName;
             failedMmdLoad = null;
         }
@@ -444,12 +454,13 @@
             if (isSuperseded()) return Promise.resolve(false);
             const existingPromise = getMmdSettingsLoadPromise();
             if (existingPromise && !restoreFor && activeMmdRequest && !activeMmdRequest.restoreFor &&
-                activeMmdRequest.ordinaryFor === ordinaryFor && !activeMmdRequest.isSuperseded()) {
+                activeMmdRequest.ordinaryFor === ordinaryFor && activeMmdRequest.uid === expectedUid &&
+                !activeMmdRequest.isSuperseded()) {
                 return existingPromise;
             }
             // Publish the new owner immediately. The old response and its delayed
             // scene update must not apply while the next load waits its turn.
-            const request = { ordinaryFor, restoreFor, isSuperseded };
+            const request = { ordinaryFor, restoreFor, isSuperseded, characterName: restoreFor || ordinaryFor, uid: expectedUid };
             activeMmdRequest = request;
             const stale = () => request !== activeMmdRequest || isSuperseded();
             loadedMmdOwner = null;
@@ -467,8 +478,10 @@
                         characterName = doc.getElementById('lanlan-name')?.textContent?.trim();
                     }
                     if (!characterName) return false;
+                    request.characterName = characterName;
                     const result = await fetchMmdSettings(characterName, expectedUid);
                     if (stale() || !result) return false;
+                    request.uid = result.uid;
                     if (mmdSnapshot && (mmdSnapshot.characterName !== characterName || mmdSnapshot.uid !== result.uid ||
                         (mmdSnapshot.settings.physics?.enabled ?? true) !== (result.settings.physics?.enabled ?? true))) {
                         return false;
@@ -505,7 +518,7 @@
                 } finally {
                     if (!restoreFor && !loadedMmdOwner && !stale()) {
                         if (loadMmdSettingsToUI(defaultMmdControls) && characterName) {
-                            failedMmdLoad = { characterName, stale, baseline: collectMmdSettings() };
+                            failedMmdLoad = { characterName, stale, edited: new Set(), uid: request.uid };
                         }
                     }
                 }
@@ -646,6 +659,7 @@
             bindVrmLightingControls,
             setupMmdControlBindings,
             collectMmdSettings,
+            getMmdSettingsUid,
             retryMmdSettingsForSave,
             applyMmdSettings,
             loadMmdSettingsToUI,

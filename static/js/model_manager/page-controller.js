@@ -560,6 +560,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const {
         setupMmdControlBindings,
         collectMmdSettings,
+        getMmdSettingsUid,
         retryMmdSettingsForSave,
         fetchMmdSettings,
         loadMmdSettingsFromServer,
@@ -2114,6 +2115,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             const main = document.getElementById('main-light-slider');
             const saveLighting = savingModelType === 'live3d' && effectiveLive3dSubType === 'vrm' && Boolean(ambient && main);
             const saveMmdSettings = savingModelType === 'live3d' && effectiveLive3dSubType === 'mmd';
+            if (saveMmdSettings && !linking) {
+                const uid = getMmdSettingsUid(characterName);
+                if (uid) modelData.expected_character_uid = uid;
+            }
             // 模型与光照分别提交。各自发送时记录对应控件，不用回执到达时的值覆盖。
             const submittedSettings = savingModelType === 'live3d' ? captureSettingsSnapshot() : null;
             // 回执丢失后只核对本次提交的模型，不能再读取可能已经切换的预览。
@@ -3057,7 +3062,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                         const isSuperseded = () => revision !== characterRevision ||
                             switchGeneration !== modelDisplaySwitchGeneration || options.isStale?.();
                         const ordinaryFor = await getCharacterName();
-                        await loadMmdSettingsFromServer({ ordinaryFor, isSuperseded });
+                        await loadMmdSettingsFromServer({
+                            ordinaryFor, isSuperseded, expectedUid: window.wardrobeCardUid?.(ordinaryFor)
+                        });
                     } catch (error) {
                         console.error('加载MMD服务器设置失败:', error);
                     }
@@ -3222,6 +3229,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 切换到 Live3D 模式时，在合并列表中查找当前角色配置的模型
             else if (type === 'live3d') {
                 try {
+                    const staged = window.wardrobeStagedOption?.(type);
+                    if (staged && vrmModelSelect) {
+                        vrmModelSelect.selectedIndex = staged.index;
+                        dispatchModelManagerChange(vrmModelSelect);
+                        return;
+                    }
                     let matched = false;
                     const characterName = await getCharacterName();
                     if (characterName) {
@@ -6881,6 +6894,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         const wasSaveButtonDisabled = savePositionBtn.disabled;
         savePositionBtn.disabled = true;
         try {
+            // Saving another type would replace the staged link. Confirm before
+            // sending even the first write, so cancelling can resume that draft.
+            if (window.wardrobeHasForeignDraft?.(previewType) &&
+                (!await window.confirmWardrobeDiscard() || !isCurrentPreview())) return;
             let positionSuccess = false;
             const saveTarget = { isCurrentPreview };
             if (previewType === 'live2d') {
@@ -9124,6 +9141,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
     window.addEventListener('wardrobe:error', event => showModelManagerToast(event.detail, 2600, 'error'));
     window.wardrobeSaving = () => savingInProgress || characterLoading || (currentModelType === 'live3d' && Boolean(vrmSelectionLoad));
+    window.confirmWardrobeDiscard = () => showConfirm(
+        t('dialogs.unsavedChanges', '您有未保存的设置，确定要离开吗？'),
+        t('dialogs.confirmLeave', '确认离开'), { danger: true });
     window.previewWardrobeCharacter = async function (name, keepPreview = false, uid = null) {
         if (savingInProgress || characterLoading) return false;
         if (keepPreview && name === window._modelManagerCharacterName) {
@@ -9134,9 +9154,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         const dirty = window.hasUnsavedChanges && (!window._savedModelSnapshot ||
             window._modelManagerParameterEditedSinceSave || !snapshotsEqual(window._savedModelSnapshot, captureSettingsSnapshot()));
-        if (!keepPreview && dirty &&
-            !await showConfirm(t('dialogs.unsavedChanges', '您有未保存的设置，确定要离开吗？'),
-                t('dialogs.confirmLeave', '确认离开'), { danger: true })) return false;
+        if (!keepPreview && dirty && !await window.confirmWardrobeDiscard()) return false;
         if (window._modelManagerHasSaved && window._modelManagerCharacterName) {
             sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerCharacterName });
         }

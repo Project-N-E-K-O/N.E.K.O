@@ -1829,6 +1829,7 @@ for (const kind of ['vrm', 'mmd']) {
                 currentModelInfo: { path: model, type: kind },
                 vrmModelSelect: { value: model, options: [] }, vrmAnimationSelect: null, mmdAnimationSelect: null,
                 getSelectedIdleAnimations: () => [], localStorage: { getItem: () => null },
+                getMmdSettingsUid: () => null,
                 retryMmdSettingsForSave: async () => {},
                 collectMmdSettings: () => ({ lighting: { ambientIntensity: Number(slider.value) } }),
                 _mmdSettingsLoadPromise: stage === 'settings load' ? { then(resolve) { change(); resolve(); } } : null,

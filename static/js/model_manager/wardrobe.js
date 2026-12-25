@@ -135,6 +135,7 @@
     const family = () => is3D() ? 'live3d' : isPNG() ? 'pngtuber' : 'live2d';
     const selector = () => is3D() ? models : picker;
     const cardUid = name => roster[name]?._reserved?.character_uid || roster[name]?.character_uid || '';
+    window.wardrobeCardUid = cardUid;
     const groupKey = (name, mode = family()) => 'neko.wardrobe.' + mode +
         (cardUid(name) ? '.v2:' + cardUid(name) : '.v1:' + name);
     let groupSnapshot = null;
@@ -182,7 +183,12 @@
     }
     function loadGroups(preview = null) {
         try {
-            groupSnapshot = preview || readGroups(target);
+            // Reuse the staged objects and their original storage revision on a
+            // round trip through another model type. Retry tracks groups by identity.
+            const draft = pendingTransfer;
+            const resume = draft && draft.type === family() && draft.name === target &&
+                draft.uid === (cardUid(target) || null) && draft.destination.key === groupKey(target);
+            groupSnapshot = preview || (resume ? draft.destination : readGroups(target));
             groups = groupSnapshot.entries;
         } catch (error) {
             groupSnapshot = null;
@@ -277,6 +283,9 @@
     }
     function mergeKeys(owned, keys) {
         groups = mergeInto(groups, owned, keys);
+        // mergeInto filters empty groups into a new array. Keep additions made
+        // after that merge in the draft when switching away and back.
+        if (groupSnapshot) groupSnapshot.entries = groups;
     }
     function mergeInto(entries, owned, keys) {
         owned.keys = [...new Set([...owned.keys, ...keys])];
@@ -285,13 +294,22 @@
         }
         return entries.filter(g => g === owned || g.keys.length);
     }
+    window.wardrobeHasForeignDraft = type => !!pendingTransfer && pendingTransfer.type !== type;
+    window.wardrobeStagedOption = type => {
+        if (switching || !pendingTransfer || pendingTransfer.type !== type || family() !== type ||
+            pendingTransfer.destination !== groupSnapshot) return null;
+        const options = catalog();
+        const last = ownedGroup()?.last;
+        return options.find(o => modelKey(o) === last) ||
+            options.find(o => pendingTransfer.keys.includes(modelKey(o))) || null;
+    };
     window.wardrobePreferredOption = type => {
         if (!target || switching || family() !== type || !wide.matches) return null;
         const options = catalog();
         initGroups(options);
         const owned = ownedGroup();
         if (!owned) return null;
-        return savedOptions(options)[0] || options.find(o => modelKey(o) === owned.last)
+        return window.wardrobeStagedOption(type) || savedOptions(options)[0] || options.find(o => modelKey(o) === owned.last)
             || options.find(o => owned.keys.includes(modelKey(o)));
     };
     function translateIntent() {
@@ -825,13 +843,20 @@
     window.commitWardrobeTransfer = (name, uid, result = {}) => {
         const transfer = pendingTransfer;
         if (!transfer) return;
+        if (transfer.name !== name || transfer.uid !== uid || target !== name ||
+            groupSnapshot?.key !== groupKey(name)) return false;
+        if (transfer.type !== family()) {
+            // A confirmed binding in another family supersedes the draft.
+            // Never publish the old family or consume its source collection.
+            pendingTransfer = null;
+            return true;
+        }
         if (transfer.destination !== groupSnapshot) return false;
         // The saved skin may differ from the initial preview, but it must
         // belong to this transfer, not an existing skin of the destination.
         const choice = currentChoice();
         const owned = ownedGroup();
-        if (transfer.name !== name || transfer.uid !== uid || transfer.type !== family()
-            || groupSnapshot.key !== groupKey(name) || !owned || choice?.group !== owned) {
+        if (!owned || choice?.group !== owned) {
             // Keep the draft so returning to the staged group can finish the transfer.
             return false;
         }
@@ -1022,6 +1047,12 @@
         switching = true;
         panel.inert = true;
         try {
+            if (pendingTransfer && (name !== target || pendingTransfer.type !== choice.type)) {
+                const previous = pendingTransfer;
+                if (!await window.confirmWardrobeDiscard() || previous !== pendingTransfer ||
+                    window.wardrobeSaving?.() || choice.owner !== target || choice.type !== family() ||
+                    choice.key !== currentChoice()?.key || cardUid(name) !== uid) return;
+            }
             const source = groupSnapshot;
             if (!source || source.key !== groupKey(target) || localStorage.getItem(source.key) !== source.raw) {
                 throw new Error('Wardrobe owner or groups changed');
