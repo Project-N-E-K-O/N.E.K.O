@@ -34,8 +34,10 @@ import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
 import { RESTORE_WINDOW } from '@/utils/openAgency'
 import SessionHead from './components/SessionHead.vue'
 import SessionRail from './components/SessionRail.vue'
-import type { SessionRow } from './journal/types'
+import type { FoundPlace, SessionRow } from './journal/types'
 import { sessionOf, useOutsideStore } from './outside/store'
+import { betweenOf } from './journal/journal'
+import { useNotice, useNoticeChoice } from './sessions/notice'
 import { useAgencyStore } from './store'
 import { provideWords } from './words'
 
@@ -43,7 +45,8 @@ import { provideWords } from './words'
  * The agency's window: the familiars on the left, one's conversation (or the colony) beside them.
  * A window of its own, `neko_agency`, apart from the console, whose layout it does not share.
  */
-const { t } = provideWords()
+const words = provideWords()
+const { t } = words
 const { t: tt } = useI18n()
 const store = useAgencyStore()
 const route = useRoute()
@@ -59,7 +62,13 @@ const row = computed(() => {
 })
 watchEffect(() => { document.title = `${row.value?.name ?? t(route.name === 'AgencyUsage' ? 'board.usage.title' : route.name === 'AgencyElsewhere' ? 'outside.title' : 'title')} - ${tt('app.titleSuffix')}` })
 
-const open = (session: string) => void router.push({ name: 'AgencySession', params: { session } })
+/** `place`: something that was looked for and found in it. */
+function open(session: string, place?: FoundPlace) {
+  store.wanted = place ? { session, turn: place.turn ?? betweenOf(place.entry), entry: place.entry } : null
+  void router.push({ name: 'AgencySession', params: { session } })
+}
+useNotice(() => store.rows.values(), () => store.loaded, words, open)
+const { on: told, turn: tellMe } = useNoticeChoice()
 /** The console has a window of its own as well: this one stays where it is. */
 function toConsole(of?: SessionRow | null) {
   // (One of another program is a member of no project: there it is among those that belong to none.)
@@ -75,6 +84,8 @@ watch(current, (session) => {
   store.show(session)
 }, { immediate: true, flush: 'sync' })
 function fromHead(what: string) {
+  if (what === 'pin') return void (row.value && store.pin(row.value.id, !row.value.pinned_at).catch(() => {}))
+  if (what === 'notice') return void tellMe(!told.value)
   if (what !== 'partners') return toConsole(row.value)
   partnersAsked.value = true
   partners.value = true

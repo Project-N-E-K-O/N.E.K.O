@@ -7,7 +7,7 @@ const messages: AgencyMessages = {
     sessions: '使い魔',
     resize: '一覧の幅を変える',
     find: '使い魔をさがす',
-    findPlaceholder: '名前かプロジェクトで',
+    findPlaceholder: '名前、プロジェクト、話した言葉',
     findNone: 'その名前の子はいません',
     summon: '使い魔を召喚',
     console: 'コンソール',

@@ -5,7 +5,7 @@ import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fixture from './fixtures/sessions.json'
 import { askEphemeralCommission, getCommissionDetail, getCommissionEvents, takeBackCommission, tellCommission } from '@/api/console'
-import { getChanges, getJournal, getKinds, getOutline, getSessions, openStream, startCommission } from './journal/client'
+import { getChanges, getJournal, getKinds, getOutline, getSessions, openStream, pinSession, startCommission } from './journal/client'
 import type { StreamHandlers } from './journal/client'
 import type { BriefEntry, SessionList, SessionRow } from './journal/types'
 import { deleteOutside, getOutside, getOutsideSession, openOutside } from './outside/client'
@@ -14,7 +14,7 @@ import { useAgencyStore } from './store'
 
 vi.mock('./journal/client', () => ({
   getSessions: vi.fn(), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [{ name: 'builtin', capabilities: {} }] })), getOutline: vi.fn(), getJournal: vi.fn(), getChanges: vi.fn(),
-  markRead: vi.fn(async () => ({ success: true })), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })), openStream: vi.fn(),
+  pinSession: vi.fn(async () => ({ success: true })), markRead: vi.fn(async () => ({ success: true })), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })), openStream: vi.fn(),
 }))
 vi.mock('./outside/client', () => ({ getOutside: vi.fn(), getOutsideSession: vi.fn(), openOutside: vi.fn(), deleteOutside: vi.fn() }))
 vi.mock('@/api/console', () => ({
@@ -52,6 +52,33 @@ beforeEach(() => {
   store = useAgencyStore()
 })
 afterEach(() => { store.stop(); vi.useRealTimers(); vi.clearAllMocks() })
+
+describe('one that is wanted at the top', () => {
+  it('is there at once, and is not where the host did not take it', async () => {
+    await store.start()
+    // (While the connection does not stand, the list is asked for with it.)
+    pushed.open()
+    await store.pin('a', true)
+    expect(store.rowOf('a')?.pinned_at).toBeGreaterThan(0)
+    expect(pinSession).toHaveBeenCalledWith('a', true)
+    vi.mocked(pinSession).mockRejectedValueOnce(new Error('no'))
+    await expect(store.pin('b', true)).rejects.toThrow('no')
+    expect(store.rowOf('b')?.pinned_at).toBeFalsy()
+    // Told anew on the way of a refusal, it is as the host says.
+    vi.mocked(pinSession).mockImplementationOnce(async () => {
+      pushed.sessions({ sessions: [row('b', { rev: 9, name: 'later' })] })
+      throw new Error('no')
+    })
+    await expect(store.pin('b', true)).rejects.toThrow('no')
+    expect(store.rowOf('b')).toMatchObject({ name: 'later' })
+  })
+  it('is listed also once it was put away for being out of use, and not otherwise', async () => {
+    vi.mocked(getSessions).mockResolvedValue(list(row('a', { archived: true, pinned_at: 3 }), row('b', { archived: true }), row('c')))
+    await store.start()
+    expect(store.listed.map((each) => each.id)).toEqual(['a', 'c'])
+    expect(store.sessions.map((each) => each.id)).toEqual(['c'])
+  })
+})
 
 describe('of how many sign-ins there are', () => {
   it('is asked again as the window is come back to, and once the connection stands again: accounts are looked after elsewhere too', async () => {

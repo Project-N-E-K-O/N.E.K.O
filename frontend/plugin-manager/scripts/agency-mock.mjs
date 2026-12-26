@@ -46,7 +46,7 @@ const RM_ASK = read('stream').find((each) => each.event === 'ask' && each.data.s
 const REFUSED = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080])
 
 export function createMock({ scene = 'working', pace = 260 } = {}) {
-  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], log: [], written: new Map(), timers: new Set(), waiting: new Map(), pace: 0.8, left: { trees: [], pullRequest: null }, files: new Map(), folders: [], pdf: PDF }
+  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], log: [], written: new Map(), timers: new Set(), waiting: new Map(), pace: 0.8, left: { trees: [], pullRequest: null }, files: new Map(), folders: [], pdf: PDF, searches: [] }
   const nowSeconds = () => Date.now() / 1000
 
   function set(name) {
@@ -271,6 +271,29 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     if (path === '/console/usage') return json(usageOf(Number(url.searchParams.get('days') ?? 7), nowSeconds(), { daily, empty: state.scene === 'empty' }))
     if (path === '/console/usage/requests') return json(state.scene === 'empty' ? { requests: [], next: null } : requestsOf(url.searchParams, nowSeconds()))
     if (path === '/console/sessions') return json({ success: true, sessions: url.searchParams.get('archived') === 'true' ? state.archived : state.sessions, next: null, cursor: state.cursor })
+    if (path === '/console/journal/search') {
+      const words = (url.searchParams.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean)
+      const only = url.searchParams.get('session')
+      state.searches.push(url.searchParams.get('q'))
+      const pieces = (text) => {
+        const plain = text.toLowerCase()
+        const first = Math.min(...words.map((word) => plain.indexOf(word)))
+        const from = Math.max(0, first - 14)
+        const part = text.slice(from, from + 120)
+        const cut = part.split(new RegExp(`(${words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi')).filter(Boolean)
+        return [...(from ? ['…'] : []), ...cut].map((piece) => ({ text: piece, found: words.includes(piece.toLowerCase()) }))
+      }
+      const found = [...state.journals].flatMap(([id, list]) => {
+        const row = rowOf(id) ?? state.archived.find((each) => each.id === id)
+        const theirs = row ? null : state.outside.sessions.find((each) => each.id === id) ?? null
+        if ((!row && !theirs) || (only && only !== id)) return []
+        const places = list.filter((each) => (each.type === 'brief' || each.type === 'reply') && !each.gone && words.every((word) => each.text.toLowerCase().includes(word)))
+          .map((each) => ({ commission: each.commission, entry: each.id, turn: each.turn, cursor: each.cursor, at: each.at, what: each.type, from: each.from ?? '', pieces: pieces(each.text.replace(/`|\*\*/g, '').replace(/\s+/g, ' ')) })).reverse()
+        const who = row && { id, name: row.name, preset: row.preset, avatar: row.avatar, runtime: row.runtime, project: row.project, archived: row.archived, outside: Boolean(row.outside) }
+        return places.length ? [{ session: id, total: places.length, places: places.slice(0, only ? 100 : 3), who, theirs }] : []
+      }).sort((a, b) => b.places[0].at - a.places[0].at)
+      return json({ success: true, found, next: null, whole: true })
+    }
     if (path === '/console/outside') {
       const days = Number(url.searchParams.get('days') ?? 30)
       const wants = (name) => url.searchParams.get(name) === 'true'
@@ -330,6 +353,11 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         const row = rowOf(id)
         if (!row) return refuse('no_session', 404)
         return json(what === 'meter' ? meterOf(row, state.sessions, nowSeconds(), { daily: row.runtime === 'builtin' ? daily : null, accounts: state.kinds.accounts }) : contextOf(row))
+      }
+      if (what === 'pin') {
+        if (!rowOf(id)) return refuse('no_session', 404)
+        change(id, { pinned_at: body.pinned ? nowSeconds() : null })
+        return json({ success: true })
       }
       if (what === 'read') {
         const row = rowOf(id)

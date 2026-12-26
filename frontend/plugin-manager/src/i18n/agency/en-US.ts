@@ -13,7 +13,7 @@ const messages = {
     sessions: 'Familiars',
     resize: 'Width of the list',
     find: 'Find a familiar',
-    findPlaceholder: 'Name or project',
+    findPlaceholder: 'Name, project or words',
     findNone: 'None by that name',
     summon: 'Summon a familiar',
     console: 'Console',

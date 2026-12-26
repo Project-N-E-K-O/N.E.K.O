@@ -111,6 +111,8 @@ async def _commission_of(host: Any, session_id: str, card_commission: dict[str, 
     if commission is not None and commission.status == "blocked":
         stuck = await host.task_agents.stuck_on_runtime(commission)
     told["stuck_on_runtime"] = stuck
+    # The user handed it over in the agency: that it is over is told there, and by nobody else.
+    told["by_user"] = commission is not None and commission.source == "console"
     # Which run of it this is: a stop that names it stops this one and no later (``Ledger.run_of``).
     told["run"] = await host.ledger.run_of(told["id"])
     return told

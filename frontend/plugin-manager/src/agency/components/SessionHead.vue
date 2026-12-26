@@ -17,7 +17,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { iconChevRight, iconPanel, iconUsers } from 'virtual:neko-icons'
+import { iconBell, iconChevRight, iconPanel, iconPin, iconUsers } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import ActionMenu from '@/components/console/ActionMenu.vue'
 import WindowButtons from './WindowButtons.vue'
@@ -25,6 +25,7 @@ import { useOverview } from '../board/overview'
 import { spanWords } from '../format'
 import type { SessionRow } from '../journal/types'
 import { kindColor, kindOf } from '../kinds'
+import { useNoticeChoice } from '../sessions/notice'
 import { isStuck, statusOf } from '../sessions/status'
 import { useAgencyStore } from '../store'
 import { signInName } from '../summon/accounts'
@@ -48,7 +49,17 @@ const since = computed(() => {
   return status.value === 'working' && at ? spanWords(now.value - at, words) : ''
 })
 /** One that goes on in another program has none of the host's tools, and so nobody to ask in. */
-const menu = computed(() => [...(props.row?.outside ? [] : [{ id: 'partners', label: t('kinds.partners.entry'), icon: iconUsers }]), { id: 'console', label: t('shell.inConsole'), icon: iconPanel }])
+const { allowed, on: told } = useNoticeChoice()
+const menu = computed(() => [
+  ...(props.row && (!props.row.archived || props.row.pinned_at) ? [{ id: 'pin', label: t(props.row.pinned_at ? 'pin.off' : 'pin.on'), icon: iconPin }] : []),
+  ...(props.row?.outside ? [] : [{ id: 'partners', label: t('kinds.partners.entry'), icon: iconUsers }]),
+  { id: 'console', label: t('shell.inConsole'), icon: iconPanel },
+  // Of all of them, not of this one alone.
+  ...(allowed.value === 'unsupported' ? [] : [{
+    id: 'notice', label: t('notice.entry'), icon: iconBell, divided: true,
+    ...(allowed.value === 'denied' ? { disabled: true, note: t('notice.blocked') } : { checked: told.value }),
+  }]),
+])
 </script>
 
 <style scoped>

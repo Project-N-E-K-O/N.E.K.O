@@ -9,7 +9,7 @@
       <button v-if="!strip" type="button" class="nk-winbtn rail__find" :aria-label="t('shell.find')" :title="t('shell.find')" :aria-expanded="finding" data-testid="agency-find" @click="toggleFind"><NekoIcon :icon="iconSearch" :size="16" /></button>
     </header>
     <FoldBox v-if="!strip" :open="finding">
-      <div class="rail__field"><NekoIcon :icon="iconSearch" :size="15" /><input ref="field" v-model="find" type="search" :placeholder="t('shell.findPlaceholder')" :aria-label="t('shell.find')" @keydown.esc.stop="toggleFind"></div>
+      <div class="rail__field"><NekoIcon :icon="iconSearch" :size="15" /><input ref="field" v-model="find" type="search" :maxlength="LONGEST" :placeholder="t('shell.findPlaceholder')" :aria-label="t('shell.find')" @keydown.esc.stop="toggleFind"></div>
     </FoldBox>
     <div class="rail__summon">
       <button v-if="!strip" type="button" class="nk-btn nk-btn--secondary nk-btn--block" data-testid="agency-summon" @click="emit('summon')"><NekoIcon :icon="iconPlus" :size="16" /><span>{{ t('shell.summon') }}</span></button>
@@ -18,7 +18,7 @@
 
     <div ref="list" class="rail__list" @keydown="onArrow">
       <p v-if="unread && !rows" class="rail__said" role="status">{{ describe(unread) }}</p>
-      <p v-else-if="find.trim() && !strip && !rows" class="rail__said">{{ t('shell.findNone') }}</p>
+      <p v-else-if="find.trim() && !strip && !rows && !said.found.value.length && said.state.value === 'done' && !said.failure.value" class="rail__said">{{ t('shell.findNone') }}</p>
       <!-- One list for all groups, so that a familiar that changes groups is seen to go there. -->
       <TransitionGroup name="rail" tag="ul" class="rail__rows">
         <li v-for="item in items" :key="item.key" :class="`rail__item rail__item--${item.type}`">
@@ -26,13 +26,18 @@
             <span v-if="strip" class="rail__gap" />
             <h2 v-else-if="item.group.kind === 'waiting' || item.group.kind === 'archived'" class="rail__head rail__head--waiting"><span>{{ t(`groups.${item.group.kind}`) }}</span><span class="rail__count">{{ item.group.total }}</span></h2>
             <button v-else type="button" class="rail__head" :aria-expanded="!folded.has(item.group.key)" :data-group="item.group.key" @click="fold(item.group.key)">
-              <NekoIcon :icon="iconChevDown" class="rail__chev" :class="{ 'is-folded': folded.has(item.group.key) }" /><span class="rail__title">{{ item.group.kind === 'loose' ? t('groups.loose') : item.group.name }}</span>
+              <NekoIcon :icon="iconChevDown" class="rail__chev" :class="{ 'is-folded': folded.has(item.group.key) }" /><span class="rail__title">{{ item.group.kind === 'loose' ? t('groups.loose') : item.group.kind === 'pinned' ? t('pin.group') : item.group.name }}</span>
             </button>
           </template>
-          <SessionLine v-else-if="item.type === 'row'" :row="item.row" :current="item.row.id === current" :strip="strip" :nested="nestedAt.get(item.row.id)" @click="emit('open', item.row.id)" />
+          <template v-else-if="item.type === 'row'">
+            <SessionLine data-line :row="item.row" :current="item.row.id === current" :strip="strip" :nested="nestedAt.get(item.row.id)" @click="emit('open', item.row.id)" />
+            <PinButton v-if="!strip && !shelf" class="rail__pin" :row="item.row" @failed="unpinned = $event" />
+          </template>
           <button v-else type="button" class="rail__more" :data-more="item.group.key" :aria-label="strip ? moreWords(item.group) : undefined" :title="strip ? moreWords(item.group) : undefined" @click="toggleAll(item.group.key)">{{ !strip ? moreWords(item.group) : opened.has(item.group.key) ? '−' : `+${item.group.hidden}` }}</button>
         </li>
       </TransitionGroup>
+      <p v-if="unpinned" class="rail__said" role="status">{{ describe(unpinned) }}</p>
+      <FoundList v-if="lookedFor && (said.found.value.length || said.failure.value || said.state.value !== 'done')" :found="said.found.value" :next="said.next.value" :state="said.state.value" :failure="said.failure.value" @open="(session, place) => emit('open', session, place)" @all="said.all" @more="said.more" />
     </div>
 
     <!-- What is not at work here: one quiet line, and a page of its own. -->
@@ -48,22 +53,24 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, reactive, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { iconBox, iconChart, iconChevDown, iconChevLeft, iconChevRight, iconPanel, iconPlus, iconSearch, iconStack } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import FoldBox from './FoldBox.vue'
 import SessionLine from './SessionLine.vue'
-import type { SessionRow } from '../journal/types'
+import type { FoundPlace, SessionRow } from '../journal/types'
+import { useFound } from '../sessions/found'
 import { groupSessions, SHOWN } from '../sessions/groups'
 import type { SessionGroup } from '../sessions/groups'
+import PinButton from '../sessions/PinButton.vue'
 import { useAgencyStore } from '../store'
 import { useWords } from '../words'
 
 /** The familiars, down the left side: those that wait for the user on top, then project by project. */
 const props = withDefaults(defineProps<{ current: string | null; strip: boolean; elsewhere?: boolean; atUsage?: boolean }>(), { elsewhere: false, atUsage: false })
-const emit = defineEmits<{ open: [session: string]; home: []; summon: []; elsewhere: []; console: []; usage: [] }>()
+const emit = defineEmits<{ open: [session: string, place?: FoundPlace]; home: []; summon: []; elsewhere: []; console: []; usage: [] }>()
 const { t, n } = useWords()
 const { t: tt, te } = useI18n()
 const store = useAgencyStore()
@@ -77,6 +84,15 @@ function toggleFind() {
   if (finding.value) void nextTick(() => setTimeout(() => field.value?.focus({ preventScroll: true }), 30))
   else find.value = ''
 }
+
+/** Also in what was said: that is asked of the host, below those whose name or project it is. Longer than this it takes nothing. */
+const LONGEST = 200
+const FoundList = defineAsyncComponent(() => import('../sessions/FoundList.vue'))
+const lookedFor = computed(() => !props.strip && Boolean(find.value.trim()))
+const said = useFound(() => (props.strip ? '' : find.value))
+/** Why one could not be pinned, until something else is done with the list. */
+const unpinned = shallowRef<unknown>(null)
+watch(() => store.listed, () => { unpinned.value = null })
 
 const folded = reactive(new Set<string>())
 /** Drawn below the one that sent them: both are in one group. */
@@ -100,7 +116,7 @@ const shelved = computed<SessionGroup[]>(() => {
 })
 const unread = computed(() => (shelf.value ? store.shelfFailure : store.failure))
 // A strip of heads has no way out of what was looked for or folded: it goes by neither, and both are as they were once there is room again.
-const groups = computed<SessionGroup[]>(() => shelf.value ? shelved.value : groupSessions(store.sessions, {
+const groups = computed<SessionGroup[]>(() => shelf.value ? shelved.value : groupSessions(store.listed, {
   held: store.held, open: opened, folded: props.strip ? undefined : folded, current: store.journal?.session ?? null, find: props.strip ? '' : find.value,
 }))
 const rows = computed(() => groups.value.reduce((sum, group) => sum + group.total, 0))
@@ -115,7 +131,7 @@ const list = ref<HTMLElement | null>(null)
 /** Up and down go from one familiar to the next; Enter, on the line itself, opens it. */
 function onArrow(event: KeyboardEvent) {
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-  const lines = [...list.value?.querySelectorAll<HTMLElement>('[data-session]') ?? []]
+  const lines = [...list.value?.querySelectorAll<HTMLElement>('[data-line]') ?? []]
   const at = lines.indexOf(document.activeElement as HTMLElement)
   const next = lines[at < 0 ? 0 : at + (event.key === 'ArrowDown' ? 1 : -1)]
   if (!next) return
@@ -151,7 +167,12 @@ defineExpose({ openFind: () => { if (!finding.value) toggleFind(); else field.va
 .rail__summon { flex: none; padding: 4px 20px 6px; }
 .rail__list { flex: 1; min-height: 0; padding: 12px 12px 12px; overflow-y: auto; }
 .rail__rows { position: relative; margin: 0; padding: 0; list-style: none; }
-.rail__item--row { padding-top: 2px; }
+.rail__item--row { position: relative; padding-top: 2px; }
+/* In the place of the time, while the line is pointed at or gone to with the keys: nothing moves for it. */
+.rail__pin { position: absolute; right: 8px; top: 17px; opacity: 0; transition: opacity var(--nk-t-fast) var(--nk-ease); }
+.rail__item--row:is(:hover, :focus-within) > .rail__pin { opacity: 1; }
+.rail__item--row :deep(.line__end) { transition: opacity var(--nk-t-fast) var(--nk-ease); }
+.rail__item--row:is(:hover, :focus-within) > :deep(.line .line__end) { opacity: 0; }
 .rail__item--head:not(:first-child) { padding-top: 14px; }
 .rail__head {
   display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; margin: 0; padding: 0 12px; border: 0; border-radius: var(--nk-r-row); background: none;
@@ -192,5 +213,5 @@ button.rail__head:hover { color: var(--nk-hover-ink); }
 .rail-enter-active { transition: opacity var(--nk-t-base) var(--nk-ease); }
 .rail-leave-active { position: absolute; inset-inline: 0; transition: opacity var(--nk-t-fast) var(--nk-ease); }
 .rail-enter-from, .rail-leave-to { opacity: 0; }
-@media (prefers-reduced-motion: reduce) { .rail-move, .rail-enter-active, .rail-leave-active, .rail__chev { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .rail-move, .rail-enter-active, .rail-leave-active, .rail__chev, .rail__pin, .rail__item--row :deep(.line__end) { transition: none; } }
 </style>

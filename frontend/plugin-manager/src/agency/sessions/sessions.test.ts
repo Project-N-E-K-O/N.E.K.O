@@ -64,6 +64,16 @@ describe('the groups', () => {
     const quiet = Array.from({ length: 9 }, (_, at) => row(`r${at}`, { last_active_at: 100 - at }))
     expect(groupSessions(quiet, { current: 'r8' })[0]!.rows.map((each) => each.id)).toEqual(['r0', 'r1', 'r2', 'r3', 'r8'])
   })
+  it('keeps those that were pinned at the top in the order they were, with whom they sent out, wherever they belong', () => {
+    const [first, second] = [row('a', { pinned_at: 20, project: '搬家清单' }), row('b', { pinned_at: 10, last_active_at: 50 })]
+    const sent = row('c', { parent_id: 'a', project: '搬家清单', state: 'working' })
+    const away = row('d', { pinned_at: 30, archived: true, state: 'asleep' })
+    const rest = [row('e'), row('f', { archived: true })]
+    expect(ids(groupSessions([first, second, sent, away, ...rest]))).toEqual([['pinned', 'b', 'a', 'c', 'd'], ['loose', 'e']])
+    // One that waits for the user is where all such are, and folded they are there still.
+    expect(ids(groupSessions([{ ...first, state: 'waiting_user' }, second, ...rest]))).toEqual([['waiting', 'a'], ['pinned', 'b'], ['loose', 'e']])
+    expect(groupSessions([second], { folded: new Set(['pinned']) })[0]).toMatchObject({ rows: [], total: 1 })
+  })
   it('finds by name or project, whatever is folded', () => {
     expect(ids(groupSessions(rows, { find: '周报', folded: new Set(['project:周报']) }))).toEqual([['project:周报', 's-zhencha', 's-xinshi']])
   })

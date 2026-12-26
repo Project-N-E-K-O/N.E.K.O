@@ -1,6 +1,6 @@
 /**
- * The session list, in groups: those that wait for the user first, then each project (the one last
- * moved in first), then those that belong to none. A group shows a few and says how many more
+ * The session list, in groups: those that wait for the user first, then those the user pinned, then
+ * each project (the one last moved in first), then those that belong to none. A group shows a few and says how many more
  * there are; those something is going on with are always among the few.
  */
 import type { SessionRow } from '../journal/types'
@@ -8,7 +8,7 @@ import { isPressing, statusOf } from './status'
 
 export interface SessionGroup {
   key: string
-  kind: 'waiting' | 'project' | 'loose' | 'archived'
+  kind: 'waiting' | 'pinned' | 'project' | 'loose' | 'archived'
   name: string
   rows: SessionRow[]
   /** Those left out, when it does not show all. */
@@ -48,7 +48,7 @@ export function groupSessions(sessions: readonly SessionRow[], options: {
   find?: string
 } = {}): SessionGroup[] {
   const find = options.find?.trim().toLocaleLowerCase() ?? ''
-  const live = sessions.filter((row) => !row.archived && (!find
+  const live = sessions.filter((row) => (!row.archived || row.pinned_at) && (!find
     || row.name.toLocaleLowerCase().includes(find) || (row.project ?? '').toLocaleLowerCase().includes(find)))
   const waits = (row: SessionRow) => statusOf(row) === 'waiting' || Boolean(options.held?.has(row.id))
   const groups: SessionGroup[] = []
@@ -56,7 +56,18 @@ export function groupSessions(sessions: readonly SessionRow[], options: {
   const waiting = live.filter(waits).sort((a, b) => a.last_active_at - b.last_active_at || a.name.localeCompare(b.name))
   if (waiting.length) groups.push({ key: 'waiting', kind: 'waiting', name: '', rows: waiting, hidden: 0, total: waiting.length })
 
-  const rest = live.filter((row) => !waits(row)).sort(byRecent)
+  // In the order they were pinned, so that each keeps its place; with those they sent out, which stand below them. All of them.
+  const byId = new Map(live.map((row) => [row.id, row]))
+  const isUnderPinned = (row: SessionRow | undefined, seen = 0): boolean =>
+    Boolean(row && seen < 8 && !waits(row) && (row.pinned_at || isUnderPinned(byId.get(row.parent_id ?? ''), seen + 1)))
+  const pinned = live.filter((row) => !waits(row) && isUnderPinned(row))
+    .sort((a, b) => (a.pinned_at ?? Infinity) - (b.pinned_at ?? Infinity) || byRecent(a, b))
+  if (pinned.length) {
+    const folded = !find && options.folded?.has('pinned')
+    groups.push({ key: 'pinned', kind: 'pinned', name: '', rows: folded ? [] : nested(pinned), hidden: 0, total: pinned.length })
+  }
+
+  const rest = live.filter((row) => !waits(row) && !pinned.includes(row)).sort(byRecent)
   const projects = new Map<string, SessionRow[]>()
   const loose: SessionRow[] = []
   for (const row of rest) {

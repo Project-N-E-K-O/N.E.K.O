@@ -12,7 +12,8 @@ export type StepEntry = ThinkingEntry | ToolEntry | PlanEntry | AskEntry | Notic
 export type CountedKind = ToolKind | 'thinking'
 
 export interface ProcessBlock { kind: 'process'; id: string; steps: StepEntry[] }
-export interface ReplyBlock { kind: 'reply'; id: string; text: string; draft: boolean }
+/** `also`: the entries that go on with it, where it was written down in parts. */
+export interface ReplyBlock { kind: 'reply'; id: string; text: string; draft: boolean; also?: string[] }
 export interface BriefBlock { kind: 'brief'; id: string; entry: BriefEntry }
 /** Whose turn it is to speak again, after somebody said something in the middle. */
 export interface WhoBlock { kind: 'who'; id: string; at: number }
@@ -135,6 +136,7 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
       // Said in one go, though it was written down in parts.
       if (last?.kind === 'reply') {
         last.text += `\n\n${text}`
+        last.also = [...(last.also ?? []), entry.id]
         last.draft ||= Boolean(more)
       }
       else pieces.push({ kind: 'reply', id: entry.id, text, draft: Boolean(more) })

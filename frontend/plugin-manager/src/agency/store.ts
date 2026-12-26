@@ -6,7 +6,7 @@
  */
 import { computed, reactive, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { getKinds, getSessions, markRead, openStream, startCommission } from './journal/client'
+import { getKinds, getSessions, markRead, openStream, pinSession, startCommission } from './journal/client'
 import type { Line } from './journal/client'
 import { openJournal } from './journal/journal'
 import type { Journal } from './journal/journal'
@@ -114,6 +114,10 @@ export const useAgencyStore = defineStore('agency', () => {
 
   /** Without those that were just put away: such a row comes once more, saying so, and is as new as that. */
   const sessions = computed(() => [...rows.values()].filter((row) => !row.archived))
+  /** With those that were put away for being out of use, and that the user wants at the top all the same. */
+  const listed = computed(() => [...rows.values()].filter((row) => !row.archived || row.pinned_at))
+  /** Where in a conversation the user wants to be taken: until that one is shown, and is there. */
+  const wanted = shallowRef<{ session: string; turn: string; entry: string } | null>(null)
   /** Those put away: not kept up to date, read when they are looked at. */
   const archived = ref<SessionRow[]>([])
   const shelfFailure = shallowRef<unknown>(null)
@@ -615,6 +619,21 @@ export const useAgencyStore = defineStore('agency', () => {
   }
   const forget = (id: number) => { sent.value = sent.value.filter((each) => each.id !== id) }
 
+  /** At the top of the list, or no more: at once here. Fails where the host did not take it: then it is as it was. */
+  async function pin(session: string, on: boolean) {
+    const had = rows.get(session)
+    if (had) putRow({ ...had, pinned_at: on ? Date.now() / 1000 : null })
+    const mine = rows.get(session)
+    try {
+      await pinSession(session, on)
+      if (!live.value) void loadSessions()
+    } catch (reason) {
+      // Told anew meanwhile, it is as the host says.
+      if (had && rows.get(session) === mine) rows.set(session, had)
+      throw reason
+    }
+  }
+
   // While something is written it is read to its end many times a second: told once in a while.
   const TELL_MS = 1200
   const telling = new Map<string, ReturnType<typeof setTimeout>>()
@@ -631,7 +650,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
 
   return {
-    rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, unstopped, taking, unsureOf, hush, settled, abilitiesOf, several, handing, handingOver,
+    rows, sessions, listed, wanted, pin, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, unstopped, taking, unsureOf, hush, settled, abilitiesOf, several, handing, handingOver,
     again, readOn, start, stop, show, loadSessions, loadKinds, say, takeBack, takeBackWaiting, forget, seen,
   }
 })

@@ -19,6 +19,7 @@
             <ProseText v-else :text="aside.answer" class="aside__said" />
             <button type="button" class="nk-winbtn aside__x" :aria-label="t('composer.letGo')" @click="store.aside = null"><NekoIcon :icon="iconX" :size="14" /></button>
           </div>
+          <NoticeLine v-if="mayAsk && !quotaSaid && !question && !elsewhere" />
           <QuotaNote v-if="quotaSaid && !question && !elsewhere && !shut && !row.archived" :said="quotaSaid" @seen="quotaSeen" @another="router.push({ name: 'AgencySummon', query: { kind: row.runtime } })" />
           <div ref="shell" class="session__shell">
             <AskCard v-if="question" :key="commission" :row="row" :ask="question" :commission="commission" :quiet="quiet" :stopping="hold.stopping" :answer="answer" @stop="stop" />
@@ -90,6 +91,8 @@ import { kindOf } from './kinds'
 import { sessionOf, useOutsideStore } from './outside/store'
 import type { Refusal } from './outside/store'
 import { useQuotaNote } from './quotaNote'
+import NoticeLine from './sessions/NoticeLine.vue'
+import { useNoticeChoice } from './sessions/notice'
 import { useRefusals } from './refusals'
 import { useAgencyStore } from './store'
 import type { Say } from './store'
@@ -333,6 +336,15 @@ function show(where: Place) {
   overview.leave()
   void talk.value?.show(where)
 }
+/** What was looked for and found in it: there, once all of it is drawn. */
+watch([() => store.wanted, talk, () => journal.value?.ready.value], ([place, there, ready]) => {
+  if (place?.session !== session || !there || !ready) return
+  store.wanted = null
+  show(place)
+}, { immediate: true, flush: 'post' })
+/** Something they handed over is under way, and nobody else is going to tell them that it is over. */
+const { open: askable } = useNoticeChoice()
+const mayAsk = computed(() => askable.value && busy.value && row.value?.commission?.by_user === true)
 const dock = ref<HTMLElement | null>(null)
 const { height: dockHeight } = useElementSize(dock, undefined, { box: 'border-box' })
 const dragging = ref(false)

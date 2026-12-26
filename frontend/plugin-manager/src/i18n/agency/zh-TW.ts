@@ -7,7 +7,7 @@ const messages: AgencyMessages = {
     sessions: '使魔',
     resize: '調整使魔列表的寬窄',
     find: '找一隻使魔',
-    findPlaceholder: '用名字或專案找',
+    findPlaceholder: '名字、專案，或說過的話',
     findNone: '沒有叫這個的',
     summon: '召喚使魔',
     console: '控制台',

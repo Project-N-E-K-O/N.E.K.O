@@ -296,7 +296,7 @@ async function show({ turn, entry }: { turn: string; entry: string }) {
   el?.addEventListener('wheel', mine, { passive: true, once: true })
   while (going && el && performance.now() < until) {
     await new Promise((resolve) => requestAnimationFrame(resolve))
-    const here = el.querySelector<HTMLElement>(`[data-entry="${CSS.escape(entry)}"]`)
+    const here = el.querySelector<HTMLElement>(`[data-entry~="${CSS.escape(entry)}"]`)
     if (!here) continue
     if (!found) {
       if (!motionSuppressed()) here.animate([{ backgroundColor: 'var(--nk-primary-soft)' }, { backgroundColor: 'var(--nk-primary-soft)', offset: .6 }, { backgroundColor: 'transparent' }], 1800)

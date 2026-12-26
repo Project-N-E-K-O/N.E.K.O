@@ -66,11 +66,11 @@ async def where(host: Any, words: str, **more: Any) -> list[tuple[str, str]]:
 async def test_what_was_said_is_found_where_the_journal_has_it_and_nothing_else_is(hosts, tmp_path):  # noqa: F811
     host = _builtin(hosts, tmp_path, ScriptedLLM([
         [think("plum thought"), say("I look for the pears."), call("glob", {"pattern": "plum*.md"}), usage(100), finish("tool_calls")],
-        _report("ready", "no quince was there"),
+        _report("ready", "no medlar was there"), _report("ready", "no quince was there"),
     ]))
     done = await _over(host, await _dispatch(host, "count the apples"))
     entries = {entry["type"]: entry for entry in (await host.journal.page(done.session_id, before=None, limit=80))["entries"]}
-    for words, kind in (("apples", "brief"), ("pears", "reply"), ("quince", "report")):
+    for words, kind in (("apples", "brief"), ("pears", "reply")):
         (found,) = (await host.search_journals(words))["found"]
         (place,) = found["places"]
         assert (found["session"], found["total"], found["who"]["id"], found["theirs"]) == (done.session_id, 1, done.session_id, None)
@@ -78,19 +78,25 @@ async def test_what_was_said_is_found_where_the_journal_has_it_and_nothing_else_
             "commission": done.id, "entry": entries[kind]["id"], **{name: entries[kind][name] for name in ("turn", "cursor", "at")},
         }
         assert place["what"] == kind
-    # Neither what it thought, nor what it called a tool with.
-    assert (await host.search_journals("plum"))["found"] == []
+    # Neither what it thought, nor what it called a tool with; nor a report that is not shown, as it said something itself.
+    for words in ("plum", "medlar"):
+        assert (await host.search_journals(words))["found"] == [], words
     # What is left out as the rows are read changes nothing of what was said.
     whole, light = await host.ledger.read(lambda conn: [
         texts_of(normalize(facts_of(conn, [done.id])[done.id], rows_of(conn, [done.id], without=without)[done.id]))
         for without in ((), search._ONLY_THERE)
     ])
-    assert whole == light and len(whole) == 3
+    assert whole == light and len(whole) == 2
+    # One that said nothing itself: the report is what it said.
+    quiet = await _over(host, await _dispatch(host, "look once more"))
+    (report,) = [entry for entry in (await host.journal.page(quiet.session_id, before=None, limit=80))["entries"] if entry["type"] == "report"]
+    (found,) = (await host.search_journals("quince"))["found"]
+    assert [(place["entry"], place["what"]) for place in found["places"]] == [(report["id"], "reply")]
 
 
 async def test_words_are_found_as_a_person_looks_for_them(host):
     moving = await opened(host, "Moving")
-    await talked(host, moving, "\u628a\u642c\u5bb6\u6e05\u5355\u7406\u6210\u4e00\u5f20\u8868", text("Wrote the Caf\u00e9 list to config.json"))
+    await talked(host, moving, "\u628a\u642c\u5bb6\u6e05\u5355\u7406\u6210\u4e00\u5f20\u8868", text("Wrote the **Caf\u00e9 list** to `config.json`"))
     await talked(host, moving, "\u5f15\u8d8a\u3057\u306e\u30ea\u30b9\u30c8", text("\uc774\uc0ac \ubaa9\ub85d\uc744 \uc815\ub9ac\ud588\uc5b4\uc694"))
     for words, found in (
         ("\u6e05\u5355", "\u6e05\u5355"), ("\u8868", "\u8868"), ("\u30ea\u30b9", "\u30ea\u30b9"), ("\ubaa9\ub85d", "\ubaa9\ub85d"),

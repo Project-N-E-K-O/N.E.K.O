@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Words looked for in what was said, in every session: what each was given, told and answered, and what it replied and reported.
+"""Words looked for in what was said, in every session: what each was given, told and answered, and what it replied.
 
 A file of its own beside the ledger (``HostPaths.journal_search``), which
 holds nothing the ledger does not have: it can be removed at any time and is
@@ -25,7 +25,8 @@ that changed last first (``_fill``). That takes a moment the first time, so
 an answer waits for it no longer than ``WAIT_SECONDS`` and says whether all
 was looked through (``whole``); the rest is read on meanwhile. The entries
 are made as the journal makes them (``entries.normalize``), so that one that
-is found here is there under the same id.
+is found here is there under the same id; and only what a page shows as said
+is in the file (``texts_of``), as a person who looks for it goes there next.
 
 Everything in the file is done on one thread of its own, and the ledger is
 read beside its writing thread (``Ledger.read``).
@@ -116,6 +117,11 @@ def _folded(text: str) -> str:
 def _spaced(text: str) -> str:
     """``text`` as it is put among the words: each character that is a word by itself stands alone."""
     return _CHARACTER.sub(r" \g<0> ", text)
+
+
+def _unmarked(text: str) -> str:
+    """What a task agent said without the marks of its Markdown that stand in the midst of a sentence: a page does not show them."""
+    return text.replace("`", "").replace("**", "")
 
 
 def _plain(text: str) -> str:
@@ -229,14 +235,24 @@ def _plan(conn: sqlite3.Connection, upto: int, first: str, theirs: Sequence[str]
 
 
 def texts_of(made: Normalized) -> list[_Text]:
-    """What was said among the entries of a commission: by the user or whoever gave it, and by the task agent."""
+    """What was said among the entries of a commission: by the user or whoever gave it, and by the task agent.
+
+    Of a turn in which it said nothing itself, what it reported last is what
+    it said; of any other, what it reported is not shown
+    (``turnView`` of ``frontend/plugin-manager/src/agency/journal/turns.ts``).
+    """
     found = []
+    spoke = {entry["turn"] for entry in made.entries if entry["type"] == "reply" and entry["text"].strip()}
+    reported = {
+        entry["turn"]: entry["id"] for entry in made.entries
+        if entry["type"] == "report" and entry["status"] != "progress" and entry["turn"] not in spoke
+    }
     for entry in made.entries:
         kind = entry["type"]
         if kind == "brief" and entry.get("gone") is not True:
             what, who, text = "brief", str(entry["from"]), entry["text"]
-        elif kind in ("reply", "report"):
-            what, who, text = kind, "", entry["text"]
+        elif kind == "reply" or (kind == "report" and reported.get(entry["turn"]) == entry["id"]):
+            what, who, text = "reply", "", _unmarked(entry["text"])
         elif kind == "ask":
             what, who, text = "answer", "user", str(entry.get("answer") or "")
         else:
