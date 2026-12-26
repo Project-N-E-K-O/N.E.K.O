@@ -3251,6 +3251,10 @@ class TreeWork:
                     # Where its project has all of it already, it goes on from there as well, should
                     # it stay for what is never carried over: a pull request would not have the rest.)
                     row = await self._merged_as_the_user_says(row, delivered=explicit_delivery)
+                elif instead and result.status == "conflict":
+                    # (On record before it is put into its files: should the host end in between, what
+                    # is marked there is not taken for merged and written into its project's files.)
+                    row = await self._ledger.update_tree(row.id, conflicts=result.conflicts) or row
                 return await self._landed_at_the_users_word(
                     tree_id, row, handle, result, was.state == "kept", explicit_delivery=explicit_delivery
                 )

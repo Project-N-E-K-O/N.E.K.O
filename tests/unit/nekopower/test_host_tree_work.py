@@ -2147,6 +2147,37 @@ async def test_what_clashed_when_merged_instead_and_is_taken_up_by_nobody_is_the
     assert (await ledger.get(two.commission_id)).status == "done" and await ledger.get_tree(tree.id) is None
 
 
+async def test_what_clashed_when_merged_instead_is_not_merged_with_its_marks_where_that_was_cut_off(hosts, tmp_path, monkeypatch):
+    """Its files hold the marks before its row says where it went from there: which of them clashed is on record by then."""
+    host, trees, workdir, _one, two, _members = await _two_members(
+        hosts, tmp_path, [_write("links.txt", "repaired"), [say("done"), finish()]],
+    )
+    agents, ledger = host.task_agents, host.ledger
+    await host.set_landing_settings(mode="ask")
+    host.release.set()
+    await wait_status(host, two.commission_id, "blocked")
+    (tree,) = await ledger.trees()
+    await wait_until(lambda: tree.id not in agents._tree_of.values() and tree.id not in agents._trees_in_hand, what="its landing being through")
+    await ledger.update_tree(tree.id, pr_repository="github.com/example/project", pr_remote="origin", pr_base_branch="main", pr_asked=1)
+    trees.results = [MergeResult("conflict", conflicts=("links.txt",))]
+
+    async def cut_off(worktree: Any, _conflict: Any) -> Any:
+        (worktree.path / "links.txt").write_text("<<<<<<< project\nbroken\n=======\nrepaired\n>>>>>>> worktree\n", encoding="utf-8")
+        raise asyncio.CancelledError
+
+    async def nobody(_commission_id: str) -> bool:
+        return False
+
+    monkeypatch.setattr(trees, "prepare_conflicts", cut_off)
+    monkeypatch.setattr(agents, "_take_up_again", nobody)
+    with pytest.raises(asyncio.CancelledError):
+        await host.land_worktree(tree.id, instead_of_pr=True)
+    tried = len(trees.merged)
+    answer = await host.land_worktree(tree.id, instead_of_pr=True)
+    assert (answer["status"], answer["conflicts"]) == ("conflict", ["links.txt"])
+    assert len(trees.merged) == tried and not (workdir / "links.txt").exists()
+
+
 @pytest.mark.parametrize(("stands", "refused"), [
     # As its project or the user has it: that is not its task agent's to be overruled in here.
     ({"pr_asked": 0}, "pr_confirmation_required"),
