@@ -246,6 +246,8 @@ class _Builder:
         # What the user said and it was not told as it ended (``status``), by the entry that shows it: marked so
         # until the commission goes on, which it is told it with. Of one that is done it stays so.
         self.unsaid: set[str] = set()
+        # Those of them nobody is to be told any more, whatever becomes of the commission.
+        self.given_up: set[str] = set()
         # What the user said and is still to be heard, by the ledger: shown so (``unheard``) while somebody is about to hear it.
         self.waits: set[str] = set()
         # The question an answer is shown with, by what the answer's own entry would be called.
@@ -282,7 +284,7 @@ class _Builder:
         if name:
             values["name"] = name
         entry = self._entry("brief", row, id_=id_, **values)
-        if entry["id"] in self.unsaid:
+        if entry["id"] in self.unsaid or entry["id"] in self.given_up:
             entry["unsaid"] = True
         if self.turn is None:
             self.waiting.append(entry)
@@ -481,6 +483,13 @@ class _Builder:
         self.waits -= ids
         # (Those alone: this may be written once the commission is over, or stuck, and says nothing of the rest.)
         self._show_as_waiting(row, ids, False)
+        if payload.get("void") is True:
+            # Nor was it heard: nobody is to be told it any more, whatever becomes of the commission.
+            self.given_up |= ids
+            for entry in self.entries:
+                if entry["type"] == "brief" and entry["id"] in ids and "unsaid" not in entry:
+                    entry["unsaid"] = True
+                    _bump(entry, row.rowid)
 
     def _show_as_waiting(self, row: Row, ids: set[str], waits: bool) -> None:
         """Show these of what the user said as still to be heard, or not any more."""
@@ -605,7 +614,7 @@ class _Builder:
         unsaid = {f"{self.facts.id}:{seq}" for seq in untold} if isinstance(untold, list) else set()
         if payload.get("to") in ("done", "cancelled"):
             self.waits.clear()
-        for changed in unsaid ^ self.unsaid:
+        for changed in (unsaid ^ self.unsaid) - self.given_up:
             entry = self.answers.get(changed) or next(
                 (each for each in self.entries if each["type"] == "brief" and each["id"] == changed), None
             )

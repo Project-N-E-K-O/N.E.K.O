@@ -343,10 +343,12 @@ async def test_what_the_page_is_told_was_not_taken_is_not_heard_with_the_next_ei
     path, body = tab.asks("tell")
     assert (await tab.post(path, request=N, **body))[0] == 409 and len(tries) == 1
     assert (await tab.settle("tell"))["state"] == "not_taken"
+    # Nor does it stand in the journal as if it had been heard; also not once that goes on.
+    assert [(said.get("unheard"), said.get("unsaid")) for said in await tab.said()] == [(None, True)]
     await wait_status(tab.host, tab.cid, "failed")
     assert (await tab.post(path, request=N[::-1], **body))[0] == 200
     await wait_status(tab.host, tab.cid, "done")
-    assert tab.heard() == 1
+    assert tab.heard() == 1 and [said.get("unsaid") for said in await tab.said()] == [True, None]
 
 
 async def test_what_the_host_refused_is_not_taken(tab: Page) -> None:

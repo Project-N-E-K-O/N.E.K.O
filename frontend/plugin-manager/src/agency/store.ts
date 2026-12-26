@@ -432,11 +432,14 @@ export const useAgencyStore = defineStore('agency', () => {
         if ((mine.state === 'back' || mine.state === 'failed') && (mine.how !== 'start' || open.some((other) => other.id > mine.id && same(other)))) continue
         found = said.find((brief) => !brief.request && same(brief) && (mine.commission ? brief.commission === mine.commission : brief.cursor > mine.after))
       }
-      if (found && mine.state === 'back' && mine.how !== 'start') {
+      if (found && mine.state === 'back') {
         // On record, and not heard: whether it will be, once that is gone on with, only the host can say, and what the user has in the
-        // input would be gone. Where it never says so, it stays there, or goes with what it is in by now.
-        if ((found.unheard || found.unsaid) && isUnsettled(mine)) continue
-        if (found.unsaid) {
+        // input would be gone. (Handed over, it may have been over before it began: it is in the journal all the same.) Where it never says
+        // so, it stays there, or goes with what it is in by now.
+        const held = rows.get(mine.session)?.commission
+        const isNotHeard = mine.how === 'start' ? held?.id !== found.commission || !IN_HAND.has(held.status) : found.unheard || found.unsaid
+        if (isNotHeard && isUnsettled(mine)) continue
+        if (found.unsaid && mine.how !== 'start') {
           known.add(mine.id)
           continue
         }

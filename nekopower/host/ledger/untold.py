@@ -479,10 +479,18 @@ class UntoldMixin:
             for row_id, times in (refused or {}).items():
                 conn.execute("UPDATE to_tell SET refused = MAX(refused, ?) WHERE id = ?", (times, row_id))
             for row_id, (state, reason, session_id) in settled.items():
+                row = conn.execute("SELECT commission_id, event_seq, state FROM to_tell WHERE id = ? AND event_seq IS NOT NULL", (row_id,)).fetchone()
                 self._settle_to_tell(conn, "id = ?", (row_id,), state=state, reason=reason, session_id=session_id, now=now)
-                row = conn.execute("SELECT commission_id, event_seq FROM to_tell WHERE id = ? AND event_seq IS NOT NULL", (row_id,)).fetchone()
-                if row is not None:
-                    self._waits_no_more(conn, row["commission_id"], [int(row["event_seq"])])
+                if row is None:
+                    continue
+                of = (row["commission_id"], int(row["event_seq"]))
+                if state == "void" and row["state"] == "waiting" and conn.execute(
+                    "SELECT 1 FROM to_tell WHERE commission_id = ? AND event_seq = ? AND state != 'void' LIMIT 1", of
+                ).fetchone() is None:
+                    # Else it would stand in the journal as if it had been heard. (Each time it was to be told: it may have been once before.)
+                    self._event(conn, of[0], "waits_no_more", {"of": [of[1]], "void": True})
+                else:
+                    self._waits_no_more(conn, of[0], [of[1]])
 
         await self.run(work)
 

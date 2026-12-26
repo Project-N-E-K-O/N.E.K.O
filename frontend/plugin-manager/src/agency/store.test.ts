@@ -1297,6 +1297,31 @@ describe('what the user said', () => {
         await settle()
         expect(vi.mocked(takeBackCommission).mock.calls).toEqual(stopped)
       })
+      it('handed over, and over before it began: that the journal has it is not that it was heard, also where it is said once more', async () => {
+        for (const again of [false, true]) {
+          idle()
+          await store.loadSessions()
+          vi.mocked(startCommission).mockReset().mockRejectedValueOnce(offline).mockResolvedValue({ commission_id: 'c10', run: 2 })
+          const asked = later<never>()
+          vi.mocked(settleRequest).mockReset().mockRejectedValueOnce(offline).mockReturnValueOnce(asked.answer).mockResolvedValue({ state: 'not_taken' })
+          await store.say('a', '甲', 'start')
+          await settle()
+          const number = begun()
+          store.takeBack(store.sent.at(-1)!.id)
+          const said = again ? (store.drafts.a = '', store.say('a', '甲', 'start')) : null
+          pushed.sessions({ sessions: [row('a', { rev: again ? 60 : 50, commission: { id: 'c9', status: 'failed' } as SessionRow['commission'] })] })
+          pushed.item({ session: 'a', entry: { ...brief(again ? 31 : 30, '甲'), commission: 'c9', run: 1, given: true, request: number } })
+          await settle()
+          asked.give({ state: 'not_taken' } as never)
+          await said
+          await vi.advanceTimersByTimeAsync(3000)
+          await settle()
+          expect(takeBackCommission).not.toHaveBeenCalled()
+          expect(store.drafts.a).toBe(again ? '' : '甲')
+          expect(startCommission).toHaveBeenCalledTimes(again ? 2 : 1)
+          store.drafts.a = ''
+        }
+      })
       it.each([[true, []], [false, [['c9', { run: 1, ...had }]]]])('its own reply comes before it is known whether what was said since arrived: %s, and that decides still', async (arrived, stopped) => {
         const [first, second] = [later<never>(), later<never>()]
         vi.mocked(startCommission).mockReset().mockReturnValueOnce(first.answer)
@@ -1484,6 +1509,8 @@ describe('what the user said', () => {
         vi.mocked(startCommission).mockReset().mockRejectedValueOnce(offline).mockResolvedValue({ success: true, commission_id: 'c10', run: 2 } as never)
         const { said } = await again('甲\n乙', 'start')
         if (teller === 'journal') {
+          // (With the row, as the host tells of it: it is at work.)
+          pushed.sessions({ sessions: [row('a', { rev: 40, commission: { id: 'c9', status: 'working' } as SessionRow['commission'] })] })
           pushed.item({ session: 'a', entry: { ...brief(30, '甲'), commission: 'c9', request: vi.mocked(startCommission).mock.calls[0]![2]! } })
           await settle()
           asked.give({ state: 'going' } as never)
