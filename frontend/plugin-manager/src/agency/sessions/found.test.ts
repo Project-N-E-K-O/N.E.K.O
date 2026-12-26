@@ -107,6 +107,45 @@ describe('what was said', () => {
     await said.further('a')
     expect(shown()).toEqual([[5, 4, 3, 2, 1], 5])
   })
+  it('loses nothing the user reads on to while it is asked for anew', async () => {
+    // Two sessions at a time, and two places; every answer is given by hand.
+    const there = ['a', 'b', 'c', 'd', 'e', 'f']
+    const places = (session: string) => [6, 5, 4, 3, 2, 1].map((at) => place(`${session}:${at}`, at))
+    const given: (() => void)[] = []
+    asked.mockImplementation((_words, { session, offset = 0 } = {}) => new Promise((give) => {
+      const found = session ? [{ ...one(session, 6), places: places(session).slice(offset, offset + 2) }].filter((each) => each.places.length)
+        : there.slice(offset, offset + 2).map((name) => ({ ...one(name, 6), places: places(name).slice(0, 1) }))
+      given.push(() => give(answer(found, { whole: false, next: !session && offset + 2 < there.length ? offset + 2 : null })))
+    }))
+    const come = async (answered = given.shift()) => { answered?.(); await vi.advanceTimersByTimeAsync(0) }
+    const all = async () => { while (given.length) await come() }
+    const shown = () => said.found.value.map((each) => `${each.session}${each.places.length}`)
+    await type('清单')
+    await all()
+    void said.further('a')
+    await all()
+    expect(shown()).toEqual(['a3', 'b1'])
+    // Asked for anew, it has the first two, and asks for the other places of the first: the user reads on in both meanwhile.
+    await vi.advanceTimersByTimeAsync(1500)
+    await come()
+    const anew = given.shift()
+    const onwards = [said.more(), said.further('b')]
+    await all()
+    await Promise.all(onwards)
+    expect(shown()).toEqual(['a3', 'b3', 'c1', 'd1'])
+    await come(anew)
+    await all()
+    expect([shown(), said.next.value, said.state.value]).toEqual([['a3', 'b3', 'c1', 'd1'], 4, 'reading'])
+    // The other way round: what they asked for is on its way as it is asked for anew, and comes last.
+    const onward = said.more()
+    const late = given.shift()
+    await vi.advanceTimersByTimeAsync(1500)
+    await all()
+    expect(shown()).toEqual(['a3', 'b3', 'c1', 'd1'])
+    await come(late)
+    await onward
+    expect([shown(), said.next.value]).toEqual([['a3', 'b3', 'c1', 'd1', 'e1', 'f1'], null])
+  })
   it('has none left out that was found since between the places that were shown', async () => {
     let there = [10, 9, 8, 4]
     let whole = false

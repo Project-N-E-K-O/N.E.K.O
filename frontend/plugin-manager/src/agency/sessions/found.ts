@@ -45,23 +45,25 @@ export function useFound(typed: () => string) {
     try {
       let answer = await findSaid(words.value)
       let { found: now, whole } = answer
-      // As far down as those that are shown go: what was found since may stand anywhere among them. One that is not found any
-      // more is nowhere, and is shown no longer.
-      const missing = () => state.value !== 'asking' && found.value.some((each) => !now.some((other) => other.session === each.session))
-      while (mine === turn && answer.next !== null && missing()) {
-        answer = await findSaid(words.value, { offset: answer.next })
-        now = joined(now, answer.found)
-        whole &&= answer.whole
+      // As far down as those that are shown go, and as many places of each: what was found since may stand anywhere among them.
+      // (One that is not found any more is nowhere, and is shown no longer.) The user may read on in either meanwhile: both are
+      // looked at again after every answer, and nothing is waited for between that and where it takes the place of what is shown.
+      const shown = () => (state.value === 'asking' ? [] : found.value)
+      const missing = () => shown().some((each) => !now.some((other) => other.session === each.session))
+      const short = () => now.find((each) => each.places.length < Math.min(shown().find((other) => other.session === each.session)?.places.length ?? 0, each.total))
+      for (;;) {
+        if (mine !== turn) return
+        const one = short()
+        if (answer.next !== null && missing()) {
+          answer = await findSaid(words.value, { offset: answer.next })
+          now = joined(now, answer.found)
+          whole &&= answer.whole
+        } else if (one) {
+          const more = await wider(one)
+          now = now.map((each) => (each.session === more.wide.session ? more.wide : each))
+          whole &&= more.whole
+        } else break
       }
-      // For the same reason as many places of each session as the user had shown, and not those that were there: something may stand between them.
-      const shown = (each: FoundSession) => (state.value === 'asking' ? 0 : there(each.session)?.places.length ?? 0)
-      const lacks = (each: FoundSession) => each.places.length < Math.min(shown(each), each.total)
-      for (let one = now.find(lacks); one && mine === turn; one = now.find(lacks)) {
-        const more = await wider(one)
-        now = now.map((each) => (each.session === more.wide.session ? more.wide : each))
-        whole &&= more.whole
-      }
-      if (mine !== turn) return
       found.value = now
       next.value = answer.next
       failure.value = null
