@@ -45,7 +45,7 @@ import re
 import sqlite3
 import time
 import unicodedata
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -351,9 +351,19 @@ def _removed(conn: sqlite3.Connection, matching: Iterable[tuple[int, str, int]])
         some = rows[start : start + 400]
         there.update(
             (int(row[0]), str(row[1]))
-            for row in conn.execute(f"SELECT rowid, commission_id FROM events WHERE rowid IN ({', '.join('?' for _ in some)})", some)
+            for row in conn.execute(f"SELECT rowid, commission_id FROM events WHERE rowid IN ({', '.join('?' for _ in some)}) AND type != 'notice'", some)
         )
     return {number for number, commission, cursor in theirs if (cursor, commission) not in there}
+
+
+def _taken_back(conn: sqlite3.Connection, upto: int, taken: Mapping[str, int]) -> set[str]:
+    """The commissions something was taken back in after the row the file read them to: what it has of them may be that very thing."""
+    return {
+        str(row[0]) for row in conn.execute(
+            "SELECT commission_id, MAX(rowid) FROM events WHERE rowid > ? AND type = 'taken_back' GROUP BY commission_id", (upto,)
+        )
+        if int(row[1]) > taken.get(str(row[0]), 0)
+    }
 
 
 # -- the file -------------------------------------------------------------------------------------
@@ -443,9 +453,13 @@ class _File:
         held = dict(self.conn().execute("SELECT key, value FROM meta").fetchall())
         return int(held.get("upto") or 0), held.get("ends") or "[null, null]"
 
+    def taken(self) -> dict[str, int]:
+        """The row each commission was read to that a filling, which did not come to its end, read further than all were."""
+        return {str(row[0]): int(row[1]) for row in self.conn().execute("SELECT commission, upto FROM taken")}
+
     def not_taken(self, changed: Sequence[tuple[str, int, int]]) -> list[tuple[str, int, int]]:
         """Of these, the ones not read as far yet by a filling that did not come to its end."""
-        taken = dict(self.conn().execute("SELECT commission, upto FROM taken").fetchall())
+        taken = self.taken()
         return [each for each in changed if taken.get(each[0], 0) < each[1]]
 
     def all_taken(self, plan: _Plan) -> None:
@@ -674,20 +688,22 @@ class JournalSearch:
             return {"found": [], "next": None, "whole": True}
         whole = await self._caught_up()
         try:
-            matching = await self._on(lambda file: file.matching(sought))
+            matching, (upto_row, _ends), taken = await self._on(lambda file: (file.matching(sought), file.upto(), file.taken()))
         except sqlite3.DatabaseError as failure:
             if not _is_spoiled(failure):
                 raise
             # Found out only now: it is made anew, and is asked again.
             await self._on(_File.remove)
             return {"found": [], "next": None, "whole": False}
-        shown_in, removed = await self._ledger.read(
-            lambda conn: (_sessions_of(conn, {each[1] for each in matching}, outside, on_board), _removed(conn, matching))
+        shown_in, removed, taken_back = await self._ledger.read(
+            lambda conn: (
+                _sessions_of(conn, {each[1] for each in matching}, outside, on_board), _removed(conn, matching), _taken_back(conn, upto_row, taken)
+            )
         )
         by_session: dict[str, list[int]] = {}
         for number, commission, _cursor in matching:
             of = shown_in.get(commission)
-            if of is not None and number not in removed and (session is None or of == session):
+            if of is not None and number not in removed and commission not in taken_back and (session is None or of == session):
                 by_session.setdefault(of, []).append(number)
         if session is None:
             page = {of: all_of_it[:PLACES_EACH] for of, all_of_it in list(by_session.items())[offset : offset + PAGE_SESSIONS]}

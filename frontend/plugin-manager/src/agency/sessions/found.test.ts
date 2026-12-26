@@ -98,54 +98,62 @@ describe('what was said', () => {
     expect([shown(), said.state.value]).toEqual([[[5, 4, 3], 5], 'done'])
     await said.further('a')
     expect(shown()).toEqual([[5, 4, 3, 2, 1], 5])
-    // Asked for twice at once, the second time brings nothing: there may be more all the same.
+    // Asked for twice at once, it goes on twice, and leaves none out.
     said.found.value = [{ ...one('a', 5), places: places.slice(0, 1) }]
     await Promise.all([said.further('a'), said.further('a')])
-    expect(shown()).toEqual([[5, 4, 3], 5])
-    await said.further('a')
+    expect(shown()).toEqual([[5, 4, 3, 2, 1], 5])
     // Counted as there and gone since: nothing is offered that does not come.
     said.found.value = [{ ...said.found.value[0]!, total: 6 }]
     await said.further('a')
     expect(shown()).toEqual([[5, 4, 3, 2, 1], 5])
   })
-  it('loses nothing the user reads on to while it is asked for anew', async () => {
+  it('is asked for anew, read on in and opened one after the other, each from what the one before left', async () => {
     // Two sessions at a time, and two places; every answer is given by hand.
-    const there = ['a', 'b', 'c', 'd', 'e', 'f']
+    let there = ['a', 'b', 'c', 'd', 'e', 'f']
     const places = (session: string) => [6, 5, 4, 3, 2, 1].map((at) => place(`${session}:${at}`, at))
-    const given: (() => void)[] = []
+    const given: { of: string; come: () => void }[] = []
     asked.mockImplementation((_words, { session, offset = 0 } = {}) => new Promise((give) => {
-      const found = session ? [{ ...one(session, 6), places: places(session).slice(offset, offset + 2) }].filter((each) => each.places.length)
-        : there.slice(offset, offset + 2).map((name) => ({ ...one(name, 6), places: places(name).slice(0, 1) }))
-      given.push(() => give(answer(found, { whole: false, next: !session && offset + 2 < there.length ? offset + 2 : null })))
+      given.push({ of: `${session ?? ''}${offset}`, come: () => {
+        const found = session ? [{ ...one(session, 6), places: places(session).slice(offset, offset + 2) }].filter((each) => each.places.length)
+          : there.slice(offset, offset + 2).map((name) => ({ ...one(name, 6), places: places(name).slice(0, 1) }))
+        give(answer(found, { whole: false, next: !session && offset + 2 < there.length ? offset + 2 : null }))
+      } })
     }))
-    const come = async (answered = given.shift()) => { answered?.(); await vi.advanceTimersByTimeAsync(0) }
-    const all = async () => { while (given.length) await come() }
+    /** What is asked for by now, which is one thing at a time, is answered. */
+    const come = async () => {
+      expect(given).toHaveLength(1)
+      const { of, come: answered } = given.pop()!
+      answered()
+      await vi.advanceTimersByTimeAsync(0)
+      return of
+    }
+    const all = async () => {
+      const of: string[] = []
+      for (await vi.advanceTimersByTimeAsync(0); given.length;) of.push(await come())
+      return of
+    }
     const shown = () => said.found.value.map((each) => `${each.session}${each.places.length}`)
     await type('清单')
-    await all()
     void said.further('a')
-    await all()
+    expect(await all()).toEqual(['0', 'a1'])
     expect(shown()).toEqual(['a3', 'b1'])
-    // Asked for anew, it has the first two, and asks for the other places of the first: the user reads on in both meanwhile.
+    // It is under way anew, and has the first two, as the user reads on in both: that waits.
     await vi.advanceTimersByTimeAsync(1500)
-    await come()
-    const anew = given.shift()
-    const onwards = [said.more(), said.further('b')]
-    await all()
-    await Promise.all(onwards)
-    expect(shown()).toEqual(['a3', 'b3', 'c1', 'd1'])
-    await come(anew)
-    await all()
+    expect(await come()).toBe('0')
+    void said.more()
+    void said.further('b')
+    expect(await all()).toEqual(['a1', '2', 'b1'])
     expect([shown(), said.next.value, said.state.value]).toEqual([['a3', 'b3', 'c1', 'd1'], 4, 'reading'])
-    // The other way round: what they asked for is on its way as it is asked for anew, and comes last.
-    const onward = said.more()
-    const late = given.shift()
+    // The other way round: what they read on to is on its way as it is time to ask anew, and one came in at the front meanwhile.
+    void said.more()
+    there = ['new', ...there]
     await vi.advanceTimersByTimeAsync(1500)
+    const [first, ...anew] = await all()
+    expect([first, anew.slice(0, 3)]).toEqual(['4', ['0', '2', '4']])
+    expect([shown(), said.next.value]).toEqual([['new1', 'a3', 'b3', 'c1', 'd1', 'e1'], 6])
+    void said.more()
     await all()
-    expect(shown()).toEqual(['a3', 'b3', 'c1', 'd1'])
-    await come(late)
-    await onward
-    expect([shown(), said.next.value]).toEqual([['a3', 'b3', 'c1', 'd1', 'e1', 'f1'], null])
+    expect([shown(), said.next.value]).toEqual([['new1', 'a3', 'b3', 'c1', 'd1', 'e1', 'f1'], null])
   })
   it('has none left out that was found since between the places that were shown', async () => {
     let there = [10, 9, 8, 4]
@@ -161,29 +169,6 @@ describe('what was said', () => {
     whole = true
     await vi.advanceTimersByTimeAsync(1500)
     expect([said.found.value[0]!.places.map((each) => each.at), said.state.value]).toEqual([[10, 9, 8, 7, 6, 5, 4], 'done'])
-    // What came for the places as they were before does not go behind those that are there now.
-    let late!: (value: FoundList) => void
-    said.found.value = [{ ...one('a', 7), places: [place('a:10', 10)] }]
-    asked.mockReturnValueOnce(new Promise((give) => { late = give }))
-    const more = said.further('a')
-    said.found.value = [{ ...one('a', 7), places: [place('a:10', 10)] }]
-    late(answer([{ ...one('a', 4), places: [place('a:4', 4)] }]))
-    await more
-    expect(said.found.value[0]!.places.map((each) => each.at)).toEqual([10, 9, 8, 7, 6, 5, 4])
-  })
-  it('goes on where more was said since all was looked through, whatever is asked for then', async () => {
-    for (const [at, onwards] of [() => said.more(), () => said.further('a')].entries()) {
-      asked.mockReset()
-      asked.mockResolvedValueOnce(answer([one('a', 2)], { next: 1 }))
-      await type(`清单 ${at}`)
-      expect(said.state.value).toBe('done')
-      asked.mockResolvedValueOnce(answer([{ ...one('a', 2), places: [place('a:2')] }], { whole: false }))
-      await onwards()
-      expect(said.state.value).toBe('reading')
-      asked.mockResolvedValue(answer([one('new'), { ...one('a', 2), places: [place('a:1'), place('a:2')] }]))
-      await vi.advanceTimersByTimeAsync(1500)
-      expect([names(said.found.value), said.state.value]).toEqual([['new', 'a'], 'done'])
-    }
   })
   it('is not read on in with other words than it was found with', async () => {
     asked.mockResolvedValueOnce(answer([one('a')], { next: 1 }))

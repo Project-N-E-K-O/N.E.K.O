@@ -20,12 +20,14 @@ export function useFound(typed: () => string) {
   let turn = 0
   const later = (what: () => void, ms: number) => {
     if (timer) clearTimeout(timer)
-    timer = setTimeout(what, ms)
+    timer = setTimeout(() => {
+      timer = null
+      what()
+    }, ms)
   }
   const both = (now: FoundPlace[], had: FoundPlace[]) =>
     [...now, ...had.filter((each) => !now.some((other) => other.entry === each.entry))].sort((a, b) => b.at - a.at || b.cursor - a.cursor)
-  /** What is new takes the place of what was there of the same session; the others stay behind it. */
-  const joined = (now: FoundSession[], had: FoundSession[]) => [...now, ...had.filter((each) => !now.some((other) => other.session === each.session))]
+  const joined = (now: FoundSession[], more: FoundSession[]) => [...now, ...more.filter((each) => !now.some((other) => other.session === each.session))]
   const there = (session: string) => found.value.find((each) => each.session === session)
   /** With the places of it that come after those that are there. Where none come there are no more, whatever was said before. */
   async function wider(each: FoundSession): Promise<{ wide: FoundSession; whole: boolean }> {
@@ -33,49 +35,61 @@ export function useFound(typed: () => string) {
     const places = both(each.places, only?.places ?? [])
     return { wide: { ...each, places, total: only && places.length > each.places.length ? only.total : places.length }, whole }
   }
-  /** More was said since all was looked through, and the host is at that: what there is of it is asked for as at first. */
-  function goOn() {
-    if (state.value !== 'done') return
-    const mine = turn
-    state.value = 'reading'
-    later(() => void ask(mine), AGAIN_MS)
-  }
 
-  async function ask(mine: number) {
-    try {
-      let answer = await findSaid(words.value)
-      let { found: now, whole } = answer
-      // As many as are shown, and as many places of each, from the first on: what was found since may stand anywhere among them,
-      // and what is not found any more is shown no longer. What is pushed out at the end by that is read on to. The user may read
-      // on in either meanwhile: both are looked at again after every answer, and nothing is waited for between that and where it
-      // takes the place of what is shown.
-      const shown = () => (state.value === 'asking' ? [] : found.value)
-      const short = () => now.find((each) => each.places.length < Math.min(shown().find((other) => other.session === each.session)?.places.length ?? 0, each.total))
-      for (;;) {
-        if (mine !== turn) return
-        const one = short()
-        if (answer.next !== null && now.length < shown().length) {
-          answer = await findSaid(words.value, { offset: answer.next })
-          now = joined(now, answer.found)
-          whole &&= answer.whole
-        } else if (one) {
-          const more = await wider(one)
-          now = now.map((each) => (each.session === more.wide.session ? more.wide : each))
-          whole &&= more.whole
-        } else break
+  /**
+   * It is asked for anew by itself, the user reads on, and has more places of one shown: one after the other, each from what the
+   * one before left. None changes under the hands of another, and what was asked for before a change is not put into what came of
+   * it. Other words wait for nothing: they begin a line of their own.
+   */
+  let line = Promise.resolve()
+  function inTurn(what: (still: () => boolean) => Promise<void>): Promise<void> {
+    const mine = turn
+    const still = () => mine === turn
+    line = line.then(async () => {
+      if (!still()) return
+      try {
+        await what(still)
+      } catch (reason) {
+        if (!still()) return
+        // What is there still was found for the words before, where nothing came for these.
+        if (state.value === 'asking') found.value = []
+        // (It goes on where it is to be asked for anew all the same.)
+        if (!timer) state.value = 'done'
+        failure.value = reason
       }
-      found.value = now
-      next.value = answer.next
-      failure.value = null
-      state.value = whole ? 'done' : 'reading'
-      if (!whole) later(() => void ask(mine), AGAIN_MS)
-    } catch (reason) {
-      if (mine !== turn) return
-      // What is there still was found for the words before, where nothing came for these.
-      if (state.value === 'asking') found.value = []
-      failure.value = reason
-      state.value = 'done'
+    })
+    return line
+  }
+  /** Not all was looked through as this was answered, the first time or since: it is asked for anew in a while. */
+  function settle(whole: boolean) {
+    failure.value = null
+    state.value = whole && state.value !== 'reading' ? 'done' : 'reading'
+    if (!whole) later(() => void inTurn(ask), AGAIN_MS)
+  }
+  async function ask(still: () => boolean) {
+    // As many as are shown, and as many places of each, from the first on: what was found since may stand anywhere among them, and
+    // what is not found any more is shown no longer. What is pushed out at the end by that is read on to.
+    const had = state.value === 'asking' ? [] : found.value
+    let answer = await findSaid(words.value)
+    let { found: now, whole } = answer
+    while (still() && answer.next !== null && now.length < had.length) {
+      answer = await findSaid(words.value, { offset: answer.next })
+      now = joined(now, answer.found)
+      whole &&= answer.whole
     }
+    for (const { session, places } of had) {
+      for (let one = now.find((each) => each.session === session); still() && one && one.places.length < Math.min(places.length, one.total);) {
+        const more = await wider(one)
+        whole &&= more.whole
+        now = now.map((each) => (each === one ? more.wide : each))
+        one = more.wide
+      }
+    }
+    if (!still()) return
+    found.value = now
+    next.value = answer.next
+    state.value = 'done'
+    settle(whole)
   }
   watch(words, (now) => {
     turn += 1
@@ -91,8 +105,8 @@ export function useFound(typed: () => string) {
     // It is not read on in: that would be asked for with these.
     next.value = null
     state.value = 'asking'
-    const mine = turn
-    later(() => void ask(mine), TYPED_MS)
+    line = Promise.resolve()
+    later(() => void inTurn(ask), TYPED_MS)
   }, { immediate: true })
   onScopeDispose(() => {
     turn += 1
@@ -100,40 +114,23 @@ export function useFound(typed: () => string) {
   })
 
   /** Those in which it was last said before the ones that are there. */
-  async function more() {
-    const offset = next.value
-    if (offset === null) return
-    const mine = turn
-    try {
-      const answer = await findSaid(words.value, { offset })
-      if (mine !== turn) return
-      failure.value = null
-      found.value = joined(found.value, answer.found)
-      next.value = answer.next
-      if (!answer.whole) goOn()
-    } catch (reason) {
-      if (mine === turn) failure.value = reason
-    }
-  }
+  const more = () => inTurn(async (still) => {
+    if (next.value === null) return
+    const answer = await findSaid(words.value, { offset: next.value })
+    if (!still()) return
+    found.value = joined(found.value, answer.found)
+    next.value = answer.next
+    settle(answer.whole)
+  })
   /** More places of one session: those after the ones that are there. */
-  async function further(session: string) {
-    if (state.value === 'asking') return
-    const mine = turn
-    try {
-      for (let had = there(session); had; ) {
-        const { wide, whole } = await wider(had)
-        if (mine !== turn) return
-        failure.value = null
-        if (!whole) goOn()
-        const now = there(session)
-        if (now === had) found.value = found.value.map((each) => (each === now ? wide : each))
-        // Asked for twice at once, they are there already. Told anew meanwhile, what came may not follow on what is there now.
-        if (!now || now === had || now.places.length > had.places.length) return
-        had = now
-      }
-    } catch (reason) {
-      if (mine === turn) failure.value = reason
-    }
-  }
+  const further = (session: string) => inTurn(async (still) => {
+    const had = there(session)
+    // (Of other words than these, while nothing is known of these.)
+    if (!had || state.value === 'asking') return
+    const { wide, whole } = await wider(had)
+    if (!still()) return
+    found.value = found.value.map((each) => (each === had ? wide : each))
+    settle(whole)
+  })
   return { words, found, next, state, failure, more, further }
 }

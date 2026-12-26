@@ -155,10 +155,24 @@ async def test_it_is_read_when_somebody_looks_and_only_what_is_new(host, monkeyp
     assert (await host.search_journals("cellar"))["found"][0]["total"] == 2
 
 
-async def test_what_the_user_took_back_is_not_found_any_more(host):
+@pytest.mark.parametrize("heard", [True, False])
+async def test_what_the_user_took_back_is_not_found_any_more(host, monkeypatch, heard):
     moving = await opened(host, "Moving")
     cid = await talked(host, moving, "the kitchen first", ("told", {"text": "burn the letters", "human": True}))
-    assert await where(host, "letters") == [("Moving", "letters")]
+    # (Not begun yet.)
+    other, _made = await host.ledger.create(
+        lanlan_name="Lan", title="t", dispatch_text="the attic second", user_text="the attic second", source="console", route="task_agent", session_id=moving,
+    )
+    assert await where(host, "letters") == [("Moving", "letters")] and await where(host, "second") == [("Moving", "second")]
+    if not heard:
+        # Also while the file has not heard of it: it has the words still.
+        async def as_the_file_is() -> bool:
+            return False
+
+        monkeypatch.setattr(host.journal_search, "_caught_up", as_the_file_is)
+
+    async def found(words: str) -> int:
+        return sum(each["total"] for each in (await host.search_journals(words))["found"])
     seq = next(event.seq for event in await host.ledger.events(cid) if event.type == "told")
 
     def taken_back(conn: Any) -> None:
@@ -166,7 +180,12 @@ async def test_what_the_user_took_back_is_not_found_any_more(host):
         host.ledger._event(conn, cid, "taken_back", {"of": seq})
 
     await host.ledger.run(taken_back)
-    assert await where(host, "letters") == []
+    assert await found("letters") == 0 and await found("second") == 1
+    # All of it, before it was begun.
+    await host.ledger.append_event(other.id, "status", {"from": "queued", "to": "cancelled", "reason": "stopped"})
+    assert await found("second") == 1
+    await host.was_taken_back(other.id)
+    assert await found("second") == 0
 
 
 @pytest.mark.parametrize("harm", ["gone", "garbage", "a table is missing", "of an earlier build"])
