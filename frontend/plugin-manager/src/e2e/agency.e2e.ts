@@ -1054,18 +1054,22 @@ async function lost(page: Page, path: string) {
   await page.route(path, async (route) => { await route.fetch(); await route.abort() }, { times: 1 })
 }
 
-test('what the host has, though its reply was lost, is said once, and not said to have gone nowhere', async ({ page }) => {
-  await open(page)
-  await lost(page, '**/tell')
-  const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/tell'))
-  await field(page).fill('先称厨房')
-  await field(page).press('Enter')
-  await failed
-  await expect(page.getByTestId('brief').filter({ hasText: '先称厨房' })).toHaveCount(1)
-  await expect(page.locator('.stream__lost')).toHaveCount(0)
-  await expect(page.getByTestId('brief').filter({ hasText: '先称厨房' })).toHaveCount(1)
-  expect(mock.state.calls.filter((call) => call.path.endsWith('/tell'))).toHaveLength(1)
-})
+for (const [scene, path] of [['working', '/tell'], ['idle', '/commissions']] as const) {
+  test(`what the host has, though its reply was lost, is said once, and not said to have gone nowhere: ${path}`, async ({ page }) => {
+    mock.set(scene)
+    await open(page)
+    await lost(page, `**${path}`)
+    const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith(path))
+    await field(page).fill('先称厨房')
+    await field(page).press('Enter')
+    await failed
+    const said = page.getByTestId('brief').filter({ hasText: '先称厨房' })
+    await expect(said).toHaveCount(1)
+    await expect(page.locator('.stream__lost')).toHaveCount(0)
+    await expect(said).toHaveCount(1)
+    expect(mock.state.calls.filter((call) => call.path.endsWith(path))).toHaveLength(1)
+  })
+}
 
 test('refused and to be stopped, with the reply lost: it was this page, and it says that it did not stop', async ({ page }) => {
   mock.set('asking')
