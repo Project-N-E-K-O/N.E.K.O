@@ -326,10 +326,15 @@ async def test_at_the_limit_the_turn_is_stopped_the_user_asked_and_allowed_it_go
 
 @pytest.mark.parametrize("over", ["shut down", "closed", "killed"])
 async def test_a_session_ends_though_the_user_has_not_answered_whether_it_may_use_more(tmp_path: Path, desk, over: str) -> None:
-    asked, given_up = asyncio.Event(), asyncio.Event()
+    asked, given_up, all_there, waiting = asyncio.Event(), asyncio.Event(), asyncio.Event(), []
 
     async def budget(_session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not payload.get("ask"):
+            # Several come to the limit at the same moment.
+            waiting.append(payload)
+            if len(waiting) == 4:
+                all_there.set()
+            await all_there.wait()
             return {"ask": True}
         asked.set()
         try:
@@ -340,7 +345,7 @@ async def test_a_session_ends_though_the_user_has_not_answered_whether_it_may_us
 
     driver = desk(HostCallbacks(budget=budget))
     await driver.started(driver.spec(tmp_path))
-    await driver.runtime.prompt("s1", "!ask")
+    await driver.runtime.prompt("s1", '!ask {"times": 4}')
     await asyncio.wait_for(asked.wait(), 20)
     process = driver.runtime._sessions["s1"].process
     began = time.monotonic()

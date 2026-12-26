@@ -742,7 +742,9 @@ class AcpRuntime:
             self._closing_quietly.add(stopping)
             stopping.add_done_callback(self._closing_quietly.discard)
         elif reply.get("ask") is True:
-            session.asking = asyncio.ensure_future(self._limit_reached(session, "tokens"))
+            # Once, however many requests come to the limit at the same moment.
+            if session.asking is None or session.asking.done():
+                session.asking = asyncio.ensure_future(self._limit_reached(session, "tokens"))
         elif isinstance(notice, str) and notice and not session.winding_up:
             # Begun in a turn before, or in a process that is gone: it is told so in a turn of its own.
             self._wind_up(session, notice)
