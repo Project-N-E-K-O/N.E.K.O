@@ -44,8 +44,9 @@ from nekopower.host.space_keeper import SpaceKeeper, account
 from nekopower.runtime.host import HostCallbacks
 from nekopower.runtime.protocol import ModelConfig, TaskAgentSpec
 from nekopower.runtime.session import TaskAgentSession
+from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
-from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime, wait_status
+from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime, wait_status, to_be_said
 
 TOKEN = "batch5a-console-token"
 HEADERS = {TOKEN_HEADER: TOKEN}
@@ -1569,6 +1570,7 @@ async def test_tainted_child_propagates_to_parent_and_denied_tool_does_not_taint
         await host.task_agents.settle()
         # Permission-denied web_fetch (tool_start + tool_end(is_error=True)) must NOT taint commission.
         from nekopower.host.task_agents.types import _Session
+        from nekopower.host.task_agents.untold import Given
 
         sess_stub = _Session(commission_id=parent.id, session_id="fake-s")
         host.task_agents._tainted_commissions.discard(parent.id)
@@ -1631,20 +1633,20 @@ async def test_tainted_child_propagates_to_parent_and_denied_tool_does_not_taint
                 parent_id=live_parent.id,
             )
             await host.task_agents._tell_parent(child2, "ready", "tainted finding", child_tainted=True)
-            # Still queued in _notes while parent is starting: must NOT persist taint yet.
+            # It waits while the parent is starting: must NOT persist taint yet.
             assert live_parent.id not in host.task_agents._tainted_commissions
             assert "live-s" not in host.task_agents._tainted_sessions
-            queued_notes = host.task_agents._notes.pop(live_parent.id, [])
-            assert len(queued_notes) == 1 and isinstance(queued_notes[0], host.task_agents._TaintedNote)
+            [waits] = host.task_agents._untold.of(live_parent.id)
+            assert waits.tainted and "tainted finding" in waits.text
 
-            # Once sent via _send_text, taint is staged in _pending_input_taint and committed on `taken`.
+            # Once sent, taint goes with that text and is committed on `taken`.
             class _FakeRuntime:
                 async def steer(self, sid: str, text: str, **kwargs: Any) -> None:
                     del sid, text, kwargs
 
-            live_stub.ready = True
-            await host.task_agents._send_text(_FakeRuntime(), live_stub, "steer", queued_notes[0])
-            assert live_parent.id in host.task_agents._pending_input_taint
+            live_stub.ready, live_stub.runtime = True, _FakeRuntime()
+            assert await host.task_agents._send_word(live_stub, waits)
+            assert [given.tainted for given in live_stub.given] == [True]
             assert host.task_agents.is_commission_tainted(live_parent) is True
             assert live_parent.id not in host.task_agents._tainted_commissions
             await host.task_agents._note_space_delivered(live_stub, number=live_stub.sent)
@@ -1652,8 +1654,7 @@ async def test_tainted_child_propagates_to_parent_and_denied_tool_does_not_taint
             assert "live-s" in host.task_agents._tainted_sessions
         finally:
             host.task_agents._sessions.pop(live_parent.id, None)
-            host.task_agents._notes.pop(live_parent.id, None)
-            host.task_agents._pending_input_taint.pop(live_parent.id, None)
+            host.task_agents._untold.forget(live_parent.id)
             host.task_agents._tainted_commissions.discard(live_parent.id)
             host.task_agents._tainted_sessions.discard("live-s")
     finally:
@@ -1803,7 +1804,8 @@ async def test_round3_rules_reconcile_shows_long_bodies_whole_and_guards_oversiz
 async def test_round3_unreadable_rules_pauses_tidy_session_taint_and_full_path_read_match(tmp_path, monkeypatch):
     import pytest
 
-    from nekopower.host.task_agents.types import _Session, _Unsaid
+    from nekopower.host.task_agents.types import _Session
+    from nekopower.host.task_agents.untold import Given
 
     space, root = _space(tmp_path)
     await space.write_rules("Project rule.", DEFAULT_PROJECT)
@@ -1913,10 +1915,10 @@ async def test_round3_unreadable_rules_pauses_tidy_session_taint_and_full_path_r
         assert await host.space.record_read(p_path, c2.id, expected_token=old_tok) is False
         assert (await host.space.read_usage(DEFAULT_PROJECT)).get(p_entry.id, {}).get("reads", 0) == 0
 
-        # _Unsaid carries .tainted directly without any bounded nonce table eviction.
-        env = _Unsaid("answer body", c2.id)
-        env.tainted = True  # type: ignore[attr-defined]
-        assert isinstance(env, _Unsaid) and getattr(env, "tainted", False) is True
+        # What another session answered carries its taint on record, without any bounded nonce table eviction.
+        await to_be_said(host, c2.id, "answer body", kind="asked", tainted=True)
+        [row] = await host.ledger.to_tell_waiting(c2.id)
+        assert (row.kind, row.tainted) == ("asked", True)
     finally:
         if installed_read_stub and c2 is not None:
             host.task_agents._sessions.pop(c2.id, None)
@@ -2035,8 +2037,8 @@ async def test_round5_json_parser_deferred_retry_tainted_review_and_restored_rul
         assert await keeper.review(c2.id) == "deferred"
         mono_now[0] += 1.0
         # Wait for scheduled retries to fire automatically (no manual second review() call).
-        deadline = asyncio.get_running_loop().time() + 5.0
-        while asyncio.get_running_loop().time() < deadline:
+        budget = WaitBudget(5.0)
+        while not budget.spent():
             ev1 = await ledger.events(c1.id)
             ev2 = await ledger.events(c2.id)
             if any(e.type == "review" for e in ev1) and any(e.type == "review" for e in ev2):
@@ -2166,6 +2168,7 @@ async def test_round5_tainted_ev_recheck_retired_confirm_rollback_parallel_read_
 
     # 3. Parallel read(memory/a.md) + read(src/x.py) with .py ending first & .md failing keeps reads == 0 (#6).
     from nekopower.host.task_agents.types import _Session
+    from nekopower.host.task_agents.untold import Given
 
     host = make_host(
         tmp_path / "host_r5",
@@ -2725,6 +2728,7 @@ async def test_round6_taint_clear_fork_descendants_dsh_rules_and_space_invariant
             lanlan_name="Lan", title="tok", dispatch_text="go", user_text="", source="dispatch", route="task_agent"
         )
         from nekopower.host.task_agents.types import _Session
+        from nekopower.host.task_agents.untold import Given
 
         host_tok.task_agents._sessions[c_tok.id] = _Session(commission_id=c_tok.id, session_id="s-tok")
         host_tok.task_agents._held_by["s-tok"] = c_tok.id
@@ -2751,6 +2755,7 @@ async def test_round7_delayed_review_taint_nested_cap_rules_revert_supersede_and
     from nekopower.host.ledger import extract_capability_target, is_external_taint_tool
     from nekopower.host.task_agents.manager import TaskAgentManager
     from nekopower.host.task_agents.types import _Session
+    from nekopower.host.task_agents.untold import Given
 
     # 1. Delayed review after mark_session_cleared + reuse still catches old web commission & pre-clear sibling,
     # while post-clear clean commission stays clean (Greptile P1 4730334709).
@@ -3828,6 +3833,7 @@ async def test_round11_review_regressions(tmp_path: Path) -> None:
 
         # 6. _owe_what_is_left processes leftover taken/refusal staged taint before final shutdown flush (4730641923).
         from nekopower.host.task_agents.types import _Session
+        from nekopower.host.task_agents.untold import Given
 
         c_left_ok, _ = await host_r11.ledger.create(
             lanlan_name="Lan", title="left-ok", dispatch_text="ok", source="dispatch", route="task_agent"
@@ -3837,14 +3843,12 @@ async def test_round11_review_regressions(tmp_path: Path) -> None:
             lanlan_name="Lan", title="left-ref", dispatch_text="ref", source="dispatch", route="task_agent"
         )
         c_left_ref, s_left_ref = await host_r11.ledger.give_session(c_left_ref.id, kind="single", name="left-ref", duty="left-ref")
-        sess_ok = _Session(commission_id=c_left_ok.id, session_id=s_left_ok.id, sent=1)
-        sess_ref = _Session(commission_id=c_left_ref.id, session_id=s_left_ref.id, sent=1, numbered={7: 1})
+        sess_ok = _Session(commission_id=c_left_ok.id, session_id=s_left_ok.id, given=[Given(1, tainted=True)])
+        sess_ref = _Session(commission_id=c_left_ref.id, session_id=s_left_ref.id, given=[Given(7, tainted=True)])
         host_r11.task_agents._sessions[c_left_ok.id] = sess_ok
         host_r11.task_agents._held_by[s_left_ok.id] = c_left_ok.id
-        host_r11.task_agents._pending_input_taint[c_left_ok.id] = {1: s_left_ok.id}
         host_r11.task_agents._sessions[c_left_ref.id] = sess_ref
         host_r11.task_agents._held_by[s_left_ref.id] = c_left_ref.id
-        host_r11.task_agents._pending_input_taint[c_left_ref.id] = {1: s_left_ref.id}
         # Stop the pump without draining so shutdown() itself must invoke _owe_what_is_left()
         # and flush confirmed taint while keeping refused taint clean.
         if host_r11.task_agents._pump is not None:
@@ -3873,6 +3877,7 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
     from nekopower.host.space import DEFAULT_PROJECT, SpaceError, TaskAgentSpace
     from nekopower.host.space_keeper import SpaceKeeper
     from nekopower.host.task_agents.types import _Session
+    from nekopower.host.task_agents.untold import Given
     from nekopower.runtime.tools.base import FileStateTracker
     from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
     from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime
@@ -4043,7 +4048,7 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
     ft.record_restored_path(p_real)
     assert ft.recent_reads() == [Path(os.path.realpath(p_real))]
 
-    # 5. _handle commits _pending_input_taint synchronously before awaiting _on_taken (4730723905)
+    # 5. _handle commits the taint a text brings synchronously before awaiting _on_taken (4730723905)
     #    and _cb_note_lesson re-checks action.require() after taint lookup before submit (4730723899).
     host_r12 = make_host(
         tmp_path / "r12_host",
@@ -4059,10 +4064,9 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
             lanlan_name="Lan", title="tk", dispatch_text="tk", source="dispatch", route="task_agent"
         )
         c_tk, s_tk = await host_r12.ledger.give_session(c_tk.id, kind="single", name="tk", duty="tk")
-        sess_tk = _Session(commission_id=c_tk.id, session_id=s_tk.id, sent=1)
+        sess_tk = _Session(commission_id=c_tk.id, session_id=s_tk.id, given=[Given(1, tainted=True)])
         host_r12.task_agents._sessions[c_tk.id] = sess_tk
         host_r12.task_agents._held_by[s_tk.id] = c_tk.id
-        host_r12.task_agents._pending_input_taint[c_tk.id] = {1: s_tk.id}
         entered_on_taken = asyncio.Event()
         release_persist = asyncio.Event()
         orig_on_taken = host_r12.task_agents._on_taken
@@ -4513,10 +4517,13 @@ async def test_round13_review_regressions(tmp_path: Path) -> None:
         )
         c_ch, s_ch = await host_r13.ledger.give_session(c_ch.id, kind="single", name="ch", duty="ch")
         host_r13.task_agents._held_by[s_ch.id] = c_ch.id
-        # Parent staged pending input taint is recognized immediately by child's _is_externally_tainted.
-        host_r13.task_agents._pending_input_taint[c_par.id] = {1: s_par.id}
+        # Taint on its way to the parent is recognized immediately by child's _is_externally_tainted.
+        from nekopower.host.task_agents.types import _Session
+        from nekopower.host.task_agents.untold import Given
+
+        host_r13.task_agents._sessions[c_par.id] = _Session(c_par.id, session_id=s_par.id, given=[Given(1, tainted=True)])
         assert host_r13.task_agents._is_externally_tainted(c_ch) is True
-        host_r13.task_agents._pending_input_taint.pop(c_par.id, None)
+        host_r13.task_agents._sessions.pop(c_par.id)
         assert host_r13.task_agents._is_externally_tainted(c_ch) is False
         ev_ch_entered = asyncio.Event()
         ev_ch_resume = asyncio.Event()
@@ -4557,6 +4564,7 @@ async def test_round13_review_regressions(tmp_path: Path) -> None:
 
         # 4d. Cancelled copy hand-back calling _discard() must NOT prematurely taint source session (4730905438).
         from nekopower.host.task_agents.types import _Session as _TASession
+        from nekopower.host.task_agents.untold import Given
 
         c_cn, _ = await host_r13.ledger.create(
             lanlan_name="Lan", title="cn", dispatch_text="cn", source="dispatch", route="task_agent"

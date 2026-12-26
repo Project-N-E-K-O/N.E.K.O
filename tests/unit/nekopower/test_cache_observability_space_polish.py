@@ -59,7 +59,9 @@ from nekopower.runtime.loop.messages import (
     UserMessage,
 )
 from nekopower.runtime.precompact import PrecompactSidecar, read_precompact, write_precompact
+from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.fakes import ScriptedLLM, allow_all, call, finish, make_spec, open_session, say
+from tests.unit.nekopower.host_fakes import was_sent
 from utils import token_tracker as tt
 from utils.llm_client.messages import LLMStreamChunk
 from utils.token_tracker import (
@@ -1392,7 +1394,7 @@ async def test_service_event_pump_forwards_primary_and_fallback_models_to_token_
             assert len(recorded) == 4
             # Non-model runtime error (e.g. _refresh_tasks failure before model call) must not
             # record a model error, while an actual model failure (model_error=True) must.
-            mgr._looked = AsyncMock(return_value=SimpleNamespace(id="c-eph", status="working"))  # type: ignore[method-assign]
+            mgr._looked = AsyncMock(return_value=SimpleNamespace(id="c-eph", status="working", session_id=None))  # type: ignore[method-assign]
             mgr._run_over = AsyncMock()  # type: ignore[method-assign]
             mgr._fail = AsyncMock()  # type: ignore[method-assign]
             mgr._end_what_it_started = AsyncMock()  # type: ignore[method-assign]
@@ -1965,9 +1967,9 @@ async def test_terminal_fallback_error_attributes_to_fallback_model_not_primary(
         session._model.complete = fail_ephem  # type: ignore[method-assign]
         recorder.events.clear()
         session.ask_ephemeral("ask-fb-1", "quick status?")
-        deadline = asyncio.get_running_loop().time() + 2.0
+        budget = WaitBudget(2.0)
         ephem: list[dict[str, Any]] = []
-        while asyncio.get_running_loop().time() < deadline:
+        while not budget.spent():
             ephem = [
                 e for e in recorder.events if e.get("type") == "ephemeral_answer" and e.get("ask_id") == "ask-fb-1"
             ]
@@ -2001,7 +2003,7 @@ async def test_terminal_fallback_error_attributes_to_fallback_model_not_primary(
             model=("https://api.example/v1", "claude-sonnet-4"),
             fallback_model="gpt-5-mini",
         )
-        sess.sent = 1
+        was_sent(sess, 1)
         mgr._sessions["c-fb"] = sess
         mgr._looked = AsyncMock(return_value=_dummy_commission("c-fb"))  # type: ignore[method-assign]
         mgr._end = AsyncMock(return_value=True)  # type: ignore[method-assign]
@@ -2515,9 +2517,9 @@ async def test_summarize_and_ephemeral_project_withdrawn_notes_after_quota_check
         recorder.events.clear()
         calls_before_ephem = len(captured)
         session.ask_ephemeral("ask-race-1", "What is in the note?")
-        deadline = asyncio.get_running_loop().time() + 2.0
+        budget = WaitBudget(2.0)
         ephem_events: list[dict[str, Any]] = []
-        while asyncio.get_running_loop().time() < deadline:
+        while not budget.spent():
             ephem_events = [
                 e for e in recorder.events if e.get("type") == "ephemeral_answer" and e.get("ask_id") == "ask-race-1"
             ]
@@ -2869,17 +2871,16 @@ async def test_inline_summary_model_error_event_and_resilient_fallback_ledger_tr
                     "summary": True,
                 }
             )
-            with pytest.raises(OSError, match="disk full"):
-                await mgr._handle(
-                    {
-                        "type": "model_fallback",
-                        "session_id": "s-resilient",
-                        "from_model": "claude-sonnet-4",
-                        "to_model": "gpt-5-mini",
-                        "reason": "server_error",
-                        "status_code": 503,
-                    }
-                )
+            await mgr._handle(
+                {
+                    "type": "model_fallback",
+                    "session_id": "s-resilient",
+                    "from_model": "claude-sonnet-4",
+                    "to_model": "gpt-5-mini",
+                    "reason": "server_error",
+                    "status_code": 503,
+                }
+            )
         assert [(r["model"], r["call_type"], r["success"]) for r in recorded] == [
             ("claude-sonnet-4", "task_agent_compact", False),
             ("claude-sonnet-4", "task_agent", False),

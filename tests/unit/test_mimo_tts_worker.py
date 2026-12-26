@@ -12,6 +12,8 @@ import pytest
 
 from main_logic import tts_client
 
+from tests.support.loop_waits import WaitBudget
+
 
 class ControlledQueue:
     def __init__(self):
@@ -32,12 +34,11 @@ class ControlledQueue:
 
 
 def _wait_for_queue_item(q, predicate, timeout=5.0):
-    deadline = time.time() + timeout
+    budget = WaitBudget(timeout)
     seen = []
-    while time.time() < deadline:
-        remaining = max(0.01, deadline - time.time())
+    while not budget.spent():
         try:
-            item = q.get(timeout=remaining)
+            item = q.get(timeout=0.1)
         except queue.Empty:
             continue
         seen.append(item)
@@ -784,8 +785,8 @@ def test_vllm_omni_worker_rebuilds_when_sid_changes_after_flush(monkeypatch):
         return ws
 
     def _wait_until(predicate, timeout=3.0):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        budget = WaitBudget(timeout)
+        while not budget.spent():
             if predicate():
                 return
             time.sleep(0.01)
@@ -860,8 +861,8 @@ def test_vllm_omni_worker_rebuilds_when_sid_changes_before_flush(monkeypatch):
         return ws
 
     def _wait_until(predicate, timeout=3.0):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        budget = WaitBudget(timeout)
+        while not budget.spent():
             if predicate():
                 return
             time.sleep(0.01)
@@ -940,8 +941,8 @@ def test_vllm_omni_worker_replays_pending_text_after_same_sid_reconnect(monkeypa
         return ws
 
     def _wait_until(predicate, timeout=3.0):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        budget = WaitBudget(timeout)
+        while not budget.spent():
             if predicate():
                 return
             time.sleep(0.01)
@@ -1074,8 +1075,8 @@ def test_vllm_omni_worker_marks_not_ready_when_flush_reconnect_fails(monkeypatch
         return _FakeWS()
 
     def _wait_until(predicate, timeout=3.0):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        budget = WaitBudget(timeout)
+        while not budget.spent():
             if predicate():
                 return
             time.sleep(0.01)
@@ -1167,8 +1168,8 @@ def test_vllm_omni_worker_marks_not_ready_when_pending_replay_fails(monkeypatch)
         return ws
 
     def _wait_until(predicate, timeout=3.0):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        budget = WaitBudget(timeout)
+        while not budget.spent():
             if predicate():
                 return
             time.sleep(0.01)

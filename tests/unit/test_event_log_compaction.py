@@ -36,6 +36,8 @@ from memory.event_log import (
     Reconciler,
 )
 
+from tests.support.loop_waits import WaitBudget
+
 NAME = "小天"
 NOW = datetime(2026, 10, 30, 12, 0, 0)
 SEPARATORS = (" ", " ", "\x85")
@@ -470,8 +472,8 @@ def test_compaction_under_concurrent_writers_never_loses_the_anchor(tmp_path):
     threads = [threading.Thread(target=writer, args=(k,), daemon=True) for k in range(3)]
     for t in threads:
         t.start()
-    deadline = time.monotonic() + 5.0
-    while not written and time.monotonic() < deadline:
+    budget = WaitBudget(5.0)
+    while not written and not budget.spent():
         time.sleep(0.001)
     assert written, "写线程 5s 内一条都没写出，并发前提不成立"
 

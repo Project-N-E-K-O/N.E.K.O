@@ -909,7 +909,7 @@ SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT = (
     "api_keys (API keys/base URL/cookies/credentials, denied), "
     "proactiveVisionEnabled (privacy mode / screen vision main switch, denied; NOT focusModeEnabled or proactiveVisionChatEnabled), "
     "captureSelfUiMaskEnabled (mask chat UI in screenshots, denied), "
-    "visitEnabled (catgirl visit toggle, denied), "
+    "visitEnabled (neko visit toggle, denied), "
     "visitMemoryEnabled (visit memory toggle, denied), "
     "visitVoiceEnabled (visit voice toggle, denied), "
     "remote_access (remote access toggle, denied), "

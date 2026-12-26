@@ -489,6 +489,22 @@ async def test_a_worktree_git_cannot_open_just_now_is_said_apart_from_one_that_i
     assert _code(await console.post(f"/worktrees/{tree}/land")) == (409, wanted)
 
 
+async def test_what_was_to_go_by_a_pull_request_is_merged_only_where_the_user_says_so_and_its_task_agent_asked(consoles, tmp_path):
+    console = consoles(tmp_path)
+    await _project(console)
+    goes = {"pr_remote": "origin", "pr_base_branch": "main", "pr_repository": "github.com/example/project"}
+    asked = await _tree(console, tmp_path, "t1", "held", reason="pr_approval", pr_asked=1, **goes)
+    chosen = await _tree(console, tmp_path, "t2", "held", reason="pr_approval", **goes)
+    shown = {item["id"]: item.get("pr_asked") for item in (await console.get("/worktrees")).json()["worktrees"]}
+    assert shown == {asked: True, chosen: None}
+    instead = {"strategy": "working_files", "instead_of_pr": True}
+    assert _code(await console.post(f"/worktrees/{asked}/land", {"strategy": "working_files"})) == (409, "pr_confirmation_required")
+    assert _code(await console.post(f"/worktrees/{chosen}/land", instead)) == (409, "pr_confirmation_required")
+    # Taken as said; there is no git worktree here to merge.
+    assert _code(await console.post(f"/worktrees/{asked}/land", instead)) == (409, "gone")
+    assert _code(await console.post(f"/worktrees/{asked}/land", {**instead, "instead_of_pr": "yes"})) == (400, "bad_landing")
+
+
 async def test_a_decision_on_a_worktree_while_another_is_carried_out_is_refused(consoles, tmp_path):
     console = consoles(tmp_path)
     await _project(console)

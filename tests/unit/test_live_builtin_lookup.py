@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from main_logic.tool_calling import ToolDefinition, ToolRegistry
+from tests.support.loop_waits import wait_until
 from tests.unit.test_live_utterance import _bootstrap
 from tests.unit.test_voice_live_sessions import Socket, caption, delegation
 
@@ -47,9 +48,7 @@ async def test_one_lookup_per_accepted_input(monkeypatch, route, name, field, or
         await live.dialogue.commit_input()
         if order == "delegation":
             await live.handle(delegation("id"))
-            async with asyncio.timeout(1):
-                while live.judgment.request is None:
-                    await asyncio.sleep(0)
+            await wait_until(lambda: live.judgment.request is not None, 1, poll=0)
         resume.set()
         await asyncio.wait_for(asyncio.gather(*live.pending), 1)
         if order != "no_signal":
@@ -282,9 +281,7 @@ async def test_read_without_delegation_keeps_result_through_inflight_pcm(monkeyp
             assert not sending.done()
             finish.set()
             # The read completes before the outstanding frame clears.
-            async with asyncio.timeout(1):
-                while live.judgment._tool_result is None:
-                    await asyncio.sleep(0)
+            await wait_until(lambda: live.judgment._tool_result is not None, 1, poll=0)
             if case == "interrupt":
                 live.dialogue.interrupt()
         await sending

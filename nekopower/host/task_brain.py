@@ -75,7 +75,7 @@ from nekopower.host.decision import (
     quote_data,
 )
 from nekopower.host.disk_space import DiskGate, DiskShortage
-from nekopower.host.ledger import ACTIVE_STATUSES, ENDED_STATUSES, UNDER_WAY_STATUSES, Commission, Ledger
+from nekopower.host.ledger import ACTIVE_STATUSES, ANOTHER_RUN_REFUSAL, ENDED_STATUSES, UNDER_WAY_STATUSES, Commission, Ledger
 from nekopower.host.permissions import has_github_pr_keyword
 from nekopower.host.permissions import DENIED_BY_USER, GrantScope, PermissionGate, PermissionStore
 from nekopower.host.plugin_runs import (
@@ -439,6 +439,10 @@ class _CancelNotTaken(RuntimeError):
     """The plugin server did not take the cancel of every run of a stopped commission (the next stop asks again)."""
 
 
+class NotThisRun(RuntimeError):
+    """The run a stop was meant for is not the run of its commission any more: nothing was stopped (``TaskBrain.abort``)."""
+
+
 class TaskBrain:
     """Dispatch, query and reports. See the module docstring."""
 
@@ -553,12 +557,21 @@ class TaskBrain:
         """Return the full disk that keeps any new work from beginning; the user is not told of it."""
         return await self._disk_gate.shortage() if self._disk_gate is not None else None
 
-    async def _room_to_work(self, commission: Commission) -> bool:
+    async def room_to_work(self, commission: Commission) -> bool:
+        """``_room_to_work``, for work that comes in other than through her (the agency).
+
+        Without room it is put down as failed, why with it, and she is not
+        told: it is told of to nobody (``delivery`` ``silent``), and the user
+        reads what became of it where they said it.
+        """
+        return await self._room_to_work(commission, tell=False)
+
+    async def _room_to_work(self, commission: Commission, *, tell: bool = True) -> bool:
         """Whether the disks a commission is to work on have room, once it is known where that is.
 
         Its project is only settled as it is handed to a task agent, after
         the sentence was taken. Without room it is put down as what nothing
-        can do, and she is told why.
+        can do, and she is told why (unless ``tell`` is False).
         """
         if self._disk_gate is None:
             return True
@@ -575,9 +588,11 @@ class TaskBrain:
         )
         if short is None:
             return True
-        await self._overturn_no_capability(
-            commission, f"too little room on {short.disk}", reason=short.reason, words=short.words()
-        )
+        why = f"too little room on {short.disk}"
+        if not tell:
+            await self._ledger.transition(commission.id, "failed", reason=f"nothing can do this: {why}")
+            return False
+        await self._overturn_no_capability(commission, why, reason=short.reason, words=short.words())
         return False
 
     async def _no_capability_reason(self) -> str:
@@ -1845,7 +1860,10 @@ class TaskBrain:
 
     # -- acting on an existing commission ---------------------------------
 
-    async def abort(self, commission_id: str, *, reason: str = "stopped", notify: bool = True) -> Commission | None:
+    async def abort(
+        self, commission_id: str, *, reason: str = "stopped", notify: bool = True, all_told: bool = False,
+        run: int | None = None,
+    ) -> Commission | None:
         """Stop a commission. Returns it as it is afterwards, or None if unknown.
 
         The status is set first, so nothing that is still running can change
@@ -1859,26 +1877,35 @@ class TaskBrain:
         left as it was, but for what may still be going of it
         (``_end_what_is_left``): stopping it again is how what failed to end
         at its stop is tried again.
+
+        ``all_told``: a cancel the plugin server did not take is raised as
+        well, for a caller that says whether the work was stopped (the
+        agency); else it is passed over, as before.
+
+        ``run``: the run of the commission that is meant (``Ledger.run_of``).
+        Where that is not its run as the stop is written, one that ended and
+        was taken up again since, nothing is written or ended, and
+        ``NotThisRun`` is raised.
         """
-        after, _moved, failed = await self._stop(commission_id, reason=reason, notify=notify)
+        after, _moved, failed = await self._stop(commission_id, reason=reason, notify=notify, run=run)
         # (A cancel the plugin server did not take is asked again by the next
         # stop, as before; the board shows the status as it is.)
-        if failed is not None and not isinstance(failed, _CancelNotTaken):
+        if failed is not None and (all_told or not isinstance(failed, _CancelNotTaken)):
             raise failed
         return after
 
     async def _stop(
-        self, commission_id: str, *, reason: str, notify: bool
+        self, commission_id: str, *, reason: str, notify: bool, run: int | None = None
     ) -> tuple[Commission | None, bool, Exception | None]:
         """``abort``, whether this call is what stopped it (not one that was over already), and what failed after its status was written."""
         caller = asyncio.current_task()
-        stopping = asyncio.ensure_future(self._abort(commission_id, reason=reason, notify=notify, caller=caller))
+        stopping = asyncio.ensure_future(self._abort(commission_id, reason=reason, notify=notify, caller=caller, run=run))
         self._stopping.add(stopping)
         stopping.add_done_callback(self._stopping.discard)
         return await asyncio.shield(stopping)
 
     async def _abort(
-        self, commission_id: str, *, reason: str, notify: bool, caller: asyncio.Task[Any] | None
+        self, commission_id: str, *, reason: str, notify: bool, caller: asyncio.Task[Any] | None, run: int | None
     ) -> tuple[Commission | None, bool, Exception | None]:
         commission = await self._ledger.get(commission_id)
         if commission is None:
@@ -1899,11 +1926,14 @@ class TaskBrain:
             )
         # The stop and its report are stored together.
         moved = await self._reporter.transition(
-            commission_id, "cancelled", reason=reason, report=report, deferred_until=None
+            commission_id, "cancelled", reason=reason, report=report, deferred_until=None, only_run=run
         )
         if not moved.applied:
             # As it is now, not as it was read before the stop was asked for.
             ended = moved.commission or commission
+            if moved.refusal == ANOTHER_RUN_REFUSAL:
+                # What may still be going is the later run's: none of it is touched.
+                return ended, False, NotThisRun(moved.refusal)
             return ended, False, await self._end_what_is_left(ended, reason)
         timer = self._deferred_timers.pop(commission_id, None)
         if timer is not None:
@@ -1976,16 +2006,19 @@ class TaskBrain:
                 failed = exc if failed is None or isinstance(failed, _CancelNotTaken) else failed
         return failed
 
-    async def tell(self, commission_id: str, text: str, *, still_wanted: Callable[[], bool] | None = None) -> bool:
+    async def tell(
+        self, commission_id: str, text: str, *, still_wanted: Callable[[], bool] | None = None, **seen: Any
+    ) -> bool:
         """Pass a sentence on to a commission. Only a task agent can take one.
 
         ``still_wanted`` is asked before a commission that is over is taken
         up again with it, after whatever that had to wait for, up to where
-        it is given its work.
+        it is given its work. ``seen_question`` is passed on as it is
+        (``SteeringMixin.tell``).
         """
         if self._task_agents is None:
             return False
-        return await self._task_agents.tell(commission_id, text, still_wanted=still_wanted)
+        return await self._task_agents.tell(commission_id, text, still_wanted=still_wanted, **seen)
 
     async def answer(
         self,

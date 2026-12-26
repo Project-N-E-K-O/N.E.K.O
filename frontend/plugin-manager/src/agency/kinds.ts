@@ -4,8 +4,8 @@
  * (docs/design/nekopower-agency/04-agency-ui.md, 3.4), and `registerKinds` takes them.
  *
  * Three names: the full one for a title, written as its maker writes it; the short one after a
- * familiar's name (the full one unless that is longer than twelve characters); two capital letters
- * on the tag, no two alike.
+ * familiar's name (the full one unless that is longer than twelve characters); two capital letters, no
+ * two alike, on the tag of one whose maker's mark we do not have (`marks.ts`).
  */
 import { shallowReactive } from 'vue'
 
@@ -30,10 +30,13 @@ export function registerKinds(kinds: readonly Kind[]): void {
 }
 const CATEGORIES = 5
 
-/** A kind the page has no entry for is called by its name, and marked by its first two letters. */
+/** `gemini-cli` as one writes a name: the bare mark of a kind is not for the eyes of the user. */
+const written = (name: string) => name.split(/[-_\s]+/).filter(Boolean).map((word) => (word === 'cli' ? 'CLI' : word.charAt(0).toUpperCase() + word.slice(1))).join(' ')
+/** A kind the page has no entry for is called after its mark, and tagged by the first two letters of that. */
 export function kindOf(name: string): Kind {
+  const said = written(name)
   return known.find((kind) => kind.name === name)
-    ?? { name, full: name, short: name.length > 12 ? name.slice(0, 12) : name, tag: name.replace(/[^a-z0-9]/gi, '').slice(0, 2).toUpperCase() || '··' }
+    ?? { name, full: said, short: said.length > 12 ? said.slice(0, 12).trimEnd() : said, tag: name.replace(/[^a-z0-9]/gi, '').slice(0, 2).toUpperCase() || '··' }
 }
 /** Which of the five colors its tag has, and whether it is the hollow one: in the order the kinds are registered. */
 export function tagClass(name: string): string[] {
@@ -42,4 +45,3 @@ export function tagClass(name: string): string[] {
   const place = at < 0 ? tagged.length : at
   return [`nk-ktag--${(place % CATEGORIES) + 1}`, ...(Math.floor(place / CATEGORIES) % 2 ? ['nk-ktag--hollow'] : [])]
 }
-export const kindColor = (name: string) => `var(--nk-cat-${Number(tagClass(name)[0]!.slice(-1))})`

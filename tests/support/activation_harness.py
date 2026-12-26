@@ -13,6 +13,7 @@ from main_logic.voice_input.activation import ActivationState, VoiceActivationCo
 from main_logic.voice_identity_service.activation_runtime import VoiceSessionActivationRuntime
 from main_logic.voice_turn.contracts import SpeechActivityEvent, AsrSubmitResult, AsrSubmitStatus
 from tests.support.asr_fakes import _Runtime, _selection, CoordinatorState, _CoreActivationScorer
+from tests.support.loop_waits import wait_until
 from main_logic.voice_turn.contracts import VoiceTurnToken
 
 
@@ -165,9 +166,7 @@ class _Factory:
     def close(self) -> None:
         pass
 async def _until(predicate) -> None:
-    async with asyncio.timeout(2.0):
-        while not predicate():
-            await asyncio.sleep(0)
+    await wait_until(predicate, 2.0, poll=0)
 
 class _Session:
     def __init__(self, name: str, deliveries: list[tuple[str, bytes]]) -> None:

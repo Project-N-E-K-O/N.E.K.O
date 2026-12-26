@@ -678,6 +678,36 @@ async def test_import_name_collision_keeps_both_roles_without_overwrite(tmp_path
         await runtime.close()
 
 
+@pytest.mark.asyncio
+async def test_import_case_insensitive_name_collision_blocks_cloud_create(tmp_path, config):
+    runtime, service, _ = setup_runtime(tmp_path, ProfileService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        config.data["猫娘"]["Synthetic"]["_reserved"]["character_uid"] = "b" * 32
+        config.data["猫娘"]["YUI"] = {
+            "昵称": "YUI",
+            "_reserved": {"character_uid": "d" * 32},
+        }
+        cloud_yui = {**copy.deepcopy(PROFILE), "name": "Yui", "nickname": "Yui"}
+        service.head = head(cloud_yui)
+        before = copy.deepcopy(config.data)
+        with pytest.raises(ValueError, match="character_profile_name_conflict"):
+            await runtime.profiles.import_role(UID, 1, service.head["profileHash"])
+        assert config.data == before and not config.saves
+        assert not any(req.url.path.endswith("/bindings") for req in service.requests)
+        assert not (runtime.state.binding(UID) or {}).get("enabled")
+
+        # Recheck under character_config_mutation_lock during installation also rejects case-only collisions.
+        commit = AsyncMock()
+        with pytest.raises(ValueError, match="character_profile_name_conflict"):
+            await runtime.profiles.adapter.import_new(UID, cloud_yui, commit)
+        assert config.data == before and not config.saves
+        commit.assert_not_awaited()
+    finally:
+        await runtime.close()
+
+
 def test_synced_preset_uses_reviewed_guidance_instead_of_same_id_local_preset(monkeypatch):
     from utils.config_manager.persona_payload import _append_persona_guidance_to_prompt
     monkeypatch.setattr("utils.persona_presets.get_persona_prompt_guidance", lambda *_: "different local style")

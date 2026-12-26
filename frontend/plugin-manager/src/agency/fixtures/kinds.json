@@ -1,0 +1,407 @@
+{
+  "runtimes": [
+    {
+      "name": "codex",
+      "managed": false,
+      "installable": true,
+      "display": "Codex",
+      "installed": true,
+      "default": false,
+      "capabilities": {
+        "owns_transcript": true,
+        "per_session_model": false,
+        "native_tools": true,
+        "counts_requests": false,
+        "redirect": false,
+        "ephemeral_ask": false,
+        "steer_mid_turn": false,
+        "host_compacts": false,
+        "images": true,
+        "resume": true,
+        "usage": "context",
+        "asks_before": "writes_and_commands",
+        "model_route": "own"
+      },
+      "last_error": null,
+      "sessions": 2,
+      "installing": false,
+      "install_error": null,
+      "version": "codex-acp 2.17.0",
+      "min_version": "2.17.0",
+      "problem": null,
+      "accounts": {"subscription": "many", "key": true, "key_fields": [{"name": "key", "required": true}], "quota": "before_session", "count": 3, "default": "own", "signed_in": "yes"}
+    },
+    {
+      "name": "claude-code",
+      "managed": false,
+      "installable": true,
+      "display": "Claude Code",
+      "installed": true,
+      "default": false,
+      "capabilities": {
+        "owns_transcript": true,
+        "per_session_model": false,
+        "native_tools": true,
+        "counts_requests": false,
+        "redirect": false,
+        "ephemeral_ask": false,
+        "steer_mid_turn": false,
+        "host_compacts": false,
+        "images": true,
+        "resume": true,
+        "usage": "context",
+        "asks_before": "writes_and_commands",
+        "model_route": "own"
+      },
+      "last_error": null,
+      "sessions": 0,
+      "installing": false,
+      "install_error": null,
+      "version": "claude-agent-acp 0.119.2",
+      "min_version": null,
+      "problem": null,
+      "accounts": {
+        "subscription": "many",
+        "key": true,
+        "key_fields": [{"name": "key", "required": true}, {"name": "base_url", "required": false}, {"name": "model", "required": false}],
+        "quota": "after_session",
+        "count": 3,
+        "default": "own",
+        "signed_in": "unknown"
+      }
+    },
+    {
+      "name": "codebuddy",
+      "managed": false,
+      "installable": false,
+      "display": "CodeBuddy",
+      "installed": true,
+      "default": false,
+      "capabilities": {
+        "owns_transcript": true,
+        "per_session_model": false,
+        "native_tools": true,
+        "counts_requests": false,
+        "redirect": false,
+        "ephemeral_ask": false,
+        "steer_mid_turn": false,
+        "host_compacts": false,
+        "images": true,
+        "resume": true,
+        "usage": "none",
+        "asks_before": "writes_and_commands",
+        "model_route": "own"
+      },
+      "last_error": null,
+      "sessions": 0,
+      "installing": false,
+      "install_error": null,
+      "version": "2.4.0",
+      "min_version": null,
+      "problem": null,
+      "accounts": {
+        "subscription": "own_only",
+        "key": true,
+        "key_fields": [{"name": "key", "required": true}, {"name": "region", "required": true, "choices": ["cn", "global"]}],
+        "quota": "none",
+        "count": 2,
+        "default": "own",
+        "signed_in": "no"
+      }
+    },
+    {
+      "name": "qwen-code",
+      "managed": false,
+      "installable": false,
+      "display": "Qwen Code",
+      "installed": false,
+      "default": false,
+      "capabilities": {
+        "owns_transcript": true,
+        "per_session_model": false,
+        "native_tools": true,
+        "counts_requests": false,
+        "redirect": false,
+        "ephemeral_ask": false,
+        "steer_mid_turn": false,
+        "host_compacts": false,
+        "images": true,
+        "resume": true,
+        "usage": "context",
+        "asks_before": "writes_and_commands",
+        "model_route": "own"
+      },
+      "last_error": null,
+      "sessions": 0,
+      "installing": false,
+      "install_error": null,
+      "version": null,
+      "min_version": null,
+      "problem": {"code": "runtime_too_old", "program": "qwen", "have": "0.9.1", "need": "1.2.0"},
+      "accounts": {"subscription": "many", "key": true, "key_fields": [{"name": "key", "required": true}], "quota": "none", "count": 1, "default": "own", "signed_in": "unknown"}
+    },
+    {
+      "name": "opencode",
+      "managed": false,
+      "installable": true,
+      "display": "OpenCode",
+      "installed": false,
+      "default": false,
+      "capabilities": {
+        "owns_transcript": true,
+        "per_session_model": false,
+        "native_tools": true,
+        "counts_requests": false,
+        "redirect": false,
+        "ephemeral_ask": false,
+        "steer_mid_turn": false,
+        "host_compacts": false,
+        "images": true,
+        "resume": true,
+        "usage": "context",
+        "asks_before": "writes_and_commands",
+        "model_route": "own"
+      },
+      "last_error": null,
+      "sessions": 0,
+      "installing": false,
+      "install_error": null,
+      "version": null,
+      "min_version": "2.6.7",
+      "problem": {"code": "runtime_not_installed", "program": "opencode", "have": null, "need": null},
+      "accounts": {"subscription": "many", "key": false, "key_fields": [], "quota": "none", "count": 1, "default": "own", "signed_in": "unknown"}
+    }
+  ],
+  "installation": {
+    "dsh": {"path": "D:\\N.E.K.O\\dsh\\0.0.9", "install_help": null, "sign_in": null},
+    "codex": {
+      "install": {"can": true, "version": "0.179.0", "download_bytes": 212536147, "unpacked_bytes": 602394000, "installed": null, "update": false, "doing": null},
+      "path": "C:\\Users\\me\\AppData\\Roaming\\npm\\codex-acp.cmd",
+      "install_help": "https://github.com/agentclientprotocol/codex-acp",
+      "sign_in": {"command": "& 'C:\\Program Files\\nodejs\\node.exe' 'C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\codex-acp\\index.js' 'login'", "then": null}
+    },
+    "claude-code": {
+      "install": {"can": true, "version": "2.1.355", "download_bytes": 211246527, "unpacked_bytes": 441428000, "installed": null, "update": false, "doing": null},
+      "path": "C:\\Users\\me\\AppData\\Roaming\\npm\\claude-agent-acp.cmd",
+      "install_help": "https://github.com/agentclientprotocol/claude-agent-acp",
+      "sign_in": {"command": "& 'C:\\Users\\me\\.local\\bin\\claude.exe' 'auth' 'login'", "then": null}
+    },
+    "codebuddy": {
+      "path": "C:\\Users\\me\\AppData\\Roaming\\npm\\codebuddy.cmd",
+      "install_help": "https://www.codebuddy.ai/docs/cli",
+      "sign_in": {"command": "& 'C:\\Users\\me\\AppData\\Roaming\\npm\\codebuddy.cmd'", "then": "/login"}
+    },
+    "qwen-code": {"path": "C:\\Users\\me\\AppData\\Roaming\\npm\\qwen.cmd", "install_help": "https://github.com/QwenLM/qwen-code", "sign_in": null},
+    "opencode": {"install": {"can": true, "version": "2.6.7", "download_bytes": 131326814, "unpacked_bytes": 273401511, "installed": null, "update": false, "doing": null}, "path": null, "install_help": "https://opencode.ai/docs/", "sign_in": null}
+  },
+  "accounts": {
+    "codex": [
+      {
+        "id": "own",
+        "runtime": "codex",
+        "name": "me@example.com",
+        "login": "own",
+        "state": "ok",
+        "code": null,
+        "same_as": null,
+        "identity": {"email": "me@example.com", "plan": "Plus", "organization": null, "label": "Plus"},
+        "quota": {
+          "read_at": 1766299700,
+          "pools": [
+            {
+              "id": "codex",
+              "label": "Codex",
+              "state": "available",
+              "meters": [
+                {"id": "primary", "label": "primary", "used_percent": 34, "window": "PT5H", "resets_at": 1766310800, "status": "ok"},
+                {"id": "secondary", "label": "secondary", "used_percent": 58, "window": "P7D", "resets_at": 1766652800, "status": "ok"}
+              ]
+            }
+          ]
+        },
+        "used_by": [{"session_id": "s-codex", "name": "审稿猫", "state": "working"}],
+        "last_used_at": 1766296400,
+        "created_at": 1765400000,
+        "can": {"rename": false, "sign_in": false, "delete": false, "check": true}
+      },
+      {
+        "id": "acc_work",
+        "runtime": "codex",
+        "name": "公司那个号",
+        "login": "subscription",
+        "state": "ok",
+        "code": null,
+        "same_as": null,
+        "identity": {"email": "work@example.com", "plan": "Business", "organization": null, "label": "Business"},
+        "quota": {
+          "read_at": 1766299700,
+          "pools": [
+            {
+              "id": "codex",
+              "label": "Codex",
+              "state": "available",
+              "meters": [
+                {"id": "primary", "label": "primary", "used_percent": 42, "window": "PT5H", "resets_at": 1766314400, "status": "ok"},
+                {"id": "secondary", "label": "secondary", "used_percent": 91, "window": "P7D", "resets_at": 1766483600, "status": "warning"}
+              ]
+            }
+          ]
+        },
+        "used_by": [],
+        "last_used_at": 1766296400,
+        "created_at": 1765400000,
+        "can": {"rename": true, "sign_in": true, "delete": true, "check": true}
+      },
+      {
+        "id": "acc_spare",
+        "runtime": "codex",
+        "name": "备用",
+        "login": "subscription",
+        "state": "ok",
+        "code": null,
+        "same_as": null,
+        "identity": {"email": "spare@example.com", "plan": "Plus", "organization": null, "label": "Plus"},
+        "quota": {
+          "read_at": 1766299700,
+          "pools": [
+            {
+              "id": "codex",
+              "label": "Codex",
+              "state": "exhausted",
+              "meters": [
+                {"id": "primary", "label": "primary", "used_percent": 100, "window": "PT5H", "resets_at": 1766307200, "status": "exceeded"},
+                {"id": "secondary", "label": "secondary", "used_percent": 70, "window": "P7D", "resets_at": 1766516000, "status": "ok"}
+              ]
+            }
+          ]
+        },
+        "used_by": [],
+        "last_used_at": 1766296400,
+        "created_at": 1765400000,
+        "can": {"rename": true, "sign_in": true, "delete": true, "check": true}
+      }
+    ],
+    "claude-code": [
+      {
+        "id": "own",
+        "runtime": "claude-code",
+        "name": "",
+        "login": "own",
+        "state": "unknown",
+        "code": null,
+        "same_as": null,
+        "identity": null,
+        "quota": null,
+        "used_by": [],
+        "last_used_at": 1766296400,
+        "created_at": 1765400000,
+        "can": {"rename": false, "sign_in": false, "delete": false, "check": true}
+      },
+      {
+        "id": "acc_new",
+        "runtime": "claude-code",
+        "name": "工作",
+        "login": "subscription",
+        "state": "signing_in",
+        "code": null,
+        "same_as": null,
+        "identity": null,
+        "quota": null,
+        "used_by": [],
+        "last_used_at": 1766296400,
+        "created_at": 1765400000,
+        "can": {"rename": true, "sign_in": false, "delete": false, "check": false}
+      },
+      {
+        "id": "acc_twin",
+        "runtime": "claude-code",
+        "name": "",
+        "login": "subscription",
+        "state": "refused",
+        "code": "account_duplicate",
+        "same_as": "own",
+        "identity": null,
+        "quota": null,
+        "used_by": [],
+        "last_used_at": 1766296400,
+        "created_at": 1765400000,
+        "can": {"rename": false, "sign_in": false, "delete": true, "check": false}
+      }
+    ],
+    "codebuddy": [
+      {
+        "id": "own",
+        "runtime": "codebuddy",
+        "name": "",
+        "login": "own",
+        "state": "needs_login",
+        "code": null,
+        "same_as": null,
+        "identity": null,
+        "quota": null,
+        "used_by": [],
+        "last_used_at": 1766296400,
+        "created_at": 1765400000,
+        "can": {"rename": false, "sign_in": false, "delete": false, "check": true}
+      },
+      {
+        "id": "acc_key",
+        "runtime": "codebuddy",
+        "name": "国内站的",
+        "login": "key",
+        "state": "needs_login",
+        "code": null,
+        "same_as": null,
+        "identity": null,
+        "quota": null,
+        "used_by": [],
+        "last_used_at": 1766296400,
+        "created_at": 1765400000,
+        "can": {"rename": true, "sign_in": true, "delete": true, "check": false}
+      }
+    ],
+    "qwen-code": [
+      {
+        "id": "own",
+        "runtime": "qwen-code",
+        "name": "",
+        "login": "own",
+        "state": "unknown",
+        "code": null,
+        "same_as": null,
+        "identity": null,
+        "quota": null,
+        "used_by": [],
+        "last_used_at": 1766296400,
+        "created_at": 1765400000,
+        "can": {"rename": false, "sign_in": false, "delete": false, "check": true}
+      }
+    ],
+    "opencode": [
+      {
+        "id": "own",
+        "runtime": "opencode",
+        "name": "",
+        "login": "own",
+        "state": "unknown",
+        "code": null,
+        "same_as": null,
+        "identity": null,
+        "quota": null,
+        "used_by": [],
+        "last_used_at": 1766296400,
+        "created_at": 1765400000,
+        "can": {"rename": false, "sign_in": false, "delete": false, "check": true}
+      }
+    ]
+  },
+  "partners": {
+    "s-codex": {
+      "partners": [{"runtime": "claude-code", "display": "Claude Code", "note": "改前端的活给它", "available": true, "code": null}, {"runtime": "builtin", "display": null, "note": "", "available": true, "code": null}],
+      "always": [],
+      "may_have": true,
+      "why_not": null,
+      "applies": "next_commission"
+    }
+  }
+}

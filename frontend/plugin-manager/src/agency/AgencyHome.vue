@@ -31,11 +31,12 @@ import { statusOf } from './sessions/status'
 import { useAgencyStore } from './store'
 import { useNow } from './useNow'
 import { useWords } from './words'
+import type { Said } from './words'
 
 /** No familiar is chosen: the colony, and her saying in one sentence which of them to look at now. */
 const emit = defineEmits<{ open: [session: string]; summon: [] }>()
 const words = useWords()
-const { t, n } = words
+const { t, n, said } = words
 const { t: tt, te } = useI18n()
 const store = useAgencyStore()
 const now = useNow()
@@ -84,17 +85,17 @@ function openLand(key: string) {
 
 // -- what she says: put together from how things stand, no model is asked --------------------------
 const first = (rows: SessionRow[]) => [...rows].sort((a, b) => a.last_active_at - b.last_active_at)[0]!
-const word = computed<{ say: string; action: string; to: string | null }>(() => {
+const word = computed<{ say: string | Said[]; action: string; to: string | null }>(() => {
   const waiting = live.value.filter((row) => statusOf(row) === 'waiting')
   const look = t('home.look')
-  if (waiting.length === 1) return { say: t('home.her.oneWaits', { name: waiting[0]!.name }), action: look, to: waiting[0]!.id }
-  if (waiting.length) return { say: n('home.her.manyWait', waiting.length), action: look, to: first(waiting).id }
+  if (waiting.length === 1) return { say: said('home.her.oneWaits', { name: waiting[0]!.name }), action: look, to: waiting[0]!.id }
+  if (waiting.length) return { say: said('home.her.manyWait', {}, waiting.length), action: look, to: first(waiting).id }
   const failed = live.value.filter((row) => statusOf(row) === 'failed')
-  if (failed.length) return { say: t('home.her.failed', { name: first(failed).name }), action: look, to: first(failed).id }
+  if (failed.length) return { say: said('home.her.failed', { name: first(failed).name }), action: look, to: first(failed).id }
   if (!live.value.length) return { say: t('home.her.nobody'), action: t('shell.summon'), to: null }
   const busy = live.value.filter((row) => ['working', 'helpers'].includes(statusOf(row))).length
   if (busy === live.value.length) return { say: t('home.her.busy'), action: '', to: null }
-  if (busy) return { say: n('home.her.someBusy', busy), action: t('shell.summon'), to: null }
+  if (busy) return { say: said('home.her.someBusy', {}, busy), action: t('shell.summon'), to: null }
   return { say: t('home.her.idle'), action: t('shell.summon'), to: null }
 })
 function act() {
@@ -117,6 +118,7 @@ const lately = computed(() => live.value.filter((row) => row.doing && ['idle', '
 .home__colony :deep(.cc-tag--ask .cc-tag__note) { color: var(--nk-warn); }
 .home__colony :deep(.cc-tag__main) { background: var(--nk-surface-solid); box-shadow: 0 0 0 .75px var(--nk-card-edge); }
 .home__tag { position: absolute; right: 18px; bottom: 26px; scale: 1.55; }
+.home__tag.nk-ktag--mark { --nk-ktag-size: 28px; --nk-ktag-mark: 21px; scale: none; }
 .home__her { grid-column: 2; align-self: end; justify-self: end; --nk-guide-pet: 208px; --nk-guide-w: 300px; --nk-guide-font: var(--nk-fs-md); }
 .home__failed { grid-column: 1 / -1; margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .home__lately { display: flex; align-items: baseline; gap: 10px; min-height: 24px; margin: 8px 0 0; overflow: hidden; white-space: nowrap; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }

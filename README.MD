@@ -95,12 +95,12 @@ Imagine sitting on the couch one day, holding her in your arms. You happen to me
 
 | Plugin | What it adds |
 |---|---|
-| **War Thunder Catgirl Copilot** | Reads the game's local telemetry and turns it into battle callouts and commentary |
+| **War Thunder Neko Copilot** | Reads the game's local telemetry and turns it into battle callouts and commentary |
 | **Slay the Spire 2 Companion** | Overlays her live commentary on the game as scrolling comments, rates each turn's risk and suggests plays; auto-play is optional |
 | **PVZ Agent** | She plays Plants vs. Zombies herself: watches the board, says her plan out loud and makes the moves, and you can steer her |
 | **Strinova Companion** | Plays Strinova alongside you with voice callouts, starting and stopping with the game |
 | **Live Streaming Assistant** | Handles live comments, viewer profiles and commentary on streaming platforms |
-| **Catgirl Diary** | She keeps a daily diary of small moments and moods |
+| **Neko Diary** | She keeps a daily diary of small moments and moods |
 
 Any developer can publish with the plugin SDK and the `neko-plugin` CLI.
 

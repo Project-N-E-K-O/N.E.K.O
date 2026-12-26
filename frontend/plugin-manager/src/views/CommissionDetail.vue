@@ -492,7 +492,7 @@
                 {{ t('power.commissions.detail.artifacts.missing') }}
               </p>
               <p v-else class="muted artifact-missing">
-                {{ t('power.commissions.detail.artifacts.nonPreviewable', { mime: item.mime || 'application/octet-stream' }) }}
+                {{ t('power.commissions.detail.artifacts.nonPreviewable') }}
               </p>
             </div>
             <div class="artifact-meta">

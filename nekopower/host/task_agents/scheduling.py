@@ -29,6 +29,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Iterable,
+    Sequence,
 )
 from contextlib import (
     AsyncExitStack,
@@ -41,6 +42,7 @@ from nekopower.host import call_audit
 from nekopower.host.ledger import (
     ACTIVE_STATUSES,
     ENDED_STATUSES,
+    SESSION_KIND_OUTSIDE,
     Commission,
     Session,
 )
@@ -50,6 +52,7 @@ from nekopower.host.permissions import (
     SessionActionScope,
 )
 from nekopower.host.runtimes import (
+    ACCOUNT_REFUSALS,
     RUNTIME_BUILTIN,
     RUNTIME_REFUSALS,
     Destination,
@@ -57,6 +60,7 @@ from nekopower.host.runtimes import (
     unfit_for,
 )
 from nekopower.host.tree_work import PullRequestUnderReview
+from nekopower.runtime_drivers import AccountRefused, accounts_of
 from .lifecycle import (
     ActiveSetFence,
     CleanupScope,
@@ -80,13 +84,10 @@ from .types import (
     _LeaderAsk,
     _Session,
     _carried_on,
-    _withdraw,
-    _Handed,
-    _Unsaid,
-    _Found,
-    _NonHumanNote,
     preset_notes,
+    said_together,
 )
+from .untold import Given, Word, turned_away, wakes_taken_back
 
 # Late-binding read point for symbols that tests rebind on
 # ``nekopower.host.task_agents`` via ``monkeypatch.setattr``. Do NOT
@@ -304,7 +305,8 @@ class SchedulingMixin:
         # would then belong to nobody.
         if on_handoff is not None:
             on_handoff()
-        if commission.source in ("ask", "cron") and still_wanted is not None:
+        # (And what the user said in the agency: NekoPower may be switched off as it is started.)
+        if commission.source in ("ask", "cron", "console") and still_wanted is not None:
             return await asyncio.shield(
                 self._spawn(
                     self._launch(
@@ -728,7 +730,7 @@ class SchedulingMixin:
                 raise
             except Exception:  # noqa: BLE001 - not told: held to the rule
                 changes = True
-        if changes and await self._works_in_tree(member):
+        if changes and ((kept is not member and kept.seat == "tree") or await self._works_in_tree(member)):
             # It changes files in a git worktree of its own, and so does a task agent it
             # started: neither waits for whoever works in the project's directory, nor is
             # waited for there. (Known of where it works, not guessed: taken off at work too.)
@@ -796,7 +798,7 @@ class SchedulingMixin:
         on what an earlier one changes: so it goes in front of the first
         that waits for the same session and was filed after it, else to
         the end. Commissions of other sessions stay in the order they came
-        in. One that is to be taken up again (``_resume``), whose work is
+        in. One that is to be taken up again (``_again``), whose work is
         begun, is not one it goes in front of, nor is one that is not known
         to have been filed later: it goes before those only where one filed
         later, which it is to come before, stands before them already.
@@ -810,7 +812,7 @@ class SchedulingMixin:
             for index, item in enumerate(self._queue):
                 if (
                     self._session_of.get(item) == session_id
-                    and item not in self._resume
+                    and item not in self._again
                     and self._filed.get(item, filed) > filed
                 ):
                     at = index
@@ -861,7 +863,7 @@ class SchedulingMixin:
         self,
         commission_id: str,
         *,
-        prompt: str | None = None,
+        begun: bool = False,
         still_wanted: Callable[[], bool] | None = None,
         on_launch_result: Callable[[bool, bool], Awaitable[None]] | None = None,
     ) -> bool:
@@ -871,7 +873,7 @@ class SchedulingMixin:
         try:
             with call_audit.commission_entry():
                 started = await self._start(
-                    commission_id, prompt=prompt, still_wanted=still_wanted, outcome=outcome
+                    commission_id, begun=begun, still_wanted=still_wanted, outcome=outcome
                 )
             if not started:
                 await self._start_next()
@@ -895,12 +897,16 @@ class SchedulingMixin:
         self,
         commission_id: str,
         *,
-        prompt: str | None = None,
+        begun: bool = False,
         still_wanted: Callable[[], bool] | None = None,
         still_ready: Callable[[], bool] | None = None,
         outcome: list[str] | None = None,
     ) -> bool:
         """Open the session of a commission and give it its work. Returns whether it started.
+
+        ``begun`` says that it is taken up again: it goes on from where its
+        transcript ends with what waits to be said to it, and is told what it
+        is only where that is not above (``opens_in``).
 
         The caller has taken the commission's place with ``_take_place``. When
         this returns False the place is given back, at once or, for a session
@@ -938,7 +944,6 @@ class SchedulingMixin:
 
         brief_loaded = False
         loaded_space_fp: dict[str, Any] | None = None
-        extra_carried: list[str] = []
 
         refusal: asyncio.Future[str] | None = None
 
@@ -947,9 +952,12 @@ class SchedulingMixin:
             # A preset without memory is told nothing that was noted before:
             # it works with what it is handed. The user's rules it is told
             # like any other; they are no memory, and it may run commands.
-            brief, loaded_space_fp = await self._space_brief_with_fingerprint(
-                commission, receiving, rules_only=not template.remembers
-            )
+            brief: str | None = ""
+            loaded_space_fp = None
+            if not spec.resume_only:
+                brief, loaded_space_fp = await self._space_brief_with_fingerprint(
+                    commission, receiving, rules_only=not template.remembers
+                )
             if self._closed or self._sessions.get(commission_id) is not session:
                 if outcome is not None and (self._closed or unwanted()):
                     outcome[:] = ["unwanted"]
@@ -972,10 +980,9 @@ class SchedulingMixin:
                     requeued = self._requeue_deferred(
                         commission_id,
                         session.session_id,
-                        prompt=prompt,
+                        begun=begun,
                         still_wanted=still_wanted,
                         still_ready=still_ready,
-                        extra_carried=extra_carried,
                     )
                     if not requeued:
                         await self._ledger.transition(commission_id, "failed", reason=_SHUT_DOWN_REASON)
@@ -983,7 +990,12 @@ class SchedulingMixin:
                 else:
                     self._discard(commission_id)
                 return False
-            if brief is None:
+            if spec.resume_only:
+                # One the user began in another program is told what the user says, and no word of the host's: not the
+                # user's rules for the task agents here either.
+                brief_loaded = False
+                spec = spec.model_copy(update={"space_brief_tokens": 0})
+            elif brief is None:
                 brief_loaded = False
                 loaded_space_fp = None
                 spec = spec.model_copy(update={"workspace_brief_unavailable": True, "space_brief_tokens": 0})
@@ -1017,7 +1029,7 @@ class SchedulingMixin:
                 # taken in before ``start`` returns. Marked ahead of that, or it counts
                 # as the first provider output, and as the end of the commission.
                 session.refused_runtime = driver.name
-                if where.by == "asked":
+                if where.by == "asked" or (where.by == "owner" and account):
                     refusal = session.start_refusal = asyncio.get_running_loop().create_future()
             await runtime.start(spec)
             if driver is not None and not driver.opened(runtime, session.session_id):
@@ -1048,10 +1060,10 @@ class SchedulingMixin:
 
         # Read where the session's template is, below; "" until then.
         now_as = last_as = told_as = ""
-        # The sentence this start was given is the user's from the outset:
-        # a failure while it is set up keeps it too.
-        session.carried = [prompt] if prompt is not None else []
-        carried: list[str] = []
+        # What waits is this start's to say from the outset.
+        for word in self._untold.of(commission_id):
+            word.give_to(session)
+        opening: list[Word] = []
         try:
             held = self._held.get(commission_id)
             if held is not None:
@@ -1086,6 +1098,7 @@ class SchedulingMixin:
                 # and it could not be put back among the queued with its session (``_ask_beside``).
                 # It is the session's it starts in.
                 commission = await self._ledger.update(commission_id, session_id=session.session_id) or commission
+            self._reported_before(commission)
             kept = await self._ledger.get_session(session.session_id)
             if kept is None:
                 raise RuntimeError("the session of the commission is not on record")
@@ -1118,6 +1131,12 @@ class SchedulingMixin:
             # What the session may do and is told of its role. One whose
             # preset cannot be used fails here, with the reason.
             template = await self._template_of(kept)
+            chosen = await self._chosen(commission.id) if commission.parent_id is not None else {}
+            session.asked_in, session.started_by = chosen.get("partner") is True, kept.parent_id or ""
+            if session.asked_in and chosen.get("seat") != "tree":
+                # Asked in to read, where whoever asked works itself: held to that whatever
+                # the user's own template of its preset allows (``partner_work.py``).
+                template = template.that_reads()
             # What this start opens it as is the preset read here, whatever it is changed to
             # while the start is under way: the runtime is told (``head_of``), and puts the head
             # of its requests together anew where the one it kept was made for another. Where
@@ -1218,7 +1237,11 @@ class SchedulingMixin:
             # took its opening message there, which this one never saw.)
             opened_at = await self._ledger.opened_in(commission.id, session.session_id)
             opened = opened_at is not None
-            at_it = opened and await self._ledger.opened_last(session.session_id) == commission.id
+            # (And has it yet: where its runtime began the session anew since, which may have been
+            # for another commission, neither that message is in it nor anything else it was told.)
+            session.begun_anew = kept.begun_anew
+            there = opened and await self._ledger.opened_in(commission.id, session.session_id, yet=True) is not None
+            at_it = there and await self._ledger.opened_last(session.session_id, yet=True) == commission.id
 
             # A preset that withholds tools is held to in a runtime with tools of its own by
             # what its session is told (its role, and that those tools are not used:
@@ -1229,8 +1252,13 @@ class SchedulingMixin:
             # whether the runtime counts the requests of a preset that may make only so
             # many, and takes the model of one that has its own.
             where = await self._destination_of(commission, kept, template, begun_in)
+            outside = kept.kind == SESSION_KIND_OUTSIDE
+            if outside and self.outside_ready is not None:
+                # What was said there meanwhile comes before what is done in it now.
+                await self.outside_ready(kept.id)
             capabilities = self._runtimes.capabilities(where.name)
-            if where.by == "owner":
+            # A partner is asked in for what it is: the model its preset or its starter has is none of its (``partner_work.py``).
+            if where.by == "owner" or session.asked_in or outside:
                 if not choice.agent and not capabilities.per_session_model:
                     # It goes on where it was begun, with the model that runtime has.
                     choice = await self.role_models.agent()
@@ -1239,7 +1267,7 @@ class SchedulingMixin:
                         raise RuntimeError("no model is configured for task agents")
                     # On record as what it is sent to, for whoever reads it.
                     await self._keep_model(kept, choice, True)
-            else:
+            if where.by != "owner" and not outside:
                 unfit = unfit_for(capabilities, template, own_model=not choice.agent)
                 if unfit is not None and where.by != "asked":
                     # Nobody meant that runtime for it, and it belongs in the built-in one.
@@ -1248,7 +1276,7 @@ class SchedulingMixin:
                     # It was looked at when the runtime was named (``runtime_refusal``): its
                     # preset or its model was changed since, or the preset names the runtime
                     # itself. (Of one that is not there, that is the reason: ``choose``.)
-                    raise RuntimeUnavailable(where.name, RUNTIME_REFUSALS[unfit])
+                    raise RuntimeUnavailable(where.name, RUNTIME_REFUSALS[unfit], unfit)
             from nekopower.host.role_models import is_free_key
 
             model = await self._model_of(config)
@@ -1268,6 +1296,7 @@ class SchedulingMixin:
             # Uninstall/replace must see this commission before pre-compaction or gateway setup yields.
             session.runtime, session.runtime_name = runtime, runtime_name
             driver = self._runtimes.driver_for(runtime_name)
+            account = await self._account_for(kept, runtime_name, begun_in)
             if self._on_own_account(runtime_name):
                 # It works on the user's own account there, and not with the model above:
                 # nothing it does goes against the free daily quota.
@@ -1310,12 +1339,13 @@ class SchedulingMixin:
                             context_tokens=refreshed.context_tokens,
                         )
             url = await self._gateway.start() if self._gateway is not None else None
-            # Freeze the opening in delivery order immediately before its grant.
-            # Later messages stay in _notes and are delivered as steering.
-            notes = self._notes.pop(commission.id, [])
-            carried = self._carried.pop(commission.id, [])
-            extra_carried = [*carried, *notes]
-            session.carried = [*carried, *session.carried, *notes]
+            # Freeze what the opening says immediately before its grant, by the ledger: all that waits,
+            # in the order it was said, also what an earlier start or an earlier process did not get to
+            # say. What is said from here on is sent once the session has this.
+            await self._read_untold(commission.id)
+            opening = list(self._untold.of(commission.id))
+            for word in opening:
+                word.give_to(session)
             gateway_spec = None
             if self._gateway is not None:
                 from config.nekopower_settings import FIRST_TURN_DEVICE_TOOLS
@@ -1332,7 +1362,8 @@ class SchedulingMixin:
                     # original dispatch is history. A restart or idle wake
                     # must not put a folded device back in the request.
                     summed_up = opened_at is not None and kept.compacted_at is not None and kept.compacted_at >= opened_at
-                    follow_up = "\n".join(piece for piece in session.carried if not isinstance(piece, (_Handed, _Unsaid, _Found)))
+                    # (Nor does what is said again to a session begun anew: nobody asks for it now.)
+                    follow_up = "\n".join(word.text for word in opening if word.of_the_work and not word.heard)
                     if not summed_up:
                         groups, browser_context = classify_device_intent(
                             commission.dispatch_text + "\n" + follow_up, browser_context=None,
@@ -1363,13 +1394,14 @@ class SchedulingMixin:
                 # as it was. What it was to be told goes with the stop.
                 if outcome is not None:
                     outcome[:] = ["unwanted"]
-                if commission.source == "cron" and commission.status not in ENDED_STATUSES:
+                # (What the user said in the agency has nobody to take it up again once its
+                # request is answered: left queued and out of the queue, its session would be busy for good.)
+                if commission.source in ("cron", "console") and commission.status not in ENDED_STATUSES:
                     await abandon_unwanted_start()
                 elif commission.status == "queued":
                     # A PR repair has a worktree reservation to give back. Other
                     # commissions keep their status so a newer message can take over.
                     await self._restore_unstarted_pr_repair(commission, detach=True)
-                self._notes.pop(commission.id, None)
                 self._discard(commission.id)
                 await self._tree_not_started(commission.id)
                 return False
@@ -1377,10 +1409,9 @@ class SchedulingMixin:
                 requeued = self._requeue_deferred(
                     commission.id,
                     session.session_id,
-                    prompt=prompt,
+                    begun=begun,
                     still_wanted=still_wanted,
                     still_ready=still_ready,
-                    extra_carried=extra_carried,
                 )
                 if not requeued:
                     await self._ledger.transition(commission.id, "failed", reason=_SHUT_DOWN_REASON)
@@ -1436,13 +1467,17 @@ class SchedulingMixin:
             # Only whose it is on record must not be written over: ``note_project`` below.)
             # A blocked or failed commission must be working again before its
             # opening brief can reserve a call against the new run.
+            partners = await self._partners_for(commission, kept, template, opened=opened)
+
             async def spec_for(name: str) -> Any:
                 # A runtime its sessions cannot be handed the gateway in is not handed it,
                 # nor told of it: the built-in one that takes over from such a runtime is.
                 return await self._spec(
                     commission, kept, model, workdir=workdir, session_dir=session_path,
                     gateway=gateway_spec if self._runtimes.capabilities(name).gateway else None,
-                    template=template, head_of=now_as,
+                    template=template, head_of=now_as, account=account if name == runtime_name else "",
+                    partners=tuple(partner.runtime for partner in self._partners_in(partners, name)) if self._by_tool(name) else (),
+                    starts_task_agents=not self._by_tool(name),
                 )
 
             spec = await spec_for(runtime_name)
@@ -1471,6 +1506,7 @@ class SchedulingMixin:
             await self._ledger.update_session(
                 session.session_id,
                 runtime=runtime_name,
+                account=account,
                 # (Where the session works, not the worktree this commission has.)
                 workdir=home,
                 session_dir=session_path,
@@ -1504,7 +1540,7 @@ class SchedulingMixin:
                 # keeps this message, not the other one's, through a summary.
                 # Otherwise it goes on from what the session holds, with
                 # what it is told now.
-                return prompt is None or not opened or begun_in != runtime_name or not at_it
+                return not begun or not there or begun_in != runtime_name or not at_it
 
             # Authorize space_brief and open the runtime session BEFORE preparing
             # space update notices or overflow prefetches so a denied or
@@ -1515,8 +1551,16 @@ class SchedulingMixin:
                 # The runtime was made ready and still opened no session. It
                 # says why in an event, which came or is on its way.
                 if refusal is not None:
-                    # It was asked for by name: nothing else takes its place.
-                    raise RuntimeUnavailable(where.name, await self._said_of_refused_start(where.name, refusal))
+                    refused = await self._said_of_refused_start(where.name, refusal)
+                    code = getattr(refused, "code", None)
+                    if where.by == "asked" or code in ACCOUNT_REFUSALS:
+                        # It was asked for by name, or holds what was said and lacks only the
+                        # account to go on with it: nothing else takes its place.
+                        raise RuntimeUnavailable(where.name, refused, code or "runtime_not_started")
+                    await self._ledger.append_event(
+                        commission.id, "runtime_fallback",
+                        {"wanted": where.name, "runtime": self._runtimes.fallback_name, "reason": str(refused)},
+                    )
                 # The reason is recorded there (``_on_error``). The runtime
                 # does not hold the commission, so the built-in one takes it
                 # here and now, as when it could not be made ready (starting
@@ -1527,9 +1571,12 @@ class SchedulingMixin:
                 session.runtime, session.runtime_name = runtime, runtime_name
                 session.free, session.fallback_free = model_keys
                 await self._ledger.update(commission.id, runtime=runtime_name)
-                await self._ledger.update_session(session.session_id, runtime=runtime_name)
+                account = ""
+                await self._ledger.update_session(session.session_id, runtime=runtime_name, account="")
                 if gateway_spec is not None and spec.gateway is None:
                     spec = await spec_for(runtime_name)
+                elif spec.account:
+                    spec = spec.model_copy(update={"account": ""})
                 if not await open_if_authorized(runtime, spec):
                     return False
             if driver is not None and begun_in == runtime_name and not (
@@ -1541,6 +1588,25 @@ class SchedulingMixin:
                 # a session that holds nothing, with what it is and, when
                 # it follows another up, what came of that one.
                 begun_in = None
+            # (Not of a session the user began in another program: that one is gone on with, or none. What was
+            # removed of it here is the host's own note, and what was said there is there.)
+            if begun_in != runtime_name and kept.runtime and not outside:
+                # On record before anything is said there: nothing it took before is in it, of no commission.
+                session.begun_anew = kept.begun_anew + 1
+                await self._ledger.update_session(session.session_id, begun_anew=session.begun_anew)
+                there = at_it = False
+            if not there and not outside and (opened or begun and begun_in != runtime_name):
+                # Nor is what it was told of the commission since: that is said again with it. (Begun anew just now, also
+                # where that it was opened could not be put on record: what it took is.)
+                # (What is said from here on is sent once the session has this, as before.)
+                again = await self._say_anew(commission.id, session.session_id)
+                if again:
+                    for word in again:
+                        word.give_to(session)
+                    opening = [word for word in self._untold.of(commission.id) if word in opening or word in again]
+            for word in opening:
+                # An answer the user gives only now is to what another session asked, or this one before that.
+                word.asked_elsewhere = word.kind == "answer" and not there and not outside
 
             # With each of them, what the repository it works in keeps for
             # agents: looked for once, where the session works. Not looked
@@ -1642,18 +1708,26 @@ class SchedulingMixin:
                 if commission.continues or excerpt or past or space_updates
                 else onward
             )
-            back_at_it = await worded(cleared=False, back=True) if opened and not at_it else onward
+            back_at_it = await worded(cleared=False, back=True) if there and not at_it else onward
 
-            def first_message(runtime_name: str) -> tuple[list[str], bool]:
+            theirs = await self._outside_of(kept) is not None
+
+            def first_message(runtime_name: str) -> tuple[list[str | Word], bool]:
                 here = begun_in == runtime_name
                 opens = opens_in(runtime_name)
+                if theirs:
+                    # A session the user began in another program: it is told what the user says, and no word of the host's.
+                    words = [commission.user_text or commission.dispatch_text] if opens else []
+                    return [*words, *opening], opens
                 # Which runtime it is decides the wording, as it decides
                 # whether it is said: a commission that follows another up
                 # in a session that began in dsh and is taken by the
                 # built-in runtime finds nothing "above", and is told what
                 # came of the other instead.
-                said = anew if not here else back_at_it if opened else onward
-                parts = [
+                said = anew if not here else back_at_it if there else onward
+                asks_in = self._partners_said(partners, runtime_name)
+                session.partners_told = tuple(item.runtime for item in self._partners_in(partners, runtime_name))
+                return [
                     *preset_notes(
                         told_as, now_as, template,
                         in_dsh=self._runtimes.capabilities(runtime_name).preset_in_message,
@@ -1662,11 +1736,10 @@ class SchedulingMixin:
                         above=here and not session.cleared_before, opens=opens,
                     ),
                     *(took_over if opens else []),
-                    *([said] if opens else []), *carried,
-                    *([prompt] if prompt is not None else []),
-                ]
-                # Keep answer envelopes intact until the runtime is ready to receive them.
-                return [*parts, *notes], opens
+                    *([asks_in] if opens and asks_in else []),
+                    # (An answer from another session is worded once the runtime is ready to receive it.)
+                    *([said] if opens else []), *opening,
+                ], opens
 
             text, opens = first_message(runtime_name)
             self._note_merged_said(commission.id, opens)
@@ -1694,10 +1767,9 @@ class SchedulingMixin:
                         requeued = self._requeue_deferred(
                             commission.id,
                             session.session_id,
-                            prompt=prompt,
+                            begun=begun,
                             still_wanted=still_wanted,
                             still_ready=still_ready,
-                            extra_carried=extra_carried,
                             keep_session_open=True,
                         )
                         if not requeued:
@@ -1720,12 +1792,10 @@ class SchedulingMixin:
                 if outcome is not None:
                     outcome[:] = ["failed"]
                 # What the user added before and while it was being set up
-                # stays for when it is taken up again, as it did when this
-                # failed before anything was started. The session keeps its
+                # waits for when it is taken up again. The session keeps its
                 # place until its own close comes back, as every other close
                 # does: a new session of the same commission started before
                 # that would be released by it.
-                self._keep_unsent(session)
                 # Taken up again after it was at work on it before (its quota
                 # ran out then, say): part of it may be done, and what she is
                 # told, and keeps, must not say it never started.
@@ -1735,21 +1805,20 @@ class SchedulingMixin:
                     said="quota_run" if opened else "quota",
                 )
                 await self._close_session(session)
-                # What was passed on while the failure was being written.
-                self._keep_unsent(session)
+                self._give_back_woken(commission.id)
                 return False
             # The wake requests whose text this first message brings: what
             # was handed to the commission while it had no session open (it
             # rested, or was being started), and, for one that was filed for
             # notes and is told what it is, those notes. (Read before the
             # last look at whether it was stopped: reading waits.)
-            riding = [wake for piece in session.carried for wake in getattr(piece, "wakes", ())]
+            riding = [wake for word in opening for wake in word.wakes]
             if opens and commission.source == "session":
                 riding = [*riding, *await self._ledger.opening_wakes(commission.id)]
-            has_answers = any(isinstance(piece, _Unsaid) for piece in session.carried)
+            has_answers = any(word.kind == "asked" for word in opening)
             for attempt in range(2):
                 run = self._permissions.current_run(commission.id) if has_answers else None
-                async with self._answer_delivery(session, session.carried) as render:
+                async with self._answer_delivery(session, opening) as render:
                     while True:
                         if await stopped_meanwhile():
                             # The stop has closed the session already.
@@ -1782,7 +1851,8 @@ class SchedulingMixin:
                     # notes), or something kept to be said. Not where it is only
                     # what wake requests brought; nor is it for the message that
                     # says once more what the commission is, to a session that was
-                    # at another one since or holds nothing of it: nobody spoke now.
+                    # at another one since or holds nothing of it, nor for what that
+                    # one is told again with it: nobody spoke now.
                     # (A question another session asked, which a copy answers, is
                     # what a model wrote.)
                     if run is not None and not run() and attempt == 0:
@@ -1790,47 +1860,34 @@ class SchedulingMixin:
                         # Close its pending row and borrow as the current run once.
                         continue
                     said_first = opens and not opened and commission.source not in ("session", "ask", "cron")
-                    nobody = not said_first and all(
-                        isinstance(piece, (_Handed, _Unsaid, _Found, _NonHumanNote)) for piece in session.carried
-                    )
-                    next_input = session.sent + 1
+                    nobody = not said_first and not any(word.spoken_now for word in opening)
                     if told_as:
                         # On record as started under this preset once the session took the
                         # message, which tells it of the change (``_note_opened``).
-                        session.started_as, session.started_as_with = now_as, next_input
-                    # Stage brief marks and prefetched keys against the prompt input number
-                    # so they commit only after the runtime accepts the message (and are
-                    # discarded if the runtime refuses it via error(command="prompt")).
-                    if space_fp is not None and brief_loaded and (opens or not reused_snapshot):
-                        self._pending_space_fp[commission.id] = (next_input, space_fp)
-                    if opens and prefetched_keys:
-                        self._pending_prefetched[commission.id] = (next_input, list(prefetched_keys))
-                    if any(isinstance(piece, self._TaintedNote) for piece in session.carried):
-                        self._pending_input_taint.setdefault(commission.id, {})[next_input] = session.session_id
+                        session.started_as = now_as
                     repair = self._pr_repair_starts.get(commission.id)
                     if repair is not None and repair.head_to_record:
                         session.pr_repair = repair
-                        session.pr_repair_input = next_input
+                    said, receipt, holds = render(text)
                     # (Not sent, the start fails and nothing of it is taken: it is told with the next.)
-                    await self._send_text(runtime, session, "prompt", render(text), opening=opens, wakes=riding, human=not nobody)
+                    await self._send(
+                        runtime, session, "prompt", said, words=opening, opening=opens, wakes=riding, human=not nobody,
+                        tells_preset=bool(told_as), repairs=session.pr_repair is not None, receipt=receipt,
+                        tainted=holds or any(word.tainted for word in opening if word.kind != "asked"),
+                        # The brief's marks and the keys looked up ahead go down only once the runtime
+                        # took the message (and not at all where it refuses it).
+                        space_marks=space_fp if brief_loaded and (opens or not reused_snapshot) else None,
+                        prefetched=tuple(prefetched_keys) if opens else (),
+                    )
                     if repair is not None:
                         repair.prompt_sent = True
                     if outcome is not None:
                         outcome[:] = ["prompted"]
                 break
             session.ready = True
-            # What was passed on while the session was being set up. Like the
-            # prompt, it is the user's until the run is seen at work.
-            for note in self._notes.pop(commission.id, []):
-                session.carried.append(note)
-                note_human = not isinstance(note, (_Handed, _Unsaid, _Found, _NonHumanNote, self._TaintedNote))
-                if not await self._send_text(runtime, session, "steer", note, human=note_human):
-                    await self._wake_working(
-                        commission.id,
-                        note,
-                        reason="its idle session was closed; a queued note takes it up again",
-                        human=note_human,
-                    )
+            # What was said while the session was being set up. (Not sent, the start has failed, and all of that
+            # waits for the user to take the commission up again.)
+            await self._say_what_waits(commission.id)
             return True
         except asyncio.CancelledError:
             if outcome is not None and outcome != ["prompted"] and (self._closed or unwanted()):
@@ -1841,7 +1898,7 @@ class SchedulingMixin:
                 raise
             if commission_id in self._deferred_queued and commission_id in self._queue:
                 self._queue.remove(commission_id)
-                self._resume.pop(commission_id, None)
+                self._again.discard(commission_id)
                 self._deferred_queued.discard(commission_id)
             self._discard(commission_id)
             if not self._closed:
@@ -1870,16 +1927,17 @@ class SchedulingMixin:
                 # discarding predicates so a paused commission can never start
                 # without its readiness/wanted gates.
                 self._queue.remove(commission_id)
-                self._resume.pop(commission_id, None)
+                self._again.discard(commission_id)
                 self._deferred_queued.discard(commission_id)
-            # Noted as a start that failed in its session before what it was to bring is put
-            # back to wait (``_keep_unsent``), with nothing awaited in between: a commission
+            # Noted as a start that failed in its session before what wake requests brought it is
+            # put back to wait, with nothing awaited in between: a commission
             # filed for that at once would find no pause to wait out. (Not where its work went
             # through and what came after it was refused: see ``said`` below.)
             noted = self._start_failed(session.session_id, session.stops_seen) if not session.sent else None
-            # Kept before the session is let go: the user's next words may
-            # take the commission up again while the failure is written.
-            self._keep_unsent(session)
+            # Nothing more is said to it, nor is it taken up again for what waits as it goes (``_release``):
+            # its commission is about to fail.
+            session.ready = False
+            self._give_back_woken(commission_id)
             if not self._close_unstarted(session):
                 # Before the place is given back, which has the hold on the
                 # session looked at, and its status written.
@@ -1901,7 +1959,6 @@ class SchedulingMixin:
             # A git worktree this start took as its commission's is let go of (one that was
             # stuck before ends as it was, which nothing else acts on): the user decides on it.
             await self._tree_not_started(commission_id)
-            self._keep_unsent(session)
             return False
 
     async def _said_of_refused_start(self, runtime_name: str, refusal: asyncio.Future[str]) -> str:
@@ -1917,6 +1974,35 @@ class SchedulingMixin:
         reason = "it opened no session"
         self._runtimes.refused(runtime_name, reason)
         return reason
+
+    async def _account_for(self, kept: Session, runtime_name: str, begun_in: str | None) -> str:
+        """Return the account a session works with in a runtime, by its id; "" for a runtime that is given none.
+
+        The one it worked with, or was made for; for any other the one used
+        last there. It does not go over to another by itself: raises
+        ``RuntimeUnavailable`` (``account_gone``) where the one it is to
+        work with was removed.
+        """
+        driver = self._runtimes.driver_for(runtime_name)
+        accounts = accounts_of(driver) if driver is not None else None
+        if accounts is None:
+            return ""
+        # (An account is one of the runtime it was kept with: another has none of that id.)
+        wanted = kept.account if runtime_name == (kept.runtime or kept.wanted_runtime) else ""
+        if not wanted and begun_in == runtime_name:
+            # Begun there before accounts were kept.
+            return "own"
+        try:
+            if not wanted:
+                return await accounts.default(runtime_name)
+            await accounts.account(runtime_name, wanted)
+        except AccountRefused as exc:
+            if exc.code == "no_account":
+                raise RuntimeUnavailable(
+                    runtime_name, "the account it works with was removed", "account_gone", {"account": wanted},
+                ) from exc
+            raise RuntimeUnavailable(runtime_name, "the accounts registered for it cannot be read") from exc
+        return wanted
 
     async def _model_of(self, config: dict[str, Any], *, resolve_fallback: bool = True) -> Any:
         """Return the ``ModelConfig`` a session is opened with, from the model as it is configured.
@@ -1977,7 +2063,8 @@ class SchedulingMixin:
 
     async def _spec(
         self, commission: Commission, kept: Session, model: Any, *, workdir: str, session_dir: str, gateway: Any,
-        idle_compaction: bool = False, template: Any = None, head_of: str = "",
+        idle_compaction: bool = False, template: Any = None, head_of: str = "", account: str = "",
+        partners: tuple[str, ...] = (), starts_task_agents: bool = True,
     ) -> Any:
         """Return what a runtime is given to open a session with, for the commission that is worked on in it.
 
@@ -1989,6 +2076,10 @@ class SchedulingMixin:
         where the system prompt and the tool definitions the runtime kept
         were put together for another, it puts them together anew. Left
         out for a copy, which is opened with what it was copied with.
+
+        ``partners`` are those it asks in with tools of the host's
+        (``partner_work.py``); ``starts_task_agents`` whether its runtime
+        gives it the tool that starts task agents.
 
         ``kept`` is the session as the ledger has it. One that was made
         from another by copying what was said in it is opened without the
@@ -2021,6 +2112,12 @@ class SchedulingMixin:
         if template is None:
             template = await self._template_of(kept)
         withheld.update(template.withheld())
+        theirs = await self._outside_of(kept)
+        if theirs is not None:
+            from nekopower.acp.driver import OFFERED_TOOLS
+
+            # A session of the user's own in another program: it gets none of the host's tools.
+            withheld.update(OFFERED_TOOLS)
         task_board_path: str | None = None
         task_owner: str | None = None
         if commission.parent_id is not None:
@@ -2064,7 +2161,8 @@ class SchedulingMixin:
         if template.max_requests is not None:
             most.append(template.max_requests)
         limits = RuntimeLimits(max_turns=min(most)) if most else RuntimeLimits()
-        roster = await self._roster(commission, kept, template)
+        # (A runtime whose sessions are not given the tool for it is not told what to start with it.)
+        roster = await self._roster(commission, kept, template) if starts_task_agents else ()
         instructions = self._base_instructions(
             commission, with_gateway=gateway is not None, template=template, roster=roster
         )
@@ -2079,9 +2177,12 @@ class SchedulingMixin:
             session_id=kept.id,
             workdir=workdir,
             session_dir=session_dir,
+            account=account,
+            resume_only=theirs.foreign_id if theirs is not None else "",
+            partners=list(partners) if theirs is None else [],
             model=model,
-            instructions=instructions,
-            instructions_encoded=bool(instructions),
+            instructions=instructions if theirs is None else None,
+            instructions_encoded=bool(instructions) and theirs is None,
             idle_compaction=idle_compaction,
             head_of="" if kept.kind == "fork" else head_of,
             top_level=commission.parent_id is None,
@@ -2095,7 +2196,20 @@ class SchedulingMixin:
             task_owner=task_owner,
             space_root=space_root,
             cache_supported=cache_supported,
+            commission_id=commission.id,
         )
+
+    async def _outside_of(self, kept: Session) -> Any:
+        """Return the session of another program this one goes on in (``outside_records.Outside``), or None."""
+        if kept.kind != SESSION_KIND_OUTSIDE:
+            return None
+        from nekopower.host.outside_records import OutsideRecords
+
+        theirs = await OutsideRecords(self._ledger).get(kept.id)
+        if theirs is None:
+            # Never as if it were one of the host's own: that would begin another in its place.
+            raise RuntimeUnavailable(kept.wanted_runtime or "", "nothing is on record of the session it goes on in", "outside_gone")
+        return theirs
 
     async def _leader_has_active_team(self, commission_id: str, leader_board_path: str) -> bool:
         """Return whether any active child task agent (including resumable ``blocked`` children) shares ``leader_board_path``."""
@@ -2271,22 +2385,31 @@ class SchedulingMixin:
         }
 
     @asynccontextmanager
-    async def _answer_delivery(self, session: _Session, parts: list[str]):
-        """Reserve at the receiving commission; render only at the final synchronous handoff."""
-        if not any(isinstance(part, _Unsaid) for part in parts):
-            yield "\n\n".join
+    async def _answer_delivery(self, session: _Session, parts: Sequence["str | Word"]):
+        """Reserve at the receiving commission; render only at the final synchronous handoff.
+
+        Rendered, it is the text, its audit where an answer is in it, and
+        whether that answer brings what was read outside: for the text it is
+        sent with (``Given``). It is made of plain texts and of what is on
+        record as to be said (``Word``); an answer is one of those (``asked``).
+        """
+
+        def answers(texts: Sequence["str | Word"]) -> list[Word]:
+            return [part for part in texts if isinstance(part, Word) and part.kind == "asked"]
+
+        if not answers(parts):
+            yield lambda texts: (said_together(texts), None, False)
             return
 
         unavailable = "the session answer could not be authorized for delivery"
 
-        def withheld(texts: list[str], notice: str = DENIED_BY_SETTINGS) -> str:
-            return "\n\n".join(notice if isinstance(part, _Unsaid) else part for part in texts)
+        def withheld(texts: Sequence["str | Word"], notice: str = DENIED_BY_SETTINGS) -> tuple[str, None, bool]:
+            left_out = answers(texts)
+            return said_together(notice if any(part is each for each in left_out) else part for part in texts), None, False
 
         owner = session.commission_id
         live = self._permissions.current_run(owner)
-        has_dialogue_answer = any(
-            isinstance(part, _Unsaid) and getattr(part, "from_dialogue", False) for part in parts
-        )
+        has_dialogue_answer = any(part.from_dialogue for part in answers(parts))
         owner_comm_db: Any = None
         owner_space_tainted = False
         # The persisted taint is read once, AFTER the permission check below (it may wait on an approval
@@ -2312,7 +2435,7 @@ class SchedulingMixin:
                 if record is not None:
                     record.status, record.reason = "failed", "delivery_unavailable"
                 logger.warning("could not register answer delivery (%s)", type(exc).__name__)
-                yield lambda texts, **_: withheld(texts, unavailable)
+                yield lambda texts: withheld(texts, unavailable)
                 return
             grant = decision.grant_id
             stack.callback(self._permissions.release_grant, grant)
@@ -2329,13 +2452,12 @@ class SchedulingMixin:
                         "could not re-verify live taint after permission check (%s)", type(exc).__name__
                     )
                     owner_space_tainted = True
-            def render(texts: list[str], *, steer: bool = False) -> str:
+            def render(texts: Sequence["str | Word"]) -> tuple[str, Any, bool]:
                 if not live():
                     return withheld(texts, unavailable)  # The unsubmitted receipt stays cancelled.
-                has_tainted = any(isinstance(part, _Unsaid) and getattr(part, "tainted", False) for part in texts)
-                dialogue_in_texts = any(
-                    isinstance(part, _Unsaid) and getattr(part, "from_dialogue", False) for part in texts
-                )
+                # (Of all it goes with: what a task agent of its handed back is in the same message.)
+                has_tainted = any(part.tainted for part in texts if isinstance(part, Word))
+                dialogue_in_texts = any(part.from_dialogue for part in answers(texts))
                 recipient_tainted = False
                 if dialogue_in_texts:
                     # Re-check live taint synchronously right at final handoff so external
@@ -2344,7 +2466,7 @@ class SchedulingMixin:
                         owner_space_tainted
                         or owner in self._tainted_commissions
                         or session.session_id in self._tainted_sessions
-                        or bool(self._pending_input_taint.get(owner))
+                        or self._tainted_on_its_way(owner)
                         or has_tainted
                     ):
                         recipient_tainted = True
@@ -2356,14 +2478,10 @@ class SchedulingMixin:
                 if (
                     decision.allow and self._permissions.grant_active(grant)
                     and not recipient_tainted
-                    and all(part.recipient == owner for part in texts if isinstance(part, _Unsaid))
+                    and all(part.commission_id == owner for part in answers(texts))
                 ):
                     record.status = "running"  # The runtime's taken or refusal event settles the row.
-                    input_num = session.sent + 1
-                    session.answer_receipts[input_num] = (record, texts[0] if steer else None)
-                    if has_tainted:
-                        self._pending_input_taint.setdefault(owner, {})[input_num] = session.session_id
-                    return "\n\n".join(texts)
+                    return said_together(texts), record, has_tainted
                 record.status = "denied"
                 if recipient_tainted:
                     record.reason = "tainted_before_delivery"
@@ -2375,119 +2493,138 @@ class SchedulingMixin:
             # the audit parent of everything the recipient does afterwards.
             yield render
 
-    async def _send_text(
+    async def _send_word(self, session: _Session, word: Word, *, command: str = "steer") -> bool:
+        """Send a session one thing that is to be said to it; False where that changed meanwhile and it waits yet.
+
+        Nothing is awaited between whoever looked whether it can be said
+        there and its being sent; but for the answer of another session,
+        whose handing over is authorized first, and looked at again then.
+        """
+        runtime, refused = self._runtime_of(session), word.back
+        word.give_to(session)
+        if word.kind != "asked":
+            await self._send(
+                runtime, session, command, said_together([word]), words=(word,), wakes=word.wakes, human=word.spoken_now,
+                tainted=word.tainted,
+            )
+            if word.kind == "redirect" and refused:
+                # Refused as that, it is said as more of its work: what the pages show it was told, which its
+                # being refused took from there.
+                try:
+                    await self._ledger.append_event(session.commission_id, "told", {"text": word.text})
+                except Exception:  # noqa: BLE001 - it is for the pages; it is said all the same
+                    logger.warning("noting that a refused redirect was said again failed", exc_info=True)
+            return True
+        sent, live = False, self._permissions.current_run(session.commission_id)
+        try:
+            async with self._answer_delivery(session, [word]) as render:
+                if (
+                    live() and self._sessions.get(session.commission_id) is session and not self._comes_along(session.commission_id)
+                    and (session.stands is None or session.stands.status not in ENDED_STATUSES) and self._untold.holds(word)
+                ):
+                    said, receipt, holds = render([word])
+                    sent = True
+                    await self._send(runtime, session, command, said, words=(word,), human=False, receipt=receipt, tainted=holds)
+        finally:
+            if not sent and word.given_to is session:
+                word.given_to = None
+        return sent
+
+    async def _send(
         self,
         runtime: Any,
         session: _Session,
         command: str,
         text: str,
         *,
+        words: Iterable[Word] = (),
+        human: bool,
         opening: bool = False,
-        wakes: Iterable[int] | None = None,
-        human: bool | None = None,
-    ) -> bool:
-        """Send and count the text; return False when an answer needs routing to the current run.
+        wakes: Iterable[int] = (),
+        **goes_with: Any,
+    ) -> None:
+        """Send a session a text, and count it.
 
         Counted before it is sent: the end of a run that has not taken it may
         be handled while the command is on its way. ``opening`` says that
         the text opens the commission (a ``prompt``): the runtime keeps it
         word for word when it sums the conversation up.
 
-        ``wakes`` are the wake requests whose text this brings (those of
-        the text itself when it is a ``_Handed``): they are on their way
-        from here until the runtime says that this text, by its number,
-        is in the session's conversation (``_on_taken``). A session that
-        closes before that has them put back.
+        ``words`` is what it says of what was to be said to the commission:
+        with the session from here on, until that is known to have it or to
+        have turned it away (``what_became_of``). A text without any is told
+        by nothing else should it not get through.
 
-        ``human`` says whether a person wrote the text; left out, a text
-        that brings wake requests is taken for one nobody wrote (a note
-        from another session, a time that has come), and so is a
-        ``_Unsaid`` (the answer of a copy of another session); every
-        other for the user's. The runtime is told only where it is not: a note
-        carries nobody's permissions, and the run it starts is not one
-        the user spoke in.
+        ``wakes`` are the wake requests whose text this brings: they are on
+        their way from here until the runtime says that this text, by its
+        number, is in the session's conversation (``_on_taken``). A session
+        that closes before that has them put back.
+
+        ``human`` says whether a person wrote the text. The runtime is told
+        only where nobody did (a note from another session, a time that has
+        come, the answer of a copy of another session): that carries
+        nobody's permissions, and the run it starts is not one the user
+        spoke in.
+
+        ``goes_with`` is what else goes with it until the session took it
+        (the fields of ``Given``).
         """
-        if human is None:
-            human = not isinstance(text, (_Handed, _Unsaid, _Found, _NonHumanNote))
-        if isinstance(text, _Unsaid):
-            live = self._permissions.current_run(session.commission_id)
-            async with self._answer_delivery(session, [text]) as render:
-                if (
-                    live() and self._sessions.get(session.commission_id) is session and not session.closing
-                    and (session.stands is None or session.stands.status not in ENDED_STATUSES)
-                ):
-                    return await self._send_text(runtime, session, command, render([text], steer=command == "steer"), opening=opening, wakes=wakes, human=False)
-            return False
-        said = {} if human else {"human": False}
-        riding = list(wakes if wakes is not None else getattr(text, "wakes", ()))
-        session.sent += 1
-        number = session.sent
+        words, wakes = tuple(words), list(wakes)
+        for word in words:
+            word.give_to(session)
+            word.sent(session)
+        # (What wake requests brought is known by them from here on.)
+        woken = [word for word in words if word.wakes]
+        self._untold.drop(woken)
         session.serial += 1
-        serial = session.serial
-        session.numbered[serial] = number
-        if riding:
-            session.handed[number] = riding
-        if isinstance(text, self._TaintedNote):
-            self._pending_input_taint.setdefault(session.commission_id, {})[number] = session.session_id
+        given = Given(session.serial, words=tuple(word for word in words if not word.wakes), wakes=wakes, **goes_with)
+        session.given.append(given)
         session.idle = False
         # A steer to an idle session starts a new run. An answer arriving
-        # meanwhile must then wait for that run to end (``held_answer``)
+        # meanwhile must then wait for that run to end (``run_ended``)
         # rather than be sent as a prompt the busy session refuses.
         woke = command == "steer" and session.run_ended
         if woke:
             session.run_ended = False
+        said = {} if human else {"human": False}
         try:
             if opening:
                 session.opening_sent = True
-                await runtime.prompt(session.session_id, text, opening=True, serial=serial, **said)
+                await runtime.prompt(session.session_id, text, opening=True, serial=given.serial, **said)
             else:
-                await getattr(runtime, command)(session.session_id, text, serial=serial, **said)
+                await getattr(runtime, command)(session.session_id, text, serial=given.serial, **said)
         except BaseException:
             # By its own number: another text may have been sent meanwhile.
-            failed_num = session.numbered.get(serial)
-            failed = session.answer_receipts.pop(failed_num, None)
-            if failed_num is not None:
-                self._withdraw_pending_space(session.commission_id, failed_num)
-            _withdraw(session, serial)
+            turned_away(session, given.serial)
+            for word in given.words:
+                word.sent(session, taken_back=True)
             if opening:
                 session.opening_sent = False
             if woke:
                 session.run_ended = True
-            if failed is not None:
-                await call_audit.finish_call(failed[0], "failed")
+            if given.receipt is not None:
+                await call_audit.finish_call(given.receipt, "failed")
+            if woken and not self._closed:
+                await asyncio.shield(self._put_back(given.wakes))
             raise
-        return True
 
-    def _keep_unsent(self, session: _Session) -> None:
-        """Keep what the user said that a failed start did not get into the session, for the next start.
+    def _give_back_woken(self, commission_id: str) -> None:
+        """Have what wake requests brought a commission wait for whatever its session is at next: this one is over, or about to be.
 
-        What this start was to send, then what was passed on since, in the
-        order it came: the next start sends it ahead of what it is given.
-        Called once the failure is written, so what came meanwhile is kept too.
-        A session closed by a stop keeps nothing: its commission is over.
-
-        What wake requests brought is not kept: the commission is over,
-        or is about to be, and they are pending again for whatever their
-        session is at next (``_return_untaken``). Kept here as well, the
-        same text would be said a second time when this commission is
-        taken up again, and its being taken would count for a request
-        that is another commission's by then.
+        They are pending again (``_return_untaken``). Kept for this one as
+        well, the same text would be said a second time when it is taken up
+        again, and its being taken would count for a request that is another
+        commission's by then.
         """
-        commission_id = session.commission_id
-        if session.closing and not session.keep_notes:
-            session.carried = []
-            return
-        session.keep_notes = True
-        unsent = [*session.carried, *self._notes.pop(commission_id, [])]
-        session.carried = []
-        kept = [text for text in unsent if not isinstance(text, _Handed)]
-        if len(kept) != len(unsent) and not self._closed:
-            # Looked up in the ledger, and not put back from what the text
-            # names: one that was put back already (the session refused it)
-            # may be on its way to another commission by now.
-            self._spawn(self._return_untaken(commission_id, self._ledger.fired_mark()))
-        if kept:
-            self._carried[commission_id] = [*self._carried.get(commission_id, []), *kept]
+        woken = [word for word in self._untold.of(commission_id) if word.wakes]
+        if woken:
+            self._untold.drop(woken)
+            if not self._closed:
+                # Looked up in the ledger, and not put back from what the text
+                # names: one that was put back already (the session refused it)
+                # may be on its way to another commission by now.
+                self._spawn(self._return_untaken(commission_id, self._ledger.fired_mark()))
+
 
     def _cancel_control_calls(self, commission_id: str) -> None:
         session = self._sessions.get(commission_id)
@@ -2510,9 +2647,10 @@ class SchedulingMixin:
             self._settle_call_soon(record, "failed" if event["is_error"] else "completed")
 
     def _close_answer_receipts(self, session: _Session) -> None:
-        for record, _ in session.answer_receipts.values():
-            self._settle_call_soon(record, "cancelled")
-        session.answer_receipts.clear()
+        for given in session.given:
+            if given.receipt is not None:
+                self._settle_call_soon(given.receipt, "cancelled")
+                given.receipt = None
 
     def _discard(self, commission_id: str) -> None:
         """Give a commission's place back: its session is not, or no longer, open in a runtime for it.
@@ -2523,12 +2661,18 @@ class SchedulingMixin:
         self._cancel_control_calls(commission_id)
         session = self._sessions.pop(commission_id, None)
         if session is not None:
+            self._nobody_writes_what_waits(session)
             if session.handing_back is not None and session.session_id in self._tainted_sessions:
-                # Preserve commission-level taint so ``_wake_working()`` propagates it to
-                # the source session only if hand-back actually queues findings (not if cancelled).
+                # Preserve commission-level taint: the session it goes back to is known to hold what came from
+                # outside only if the commission actually goes back to it (``_moved_to``).
                 self._tainted_commissions.add(commission_id)
             session.first_output.set()
             self._close_answer_receipts(session)
+            for whether in session.withdrawing.values():
+                # Its runtime says nothing of it any more: not known to be taken back, it is not.
+                if not whether.done():
+                    whether.set_result(False)
+            session.withdrawing.clear()
         # Drop both slot-ephemeral and round-ephemeral tables from the shared lifecycle spec;
         # terminal-only markers (e.g. ``_voice_dispatched``, ``_tainted_commissions``) stay
         # until ``_on_commission_change`` observes ``done`` / ``cancelled``.
@@ -2645,7 +2789,6 @@ class SchedulingMixin:
         if commission.status in ENDED_STATUSES:
             self._side_said.pop(commission.id, None)
             if commission.id not in self._sessions:
-                self._notes.pop(commission.id, None)
                 if not commission.session_id or self._held_by.get(commission.session_id) != commission.id:
                     self._usage_settled(commission)
         if commission.status in ("done", "cancelled"):
@@ -2654,6 +2797,17 @@ class SchedulingMixin:
                 # The checks it did not take up are for nobody now. (One blocked or failed may be
                 # taken up again when the user says more: its checks are kept for that.)
                 desk.forget(commission.id)
+            # Over with what came from outside sent to its session, and no word yet of whether it took
+            # that (some say so only as the turn ends, and report that they are done in the midst of it):
+            # it may be in its conversation, which other work goes on in.
+            if live is not None:
+                self._mark_what_it_has(live, None)
+            # Nobody is told any more of it: the ledger has it so with the status it wrote.
+            left = [word for word in self._untold.waiting(commission.id, live) if not word.wakes]
+            if left and commission.status == "done":
+                # Its session turned it away as often as it is sent it (``SENT_AT_MOST``).
+                logger.warning("commission %s is done; %d thing(s) said to it did not get through", commission.id, len(left))
+            self._untold.forget(commission.id)
             cleanup_commission_state(self, commission.id, CleanupScope.COMMISSION_TERMINAL)
             self._prune_terminal_session_of(commission.id, commission.session_id)
         if (
@@ -2698,18 +2852,17 @@ class SchedulingMixin:
         # however it went (a runtime whose process is gone says so with an
         # error, and no ``closed`` follows): nothing is left on record as
         # handed to a session that is not there.
-        back = [wake for wakes in session.handed.values() for wake in wakes] if session is not None else []
+        back = wakes_taken_back(session) if session is not None else []
         if session is not None:
             if session.pr_repair is not None:
                 await self._record_pr_repair_delivery(session.pr_repair)
-            session.handed = {}
             # What copies finished that it was told of and did not take: told
             # with the next commission opened in it, or steered in again.
-            for told in [*session.copies_told.values(), session.copies_dropped]:
-                self._copies_on_the_way.difference_update(told)
-            session.copies_told, session.copies_dropped = {}, []
-            handed_back = [pair for pairs in session.handed_told.values() for pair in pairs] + session.handed_dropped
-            session.handed_told, session.handed_dropped = {}, []
+            handed_back = []
+            for given in session.given:
+                self._copies_on_the_way.difference_update(given.copies)
+                handed_back += given.handed_back
+                given.copies, given.handed_back = [], []
             if handed_back and session.session_id:
                 # Told again, should they still wait for it then (``_tell_of_copies``).
                 self._handed_back_news[session.session_id] = [
@@ -2725,7 +2878,15 @@ class SchedulingMixin:
             if session is not None:
                 session.first_output.set()
                 self._close_answer_receipts(session)
+            for word in self._untold.of(commission_id):
+                # What is still to be said outlasts the session, and does not keep it, with all it was sent.
+                if word.given_to is session:
+                    word.given_to = None
+                if word.sent_to is session:
+                    word.sent_to = None
             self._sessions.pop(commission_id, None)
+            if session is not None:
+                self._nobody_writes_what_waits(session)
             cleanup_commission_state(self, commission_id, CleanupScope.SLOT_EPHEMERAL)
             if (
                 session is not None
@@ -2740,11 +2901,12 @@ class SchedulingMixin:
                 self._gateway.revoke(commission_id)
         else:
             self._discard(commission_id)
-            if session is None or not session.keep_notes:
-                dropped = self._notes.pop(commission_id, [])
-                back.extend(wake for text in dropped for wake in getattr(text, "wakes", ()))
         if back and not self._closed:
             await self._put_back(back)
+        if session is None or session.ready:
+            # What was said to it and the session did not take, or was said as it closed: takes a commission
+            # that is at work up again, and one that waits for the answer to its question where that is among it.
+            self._say_soon(commission_id)
         if self._queue and not self._closed:
             self._spawn(self._start_next())
 
@@ -2752,6 +2914,13 @@ class SchedulingMixin:
         """Give free places to queued commissions, in the order they were queued."""
         # Those found, on a second look, to have to wait for another that changes files in their project.
         waits: set[str] = set()
+
+        def held(commission_id: str) -> bool:
+            # The user is taking something back, this moment, from one of its session (itself, or another), which may leave that
+            # one nothing to go on with. Whether it keeps its turn is known after that (this is looked at again then), and
+            # nothing of its session goes ahead of it meanwhile.
+            return self._session_of.get(commission_id) in {self._session_of.get(item) for item in self._taking_back.values() if item}
+
         # How many places there are now, temporary raises counted in.
         await self._read_limit(give_out=False)
         # A session a commission waits for while the user is asked about it may have come free:
@@ -2770,7 +2939,7 @@ class SchedulingMixin:
                 (
                     item
                     for item in self._queue
-                    if item not in self._sessions and item not in waits and self._session_free_for(item)
+                    if item not in self._sessions and item not in waits and not held(item) and self._session_free_for(item)
                 ),
                 None,
             )
@@ -2785,7 +2954,7 @@ class SchedulingMixin:
             if self._closed or len(self._sessions) >= self.limit:
                 # The last place went to another while that was read: it stays queued, for the next one that comes free.
                 return
-            if commission_id not in self._queue or commission_id in self._sessions:
+            if commission_id not in self._queue or commission_id in self._sessions or held(commission_id):
                 # Taken, or gone, while that was read.
                 continue
             if not self._session_free_for(commission_id):
@@ -2833,7 +3002,7 @@ class SchedulingMixin:
                 self._queued_wanted.pop(commission_id, None)
                 self._queued_ready.pop(commission_id, None)
                 self._deferred_queued.discard(commission_id)
-                self._resume.pop(commission_id, None)
+                self._again.discard(commission_id)
                 self._discard(commission_id)
                 continue
             if not self._ready_in_queue(commission_id, report=True):
@@ -2846,11 +3015,13 @@ class SchedulingMixin:
             self._queued_wanted.pop(commission_id, None)
             queued_ready = self._queued_ready.pop(commission_id, None)
             self._deferred_queued.discard(commission_id)
+            begun = commission_id in self._again
+            self._again.discard(commission_id)
             if self._take_place(commission_id):
                 with call_audit.commission_entry():
                     await self._start(
                         commission_id,
-                        prompt=self._resume.pop(commission_id, None),
+                        begun=begun,
                         still_wanted=queued_wanted,
                         still_ready=queued_ready,
                     )
@@ -2858,7 +3029,6 @@ class SchedulingMixin:
                 # Its session is not known, which every way into the queue
                 # sees to: it must not stay queued for nobody.
                 logger.error("queued commission %s has no session to start in", commission_id)
-                self._resume.pop(commission_id, None)
                 await self._fail(
                     commission_id, "the task agent could not be started: its session is not known", said="start"
                 )

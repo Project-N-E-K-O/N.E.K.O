@@ -496,6 +496,7 @@
 .compact-sticker-inline-err {
   color: var(--nk-danger);
   font-size: 11px;
+  overflow-wrap: anywhere;
 }
 
 @media (prefers-reduced-motion: reduce) {

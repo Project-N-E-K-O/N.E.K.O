@@ -427,6 +427,7 @@ export default {
     installed: '설치됨',
     usingBuiltin: '내장 버전 사용 중',
     autoUpgradeBlocked: '자동 업그레이드 불가',
+    missingInstalledVersion: '설치 기록에 버전이 없어 자동 업데이트할 수 없습니다. 다시 설치하려면 중요한 데이터를 먼저 백업하고 ‘설치됨’에서 플러그인 상세 정보를 열어 제거한 다음 플러그인 마켓에서 다시 설치하세요.',
     installing: '설치 중...',
     installSuccess: '설치 작업 생성: {name}',
     installFailed: '설치 실패',
@@ -557,7 +558,10 @@ export default {
     unsafeProfilePath: '기록된 패키지 Profile 경로가 안전하지 않습니다.',
     packageIdentityMismatch: '패키지 ID가 대상 플러그인과 일치하지 않습니다.',
     confirmationChanged: '확인 후 플러그인 또는 패키지가 변경되었습니다. 새 계획을 확인하세요.',
-    confirmationRequired: '설치 전에 현재 업그레이드 계획을 확인하세요.'
+    confirmationRequired: '설치 전에 현재 업그레이드 계획을 확인하세요.',
+    handoff: {
+      queued: '현재 작업이 끝나면 다음 플러그인 요청을 확인할 수 있습니다.',
+    }
   },
   pluginUpdates: {
     button: '업데이트 확인',
@@ -569,7 +573,7 @@ export default {
     close: '닫기',
     dragHint: '드래그하여 이동',
     allUpToDate: '모든 플러그인이 최신 상태입니다',
-    checkIncomplete: '일부 플러그인의 최신 버전을 확인하지 못했습니다. 자세한 내용은 서버 로그를 확인하세요.',
+    checkIncomplete: '일부 플러그인의 업데이트를 확인할 수 없습니다. 설치 기록이나 서버 로그를 확인하세요.',
     update: '업데이트',
     updating: '업데이트 중…',
     updateAll: '모두 업데이트',

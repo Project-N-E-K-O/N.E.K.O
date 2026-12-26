@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -123,7 +124,7 @@ async def _has_type(host: Any, commission_id: str, kind: str) -> bool:
 def _news_sent(host: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Note every text the host sends that tells a session what copies of it did, as it is sent."""
     manager = host.task_agents
-    send = manager._send_text
+    send = manager._send
     head = brain_texts.TASK_AGENT_FORKED_WORK.split("{items}")[0]
     sent: list[str] = []
 
@@ -132,7 +133,7 @@ def _news_sent(host: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
             sent.append(str(text))
         return await send(runtime, session, command, text, **kwargs)
 
-    monkeypatch.setattr(manager, "_send_text", noting)
+    monkeypatch.setattr(manager, "_send", noting)
     return sent
 
 
@@ -496,6 +497,38 @@ async def test_a_commission_whose_session_comes_free_while_it_is_copied_goes_on_
     )
 
 
+async def test_what_is_kept_whole_of_a_commission_comes_back_with_it_from_the_copy(hosts, tmp_path):
+    release, wait = _gate()
+    pattern = "chart" * 1200
+    scripts = {
+        EXPORT: ScriptedLLM([[wait, *_report("export added")]]),
+        RENAME: ScriptedLLM(
+            [
+                [call("grep", {"pattern": pattern}, "call-1"), finish("tool_calls")],
+                [call("write", {"file_path": "chart.py", "content": "in the copy"}, "call-2"), finish("tool_calls")],
+                [say("I was about to give it the new title."), finish()],
+                _report("renamed", "call-3"),
+            ]
+        ),
+    }
+    host = _host(hosts, tmp_path, scripts)
+    first = await _export_at_work(host, scripts)
+    second = await _dispatch(host, RENAME)
+    await wait_until(lambda: _handed_back(host, second.id), what="the hand-back")
+    events = await host.ledger.events(second.id)
+    copy_id = next(event.payload["session_id"] for event in events if event.type == "carried_on_in_copy")
+    seq = next(event.seq for event in events if event.type == "tool_start")
+    # Written while it was in the copy; read with the session it is in, and cleaned with that one alone.
+    whole = await host.journal.content(first.session_id, second.id, seq, "args", 0)
+    assert whole is not None and pattern in whole["text"]
+    copy = await host.ledger.get_session(copy_id)
+    assert not list((Path(host.task_agents.session_dir_of(copy)) / "journal").iterdir())
+    assert await host.space_keeper.clear_session(copy_id)
+    assert await host.journal.content(first.session_id, second.id, seq, "args", 0) == whole
+    release.set()
+    await wait_status(host, second.id, "done")
+
+
 def _copies_made(host: Any, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """Note every copy the host makes of a session from here on."""
     manager = host.task_agents
@@ -616,7 +649,8 @@ async def test_what_the_user_answered_in_the_copy_goes_back_with_it(hosts, tmp_p
     release.set()
     await wait_status(host, second.id, "done")
     said = _said(scripts[RENAME].requests[3])[-1]
-    assert said.endswith("\n\nMonthly totals")
+    # (The session itself was not there as that was asked.)
+    assert said.endswith("\n\nYou asked: Which title?\nThe user answered: Monthly totals")
 
 
 async def test_a_copy_whose_close_cannot_be_asked_for_is_closed_by_the_host_without_more_requests(hosts, tmp_path, monkeypatch):
@@ -1045,7 +1079,9 @@ async def test_what_the_user_answered_to_the_question_tool_of_a_copy_goes_back_w
     await wait_until(lambda: _handed_back(host, second.id), what="the hand-back")
     release.set()
     await wait_status(host, second.id, "done")
-    assert _said(scripts[RENAME].requests[3])[-1].endswith("\n\nMonthly totals")
+    assert _said(scripts[RENAME].requests[3])[-1].endswith(
+        "\n\nYou asked: [title] Which title? (options: A; B)\nThe user answered: Monthly totals"
+    )
 
 
 async def test_a_copy_no_runtime_holds_any_more_is_handed_back_at_once(hosts, tmp_path, monkeypatch):
@@ -1463,6 +1499,112 @@ async def test_a_commission_stuck_in_its_copy_is_told_of_and_taken_up_in_the_ses
     head = brain_texts.TASK_AGENT_TAKEN_UP_FROM_COPY.split("{nonce}")[0].format(status=report, session=copy_id[:8])
     assert head in said and "\n    tables.py is not there\n" in said
     assert "look under data/" in said
+
+
+@pytest.mark.parametrize("late", [False, True])
+async def test_what_a_copy_that_failed_did_not_take_is_told_as_often_as_it_was_said(hosts, tmp_path, monkeypatch, late):
+    """The ledger tells what was said to it there, and what it did not take is kept as well: told once for each time."""
+    release, wait = _gate()
+    copy_release, copy_wait = _gate()
+    gone = RuntimeError("the model went away")
+    scripts = {
+        EXPORT: ScriptedLLM([[wait, *_report("export added")]]),
+        RENAME: ScriptedLLM([[copy_wait, gone], *([[gone]] * 8)]),
+    }
+    host = _host(hosts, tmp_path, scripts)
+    agents = host.task_agents
+    await _export_at_work(host, scripts)
+    second = await _dispatch(host, RENAME)
+    await wait_until(lambda: scripts[RENAME].requests, what="the copy at work")
+    assert (await host.ledger.get_session((await host.ledger.get(second.id)).session_id)).kind == "fork"
+    said = ["send Ann the invoice", "send Ann the invoice", "drafts listed"]
+    fail, end_others, back = agents._fail, agents._end_what_it_started, asyncio.Event()
+
+    async def say(commission_id: str) -> None:
+        for text in said[:2]:
+            assert await agents.tell(commission_id, text)
+        # What a task agent it started came to: the ledger has no word of it among what was said.
+        await agents._tell_parent(
+            SimpleNamespace(parent_id=commission_id, name="agent-9", id="child", source="task_agent"), "completed", said[2],
+        )
+
+    async def on_its_way(*_args: Any, **_more: Any) -> None:
+        """What is said as the failure is being written does not get to the session any more."""
+
+    async def said_meanwhile(commission_id: str, reason: str, **how: Any) -> Any:
+        if commission_id == second.id and late:
+            runtime = agents.runtime_instance(agents._sessions[commission_id].runtime_name)
+            with monkeypatch.context() as patched:
+                patched.setattr(runtime, "steer", on_its_way)
+                await say(commission_id)
+        return await fail(commission_id, reason, **how)
+
+    async def once_it_is_back(commission_id: str) -> None:
+        # Its old session keeps what it did not take only after the commission went back.
+        if commission_id == second.id and late:
+            await asyncio.wait_for(back.wait(), 20)
+        await end_others(commission_id)
+
+    monkeypatch.setattr(agents, "_fail", said_meanwhile)
+    monkeypatch.setattr(agents, "_end_what_it_started", once_it_is_back)
+    if not late:
+        await say(second.id)
+    copy_release.set()
+    await wait_status(host, second.id, "failed")
+    scripts[RENAME].turns[:] = [_report("renamed")]
+    asked = len(scripts[RENAME].requests)
+    going_on = asyncio.ensure_future(agents.tell(second.id, "go on"))
+    await wait_until(lambda: _went_back(host, second.id), what="it going back")
+    back.set()
+    release.set()
+    assert await going_on
+    await wait_status(host, second.id, "done")
+
+    whole = "\n".join(_said(scripts[RENAME].requests[asked]))
+    assert [whole.count(text) for text in ("send Ann the invoice", "drafts listed", "go on")] == [2, 1, 1], whole
+
+
+async def test_what_is_said_again_as_it_goes_back_is_told_again_though_that_start_fails(hosts, tmp_path, monkeypatch):
+    """The same words said in the copy and once more as it is taken up: the ledger tells of the first time alone."""
+    release, wait = _gate()
+    copy_release, copy_wait = _gate()
+    gone = RuntimeError("the model went away")
+    scripts = {
+        EXPORT: ScriptedLLM([[wait, *_report("export added")]]),
+        RENAME: ScriptedLLM([[copy_wait, gone], *([[gone]] * 8)]),
+    }
+    host = _host(hosts, tmp_path, scripts)
+    agents = host.task_agents
+    first = await _export_at_work(host, scripts)
+    second = await _dispatch(host, RENAME)
+    await wait_until(lambda: scripts[RENAME].requests, what="the copy at work")
+    assert await agents.tell(second.id, "send another invoice")
+    copy_release.set()
+    await wait_status(host, second.id, "failed")
+    release.set()
+    await wait_status(host, first.id, "done")
+    await wait_until(lambda: agents.running == [], what="both sessions being released")
+    scripts[RENAME].turns[:] = [_report("renamed")]
+    asked = len(scripts[RENAME].requests)
+
+    async def cannot(*_args: Any, **_more: Any) -> None:
+        raise RuntimeError("the runtime went away")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(agents._runtimes.builtin(), "prompt", cannot)
+        await agents.tell(second.id, "send another invoice")
+        await wait_status(host, second.id, "failed")
+        await wait_until(lambda: agents.running == [], what="the session being released")
+    assert await _went_back(host, second.id) and len(scripts[RENAME].requests) == asked
+
+    assert await agents.tell(second.id, "go on")
+    await wait_status(host, second.id, "done")
+    whole = "\n".join(_said(scripts[RENAME].requests[asked]))
+    assert [whole.count(text) for text in ("send another invoice", "go on")] == [2, 1], whole
+
+
+async def _went_back(host: Any, commission_id: str) -> bool:
+    return any(event.type == "back_from_copy" for event in await host.ledger.events(commission_id))
 
 
 async def test_a_commission_handed_back_to_a_session_with_nothing_to_do_is_not_told_of_itself(hosts, tmp_path):
@@ -2013,15 +2155,12 @@ async def test_what_copies_did_is_kept_where_the_ledger_cannot_be_read_and_told_
 
 
 def test_a_text_withdrawn_lets_what_copies_did_it_told_of_go_and_the_later_ones_move_up():
-    from nekopower.host.task_agents import _Session, _withdraw
+    from nekopower.host.task_agents import _Session
+    from nekopower.host.task_agents.untold import Given, turned_away
 
-    session = _Session(commission_id="c")
-    session.sent = 3
-    session.numbered = {10: 1, 11: 2, 12: 3}
-    session.copies_told = {2: ["a"], 3: ["b"]}
-    _withdraw(session, 11)
-    assert session.copies_dropped == ["a"]
-    assert session.copies_told == {2: ["b"]}
+    session = _Session(commission_id="c", given=[Given(10), Given(11, copies=["a"]), Given(12, copies=["b"])])
+    assert turned_away(session, 11).copies == ["a"]
+    assert [given.copies for given in session.given] == [[], ["b"]]
 
 
 async def test_what_the_user_answered_in_the_copy_goes_with_one_stuck_there_to_the_session_itself(hosts, tmp_path):
@@ -2049,8 +2188,8 @@ async def test_what_the_user_answered_in_the_copy_goes_with_one_stuck_there_to_t
     assert done.session_id == first.session_id
     said = "\n".join(_said(scripts[FILES].requests[2]))
     head = brain_texts.TASK_AGENT_TAKEN_UP_FROM_COPY.split("{session}")[0]
-    # With what takes it up: what came of it there, then what the user answered there.
-    assert said.index("look under data/") < said.index(head) < said.index("only the tax columns")
+    # What came of it there, what the user answered there, and then what takes it up.
+    assert said.index(head) < said.index("only the tax columns") < said.index("look under data/")
 
 
 @pytest.mark.parametrize("when", ["judged", "copied", "recorded", "recorded_unnoted"])
@@ -2134,7 +2273,7 @@ async def test_what_copies_did_is_told_again_where_steering_it_in_fails(hosts, t
     }
     host = _host(hosts, tmp_path, scripts)
     manager = host.task_agents
-    send = manager._send_text
+    send = manager._send
     failed: list[bool] = []
 
     async def failing_once(runtime: Any, session: Any, command: str, text: str, **kwargs: Any) -> Any:
@@ -2143,7 +2282,7 @@ async def test_what_copies_did_is_told_again_where_steering_it_in_fails(hosts, t
             raise RuntimeError("the runtime is gone")
         return await send(runtime, session, command, text, **kwargs)
 
-    monkeypatch.setattr(manager, "_send_text", failing_once)
+    monkeypatch.setattr(manager, "_send", failing_once)
     first = await _export_at_work(host, scripts)
     done = await wait_status(host, (await _dispatch(host, FILES)).id, "done")
     await wait_until(lambda: failed, what="the failed steer")
@@ -2170,30 +2309,27 @@ async def test_whether_it_is_a_side_question_is_not_asked_of_one_that_would_not_
 
 
 def test_a_text_withdrawn_lets_what_was_handed_back_it_told_of_go_too():
-    from nekopower.host.task_agents import _Session, _withdraw
+    from nekopower.host.task_agents import _Session
+    from nekopower.host.task_agents.untold import Given, turned_away
 
-    session = _Session(commission_id="c")
-    session.sent = 2
-    session.numbered = {10: 1, 11: 2}
-    session.handed_told = {1: [("h", "copy-1")], 2: [("k", "copy-2")]}
-    _withdraw(session, 10)
-    assert session.handed_dropped == [("h", "copy-1")]
-    assert session.handed_told == {1: [("k", "copy-2")]}
+    session = _Session(commission_id="c", given=[Given(10, handed_back=[("h", "copy-1")]), Given(11, handed_back=[("k", "copy-2")])])
+    assert turned_away(session, 10).handed_back == [("h", "copy-1")]
+    assert [given.handed_back for given in session.given] == [[("k", "copy-2")]]
 
 
 async def test_what_was_handed_back_told_of_in_a_text_the_session_did_not_take_is_told_again(hosts, tmp_path):
     from nekopower.host.task_agents import _Session
+    from nekopower.host.task_agents.untold import Given
 
     host = _host(hosts, tmp_path, {})
     manager = host.task_agents
     session = _Session(commission_id="c", session_id="main")
-    session.copies_dropped = ["done-1"]
-    session.handed_dropped = [("handed-1", "copy-1")]
+    given = Given(1, copies=["done-1"], handed_back=[("handed-1", "copy-1")])
     manager._copies_on_the_way.add("done-1")
-    manager._copies_dropped(session)
+    manager._copies_dropped(session, given)
     assert manager._handed_back_news["main"] == [("handed-1", "copy-1")]
     assert "done-1" not in manager._copies_on_the_way
-    assert session.copies_dropped == [] and session.handed_dropped == []
+    assert given.copies == [] and given.handed_back == []
 
 
 async def test_what_was_said_to_a_taking_up_that_was_called_off_is_not_told_as_said_in_the_copy(hosts, tmp_path):

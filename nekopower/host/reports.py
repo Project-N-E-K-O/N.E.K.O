@@ -37,6 +37,7 @@ is not written at all when the change is refused.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from nekopower.host.ledger import Commission, Ledger, Transition
@@ -159,6 +160,9 @@ def _wording(question: dict[str, Any]) -> str:
     if category == "open_session" and detail.get("members"):
         # A team of several: said as that.
         return "open_session_team"
+    if category == "open_session" and detail.get("partner"):
+        # An agent of another kind the user registered: said by what it is, not by a role.
+        return "open_partner"
     return category
 
 
@@ -187,7 +191,7 @@ def permission_kind(question: dict[str, Any]) -> str:
     from config.prompts.prompts_nekopower_brain import ROLE_NAMES
 
     preset = str(detail.get("preset") or "")
-    names = {"by": "a task agent", "member": "a member", "into": "another", "role": ROLE_NAMES["en"].get(preset, "task agent")}
+    names = {"by": "a task agent", "member": "a member", "into": "another", "partner": "another kind of agent", "role": ROLE_NAMES["en"].get(preset, "task agent")}
     words = categories[wording].format(detail="", **amounts, **names)
     # No gap, empty brackets or bare colon where it stood.
     words = re.sub(r"\s*\(\s*\)", "", words)
@@ -231,7 +235,7 @@ def _permission_subject_cut(question: dict[str, Any], lang: str, max_tokens: int
     from config.prompts.prompts_nekopower_brain import ROLE_NAMES
 
     preset = str(detail.get("preset") or "")
-    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into")}
+    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into", "partner")}
     names["role"] = _loc(ROLE_NAMES, lang).get(preset, preset)
     action = categories.get(category, categories["other"]).format(detail=specific, **amounts, **names).strip()
     if detail.get("content_to"):
@@ -302,7 +306,7 @@ def page_question(question: dict[str, Any] | None, lang: str = "en") -> dict[str
     )
     amounts = {name: str(detail.get(name) or "") for name in ("used", "more", "count")}
     preset = str(detail.get("preset") or "")
-    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into")}
+    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into", "partner")}
     names["role"] = ROLE_NAMES["en"].get(preset, preset)
     line_en = categories.get(wording, categories["other"]).format(detail=subject_en, **amounts, **names).strip()
     content_to_raw = str(detail.get("content_to") or "")
@@ -528,9 +532,11 @@ class Reporter:
     def __init__(self, ledger: Ledger, sender: OutboxSender | None = None) -> None:
         self._ledger = ledger
         self._sender = sender
+        # Whether a page on the screen shows a session just now (``journal.stream.Hub.seen``); None: none can.
+        self.seen: Callable[[str], bool] | None = None
 
-    async def _add(self, commission: Commission | None, kind: str, payload: dict[str, Any]) -> int:
-        item_id = await self._ledger.outbox_add(commission.id if commission else None, kind, payload)
+    async def _add(self, commission: Commission | None, kind: str, payload: dict[str, Any], *, held: float = 0.0) -> int:
+        item_id = await self._ledger.outbox_add(commission.id if commission else None, kind, payload, held=held)
         if self._sender is not None:
             self._sender.kick()
         return item_id
@@ -562,12 +568,15 @@ class Reporter:
         has_diff: bool = False,
         has_plan: bool = False,
         landed_files_count: int = 0,
+        before: str = "",
     ) -> tuple[str, dict[str, Any]] | None:
         """Build the ``(kind, payload)`` row that reports how a commission ended.
 
         Stores nothing. Returns None for a silent commission and for one
         started by another task agent, which are not reported to her.
         ``shown`` is what the HUD shows, when that is not ``summary``.
+        ``before`` is what its task agent reported done before that and nobody
+        was told: ahead of each of these, within the room each has (``within``).
         ``ui_notice``, when given, carries structured frontend i18n keys so the
         HUD renders the notice in the active UI language while keeping ``text``
         as fallback.
@@ -589,6 +598,7 @@ class Reporter:
             build_spoken_brief,
             extract_outcome_brief,
         )
+        from nekopower.runtime.reported import within
         from utils.tokenize import truncate_to_tokens
 
         raw_summary = str(summary or "")
@@ -604,12 +614,12 @@ class Reporter:
                 max_tokens=TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
             )
         elif channel == "task_agent":
-            resolved_spoken_brief = build_spoken_brief(
-                raw_summary,
-                max_tokens=TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
+            resolved_spoken_brief = within(
+                TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
+                *(build_spoken_brief(part, max_tokens=TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS) for part in (raw_summary, before)),
             )
         resolved_outcome_brief = extract_outcome_brief(
-            outcome_brief if outcome_brief is not None else (raw_shown or raw_summary or raw_error),
+            outcome_brief if outcome_brief is not None else (raw_shown or raw_summary or raw_error or before),
             max_chars=TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS,
         )
         resolved_ref = (
@@ -623,7 +633,7 @@ class Reporter:
             )
         )
 
-        summary = truncate_to_tokens(raw_summary, TASK_SUMMARY_MAX_TOKENS)
+        summary = within(TASK_SUMMARY_MAX_TOKENS, raw_summary, before)
         payload: dict[str, Any] = {
             "lanlan_name": commission.lanlan_name,
             "task_id": commission.id,
@@ -631,9 +641,9 @@ class Reporter:
             "status": status,
             "success": success,
             # The HUD uses the summary when no separate display text was supplied.
-            "text": truncate_to_tokens(raw_shown, TASK_SUMMARY_MAX_TOKENS) if raw_shown else summary,
+            "text": within(TASK_SUMMARY_MAX_TOKENS, raw_shown, before) if raw_shown else summary,
             "summary": summary,
-            "detail": truncate_to_tokens(detail, TASK_LARGE_DETAIL_MAX_TOKENS) if detail else "",
+            "detail": within(TASK_LARGE_DETAIL_MAX_TOKENS, detail, before) if detail or before else "",
             "outcome_brief": resolved_outcome_brief,
             "commission_ref": resolved_ref,
             "error_message": truncate_to_tokens(raw_error, TASK_ERROR_MAX_TOKENS) if raw_error else "",
@@ -742,6 +752,7 @@ class Reporter:
         *,
         reason: str = "",
         report: tuple[str, dict[str, Any]] | None = None,
+        unreported: tuple[str, dict[str, Any]] | None = None,
         archive_full_result: str | None = None,
         archive_artifacts: list[dict[str, Any]] | None = None,
         preserve_archive_full_result: bool = False,
@@ -750,18 +761,21 @@ class Reporter:
         """Change a commission's status and store ``report`` in the same transaction.
 
         Same as ``Ledger.transition`` otherwise. ``report`` is what
-        ``task_result_report`` built, or None to report nothing. When the
+        ``task_result_report`` built, or None to report nothing: then
+        ``unreported`` is stored, where there is one (what ``hud_note``
+        built, of something the user is to know in any case). When the
         change is refused nothing is stored, and the sender is nudged only
         when a row was stored. Where the change brought the commission's
         task agent to a level, the report says so (``with_level_up``).
         ``archive_full_result`` and ``archive_artifacts`` are written into
         ``commission_archives`` inside the same transaction.
         """
+        told = report if report is not None else unreported
         moved = await self._ledger.transition(
             commission_id,
             status,
             reason=reason,
-            outbox=[report] if report is not None else (),
+            outbox=[told] if told is not None else (),
             leveled=with_level_up,
             archive_full_result=archive_full_result,
             archive_artifacts=archive_artifacts,
@@ -778,7 +792,17 @@ class Reporter:
         ``text`` is the question as one sentence for her to pass on, in the
         commission's language; ``question`` keeps its parts, and ``card``
         is those as an interface shows them with buttons.
+
+        Of work the user handed over in the agency, while a page there is on
+        the screen that shows who asks (``_user_sees``), she is not told yet:
+        what is stored is held for ``QUESTION_HELD_WHILE_SEEN_SECONDS``.
+        Answered, taken back or stopped before that, it goes with the
+        question (``Ledger.transition``) and she never passes it on; it is
+        told her once in any other case, and at once where the page goes
+        (``nobody_sees``). That she has not said it yet is on record by that
+        row alone.
         """
+        from config.nekopower_settings import QUESTION_HELD_WHILE_SEEN_SECONDS
         from nekopower.host.commission_archive import build_commission_ref
 
         root = commission
@@ -799,7 +823,25 @@ class Reporter:
             ),
             "delivery_mode": "proactive",
         }
-        return await self._add(commission, KIND_QUESTION, payload)
+        if not self._user_sees(commission):
+            return await self._add(commission, KIND_QUESTION, payload)
+        item_id = await self._add(commission, KIND_QUESTION, payload, held=QUESTION_HELD_WHILE_SEEN_SECONDS)
+        if not self._user_sees(commission):
+            # The page went as it was being written, which found nothing to let go of yet.
+            await self.nobody_sees([str(commission.session_id)])
+        return item_id
+
+    def _user_sees(self, commission: Commission) -> bool:
+        """Whether the user, who handed this over in the agency, has the session that asks on the screen there."""
+        return (
+            commission.source == "console" and bool(commission.session_id)
+            and self.seen is not None and self.seen(str(commission.session_id))
+        )
+
+    async def nobody_sees(self, session_ids: Iterable[str]) -> None:
+        """No page on the screen shows these sessions any more: what they ask and she was not told yet, she is told."""
+        if await self._ledger.outbox_let_go(session_ids) and self._sender is not None:
+            self._sender.kick()
 
     async def correction(self, commission: Commission, *, reason: str, detail: str = "", text: str = "") -> int | None:
         """Report that what she was told about a dispatch turned out wrong.
@@ -863,7 +905,15 @@ class Reporter:
         Shown once, where a front end is connected then; what it says is
         on record wherever the host keeps it, for a screen to show later.
         """
-        payload = {
+        kind, payload = self.hud_note(lanlan_name, about=about, text=text, ui_notice=ui_notice)
+        return await self._add(commission, kind, payload)
+
+    @staticmethod
+    def hud_note(
+        lanlan_name: str, *, about: str, text: str, ui_notice: dict[str, Any] | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        """Build what ``note`` stores, to be stored with something else (``transition``)."""
+        payload: dict[str, Any] = {
             "lanlan_name": lanlan_name,
             "task_id": None,
             "receipt": about,
@@ -881,7 +931,7 @@ class Reporter:
                 summary_budget=TASK_SUMMARY_MAX_TOKENS,
                 detail_budget=TASK_ERROR_MAX_TOKENS,
             )
-        return await self._add(commission, KIND_RECEIPT, payload)
+        return KIND_RECEIPT, payload
 
     async def turn_notice(
         self,

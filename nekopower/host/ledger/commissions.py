@@ -30,9 +30,12 @@ from nekopower.host import ledger as _ledger_facade
 from .schema import (
     ACTIVE_STATUSES,
     ALLOWED_TRANSITIONS,
+    ANOTHER_RUN_REFUSAL,
     COMMISSION_OVER_REASON,
     ENDED_STATUSES,
+    FINAL_STATUSES,
     PRESET_OF_KIND,
+    QUESTIONS_ANSWERED_IN_WORDS,
     SESSION_KIND_DIALOGUE,
     SOURCES,
     STATUSES,
@@ -165,6 +168,7 @@ class CommissionsMixin:
                     "UPDATE sessions SET name = ? WHERE id = ?",
                     (self._free_name(conn, lanlan_name, f"{bound_session.name} (past)"), bound_session.id),
                 )
+                self._session_changed(conn, bound_session.id, "name")
             keep_title = bound_session is not None and rotate and (
                 bool(bound_session.title) or bound_session.title_by == "user"
             )
@@ -402,6 +406,7 @@ class CommissionsMixin:
             origin_trust_tier="T0",
             pr_delivery_requested=0,
             pr_auto_allowed=0,
+            reported="",
             usage_refused=0,
             **{name: 0 for name in _USAGE_COLUMNS},
         )
@@ -539,6 +544,31 @@ class CommissionsMixin:
             )
         )
 
+    async def get_as_of(self, commission_id: str) -> tuple[Commission | None, int | None, int, bool]:
+        """Return a commission, which run of it that is (``run_of``), the row of ``events`` with which its status came to be what it is, and whether changes of its own wait to be seen to.
+
+        That row is 0 while it is as it was filed. The changes are those it
+        left in a worktree for the user to decide on (``TREE_STATES_WAITING``)
+        or as a pull request: none another one left in the same session, and
+        none of one that is stuck by its own word (``stopped``, as
+        ``board.member_state`` has it).
+        Read as one: read one after the other, how one run came to its end
+        might be told of the next, which began in between.
+        """
+
+        def work(conn: sqlite3.Connection) -> tuple[Commission | None, int | None, int, bool]:
+            row = conn.execute("SELECT * FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+            last = conn.execute("SELECT MAX(rowid) FROM events WHERE commission_id = ? AND type = 'status'", (commission_id,)).fetchone()
+            states = (*sorted(TREE_STATES_WAITING), TREE_WAITING_FOR_PR)
+            left = conn.execute(
+                f"SELECT 1 FROM worktrees WHERE commission_id = ? AND COALESCE(reason, '') != 'stopped' "
+                f"AND state IN ({', '.join('?' for _ in states)}) LIMIT 1",
+                (commission_id, *states),
+            ).fetchone()
+            return _commission(row), self._run_of(conn, commission_id), int(last[0] or 0), left is not None
+
+        return await self.run(work)
+
     async def permission_parent(self, commission_id: str) -> tuple[str | None, bool]:
         """Return the active parent link and whether this commission received another session's words."""
         row = await self.run(lambda db: db.execute(
@@ -601,7 +631,7 @@ class CommissionsMixin:
         if not workdir:
             return False
         trees = conn.execute(
-            "SELECT workdir FROM worktrees WHERE commission_id = ? AND pr_repository <> '' "
+            "SELECT workdir FROM worktrees WHERE commission_id = ? AND pr_repository <> '' AND pr_optional = 0 "
             "AND state IN (?, ?)",
             (commission_id, "landing", TREE_WAITING_FOR_PR),
         )
@@ -619,6 +649,14 @@ class CommissionsMixin:
 
         return await self.run(read)
 
+    def _moved_to_session(self, conn: sqlite3.Connection, commission_id: str, was: str, now: str) -> None:
+        """Put on record that a commission is another session's from here on (for the journals of both)."""
+        self._event(conn, commission_id, "moved_to_session", {"from": was, "to": now})
+        places = [_session(conn.execute("SELECT * FROM sessions WHERE id = ?", (each,)).fetchone()) for each in (was, now)]
+        if places[0] is not None and places[1] is not None:
+            self._moved.append((commission_id, places[0], places[1]))
+        self._session_changed(conn, was, "moved_out")
+
     def _transition(
         self,
         conn: sqlite3.Connection,
@@ -631,6 +669,9 @@ class CommissionsMixin:
         unless_waiting_in_tree: bool = False,
         reviewed_pr_tree: str | None = None,
         waiting_for_project_pr: bool = False,
+        only_run: int | None = None,
+        made: list[dict[str, Any]] | None = None,
+        taken_up_for: int | None = None,
     ) -> Transition:
         if status not in STATUSES:
             raise ValueError(f"unknown status {status!r}")
@@ -640,6 +681,9 @@ class CommissionsMixin:
         current = _commission(conn.execute("SELECT * FROM commissions WHERE id = ?", (commission_id,)).fetchone())
         if current is None:
             return Transition(False, None, None, "unknown commission")
+        if only_run is not None and self._run_of(conn, commission_id) != only_run:
+            # Before all else: what is said of its status below would be said of another run.
+            return Transition(False, current, current.status, ANOTHER_RUN_REFUSAL)
         if status == current.status:
             return Transition(False, current, current.status, f"already {status}")
         if only_from is not None and current.status not in only_from:
@@ -673,6 +717,10 @@ class CommissionsMixin:
             self._event(conn, commission_id, "transition_refused", {"from": current.status, "to": status, "reason": reason})
             return Transition(False, current, current.status, refusal)
 
+        if status in ENDED_STATUSES and current.status in ("working", "waiting_user"):
+            # What it did not hear by now it is told as it goes on, and may have been handed: its runtime, or the host itself,
+            # may have gone away before that was put down. None of it is to be had back from here on.
+            self._waits_no_more(conn, commission_id, self._unheard(conn, commission_id))
         now = self._clock()
         if (current.status in ENDED_STATUSES and current.ended_at is not None
                 and current.ended_at <= now - _ledger_facade.call_audit.RETENTION):
@@ -707,7 +755,14 @@ class CommissionsMixin:
             f"UPDATE commissions SET {assignments} WHERE id = ?",
             [*changes.values(), commission_id],
         )
+        if changes.get("session_id") and current.session_id and changes["session_id"] != current.session_id:
+            self._moved_to_session(conn, commission_id, current.session_id, str(changes["session_id"]))
         moved: dict[str, Any] = {"from": current.status, "to": status, "reason": reason}
+        if made:
+            # What it handed over with this end, as its archive has it: that keeps only what it handed over last.
+            moved["_made"] = [dict(item) for item in made if isinstance(item, dict)]
+        if taken_up_for is not None:
+            moved["_for"] = taken_up_for
         # The question it waits on: the one given with the move, or else the
         # one it has (written before, with ``update``).
         asked = changes["pending_question"] if "pending_question" in changes else current.pending_question
@@ -716,7 +771,19 @@ class CommissionsMixin:
             # question only while it waits, and a replay shows it after.
             # Never what it would do or with what (``question_text``).
             moved["question"], moved["question_kind"] = _ledger_facade.question_text(asked)
+        if status in ENDED_STATUSES and status != "cancelled":
+            # What the user said, was told would be passed on, and the task agent is not known to have:
+            # which rows show it, for a page to mark. With the move, so that no end is without it.
+            unsaid = [self._shown_by(conn, row) for row in self._unsaid(conn, commission_id, "waiting")]
+            if unsaid:
+                moved["_untold"] = unsaid
         self._event(conn, commission_id, "status", moved)
+        if status == "waiting_user" and asked:
+            # The question as the journal shows it, as it is put: what it is about, and its id. The
+            # only way a commission comes to ask (``ask_view`` never keeps what it would be given).
+            from nekopower.host.journal.kinds import ask_view
+
+            self._event(conn, commission_id, "asked", ask_view(asked))
         if status in ENDED_STATUSES:
             # What it asked to be woken for goes with it, in the same
             # transaction: nothing wakes a commission that is over, and
@@ -737,6 +804,10 @@ class CommissionsMixin:
             # it is: the session may have taken it, and say so in a moment.
             # Where it did not, it is dropped as it would be made pending
             # again: ``_unfire``.)
+        if status in FINAL_STATUSES:
+            # What was said to it and it is not known to have is for nobody now. (Of one that is
+            # stuck it stays: it is told once the user takes it up again.)
+            self._settle_to_tell(conn, "commission_id = ?", (commission_id,), state="void", reason=COMMISSION_OVER_REASON, now=now)
         session_id = changes.get("session_id", current.session_id)
         if session_id:
             # A session is as old as the last change of any commission in it,
@@ -764,7 +835,21 @@ class CommissionsMixin:
                 "DELETE FROM outbox WHERE commission_id = ? AND kind = 'question' AND sent_at IS NULL",
                 (commission_id,),
             )
+            # Nor has the answer to it a place any more among what is said to the task agent.
+            self._settle_to_tell(
+                conn, "commission_id = ? AND text IS NULL", (commission_id,), state="void", reason="its question is gone", now=now,
+            )
         updated = _commission(conn.execute("SELECT * FROM commissions WHERE id = ?", (commission_id,)).fetchone())
+        asks = (updated.question() or {}) if status == "waiting_user" and updated is not None else {}
+        if asks.get("kind") in QUESTIONS_ANSWERED_IN_WORDS and asks.get("id"):
+            # The answer has its place from here on: before all that is said while it is waited for.
+            # (With what is asked: a session that comes to be told it later may have none of that. The task agent
+            # wrote it, with what its session holds in mind: where that was read outside, so may this be.)
+            self._to_tell(
+                conn, commission_id, "answer", None, question_id=str(asks["id"]),
+                more={"asked": {name: asks[name] for name in ("question", "details", "questions") if asks.get(name)}},
+                tainted=bool(updated.session_id) and self._session_is_tainted_conn(conn, str(updated.session_id)),
+            )
         reached = self._level_reached(conn, updated) if status == "done" and updated is not None else None
         return Transition(True, updated, current.status, level_up=reached)
 
@@ -824,10 +909,12 @@ class CommissionsMixin:
         unless_waiting_in_tree: bool = False,
         reviewed_pr_tree: str | None = None,
         keep_reviewed_pr: bool = False,
+        only_run: int | None = None,
         leveled: LevelTold | None = None,
         archive_full_result: str | None = None,
         archive_artifacts: list[dict[str, Any]] | None = None,
         preserve_archive_full_result: bool = False,
+        taken_up_for: int | None = None,
         **values: Any,
     ) -> Transition:
         """Move a commission to ``status`` if ``ALLOWED_TRANSITIONS`` permits it.
@@ -840,8 +927,11 @@ class CommissionsMixin:
         transaction: a worktree that comes to wait a moment before cannot be
         missed. Only while it is stuck: one taken up again (queued, or at
         work) keeps its worktree on record as it was left until it is at
-        work in it, and does not wait for the user. Neither refusal is
-        noted as an event.
+        work in it, and does not wait for the user. With ``only_run``, it is
+        also refused (``ANOTHER_RUN_REFUSAL``) unless that is the run of the
+        commission (``run_of``), checked in the same transaction: one that
+        ended and was taken up again a moment before is left alone. None of
+        these refusals is noted as an event.
 
         With ``reviewed_pr_tree``, the move settles only a blocked or failed commission
         whose own worktree still awaits the pull request's outcome.
@@ -868,7 +958,13 @@ class CommissionsMixin:
 
         ``archive_full_result`` and ``archive_artifacts``, when given, are
         written into ``commission_archives`` in the same transaction as an
-        accepted move and skipped if the move is refused.
+        accepted move and skipped if the move is refused. The latter are
+        kept with the move as well: the journal shows them with that end,
+        and they can be had after another end handed over something else.
+
+        ``taken_up_for`` is kept with a move that takes the commission up
+        again: the row (``told``) of the sentence that does. Taken back,
+        that takes the move with it (``take_back_going_on``).
         """
         reports = [(kind, dict(payload)) for kind, payload in outbox]
         sources = None if only_from is None else frozenset(only_from)
@@ -876,7 +972,8 @@ class CommissionsMixin:
         def work(conn: sqlite3.Connection) -> Transition:
             moved = self._transition(
                 conn, commission_id, status, reason, values, sources,
-                unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree,
+                unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree, only_run=only_run,
+                made=archive_artifacts, taken_up_for=taken_up_for,
             )
             if not moved.applied:
                 return moved
@@ -951,12 +1048,19 @@ class CommissionsMixin:
                         )
                         if had_copy and self._session_is_tainted_conn(conn, old_sid):
                             propagate_taint_to = new_sid
+            moved_from = None
+            if "session_id" in values and values["session_id"]:
+                was = conn.execute("SELECT session_id FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+                if was is not None and was["session_id"] and str(was["session_id"]) != str(values["session_id"]):
+                    moved_from = str(was["session_id"])
             changes = {**values, "updated_at": self._clock()}
             assignments = ", ".join(f"{name} = ?" for name in changes)
             conn.execute(
                 f"UPDATE commissions SET {assignments} WHERE id = ?",
                 [*changes.values(), commission_id],
             )
+            if moved_from is not None:
+                self._moved_to_session(conn, commission_id, moved_from, str(values["session_id"]))
             if propagate_taint_to is not None:
                 conn.execute(
                     "UPDATE sessions SET space_tainted = 1 WHERE id = ?",

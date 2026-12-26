@@ -22,6 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from tests.support.loop_waits import WaitBudget
 from tests.unit.nekopower.fakes import ScriptedLLM
 
 # How the stand-in reads a request against the work there is, unless a test says what it reads
@@ -424,12 +425,12 @@ def allow_leaders(host: Any) -> None:
 
 async def wait_status(host: Any, commission_id: str, *statuses: str, timeout: float = 15.0) -> Any:
     """Wait until a commission has one of ``statuses`` and return it."""
-    deadline = asyncio.get_running_loop().time() + timeout
+    budget = WaitBudget(timeout)
     while True:
         commission = await host.ledger.get(commission_id)
         if commission is not None and commission.status in statuses:
             return commission
-        if asyncio.get_running_loop().time() > deadline:
+        if budget.spent():
             status = commission.status if commission else None
             events = [(event.type, event.payload) for event in await host.ledger.events(commission_id)]
             raise AssertionError(f"commission stayed {status!r}, wanted one of {statuses}; events: {events[-12:]}")
@@ -438,14 +439,14 @@ async def wait_status(host: Any, commission_id: str, *statuses: str, timeout: fl
 
 async def wait_until(predicate: Callable[[], Any], timeout: float = 15.0, what: str = "condition") -> None:
     """Wait until ``predicate()`` is true; it may be a coroutine function."""
-    deadline = asyncio.get_running_loop().time() + timeout
+    budget = WaitBudget(timeout)
     while True:
         value = predicate()
         if asyncio.iscoroutine(value):
             value = await value
         if value:
             return
-        if asyncio.get_running_loop().time() > deadline:
+        if budget.spent():
             raise AssertionError(f"{what} did not happen within {timeout}s")
         await asyncio.sleep(0.02)
 
@@ -474,3 +475,68 @@ async def let_go(host: Any) -> None:
 
 async def outbox(host: Any, kind: str | None = None) -> list[Any]:
     return [item for item in await host.ledger.outbox_pending() if kind is None or item.kind == kind]
+
+
+def was_sent(
+    session: Any, count: int | None = None, *, handed: dict[int, list[int]] | None = None,
+    took: dict[int, list[int]] | None = None, serials: dict[int, int] | None = None,
+) -> None:
+    """Have it noted with a session that it was sent ``count`` texts (as many as there are, left out).
+
+    By the number of the text: which wake requests it brings and is not
+    known to have been taken with, and which it was taken with whose
+    senders are not told yet. ``serials`` says which of them may still be
+    refused, each by the number it was sent under.
+    """
+    from nekopower.host.task_agents.untold import Given
+
+    del session.given[session.sent if count is None else count :]
+    while count is not None and session.sent < count:
+        session.serial += 1
+        session.given.append(Given(session.serial, open=False))
+    by_number = {number: serial for serial, number in (serials or {}).items()}
+    for number, given in enumerate(session.given, 1):
+        if handed is not None:
+            given.wakes = list(handed.get(number, ()))
+        if took is not None:
+            given.took = list(took.get(number, ()))
+        if serials is not None:
+            given.open = number in by_number
+            given.serial = by_number.get(number, given.serial)
+    session.serial = max([session.serial, *(serials or ())])
+
+
+def wakes_on_the_way(session: Any) -> dict[int, list[int]]:
+    """The wake requests on their way to a session, by the number of the text that brings them."""
+    return {number: given.wakes for number, given in enumerate(session.given, 1) if given.wakes}
+
+
+def wakes_it_took(session: Any) -> dict[int, list[int]]:
+    """The wake requests a session took whose senders are not told yet that the turn is over, likewise."""
+    return {number: given.took for number, given in enumerate(session.given, 1) if given.took}
+
+
+def may_be_refused(session: Any) -> dict[int, int]:
+    """Which text each number it was sent under is, of those that may still be refused."""
+    return {given.serial: number for number, given in enumerate(session.given, 1) if given.open}
+
+
+def untold(host: Any, commission_id: str) -> list[str]:
+    """What is still to be said to a commission, in the order it was said, whoever has it this moment.
+
+    ``host``: it, or its manager of task agents.
+    """
+    return [word.text for word in getattr(host, "task_agents", host)._untold.of(commission_id)]
+
+
+async def to_be_said(host: Any, commission_id: str, *said: str, kind: str = "said", **more: Any) -> None:
+    """Have it on record that these are to be said to a commission, as something that could not be said to it yet is."""
+    for text in said:
+        assert await getattr(host, "task_agents", host)._put_down(commission_id, kind, text, **more) is not None, text
+
+
+def answered_by_another(commission_id: str, text: str, **more: Any) -> Any:
+    """What another session answered a commission that asked it something, as it is to be said to that commission."""
+    from nekopower.host.task_agents.untold import Word
+
+    return Word(commission_id, "asked", text, (1, 0), id=1, **more)

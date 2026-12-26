@@ -18,6 +18,8 @@
 
     <data root>/nekopower/
     ├─ ledger.db                 the commission ledger
+    ├─ journal_search.db         what was said, to look for words in: made
+    │                            anew from the ledger whenever it is gone
     ├─ permissions.json          permission settings
     ├─ plugin_short_descriptions.json
     │                            short descriptions written for plugins
@@ -77,6 +79,11 @@ SYSTEM_SNAPSHOT_NAME = "system.json"
 # and names it (``nekopower.dsh.profile.SESSION_FILE``). The host only looks
 # whether it is there, and a test keeps the two names the same.
 DSH_SESSION_NAME = "dsh-session.json"
+
+# The same of a session that ran in an agent of another maker
+# (``nekopower.acp.provider.NOTE_FILE``). It also keeps the results of tools
+# that came too late to be handed over, until they are.
+ACP_SESSION_NAME = "acp-session.json"
 
 # Separators, drive and stream colons, characters Windows forbids in a name,
 # and control characters.
@@ -328,6 +335,14 @@ class HostPaths:
     def ledger_db(self) -> Path:
         return self.root() / "ledger.db"
 
+    def journal_search(self) -> Path:
+        """Return where what was said is kept to look for words in (``nekopower.host.journal.search``).
+
+        Nothing is in it that the ledger does not have: it is in no backup,
+        and does not move when the storage location is changed.
+        """
+        return self.root() / "journal_search.db"
+
     def permissions_json(self) -> Path:
         return self.root() / "permissions.json"
 
@@ -344,6 +359,24 @@ class HostPaths:
     def usage_limit_json(self) -> Path:
         """Return where the usage limit the user set is kept (``usage_limit.py``)."""
         return self.root() / "usage_limit.json"
+
+    def work_limit_json(self) -> Path:
+        """Return where the limits of time and messages the user set are kept (``work_limit.py``)."""
+        return self.root() / "work_limit.json"
+
+    def familiar_accounts(self) -> Path:
+        """Return where the accounts registered for the runtimes that are given some are kept, sign-ins among them.
+
+        With what belongs to this computer alone: it is in no cloud save, and
+        stays where it is when the storage location is changed (a sign-in
+        copied to another place would be refreshed away from under the
+        first). A host with a root of its own keeps it there.
+        """
+        if self._root is not None:
+            return self.root() / "familiar_accounts"
+        from utils.config_manager import get_config_manager
+
+        return Path(get_config_manager(migrate=False).local_state_dir) / "familiar_accounts"
 
     def runtimes_json(self) -> Path:
         """Return where the runtime new work goes to is kept, as the user set it (``runtime_settings.py``)."""
@@ -369,6 +402,14 @@ class HostPaths:
         downloaded again, and what was said in dsh's sessions stays behind.
         """
         return self.root() / "dsh"
+
+    def agents(self) -> Path:
+        """Return where the agents of other makers are that the user had the host install (``nekopower.acp.install``).
+
+        Their programs only: accounts are in ``familiar_accounts``. Left out
+        of a change of the storage location, as with ``dsh``.
+        """
+        return self.root() / "agents"
 
     def worktrees_dir(self) -> Path:
         """Return where the git worktrees side sessions work in are made (``nekopower.host.worktrees``).

@@ -66,6 +66,7 @@ stop, so nothing the session still says can turn it into anything else.
 Package layout (split from the former single-file ``nekopower/host/task_agents.py``;
 the import path ``nekopower.host.task_agents`` is unchanged):
 
+- ``untold``: what is said to a task agent: each text a session was sent, with what goes with it until it is taken.
 - ``types``: module-level constants, package logger, dataclasses, types, and pure helpers.
 - ``lifecycle``: Commission-in-Manager lifecycle table, symmetric fence helpers (``ActiveSetFence``, ``RefCountFence``), and declarative commission cleanup scopes.
 - ``idle_compact``: idle-session compaction and service-session teardown (``IdleCompactMixin``).
@@ -74,6 +75,7 @@ the import path ``nekopower.host.task_agents`` is unchanged):
 - ``forks_beside``: session forking, shadow-copy carry-on/hand-back, and beside members (``ForksBesideMixin``).
 - ``messaging``: cross-session messaging, resting commissions, and scheduled wakes (``MessagingMixin``).
 - ``delegation``: leader hand-over, child task agents, and session/file holds (``DelegationMixin``).
+- ``partner_work``: what a session is told of its partners, and the start of one (``PartnerWorkMixin``).
 - ``opening``: opening prompt assembly, space brief, repo docs, and project filing (``OpeningMixin``).
 - ``scheduling``: commission submission, session allocation, runtime launch specs, and queue release (``SchedulingMixin``).
 - ``runtime_events``: runtime event dispatch, doing-status updates, completion/error handling, and parent wakeups (``RuntimeEventsMixin``).
@@ -167,6 +169,17 @@ from .types import (  # noqa: F401
     _SESSION_NOT_GIVEN_BACK,
     _REACHED,
     _THEN,
+    _NEXT,
+    _LOOKS,
+    _COUNTED,
+    _RUN_OVER,
+    _STUCK_ON,
+    _SINCE,
+    _DUE,
+    _END_LOOKS,
+    _UNWRITABLE,
+    _UNWRITTEN_MAX,
+    _TURN_ROWS,
     _CAUGHT_UP_SECONDS,
     _SHUT_DOWN_REASON,
     _QUOTA_REASON,
@@ -216,18 +229,9 @@ from .types import (  # noqa: F401
     _number,
     _ends_kept,
     _ended_as,
-    _not_refused,
-    _withdraw,
     preset_change_note,
     preset_notes,
     preset_keeps_off_in_dsh,
-    _refused_answer,
-    _refusal,
-    _Handed,
-    _Unsaid,
-    _Found,
-    _NonHumanNote,
-    _shows_work_taken,
     _may_be_a_record,
     _has_second_name,
     _lies_in,

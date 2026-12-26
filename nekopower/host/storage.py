@@ -39,6 +39,10 @@ Safety invariants:
 4. Automatic cleanup during ``SpaceKeeper.tidy()`` uses two-reading clock-jump
    confirmation and checks file modification times so recently edited files
    are spared.
+5. A file a task agent handed over (``handed_paths``) stays where it is when
+   the ``outputs/`` or the working directory it lies in is cleaned, by hand or
+   not. Those files are counted apart, and removed only when the user asks for
+   that (``clean_transcripts("handed")``).
 """
 
 from __future__ import annotations
@@ -50,6 +54,7 @@ import logging
 import math
 import os
 import shutil
+import sqlite3
 import stat
 import sys
 import threading
@@ -61,6 +66,16 @@ from types import SimpleNamespace
 from typing import Any
 
 from nekopower.host.disk_space import disk_level
+from nekopower.host.handed_paths import (
+    NOTHING_HANDED,
+    Handed,
+    HandedPaths,
+    HandedRecord,
+    HandedSeen,
+    is_handed,
+    read_handed_paths,
+)
+from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
 from nekopower.host.ledger import ACTIVE_STATUSES, TREE_STATES_LEFT
 from nekopower.host.paths import (
     DEFAULT_PROJECT,
@@ -264,9 +279,19 @@ class DirStats:
     whole: bool
     file_count: int
     newest_mtime: float | None
+    # Of these files, the ones that were handed over: they stay when the directory is cleaned.
+    handed_count: int = 0
+    handed_bytes: int = 0
+
+    @property
+    def only_handed(self) -> bool:
+        """Whether nothing is left to clean: there are files, and all of them were handed over."""
+        return self.whole and 0 < self.file_count == self.handed_count
 
 
-def measure_dir(path: Path, deadline: float, *, skip_names: frozenset[str] = frozenset()) -> DirStats:
+def measure_dir(
+    path: Path, deadline: float, *, skip_names: frozenset[str] = frozenset(), handed: Handed = NOTHING_HANDED
+) -> DirStats:
     """Blocking: measure ``path`` up to ``deadline`` without following symlinks or junctions."""
     try:
         root_stat = os.lstat(_fs(path))
@@ -279,6 +304,7 @@ def measure_dir(path: Path, deadline: float, *, skip_names: frozenset[str] = fro
 
     total = 0
     files = 0
+    handed_bytes = handed_count = 0
     newest = float(root_stat.st_mtime)
     whole = True
     stack: list[Path] = [path]
@@ -311,9 +337,20 @@ def measure_dir(path: Path, deadline: float, *, skip_names: frozenset[str] = fro
                     else:
                         files += 1
                         total += int(st.st_size)
+                        if stat.S_ISREG(st.st_mode) and is_handed(child_path, path, handed):
+                            handed_count += 1
+                            handed_bytes += int(st.st_size)
         except OSError:
             whole = False
-    return DirStats(exists=True, bytes=total, whole=whole, file_count=files, newest_mtime=newest)
+    return DirStats(
+        exists=True,
+        bytes=total,
+        whole=whole,
+        file_count=files,
+        newest_mtime=newest,
+        handed_count=handed_count,
+        handed_bytes=handed_bytes,
+    )
 
 
 def newest_mtime_of(
@@ -343,6 +380,7 @@ def remove_dir_safely(
     *,
     should_abort: Callable[[], bool] | None = None,
     op_lock: threading.Lock | None = None,
+    handed: Handed = NOTHING_HANDED,
 ) -> tuple[bool, int]:
     """Blocking: recursively remove ``target`` inside ``allowed_root`` without following links.
 
@@ -352,6 +390,9 @@ def remove_dir_safely(
     When ``op_lock`` is provided, each destructive unlink/rmdir re-checks
     ``should_abort()`` and performs the removal under ``op_lock`` so concurrent
     veto publishers sharing the same lock cannot race with entry deletion.
+    What of ``target`` was ``handed`` over is left where it is, with the
+    directories it is in, and ``removed`` is True when all the rest is gone.
+    (A link is never one of those files, whatever it leads to.)
     Raises ``ValueError`` when ``target`` is a link or lies outside ``allowed_root``.
     """
     safety = _classify_path_safety(target, allowed_root)
@@ -365,6 +406,8 @@ def remove_dir_safely(
     lock_cm: Any = op_lock if op_lock is not None else contextlib.nullcontext()
     freed = 0
     failed = False
+    # The directories something stays in, with all that they are in.
+    staying: set[Path] = set()
 
     stack: list[tuple[Path, bool]] = [(target, False)]
     while stack:
@@ -373,6 +416,8 @@ def remove_dir_safely(
         directory, visited = stack.pop()
         fs_dir = _fs(directory)
         if visited:
+            if directory in staying:
+                continue
             with lock_cm:
                 if should_abort is not None and should_abort():
                     return False, freed
@@ -413,6 +458,9 @@ def remove_dir_safely(
                 failed = True
                 continue
             is_link = _is_reparse_link(child, st)
+            if handed and not is_link and stat.S_ISREG(st.st_mode) and is_handed(child, target, handed):
+                staying.update(each for each in (directory, *directory.parents) if each == target or target in each.parents)
+                continue
             if is_link:
                 # Never descend into symlinks or Windows junctions: remove only the link itself,
                 # and never chmod a link (which follows links and mutates external targets).
@@ -454,8 +502,102 @@ def remove_dir_safely(
                         except OSError:
                             failed = True
 
-    still_there = os.path.lexists(_fs(target))
+    still_there = target not in staying and os.path.lexists(_fs(target))
     return (not still_there and not failed), freed
+
+
+def _each_handed(directory: Path, handed: Handed) -> Iterable[tuple[Any, tuple[str, ...], Path, int]]:
+    """Blocking: yield the files handed over that are in a directory still, each as ``handed`` has it, with its path and size.
+
+    The rest of the directory is not gone through. One file that is on record
+    by two spellings of its one name is yielded once. A file that has several
+    names (hard links) is yielded by each: they are taken away one by one.
+    """
+    known: set[tuple[int, int]] = set()
+    for called, parts in handed.items():
+        path = directory.joinpath(*parts)
+        if ".." in parts:
+            # None is on record so: it would lead out of a directory that is taken away with the last file in it.
+            continue
+        if _classify_path_safety(path, directory) != "ok":
+            continue
+        try:
+            st = os.lstat(_fs(path))
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) in known:
+            continue
+        if st.st_ino and st.st_nlink == 1:
+            known.add((st.st_dev, st.st_ino))
+        yield called, parts, path, int(st.st_size)
+
+
+def handed_there(directory: Path, handed: Handed) -> tuple[int, int]:
+    """Blocking: return how many of the files handed over are in a directory still, and their size."""
+    sizes = [size for *_which, size in _each_handed(directory, handed)]
+    return len(sizes), sum(sizes)
+
+
+def remove_handed(
+    directory: Path,
+    allowed_root: Path,
+    handed: Handed,
+    *,
+    should_abort: Callable[[], bool] | None = None,
+    op_lock: threading.Lock | None = None,
+) -> tuple[int, int, int]:
+    """Blocking: remove the files handed over that are in a directory, those very files, and nothing else.
+
+    Returns ``(removed, left, freed_bytes)``. The directories that has emptied
+    go with them. ``should_abort``, ``op_lock`` and the ``ValueError`` are as
+    with ``remove_dir_safely``.
+    """
+    safety = _classify_path_safety(directory, allowed_root)
+    if safety == "missing":
+        return 0, 0, 0
+    if safety != "ok":
+        raise ValueError("unsafe_path")
+    removed = left = freed = 0
+    for _called, parts, path, size in list(_each_handed(directory, handed)):
+        with op_lock if op_lock is not None else contextlib.nullcontext():
+            if should_abort is not None and should_abort():
+                left += 1
+                continue
+            try:
+                os.unlink(_fs(path))
+            except FileNotFoundError:
+                # It went meanwhile, or by another spelling of its name just now.
+                continue
+            except OSError:
+                _clear_readonly(_fs(path))
+                try:
+                    os.unlink(_fs(path))
+                except OSError:
+                    left += 1
+                    continue
+            removed += 1
+            freed += size
+            for each in list(path.parents)[: len(parts)]:
+                try:
+                    os.rmdir(_fs(each))
+                except OSError:
+                    # There is something else in it.
+                    break
+    return removed, left, freed
+
+
+def nothing_but_handed(directory: Path, handed: Handed) -> bool:
+    """Blocking: whether there are files in a directory and all of them were handed over; False where that cannot be told."""
+    return measure_dir(directory, math.inf, handed=handed).only_handed
+
+
+def _what_cleaning_takes(stats: DirStats) -> dict[str, Any]:
+    """Return the figures of a working directory as the page lists it: of what cleaning it removes, so without what was handed over."""
+    return {
+        "bytes": stats.bytes - stats.handed_bytes,
+        "bytes_whole": stats.whole,
+        "file_count": stats.file_count - stats.handed_count,
+    }
 
 
 def _prune_empty_parents(session_dir: Path, projects_root: Path) -> None:
@@ -1339,6 +1481,8 @@ class StorageManager:
             has_ledger,
             projects_readable,
         ) = await self._ledger_snapshot()
+        # What was handed over stays when the rest is cleaned: it is counted apart from what cleaning frees.
+        handed = await read_handed_paths(self._ledger) if has_ledger else HandedPaths()
         busy_projects: set[str] = set()
         for proj_name, proj in projects_by_name.items():
             if proj.archive_year is None:
@@ -1437,7 +1581,7 @@ class StorageManager:
                 can_land = (
                     wt_safety == "ok"
                     and row.state in TREE_STATES_LEFT
-                    and not row.pr_repository
+                    and not row.by_pr
                     and row.reason != "skipped"
                     and stats.exists
                     and not in_use
@@ -1577,6 +1721,15 @@ class StorageManager:
             outputs_count = 0
             outputs_bytes = 0
             transcript_reclaimable = 0
+            handed_files: list[dict[str, Any]] = []
+
+            def count_handed(directory: Path) -> None:
+                # (However little time is left to measure the rest: it takes a look at each of them, and no more.)
+                handed_files.extend(
+                    {"id": called, "name": path.name, "bytes": size}
+                    for called, _parts, path, size in _each_handed(directory, handed.surely_under(directory))
+                )
+
             ta_other_bytes = 0
             ta_other_whole = True
             try:
@@ -1727,7 +1880,7 @@ class StorageManager:
 
                     # Project-level default work dir: task_agents/projects/<project>/work
                     if proj_work_is_dir:
-                        stats = measure_dir(proj_work, item_deadline())
+                        stats = measure_dir(proj_work, item_deadline(), handed=handed.under(proj_work))
                         work_dirs_whole = work_dirs_whole and stats.whole
                         work_dirs_bytes += stats.bytes
                         pw_aliases = _path_aliases(proj_work) if has_ref_ancestors else ()
@@ -1739,7 +1892,8 @@ class StorageManager:
                         )
                         can_clean = not in_use and not referenced_proj and projects_readable
                         if can_clean:
-                            work_dirs_reclaimable += stats.bytes
+                            work_dirs_reclaimable += stats.bytes - stats.handed_bytes
+                            count_handed(proj_work)
                         last_at = max(
                             (
                                 t
@@ -1761,9 +1915,7 @@ class StorageManager:
                                 "title": proj_record.description if proj_record else "",
                                 "session_status": status_label,
                                 "path": str(proj_work),
-                                "bytes": stats.bytes,
-                                "bytes_whole": stats.whole,
-                                "file_count": stats.file_count,
+                                **_what_cleaning_takes(stats),
                                 "empty": stats.whole and stats.file_count == 0,
                                 "last_active_at": last_at,
                                 "in_use": in_use,
@@ -1834,7 +1986,7 @@ class StorageManager:
                             if over_budget or time.monotonic() > deadline:
                                 stats = DirStats(exists=True, bytes=0, whole=False, file_count=0, newest_mtime=None)
                             else:
-                                stats = measure_dir(work_path, item_deadline())
+                                stats = measure_dir(work_path, item_deadline(), handed=handed.under(work_path))
                             work_dirs_whole = work_dirs_whole and stats.whole
                             work_dirs_bytes += stats.bytes
                             wp_aliases = _path_aliases(work_path) if has_ref_ancestors else ()
@@ -1868,7 +2020,8 @@ class StorageManager:
                                 )
                             )
                             if can_clean:
-                                work_dirs_reclaimable += stats.bytes
+                                work_dirs_reclaimable += stats.bytes - stats.handed_bytes
+                                count_handed(work_path)
                             work_dir_items.append(
                                 {
                                     "id": format_work_dir_id("session", proj_name, sess_id),
@@ -1882,9 +2035,7 @@ class StorageManager:
                                     ),
                                     "session_status": sess_status,
                                     "path": str(work_path),
-                                    "bytes": stats.bytes,
-                                    "bytes_whole": stats.whole,
-                                    "file_count": stats.file_count,
+                                    **_what_cleaning_takes(stats),
                                     "empty": is_empty,
                                     "last_active_at": last_at,
                                     "in_use": in_use,
@@ -1898,8 +2049,11 @@ class StorageManager:
                         # sessions even after the scan budget runs out so cleanup controls stay enabled.
                         sess_record_bytes = 0
                         sess_outputs_bytes = 0
+                        sess_handed_bytes = 0
                         has_record = False
                         has_outputs = False
+                        clean_outputs = False
+                        ostats: DirStats | None = None
                         sess_skip: set[str] = set()
                         if work_is_dir:
                             sess_skip.add(_WORK_NAME)
@@ -1925,11 +2079,29 @@ class StorageManager:
                                 transcript_whole = False
                                 sess_outputs_bytes = 0
                             else:
-                                ostats = measure_dir(out_dir, item_deadline())
+                                ostats = measure_dir(out_dir, item_deadline(), handed=handed.under(out_dir))
                                 transcript_whole = transcript_whole and ostats.whole
                                 sess_outputs_bytes = ostats.bytes
+                                sess_handed_bytes = ostats.handed_bytes
                             has_outputs = True
+                            # (Not measured in time: there may well be something.)
+                            clean_outputs = ostats is None or not ostats.only_handed
                             sess_skip.add(_OUTPUTS_NAME)
+                        # The whole of the long texts of its journal: of its record, and gone with it.
+                        journal_dir = sess_path / JOURNAL_DIR_NAME
+                        try:
+                            journal_is_dir = journal_dir.is_dir() and not _is_reparse_link(journal_dir)
+                        except OSError:
+                            journal_is_dir = False
+                        if journal_is_dir:
+                            if over_budget or time.monotonic() > deadline:
+                                transcript_whole = False
+                            else:
+                                jstats = measure_dir(journal_dir, item_deadline())
+                                transcript_whole = transcript_whole and jstats.whole
+                                sess_record_bytes += jstats.bytes
+                            has_record = True
+                            sess_skip.add(JOURNAL_DIR_NAME)
 
                         # Account for other session files (e.g. dsh-session.json) without double-counting.
                         if over_budget or time.monotonic() > deadline:
@@ -1946,29 +2118,33 @@ class StorageManager:
                             transcript_bytes += combined
                             ta_transcript_bytes += combined
                             is_expired = (
-                                not session_active
+                                (has_record or clean_outputs)
+                                and not session_active
                                 and is_session_dir_match
                                 and sess_status != "cleared"
                                 and sess_id not in busy_fork_sources
                                 and sess_last_active is not None
                                 and sess_last_active <= transcript_cutoff
                             )
-                            is_cleanable_outputs = (
+                            outputs_free = (
                                 has_outputs
                                 and is_session_dir_match
                                 and not session_active
                                 and sess_id not in uncleared_fork_sources
                             )
+                            is_cleanable_outputs = outputs_free and clean_outputs
                             if is_expired:
                                 expired_transcript_count += 1
-                                expired_transcript_bytes += combined
+                                expired_transcript_bytes += combined - sess_handed_bytes
                             if is_cleanable_outputs:
                                 outputs_count += 1
-                                outputs_bytes += sess_outputs_bytes
+                                outputs_bytes += sess_outputs_bytes - sess_handed_bytes
+                            if outputs_free:
+                                count_handed(out_dir)
                             if is_expired:
-                                transcript_reclaimable += combined
+                                transcript_reclaimable += combined - sess_handed_bytes
                             elif is_cleanable_outputs:
-                                transcript_reclaimable += sess_outputs_bytes
+                                transcript_reclaimable += sess_outputs_bytes - sess_handed_bytes
 
             # 2a. Dialogue session directories:
             #     - new layout:    task_agents/dialogue/<channel>/sessions/<session_id>/
@@ -2001,8 +2177,11 @@ class StorageManager:
                             work_dirs_bytes += wstats.bytes
                     sess_record_bytes = 0
                     sess_outputs_bytes = 0
+                    sess_handed_bytes = 0
                     has_record = False
                     has_outputs = False
+                    clean_outputs = False
+                    ostats: DirStats | None = None
                     for fname in (*TRANSCRIPT_NAMES, SYSTEM_SNAPSHOT_NAME):
                         fpath = sess_path / fname
                         try:
@@ -2025,10 +2204,13 @@ class StorageManager:
                             transcript_whole = False
                             sess_outputs_bytes = 0
                         else:
-                            ostats = measure_dir(out_dir, item_deadline())
+                            ostats = measure_dir(out_dir, item_deadline(), handed=handed.under(out_dir))
                             transcript_whole = transcript_whole and ostats.whole
                             sess_outputs_bytes = ostats.bytes
+                            sess_handed_bytes = ostats.handed_bytes
                         has_outputs = True
+                        # (Not measured in time: there may well be something.)
+                        clean_outputs = ostats is None or not ostats.only_handed
                         sess_skip.add(_OUTPUTS_NAME)
                     if over_budget or time.monotonic() > deadline:
                         ta_other_whole = False
@@ -2043,29 +2225,33 @@ class StorageManager:
                         transcript_bytes += combined
                         ta_transcript_bytes += combined
                         is_expired = (
-                            not session_active
+                            (has_record or clean_outputs)
+                            and not session_active
                             and is_session_dir_match
                             and sess_status != "cleared"
                             and sess_id not in busy_fork_sources
                             and sess_last_active is not None
                             and sess_last_active <= transcript_cutoff
                         )
-                        is_cleanable_outputs = (
+                        outputs_free = (
                             has_outputs
                             and is_session_dir_match
                             and not session_active
                             and sess_id not in uncleared_fork_sources
                         )
+                        is_cleanable_outputs = outputs_free and clean_outputs
                         if is_expired:
                             expired_transcript_count += 1
-                            expired_transcript_bytes += combined
+                            expired_transcript_bytes += combined - sess_handed_bytes
                         if is_cleanable_outputs:
                             outputs_count += 1
-                            outputs_bytes += sess_outputs_bytes
+                            outputs_bytes += sess_outputs_bytes - sess_handed_bytes
+                        if outputs_free:
+                            count_handed(out_dir)
                         if is_expired:
-                            transcript_reclaimable += combined
+                            transcript_reclaimable += combined - sess_handed_bytes
                         elif is_cleanable_outputs:
-                            transcript_reclaimable += sess_outputs_bytes
+                            transcript_reclaimable += sess_outputs_bytes - sess_handed_bytes
 
                 try:
                     with os.scandir(_fs(dialogue_root)) as chan_entries:
@@ -2178,8 +2364,8 @@ class StorageManager:
                 seen_session_paths.add(norm_ext)
                 ext_record_bytes = 0
                 ext_outputs_bytes = 0
+                ext_stats: DirStats | None = None
                 ext_has_record = False
-                ext_has_outputs = False
                 for fname in (*TRANSCRIPT_NAMES, SYSTEM_SNAPSHOT_NAME):
                     fpath = ext_dir / fname
                     if _classify_path_safety(fpath, ext_ta_root) != "ok":
@@ -2193,36 +2379,48 @@ class StorageManager:
                         pass
                 ext_out = ext_dir / _OUTPUTS_NAME
                 if _classify_path_safety(ext_out, ext_ta_root) == "ok" and ext_out.is_dir() and not _is_reparse_link(ext_out):
-                    ostats = measure_dir(ext_out, item_deadline())
-                    transcript_whole = transcript_whole and ostats.whole
-                    ext_outputs_bytes = ostats.bytes
-                    ext_has_outputs = True
+                    ext_stats = measure_dir(ext_out, item_deadline(), handed=handed.under(ext_out))
+                    transcript_whole = transcript_whole and ext_stats.whole
+                    ext_outputs_bytes = ext_stats.bytes
+                # The whole of the long texts of its journal: of its record, as where it has not moved.
+                ext_journal = ext_dir / JOURNAL_DIR_NAME
+                if (
+                    _classify_path_safety(ext_journal, ext_ta_root) == "ok"
+                    and ext_journal.is_dir()
+                    and not _is_reparse_link(ext_journal)
+                ):
+                    jstats = measure_dir(ext_journal, item_deadline())
+                    transcript_whole = transcript_whole and jstats.whole
+                    ext_record_bytes += jstats.bytes
+                    ext_has_record = True
                 ext_combined = ext_record_bytes + ext_outputs_bytes
-                if ext_has_record or ext_has_outputs:
+                ext_handed_bytes = ext_stats.handed_bytes if ext_stats is not None else 0
+                ext_clean_outputs = ext_stats is not None and not ext_stats.only_handed
+                if ext_has_record or ext_stats is not None:
                     ext_active = sid in active_sessions
                     transcript_sessions += 1
                     transcript_bytes += ext_combined
                     is_expired = (
-                        not ext_active
+                        (ext_has_record or ext_clean_outputs)
+                        and not ext_active
                         and s_status != "cleared"
                         and sid not in busy_fork_sources
                         and s_last_active <= transcript_cutoff
                     )
-                    is_cleanable_outputs = (
-                        ext_has_outputs
-                        and not ext_active
-                        and sid not in uncleared_fork_sources
-                    )
+                    outputs_free = not ext_active and sid not in uncleared_fork_sources
+                    is_cleanable_outputs = ext_clean_outputs and outputs_free
                     if is_expired:
                         expired_transcript_count += 1
-                        expired_transcript_bytes += ext_combined
+                        expired_transcript_bytes += ext_combined - ext_handed_bytes
                     if is_cleanable_outputs:
                         outputs_count += 1
-                        outputs_bytes += ext_outputs_bytes
+                        outputs_bytes += ext_outputs_bytes - ext_handed_bytes
+                    if ext_stats is not None and outputs_free:
+                        count_handed(ext_out)
                     if is_expired:
-                        transcript_reclaimable += ext_combined
+                        transcript_reclaimable += ext_combined - ext_handed_bytes
                     elif is_cleanable_outputs:
-                        transcript_reclaimable += ext_outputs_bytes
+                        transcript_reclaimable += ext_outputs_bytes - ext_handed_bytes
 
             # 2c. Ad-hoc stray commission working directories: workspaces/_default/tasks/<dir>/
             ta_work_dirs_whole = work_dirs_whole
@@ -2285,7 +2483,7 @@ class StorageManager:
                     if over_budget or time.monotonic() > deadline:
                         stats = DirStats(exists=True, bytes=0, whole=False, file_count=0, newest_mtime=None)
                     else:
-                        stats = measure_dir(task_path, item_deadline())
+                        stats = measure_dir(task_path, item_deadline(), handed=handed.under(task_path))
                     work_dirs_whole = work_dirs_whole and stats.whole
                     ad_hoc_work_bytes += stats.bytes
 
@@ -2344,7 +2542,8 @@ class StorageManager:
                         )
                     )
                     if can_clean:
-                        work_dirs_reclaimable += stats.bytes
+                        work_dirs_reclaimable += stats.bytes - stats.handed_bytes
+                        count_handed(task_path)
                     work_dir_items.append(
                         {
                             "id": format_work_dir_id("task", DEFAULT_PROJECT, dir_name),
@@ -2359,9 +2558,7 @@ class StorageManager:
                             ),
                             "session_status": sess_status,
                             "path": str(task_path),
-                            "bytes": stats.bytes,
-                            "bytes_whole": stats.whole,
-                            "file_count": stats.file_count,
+                            **_what_cleaning_takes(stats),
                             "empty": is_empty,
                             "last_active_at": last_at,
                             "in_use": in_use,
@@ -2409,6 +2606,14 @@ class StorageManager:
                 except OSError:
                     root_other_whole = False
 
+            # One that has only what was handed over left in it was cleaned: there is nothing to clean in it
+            # any more, and what it has is counted with the rest that was handed over.
+            work_dir_items = [
+                item
+                for item in work_dir_items
+                if item["file_count"] or item["empty"] or not item["bytes_whole"] or not item["can_clean"]
+            ]
+
             # Sort items: cleanable first so protected/in-use entries cannot hide
             # smaller cleanable items behind STORAGE_MAX_ITEMS, then largest, then oldest.
             wt_items.sort(
@@ -2442,6 +2647,9 @@ class StorageManager:
             headless_exists, headless_bytes, headless_whole = other_place_bytes.get(
                 "browser_headless_profile", (False, 0, True)
             )
+
+            _backups, backup_bytes, backups_whole = other_place_bytes.get("account_backups", (False, 0, True))
+            _agents, agents_bytes, agents_whole = other_place_bytes.get("agents", (False, 0, True))
 
             categories = [
                 {
@@ -2494,8 +2702,8 @@ class StorageManager:
                 },
                 {
                     "key": "other",
-                    "bytes": root_other_bytes + ta_other_bytes,
-                    "bytes_whole": root_other_whole and ta_other_whole,
+                    "bytes": root_other_bytes + ta_other_bytes + backup_bytes + agents_bytes,
+                    "bytes_whole": root_other_whole and ta_other_whole and backups_whole and agents_whole,
                     "count": 0,
                     "reclaimable_bytes": 0,
                     "cleanable": False,
@@ -2525,6 +2733,14 @@ class StorageManager:
                     "expired_bytes": expired_transcript_bytes,
                     "outputs_count": outputs_count,
                     "outputs_bytes": outputs_bytes,
+                },
+                # What the task agents handed over, of what may be cleaned now: no other cleaning removes it.
+                # To have it removed, ``upto`` and the ids are given back (``HandedSeen``).
+                "handed": {
+                    "count": len(handed_files),
+                    "bytes": sum(each["bytes"] for each in handed_files),
+                    "upto": handed.upto,
+                    "files": sorted(handed_files, key=lambda each: (-each["bytes"], each["name"], each["id"])),
                 },
                 "settings": policy,
             }
@@ -2613,14 +2829,17 @@ class StorageManager:
         failed: list[dict[str, str]] = []
         freed_total = 0
         session_index = _SessionWorkdirIndex()
-        if await asyncio.to_thread(self._paths.ledger_db().is_file):
+        has_ledger = await asyncio.to_thread(self._paths.ledger_db().is_file)
+        if has_ledger:
             await self._refresh_session_index(session_index)
+        handed = HandedRecord(self._ledger if has_ledger else None)
 
         for item_id, (scope, project, session_id) in parsed:
             outcome, freed = await self._clean_one_work_dir(
                 scope,
                 project,
                 session_id,
+                handed=handed,
                 skip_project_referenced=True,
                 session_index=session_index,
             )
@@ -2637,21 +2856,41 @@ class StorageManager:
         project: str,
         session_id: str | None,
         *,
+        handed: HandedRecord | None = None,
+        handed_done: dict[str, Any] | None = None,
         until: float | None = None,
         skip_project_referenced: bool = False,
         session_index: _SessionWorkdirIndex | None = None,
         expected_kept_days: int | None = None,
     ) -> tuple[str, int]:
-        """Remove one validated host-owned ``work/`` directory.
+        """Remove one validated host-owned ``work/`` directory, but for what was handed over; or that alone (``handed_done``).
 
         Returns ``(outcome, freed_bytes)`` where ``outcome`` is ``cleaned``,
         ``not_found``, ``in_use``, ``recent``, ``scan_incomplete``,
-        ``not_removed``, or ``unsafe_path``.
+        ``not_removed``, ``unsafe_path``, or ``nothing_else`` (all that is in
+        it was handed over, and stays). With ``handed_done`` it is ``cleaned``
+        when none of the files that were to go is left, and how many went and
+        how many did not is added to its ``cleaned`` and ``skipped``.
         """
         from utils.asyncio_executor import to_thread_through_cancellation
 
         ta_root = self._paths.root() / "task_agents"
         projects_root = ta_root / "projects"
+
+        if handed is None:
+            has_record = await asyncio.to_thread(self._paths.ledger_db().is_file)
+            handed = HandedRecord(self._ledger if has_record else None)
+
+        async def concerned() -> Handed:
+            return await handed.under(target) if handed_done is None else (await handed.chosen(target))[0]
+
+        def remove(directory: Path, root: Path, *, handed: Handed, **guards: Any) -> tuple[bool, int]:
+            if handed_done is None:
+                return remove_dir_safely(directory, root, handed=handed, **guards)
+            gone, left, freed_here = remove_handed(directory, root, handed, **guards)
+            handed_done["cleaned"] += gone
+            handed_done["skipped"] += left
+            return not left, freed_here
 
         if scope == "project":
             target = self._paths.project_work_dir(project)
@@ -2709,11 +2948,12 @@ class StorageManager:
                         veto_check = (lambda: bool(is_vetoed(workdir_hold))) if callable(is_vetoed) else None
                         if veto_check is not None and await asyncio.to_thread(veto_check):
                             return "in_use", 0
+                    keep = await concerned()
+                    if handed_done is None and keep and await asyncio.to_thread(nothing_but_handed, target, keep):
+                        return "nothing_else", 0
                     try:
                         removed, freed = await to_thread_through_cancellation(
-                            lambda: remove_dir_safely(
-                                target, ta_root, should_abort=veto_check, op_lock=op_lock
-                            )
+                            lambda: remove(target, ta_root, should_abort=veto_check, op_lock=op_lock, handed=keep)
                         )
                     except ValueError:
                         return "unsafe_path", 0
@@ -2841,6 +3081,7 @@ class StorageManager:
                 return "not_found", 0
             if safety != "ok":
                 return "unsafe_path", 0
+            keep = await concerned()
             if until is not None:
                 from config.nekopower_settings import STORAGE_AUTO_CLEAN_SCAN_SECONDS
 
@@ -2856,6 +3097,14 @@ class StorageManager:
                         or live_policy["work_dir_kept_days"] != expected_kept_days
                     ):
                         return "policy_changed", 0
+            if handed_done is None and keep:
+                # By itself, this look too has only the time there is for one.
+                by = math.inf if until is None else time.monotonic() + STORAGE_AUTO_CLEAN_SCAN_SECONDS
+                there = await asyncio.to_thread(measure_dir, target, by, handed=keep)
+                if until is not None and not there.whole:
+                    return "scan_incomplete", 0
+                if there.only_handed:
+                    return "nothing_else", 0
 
             hold_guard = getattr(self._task_agents, "workdir_hold_guard", None)
             guard = hold_guard(workdir_hold) if callable(hold_guard) else None
@@ -2890,9 +3139,7 @@ class StorageManager:
                         return "policy_changed", 0
                 if veto_check is not None and veto_check():
                     return "in_use", 0
-                removed, freed = remove_dir_safely(
-                    target, allowed_root, should_abort=veto_check, op_lock=op_lock
-                )
+                removed, freed = remove(target, allowed_root, should_abort=veto_check, op_lock=op_lock, handed=keep)
                 if not removed and saved_times and os.path.lexists(_fs(target)):
                     from nekopower.host.worktrees import _restore_surviving_dir_times
 
@@ -2989,15 +3236,82 @@ class StorageManager:
 
     # -- manual cleanup: transcripts & outputs ----------------------------
 
-    async def clean_transcripts(self, mode: str = "expired") -> dict[str, Any]:
-        """Clean expired session transcripts (``expired``) or inactive tool output caches (``outputs``)."""
-        if mode not in ("expired", "outputs"):
+    async def clean_transcripts(self, mode: str = "expired", seen: HandedSeen | None = None) -> dict[str, Any]:
+        """Clean expired session transcripts (``expired``), inactive tool output caches (``outputs``), or the files handed over (``handed``).
+
+        The first two leave the files that were handed over where they are.
+        The last removes those the overview counted and the user was told of
+        (``seen``), and nothing else. It says how many files it was, and how
+        many others there are by now (``newer``), which stay.
+        """
+        if mode not in ("expired", "outputs", "handed"):
             raise ValueError("bad_mode")
+        if mode == "handed" and seen is None:
+            raise ValueError("bad_ids")
         if self._space_keeper is None:
             return {"cleaned": 0, "freed_bytes": 0, "skipped": 0}
         if mode == "expired":
             return await self._space_keeper.clean_expired_sessions_now()
-        return await self._space_keeper.clean_inactive_outputs_now()
+        if mode == "outputs":
+            return await self._space_keeper.clean_inactive_outputs_now()
+        done: dict[str, Any] = {"cleaned": 0, "freed_bytes": 0, "skipped": 0, "newer": 0}
+        if not await asyncio.to_thread(self._paths.ledger_db().is_file):
+            return done
+        record = HandedRecord(self._ledger, seen)
+        try:
+            await self._space_keeper.clean_inactive_outputs_now(handed_files=record, done=done)
+            await self._clean_handed_in_work_dirs(record, done)
+            # What the user was told would go and is there still, for whatever reason: also where its session is at work again.
+            left = await record.left()
+            done["skipped"] = await asyncio.to_thread(
+                lambda: sum(handed_there(directory, handed_here)[0] for directory, handed_here in left.items())
+            )
+        except (OSError, sqlite3.Error):
+            if not done["cleaned"]:
+                raise
+            # What is gone is gone, and is said to be; that there is more left, too.
+            logger.warning("cleaning the files handed over stopped halfway", exc_info=True)
+            done["skipped"] += 1
+        return done
+
+    async def _clean_handed_in_work_dirs(self, record: HandedRecord, done: dict[str, Any]) -> None:
+        """Remove the files handed over that lie in host-owned working directories nothing is worked on in, adding to ``done``."""
+        handed = await record.all()
+        projects_root = self._paths.root() / "task_agents" / "projects"
+
+        def find() -> list[tuple[str, str, str | None, Path]]:
+            places: list[tuple[str, str, str | None, Path]] = [
+                ("session", project, session_id, self._paths.work_dir(session_id, project))
+                for project, session_id in self._find_session_work_dirs(projects_root)
+            ]
+            ad_hoc_root = self._paths.ad_hoc_tasks_root()
+            places += [
+                ("task", DEFAULT_PROJECT, name, ad_hoc_root / name)
+                for name in self._find_ad_hoc_work_dirs(self._paths.root(), ad_hoc_root)
+            ]
+            places += [
+                ("project", project, None, self._paths.project_work_dir(project))
+                for project in self._find_projects(projects_root)
+            ]
+            return [place for place in places if handed.surely_under(place[3])]
+
+        session_index = _SessionWorkdirIndex()
+        await self._refresh_session_index(session_index)
+        for scope, project, name, directory in await asyncio.to_thread(find):
+            outcome, freed = await self._clean_one_work_dir(
+                scope,
+                project,
+                name,
+                handed=record,
+                handed_done=done,
+                skip_project_referenced=True,
+                session_index=session_index,
+            )
+            done["freed_bytes"] += freed
+            if outcome in ("cleaned", "not_removed"):
+                # (Of one that is worked in none is counted among those that can be cleaned, before as after.)
+                _goes, others = await record.chosen(directory)
+                done["newer"] += (await asyncio.to_thread(handed_there, directory, others))[0]
 
     # -- automatic cleanup (called from SpaceKeeper.tidy) -----------------
 
@@ -3029,8 +3343,10 @@ class StorageManager:
         if not candidates:
             return
         session_index = _SessionWorkdirIndex()
-        if await asyncio.to_thread(self._paths.ledger_db().is_file):
+        has_ledger = await asyncio.to_thread(self._paths.ledger_db().is_file)
+        if has_ledger:
             await self._refresh_session_index(session_index)
+        handed = HandedRecord(self._ledger if has_ledger else None)
         removed = 0
         skipped_incomplete = 0
         for scope, project, session_id in candidates:
@@ -3041,6 +3357,7 @@ class StorageManager:
                 scope,
                 project,
                 session_id,
+                handed=handed,
                 until=until,
                 skip_project_referenced=True,
                 session_index=session_index,
@@ -3080,6 +3397,26 @@ class StorageManager:
                     except (OSError, ValueError):
                         continue
                     found.append(dir_name)
+        except OSError:
+            return found
+        return found
+
+    @staticmethod
+    def _find_projects(projects_root: Path) -> list[str]:
+        """Blocking: list the projects that have a directory, by name."""
+        found: list[str] = []
+        try:
+            if not projects_root.is_dir() or _is_reparse_link(projects_root):
+                return found
+            with os.scandir(_fs(projects_root)) as entries:
+                for entry in entries:
+                    if _is_reparse_link(projects_root / entry.name):
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            found.append(safe_segment(entry.name, "project"))
+                    except (OSError, ValueError):
+                        continue
         except OSError:
             return found
         return found

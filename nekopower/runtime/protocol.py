@@ -43,6 +43,17 @@ per-session ``seq`` that increases by one:
 
 * ``started``     - the session exists; ``tools`` lists what the model is offered.
 * ``text``        - an increment of assistant text.
+* ``thinking``    - an increment of what the model thought before it answered,
+  where the model says it. For whoever shows what the session does: it goes
+  into nothing a model is given.
+* ``plan``        - the whole of the session's plan, as it stands now (a
+  runtime that keeps one of its own says it so).
+* ``notice``      - something a runtime says of itself that is worth showing
+  (its mode changed, it started helpers of its own): a ``code`` a page has
+  words for, and what it said.
+* ``retrying``    - a request to its service did not go through, and it tries
+  again by itself: how it stands until the next thing it does. Said once for tries that follow
+  one another with nothing between them.
 * ``tool_start`` / ``tool_update`` / ``tool_end`` - one tool call; updates
   arrive while the tool is still running.
 * ``report``      - a structured report made through the ``report`` tool.
@@ -268,6 +279,21 @@ class TaskAgentSpec(_Strict):
     # True when prompt caching has already been observed for the session's model
     # (allows cache-preserving context management from the first resumed turn).
     cache_supported: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Which of the accounts registered for its runtime the session works with
+    # (``own``: the sign-in the user had there already); empty for a runtime that is given none.
+    account: str = Field(default="", exclude_if=lambda value: not value)
+    # The agent's own id of a session the user began in its program, which this one goes on in
+    # (design ``08``): that session is taken up, or the start fails. No other is begun in its
+    # place, and nothing is said in it that the user did not say.
+    resume_only: str = Field(default="", exclude_if=lambda value: not value)
+    # The partners the session may ask in with a tool of the host's
+    # (``hand_to_partner``), by their runtimes; empty for a session that has
+    # none, or that reaches them through the gateway.
+    partners: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    # The commission the session is started for. A runtime that keeps something of a commission
+    # with the session tells by it whose that is: one that is taken up again may be opened once
+    # more (``opening``), where nothing of what was said is there. No model is told of it.
+    commission_id: str = Field(default="", exclude_if=lambda value: not value)
 
 
 # ---------------------------------------------------------------------------
@@ -422,6 +448,15 @@ class RedirectCommand(_Strict):
     spare_background_jobs: bool = True
 
 
+class WithdrawCommand(_Strict):
+    """Take back a text the session was given and has not come to yet; a ``withdrawn`` event says whether it was."""
+
+    type: Literal["withdraw"] = "withdraw"
+    session_id: str
+    # The number it was sent under (``PromptCommand.serial``).
+    serial: int
+
+
 class AskEphemeralCommand(_Strict):
     """Run a zero-tool, non-persisted one-shot side question reusing the live prefix."""
 
@@ -508,6 +543,7 @@ Command = Annotated[
         FollowUpCommand,
         AbortCommand,
         RedirectCommand,
+        WithdrawCommand,
         AskEphemeralCommand,
         CancelEphemeralCommand,
         CloseCommand,
@@ -549,11 +585,38 @@ class TextEvent(_SessionEvent):
     delta: str
 
 
+class ThinkingEvent(_SessionEvent):
+    type: Literal["thinking"] = "thinking"
+    delta: str
+    # A new thought begins here (a part of its own, or the same request tried again): what came
+    # before is not continued. Sent with no ``delta`` as the thinking begins; optional.
+    begins: bool = False
+
+
+# The kinds of tool call a page tells apart (``nekopower.host.journal.kinds.TOOL_KINDS``).
+ToolKind = Literal["read", "search", "edit", "write", "shell", "web", "plugin", "agent", "ask", "todo", "other"]
+
+
+def _absent(value: Any) -> bool:
+    return value is None
+
+
+class ToolLocation(_Strict):
+    path: str
+    line: int | None = None
+
+
 class ToolStartEvent(_SessionEvent):
     type: Literal["tool_start"] = "tool_start"
     tool_call_id: str
     tool_name: str
     args: dict[str, Any] = Field(default_factory=dict)
+    # What kind of call it is, where the runtime says (the host goes by the name of the tool
+    # otherwise), a line for a person to read, and where in which files it works. Left out of
+    # what is dumped where not given: the built-in runtime gives none of them.
+    tool_kind: ToolKind | None = Field(default=None, exclude_if=_absent)
+    title: str | None = Field(default=None, exclude_if=_absent)
+    locations: list[ToolLocation] | None = Field(default=None, exclude_if=_absent)
 
 
 class ToolUpdateEvent(_SessionEvent):
@@ -563,6 +626,15 @@ class ToolUpdateEvent(_SessionEvent):
     text: str
 
 
+class FileChange(_Strict):
+    path: str
+    status: Literal["added", "modified", "deleted", "renamed"] = "modified"
+    added: int | None = None
+    deleted: int | None = None
+    # A unified diff; None where none is known.
+    patch: str | None = None
+
+
 class ToolEndEvent(_SessionEvent):
     type: Literal["tool_end"] = "tool_end"
     tool_call_id: str
@@ -570,6 +642,12 @@ class ToolEndEvent(_SessionEvent):
     is_error: bool
     # The text the model receives for this call.
     text: str
+    # Where the runtime says: the files the call changed, the exit code of a command, and
+    # whether it was not let to run (its approval was refused). Left out of what is dumped
+    # where not given.
+    files: list[FileChange] | None = Field(default=None, exclude_if=_absent)
+    exit_code: int | None = Field(default=None, exclude_if=_absent)
+    denied: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class ReportEvent(_SessionEvent):
@@ -580,6 +658,12 @@ class ReportEvent(_SessionEvent):
     delivery: ReportDelivery | None = None
     artifacts: list[str] | None = None
     create_pr: bool = False
+    # Of a ``progress``: the session said it is done, and more waits for it. What it
+    # asked the user before that needs no answer any more.
+    done_so_far: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Up to which of the texts the session was given it knew of as it reported this. One with a higher
+    # number it has not looked at: a session that says it is done is not through with that. None says nothing.
+    given: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class UsageEvent(_SessionEvent):
@@ -612,6 +696,38 @@ class UsageEvent(_SessionEvent):
     # Wall-clock epoch seconds when this model request began (used by host
     # prompt-cache TTL learning so generation latency never inflates ttl_low).
     request_started_at: float | None = None
+    # How long the request took, how long the first of the answer took to come,
+    # and which model answered. Only shown (``host/usage_board.py``); left out
+    # by a runtime that does not know.
+    duration_ms: int | None = None
+    first_output_ms: int | None = None
+    model: str | None = None
+
+
+class ContextEvent(_SessionEvent):
+    """How full the conversation is, from a runtime that does not tell of its requests one by one (``UsageEvent``).
+
+    0 where that is not known (any more): the conversation began anew, and nothing was said of it yet.
+    """
+
+    type: Literal["context"] = "context"
+    used: int
+    window: int
+
+
+class WorkEvent(_SessionEvent):
+    """How much work the commission took so far, from a runtime that measures that (``nekopower/acp/limits.py``): all of it, each time.
+
+    The host keeps the latest with the commission and hands it back where
+    that is gone on with (``budget`` with ``standing``, ``took``).
+    """
+
+    type: Literal["work"] = "work"
+    seconds: float
+    messages: int
+    # Up to where the user let it go on, of what they were asked about.
+    seconds_allowed: float | None = None
+    messages_allowed: int | None = None
 
 
 class EphemeralAnswerEvent(_SessionEvent):
@@ -702,6 +818,37 @@ class CompactedEvent(_SessionEvent):
     # True when idle pre-compaction staged a precompact.json sidecar without
     # rewriting transcript.jsonl yet.
     staged: bool = False
+    # The summary, where the runtime tells it (for whoever shows what the session did).
+    summary: str = Field(default="", exclude_if=lambda value: not value)
+
+
+class PlanStep(_Strict):
+    text: str
+    status: Literal["pending", "in_progress", "completed"] = "pending"
+
+
+class PlanEvent(_SessionEvent):
+    """The whole of the session's plan as it stands now; an empty one where it has none any more."""
+
+    type: Literal["plan"] = "plan"
+    steps: list[PlanStep] = Field(default_factory=list)
+
+
+class NoticeEvent(_SessionEvent):
+    """Something a runtime says of itself that is worth showing, by a ``code`` a page has words for."""
+
+    type: Literal["notice"] = "notice"
+    code: str
+    level: Literal["info", "warn", "error"] = "info"
+    params: dict[str, Any] = Field(default_factory=dict)
+    # What it said, as it said it: shown where the code has no words.
+    detail: str = ""
+
+
+class RetryingEvent(_SessionEvent):
+    """A request of the run to its service did not go through, and it tries again by itself, until the session does something else or ends."""
+
+    type: Literal["retrying"] = "retrying"
 
 
 # ``EndedEvent.error`` of a session whose runtime process went away. Nothing
@@ -725,13 +872,37 @@ class TakenEvent(_SessionEvent):
     run: int | None = None
 
 
+class HandedEvent(_SessionEvent):
+    """Of a runtime that hands its agent a text and hears only later that it has it (``taken``)."""
+
+    type: Literal["handed"] = "handed"
+    # The texts, counted as ``TakenEvent.inputs`` counts them, that go to the agent this very moment:
+    # from here on none of them can be taken back (``WithdrawCommand``).
+    inputs: list[int]
+
+
+class WithdrawnEvent(_SessionEvent):
+    """What came of a ``WithdrawCommand``."""
+
+    type: Literal["withdrawn"] = "withdrawn"
+    # The number the text was sent under.
+    serial: int
+    # True: the session never comes to it. Which text it was counted as stays unused. False: it has it, or is about to.
+    done: bool
+
+
 class EndedEvent(_SessionEvent):
     type: Literal["ended"] = "ended"
     reason: EndReason
     # Stop reason of the last model response of the run, when there was one.
     stop_reason: str | None = None
-    # Text of the last model response of the run.
+    # Text of the last model response of the run. With what the session said it
+    # had done before, where that was told as a step only as more was waiting
+    # for it, and nothing was reported since; ``artifacts`` are those of that,
+    # and ``delivery`` how it wished that to be told.
     text: str = ""
+    artifacts: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    delivery: str | None = Field(default=None, exclude_if=lambda value: value is None)
     error: str | None = None
     error_kind: ErrorKind | None = None
     # Up to which of the texts the session was given this run is accounted
@@ -741,6 +912,10 @@ class EndedEvent(_SessionEvent):
     # by nothing else: one whose answer never got there counts here, and is
     # given again. None for ``closed``.
     inputs: int | None = None
+    # How many texts the session had been given in all as the run ended. A text with a higher number
+    # came after that and is in a run of its own by now; of those up to it that no ``taken`` was said
+    # of, none is with the runtime any more once a run went wrong or was stopped. None says neither.
+    given: int | None = Field(default=None, exclude_if=lambda value: value is None)
     # A number for this run among the session's runs, where the runtime
     # counts them: what a ``taken`` event that comes late names (its ``run``).
     run: int | None = None
@@ -750,6 +925,14 @@ class EndedEvent(_SessionEvent):
     # runtime that may say so late lists the text here. (One that knows of
     # every text as its run ends, like the built-in one, lists none.)
     open_inputs: list[int] = Field(default_factory=list)
+    # Of the texts this run was handed and that no ``taken`` was said of,
+    # those it had begun to act on as it failed (it called a tool, or asked
+    # whether it may): told again, they might be done twice, so what is told
+    # again for not having got through leaves them out. Words alone are no
+    # sign of it: nothing is done by them, and some agents say what went
+    # wrong as a reply before their turn fails. (A runtime that says
+    # ``taken`` before it acts on a text, like the built-in one, lists none.)
+    worked_on: list[int] = Field(default_factory=list)
     # Background jobs of the session not yet gone when the run finished.
     jobs: int = 0
     # Those of them that tell the session when they finish, which starts its
@@ -766,6 +949,10 @@ class EndedEvent(_SessionEvent):
     model_error: bool = False
     # Exact model name that produced the terminal model error (primary or fallback).
     error_model: str | None = None
+    # Why it went wrong, where that is something the user sees to (the account
+    # it works with has nothing left, say), and what goes with it.
+    code: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    params: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 class ErrorEvent(_SessionEvent):
@@ -778,6 +965,9 @@ class ErrorEvent(_SessionEvent):
     # Of a refused ``ask_ephemeral`` command: the request id to wake immediately.
     ask_id: str | None = None
     error_kind: ErrorKind | None = None
+    # As of ``ended``.
+    code: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    params: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 class HostRequestEvent(_Strict):
@@ -819,17 +1009,25 @@ class RuntimeExitEvent(_Strict):
 SessionEvent = Union[
     StartedEvent,
     TextEvent,
+    ThinkingEvent,
+    PlanEvent,
+    NoticeEvent,
+    RetryingEvent,
     ToolStartEvent,
     ToolUpdateEvent,
     ToolEndEvent,
     ReportEvent,
     UsageEvent,
+    ContextEvent,
+    WorkEvent,
     EphemeralAnswerEvent,
     ModelCapabilityEvent,
     ModelFallbackEvent,
     ModelErrorEvent,
     CompactedEvent,
     TakenEvent,
+    HandedEvent,
+    WithdrawnEvent,
     ForkedEvent,
     EndedEvent,
     ErrorEvent,
@@ -839,17 +1037,25 @@ RuntimeEvent = Annotated[
     Union[
         StartedEvent,
         TextEvent,
+        ThinkingEvent,
+        PlanEvent,
+        NoticeEvent,
+        RetryingEvent,
         ToolStartEvent,
         ToolUpdateEvent,
         ToolEndEvent,
         ReportEvent,
         UsageEvent,
+        ContextEvent,
+        WorkEvent,
         EphemeralAnswerEvent,
         ModelCapabilityEvent,
         ModelFallbackEvent,
         ModelErrorEvent,
         CompactedEvent,
         TakenEvent,
+        HandedEvent,
+        WithdrawnEvent,
         ForkedEvent,
         EndedEvent,
         ErrorEvent,

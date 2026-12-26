@@ -10,8 +10,15 @@ export interface AgencyMock {
     archived: Loose[]
     journals: Map<string, Loose[]>
     cursor: number
-    listeners: Set<{ response: ServerResponse; sessions: string[] }>
+    listeners: Set<{ response: ServerResponse; sessions: string[]; visible: boolean }>
     calls: { method: string; path: string; body: Loose }[]
+    /** What there is to see of a file that was handed over, by its id; the PDFs' own bytes; whose directories were asked for. */
+    files: Map<string, Loose>
+    pdf: string | Uint8Array
+    folders: string[]
+    /** The words that were looked for. */
+    searches: string[]
+    kinds?: Loose
   }
   server: Server
   set: (scene: string) => void

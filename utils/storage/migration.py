@@ -124,6 +124,7 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     "nekopower/model_capabilities.json",
     "nekopower/role_models.json",
     "nekopower/usage_limit.json",
+    "nekopower/work_limit.json",
     "nekopower/runtimes.json",
     "nekopower/landing.json",
     "nekopower/storage.json",
@@ -278,6 +279,15 @@ def migrated_runtime_entry_names(root: Path) -> tuple[str, ...]:
 # Top-level runtime entries the app recreates by itself. They are not
 # migrated (logs follow the new root from the first start), and cleaning a
 # non-anchor retained root removes them so the old root can go entirely.
+# What was said to the task agents, word for word, kept to look for words in
+# (``nekopower.host.journal.search``): made anew from the ledger, which moves.
+# Whoever has their data moved does not expect it to stay behind, so a cleanup
+# removes these from the anchor root as well.
+REGENERABLE_USER_TEXT_ENTRY_NAMES = (
+    "nekopower/journal_search.db",
+    "nekopower/journal_search.db-journal",
+)
+
 REGENERABLE_RUNTIME_ENTRY_NAMES = (
     "logs",
     "plugin-runtime",
@@ -292,6 +302,7 @@ REGENERABLE_RUNTIME_ENTRY_NAMES = (
     ".mig-staging",
     # SQLite WAL shared-memory index for self_settings_ledger.db; recreated on open.
     "self_settings_ledger.db-shm",
+    *REGENERABLE_USER_TEXT_ENTRY_NAMES,
 )
 
 _WINDOWS_IO_REPARSE_TAG_NAME_SURROGATE = 0x20000000
@@ -389,6 +400,19 @@ def _has_linked_parent(root: Path, entry_name: str) -> bool:
     )
 
 
+def user_text_entries_left(root: Path) -> tuple[str, ...]:
+    """Which of the files that hold what the user said are still in a root: no cleanup is done while one is.
+
+    One out of reach counts as there; one behind a linked parent is somewhere
+    else, and none of this root's.
+    """
+    return tuple(
+        entry_name
+        for entry_name in REGENERABLE_USER_TEXT_ENTRY_NAMES
+        if not _has_linked_parent(root, entry_name) and not _path_is_absent(root / entry_name)
+    )
+
+
 def ensure_entry_parents(root: Path, entry_name: str) -> None:
     """Create the directories above a nested entry; refuse a link among them."""
     for parent in _entry_parents(root, entry_name):
@@ -482,8 +506,10 @@ def is_retained_root_cleanup_available(
             names = migrated_runtime_entry_names(normalized_retained_root)
         except OSError:
             return True
-        return any((normalized_retained_root / name).exists() for name in names) or _has_private_cleanup_leftover(
-            normalized_retained_root
+        return (
+            any((normalized_retained_root / name).exists() for name in names)
+            or _has_private_cleanup_leftover(normalized_retained_root)
+            or bool(user_text_entries_left(normalized_retained_root))
         )
     if _path_contains(normalized_retained_root, normalized_anchor_root):
         return False
@@ -3037,6 +3063,8 @@ def _retained_root_holds_no_migrated_entries(retained_root: Path, *, cleanup_sta
     except OSError:
         return False
     if any(_is_migrated_runtime_entry(name) or private_cleanup_entry_name(name) is not None for name in names):
+        return False
+    if user_text_entries_left(retained_root):
         return False
     return all(
         _path_is_absent(retained_root / entry_name)

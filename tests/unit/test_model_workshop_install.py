@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+import psutil
 import pytest
 
 from services.model_workshop import installer as installer_module
@@ -762,7 +763,7 @@ def test_real_process_death_after_publish_recovers_on_the_next_owner(config, tmp
     """Kill the writer after actual publication, then recover with no process-local task state."""
     path, _ = bundle_path(tmp_path, "vrm")
     code = """
-import sys, threading
+import os, sys, threading
 from pathlib import Path
 from types import SimpleNamespace
 from contextlib import nullcontext
@@ -778,7 +779,7 @@ publish=service.installer._publish
 hold=threading.Event()
 def blocked(*args):
     publish(*args)
-    print('published',flush=True)
+    print('published',os.getpid(),flush=True)
     hold.wait()
 service.installer._publish=blocked
 with open(sys.argv[2],'rb') as source:
@@ -795,7 +796,11 @@ service.wait(attempt)
         with ThreadPoolExecutor(max_workers=1) as pool:
             ready = pool.submit(child.stdout.readline)
             try:
-                assert ready.result(15).strip() == "published"
+                word, pid = ready.result(15).split()
+                assert word == "published"
+                # The process that holds the lock. In a venv on Windows ``child`` is
+                # only the launcher that started it, and is gone a little sooner.
+                writer = psutil.Process(int(pid))
             except BaseException:
                 child.kill()
                 child.wait(5)
@@ -808,6 +813,7 @@ service.wait(attempt)
         child.wait(5)
         child.stdout.close()
         child.stderr.close()
+    writer.wait(30)
     replacement = WorkshopTasks(config)
     try:
         replacement.start()

@@ -25,9 +25,10 @@ uses its own model on its own account, and reports at most how full its
 context is. What it asks about before it acts is what was seen on a real
 computer, and until then taken to be writes and commands only.
 
-This build installs none of them (design ``02``, section 9.4): ``install``
-and ``uninstall`` are refused with the reason, and the page shows the
-maker's own instructions instead.
+Of a few the host fetches the program where the user asks for it on the page
+of the kind (design ``02``, section 9.4; ``install.py``). Of the others
+``install`` and ``uninstall`` are refused with the reason, and the page shows
+the maker's own instructions.
 """
 
 from __future__ import annotations
@@ -35,16 +36,17 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nekopower.acp.catalog import KINDS, Kind
 from nekopower.acp.errors import AcpUnavailable
-from nekopower.runtime_drivers import EventSink, RuntimeCapabilities, StopRuntime
+from nekopower.runtime_drivers import EventSink, RuntimeAccounts, RuntimeCapabilities, StopRuntime
+
+if TYPE_CHECKING:
+    from nekopower.acp.install import AgentPrograms
 
 # Where a session directory notes which session of the agent is its own; ``driver.NOTE_FILE``, read without importing it.
 NOTE_FILE = "acp-session.json"
-# A switch for development: set to 1, the kinds that were never tried on a real computer are registered too.
-UNVERIFIED_VARIABLE = "NEKO_ACP_UNVERIFIED_KINDS"
 NOT_INSTALLED_BY_THIS_BUILD = "installing it is left to the user in this build: see its maker's instructions"
 
 
@@ -76,6 +78,8 @@ def capabilities_of(kind: Kind) -> RuntimeCapabilities:
         usage=kind.usage,
         asks_before=kind.shown_asks_before,
         model_route="own",
+        # On this system: what it asks about before it does it can hang on that.
+        tried=kind.verified_here,
     )
 
 
@@ -90,7 +94,8 @@ class AcpKindDriver:
     ``search`` and ``environment`` are for an installation of one's own (a
     directory to look in, variables its process is given, such as the
     directory of its settings); by default it is looked for where the user
-    installed it, and started with the host's environment.
+    installed it, and started with the host's environment. ``programs`` is
+    where the host installs it, for a kind it does that for.
     """
 
     def __init__(
@@ -100,6 +105,9 @@ class AcpKindDriver:
         search: Sequence[str] | None = None,
         environment: Mapping[str, str] | None = None,
         factory: Callable[[EventSink, Any, "AcpKindDriver"], Any] | None = None,
+        accounts: RuntimeAccounts | None = None,
+        state_dir: Path | Callable[[], Path] | None = None,
+        programs: "AgentPrograms | None" = None,
     ) -> None:
         from nekopower.acp.catalog import Finder
 
@@ -109,8 +117,16 @@ class AcpKindDriver:
         self.display = kind.display
         self.capabilities = capabilities_of(kind)
         self._environment = environment
-        self._finder = Finder(kind, search=search, environment=environment)
+        self._programs = programs if programs is not None and programs.knows(kind.id) else None
+        self.finder = Finder(
+            kind, search=search, environment=environment,
+            managed=None if self._programs is None else lambda: programs.found(kind),
+        )
         self._factory = factory
+        # The accounts registered for it, in the book of every kind; None: the user's own sign-in only.
+        self.accounts = accounts
+        # Where a file a kind is started with is kept.
+        self._state_dir = state_dir
 
     # -- what the host asks of a registered runtime ------------------------
 
@@ -121,23 +137,73 @@ class AcpKindDriver:
 
         return AcpRuntime(
             on_event, host, name=self.kind.display, kind=self.kind, launch=self.launch, environment=self._environment,
+            accounts=self.accounts, superseded=self.superseded if self._programs is not None else None,
         )
+
+    def superseded(self, launch: Any) -> bool:
+        """Whether the host installed another program of it since a process was started. Blocking; asks no program anything."""
+        ours = self._programs.found(self.kind) if self._programs is not None else None
+        return ours is not None and ours.path != launch.path
 
     def launch(self) -> Any:
         """Return how to start the kind's program; raises ``AcpUnavailable`` when it is not there or not fit. Blocking."""
         from nekopower.acp.driver import AcpLaunch
 
-        found, reason = self._finder.look(again=True)
-        if found is None:
-            raise AcpUnavailable(reason or f"{self.kind.display} is not installed")
+        found = self.finder.found(again=True)
         return AcpLaunch(
             argv=(*found.command, *self.kind.args, *self.kind.cautious.args),
-            env={**found.env, **self.kind.cautious.env},
-            version=found.version,
+            env={**found.env, **self.kind.cautious.env, **self._settings()},
+            version=found.version, path=found.path,
+            # What says that it runs inside of Antigravity: it would use the sessions of the desktop app then.
+            unset=tuple(name for name in os.environ if name.upper().startswith("ANTIGRAVITY_"))
+            if self.kind.id == "antigravity" else (),
+            through=self._through(),
+            settings=found.settings,
         )
 
+    def _through(self) -> Callable[[Any], None] | None:
+        """What has a kind speak ACP that does not by itself."""
+        if self.kind.id != "zcode":
+            return None
+        from nekopower.acp.zcode_bridge import translated
+
+        return translated
+
+    def _settings(self) -> dict[str, str]:
+        """What a kind is started with that takes a file of the host's. Blocking."""
+        if self.kind.id != "qwen-code" or self._state_dir is None:
+            return {}
+        source = self._state_dir
+        return qwen_settings(Path(source() if callable(source) else source))
+
     def installed(self) -> bool:
-        return self._finder.look()[0] is not None
+        return self.finder.look()[0] is not None
+
+    def unfit(self) -> AcpUnavailable | None:
+        """Why its program cannot be used, as it was last looked for: its text, its code, and what goes with that. Blocking."""
+        return self.finder.look()[1]
+
+    def fitness(self) -> dict[str, Any]:
+        """Its version and what is the matter with its program, as a page says it. Blocking."""
+        found, unfit = self.finder.look()
+        problem = None
+        if found is None:
+            facts = unfit.facts if unfit is not None else {}
+            problem = {
+                "code": (unfit.code if unfit is not None else None) or "runtime_not_installed",
+                "program": facts.get("program") or self.kind.detect.names[0],
+                "have": facts.get("have"), "need": facts.get("need"),
+            }
+        return {
+            "version": found.version or None if found is not None else None,
+            "min_version": self.kind.min_version or None, "problem": problem,
+            # Whether it is one the host installed, and whether the host can.
+            "managed": found is not None and found.managed, "installable": self.install_state()["can"],
+        }
+
+    def install_state(self) -> dict[str, Any]:
+        """What there is of the host installing it (``AgentPrograms.state``); starts nothing and asks no program. Blocking."""
+        return {"can": False, "doing": None} if self._programs is None else self._programs.state(self.kind)
 
     def unsupported_reason(self, model: Any) -> str | None:
         # It uses the model it was set up with, whatever the task agent model is.
@@ -167,7 +233,25 @@ class AcpKindDriver:
         return runtime.resumed(session_id)
 
     async def prepare(self, runtime: Any, model: Any) -> None:
+        if self._programs is not None and not runtime.session_ids and not runtime.process_ids:
+            # Nobody is in it and nothing of it runs: what an update left for those who were in it goes now.
+            await self._tidy()
         await runtime.prepare(model)
+
+    async def _tidy(self) -> None:
+        """Remove what an update left; not while the user signs in: the window they do it in runs one of them, and then it goes later."""
+        from nekopower.acp.account_book import STATE_SIGNING_IN
+        from nekopower.runtime_drivers import AccountRefused
+
+        assert self._programs is not None
+        if self.accounts is not None:
+            try:
+                if any(account.state == STATE_SIGNING_IN for account in await self.accounts.accounts(self.kind.id)):
+                    return
+            except (AccountRefused, OSError):
+                # Whether somebody does is not known just now.
+                return
+        await self._programs.tidy(self.kind)
 
     # -- what the console asks of it ---------------------------------------
 
@@ -189,11 +273,11 @@ class AcpKindDriver:
         """What a page shows of the kind: whether and where it is installed, and what is known of it."""
         import asyncio
 
-        found, reason = await asyncio.to_thread(self._finder.look, again=True)
+        found, unfit = await asyncio.to_thread(self.finder.look, again=True)
         kind = self.kind
         return {
             "installed": found is not None,
-            "reason": reason,
+            "reason": str(unfit) if unfit is not None else None,
             "path": found.path if found is not None else None,
             "version": found.version if found is not None else None,
             "min_version": kind.min_version or None,
@@ -204,33 +288,96 @@ class AcpKindDriver:
                 {"platform": item.platform, "version": item.version, "date": item.date} for item in kind.verified
             ],
             "known_issues": list(kind.known_issues),
-            "installable": False,
+            "managed": found is not None and found.managed,
+            "install": await asyncio.to_thread(self.install_state),
         }
 
     async def install(self, stop: StopRuntime, on_progress: Any = None) -> None:
-        del stop, on_progress
-        raise AcpUnavailable(NOT_INSTALLED_BY_THIS_BUILD)
+        """Fetch the version of it this build has. Sessions at work go on in the one they began with; the next begins in this one."""
+        from utils.asyncio_executor import finish_through_cancellation
+
+        if self._programs is None:
+            raise AcpUnavailable(NOT_INSTALLED_BY_THIS_BUILD)
+        try:
+            new = await self._programs.install(self.kind, on_progress)
+        finally:
+            # Also where it was given up a moment after it was there.
+            self.finder.forget()
+        if new:
+            # It is there: what is left of an older one goes if nobody is in it (or later, ``prepare``),
+            # and whoever has had enough of waiting does not end that half way.
+            await finish_through_cancellation(stop(self._tidy))
 
     async def uninstall(self, stop: StopRuntime, *, purge: bool = False) -> None:
-        del stop, purge
-        raise AcpUnavailable(NOT_INSTALLED_BY_THIS_BUILD)
+        # What was said in it, and its accounts, are not in what was installed.
+        del purge
+        if self._programs is None:
+            raise AcpUnavailable(NOT_INSTALLED_BY_THIS_BUILD)
+
+        async def remove() -> None:
+            try:
+                await self._programs.uninstall(self.kind)
+            finally:
+                # Before anybody goes on who waited for this: they are to find what there is now.
+                self.finder.forget()
+
+        if not await stop(remove):
+            raise AcpUnavailable(f"{self.kind.display} is in use: a session is in it", code="runtime_in_use")
 
 
-def unverified_kinds_registered() -> bool:
-    """Whether the kinds no one tried on a real computer yet are registered too (``NEKO_ACP_UNVERIFIED_KINDS``)."""
-    return os.environ.get(UNVERIFIED_VARIABLE, "").strip().lower() in ("1", "true", "yes")
+# What Qwen Code is started with by default: a folder is trusted only once it was chosen, and none ever was
+# (``qwen_settings``). Its lowest layer of settings: the user's own are over it.
+_QWEN_DEFAULTS = {"security": {"folderTrust": {"enabled": True}}}
 
 
-def catalog_drivers() -> tuple[AcpKindDriver, ...]:
-    """Return a driver for every kind of the catalog that was tried on a real computer of this system, in its order.
+def qwen_settings(directory: Path) -> dict[str, str]:
+    """Return the variables Qwen Code is started with so that it does not read the settings of the folder it works in. Blocking.
 
-    One that was not (``Kind.verified_here``) is not registered: no page
-    lists it, no work goes to it, and it cannot be made the default. For
-    trying one out, ``NEKO_ACP_UNVERIFIED_KINDS=1`` registers them all. What
-    a kind can do is known by its name either way (``shipped_capabilities``),
-    for a session on record that ran in it. None is looked for or started.
+    Those can name a command that is run as a session is opened
+    (``tools.discoveryCommand``), and it trusts every folder unless it is
+    told otherwise: there is no argument for it, so it is given a file.
+    """
+    from utils.file_utils import atomic_write_json
+
+    directory.mkdir(parents=True, exist_ok=True)
+    defaults = directory / "qwen-defaults.json"
+    atomic_write_json(defaults, _QWEN_DEFAULTS)
+    return {
+        "QWEN_CODE_SYSTEM_DEFAULTS_PATH": str(defaults),
+        # Not there, and never written.
+        "QWEN_CODE_TRUSTED_FOLDERS_PATH": str(directory / "qwen-trusted-folders.json"),
+    }
+
+
+def catalog_drivers(
+    *, accounts_root: Path | Callable[[], Path] | None = None, programs_root: Path | Callable[[], Path] | None = None,
+) -> tuple[AcpKindDriver, ...]:
+    """Return a driver for every kind of the catalog, in its order.
+
+    One that was never tried on a computer of this system
+    (``Kind.verified_here``) as well (owner, 2026-12-24): a page says so of it,
+    and the user tells of what goes wrong. None is looked for or started.
+
+    With ``accounts_root`` they share one book of the accounts registered for
+    them, kept there (``account_book.py``); nothing is read or made before it is asked for.
+    With ``programs_root`` the host can install some of them there (``install.py``).
     """
     from nekopower.acp.catalog import CATALOG
 
-    every = unverified_kinds_registered()
-    return tuple(AcpKindDriver(kind) for kind in CATALOG if kind.verified_here or every)
+    programs = None
+    if programs_root is not None:
+        from nekopower.acp.install import AgentPrograms
+
+        programs = AgentPrograms(programs_root)
+    drivers = {kind.id: AcpKindDriver(kind, state_dir=accounts_root, programs=programs) for kind in CATALOG}
+    if accounts_root is not None:
+        from nekopower.acp.account_book import AccountBook
+
+        book = AccountBook(
+            accounts_root, find=lambda name: drivers[name].finder.found(),
+            kinds={name: driver.kind for name, driver in drivers.items()},
+        )
+        for name, driver in drivers.items():
+            if book.has_accounts(name):
+                driver.accounts = book
+    return tuple(drivers.values())

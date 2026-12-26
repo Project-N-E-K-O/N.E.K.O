@@ -30,6 +30,7 @@ const INSTALL_ERROR_KEYS: Record<string, string> = {
   market_list_fetch_failed: 'market.marketListFetchFailed',
   market_catalog_unavailable: 'market.marketListFetchFailed',
   market_catalog_not_configured: 'market.catalogNotConfigured',
+  market_install_conflict: 'market.installAlreadyRunning',
   market_release_mismatch: 'market.releaseMismatch',
   lock_write_failed: 'market.lockWriteFailed',
   install_source_read_only: 'market.lockWriteFailed',

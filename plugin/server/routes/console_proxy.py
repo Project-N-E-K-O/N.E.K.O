@@ -9,15 +9,18 @@ this launch that those routes ask for.
 
 Who may ask is decided here, where it is decided for the rest of the
 console: a request that changes something passes
-``require_plugin_mutation_access``; one that reads passes the check the
-token bootstrap uses, so a page of another site cannot read the user's
-rules or settings through this server. With the backend deployed away from
-the user, task-agent mutations and ``nekopower-enable:`` stay blocked (501),
-as the agent there acts on the server's machine; ``self-settings:`` card
-answers, setting rollbacks and scoped backup cleanup retries are
-intentionally exempted and forwarded to ``main_server`` (matching
-``self_settings_router`` and ``agent_router``), still requiring
-``require_plugin_mutation_access``.
+``require_plugin_token_mutation_access``, so it has to bring the token of
+this launch, also from this computer and without an ``Origin``: what is
+removed or allowed here is for the user to decide on the page. (A program
+that asks for the token first is not kept out by that.) One that reads
+passes the check the token bootstrap uses, so a page of another site cannot
+read the user's rules or settings through this server. With the backend
+deployed away from the user, task-agent mutations and ``nekopower-enable:``
+stay blocked (501), as the agent there acts on the server's machine;
+``self-settings:`` card answers, setting rollbacks and scoped backup cleanup
+retries are intentionally exempted and forwarded to ``main_server``
+(matching ``self_settings_router`` and ``agent_router``), still requiring
+``require_plugin_token_mutation_access``.
 """
 
 from __future__ import annotations
@@ -33,8 +36,8 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from plugin.server.infrastructure.mutation_auth import (
     csrf_token,
-    require_plugin_mutation_access,
     require_plugin_token_bootstrap_access,
+    require_plugin_token_mutation_access,
 )
 
 logger = logging.getLogger(__name__)
@@ -68,11 +71,14 @@ def _http() -> httpx.AsyncClient:
 
 
 async def close_console_proxy() -> None:
-    """Close the connection pool to the agent process; called when this server shuts down."""
-    global _client
+    """Close the connection pools to the agent process; called when this server shuts down."""
+    global _client, _stream_client
     client, _client = _client, None
     if client is not None and not client.is_closed:
         await client.aclose()
+    streams, _stream_client = _stream_client, None
+    if streams is not None and not streams.is_closed:
+        await streams.aclose()
 
 
 def _remote() -> bool:
@@ -95,7 +101,14 @@ _SLOW = {
 _SLOW_SUFFIXES: tuple[tuple[str, httpx.Timeout], ...] = (
     ("/ask_ephemeral", httpx.Timeout(70.0, connect=3.0)),
     ("/land", httpx.Timeout(90.0, connect=3.0)),
+    # What is new of a session of another program is read before the user's word goes to it.
+    ("/commissions", httpx.Timeout(150.0, connect=3.0)),
+    # One that goes on with a session of another program is renamed there too, and that may have to be started first.
+    ("/rename", httpx.Timeout(180.0, connect=3.0)),
 )
+# Reading a session of another program, or doing something with one, may have that program started first.
+# (A session is read for up to five minutes: ``AcpTalk.loaded``.)
+_OUTSIDE = httpx.Timeout(330.0, connect=3.0)
 
 
 def _console_url(path: str) -> str:
@@ -119,8 +132,9 @@ def _console_url(path: str) -> str:
     return str(url)
 
 
+# A PDF is drawn by the browser's own viewer, also under the headers below.
 _ALLOWED_BINARY_MEDIA_TYPES: frozenset[str] = frozenset(
-    {"image/png", "image/jpeg", "image/webp", "image/gif"}
+    {"image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf"}
 )
 
 
@@ -142,9 +156,9 @@ def _normalize_content_type(raw: str | None) -> str:
 
 
 async def _forward_binary(request: Request, path: str) -> Response:
-    """Stream a validated raster image artifact from the agent process.
+    """Stream a validated raster image or PDF artifact from the agent process.
 
-    Enforces a strict raster-image MIME allowlist (blocking SVG/HTML/script
+    Enforces a strict raster-image and PDF MIME allowlist (blocking SVG/HTML/script
     responses) and attaches ``X-Content-Type-Options: nosniff`` plus sandbox CSP.
     """
     url = _console_url(path)
@@ -212,6 +226,9 @@ async def _forward(request: Request, path: str) -> Response:
     options: dict[str, Any] = {"params": list(request.query_params.multi_items()), "headers": {TOKEN_HEADER: csrf_token()}}
     if path in _SLOW:
         options["timeout"] = _SLOW[path]
+    elif request.method != "GET" and (path.startswith("outside/") or (path.startswith("runtimes/") and "/accounts" in path)):
+        # (Changing an account waits for what is being read of its sessions.)
+        options["timeout"] = _OUTSIDE
     else:
         for suffix, timeout in _SLOW_SUFFIXES:
             if path.endswith(suffix):
@@ -294,14 +311,14 @@ async def list_self_settings_changes(request: Request) -> JSONResponse:
     return await _forward_main(request, "/api/self-settings/changes")
 
 
-@router.post("/self-settings/changes/{change_id}/retry-backup-cleanup", dependencies=[Depends(require_plugin_mutation_access)])
+@router.post("/self-settings/changes/{change_id}/retry-backup-cleanup", dependencies=[Depends(require_plugin_token_mutation_access)])
 async def retry_self_settings_backup_cleanup(request: Request, change_id: str) -> JSONResponse:
     """Retry only the recovery backups selected by the original change on main_server."""
     encoded_id = _safe_segment(change_id)
     return await _forward_main(request, f"/api/self-settings/changes/{encoded_id}/retry-backup-cleanup")
 
 
-@router.post("/self-settings/changes/{change_id}/rollback", dependencies=[Depends(require_plugin_mutation_access)])
+@router.post("/self-settings/changes/{change_id}/rollback", dependencies=[Depends(require_plugin_token_mutation_access)])
 async def rollback_self_settings_change(request: Request, change_id: str) -> JSONResponse:
     """Roll back a self-settings change on main_server, preserving 409 drift JSON."""
     encoded_id = _safe_segment(change_id)
@@ -378,7 +395,7 @@ async def read_console_questions(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=200)
 
 
-@router.post("/commissions/{commission_id}/answer", dependencies=[Depends(require_plugin_mutation_access)])
+@router.post("/commissions/{commission_id}/answer", dependencies=[Depends(require_plugin_token_mutation_access)])
 async def answer_console_commission(request: Request, commission_id: str) -> JSONResponse:
     """Route main_server local cards to main_server and task-agent commissions to agent_server."""
     if commission_id.startswith(_SELF_SETTINGS_CARD_PREFIX):
@@ -400,7 +417,7 @@ _SWITCH_KEYS = frozenset({"computer_use_enabled", "browser_use_enabled", "headle
 _TASK_HUD_KEY = "task_hud_visible"
 
 
-@router.post("/switch", dependencies=[Depends(require_plugin_mutation_access)])
+@router.post("/switch", dependencies=[Depends(require_plugin_token_mutation_access)])
 async def set_switch(request: Request) -> JSONResponse:
     """Switch NekoPower on or off, one of the two device switches, or the task HUD.
 
@@ -479,16 +496,135 @@ async def archive_familiar_project(project: str) -> tuple[bool, str]:
     return False, str(code or f"http_{answer.status_code}")
 
 
+# What is pushed of the journals (``/console/stream``) is passed on as it comes, for as long as
+# the page is there: no time is set for reading it. The agent process sends a line every 15
+# seconds while it has nothing to tell; nothing for three of those, and it is taken for gone
+# (closed here, and the browser connects anew).
+_STREAM_TIMEOUT = httpx.Timeout(None, connect=3.0)
+_STREAM_SILENCE_SECONDS = 45.0
+_EVENT_STREAM = "text/event-stream"
+
+
+def _last_event_id(raw: str | None) -> str | None:
+    """The number a browser says it had last, as it is passed on: digits alone, or nothing."""
+    said = (raw or "").strip()
+    return said if said and said.isascii() and said.isdigit() and len(said) <= 19 else None
+
+
+_stream_client: httpx.AsyncClient | None = None
+
+
+def _stream_http() -> httpx.AsyncClient:
+    """Connections for the stream alone: one held open for long takes none another console request waits for."""
+    global _stream_client
+    if _stream_client is None or _stream_client.is_closed:
+        from utils.internal_http_client import internal_service_event_hooks
+
+        _stream_client = httpx.AsyncClient(
+            timeout=_STREAM_TIMEOUT,
+            trust_env=False,
+            event_hooks=internal_service_event_hooks(),
+        )
+    return _stream_client
+
+
+class _ClosingStream(StreamingResponse):
+    """A stream that closes what it passes on however it ends: also where the page went before its first piece
+    was asked for (a generator never begun runs no ``finally`` of its own, and the server does not close it)."""
+
+    def __init__(self, content: Any, *, close: Any, **more: Any) -> None:
+        super().__init__(content, **more)
+        self._close = close
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._close()
+
+
+@router.get("/stream", dependencies=[Depends(require_plugin_token_bootstrap_access)])
+async def stream_console(request: Request) -> Response:
+    """Pass on what the agent process pushes of the journals and the sessions, a piece as it comes.
+
+    Not through ``_forward``, which reads an answer whole and takes it for
+    JSON: this answer does not end. Only an event stream is passed on; any
+    other answer is an agent that cannot be reached, as is one that says
+    nothing for ``_STREAM_SILENCE_SECONDS``. ``Last-Event-ID``, which the
+    browser sends as it connects anew, goes on with it: without it the
+    agent process would not know where to go on from. The page gone, the
+    connection to the agent process is closed; that one gone, so is this.
+    A read: passed on with the backend away from the user too.
+    """
+    client = _stream_http()
+    headers = {TOKEN_HEADER: csrf_token(), "Accept": _EVENT_STREAM}
+    last = _last_event_id(request.headers.get("last-event-id"))
+    if last is not None:
+        headers["Last-Event-ID"] = last
+    asked = client.build_request(
+        "GET",
+        _console_url("stream"),
+        params=list(request.query_params.multi_items()),
+        headers=headers,
+        timeout=_STREAM_TIMEOUT,
+    )
+    try:
+        # Its first line is waited for no longer than any line after it.
+        answer = await asyncio.wait_for(client.send(asked, stream=True), _STREAM_SILENCE_SECONDS)
+    except (httpx.HTTPError, asyncio.TimeoutError) as exc:
+        logger.warning("the agent process did not answer the console stream (exc_type=%s)", type(exc).__name__)
+        raise HTTPException(502, {"code": "agent_unreachable"}) from None
+    if answer.status_code >= 400:
+        try:
+            raw = await asyncio.wait_for(answer.aread(), _STREAM_SILENCE_SECONDS)
+        except (httpx.HTTPError, asyncio.TimeoutError):
+            raise HTTPException(502, {"code": "agent_unreachable"}) from None
+        finally:
+            await answer.aclose()
+        try:
+            import json as _json
+
+            content = _json.loads(raw.decode("utf-8")) if raw else {}
+        except ValueError:
+            raise HTTPException(502, {"code": "agent_unreachable"}) from None
+        return JSONResponse(content, status_code=answer.status_code)
+    if _normalize_content_type(answer.headers.get("content-type")) != _EVENT_STREAM:
+        await answer.aclose()
+        raise HTTPException(502, {"code": "agent_unreachable"})
+
+    async def relay():
+        pieces = answer.aiter_raw()
+        try:
+            while True:
+                try:
+                    piece = await asyncio.wait_for(pieces.__anext__(), _STREAM_SILENCE_SECONDS)
+                except (StopAsyncIteration, asyncio.TimeoutError, httpx.HTTPError):
+                    return
+                yield piece
+        finally:
+            await answer.aclose()
+
+    return _ClosingStream(
+        relay(),
+        close=answer.aclose,
+        media_type=_EVENT_STREAM,
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @router.get("/{path:path}", dependencies=[Depends(require_plugin_token_bootstrap_access)])
 async def read_console(request: Request, path: str) -> Response:
     """Read something of the task agents for a console page."""
+    if _remote() and (path == "outside" or path.startswith("outside/")):
+        # What the account the server runs as has in other programs: that is not the user's who looks on from elsewhere.
+        raise HTTPException(501, {"code": "remote_backend"})
     return await _forward(request, path)
 
 
 @router.api_route(
     "/{path:path}",
     methods=["POST", "PUT", "PATCH", "DELETE"],
-    dependencies=[Depends(require_plugin_mutation_access)],
+    dependencies=[Depends(require_plugin_token_mutation_access)],
 )
 async def change_console(request: Request, path: str) -> JSONResponse:
     """Change something of the task agents for a console page."""

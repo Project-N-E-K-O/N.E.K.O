@@ -427,6 +427,7 @@ export default {
     installed: 'Instalado',
     usingBuiltin: 'Usando versão integrada',
     autoUpgradeBlocked: 'Não é possível atualizar automaticamente',
+    missingInstalledVersion: 'O registro de instalação não contém a versão, o que impede a atualização automática. Para reinstalar o plugin, faça uma cópia de segurança dos dados importantes, abra os detalhes em Instalados, desinstale o plugin e instale-o novamente pelo Mercado de plugins.',
     installing: 'Instalando...',
     installSuccess: 'Tarefa de instalação criada: {name}',
     installFailed: 'Falha na instalação',
@@ -557,7 +558,10 @@ export default {
     unsafeProfilePath: 'O caminho registrado do perfil do pacote não é seguro.',
     packageIdentityMismatch: 'A identidade do pacote não corresponde ao plugin de destino.',
     confirmationChanged: 'O plugin ou pacote mudou após a confirmação. Revise o novo plano.',
-    confirmationRequired: 'Confirme o plano de atualização atual antes de instalar.'
+    confirmationRequired: 'Confirme o plano de atualização atual antes de instalar.',
+    handoff: {
+      queued: 'Quando a tarefa atual terminar, você poderá confirmar a próxima solicitação de plugin.',
+    }
   },
   pluginUpdates: {
     button: 'Verificar atualizações',
@@ -569,7 +573,7 @@ export default {
     close: 'Fechar',
     dragHint: 'Arraste para mover',
     allUpToDate: 'Todos os plugins estão atualizados',
-    checkIncomplete: 'Não foi possível verificar alguns plugins. Consulte os registros do servidor.',
+    checkIncomplete: 'Não foi possível verificar as atualizações de alguns plugins. Consulte os registros de instalação ou os logs do servidor.',
     update: 'Atualizar',
     updating: 'Atualizando…',
     updateAll: 'Atualizar tudo',

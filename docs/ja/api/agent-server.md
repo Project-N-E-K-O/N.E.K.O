@@ -14,9 +14,9 @@ Agent Server は内部ループバックサービスです。NekoPower ホスト
 |---|---|---|
 | `GET` | `/health` | N.E.K.O ヘルスフィンガープリントと現在の agent flags |
 | `GET` | `/agent/flags` | 現在のマスター/サブ機能フラグ |
-| `POST` | `/agent/flags` | `computer_use_enabled`、`browser_use_enabled`、`headless_browser_enabled`、`user_plugin_enabled` を部分更新 |
+| `POST` | `/agent/flags` | `computer_use_enabled`、`browser_use_enabled`、`headless_browser_enabled`、`user_plugin_enabled` を部分更新（`X-CSRF-Token` 必須） |
 | `GET` | `/agent/state` | 正式な revision、flags、capabilities、notification、進行中のタスク |
-| `POST` | `/agent/command` | `set_agent_enabled`、`set_flag`、`set_task_hud_visible`、`refresh_state` コマンド |
+| `POST` | `/agent/command` | `set_agent_enabled`、`set_flag`、`set_task_hud_visible`、`refresh_state` コマンド（`X-CSRF-Token` 必須） |
 | `GET` | `/computer_use/availability` | キーボード・マウスの準備状態と理由 |
 | `GET` | `/browser_use/availability` | 可視ブラウザーの準備状態と理由 |
 | `GET` | `/headless_browser/availability` | サイレントヘッドレスブラウザーの準備状態と理由 |
@@ -32,12 +32,14 @@ Agent Server は内部ループバックサービスです。NekoPower ホスト
 | `GET` | `/tasks/{task_id}` | タスクを 1 件取得。存在しなければ `404` |
 | `POST` | `/tasks/{task_id}/cancel` | タスクを 1 件中止。存在しなければ `404`、すでに終了していれば `success: false` とその `status` |
 | `POST` | `/api/agent/tasks/{task_id}/complete` | プラグインの deferred 結果の完了コールバック |
-| `POST` | `/admin/control` | 管理操作。`action: "end_all"` で進行中のタスクをすべて中止 |
+| `POST` | `/admin/control` | 管理操作。`action: "end_all"` で進行中のタスクをすべて中止。それ以外の `action` は `X-CSRF-Token` 必須 |
 | `POST` | `/notify_config_changed` | モデル/API 設定変更後の内部通知 |
 
 `/tasks` が返すタスクオブジェクトは [Agent API](/ja/api/rest/agent) の「タスクオブジェクト」を参照してください。フィールドは今後追加されることがあります。
 
 `/api/agent/tasks/{task_id}/complete` と `/notify_config_changed` はプロセス内部用です。`/admin/control` と `/nekopower/*` ルートを信頼できないネットワークに公開しないでください。
+
+ソースから各サーバーを個別に起動した場合など、Agent Server の起動時に `NEKO_INSTANCE_ID` も `NEKO_AUTOSTART_CSRF_TOKEN` も設定されていないと、上記の `X-CSRF-Token` 必須のルートはこれを確認しません。その場合、ブラウザーから直接届いたリクエストは拒否します。launcher、デスクトップ版、Docker では必ず設定されます。
 
 ## NekoPower ルート
 

@@ -4,6 +4,8 @@
 > 2026-12-21 已定：默认内置（第 7 节，总览的第 6 件）；点名要的种类起不来时记成卡住，并给一个「改用家里的办」的按钮（第 6.4 节，总览的第 10 件）。
 > 使魔自己怎么点种类（第 10 节，总览的第 11 件）2026-12-21 已定：按「登记了同伴」，做法见 [06](06-cross-kind-delegation.md) 第 4 节，放在第 5 个 PR。第一个 PR 只做宿主一侧的通路，不做第 10 节，不改给模型看的任何内容。
 
+> 第 3 到 9 节由第 1 个 PR（#5141）做完，里面的「现在」指做之前。
+
 ## 1. 这份讲什么
 
 把「内置加一个可选」的运行时登记改成任意多个，把宿主里按名字写的判断改成读能力表，让会话建立时就定下它是哪一种，让派子使魔可以点种类，把「装了 dsh 就默认走 dsh」改成默认内置。
@@ -52,7 +54,7 @@
 - 静态表里有：它登记的能力。
 - 其余：`UNKNOWN_CAPABILITIES`，`owns_transcript=True`，别的能力全关。
 
-这会改变一种现有情形：台账里 `runtime` 是个认不出的名字的旧会话，以前被当成内置能读，以后显示「读不到」。台账里现在只可能有 `builtin` 和 `dsh` 两个值（`nekopower/host/ledger/schema.py:314` 是不限取值的 `TEXT`，但写入方只有这两种），所以实际不受影响。
+这会改变一种现有情形：台账里 `runtime` 是个认不出的名字的旧会话，以前被当成内置能读，以后显示「读不到」。台账里当时只可能有 `builtin` 和 `dsh` 两个值，所以实际不受影响。现在还有种类目录里各家的名字，它们没装也查得到能力（`shipped_capabilities`）。
 
 ### 3.2 锁和并发
 
@@ -71,16 +73,17 @@
 | `ephemeral_ask` | `True` | `False` | 能做零工具、不留记录的旁问 | `steering.py:901`、`:1065` |
 | `steer_mid_turn` | `True` | `False` | 插的话能在这一轮下一次请求模型前送到（否则排到这一轮结束） | `delegation.py:1966`（优雅收尾） |
 | `host_compacts` | `True` | `False` | 宿主可以叫它压缩：闲置压缩、换模型前预压缩、压缩命令 | `idle_compact.py:393`、`scheduling.py:1253` |
-| `images` | `True` | `False` | 派活时能带图片 | 给 `prompt` 传 `images` 的地方 |
+| `images` | `True` | `False` | 派活时能带图片 | 目前只有种类页读；给使魔派活还不传图 |
 | `gateway` | `True` | `True` | 给它的会话递宿主的网关（插件、MCP 服务、设备），并在给它的说明里提到这些。第 4 个 PR 补的：外部种类这一期不递网关（[02](02-acp-runtime-and-catalog.md) 第 6.2 节），填 `False`，宿主就不发网关令牌、说明里也不提，免得告诉它有它拿不到的工具 | `scheduling.py` 准备网关的那一处 |
 | `resume` | `True` | `True` | 进程没了以后还能接上原来的对话 | `scheduling.py:1493` |
-| `usage` | `"full"` | `"full"` | 报什么用量：`full`（每次请求的 token）、`context`（只有上下文占用，可能带累计费用）、`none` | 用量上限、看板（02 第 8 节） |
-| `asks_before` | `"every_tool"` | `"every_tool"` | 哪些操作会先来问：`every_tool`、`writes_and_commands`、`none` | 只给界面和召唤时的说明用，宿主不靠它拦 |
+| `usage` | `"full"` | `"full"` | 报什么用量：`full`（每次请求的 token）、`context`（只有上下文占用）、`none` | 用量上限、看板（02 第 8 节） |
+| `asks_before` | `"every_tool"` | `"every_tool"` | 哪些操作会先来问：`every_tool`、`writes_and_commands`、`none` | 界面和召唤时的说明。宿主只在一处看它：请同伴做只读的活时，工具是自己的、又什么都不先问（`none`）的种类不请（`partner_work.py` 的 `_keeps_to_reading`） |
 | `model_route` | `"host"` | `"forwarded"` | 模型请求谁发：`host`（我们的模型层）、`forwarded`（它发、经我们的本机转发）、`own`（它自己的账号） | 额度、`unsupported_reason`、界面 |
 
-三点说明：
+四点说明：
 
 - 「能不能分叉」不单加一位，仍然读 `owns_transcript`：分叉靠宿主复制记录，记录不在宿主手里就不能（`delegation.py:1389`、`forks_beside.py:417,1429` 已经这样写）。
+- `tried`（2026-12-24 加）：在真机上试没试过。没试过的，`asks_before` 只是照它的文档填的，界面写「还没试过」，不写它会先问。
 - `asks_before` 是如实告知，不是开关。dsh 靠守卫插件做到每个工具都问，所以是 `every_tool`。
 - 内置的能力表要补一个 `has_transcript`（查 `transcript.jsonl` 在不在）。现在只有它没有这个探测，所以 `types.py:1034-1035` 得按名字单写一支。
 
@@ -156,7 +159,7 @@ dsh 驱动的方法签名比 `AgentRuntime`（`nekopower/runtime/core.py:46-130`
 | `manager.py:937` `stop_dsh` | 按 `optional_name` 停 | `stop_runtime(name, …)`；`stop_dsh` 留成一行转调 |
 | `scheduling.py:1213` | 拿唯一的可选驱动算 `builtin_only` | 按「这次打算去的那一种」的能力算（第 6.3 节） |
 | `scheduling.py:1249` | `driver_for(runtime_name)` | 不用改 |
-| `scheduling.py:1449` | `"wanted": begun_in or optional_name` | `choose` 多返回一项「本来打算去哪」，写它 |
+| `scheduling.py:1449` | `"wanted": begun_in or optional_name` | 先由 `destination` 定出去哪、凭什么定的，再交给 `choose`；写 `destination` 给的名字 |
 
 ### 5.3 两处伸手进内置运行时内部的地方
 
@@ -181,7 +184,7 @@ dsh 驱动的方法签名比 `AgentRuntime`（`nekopower/runtime/core.py:46-130`
 
 | 入口 | 改哪里 | 给谁看的东西变不变 |
 |---|---|---|
-| 召唤使魔 | `POST /console/familiars` 的请求体加 `runtime`（`api_console.py:1078-1104`）→ `host.open_session(…, runtime=)`（`nekopower/host/service.py:2256`）→ 建会话时写 `wanted_runtime` | 不变 |
+| 召唤使魔 | `POST /console/familiars` 的请求体加 `runtime`（后来又加了 `account`、`partners`，见 07、06）（`api_console.py:1078-1104`）→ `host.open_session(…, runtime=)`（`nekopower/host/service.py:2256`）→ 建会话时写 `wanted_runtime` | 不变 |
 | 职能模板绑定 | 模板加一个可选字段 `runtime`（`nekopower/host/templates.py:195-229`），按这个职能建会话时当作显式指定。用户在召唤时另选了的，以用户的为准 | 不变 |
 | 派子使魔 | 见第 8 节 | 变，见第 10 节 |
 | 她派活 | 不加。她的派发工具仍然不带这个参数；任务大脑把活交给哪只使魔照旧，那只使魔是哪一种由它的会话决定 | 不变 |
@@ -206,12 +209,14 @@ dsh 驱动的方法签名比 `AgentRuntime`（`nekopower/runtime/core.py:46-130`
 
 | 情形 | 起不来时 |
 |---|---|
-| 隐式得来的（跟父、默认） | 照旧：内置接手，记原因 |
+| 隐式得来的（跟父、默认） | 照旧：内置接手，记原因。只是没装的不记 |
 | 已有归属、原来那种没了 | 照旧：内置从头办，记原因（总览 5.1） |
 | 显式指定的顶层会话 | 不换种类。这件委托记成卡住，原因写明是哪一种起不来 |
 | 显式指定的子使魔 | 工具当场报错，父使魔自己决定是自己做还是换一种 |
+| 卡在账号上的（要重新登录、账号没了、额度用完，或分不清是没登录还是断网） | 不管种类怎么得来的，都记成卡住，不换内置 |
+| 接着办用户在别处开的会话 | 不换种类，记成卡住 |
 
-后两行是这份设计新定的：用户点名要某一种，换成别的再办一遍，花的是另一份钱，结果也不是他要的。负责人不同意的话，把后两行改成和第一行一样即可，不影响别处。
+显式指定的两行是这份设计新定的：用户点名要某一种，换成别的再办一遍，花的是另一份钱，结果也不是他要的。负责人不同意的话，把那两行改成和第一行一样即可，不影响别处。最后两行是接进外部种类和多账号时加的。
 
 ## 7. dsh 从「装了就替代」改成「可选的一种」
 
@@ -222,15 +227,15 @@ dsh 驱动的方法签名比 `AgentRuntime`（`nekopower/runtime/core.py:46-130`
 | 偏好的意思 | 「新任务用哪个运行时」：`auto`（装了 dsh 就用）或 `builtin` | 「新活默认给哪一种」：值是一个运行时的名字，默认 `builtin` |
 | 存哪 | dsh 安装目录的 `settings.json`（`install.py:208-225`） | 宿主自己的设置里。卸掉某一种不该连默认值一起带走 |
 | 旧值 | — | 读到 `auto` 当 `builtin`；读到 `builtin` 还是 `builtin`。不写迁移代码，旧文件留着不读 |
-| `wanted()` | 已装且偏好是 `auto` | 这个驱动的名字等于默认值，且已装 |
+| `wanted()` | 已装且偏好是 `auto` | 没有了：默认给谁由 `Runtimes.default_name` 读，装没装在 `choose` 里看 |
 | 已经在 dsh 上的会话 | 接着在 dsh | 不变（第 6.1 节第 1 条） |
 | 想用 dsh 的 | 装了就是 | 召唤使魔时选 dsh，或者把默认值改成 dsh |
 
-界面文案要改的：`frontend/plugin-manager/src/i18n/power/zh-CN.ts:215-218`（「新任务用哪个运行时」那一组）、`:223`（「可选的第二个运行时」）、`:235`、`:241`，以及另外七种语言的同名键。运行时页（`RuntimeTab.vue`）从「dsh 的安装页」变成「一张种类的列表」，归前端那一期。
+界面文案要改的：`frontend/plugin-manager/src/i18n/power/zh-CN.ts:215-218`（「新任务用哪个运行时」那一组）、`:223`（「可选的第二个运行时」）、`:235`、`:241`，以及另外七种语言的同名键。运行时页从「dsh 的安装页」变成了「一张种类的列表」（`components/power/runtime/RuntimeKinds.vue`）。
 
 对已经装了 dsh 的用户，这是一次行为变化：更新以后，新开的委托回到内置，直到他自己选 dsh。发版说明里要写。
 
-**负责人要保留现状的话**：默认值那一档保留 `auto` 的语义，只对 dsh 生效（「装了 dsh 就用 dsh」），其余各种仍然要显式选。改动只在 `wanted()` 一处。
+**负责人要保留现状的话**：默认值那一档保留 `auto` 的语义，只对 dsh 生效（「装了 dsh 就用 dsh」），其余各种仍然要显式选。改动只在 `default_name` 一处。
 
 ## 8. 派子使魔跨种类
 
@@ -254,11 +259,11 @@ dsh 驱动的方法签名比 `AgentRuntime`（`nekopower/runtime/core.py:46-130`
 | 现在 | 改成 | 旧的留不留 |
 |---|---|---|
 | `NekoPowerHost.dsh_status/install_dsh/uninstall_dsh/set_dsh_preference/dsh_plugins`（`service.py:2093-2117`） | `runtime_status(name)`、`install_runtime(name)`、`uninstall_runtime(name)`、`set_default_runtime(name)`；`dsh_plugins` 不泛化（只有 dsh 有插件） | 旧方法留成一行转调，等控制台换完再删 |
-| `/console/runtime`、`/console/runtime/preference`、`/console/runtime/dsh/*`（`api_console.py:276-380`） | 新增 `/console/runtimes`（列出每一种：名字、装没装、能力表、最近一次起不来的原因、有几个会话在里面）、`/console/runtimes/{name}/install` 等、`/console/runtimes/default` | 旧路由留着，等前端换完再删。喵能力没上线前不留长期兼容 |
+| `/console/runtime`、`/console/runtime/preference`、`/console/runtime/dsh/*`（`api_console.py:276-380`） | 新增 `/console/runtimes`（列出每一种：名字、装没装、版本够不够、能力表、最近一次起不来的原因、有几个会话在里面、有几个账号）、`/console/runtimes/{name}`、`/console/runtimes/{name}/install` 等、`/console/runtimes/{name}/accounts` 一组（07）、`/console/runtimes/default` | 旧路由留着，等前端换完再删。喵能力没上线前不留长期兼容 |
 | `manager.dsh_error`、`dsh_runtime`、`stop_dsh`（`manager.py:915-938`） | `last_error_of(name)`、`runtime_instance(name)`、`stop_runtime(name)` | 同上 |
 | 构造参数 `dsh`、`dsh_runtime_factory`（`manager.py:152-153`，`runtimes.py:62-63`） | 一个 `drivers` | 测试里大量在用，留着当便捷写法，内部转成 `drivers` |
 
-能力表通过 `/console/runtimes` 整张交给前端。前端「不是 builtin 就当 dsh」的两处（`FamiliarsPane.vue:389,411`）改成读这张表。
+能力表通过 `/console/runtimes` 整张交给前端。前端「不是 builtin 就当 dsh」的两处（`FamiliarsPane.vue`）已改成读这张表。
 
 ## 10. 消耗
 
@@ -294,7 +299,7 @@ dsh 驱动的方法签名比 `AgentRuntime`（`nekopower/runtime/core.py:46-130`
 
 **守卫测试怎么扩**
 
-现有两条（`test_transcript_and_preset_policy_are_independent_of_runtime_names`、`test_task_and_console_transcript_readers_do_not_branch_on_driver_names`）盯的是个别文件。扩成对 `nekopower/host/task_agents/` 整个目录扫源码：除了一张写明理由的名单（`manager.py` 取内置实例的那两处、`forks_beside.py` 的副本、`runtimes.fallback()`），不许出现和 `RUNTIME_BUILTIN`、`RUNTIME_DSH` 的相等比较。名单只减不加。
+原来两条盯的是个别文件。后一条扩成了 `test_the_host_goes_by_what_a_runtime_can_do_and_not_by_its_name`，对 `nekopower/host/task_agents/` 整个目录扫源码：除了一张写明理由的名单（`manager.py` 取内置实例的那两处、`forks_beside.py` 的副本、`runtimes.fallback()`），不许出现和 `RUNTIME_BUILTIN`、`RUNTIME_DSH` 的相等比较。名单只减不加。
 
 ## 12. 设计稿里要跟着改的句子
 
@@ -321,5 +326,4 @@ dsh 驱动的方法签名比 `AgentRuntime`（`nekopower/runtime/core.py:46-130`
 - 给 `prompt` 传图片的调用点没有列全。
 - 第 10 节的 token 数都是估的。
 - 每个驱动一把锁以后，`service.py` 里跨「停运行时」和「改插件」的那几条路径（`_end_dsh_for_its_plugins`）有没有隐含地靠同一把锁排队，没有逐条走过。
-- 职能模板加 `runtime` 字段以后，用户自己写的模板文件（项目里的）怎么校验、写错了怎么报，没有设计。
-- 宿主自己的设置里「默认给哪一种」具体放哪个文件，没有定。
+- 职能模板里 `runtime` 写了不合法的名字，读模板时报 `TemplateError`；用户怎么在界面上看到这个错，没有逐处看过。

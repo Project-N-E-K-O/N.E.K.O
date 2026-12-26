@@ -7,16 +7,14 @@ import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
 import settings from '@/i18n/settings-console/en-US'
 import { announcePowerFlipped, powerEnabled } from '@/composables/usePowerState'
-import type { PermissionsView, RuntimesView, RuntimeView } from '@/api/console'
+import type { PermissionsView } from '@/api/console'
 import { describeConsoleError, formatBytes, joinIdle, splitIdle } from './powerFormat'
 import BuiltinTab from './BuiltinTab.vue'
 import PermissionsTab from './PermissionsTab.vue'
 import PlacesTab from './PlacesTab.vue'
-import RuntimeTab from './RuntimeTab.vue'
 import WindowTab from './WindowTab.vue'
 
 const api = vi.hoisted(() => ({
-  getRuntime: vi.fn(), setDefaultRuntime: vi.fn(), installDsh: vi.fn(), uninstallDsh: vi.fn(),
   getPermissions: vi.fn(), setPermission: vi.fn(), getWindow: vi.fn(), setWindow: vi.fn(),
   getPlaces: vi.fn(), openPlace: vi.fn(),
   getStorage: vi.fn(), setStorageSettings: vi.fn(), cleanWorkDirs: vi.fn(), cleanWorktrees: vi.fn(),
@@ -28,30 +26,6 @@ vi.mock('@/api/console', () => api)
 
 const refusal = (code: string) => Object.assign(new Error(code), { code, response: { status: 409 } })
 
-const can = {
-  owns_transcript: false, per_session_model: true, native_tools: false, counts_requests: true, redirect: true, ephemeral_ask: true,
-  steer_mid_turn: true, host_compacts: true, images: true, resume: true, usage: 'full', asks_before: 'every_tool', model_route: 'host',
-} as const
-function choices(chosen: string, installed: Record<string, boolean> = {}): RuntimesView {
-  return {
-    default: chosen,
-    runtimes: ['builtin', 'dsh', 'third'].map(name => ({
-      name, installed: installed[name] ?? name === 'builtin', default: name === chosen, capabilities: can, last_error: null, sessions: 0,
-      installing: false, install_error: null,
-    })),
-  }
-}
-function runtime(dsh: Partial<RuntimeView['dsh']> = {}, chosen = 'builtin'): RuntimeView {
-  return {
-    dsh: {
-      version: '0.2.1rc2', supported: true, installed: false, downloading: false, download_bytes: 83860784,
-      downloaded_bytes: null, last_error: null, last_error_code: null, preference: chosen, sessions: 0, ...dsh,
-    },
-    plugins: [],
-    ...choices(chosen, { dsh: dsh.installed ?? false }),
-  }
-}
-const choice = (name: string) => document.querySelector(`[data-testid="runtime-default"] input[value="${name}"]`) as HTMLInputElement
 function permissions(version = 3, mode: PermissionsView['categories'][number]['mode'] = 'auto'): PermissionsView {
   return {
     version, unreadable: false, modes: ['auto', 'first_ask', 'always_ask', 'allow', 'deny'],
@@ -126,134 +100,6 @@ describe('what the pages share', () => {
     expect(describeConsoleError(failed(undefined, 502), t, te)).toBe('power.errors.agent_unreachable')
     expect(describeConsoleError(failed(undefined), t, te)).toBe('power.errors.agent_unreachable')
     api.consoleErrorCode = (error: unknown) => (error as { code?: string })?.code ?? null
-  })
-})
-
-describe('the runtime tab', () => {
-  it('starts the download and keeps asking how far it is until it is over', async () => {
-    vi.useFakeTimers()
-    api.getRuntime.mockResolvedValueOnce(runtime())
-    api.installDsh.mockResolvedValue(runtime({ downloading: true, downloaded_bytes: 0 }))
-    await mount(RuntimeTab)
-    expect(byTest('dsh-state')?.textContent).toContain(words.runtime.dsh.notInstalled)
-
-    api.getRuntime.mockResolvedValueOnce(runtime({ downloading: true, downloaded_bytes: 41930392 }))
-    api.getRuntime.mockResolvedValueOnce(runtime({ installed: true, path: 'D:/data/dsh' }))
-    await click(byTest('dsh-install'))
-    expect(api.installDsh).toHaveBeenCalledTimes(1)
-    expect(byTest('dsh-progress')).toBeTruthy()
-
-    await vi.advanceTimersByTimeAsync(1000)
-    await flush()
-    expect(byTest('dsh-progress')?.textContent).toContain('40.0 MB / 80.0 MB')
-    await vi.advanceTimersByTimeAsync(1000)
-    await flush()
-    expect(byTest('dsh-state')?.textContent).toContain(words.runtime.dsh.installed)
-    expect(byTest('dsh-progress')).toBeNull()
-    // Installed: nothing asks any more.
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(api.getRuntime).toHaveBeenCalledTimes(3)
-  })
-
-  it('says in the user\'s words why a download failed, with what was reported below', async () => {
-    api.getRuntime.mockResolvedValue(runtime({ last_error: 'dsh could not be downloaded (pypi: ConnectTimeout)', last_error_code: 'dsh_download' }))
-    await mount(RuntimeTab)
-    const shown = byTest('dsh-error')?.textContent ?? ''
-    expect(shown).toContain(words.errors.dsh_download)
-    expect(shown).toContain('ConnectTimeout')
-    expect(byTest('dsh-install')?.textContent).toContain(words.runtime.dsh.retry)
-  })
-
-  it('offers every runtime there is by its name, and says what choosing one that is not there comes to', async () => {
-    api.getRuntime.mockResolvedValue({ ...runtime({ installed: true }), ...choices('builtin', { dsh: true }) })
-    await mount(RuntimeTab)
-    const offered = [...document.querySelectorAll('[data-testid="runtime-default"] .choice')].map(item => item.textContent)
-    expect(offered).toEqual([
-      words.runtime.choose.builtin + words.runtime.choose.builtinHint,
-      'dsh' + words.runtime.choose.optionalHint,
-      'third' + words.runtime.choose.missingHint,
-    ])
-    expect(choice('builtin').checked).toBe(true)
-
-    api.setDefaultRuntime.mockResolvedValueOnce(choices('third', { dsh: true }))
-    await click(choice('third'))
-    expect(api.setDefaultRuntime).toHaveBeenCalledWith('third')
-    expect(choice('third').checked).toBe(true)
-    // What the change does not speak of is as it was.
-    expect(byTest('dsh-state')?.textContent).toContain(words.runtime.dsh.installed)
-  })
-
-  it('goes on asking about a download after a change of the runtime was not taken, and shows a change that was', async () => {
-    vi.useFakeTimers()
-    api.getRuntime.mockResolvedValueOnce(runtime({ downloading: true, downloaded_bytes: 1000 }))
-    await mount(RuntimeTab)
-
-    // Not taken (the connection dropped): the download is still asked about.
-    api.setDefaultRuntime.mockRejectedValueOnce(refusal('agent_unreachable'))
-    api.getRuntime.mockResolvedValueOnce(runtime({ downloading: true, downloaded_bytes: 41930392 }))
-    await click(choice('dsh'))
-    expect(document.body.textContent).toContain(words.errors.agent_unreachable)
-    await vi.advanceTimersByTimeAsync(1000)
-    await flush()
-    expect(byTest('dsh-progress')?.textContent).toContain('40.0 MB / 80.0 MB')
-    // Why it was not taken is still said after the download was asked about again.
-    expect(document.body.textContent).toContain(words.errors.agent_unreachable)
-
-    // Taken: what it answers is shown, and what was asked for before it came back is not shown over it.
-    let late!: (value: unknown) => void
-    api.getRuntime.mockReturnValueOnce(new Promise(resolve => { late = resolve }))
-    await vi.advanceTimersByTimeAsync(1000)
-    api.setDefaultRuntime.mockResolvedValueOnce(choices('dsh'))
-    await click(choice('dsh'))
-    late(runtime({ downloading: true, downloaded_bytes: 1000 }))
-    await flush()
-    expect(choice('dsh').checked).toBe(true)
-    expect(byTest('dsh-progress')?.textContent).toContain('40.0 MB / 80.0 MB')
-    // The change says nothing of the download, which is asked about until it is over.
-    api.getRuntime.mockResolvedValueOnce(runtime({ installed: true }, 'dsh'))
-    await vi.advanceTimersByTimeAsync(1000)
-    await flush()
-    expect(byTest('dsh-state')?.textContent).toContain(words.runtime.dsh.installed)
-    // Nothing asks any more: the answer that came late did not start the asking again.
-    const asked = api.getRuntime.mock.calls.length
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(api.getRuntime).toHaveBeenCalledTimes(asked)
-  })
-
-  it('says nothing of a reading that failed after a change was taken', async () => {
-    vi.useFakeTimers()
-    api.getRuntime.mockResolvedValueOnce(runtime({ downloading: true, downloaded_bytes: 1000 }))
-    await mount(RuntimeTab)
-    let fail!: (reason: unknown) => void
-    api.getRuntime.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject }))
-    await vi.advanceTimersByTimeAsync(1000)
-    api.setDefaultRuntime.mockResolvedValueOnce(choices('dsh'))
-    await click(choice('dsh'))
-    fail(refusal('agent_unreachable'))
-    await flush()
-    expect(document.body.textContent).not.toContain(words.errors.agent_unreachable)
-    api.getRuntime.mockResolvedValueOnce(runtime({ installed: true }, 'dsh'))
-    await vi.advanceTimersByTimeAsync(1000)
-    await flush()
-    const asked = api.getRuntime.mock.calls.length
-    await vi.advanceTimersByTimeAsync(10000)
-    expect(api.getRuntime).toHaveBeenCalledTimes(asked)
-  })
-
-  it('does not offer to remove dsh while a task runs in it, and passes on what else goes', async () => {
-    api.getRuntime.mockResolvedValue(runtime({ installed: true, sessions: 1 }))
-    await mount(RuntimeTab)
-    expect((byTest('dsh-uninstall') as HTMLButtonElement).disabled).toBe(true)
-    cleanup?.()
-
-    api.getRuntime.mockResolvedValue(runtime({ installed: true }))
-    api.uninstallDsh.mockResolvedValue(runtime())
-    await mount(RuntimeTab)
-    await click(byTest('dsh-uninstall'))
-    await click(byTest('dsh-purge')?.querySelector('input') ?? byTest('dsh-purge'))
-    await click(byTest('dsh-uninstall-confirm'))
-    expect(api.uninstallDsh).toHaveBeenCalledWith(true)
-    expect(byTest('dsh-state')?.textContent).toContain(words.runtime.dsh.notInstalled)
   })
 })
 
@@ -505,6 +351,7 @@ describe('the folders tab', () => {
         expired_count: 2, expired_bytes: 40 * 1024 * 1024,
         outputs_count: 1, outputs_bytes: 10 * 1024 * 1024,
       },
+      handed: { count: 2, bytes: 5 * 1024 * 1024, upto: 71, files: [{ id: 'f1', name: 'offer.pdf', bytes: 4 * 1024 * 1024 }, { id: 'f2', name: 'list.xlsx', bytes: 1024 * 1024 }] },
       settings: {
         auto_clean_work_dirs: true, work_dir_kept_days: 30,
         auto_clean_worktrees: true, worktree_kept_days: 14,
@@ -517,6 +364,49 @@ describe('the folders tab', () => {
       ...over,
     }
   }
+
+  /** What a cleaning is said to take with it, before it is agreed to. */
+  const warned = () => [...document.querySelectorAll('[data-testid="storage-confirm-warn"]')].map((each) => each.textContent!.trim())
+
+  it('counts what the familiars handed over apart, whichever tab is open, and cleans it only when asked to', async () => {
+    api.getStorage.mockResolvedValue(storageSample())
+    api.cleanTranscripts.mockResolvedValue({ cleaned: 2, freed_bytes: 5 * 1024 * 1024, skipped: 0, newer: 1 })
+    await mount(PlacesTab)
+    for (const tab of ['worktrees', 'transcripts']) {
+      await click(document.querySelector(`.section-tabs [data-tab="${tab}"]`))
+      expect(byTest('handed-files-card')?.textContent).toContain(`${settings.storage.list.transcripts.handedTitle} · 5.0 MB`)
+    }
+    // What can be cleaned without a thought has none of it.
+    expect(byTest('kpi-reclaimable')?.textContent).toContain('420 MB')
+    await click(byTest('clean-handed-files'))
+    expect(document.querySelector('.confirm-desc')?.textContent).toContain('5.0 MB')
+    expect(warned()).toEqual([settings.storage.list.confirm.handedWarn])
+    expect([...document.querySelectorAll('.confirm-list li')].map((each) => each.textContent!.trim())).toEqual(['offer.pdf4.0 MB', 'list.xlsx1.0 MB'])
+    await click(byTest('storage-confirm-submit'))
+    // Those it was told of, and no others: another one came since, which is said, and the page counts anew.
+    expect(api.cleanTranscripts.mock.calls).toEqual([['handed', { upto: 71, ids: ['f1', 'f2'] }]])
+    expect(byTest('storage-banner')?.textContent).toContain('5.0 MB')
+    expect(byTest('storage-banner')?.textContent).toContain(settings.storage.list.result.newer.replace('{count}', '1'))
+    expect(api.getStorage).toHaveBeenCalledTimes(2)
+  })
+
+  it('names every one of them, however many there are', async () => {
+    const files = Array.from({ length: 11 }, (_, at) => ({ id: `f${at}`, name: `${at}.pdf`, bytes: 1024 }))
+    api.getStorage.mockResolvedValue(storageSample({ handed: { count: 11, bytes: 11 * 1024, upto: 1, files } }))
+    api.cleanTranscripts.mockResolvedValue({ cleaned: 11, freed_bytes: 11 * 1024, skipped: 0, newer: 0 })
+    await mount(PlacesTab)
+    await click(byTest('clean-handed-files'))
+    expect([...document.querySelectorAll('.confirm-list__name')].map((each) => each.textContent)).toEqual(files.map((file) => file.name))
+    expect(document.querySelector('[data-testid="storage-confirm-dialog"]')?.textContent).not.toContain(settings.storage.list.confirm.andMore.replace('{count}', '3'))
+    await click(byTest('storage-confirm-submit'))
+    expect(api.cleanTranscripts.mock.calls[0]![1].ids).toHaveLength(11)
+  })
+
+  it('has nothing to clean where nothing was handed over', async () => {
+    api.getStorage.mockResolvedValue(storageSample({ handed: { count: 0, bytes: 0, upto: 0, files: [] } }))
+    await mount(PlacesTab)
+    expect((byTest('clean-handed-files') as HTMLButtonElement).disabled).toBe(true)
+  })
 
   it('renders the disk space breakdown, cleans a worktree with confirmation, and opens items by id', async () => {
     api.getStorage.mockResolvedValue(storageSample())
@@ -535,7 +425,7 @@ describe('the folders tab', () => {
     expect(api.openStorageItem).toHaveBeenCalledWith('worktree', 'wt-stale')
 
     await click(byTest('worktree-clean-wt-stale'))
-    expect(byTest('storage-confirm-warn')?.textContent).toContain(words.runtime.storage.confirm.worktreesUnmergedWarn)
+    expect(byTest('storage-confirm-warn')?.textContent).toContain(settings.storage.list.confirm.worktreesUnmergedWarn)
     await click(byTest('storage-confirm-submit'))
     expect(api.cleanWorktrees).toHaveBeenCalledWith(['wt-stale'])
     expect(byTest('storage-banner')?.textContent).toContain('250 MB')
@@ -567,6 +457,7 @@ describe('the folders tab', () => {
     expect((byTest('workdir-clean-session:_daily/s-live') as HTMLButtonElement).disabled).toBe(true)
 
     await click(byTest('workdir-clean-session:_daily/s-old'))
+    expect(warned()).toEqual([])
     await click(byTest('storage-confirm-submit'))
     expect(api.cleanWorkDirs).toHaveBeenCalledWith(['session:_daily/s-old'])
     expect(byTest('storage-banner')?.textContent).toContain('120 MB')
@@ -585,6 +476,7 @@ describe('the folders tab', () => {
     await mount(PlacesTab)
     await click(document.querySelector('.section-tabs [data-tab="transcripts"]'))
     await click(byTest('clean-output-caches'))
+    expect(warned()).toEqual([])
     await click(byTest('storage-confirm-submit'))
     expect(api.cleanTranscripts).toHaveBeenCalledWith('outputs')
 
@@ -595,7 +487,7 @@ describe('the folders tab', () => {
     expect((byTest('policy-save') as HTMLButtonElement).disabled).toBe(false)
     await click(byTest('policy-save'))
     expect(api.setStorageSettings).toHaveBeenCalledWith({ auto_clean_work_dirs: false })
-    expect(byTest('policy-note')?.textContent).toContain(words.runtime.storage.policy.saved)
+    expect(byTest('policy-note')?.textContent).toContain(settings.storage.list.policy.saved)
     // After refresh with persisted settings, switch stays off and save button returns to disabled.
     expect(toggle.checked).toBe(false)
     expect((byTest('policy-save') as HTMLButtonElement).disabled).toBe(true)
@@ -609,6 +501,7 @@ describe('the folders tab', () => {
 
     await mount(PlacesTab)
     await click(byTest('clean-all-stale'))
+    expect(warned()).toEqual([settings.storage.list.confirm.worktreesUnmergedWarn])
     await click(byTest('storage-confirm-submit'))
     expect(api.cleanWorktrees).toHaveBeenCalledWith(['wt-stale'])
     expect(api.cleanWorkDirs).toHaveBeenCalledWith(['session:_daily/s-old'])
@@ -638,7 +531,7 @@ describe('the folders tab', () => {
     // Confirm dialog description and warnings shrink to only the remaining uncompleted steps (160 MB, no unmerged-worktree warn).
     expect(document.querySelector('.confirm-desc')?.textContent).toContain('160 MB')
     expect(document.querySelector('.confirm-desc')?.textContent).not.toContain('410 MB')
-    expect(byTest('storage-confirm-warn')).toBeNull()
+    expect(warned()).toEqual([])
 
     // Retrying from the open confirmation dialog only submits the remaining work dirs and transcripts.
     await click(byTest('storage-confirm-submit'))

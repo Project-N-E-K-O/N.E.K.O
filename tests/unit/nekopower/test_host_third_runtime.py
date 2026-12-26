@@ -21,11 +21,13 @@ removed and installed like the two that are shipped.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from nekopower.acp.catalog import KINDS
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
 from nekopower.runtime_drivers import RuntimeCapabilities
 from tests.unit.nekopower.fakes import ScriptedLLM
@@ -106,8 +108,6 @@ class Third:
 async def with_a_third(tmp_path, monkeypatch) -> Any:
     from nekopower import runtime_drivers
 
-    # Beside every agent of the catalog, whatever system this runs on.
-    monkeypatch.setenv("NEKO_ACP_UNVERIFIED_KINDS", "1")
     shipped = runtime_drivers.shipped_drivers
     hosts: list[Any] = []
 
@@ -136,7 +136,7 @@ async def test_a_third_runtime_takes_work_by_every_way_there_is(with_a_third):
     llm = ScriptedLLM([_report("failed", "one"), _report("ready", "two"), _report("ready", "three")])
     host, _third = with_a_third(llm)
     listed = (await host.runtimes())["runtimes"]
-    assert [item["name"] for item in listed] == [RUNTIME_BUILTIN, RUNTIME_DSH, "codex", "claude-code", "opencode", "third"]
+    assert [item["name"] for item in listed] == [RUNTIME_BUILTIN, RUNTIME_DSH, *KINDS, "third"]
     third = _listed(listed, "third")
     assert third["installed"] is True and third["capabilities"]["steer_mid_turn"] is False
 
@@ -378,6 +378,52 @@ async def test_a_third_runtime_that_fails_is_backed_off_alone_and_leaves_only_wh
     assert status["installed"] is True and status["last_error"] is None and status["installation"] == {"version": "1"}
     await host.set_default_runtime("third")
     assert (await wait_status(host, await _dispatch(host, "water the plants"), "done")).runtime == "third"
+
+
+async def test_what_is_up_to_look_at_its_sessions_is_ended_before_it_is_removed(with_a_third):
+    from nekopower.outside.types import Place
+
+    host, third = with_a_third(ScriptedLLM([]))
+    ended: list[tuple[str, bool]] = []
+
+    class Up:
+        alive = True
+
+        def __init__(self, whose: str) -> None:
+            self.whose = whose
+
+        async def end(self) -> None:
+            ended.append((self.whose, third.is_installed))
+
+    async def looked(kind: str, account: str) -> None:
+        async def begin() -> Up:
+            return Up(f"{kind} {account}")
+
+        async with host.outside._talks.talk(Place(kind, account, ("x",), {}), "acp", begin):
+            pass
+
+    for whose in (("third", "own"), ("third", "acc_1"), ("codex", "own")):
+        await looked(*whose)
+    # Those of every account of it, while it is there still; of no other kind.
+    await host.uninstall_runtime("third")
+    assert sorted(ended) == [("third acc_1", True), ("third own", True)] and not third.is_installed
+    await looked("third", "own")
+
+
+async def test_which_program_there_is_is_told_only_once_the_host_has_removed_its_own(with_a_third):
+    from types import SimpleNamespace
+
+    from nekopower.acp.catalog import Found
+
+    host, _third = with_a_third(ScriptedLLM([]))
+    there = [Found(command=("ours",), path="ours")]
+    host.outside._drivers = {"opencode": SimpleNamespace(finder=SimpleNamespace(look=lambda: (there[0], None)))}
+    async with host.outside.none_up("opencode"):
+        asking = asyncio.ensure_future(host.outside._place("opencode", "own"))
+        await asyncio.sleep(0.05)
+        assert not asking.done()
+        there[0] = Found(command=("the user's own",), path="theirs")
+    assert (await asyncio.wait_for(asking, 5)).command == ("the user's own",)
 
 
 async def test_a_runtime_its_sessions_cannot_be_handed_the_gateway_in_is_neither_handed_it_nor_told_of_it(tmp_path, monkeypatch):

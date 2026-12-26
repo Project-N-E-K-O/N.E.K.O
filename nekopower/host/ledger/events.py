@@ -49,6 +49,7 @@ from .schema import (
     _ENDED_MARKS,
     _MESSAGE_COLUMNS,
     _OPENED_IN,
+    _OPENED_YET,
     _WAKE_COLUMNS,
     _commission,
     _commission_archive,
@@ -1130,6 +1131,8 @@ class EventsMixin:
             cursor = conn.execute(
                 "UPDATE sessions SET status = 'compacting' WHERE id = ? AND status = 'closed'", (session_id,)
             )
+            if cursor.rowcount > 0:
+                self._session_changed(conn, session_id, "status")
             return cursor.rowcount > 0
 
         return await self.run(work)
@@ -1149,11 +1152,17 @@ class EventsMixin:
         """
 
         def work(conn: sqlite3.Connection) -> None:
-            conn.execute("UPDATE sessions SET status = 'closed' WHERE id = ? AND status = 'compacting'", (session_id,))
+            ended = conn.execute(
+                "UPDATE sessions SET status = 'closed' WHERE id = ? AND status = 'compacting'", (session_id,)
+            ).rowcount
             if compacted:
                 conn.execute(
                     "UPDATE sessions SET compacted_at = ?, context_tokens = 0 WHERE id = ?", (self._clock(), session_id)
                 )
+                # Between two commissions: an entry of the session's journal of its own.
+                self._event(conn, f"{_ledger_facade.SESSION_ROWS_PREFIX}{session_id}", "compacted", {})
+            if ended or compacted:
+                self._session_changed(conn, session_id, "status")
 
         await self.run(work)
 
@@ -1168,22 +1177,30 @@ class EventsMixin:
             "INSERT INTO events (commission_id, seq, ts, type, payload) VALUES (?, ?, ?, ?, ?)",
             (commission_id, seq, self._clock(), kind, _dump(payload)),
         )
+        self._wrote_events = True
         return seq
+
+    def _session_changed(self, conn: sqlite3.Connection, session_id: str, *what: str) -> None:
+        """Put on record that a session changed as a page shows it (``what``), as a row of the session itself.
+
+        Its ``rowid`` is how new the session is from here on: whatever a page
+        shows of a session changes with a row of ``events`` (that it was made,
+        renamed, given another preset, dismissed, read, removed). Under
+        ``SESSION_ROWS_PREFIX``, so that nothing that reads by commission comes
+        upon it; the journal makes no entry of it.
+        """
+        if session_id:
+            self._event(conn, f"{_ledger_facade.SESSION_ROWS_PREFIX}{session_id}", "session_changed", {"what": list(what)})
 
     async def append_event(self, commission_id: str, kind: str, payload: dict[str, Any] | None = None) -> int:
         """Append one event to a commission and return its sequence number."""
         return await self.run(lambda conn: self._event(conn, commission_id, kind, payload or {}))
 
-    async def append_events(self, commission_id: str, items: list[tuple[str, dict[str, Any]]]) -> None:
-        """Append several events in one transaction."""
+    async def append_events(self, commission_id: str, items: list[tuple[str, dict[str, Any]]]) -> list[int]:
+        """Append several events in one transaction and return their sequence numbers."""
         if not items:
-            return
-
-        def work(conn: sqlite3.Connection) -> None:
-            for kind, payload in items:
-                self._event(conn, commission_id, kind, payload)
-
-        await self.run(work)
+            return []
+        return await self.run(lambda conn: [self._event(conn, commission_id, kind, payload) for kind, payload in items])
 
     async def ended_lately(self, lanlan_name: str, *, since: float, limit: int) -> list[Commission]:
         """Return her commissions a task agent worked on in a session that ended since ``since``, the last to end first.
@@ -1207,8 +1224,8 @@ class EventsMixin:
 
         return await self.run(work)
 
-    async def opened_last(self, session_id: str) -> str | None:
-        """Return the commission whose opening message a session took last; None when it took none.
+    async def opened_last(self, session_id: str, *, yet: bool = False) -> str | None:
+        """Return the commission whose opening message a session took last; None when it took none. ``yet``: of those it has yet, not begun anew since.
 
         A session is at one commission at a time, and which one is told by
         the opening message it took last. A commission that got stuck lets
@@ -1231,7 +1248,7 @@ class EventsMixin:
                 "WHERE (commissions.session_id IN (?, (SELECT forked_from FROM sessions WHERE id = ?)) "
                 # One a leader took and handed over is its member's by now.
                 "OR commissions.handed_by = ?) "
-                f"AND events.type = 'opened' AND {_OPENED_IN} = ? "
+                f"AND events.type = 'opened' AND {_OPENED_IN} = ? {f'AND {_OPENED_YET} ' if yet else ''}"
                 "ORDER BY events.rowid DESC LIMIT 1",
                 (session_id, session_id, session_id, session_id),
             ).fetchone()
@@ -1239,8 +1256,8 @@ class EventsMixin:
 
         return await self.run(work)
 
-    async def opened_in(self, commission_id: str, session_id: str) -> float | None:
-        """Return when a session first took the opening message of a commission; None when it never did.
+    async def opened_in(self, commission_id: str, session_id: str, *, yet: bool = False) -> float | None:
+        """Return when a session first took the opening message of a commission; None when it never did. ``yet``: and has it yet, not begun anew since.
 
         Like ``first_event_at(commission_id, "opened")``, for one session:
         a commission begun in a copy of a session and handed back to the
@@ -1250,11 +1267,48 @@ class EventsMixin:
         def work(conn: sqlite3.Connection) -> float | None:
             row = conn.execute(
                 "SELECT events.ts FROM events JOIN commissions ON commissions.id = events.commission_id "
-                f"WHERE events.commission_id = ? AND events.type = 'opened' AND {_OPENED_IN} = ? "
+                f"WHERE events.commission_id = ? AND events.type = 'opened' AND {_OPENED_IN} = ? {f'AND {_OPENED_YET} ' if yet else ''}"
                 "ORDER BY events.seq LIMIT 1",
                 (commission_id, session_id),
             ).fetchone()
             return row["ts"] if row is not None else None
+
+        return await self.run(work)
+
+    async def partners_told(self, commission_id: str, session_id: str) -> tuple[str, ...]:
+        """Return whom the opening message of a commission told a session it may ask in, by their runtimes."""
+
+        def work(conn: sqlite3.Connection) -> tuple[str, ...]:
+            row = conn.execute(
+                "SELECT events.payload FROM events JOIN commissions ON commissions.id = events.commission_id "
+                f"WHERE events.commission_id = ? AND events.type = 'opened' AND {_OPENED_IN} = ? "
+                "ORDER BY events.seq DESC LIMIT 1",
+                (commission_id, session_id),
+            ).fetchone()
+            told = _load(row["payload"]).get("partners") if row is not None else None
+            return tuple(item for item in told if isinstance(item, str)) if isinstance(told, list) else ()
+
+        return await self.run(work)
+
+    async def partner_ruling(self, commission: Any, runtime: str) -> tuple[bool, str] | None:
+        """Return what the user said last of asking a kind of agent in, where it covers a commission; None where nothing does.
+
+        Whether it may be, and why not. ``partner_allowed`` covers the work
+        of its whole project where it says so (``covers``), else the
+        commission it was said for; ``partner_declined`` that one alone.
+        """
+
+        def work(conn: sqlite3.Connection) -> tuple[bool, str] | None:
+            row = conn.execute(
+                "SELECT e.type, e.payload FROM events e JOIN commissions c ON c.id = e.commission_id "
+                "WHERE e.type IN ('partner_allowed', 'partner_declined') AND COALESCE(c.project, '') = ? "
+                "AND json_extract(e.payload, '$.runtime') = ? "
+                "AND (e.commission_id = ? OR json_extract(e.payload, '$.covers') = 'project') ORDER BY e.rowid DESC LIMIT 1",
+                (commission.project or "", runtime, commission.id),
+            ).fetchone()
+            if row is None:
+                return None
+            return row["type"] == "partner_allowed", str(_load(row["payload"]).get("reason") or "")
 
         return await self.run(work)
 
@@ -1332,6 +1386,31 @@ class EventsMixin:
 
         return await self.run(work)
 
+    def _run_of(self, conn: sqlite3.Connection, commission_id: str) -> int | None:
+        """``run_of``, within a transaction."""
+        marks = ", ".join("?" for _ in ENDED_STATUSES)
+        row = conn.execute(
+            "SELECT MAX(rowid) FROM events WHERE commission_id = ? AND type = 'status' AND json_valid(payload) "
+            f"AND json_extract(payload, '$.from') IN ({marks})",
+            (commission_id, *sorted(ENDED_STATUSES)),
+        ).fetchone()
+        if row is not None and row[0] is not None:
+            return int(row[0])
+        first = conn.execute("SELECT MIN(rowid) FROM events WHERE commission_id = ?", (commission_id,)).fetchone()
+        return int(first[0]) if first is not None and first[0] is not None else None
+
+    async def run_of(self, commission_id: str) -> int | None:
+        """Return the number of the run of a commission under way, or of its last: None for a commission not on record.
+
+        A run begins where the commission came out of an end (``done``,
+        ``failed``, ``cancelled``, ``blocked``) to be gone on with, which
+        every change of status writes a row of (``_transition``): the
+        ``rowid`` of that row; its first row for the run it was filed for.
+        Resting and waking again is the same run. Of the same series as
+        every other number the journal hands out.
+        """
+        return await self.run(lambda conn: self._run_of(conn, commission_id))
+
     async def stuck_on_runtime(self, commission_id: str) -> dict[str, Any] | None:
         """Return what a commission is stuck on where the runtime it was asked to run in could not take it, or None.
 
@@ -1353,11 +1432,24 @@ class EventsMixin:
             if stuck is None:
                 return False
             conn.execute(
-                "UPDATE sessions SET wanted_runtime = ? WHERE id = (SELECT session_id FROM commissions WHERE id = ?)",
+                # The account it was to work with is one of the runtime it leaves.
+                "UPDATE sessions SET wanted_runtime = ?, account = '' "
+                "WHERE id = (SELECT session_id FROM commissions WHERE id = ?)",
                 (runtime, commission_id),
             )
             self._event(conn, commission_id, "runtime_changed", {"wanted": stuck["wanted"], "runtime": runtime})
             return True
+
+        return await self.run(work)
+
+    async def last_event_of(self, commission_id: str, kind: str) -> dict[str, Any] | None:
+        """Return what the latest event of a kind of a commission says; None where it has none."""
+
+        def work(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            row = conn.execute(
+                "SELECT payload FROM events WHERE commission_id = ? AND type = ? ORDER BY seq DESC LIMIT 1", (commission_id, kind)
+            ).fetchone()
+            return _load(row["payload"]) if row is not None else None
 
         return await self.run(work)
 
@@ -1374,7 +1466,14 @@ class EventsMixin:
         ):
             payload = _load(event["payload"])
             if event["type"] == "runtime_unavailable":
-                return {"wanted": str(payload.get("wanted") or ""), "reason": str(payload.get("reason") or "")}
+                code = payload.get("code")
+                return {
+                    "wanted": str(payload.get("wanted") or ""),
+                    "reason": str(payload.get("reason") or ""),
+                    "code": code if isinstance(code, str) and code else None,
+                    # Which account it is about, and when that has something left again.
+                    **{name: payload[name] for name in ("account", "resets_at") if name in payload},
+                }
             if event["type"] == "runtime_changed" or payload.get("to") in ("working", "failed"):
                 return None
         return None
@@ -1407,15 +1506,27 @@ class EventsMixin:
         return await self.run(work)
 
     async def events(self, commission_id: str, *, after: int = 0, limit: int = 500) -> list[LedgerEvent]:
+        """Return the events of a commission after the sequence number ``after``, the first first.
+
+        Without the rows only the journal reads (``JOURNAL_ONLY_EVENT_TYPES``),
+        and what only it reads of the others (``JOURNAL_ONLY_PAYLOAD_KEYS``):
+        whoever reads them here is handed what it was before those were written.
+        """
+        hidden, own = _ledger_facade.JOURNAL_ONLY_EVENT_TYPES, _ledger_facade.JOURNAL_ONLY_PAYLOAD_KEYS
+        marks = ", ".join("?" for _ in hidden)
+
         def work(conn: sqlite3.Connection) -> list[LedgerEvent]:
             rows = conn.execute(
-                "SELECT * FROM events WHERE commission_id = ? AND seq > ? ORDER BY seq LIMIT ?",
-                (commission_id, after, limit),
+                f"SELECT * FROM events WHERE commission_id = ? AND seq > ? AND type NOT IN ({marks}) ORDER BY seq LIMIT ?",
+                (commission_id, after, *hidden, limit),
             ).fetchall()
-            return [
-                LedgerEvent(row["commission_id"], row["seq"], row["ts"], row["type"], _load(row["payload"]))
-                for row in rows
-            ]
+            events = []
+            for row in rows:
+                payload = _load(row["payload"])
+                if isinstance(payload, dict):
+                    payload = {key: value for key, value in payload.items() if key not in own}
+                events.append(LedgerEvent(row["commission_id"], row["seq"], row["ts"], row["type"], payload))
+            return events
 
         return await self.run(work)
 
@@ -1844,18 +1955,34 @@ class EventsMixin:
     # -- outbox -----------------------------------------------------------
 
     def _outbox_insert(
-        self, conn: sqlite3.Connection, commission_id: str | None, kind: str, payload: dict[str, Any]
+        self, conn: sqlite3.Connection, commission_id: str | None, kind: str, payload: dict[str, Any], held: float = 0.0
     ) -> int:
         now = self._clock()
         cursor = conn.execute(
             "INSERT INTO outbox (commission_id, kind, payload, created_at, next_attempt_at) VALUES (?, ?, ?, ?, ?)",
-            (commission_id, kind, _dump(payload), now, now),
+            (commission_id, kind, _dump(payload), now, now + held),
         )
         return int(cursor.lastrowid or 0)
 
-    async def outbox_add(self, commission_id: str | None, kind: str, payload: dict[str, Any]) -> int:
-        """Store a report for the main server; it is sent afterwards."""
-        return await self.run(lambda conn: self._outbox_insert(conn, commission_id, kind, payload))
+    async def outbox_add(self, commission_id: str | None, kind: str, payload: dict[str, Any], *, held: float = 0.0) -> int:
+        """Store a report for the main server; it is sent afterwards, no sooner than in ``held`` seconds."""
+        return await self.run(lambda conn: self._outbox_insert(conn, commission_id, kind, payload, held))
+
+    async def outbox_let_go(self, session_ids: Iterable[str]) -> int:
+        """Make the questions these sessions ask that are held (``outbox_add``) due now; returns how many.
+
+        One that was tried and could not be delivered waits as it did.
+        """
+        wanted = list(session_ids)
+        now = self._clock()
+        return await self.run(
+            lambda conn: conn.execute(
+                "UPDATE outbox SET next_attempt_at = ? WHERE kind = 'question' AND sent_at IS NULL AND attempts = 0 "
+                "AND next_attempt_at > ? AND commission_id IN "
+                f"(SELECT id FROM commissions WHERE session_id IN ({', '.join('?' for _ in wanted)}))",
+                (now, now, *wanted),
+            ).rowcount
+        )
 
     @staticmethod
     def _outbox_item(row: sqlite3.Row) -> OutboxItem:
@@ -1944,10 +2071,13 @@ class EventsMixin:
         conn: sqlite3.Connection, commission_id: str, events_each: int
     ) -> tuple[dict[str, Any], ...]:
         """Read the latest ``tool_start`` payloads for ``commission_id`` (newest first) with settlement flags."""
+        # Counted back among the rows read before the journal had rows of its own: the same calls as then.
+        hidden = _ledger_facade.JOURNAL_ONLY_EVENT_TYPES
+        marks = ", ".join("?" for _ in hidden)
         raw_events = conn.execute(
             "SELECT type, payload FROM (SELECT seq, type, payload FROM events WHERE commission_id = ? "
-            "ORDER BY seq DESC LIMIT ?) WHERE type IN ('tool_start', 'tool_end') ORDER BY seq DESC",
-            (commission_id, max(1, int(events_each))),
+            f"AND type NOT IN ({marks}) ORDER BY seq DESC LIMIT ?) WHERE type IN ('tool_start', 'tool_end') ORDER BY seq DESC",
+            (commission_id, *hidden, max(1, int(events_each))),
         ).fetchall()
         end_errors: dict[str, bool] = {}
         started_calls: list[dict[str, Any]] = []

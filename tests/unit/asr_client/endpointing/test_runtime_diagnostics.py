@@ -20,6 +20,8 @@ from main_logic.voice_turn.contracts import (
     TurnEvaluation,
 )
 
+from tests.support.loop_waits import WaitBudget
+
 
 class _RecordingDiagnostics:
     def __init__(self) -> None:
@@ -229,9 +231,10 @@ async def test_sink_flushes_events_while_session_is_still_active(
         return target.read_text("utf-8") if target.exists() else ""
 
     sink.candidate(reason="candidate_pause")
-    async with asyncio.timeout(1):
-        while not (contents := await asyncio.to_thread(read_if_present)):
-            await asyncio.sleep(0.01)
+    budget = WaitBudget(1)
+    while not (contents := await asyncio.to_thread(read_if_present)):
+        assert not budget.spent(), "nothing was flushed while the session was active"
+        await asyncio.sleep(0.01)
 
     records = [json.loads(line) for line in contents.splitlines()]
     assert [record["event"] for record in records] == ["session_start", "candidate"]

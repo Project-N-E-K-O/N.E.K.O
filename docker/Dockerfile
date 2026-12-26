@@ -46,7 +46,7 @@ COPY frontend/app-shell /src/frontend/app-shell
 
 # Repo paths outside the frontend projects that the builds below read:
 #  - static/assets/tutorial: PNGs imported by plugin-manager's yui-guide-runtime.ts
-#  - static/assets/familiars/hud: small familiar pictures of plugin-manager's agency (vite.config.ts alias)
+#  - static/assets/familiars/hud, stage: the small and the large familiar pictures of plugin-manager's agency (vite.config.ts aliases)
 #  - static/assets/ui: UI textures (refract-day.webp) resolved by plugin-manager's vite.config.ts
 #  - static/avatar/avatar-ui-icons.js: shared icon registry imported by react-neko-chat's dev entry (src/main.tsx)
 #    and read by plugin-manager's vite.config.ts (virtual:neko-icons, nekoIcons.mjs)
@@ -61,6 +61,7 @@ COPY frontend/app-shell /src/frontend/app-shell
 # imports a repo path that is not copied here.
 COPY static/assets/tutorial /src/static/assets/tutorial
 COPY static/assets/familiars/hud /src/static/assets/familiars/hud
+COPY static/assets/familiars/stage /src/static/assets/familiars/stage
 COPY static/assets/ui /src/static/assets/ui
 COPY static/avatar/avatar-ui-icons.js /src/static/avatar/avatar-ui-icons.js
 COPY static/css /src/static/css

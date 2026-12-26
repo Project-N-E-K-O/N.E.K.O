@@ -15,6 +15,8 @@ from main_logic import agent_event_bus as bus
 from main_logic import agent_event_transport as transport
 from utils.merged_runtime import bind_merged_runtime
 
+from tests.support.loop_waits import WaitBudget, wait_until
+
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -47,9 +49,7 @@ def _connect_bound_ports(monkeypatch, main):
 
 
 async def _until(predicate):
-    async with asyncio.timeout(5):
-        while not predicate():
-            await asyncio.sleep(0.01)
+    await wait_until(predicate, 5)
 
 
 @pytest.mark.parametrize("mode", ["zmq", "inprocess"])
@@ -92,12 +92,14 @@ async def test_ack_session_broadcast_and_external_plugin_coexist(monkeypatch, mo
             assert (agent.analyze_pull is None) == (mode == "inprocess")
             assert (agent.push is None) == (mode == "inprocess")
             # Wait for subscriptions and the reliable receiver independently.
-            async with asyncio.timeout(5):
-                while not broadcasts or not subscriber.poll(0):
-                    assert await main.publish_session_event({"event_type": "warmup"})
-                    await asyncio.sleep(0.01)
-                while not await main.publish_analyze_request({"event_type": "ready"}):
-                    await asyncio.sleep(0.01)
+            budget = WaitBudget(5)
+            while not broadcasts or not subscriber.poll(0):
+                assert not budget.spent(), "no subscription was made"
+                assert await main.publish_session_event({"event_type": "warmup"})
+                await asyncio.sleep(0.01)
+            while not await main.publish_analyze_request({"event_type": "ready"}):
+                assert not budget.spent(), "the reliable receiver never answered"
+                await asyncio.sleep(0.01)
             await _until(lambda: {"event_type": "ready"} in broadcasts)
             assert await bus.publish_turn_check_reliably(
                 "test", user_text="synthetic", reply_text="synthetic", retries=0, ack_timeout_s=3,
@@ -117,12 +119,13 @@ async def test_ack_session_broadcast_and_external_plugin_coexist(monkeypatch, mo
             await _until(lambda: {"event_type": "barrier"} in broadcasts)
             assert broadcasts.count(observed) == 1
             observed_external = []
-            async with asyncio.timeout(5):
-                while {"event_type": "barrier"} not in observed_external:
-                    if subscriber.poll(0):
-                        observed_external.append(orjson.loads(subscriber.recv(bus.zmq.NOBLOCK)))
-                    else:
-                        await asyncio.sleep(0.01)
+            budget = WaitBudget(5)
+            while {"event_type": "barrier"} not in observed_external:
+                assert not budget.spent(), observed_external
+                if subscriber.poll(0):
+                    observed_external.append(orjson.loads(subscriber.recv(bus.zmq.NOBLOCK)))
+                else:
+                    await asyncio.sleep(0.01)
             assert observed_external.count(observed) == 1
         finally:
             push.close(linger=0)

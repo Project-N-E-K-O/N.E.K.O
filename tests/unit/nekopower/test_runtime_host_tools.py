@@ -117,7 +117,7 @@ async def test_ask_user_question_returns_the_answers_as_compact_json(tmp_path: P
         HostCallbacks(ask_user=_recording(answers, asked)),
         [call("ask_user_question", {"questions": questions}), finish("tool_calls")],
     )
-    assert asked == [("s1", {"questions": questions})]
+    assert asked == [("s1", {"questions": questions, "tool_call_id": "call-1"})]
     assert events.of("tool_end")[0]["text"] == (
         '{"answers":[{"id":"mode","selected":["Fast (Recommended)"]},'
         '{"id":"name","selected":[],"custom":"release-2"},{"id":"skipped","selected":[]}]}'
@@ -202,7 +202,10 @@ async def test_subagent_tools_render_what_the_host_returns(tmp_path: Path) -> No
     assert texts[3] == "interrupt requested for agent reviewer"
     assert texts[4].startswith("Error: invalid name:")
     workdir = Path(make_spec(tmp_path).workdir)
-    assert log[0] == ("s1", {"description": "Review the diff", "prompt": "Review src/ for bugs.", "name": "reviewer", "cwd": str(workdir / "sub")})
+    assert log[0] == (
+        "s1",
+        {"description": "Review the diff", "prompt": "Review src/ for bugs.", "name": "reviewer", "cwd": str(workdir / "sub"), "tool_call_id": "c1"},
+    )
     assert [entry[1] for entry in log[1:]] == [{}, {"agent": "reviewer", "message": "Focus on tests."}, {"agent": "reviewer"}]
 
 
@@ -751,7 +754,7 @@ async def test_the_session_tools_hand_on_what_the_model_asked_and_say_what_the_h
     ]
     assert sent == [("s1", {"to": "site", "message": "where is the build?", "notify_when_done": True})]
     assert woken == [("s1", {"delay_seconds": 900, "note": "is it up"})]
-    assert asked == [("s1", {"session": "site", "question": "which port does it use?"})]
+    assert asked == [("s1", {"session": "site", "question": "which port does it use?", "tool_call_id": "c6"})]
     # By the call each one ends: those that run side by side end in the order they finish.
     ends = {end["tool_call_id"]: end for end in events.of("tool_end")}
     assert {key: end["text"] for key, end in ends.items()} == {

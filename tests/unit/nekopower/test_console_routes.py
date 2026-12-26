@@ -16,6 +16,7 @@ import pytest
 from fastapi import FastAPI
 
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
+from nekopower.acp.catalog import CATALOG
 from nekopower.dsh import DshUnavailable
 from nekopower.dsh.profile import DshPluginError
 
@@ -75,8 +76,6 @@ async def a_model() -> dict[str, Any]:
 @pytest.fixture
 async def console(tmp_path: Path, monkeypatch) -> Any:
     """``(client, host, opened)``: a client of the routes, the host behind them, the directories shown."""
-    # Every agent of the catalog, whatever system this runs on.
-    monkeypatch.setenv("NEKO_ACP_UNVERIFIED_KINDS", "1")
     installation = Installation()
     host = make_host(tmp_path, None, dsh=installation, task_agent_model=a_model)
     host.installation = installation
@@ -163,10 +162,11 @@ async def test_every_runtime_is_listed_with_what_it_can_do_and_the_default_is_se
     builtin, dsh, *others = seen["runtimes"]
     # Then the agents of the catalog, each by the name it goes by on a page; its own name is the ledger's.
     assert [(item["name"], item["display"]) for item in others] == [
-        ("codex", "Codex"), ("claude-code", "Claude Code"), ("opencode", "OpenCode"),
+        (kind.id, kind.display) for kind in CATALOG
     ]
     assert (builtin["name"], builtin["installed"], builtin["default"]) == ("builtin", True, True)
     assert (dsh["name"], dsh["installed"], dsh["default"], dsh["sessions"], dsh["last_error"]) == ("dsh", False, False, 0, None)
+    assert dsh["display"] == "DeepSeek Harness"
     # What a page goes by instead of the name: flags and codes, and none of the host's hooks.
     assert builtin["capabilities"]["redirect"] is True and dsh["capabilities"]["redirect"] is False
     assert (builtin["capabilities"]["per_session_model"], dsh["capabilities"]["per_session_model"]) == (True, False)
@@ -475,7 +475,7 @@ async def test_the_places_are_listed_with_what_they_hold_and_only_they_are_opene
     (space / "AGENTS.md").write_text("123", encoding="utf-8")
 
     places = {place["key"]: place for place in (await client.get("/console/places", headers=HEADERS)).json()["places"]}
-    assert list(places) == ["task_agents", "space", "dsh", "browser_profile", "browser_headless_profile", "worktrees"]
+    assert list(places) == ["task_agents", "space", "dsh", "agents", "browser_profile", "browser_headless_profile", "worktrees", "account_backups"]
     assert places["space"] == {"key": "space", "path": str(space), "exists": True, "bytes": 8, "bytes_whole": True}
     assert places["dsh"]["exists"] is False and places["dsh"]["bytes"] is None
 
@@ -570,6 +570,13 @@ async def test_storage_routes_report_inventory_update_policy_open_and_clean(cons
     assert (await client.post("/console/storage/transcripts/clean", headers=HEADERS, json={"mode": "bogus"})).status_code == 400
     tr_clean = (await client.post("/console/storage/transcripts/clean", headers=HEADERS, json={"mode": "expired"})).json()
     assert tr_clean == {"success": True, "cleaned": 0, "freed_bytes": 0, "skipped": 0}
+    # What was handed over goes only by what the page was given of it.
+    assert overview["handed"]["count"] == 0 and overview["handed"]["files"] == []
+    for given in ({}, {"upto": 3}, {"ids": ["a"]}, {"upto": 3, "ids": []}, {"upto": True, "ids": ["a"]}, {"upto": -1, "ids": ["a"]}, {"upto": 3, "ids": [7]}):
+        refused = await client.post("/console/storage/transcripts/clean", headers=HEADERS, json={"mode": "handed", **given})
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (400, "bad_ids")
+    handed = (await client.post("/console/storage/transcripts/clean", headers=HEADERS, json={"mode": "handed", "upto": 3, "ids": ["a"]})).json()
+    assert handed == {"success": True, "cleaned": 0, "freed_bytes": 0, "skipped": 0, "newer": 0}
 
 
 def test_the_sizes_stop_being_added_up_when_their_time_is_over(tmp_path, monkeypatch):

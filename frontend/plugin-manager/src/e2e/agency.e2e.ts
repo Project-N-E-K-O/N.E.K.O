@@ -127,6 +127,84 @@ test('a word in passing, and stopping it', async ({ page }) => {
   await expect(page.locator('.turn').last().getByTestId('process').first()).toHaveAttribute('data-open', 'true')
 })
 
+test('cut off from its service it says that it tries again, until something else comes of it', async ({ page }) => {
+  await open(page)
+  const of = { turn: 'c-off/1', commission: 'c-off' }
+  const put = (type: string, id: string, more = {}) => {
+    const cursor = mock.state.cursor += 1
+    mock.push('item', { session: 's-xiaodi', entry: { type, id, cursor, at: Date.now() / 1000, ...of, ...more } })
+    return cursor
+  }
+  const line = page.getByTestId('turn-retrying')
+  const cursor = put('turn', of.turn, { ended_at: null, end: null })
+  put('brief', 'c-off:2', { from: 'user', human: true, text: '把书房的箱子编上号' })
+  await expect(page.getByText('把书房的箱子编上号')).toBeVisible()
+  await expect(line).toHaveCount(0)
+  put('retrying', 'c-off:3')
+  // Whose service it is: the name of its kind.
+  await expect(line).toHaveText('DeepSeek Harness 的请求没成功，正在重试')
+  put('brief', 'c-off:4', { from: 'user', human: true, text: '先编书架上的' })
+  await expect(page.getByText('先编书架上的')).toBeVisible()
+  await expect(line).toBeVisible()
+  mock.push('delta', { session: 's-xiaodi', entry: 'c-off:5', type: 'reply', ...of, text: '这就去编' })
+  await expect(page.getByText('这就去编')).toBeVisible()
+  await expect(line).toHaveCount(0)
+  put('reply', 'c-off:5', { text: '这就去编。' })
+  put('retrying', 'c-off:6')
+  await expect(line).toBeVisible()
+  put('turn', of.turn, { cursor, ended_at: Date.now() / 1000, end: 'failed', reason: '一直连不上' })
+  await expect(page.getByTestId('turn-trouble').last()).toContainText('一直连不上')
+  await expect(line).toHaveCount(0)
+})
+
+test('at work, and nothing is heard of it: how long is said, also before it began, and the same after the page is loaded anew', async ({ page }) => {
+  const start = Date.now()
+  await page.clock.install({ time: start })
+  const mine = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  const stands = (state: string, status: string, ago: number) => {
+    Object.assign(mine, { state, last_active_at: start / 1000 - ago, rev: mock.state.cursor += 1, commission: { id: 'c-still', title: '编号', status, started_at: start / 1000 - ago, stuck_on_runtime: null } })
+    mock.push('sessions', { sessions: [mine] })
+  }
+  const line = page.getByTestId('still')
+  // Sent to work two minutes ago, and not a word since: there is no turn yet.
+  stands('working', 'working', 110)
+  await open(page)
+  // What is being said just now the page may not have heard yet: it listens first. (Its clock goes on by itself as well: it
+  // is not drawn while that stands still. Far from the ten seconds, a slow computer makes no difference.)
+  await page.clock.runFor(3000)
+  await expect(line).toHaveCount(0)
+  await page.clock.runFor(9000)
+  await expect(line).toHaveText('已经 2 分钟没有动静')
+  await page.reload()
+  await expect(page.locator('.stream__inner.is-drawn')).toBeVisible()
+  await page.clock.runFor(12_000)
+  await expect(line).toHaveText('已经 2 分钟没有动静')
+  // It asks: it is the user's turn then, for as long as they like. Nor is one at work that waits for its turn, or is done, let go of or not yet.
+  for (const [state, status] of [['waiting_user', 'waiting_user'], ['idle', 'queued'], ['working', 'done'], ['idle', 'done']] as const) {
+    stands(state, status, 240)
+    await expect(line).toHaveCount(0)
+    stands('working', 'working', 240)
+    await expect(line).toHaveText('已经 4 分钟没有动静')
+  }
+  // A notice before its turn begins: that is something, whatever the user said to it is not.
+  const between = (type: string, id: string, more = {}) => mock.push('item', { session: 's-xiaodi', entry: { type, id, cursor: mock.state.cursor += 1, at: start / 1000 + 20, turn: null, commission: 'c-still', ...more } })
+  between('brief', 'c-still:a', { from: 'user', human: true, text: '先编书架上的' })
+  await expect(line).toHaveText('已经 4 分钟没有动静')
+  between('notice', 'c-still:b', { code: 'model_fallback', level: 'warn', params: { model: 'other' } })
+  await expect(page.locator('[data-notice="model_fallback"]')).toBeVisible()
+  await expect(line).toHaveCount(0)
+  // The first sign of it: the turn begins, and says from now on itself how long nothing is heard.
+  const of = { turn: 'c-still/1', commission: 'c-still' }
+  const put = (type: string, id: string, more = {}) => mock.push('item', { session: 's-xiaodi', entry: { type, id, cursor: mock.state.cursor += 1, at: start / 1000 + 25, ...of, ...more } })
+  put('turn', of.turn, { ended_at: null, end: null })
+  put('reply', 'c-still:2', { text: '先看一眼书房。' })
+  await expect(page.getByText('先看一眼书房。')).toBeVisible()
+  await expect(line).toHaveCount(0)
+  await page.clock.runFor(95_000)
+  await expect(page.locator('.turn').last().getByTestId('still')).toHaveText('已经 1 分钟没有动静')
+  await expect(line).toHaveCount(1)
+})
+
 test('a question that comes while the user types takes no key meant for the input, and keeps what was typed', async ({ page }) => {
   mock.set('asking')
   const row = structuredClone(mock.state.sessions[0])
@@ -284,9 +362,14 @@ test('while a lot is written, the bar can be dragged up without being pulled bac
     await scroller(page).evaluate((el) => {
       const back = ((window as unknown as { back: number[] }).back = [] as number[])
       let least = Infinity
+      let last = el.scrollTop
       const look = () => {
-        if (el.scrollTop > least + 50) back.push(Math.round(el.scrollTop - least))
-        if (el.scrollHeight - el.clientHeight - el.scrollTop > 60) least = Math.min(least, el.scrollTop)
+        const top = el.scrollTop
+        if (top > least + 50) back.push(Math.round(top - least))
+        // It has left the end only as it goes up. A lot written between two frames also puts the end far away, until the
+        // conversation goes along with it: that is not being pulled back.
+        if (top < last && el.scrollHeight - el.clientHeight - top > 60) least = Math.min(least, top)
+        last = top
       }
       el.addEventListener('scroll', look, { capture: true })
       const frame = () => {
@@ -456,8 +539,9 @@ test('a connection that breaks for a moment misses nothing and shows nothing twi
   await expect(scroller(page).getByText('断着的时候说的')).toBeVisible()
   await expect(scroller(page).getByText('断线之前说的')).toHaveCount(1)
   await expect(scroller(page).getByText('又补了半句')).toBeVisible()
-  // Taken from the stream: nothing had to be read again.
-  expect(asked.filter((url) => !url.endsWith('/read'))).toEqual([])
+  // Taken from the stream: nothing had to be read again. (How the familiar stands is no part of the conversation, and is
+  // read by a clock of its own: once a second at most, which may come due in between.)
+  expect(asked.filter((url) => !/\/(read|meter)$/.test(url))).toEqual([])
 })
 
 test('back to the latest: on the edge of the input and in its column, however wide the window is', async ({ page }) => {
@@ -544,7 +628,7 @@ test('of a kind of which it is not known what it can do, nothing is offered and 
   await expect(page.getByTestId('under-kind')).toBeVisible()
   await expect(page.getByTestId('under-permission')).toHaveCount(0)
   await page.unroute('**/console/runtimes')
-  await expect(page.getByTestId('under-permission')).toContainText('改东西前先问', { timeout: 8_000 })
+  await expect(page.getByTestId('under-permission')).toContainText('每一步都先问', { timeout: 8_000 })
 })
 
 test('narrow, the rest of a large group is a press away as well', async ({ page }) => {
@@ -675,7 +759,7 @@ test('an answer that fails late says nothing of the next question, which was ans
   await expect(card(page)).toHaveCount(0)
   await reply(held[1]!, { success: true })
   expect(seen).toEqual([])
-  await expect(page.locator('.session__draft.is-bad')).toHaveCount(0)
+  await expect(page.locator('.heed')).toHaveCount(0)
   await expect(field(page)).toBeVisible()
 })
 
@@ -689,8 +773,8 @@ test('refused with a word, and stopped, is one answer: that the word did not arr
   await page.getByTestId('ask-more').click()
   await page.getByTestId('ask-note').fill('先别删')
   await page.locator('[data-answer="stop"]').click()
-  await expect(page.locator('.session__draft')).toContainText('补的那句没送到')
-  await expect(page.locator('.session__draft')).not.toContainText('没能让它停下')
+  await expect(page.locator('.heed')).toContainText('补的那句没送到')
+  await expect(page.locator('.heed')).not.toContainText('没能让它停下')
   expect(answers()).toEqual([{ choice: 'deny', note: '先别删', question_id: 'q-rm', then_stop: true }])
   // The host does both: nothing is left to be sent when the reply is here, or gets lost.
   await expect(page.getByTestId('composer-stop')).toHaveCount(0)
@@ -704,7 +788,7 @@ test('refused with a word, and it did not stop: both are said', async ({ page })
   await page.getByTestId('ask-more').click()
   await page.getByTestId('ask-note').fill('先别删')
   await page.locator('[data-answer="stop"]').click()
-  const said = page.locator('.session__draft.is-bad')
+  const said = page.locator('.heed')
   await expect(said).toContainText('补的那句没送到')
   await expect(said).toContainText('没能让它停下')
   // Whole, however many lines that takes.
@@ -740,7 +824,7 @@ test('that it did not stop is said of what is in hand only: not beside a button 
   await page.getByTestId('ask-more').click()
   await page.getByTestId('ask-note').fill('先别删')
   await page.locator('[data-answer="stop"]').click()
-  const said = page.locator('.session__draft.is-bad')
+  const said = page.locator('.heed')
   await expect(said).toContainText('没能让它停下')
   await inHand(page, 'c-next')
   // The word that did not arrive is still to be known.
@@ -769,7 +853,7 @@ test('stuck, and taken up again under the same name: what is known of stopping i
   const reply = await replies(page)
   const held: Route[] = []
   await page.route('**/stop', (route) => { held.push(route) })
-  const said = page.locator('.session__draft.is-bad')
+  const said = page.locator('.heed')
   const stop = page.getByTestId('composer-stop')
   await stop.click()
   await expect.poll(() => held.length).toBe(1)
@@ -802,7 +886,7 @@ for (const first of ['row', 'reply'] as const) {
     const reply = await replies(page)
     const held: Route[] = []
     await page.route('**/stop', (route) => { held.push(route) })
-    const said = page.locator('.session__draft.is-bad')
+    const said = page.locator('.heed')
     const stop = page.getByTestId('composer-stop')
     const { id } = mock.state.sessions.find((each) => each.id === 's-xiaodi')!.commission
     await stop.click()
@@ -826,7 +910,7 @@ for (const first of ['row', 'reply'] as const) {
     const reply = await replies(page)
     const held: Route[] = []
     await page.route('**/answer', (route) => { held.push(route) })
-    const said = page.locator('.session__draft.is-bad')
+    const said = page.locator('.heed')
     const stop = page.getByTestId('composer-stop')
     const { id } = mock.state.sessions.find((each) => each.id === 's-xiaodi')!.commission
     await page.getByTestId('ask-more').click()
@@ -856,7 +940,7 @@ test('put down as stopped, and not closed: it can be stopped until the next thin
   })
   const held: Route[] = []
   await page.route('**/commissions', (route) => { held.push(route) })
-  const said = page.locator('.session__draft.is-bad')
+  const said = page.locator('.heed')
   const stop = page.getByTestId('composer-stop')
   const still = async () => {
     await expect(said).toContainText('出了点问题')
@@ -894,7 +978,7 @@ test('that the next thing did not stop stays said when an answer to the one befo
   await expect.poll(() => answered.length).toBe(1)
   await inHand(page, 'c-next')
   await page.getByTestId('composer-stop').click()
-  const said = page.locator('.session__draft.is-bad')
+  const said = page.locator('.heed')
   await expect(said).toContainText('没有回应')
   await reply(answered[0]!, { success: true })
   await expect(said).toContainText('没有回应')
@@ -913,7 +997,7 @@ test('that it did not stop is said beside what was typed, when a question came m
   await inHand(page, commission.id, 'waiting_user', ask)
   await expect(page.getByTestId('draft-kept')).toContainText('顺便把箱子')
   await held[0]!.abort()
-  await expect(page.locator('.session__draft.is-bad')).toContainText('没有回应')
+  await expect(page.locator('.heed')).toContainText('没有回应')
   await expect(page.getByTestId('draft-kept')).toContainText('顺便把箱子')
 })
 
@@ -959,9 +1043,9 @@ test('refused and to be stopped: it says so when it did not stop, and can be sto
   await page.getByTestId('ask-more').click()
   await page.locator('[data-answer="stop"]').click()
   await expect(card(page)).toHaveCount(0)
-  await expect(page.locator('.session__draft.is-bad')).toContainText('没能让它停下')
+  await expect(page.locator('.heed')).toContainText('没能让它停下')
   await page.getByTestId('composer-stop').click()
-  await expect(page.locator('.session__draft.is-bad')).toHaveCount(0)
+  await expect(page.locator('.heed')).toHaveCount(0)
   await expect.poll(stops).toEqual(['/console/commissions/c-2/stop'])
 })
 
@@ -1011,7 +1095,7 @@ test('a question let go of by the cross, and it could not be stopped: the questi
   await asksWhich(page)
   await page.route('**/stop', (route) => route.abort())
   await page.getByTestId('ask-stop').click()
-  await expect(page.locator('.session__draft.is-bad')).toContainText('没有回应')
+  await expect(page.locator('.heed')).toContainText('没有回应')
   await expect(page.getByTestId('ask-stop')).toBeEnabled()
   await expect(card(page).locator('[data-option="厨房"]')).toBeEnabled()
 })
@@ -1055,7 +1139,7 @@ test('put down as stopped, and not closed, the reply first: the question was not
   await expect(card(page)).toBeVisible()
   await inHand(page, id, 'cancelled')
   await expect(page.getByTestId('composer-stop')).toBeEnabled()
-  await expect(page.locator('.session__draft.is-bad')).toBeVisible()
+  await expect(page.locator('.heed')).toBeVisible()
   expect(await said()).toBe(false)
 })
 
@@ -1134,10 +1218,650 @@ test('that it could not be stopped is said until something else is sent', async 
   await open(page)
   await page.route('**/stop', (route) => route.abort())
   await page.getByTestId('composer-stop').click()
-  await expect(page.locator('.session__draft.is-bad')).toBeVisible()
+  await expect(page.locator('.heed')).toBeVisible()
   await field(page).fill('先别碰书')
   await field(page).press('Enter')
-  await expect(page.locator('.session__draft.is-bad')).toHaveCount(0)
+  await expect(page.locator('.heed')).toHaveCount(0)
+})
+
+/** As the host writes it: into the journal first, then pushed. */
+function write(entry: Record<string, unknown>) {
+  const list = mock.state.journals.get('s-xiaodi')!
+  const at = list.findIndex((each) => each.id === entry.id)
+  mock.state.cursor += 1
+  const made = { at: Date.now() / 1000, commission: 'c-q', cursor: at >= 0 ? list[at]!.cursor : mock.state.cursor, ...entry, rev: mock.state.cursor }
+  if (at >= 0) list[at] = made
+  else list.push(made)
+  mock.push('item', { session: 's-xiaodi', entry: made })
+  return made
+}
+const begins = (id: string, cursor: number) => write({ type: 'turn', id, turn: id, cursor, ended_at: null, end: null, usage: { requests: 0, tokens: 0 } })
+
+test('a word to one that waits for its turn stays on the screen, and is there once when that begins', async ({ page }) => {
+  await open(page)
+  await inHand(page, 'c-q', 'working')
+  const said = scroller(page).getByText('先称厨房那几箱', { exact: true })
+  let row: Record<string, unknown> = {}
+  await page.route('**/commissions/c-q/tell', async (route) => {
+    row = write({ type: 'brief', id: 'c-q:2', turn: null, from: 'user', human: true, text: route.request().postDataJSON().text })
+    await expect(page.locator('.turn[data-turn="between:c-q:2"]')).toHaveCount(1)
+    await route.fulfill({ json: { success: true } })
+  })
+  await field(page).fill('先称厨房那几箱')
+  await field(page).press('Enter')
+  await expect(page.locator('.turn[data-turn="between:c-q:2"]').getByTestId('brief')).toContainText('先称厨房那几箱')
+  await expect(said).toHaveCount(1)
+  begins('c-q/3', row.cursor as number)
+  write({ ...row, turn: 'c-q/3' })
+  await expect(page.locator('.turn[data-turn="c-q/3"]').getByText('先称厨房那几箱')).toBeVisible()
+  await expect(said).toHaveCount(1)
+})
+
+test('what a helper brought back between two turns is not there twice once the next one has it', async ({ page }) => {
+  await open(page)
+  const back = write({ type: 'notice', id: 'c-q:5', turn: null, code: 'child_result', level: 'info', params: { name: '称箱猫', status: 'done' }, detail: '厨房 8 箱' })
+  await expect(page.locator('[data-notice="child_result"]')).toHaveCount(1)
+  begins('c-q/6', back.cursor)
+  write({ ...back, turn: 'c-q/6' })
+  await expect(page.locator('.turn[data-turn="c-q/6"] [data-notice="child_result"]')).toHaveCount(1)
+  await expect(page.locator('[data-notice="child_result"]')).toHaveCount(1)
+})
+
+/** Handed to it and put into the queue, with something said to it since. */
+function queue(...said: string[]) {
+  const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  write({ type: 'brief', id: 'c-q:1', turn: null, from: 'user', human: true, given: true, text: '把厨房再称一遍' })
+  write({ type: 'notice', id: 'c-q:2', turn: null, code: 'queued', level: 'info' })
+  said.forEach((text, at) => write({ type: 'brief', id: `c-q:${3 + at}`, turn: null, from: 'user', human: true, unheard: true, text }))
+  Object.assign(row, { state: 'working', commission: { ...row.commission, id: 'c-q', status: 'queued', run: 9 }, rev: mock.state.cursor += 1 })
+  mock.push('sessions', { sessions: [row] })
+  return row
+}
+
+test('what waits in the queue says so under itself, and goes back into the input at a press: a word, or all of it', async ({ page }) => {
+  await open(page)
+  const row = queue('先称米和面', '再称锅和碗')
+  const waits = page.getByTestId('brief-queued')
+  await expect(waits).toHaveText(['在排队放回输入框', '在排队放回输入框', '在排队放回输入框'])
+  // Said there and nowhere else.
+  await expect(page.locator('[data-notice="queued"]')).toHaveCount(0)
+  await waits.nth(1).getByRole('button').click()
+  await expect(field(page)).toHaveValue('先称米和面')
+  await expect(field(page)).toBeFocused()
+  await expect(scroller(page).getByText('先称米和面')).toHaveCount(0)
+  await expect(waits).toHaveCount(2)
+  await field(page).fill('')
+  await waits.nth(0).getByRole('button').click()
+  await expect(field(page)).toHaveValue('把厨房再称一遍\n再称锅和碗')
+  await expect(waits).toHaveCount(0)
+  await expect(scroller(page).getByText('把厨房再称一遍')).toHaveCount(0)
+  await expect(page.getByTestId('composer-stop')).toHaveCount(0)
+  expect(mock.state.calls.filter((call) => call.path.endsWith('/take-back')).map((call) => call.body)).toEqual([{ entry: 'c-q:3' }, { run: 9 }])
+  // Being started, it waits no more, though nothing of it is there yet; and what is refused stays, and is told why.
+  await field(page).fill('')
+  queue('先称米和面')
+  await expect(waits).toHaveCount(2)
+  await page.route('**/take-back', (route) => route.fulfill({ status: 409, json: { detail: { code: 'begun' } } }))
+  await waits.nth(1).getByRole('button').click()
+  await expect(page.locator('.heed')).toContainText('它已经开始办了，收不回来')
+  await expect(page.locator('.heed')).toHaveClass(/is-bad/)
+  await page.getByTestId('heed-close').click()
+  await expect(page.locator('.heed')).toHaveCount(0)
+  await expect(field(page)).toHaveValue('')
+  Object.assign(row, { commission: { ...row.commission, status: 'working' }, rev: mock.state.cursor += 1 })
+  mock.push('sessions', { sessions: [row] })
+  await expect(waits).toHaveCount(0)
+  await expect(scroller(page).getByText('把厨房再称一遍')).toHaveCount(1)
+})
+
+test('what is said to one at work says so under itself until it is heard, and goes back into the input at a press until then', async ({ page }) => {
+  await open(page)
+  const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  Object.assign(row, { state: 'working', commission: { ...row.commission, id: 'c-w', status: 'working', run: 9 }, rev: mock.state.cursor += 1 })
+  mock.push('sessions', { sessions: [row] })
+  const within = { turn: 'c-w/1', commission: 'c-w' }
+  const word = (seq: number, text: string, more: object = {}) => write({ type: 'brief', id: `c-w:${seq}`, ...within, from: 'user', human: true, text, ...more })
+  write({ type: 'turn', id: 'c-w/1', ...within, ended_at: null, end: null })
+  word(2, '把厨房再称一遍', { given: true })
+  write({ type: 'reply', id: 'c-w:3', ...within, text: '在称了' })
+  const first = word(4, '先称米和面', { unheard: true })
+  word(5, '再称锅和碗', { unheard: true })
+  const lines = page.getByTestId('brief-unheard')
+  await expect(lines).toHaveText(['还没听到放回输入框', '还没听到放回输入框'])
+  await lines.nth(1).getByRole('button').click()
+  await expect(field(page)).toHaveValue('再称锅和碗')
+  await expect(field(page)).toBeFocused()
+  await expect(scroller(page).getByText('再称锅和碗')).toHaveCount(0)
+  await expect(lines).toHaveCount(1)
+  // It does not have it, but is told it all the same: it stays, and why is said.
+  await field(page).fill('')
+  await page.route('**/take-back', (route) => route.fulfill({ status: 409, json: { detail: { code: 'kept' } } }))
+  await lines.first().getByRole('button').click()
+  await expect(page.locator('.heed')).toContainText('这句收不回，它会照常听到')
+  // Nothing went wrong with that, and what stands under the input stays there.
+  await expect(page.locator('.heed')).not.toHaveClass(/is-bad/)
+  await expect(page.getByTestId('under-kind')).toBeVisible()
+  await expect(field(page)).toHaveValue('')
+  await expect(lines).toHaveCount(1)
+  // It heard it: that is told, and there is nothing to press any more.
+  write({ ...first, unheard: undefined })
+  await expect(lines).toHaveCount(0)
+  await expect(scroller(page).getByText('先称米和面')).toHaveCount(1)
+  // A page that is opened now never hears of what was taken back.
+  await page.reload()
+  await expect(scroller(page).getByText('先称米和面')).toHaveCount(1)
+  await expect(scroller(page).getByText('再称锅和碗')).toHaveCount(0)
+  expect(mock.state.calls.filter((call) => call.path.endsWith('/take-back')).map((call) => call.body)).toEqual([{ entry: 'c-w:5' }])
+})
+
+test('what nobody can say yet of a word that is wanted back is told, also once the page was left and come back to; it is in the input as soon as somebody can', async ({ page }) => {
+  await open(page)
+  queue('先称米和面')
+  const waits = page.getByTestId('brief-queued')
+  const bad = page.locator('.heed')
+  // Taken back, and the answer to that is lost; and nobody can be asked.
+  await page.route('**/take-back', async (route) => {
+    await route.fetch()
+    await route.abort()
+  })
+  const record = /\/console\/commissions\/c-q(\/events)?(\?|$)/
+  await page.route(record, (route) => route.abort())
+  await waits.nth(1).getByRole('button').click()
+  await expect(bad).toBeVisible()
+  await expect(field(page)).toHaveValue('')
+  const other = page.locator('.rail [data-session]:not([data-session="s-xiaodi"])').first()
+  await other.click()
+  await expect(bad).toHaveCount(0)
+  await page.locator('[data-session="s-xiaodi"]').click()
+  await expect(bad).toBeVisible()
+  await page.unroute(record)
+  await expect(field(page)).toHaveValue('先称米和面')
+  await expect(bad).toHaveCount(0)
+  await expect(waits).toHaveCount(1)
+})
+
+/**
+ * A word that is wanted back may come into the input at any time. How that is then (`own`: what the user has in it), and what is done
+ * next: whatever that is, both are there whole, and what the user had no time to see is not sent.
+ */
+const [OWN, BACK, NEXT] = ['看书房', '先称米和面', '再称锅和碗']
+type Input = 'empty' | 'typed in' | 'gone on with in its midst' | 'partly selected' | 'having a word composed' | 'left alone' | 'loaded anew' | 'of another session'
+/** This one, or another one: always the same, wherever in the list it stands by now. */
+const rail = (page: Page, mine: boolean) => page.locator(`.rail [data-session="${mine ? 's-xiaodi' : mock.state.sessions.find((each) => each.id !== 's-xiaodi')!.id}"]`)
+/** Done once the word is back. `press`: at once, when the input has it. */
+const breath = (page: Page, press?: 'button' | 'Enter') => page.evaluate(([word, how]) => new Promise<void>((resolve) => {
+  const look = () => {
+    const input = document.querySelector<HTMLTextAreaElement>('[data-testid="composer-field"]')!
+    if (!(how ? input.value : sessionStorage.getItem('neko-agency-drafts') ?? '').includes(word!)) return void setTimeout(look, 5)
+    if (how === 'button') document.querySelector<HTMLElement>('[data-testid="composer-send"]')!.click()
+    if (how === 'Enter') input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    resolve()
+  }
+  look()
+}), [BACK, press] as const)
+async function comes(page: Page, input: Input) {
+  await open(page)
+  queue(BACK, NEXT)
+  await page.route('**/take-back', async (route) => {
+    await route.fetch()
+    await route.abort()
+  })
+  const record = /\/console\/commissions\/c-q(\/events)?(\?|$)/
+  await page.route(record, (route) => route.abort())
+  await page.getByTestId('brief-queued').nth(1).getByRole('button').click()
+  await expect(page.locator('.heed')).toBeVisible()
+  const keys = await page.context().newCDPSession(page)
+  if (input === 'having a word composed') {
+    await field(page).pressSequentially('看')
+    await keys.send('Input.imeSetComposition', { text: '书房', selectionStart: 2, selectionEnd: 2 })
+  } else if (input === 'empty') await field(page).focus()
+  else await field(page).pressSequentially(OWN)
+  if (input === 'gone on with in its midst') await page.keyboard.press('ArrowLeft')
+  if (input === 'partly selected') await page.keyboard.press('Shift+ArrowLeft')
+  if (input === 'left alone') await field(page).blur()
+  if (input === 'of another session') {
+    await rail(page, false).click()
+    await expect(field(page)).toHaveValue('')
+  }
+  if (input === 'loaded anew') {
+    await page.reload()
+    await expect(field(page)).toHaveValue(OWN)
+    await expect.poll(() => [...mock.state.listeners].some((each) => each.sessions.includes('s-xiaodi'))).toBe(true)
+  }
+  await page.unroute(record)
+  return {
+    pick: () => keys.send('Input.insertText', { text: '书房' }),
+    /** Something happens, and it is looked up at once. Then, in the same breath: `press`, by what the page has of it. */
+    async back(press?: 'button' | 'Enter') {
+      const done = breath(page, press)
+      mock.push('removed', { session: 's-xiaodi' })
+      await done
+    },
+  }
+}
+const told = () => mock.state.calls.filter((call) => call.path.endsWith('/tell')).map((call) => call.body.text)
+/** Past the time in which nobody can have seen what just came. */
+const seen = (page: Page) => page.waitForTimeout(700)
+
+for (const [input, then] of [
+  ['empty', `${BACK}去`],
+  ['typed in', `看书房去\n${BACK}`],
+  ['gone on with in its midst', `看书去房\n${BACK}`],
+  ['partly selected', `看书去\n${BACK}`],
+  ['having a word composed', `看书房去\n${BACK}`],
+  ['left alone', `看书房\n${BACK}去`],
+  ['loaded anew', `看书房\n${BACK}去`],
+] as [Input, string][]) {
+  test(`a word comes back into the input, ${input}: what is written next goes where the user was, and all of it is there after they were elsewhere`, async ({ page }) => {
+    const { pick, back } = await comes(page, input)
+    await back()
+    if (input === 'having a word composed') await pick()
+    await field(page).focus()
+    await page.keyboard.type('去')
+    await expect(field(page)).toHaveValue(then)
+    await rail(page, false).click()
+    await expect(field(page)).toHaveValue('')
+    await rail(page, true).click()
+    await expect(field(page)).toHaveValue(then)
+  })
+}
+for (const [input, sent] of [
+  ['empty', []], ['typed in', ['看书房']], ['gone on with in its midst', ['看书房']], ['partly selected', ['看书房']], ['having a word composed', ['看书房']], ['left alone', ['看书房']], ['loaded anew', ['看书房']],
+] as [Input, string[]][]) {
+  for (const how of ['button', 'Enter'] as const) {
+    if (how === 'Enter' && input === 'left alone') continue
+    test(`a word comes back into the input, ${input}: sent in the same breath (${how}), it stays, and is whole; once it was there to be seen it goes`, async ({ page }) => {
+      const { pick, back } = await comes(page, input)
+      if (input === 'having a word composed') {
+        await back()
+        // Pressed, the button ends the word itself.
+        if (how === 'button') await page.getByTestId('composer-send').click()
+        else {
+          await pick()
+          await page.keyboard.press('Enter')
+        }
+      } else await back(how)
+      await expect.poll(told).toEqual(sent)
+      await expect(field(page)).toHaveValue(BACK)
+      await field(page).focus()
+      await page.keyboard.type('去')
+      await expect(field(page)).toHaveValue(`${BACK}去`)
+      await seen(page)
+      await page.keyboard.press('Enter')
+      await expect.poll(told).toEqual([...sent, `${BACK}去`])
+      await expect(field(page)).toHaveValue('')
+    })
+  }
+}
+for (const input of ['empty', 'typed in', 'gone on with in its midst', 'partly selected', 'having a word composed', 'left alone', 'loaded anew'] as Input[]) {
+  test(`a word comes back into the input, ${input}: and another after it, and what is there to be seen is sent whole`, async ({ page }) => {
+    const { back } = await comes(page, input)
+    await back()
+    await page.getByTestId('brief-queued').nth(1).getByRole('button').click()
+    const all = [input === 'empty' ? '' : '看书房', BACK, NEXT].filter(Boolean).join('\n')
+    await expect(field(page)).toHaveValue(all)
+    await expect(field(page)).toBeFocused()
+    await seen(page)
+    await page.keyboard.press('Enter')
+    await expect.poll(told).toEqual([all])
+  })
+}
+for (const wrote of [false, true]) {
+  test(`a word comes back into the input as soon as the host says so: ${wrote ? 'the user wrote on meanwhile, and what they send at once is that alone' : 'waited for, it can be sent at once'}`, async ({ page }) => {
+    await open(page)
+    queue(BACK)
+    let answer = () => {}
+    const slow = new Promise<void>((done) => { answer = done })
+    await page.route('**/take-back', async (route) => {
+      const response = await route.fetch()
+      await slow
+      await route.fulfill({ response })
+    })
+    await page.getByTestId('brief-queued').nth(1).getByRole('button').click()
+    if (wrote) await field(page).pressSequentially(OWN)
+    answer()
+    if (wrote) await breath(page, 'Enter')
+    else {
+      await expect(field(page)).toBeFocused()
+      await page.keyboard.press('Enter')
+    }
+    await expect.poll(told).toEqual([wrote ? OWN : BACK])
+    await expect(field(page)).toHaveValue(wrote ? BACK : '')
+  })
+}
+test('a word comes back into the input of another session: nothing of it is where the user writes, and it is there as they come back', async ({ page }) => {
+  const { back } = await comes(page, 'of another session')
+  await field(page).pressSequentially('去')
+  await back()
+  await page.keyboard.type('看')
+  await expect(field(page)).toHaveValue('去看')
+  await rail(page, true).click()
+  await expect(field(page)).toHaveValue(`看书房\n${BACK}`)
+  await rail(page, false).click()
+  await expect(field(page)).toHaveValue('去看')
+})
+test('a word comes back into the input, having a word composed: left in the midst of that, nothing of the two is lost', async ({ page }) => {
+  const { back } = await comes(page, 'having a word composed')
+  await back()
+  await rail(page, false).click()
+  await expect(field(page)).toHaveValue('')
+  await rail(page, true).click()
+  await expect(field(page)).toHaveValue(`看书房\n${BACK}`)
+})
+
+test('a double click takes back the one word it is on, and not what is under the pointer once that is gone', async ({ page }) => {
+  await open(page)
+  queue('先称米和面')
+  const waits = page.getByTestId('brief-queued')
+  await expect(waits).toHaveCount(2)
+  await waits.nth(1).getByRole('button').click()
+  await expect(waits).toHaveCount(1)
+  // What stood above it has moved, often right under the pointer. It is put there, wherever that came to be.
+  await expect(waits.getByRole('button')).toBeEnabled()
+  await waits.getByRole('button').hover()
+  const again = page.waitForRequest((request) => request.url().endsWith('/take-back'), { timeout: 600 }).then(() => true, () => false)
+  await page.mouse.down({ clickCount: 2 })
+  await page.mouse.up({ clickCount: 2 })
+  expect(await again).toBe(false)
+  await expect(field(page)).toHaveValue('先称米和面')
+  await expect(waits).toHaveCount(1)
+  expect(mock.state.calls.filter((call) => call.path.endsWith('/take-back')).map((call) => call.body)).toEqual([{ entry: 'c-q:3' }])
+})
+
+/** Started, and nothing is heard of its familiar yet: no turn of it, and it is in no queue. */
+function start(from: 'user' | 'character', text: string) {
+  const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  Object.assign(row, { state: 'working', commission: { ...row.commission, id: 'c-q', title: '标题', status: 'working', run: 9 }, rev: mock.state.cursor += 1 })
+  mock.push('sessions', { sessions: [row] })
+  write({ type: 'brief', id: 'c-q:1', turn: null, from, human: from === 'user', given: true, text })
+}
+for (const from of ['character', 'user'] as const) {
+  test(`what it was given is there from when it is started, before its familiar says anything, also loaded anew (${from})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await open(page)
+    start(from, '把厨房再称一遍')
+    const there = async () => {
+      await expect(scroller(page).locator('.brief', { hasText: '把厨房再称一遍' })).toHaveCount(1)
+      await expect(page.getByTestId('board-task').locator('.cards__told')).toHaveText('把厨房再称一遍')
+      // It is not in the queue: it cannot be taken back as if nobody had it.
+      await expect(page.getByTestId('brief-queued')).toHaveCount(0)
+    }
+    await there()
+    await page.reload()
+    await there()
+    begins('c-q/1', mock.state.cursor + 1)
+    write({ type: 'brief', id: 'c-q:1', turn: 'c-q/1', from, human: from === 'user', given: true, text: '把厨房再称一遍' })
+    await expect(page.locator('.turn[data-turn="c-q/1"]')).toContainText('把厨房再称一遍')
+    await there()
+  })
+}
+test('what is added before its familiar says anything stays there as the host writes it down', async ({ page }) => {
+  await open(page)
+  start('character', '把厨房再称一遍')
+  const added = (turn: string | null) => write({ type: 'brief', id: 'c-q:7', turn, from: 'user', human: true, text: '先称米和面' })
+  await page.route('**/tell', async (route) => {
+    added(null)
+    await route.fulfill({ json: { success: true } })
+  })
+  await field(page).fill('先称米和面')
+  await field(page).press('Enter')
+  const word = scroller(page).locator('.brief', { hasText: '先称米和面' })
+  // Shown by the window itself until it is written down, and by the journal from there on.
+  await expect(page.locator('.turn .brief', { hasText: '先称米和面' })).toHaveCount(1)
+  await expect(word).toHaveCount(1)
+  begins('c-q/1', mock.state.cursor + 1)
+  added('c-q/1')
+  await expect(page.locator('.turn[data-turn="c-q/1"]')).toContainText('先称米和面')
+  await expect(word).toHaveCount(1)
+})
+
+test('taken back as another run of it is in hand by now, all of it stays where it is', async ({ page }) => {
+  await open(page)
+  const row = queue('先称米和面')
+  row.commission!.run = 10
+  await page.getByTestId('brief-queued').first().getByRole('button').click()
+  await expect(page.locator('.heed')).toBeVisible()
+  await expect(field(page)).toHaveValue('')
+  await expect(page.getByTestId('brief-queued')).toHaveCount(2)
+  expect(mock.state.journals.get('s-xiaodi')!.filter((each) => each.commission === 'c-q')).toHaveLength(3)
+})
+
+test('taken back from the queue and not closed, it says so and can be stopped once more; the words are back all the same', async ({ page }) => {
+  await open(page)
+  const row = queue('先称米和面')
+  await page.route('**/take-back', async (route) => {
+    // The host writes that it is stopped before it closes what works on it.
+    Object.assign(row, { state: 'idle', commission: { ...row.commission, status: 'cancelled' }, rev: mock.state.cursor += 1 })
+    mock.push('sessions', { sessions: [row] })
+    await route.fulfill({ status: 500, json: { detail: { code: 'stop_unclosed', status: 'cancelled' } } })
+  })
+  await page.getByTestId('brief-queued').first().getByRole('button').click()
+  await expect(page.locator('.heed')).toContainText('还有没关掉的')
+  await expect(field(page)).toHaveValue('把厨房再称一遍\n先称米和面')
+  await expect(page.getByTestId('composer-stop')).toBeEnabled()
+  await page.getByTestId('composer-stop').click()
+  await expect(page.getByTestId('composer-stop')).toHaveCount(0)
+  await expect(page.locator('.heed')).toHaveCount(0)
+  expect(mock.state.calls.filter((call) => call.path.endsWith('/stop')).map((call) => call.body)).toEqual([{ run: 9 }])
+})
+
+for (const [run, told] of [[12, true], [9, false]] as const) {
+  test(`what was taken back and could not be stopped is told where that is in hand, not of a run after it (${run})`, async ({ page }) => {
+    await open(page)
+    const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+    const stands = (more: object) => {
+      Object.assign(row, { ...more, rev: mock.state.cursor += 1 })
+      mock.push('sessions', { sessions: [row] })
+    }
+    stands({ state: 'idle', ask: null, commission: { ...row.commission, status: 'done' } })
+    let answer!: () => void
+    const late = new Promise<void>((done) => { answer = done })
+    await page.route('**/sessions/s-xiaodi/commissions', async (route) => {
+      await late
+      await route.fulfill({ json: { success: true, commission_id: 'c-late', run } })
+    })
+    const asked: unknown[] = []
+    await page.route('**/take-back', async (route) => { asked.push(route.request().postDataJSON()); await route.abort() })
+    await field(page).fill('排一下')
+    await field(page).press('Enter')
+    await page.getByTestId('sent-going').getByRole('button').click()
+    // Heard of so late that it is at its second run by then.
+    stands({ state: 'working', commission: { ...row.commission, id: 'c-late', status: 'working', run: 12 } })
+    await expect(page.getByTestId('composer-stop')).toBeEnabled()
+    const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/take-back'))
+    answer()
+    await failed
+    expect(asked).toEqual([{ run }])
+    // The page has it by then, and has drawn what comes of it.
+    await page.evaluate(() => new Promise((done) => setTimeout(() => requestAnimationFrame(done), 50)))
+    await expect(page.locator('.heed')).toHaveCount(told ? 1 : 0)
+  })
+}
+
+test('a picture that was handed over stands by itself, and opens beside the conversation, whichever turn it is of', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  const picture = (id: string, name: string) => ({ id, name, mime: 'image/webp', bytes: 48213 })
+  for (const [id, commission, made] of [['c-a/1', 'c-a', [picture('a0', '动线.webp'), picture('a1', '玄关.webp')]], ['c-b/1', 'c-b', [{ id: 'b0', name: '搬家合同.pdf', mime: 'application/pdf', bytes: 1_250_000 }]]] as const) {
+    write({ type: 'turn', id, turn: id, commission, ended_at: Date.now() / 1000, end: 'done', usage: { requests: 1, tokens: 9 } })
+    write({ type: 'brief', id: `${commission}:2`, turn: id, commission, from: 'user', human: true, text: `画图 ${commission}` })
+    write({ type: 'report', id: `${commission}:3`, turn: id, commission, status: 'done', text: '画好了', artifacts: made })
+  }
+  const first = page.locator('.turn[data-turn="c-a/1"]').getByTestId('turn-made')
+  await expect(first.locator('img')).toHaveCount(2)
+  await expect(first).toHaveText('')
+  await expect(page.locator('.turn[data-turn="c-b/1"]').getByTestId('turn-made')).toHaveText('搬家合同.pdfPDF · 1.2 MB')
+  await first.getByRole('button').nth(1).click()
+  const beside = page.getByTestId('overview')
+  await expect(beside).toHaveAttribute('data-panel', 'made')
+  await expect(beside.locator('[data-made]')).toHaveText(['动线.webp', '玄关.webp'])
+  await expect(beside.locator('[data-made="a1"] img')).toBeInViewport()
+  await expect(beside.locator('[data-made="a1"] a')).toHaveAttribute('href', /\/commissions\/c-a\/artifacts\/a1\/content$/)
+  // The keys go with it: they lead back from there.
+  await expect(page.getByTestId('overview-back')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(beside).not.toHaveAttribute('data-panel')
+  // Put away before, it is there for that.
+  await page.setViewportSize({ width: 1100, height: 900 })
+  await expect(beside).toHaveCount(0)
+  await first.getByRole('button').first().click()
+  await expect(beside.locator('[data-made="a0"] img')).toBeVisible()
+  await expect(page.getByTestId('overview-back')).toBeFocused()
+})
+
+test('a file that was handed over opens beside the conversation, with all the height there is, and one after the other', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  const made = [{ id: 'f0', name: '搬家合同.pdf', mime: 'application/pdf', bytes: 1_250_000 }, { id: 'f1', name: '物品清单（按房间，标了易碎和大件，给搬家公司看的那一版）.docx', mime: DOCX, bytes: 86_400 }, { id: 'f2', name: '费用.csv', mime: 'text/csv', bytes: 900 }, { id: 'f3', name: '原图.zip', mime: 'application/zip', bytes: 9_000_000 }]
+  mock.state.files.set('f0', { kind: 'pdf' })
+  mock.state.files.set('f1', { kind: 'document', truncated: false, blocks: [{ type: 'heading', level: 1, runs: [{ text: '物品清单' }] }, ...Array.from({ length: 60 }, (_, at) => ({ type: 'paragraph', runs: [{ text: `第 ${at + 1} 箱` }] }))] })
+  mock.state.files.set('f2', { kind: 'sheets', truncated: false, sheets: [{ name: '', truncated: false, rows: [Array.from({ length: 30 }, (_, at) => `第 ${at + 1} 列`), [{ text: '1,280.00', number: true }]] }] })
+  mock.state.files.set('f3', { kind: 'closed', why: 'kind' })
+  write({ type: 'turn', id: 'c-f/1', turn: 'c-f/1', commission: 'c-f', ended_at: Date.now() / 1000, end: 'done', usage: { requests: 1, tokens: 9 } })
+  write({ type: 'report', id: 'c-f:3', turn: 'c-f/1', commission: 'c-f', status: 'done', text: '写好了', artifacts: made })
+  const tail = page.locator('.turn[data-turn="c-f/1"]').getByTestId('turn-made')
+  const panel = page.locator('.over__panel.is-file')
+  const name = panel.getByRole('heading', { level: 2 })
+  const sees = async (at: number) => {
+    await tail.getByRole('button').nth(at).click()
+    await expect(panel).toHaveCount(1)
+    await expect(name).toHaveText(made[at]!.name)
+    await expect(page.getByTestId('overview-back')).toBeFocused()
+  }
+
+  await sees(0)
+  // The viewer of the browser draws it: it is given nothing to read by itself.
+  await expect(panel.locator('iframe')).toHaveAttribute('src', /\/commissions\/c-f\/artifacts\/f0\/content#toolbar=0&navpanes=0&view=FitH$/)
+  const [frame, all] = [await panel.locator('iframe').boundingBox(), await panel.boundingBox()]
+  expect(frame!.height).toBeGreaterThan(all!.height - 80)
+
+  await sees(1)
+  // A long name gives way to what can be done; what is long scrolls under it, and nothing else does.
+  const folder = panel.getByTestId('file-folder')
+  await expect(folder).toBeInViewport({ ratio: 1 })
+  expect(await name.evaluate((title) => title.scrollWidth > title.clientWidth)).toBe(true)
+  const text = panel.locator('.fview__text')
+  await text.evaluate((box) => { box.scrollTop = box.scrollHeight })
+  await expect(panel.getByText('第 60 箱')).toBeInViewport()
+  await expect(name).toBeInViewport()
+  await folder.click()
+  await expect.poll(() => mock.state.folders).toEqual(['f1'])
+
+  await sees(2)
+  // A wide table goes on to the side within its place.
+  expect(await text.evaluate((box) => [box.scrollWidth > box.clientWidth, document.documentElement.scrollWidth <= innerWidth])).toEqual([true, true])
+  await sees(3)
+  await expect(panel.getByTestId('file-closed')).toBeVisible()
+  await panel.getByTestId('file-folder-here').click()
+  await expect.poll(() => mock.state.folders).toEqual(['f1', 'f3'])
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(page.getByTestId('overview')).not.toHaveAttribute('data-panel')
+})
+
+test('minimized, it has the shell bring it back when another window asks for it, and nobody else', async ({ page }) => {
+  await page.addInitScript(() => {
+    const back: number[] = []
+    Object.assign(window, { back, nekoWindowControl: { restoreIfMinimized: () => { back.push(1) } } })
+  })
+  await open(page)
+  const told = (data: unknown, from?: string) => page.evaluate(async ([data, from]) => {
+    window.dispatchEvent(new MessageEvent('message', { data, origin: (from as string | undefined) ?? window.location.origin }))
+    await new Promise(requestAnimationFrame)
+    return (window as unknown as { back: number[] }).back.length
+  }, [data, from])
+  expect(await told({ type: 'neko:restore-window-if-minimized' }, 'http://elsewhere.test')).toBe(0)
+  expect(await told({ type: 'something-else' })).toBe(0)
+  expect(await told(null)).toBe(0)
+  expect(await told({ type: 'neko:restore-window-if-minimized' })).toBe(1)
+})
+
+test('what went to another familiar leaves the conversation it was in, without loading it anew', async ({ page }) => {
+  await open(page)
+  begins('c-q/1', mock.state.cursor + 1)
+  write({ type: 'brief', id: 'c-q:2', turn: 'c-q/1', from: 'user', human: true, text: '这件要转给别的使魔' })
+  const said = scroller(page).getByText('这件要转给别的使魔')
+  await expect(said).toBeVisible()
+  const before = await page.locator('.turn').count()
+  const left = mock.state.journals.get('s-xiaodi')!.filter((each) => each.commission !== 'c-q')
+  mock.state.journals.set('s-xiaodi', left)
+  mock.state.cursor += 1
+  mock.push('removed', { session: 's-xiaodi' })
+  await expect(said).toHaveCount(0)
+  await expect(page.locator('.turn')).toHaveCount(before - 1)
+})
+
+test('words taken back while nothing is heard of them: what the host made of them is stopped, that run of it', async ({ page }) => {
+  await open(page)
+  let go = () => {}
+  const held = new Promise<void>((done) => { go = done })
+  await page.route('**/sessions/*/commissions', async (route) => {
+    const reply = await route.fetch()
+    await held
+    await route.fulfill({ response: reply })
+  })
+  // What is pushed of it does not come through either.
+  await page.route('**/console/stream*', (route) => route.abort())
+  await page.reload()
+  await expect(field(page)).toBeVisible()
+  await page.route('**/journal*', (route) => route.abort())
+  await field(page).fill('把厨房再称一遍')
+  await field(page).press('Enter')
+  const going = page.getByTestId('sent-going')
+  await expect(going).toContainText('还没有回音')
+  await going.getByRole('button', { name: '放回输入框' }).click()
+  await expect(field(page)).toHaveValue('把厨房再称一遍')
+  await expect(scroller(page).getByText('把厨房再称一遍')).toHaveCount(0)
+  expect(stops()).toEqual([])
+  const made = mock.state.sessions.find((each) => each.id === 's-xiaodi')!.commission
+  go()
+  await expect.poll(() => mock.state.calls.filter((call) => call.path.endsWith('/take-back'))).toEqual([{ method: 'POST', path: `/console/commissions/${made.id}/take-back`, body: { run: made.run } }])
+  await expect(field(page)).toHaveValue('把厨房再称一遍')
+})
+
+test('a stop says which run it is of, and one refused with a word goes by how the host says it stands', async ({ page }) => {
+  mock.set('working')
+  await open(page)
+  const run = mock.state.sessions.find((each) => each.id === 's-xiaodi')!.commission.run
+  await page.getByTestId('composer-stop').click()
+  await expect(page.getByTestId('composer-stop')).toHaveCount(0)
+  expect(mock.state.calls.find((call) => call.path.endsWith('/stop'))!.body).toEqual({ run })
+  // It came to its end by itself, with the answer: there was nothing left to stop.
+  mock.set('asking')
+  await open(page)
+  await notStopped(page, { stopped: false, status: 'done' })
+  await page.getByTestId('ask-more').click()
+  await page.locator('[data-answer="stop"]').click()
+  await expect(card(page)).toHaveCount(0)
+  await expect(page.locator('.heed')).toHaveCount(0)
+})
+
+test('refused, it says why; and what is likely too long is said before it is sent', async ({ page }) => {
+  await open(page)
+  await page.route('**/sessions/*/commissions', (route) => route.fulfill({ status: 409, json: { detail: { code: 'too_long' } } }))
+  await field(page).fill('把搬家的事理一理。'.repeat(700))
+  const before = await page.locator('.session__shell').boundingBox()
+  await expect(page.getByTestId('composer-long')).toBeVisible()
+  // In a place that was empty: the input is as high as without it.
+  await page.getByTestId('composer-long').evaluate((el) => { (el as HTMLElement).style.display = 'none' })
+  expect(await page.locator('.session__shell').boundingBox()).toEqual(before)
+  await field(page).press('Enter')
+  await expect(page.locator('.stream__lost')).toContainText('太长了，分几次说')
+})
+
+test('the host is told whether the conversation is on the screen', async ({ page }) => {
+  await open(page)
+  const seen = () => [...mock.state.listeners].filter((each) => each.sessions.includes('s-xiaodi')).map((each) => each.visible)
+  await expect.poll(seen).toEqual([true])
+  const look = (hidden: boolean) => page.evaluate((now) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => now })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, hidden)
+  await look(true)
+  await expect.poll(seen).toEqual([false])
+  await look(false)
+  await expect.poll(seen).toEqual([true])
 })
 
 test('narrow, the list is its heads alone and nothing scrolls sideways', async ({ page }) => {

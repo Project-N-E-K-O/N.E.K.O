@@ -143,7 +143,7 @@ def _asking_run_over(host: Any, commission_id: str) -> bool:
     return bool(getattr(host.task_agents._sessions.get(commission_id), "run_ended", False))
 
 
-_MEANWHILE = ("nothing", "the user answers as the question is taken back", "that it was taken back cannot be put on record")
+_MEANWHILE = ("nothing", "the user answers as the question is taken back", "that it was taken back cannot be put on record at once")
 
 
 @pytest.mark.parametrize("meanwhile", _MEANWHILE)
@@ -176,11 +176,13 @@ async def test_a_session_that_said_it_waits_for_what_it_started_is_done_by_its_r
             return await transition(commission_id, status, **kwargs)
 
         monkeypatch.setattr(host.ledger, "transition", answered_meanwhile)
-    if meanwhile == "that it was taken back cannot be put on record":
+    refused: list[str] = []
+    if meanwhile == _MEANWHILE[2]:
         append_event = host.ledger.append_event
 
         async def not_this_one(commission_id: str, kind: str, payload: Any = None) -> Any:
-            if kind == "question_withdrawn":
+            if kind == "question_withdrawn" and not refused:
+                refused.append(kind)
                 raise RuntimeError("the ledger is locked")
             return await append_event(commission_id, kind, payload)
 
@@ -199,8 +201,12 @@ async def test_a_session_that_said_it_waits_for_what_it_started_is_done_by_its_r
     # Told, with what was handed back, that it is no answer to what it asked.
     assert "this is not the answer" in brought and "withdraws your question" in brought
     events = await host.ledger.events(receipt.commission_id)
-    withdrawn = [event.payload["report"] for event in events if event.type == "question_withdrawn"]
-    assert withdrawn == ([] if meanwhile == _MEANWHILE[2] else ["ready"])
+    # Once: what is not on record at once waits, and is written ahead of how the commission ended.
+    kinds = [event.type for event in events]
+    assert [event.payload["report"] for event in events if event.type == "question_withdrawn"] == ["ready"]
+    assert len(refused) == (meanwhile == _MEANWHILE[2])
+    ends = max(at for at, event in enumerate(events) if event.type == "status" and event.payload.get("to") == "done")
+    assert kinds.index("question_withdrawn") < ends
     assert "transition_refused" not in [event.type for event in events]
 
 
@@ -832,8 +838,11 @@ def test_what_every_request_of_a_session_carries_stays_within_what_was_measured(
     # another (none of them has the group): as above.
     # With the optional ``topic`` parameter on ``note_lesson`` (+44 tokens for roles offered
     # ``note_lesson``): lead 10447, general 10574, worker 10667, child worker 9442, team worker 9463.
+    # With ``report.artifacts`` saying that files other than pictures are taken too, and which (84
+    # tokens, 34 before): lead 10517, general 10644, worker 10737, scout 7458, planner 7472,
+    # inspector 8782; those started by another have no such parameter.
     most = {
-        "lead": 10475, "general": 10605, "worker": 10695, "scout": 7415, "planner": 7430, "inspector": 8738,
+        "lead": 10545, "general": 10672, "worker": 10765, "scout": 7486, "planner": 7500, "inspector": 8810,
         "child worker": 9470, "child scout": 7195, "team worker": 9490, "team scout": 7225,
     }
     assert {name: total for name, (total, _each) in heads.items() if total > most[name]} == {}

@@ -5,6 +5,8 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from tests.support.loop_waits import WaitBudget
+
 _END = object()
 _TIMEOUT = object()
 class _FakeWebSocket:
@@ -79,8 +81,8 @@ async def _wait_until(
     *,
     timeout: float = 1.0,
 ) -> None:
-    deadline = asyncio.get_running_loop().time() + timeout
+    budget = WaitBudget(timeout)
     while not predicate():
-        if asyncio.get_running_loop().time() >= deadline:
+        if budget.spent():
             raise TimeoutError("condition was not reached")
         await asyncio.sleep(0)

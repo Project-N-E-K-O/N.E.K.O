@@ -46,6 +46,9 @@
       :aria-busy="loading"
       data-testid="market-plugin-detail"
     >
+      <p v-if="effectiveAction.kind === 'blocked' && effectiveAction.effectiveSource === 'market'">
+        {{ t('market.missingInstalledVersion') }}
+      </p>
       <p v-if="loadFailed" class="market-plugin-detail__load-error" role="alert">{{ t('market.detailLoadFailed') }}</p>
       <!-- One section at a time; the sections already opened are kept while the drawer is open (a comment
            still being sent when the user looks at the versions lands in the list they come back to). -->

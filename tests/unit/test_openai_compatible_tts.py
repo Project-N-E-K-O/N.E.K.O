@@ -34,6 +34,8 @@ from utils.openai_tts import (
 )
 from utils.tts import provider_registry
 
+from tests.support.loop_waits import WaitBudget
+
 
 @pytest.mark.parametrize(
     ("configured", "expected_base", "expected_endpoint"),
@@ -1167,8 +1169,8 @@ async def test_tts_handler_deduplicates_api_error_notice_per_speech():
     mgr._fire_task = fire_task
 
     handler_task = asyncio.create_task(LLMSessionManager.tts_response_handler(mgr))
-    deadline = asyncio.get_running_loop().time() + 1
-    while not response_queue.empty() and asyncio.get_running_loop().time() < deadline:
+    budget = WaitBudget(1)
+    while not response_queue.empty() and not budget.spent():
         await asyncio.sleep(0.01)
     await asyncio.sleep(0.05)
     handler_task.cancel()
@@ -1219,8 +1221,8 @@ async def test_tts_error_notice_dedup_survives_handler_restart_until_audio_done(
             response_queue.put(item)
         mgr.tts_response_queue = response_queue
         handler_task = asyncio.create_task(LLMSessionManager.tts_response_handler(mgr))
-        deadline = asyncio.get_running_loop().time() + 1
-        while not response_queue.empty() and asyncio.get_running_loop().time() < deadline:
+        budget = WaitBudget(1)
+        while not response_queue.empty() and not budget.spent():
             await asyncio.sleep(0.01)
         await asyncio.sleep(0.05)
         handler_task.cancel()
@@ -1358,11 +1360,11 @@ async def test_tts_handler_follows_fallback_worker_queue(failure_message, expect
 
 
 def _wait_for_item(q, predicate, timeout=5.0):
-    deadline = time.time() + timeout
+    budget = WaitBudget(timeout)
     seen = []
-    while time.time() < deadline:
+    while not budget.spent():
         try:
-            item = q.get(timeout=max(0.01, deadline - time.time()))
+            item = q.get(timeout=0.1)
         except queue.Empty:
             continue
         seen.append(item)
@@ -1770,8 +1772,8 @@ def test_openai_tts_worker_reuses_one_resampler_across_transport_chunks(monkeypa
         base_url="https://speech.example.com/v1",
     )
     _wait_for_item(response_queue, lambda item: isinstance(item, bytes) and bool(item))
-    deadline = time.time() + 5
-    while time.time() < deadline and not any(call[2] for call in resample_calls):
+    budget = WaitBudget(5)
+    while not budget.spent() and not any(call[2] for call in resample_calls):
         time.sleep(0.01)
     request_queue.put((tts_client.TTS_SHUTDOWN_SENTINEL, None))
     thread.join(timeout=5)
@@ -1866,10 +1868,10 @@ def _collect_worker_audio(response_queue, timeout=5.0):
     """Gather resampled PCM bytes until the sentence finishes."""
 
     audio = []
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    budget = WaitBudget(timeout)
+    while not budget.spent():
         try:
-            item = response_queue.get(timeout=max(0.01, deadline - time.time()))
+            item = response_queue.get(timeout=0.1)
         except queue.Empty:
             continue
         if isinstance(item, (bytes, bytearray)):
