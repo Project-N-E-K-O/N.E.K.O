@@ -32,7 +32,6 @@ function fixture(t) {
         _buildModelParameterCatalog:()=>['a','b','blink'].map((key,index)=>({key,id:key,index})),
         _normalizeModelParameters:(_,values)=>({...values}),
         _isEyeBlinkParamId:key=>key==='blink',
-        _loadModelDirectoryParameters:async()=>({b:0.2}),
         setTemporaryPoseOverride(){}, clearTemporaryPoseOverride(){},
         _applyEffectiveModelParameters(_,dir,values){ this.effectiveModelParameters = {...values}; },
         async saveUserPreferences(model_path,position,scale,parameters,display,viewport,parameters_mode) {
@@ -44,6 +43,9 @@ function fixture(t) {
     const RequestHelper = {async fetchJson(url,opts) {
         if (url==='/api/config/preferences') return [structuredClone(state.prefs)];
         if (url==='/api/live2d/model_parameters/cat') return {success:true};
+        if (url==='/api/live2d/load_model_parameters/cat') {
+            return state.directory ?? {success:true,parameters:{b:0.2}};
+        }
         if (url==='/api/live2d/save_model_parameters/cat') {
             state.mirrors.push(JSON.parse(opts.body).parameters);
             return {success: !state.failMirror};
@@ -92,6 +94,24 @@ test('face reset removes only edited keys and honors an empty replacement over l
     set('a',0.7);
     await save.onclick();
     assert.deepEqual(state.writes[2].parameters,{a:0.7,b:0.2});
+});
+
+test('legacy directory read failures preserve edits and block both writes until a successful read', async t => {
+    const {window,state,editor,set,save} = fixture(t);
+    delete state.prefs.parameters_mode;
+    await editor.open('face');
+    set('a',0.6);
+    for (const result of [{success:false,parameters:{}},{success:true,parameters:null}]) {
+        state.directory = result;
+        await save.onclick();
+        assert.equal(state.writes.length,0);
+        assert.equal(state.mirrors.length,0);
+        assert.equal(save.disabled,false);
+        assert.equal(window.hasWardrobeEditorDrafts(),true);
+    }
+    state.directory = {success:true,parameters:{}};
+    await save.onclick();
+    assert.deepEqual(state.mirrors,[{a:0.6}]);
 });
 
 test('failed mirror can retry immediately and after reopening without replaying a preference write', async t => {

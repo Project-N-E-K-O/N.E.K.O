@@ -355,7 +355,13 @@ window.createLiveEditors = function (panel, tr, framePreview) {
                 if (!snapshot) throw new Error(tr('syncFailed'));
                 return syncMirror(stored.parameters);
             }
-            const directory = snapshot ? {} : s.workshop ? saved : await manager._loadModelDirectoryParameters(s.name);
+            let directory = {};
+            if (!snapshot) {
+                // Preview tolerates a failed directory read. A replacement write
+                // must distinguish that failure from a confirmed missing file.
+                directory = s.workshop ? saved : (await request('/api/live2d/load_model_parameters/'+id)).parameters;
+                if (!directory || typeof directory !== 'object' || Array.isArray(directory)) throw new Error(tr('saveFailed'));
+            }
             if (s.model.internalModel?.coreModel !== core) throw new Error(tr('saveFailed'));
             const values = manager._mergeEffectiveModelParameters(directory, stored?.parameters, core, stored?.parameters_mode);
             for (const [key,val] of Object.entries(s.draft)) {

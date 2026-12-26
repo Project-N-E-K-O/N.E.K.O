@@ -68,6 +68,25 @@ test('explicitly cleared emotions skip stale prefix references, missing groups s
     assert.deepEqual([...manager._expressionFilesForEmotion('happy')],['old.exp3.json']);
 });
 
+test('verification preserves intentional clears but restores fallback for missing mapped files', () => {
+    const src = fs.readFileSync(path.resolve(__dirname, '../../static/live2d/live2d-model.js'), 'utf8');
+    const from = src.indexOf('if ((verifiedExpressionBasenames || this._workshopExpressionIndex)');
+    const end = src.indexOf("console.log('已加载情绪映射",from);
+    assert.ok(from >= 0 && end > from);
+    for (const workshop of [false,true]) {
+        const { manager } = fixture();
+        const available = new Set(['happy_new.exp3.json','sad_old.exp3.json']);
+        manager.fileReferences = { Expressions:[...available].map(File=>({Name:File,File})) };
+        manager.emotionMapping = {expressions:{happy:['removed.exp3.json'],sad:[],neutral:['removed','happy_new.exp3.json']}};
+        manager._workshopExpressionIndex = workshop ? available : null;
+        vm.runInNewContext('(function(){'+src.slice(from,end)+'}).call(manager)',
+            {manager,verifiedExpressionBasenames:workshop ? null : available,console:{log(){}}});
+        assert.deepEqual([...manager._expressionFilesForEmotion('happy')],['happy_new.exp3.json']);
+        assert.deepEqual([...manager._expressionFilesForEmotion('sad')],[]);
+        assert.deepEqual([...manager._expressionFilesForEmotion('neutral')],['happy_new.exp3.json']);
+    }
+});
+
 function resident(manager) {
     manager.persistentExpressionNames = ['resident'];
     manager.persistentExpressionParamsByName = { resident: parameters };
