@@ -666,18 +666,21 @@ def test_glm_on_the_anthropic_protocol_keeps_the_thinking_block(model, api_proto
     """The Messages API client drops reasoning_effort, which would leave the model at its default
     max. Zhipu's Anthropic-compatible endpoint runs thinking:{type:disabled} as low.
 
-    A manual slot on such a gateway has no dialect, only the provider type."""
+    A manual slot on such a gateway has no dialect, only the provider type. Those slots have no
+    Focus turns; a conversation slot on this protocol always carries the dialect."""
     llm = create_chat_llm(model, 'https://open.bigmodel.cn/api/anthropic', 'test-key',
                           provider_type='anthropic', api_protocol=api_protocol)
     try:
         messages = [{'role': 'user', 'content': 'Synthetic reasoning test'}]
         regular = llm._build_payload_for_call(messages, {})
-        focus = llm._build_payload_for_call(messages, {'extra_body': focus_extra_body(model, 'anthropic')})
+        assert regular['thinking'] == {'type': 'disabled'}
+        assert 'reasoning_effort' not in regular
+        if api_protocol:
+            focus = llm._build_payload_for_call(messages, {'extra_body': focus_extra_body(model, api_protocol)})
+            assert focus['thinking'] == {'type': 'enabled'}
+            assert 'reasoning_effort' not in focus
     finally:
         llm.close()
-    assert regular['thinking'] == {'type': 'disabled'}
-    assert focus['thinking'] == {'type': 'enabled'}
-    assert 'reasoning_effort' not in regular and 'reasoning_effort' not in focus
 
 
 @pytest.mark.unit
