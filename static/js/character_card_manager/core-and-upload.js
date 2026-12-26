@@ -486,6 +486,8 @@ function openCloudsaveManager() {
     dialog.id = 'card-cloudsave-dialog';
     const frame = document.createElement('iframe');
     frame.id = 'card-cloudsave-frame';
+    // A reopened iframe must respect verification started by its predecessor.
+    frame.isRestorePending = name => isCloudsaveRestorePending(name);
     frame.title = trigger.textContent.trim() || trigger.title;
     frame.src = buildCloudsaveManagerUrl();
     dialog.setAttribute('aria-label', frame.title);

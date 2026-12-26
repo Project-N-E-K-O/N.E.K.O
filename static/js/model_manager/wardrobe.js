@@ -192,7 +192,7 @@
             // round trip through another model type. Retry tracks groups by identity.
             const draft = pendingTransfer;
             const resume = draft && draft.type === family() && draft.name === target &&
-                draft.uid === (cardUid(target) || null) && draft.destination.key === groupKey(target);
+                (draft.detached || (draft.uid === (cardUid(target) || null) && draft.destination.key === groupKey(target)));
             groupSnapshot = preview || (resume ? draft.destination : readGroups(target));
             groups = groupSnapshot.entries;
         } catch (error) {
@@ -255,6 +255,7 @@
     let deferredDestination = null;
     function persistGroups() {
         try {
+            if (pendingTransfer?.detached && groupSnapshot === pendingTransfer.destination) return true;
             if (groupSnapshot?.key !== groupKey(target)) throw new Error('Wardrobe owner changed');
             // Selecting a different skin can also persist groups while linking.
             // Keep all edits to this staged snapshot local until the model PUT succeeds.
@@ -291,7 +292,9 @@
     }
     function initGroups(options) {
         if (!options.length) return;
-        const saved = savedOptions(options);
+        // A replacement card's saved model must not absorb a recovered group.
+        const saved = pendingTransfer?.detached && pendingTransfer.destination === groupSnapshot
+            ? [] : savedOptions(options);
         let owned = ownedGroup();
         if (!owned) {
             // Old groups only carried display names. Only migrate the original YUI
@@ -624,7 +627,7 @@
         name.textContent = selected && activeGroup?.keys.includes(modelKey(selected))
             ? selected.text : activeGroup?.name || target;
         const choice = currentChoice();
-        const bound = !!choice && choice.group.card === target;
+        const bound = !!choice && choice.group.card === target && !(pendingTransfer?.detached && pendingTransfer.destination === groupSnapshot);
         bindingButton.disabled = !choice || selector().disabled;
         bindingButton.textContent = !choice ? (tr('loading')) :
             bound ? (tr('linked') + ' · ') + target : (tr('unlinked'));
@@ -879,6 +882,7 @@
     window.commitWardrobeTransfer = (name, uid, result = {}) => {
         const transfer = pendingTransfer;
         if (!transfer) return;
+        if (transfer.detached) return false;
         if (transfer.name !== name || transfer.uid !== uid || target !== name ||
             groupSnapshot?.key !== groupKey(name)) return false;
         if (transfer.type !== family()) {
@@ -956,6 +960,7 @@
             // Keep the original on disk through preview and binding verification.
             if (source) {
                 const destination = { key: dest.key, raw: dest.raw };
+                let replacement;
                 deferredDestination = destination;
                 // A UID partition survives renames. Match only an unchanged,
                 // unambiguous group and leave concurrent siblings untouched.
@@ -1070,10 +1075,25 @@
                             // source. Never overwrite an intervening edit or UID partition.
                             if (state === 'replaced' && !result.restoreSource && checked === publishedDestination) {
                                 try {
+                                    const draft = detachedEdits(transfer, publishedDestination, priorDestination);
+                                    if (localStorage.getItem(dest.key) !== checked || (draft && pendingTransfer)) return false;
                                     if (priorDestination != null) {
                                         storeGroupRaw({key:dest.key, raw:checked}, priorDestination);
-                                    } else if (localStorage.getItem(dest.key) === checked) {
+                                    } else {
                                         localStorage.removeItem(dest.key);
+                                    }
+                                    if (draft) {
+                                        // Keep the unpublished edits in this window across list refreshes.
+                                        // Neither the old name nor the successor UID owns this draft.
+                                        pendingTransfer = draft;
+                                        deferredDestination = null;
+                                        roster[name] = replacement;
+                                        result.reselectTarget = true;
+                                        if (target === name && family() === transfer.type) {
+                                            loadGroups(draft.destination);
+                                            activeGroup = ownedGroup();
+                                            sync();
+                                        }
                                     }
                                 } catch (error) {
                                     console.warn('Cannot retract legacy wardrobe transfer', error);
@@ -1119,7 +1139,9 @@
                     if (!uid) {
                         const owner = Object.hasOwn(cards, name) && cards[name];
                         if (!owner || typeof owner !== 'object' || Array.isArray(owner)) return;
-                        return ownerUid(owner) ? 'replaced' : 'present';
+                        if (!ownerUid(owner)) return 'present';
+                        replacement = owner;
+                        return 'replaced';
                     }
                     if (Object.hasOwn(cards, name) && !ownerUid(cards[name])) return;
                     const owners = Object.values(cards).map(ownerUid);
@@ -1151,6 +1173,25 @@
             return false;
         }
     };
+
+    // The source already has its collection back. Recover only new edits,
+    // never the legacy target's pre-existing groups or another writer's keys.
+    function detachedEdits(transfer, published, prior) {
+        const known = new Set([...parseGroups(prior).flatMap(group => group.keys), ...transfer.source.keys]);
+        for (const initial of transfer.initialKeys.values()) {
+            for (const key of initial) known.add(key);
+        }
+        const additions = [];
+        for (const group of parseGroups(published)) {
+            const keys = group.keys.filter(key => !known.has(key));
+            if (keys.length) additions.push({name:group.name, keys, last:keys.includes(group.last) ? group.last : keys[0]});
+        }
+        if (!additions.length) return null;
+        const keys = [...transfer.source.keys];
+        const preview = {name:transfer.name, card:transfer.name, keys, last:keys[0]};
+        return {name:transfer.name, type:transfer.type, keys, detached:true,
+            destination:{entries:[preview, ...additions]}};
+    }
 
     function snapshotGroupKeys() {
         return new Map(groups.map(group => [group, new Set(group.keys)]));
@@ -1239,9 +1280,10 @@
     async function linkCard(name, choice) {
         if (switching || window.wardrobeSaving?.() || !Object.hasOwn(roster, name)
             || choice.owner !== target || choice.type !== family() || choice.key !== currentChoice()?.key) return;
-        const keys = choice.group.card ? [choice.key] : [...choice.group.keys];
+        const recovering = pendingTransfer?.detached && pendingTransfer.destination === groupSnapshot;
+        const keys = choice.group.card && !recovering ? [choice.key] : [...choice.group.keys];
         const uid = cardUid(name);
-        if (pendingTransfer && name === target && pendingTransfer.type === choice.type) {
+        if (!recovering && pendingTransfer && name === target && pendingTransfer.type === choice.type) {
             // Reconfirming the same link must not replace the source snapshot,
             // original ownership or retry state with the staged destination.
             const owned = ownedGroup();
@@ -1264,22 +1306,27 @@
         switching = true;
         panel.inert = true;
         try {
-            if (pendingTransfer) {
+            if (pendingTransfer && !recovering) {
                 const previous = pendingTransfer;
                 if (!await window.confirmWardrobeDiscard() || previous !== pendingTransfer ||
                     window.wardrobeSaving?.() || choice.owner !== target || choice.type !== family() ||
                     choice.key !== currentChoice()?.key || cardUid(name) !== uid) return;
             }
             const source = groupSnapshot;
-            if (!source || source.key !== groupKey(target) || localStorage.getItem(source.key) !== source.raw) {
+            if (!source || (!recovering && (source.key !== groupKey(target) || localStorage.getItem(source.key) !== source.raw))) {
                 throw new Error('Wardrobe owner or groups changed');
             }
             const sourceUid = cardUid(target);
-            const destination = name === target
+            const destination = !recovering && name === target
                 ? { ...source, entries: groups.map(group => ({ ...group, keys: [...group.keys] })) }
                 : readGroups(name, true);
             const originalOwners = new Map(destination.entries.flatMap(g => g.keys.map(key => [key, g])));
             destination.entries = stageSkins(destination.entries, name, keys, choice.key);
+            const recovered = recovering ? groups.filter(group => !group.card && group !== choice.group) : [];
+            if (recovered.some(group => destination.entries.some(entry =>
+                (entry.name === group.name && !entry.card) || group.keys.some(key => entry.keys.includes(key))))) {
+                throw new WardrobeConflictError('Recovery destination already has these groups or skins');
+            }
             if (!await window.previewWardrobeCharacter(name, true, uid || null)) return;
             pendingTransfer = {
                 name, uid: uid || null, type: choice.type, keys, destination, originalOwners,
@@ -1294,6 +1341,8 @@
             loadGroups(destination);
             initGroups(catalog());
             pendingTransfer.initialKeys = snapshotGroupKeys();
+            // Keep these outside initialKeys so a retry can merge them as new groups.
+            groups.push(...recovered);
             activeGroup = ownedGroup();
         } catch (error) {
             groupWriteFailed(error);
@@ -1327,7 +1376,7 @@
         select.setAttribute('aria-label', prompt);
         select.add(new Option(prompt, ''));
         for (const name of Object.keys(roster)) select.add(new Option(name, name));
-        select.value = preferred || choice.group.card || '';
+        select.value = preferred || (pendingTransfer?.detached ? '' : choice.group.card) || '';
         create.textContent = '＋ ' + tr('newCard');
         cancel.textContent = tr('cancel');
         link.textContent = tr('confirm');
@@ -1361,6 +1410,10 @@
         if (switching || type !== family() ||
             (new URLSearchParams(location.search).get('lanlan_name') || target) !== target) {
             return null;
+        }
+        if (pendingTransfer?.detached && pendingTransfer.type === type) {
+            showBinding();
+            return false;
         }
         // A read-only restore validates the saved binding, not a possibly empty picker.
         if (restoreTarget) return restoreTarget === target && (canCheckSource || Object.hasOwn(roster, target));

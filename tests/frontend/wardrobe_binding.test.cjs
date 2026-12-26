@@ -602,7 +602,7 @@ test('ready morphs survive a late initial timeout for the same MMD selection', a
 
 test('ordinary saves of new models do not require a model-only link', async () => {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/model_manager/wardrobe.js'), 'utf8');
-    const ctx = { window: {}, target: 'B', switching: false, family: () => 'live3d',
+    const ctx = { window: {}, target: 'B', switching: false, pendingTransfer:null, family: () => 'live3d',
         selector: () => ({disabled: false}), location: {search:'?lanlan_name=B'}, URLSearchParams,
         currentChoice: () => ({group:{}}), roster:{B:{}} };
     vm.runInNewContext(src.slice(src.indexOf('window.wardrobeCanSave ='),src.indexOf('function openCards(')),ctx);
@@ -837,6 +837,31 @@ test('unconfirmed cloud writes refresh cards without a blind retry or a false fa
     await assert.rejects(ctx.submitCloudSave('/download', {}), e => e.payload.code === 'ACTIVE_SESSION_BLOCKED');
 });
 
+test('cloud restore cannot be submitted again during host verification or server apply', async()=>{
+    const src=fs.readFileSync(path.join(__dirname,'../../static/js/cloudsave_manager.js'),'utf8');
+    const item={character_name:'A',available_actions:['download']};
+    const events=[];
+    let pending=true, applying=false;
+    const ctx={hostFrame:{closest:()=>true,isRestorePending:()=>pending},state:{},pendingDetails:new Set(),
+        inflightActions:new Set(),updateEmbeddedClose(){},isProviderAvailable:()=>true,translate:key=>key,
+        showAlert:key=>events.push(key),showConfirm:()=>{events.push('confirm');return true;},
+        buildConfirmMessage(){},isSteamAutoCloudBackend:()=>false,submitCloudSave:()=>events.push('write'),
+        _handleDownloadSuccess(){},requestJson:async(url,opts)=>{
+            assert.equal(opts.cache,'no-store');
+            return {item,download_in_progress:applying};
+        }};
+    vm.runInNewContext(src.slice(src.indexOf('async function fetchCharacterDetail('),src.indexOf('function buildConfirmMessage('))
+        +src.slice(src.indexOf('async function performCharacterAction('),src.indexOf('function renderItem(')),ctx);
+    await ctx.performCharacterAction(item,'download');
+    pending=false;
+    applying=true;
+    await ctx.performCharacterAction(item,'download');
+    applying=false;
+    await ctx.performCharacterAction(item,'download');
+    assert.deepEqual(events,['cloudsave.dialog.operationInProgress','cloudsave.dialog.operationInProgress','confirm','write']);
+    assert.equal(ctx.inflightActions.size+ctx.pendingDetails.size,0);
+});
+
 test('only the host frame receives restore tickets, even for simultaneous same-name downloads', () => {
     const src = fs.readFileSync(path.join(__dirname, '../../static/js/cloudsave_manager.js'), 'utf8');
     const stored = [], broadcast = [], tickets = [];
@@ -913,6 +938,8 @@ test('card list rechecks a slow restore after the cloud iframe closes and dedupl
     ctx.checkEmbeddedRestore({...signal, restoreId:'first'});
     ctx.checkEmbeddedRestore({...signal, restoreId:'first'});
     assert.equal(timers.length, 1);
+    assert.equal(ctx.isCloudsaveRestorePending('A B'),true);
+    assert.equal(ctx.isCloudsaveRestorePending('other'),false);
     for (let i=0; i<3; i++) {
         timers.shift()();
         await new Promise(resolve => setImmediate(resolve));
@@ -920,6 +947,7 @@ test('card list rechecks a slow restore after the cloud iframe closes and dedupl
     assert.deepEqual(reads, Array(3).fill('/api/cloudsave/character/A%20B'));
     assert.deepEqual(cards, [0,2,3]);
     assert.equal(vm.runInNewContext('pendingRestoreChecks.size',ctx), 0);
+    assert.equal(ctx.isCloudsaveRestorePending('A B'),false);
     assert.equal(timers.length, 0);
     // Two downloads in different windows can share a name and timestamp.
     const newer = {...signal, timestamp:12, restoreId:'newer'};
@@ -1179,6 +1207,48 @@ for (const mode of ['unchanged','replaced','concurrent-edit','offline']) {
         assert.equal(await result.verifyCleanup(),mode==='unchanged');
         assert.equal(data.get(a),mode==='unchanged'?'[]':before);
         assert.equal(data.get(b),mode==='concurrent-edit'?'[]':mode==='replaced'?prior:published);
+    });
+}
+
+for (const destination of ['B','D']) {
+    test('retracted legacy link keeps independent groups until explicit retarget to '+destination, async()=>{
+        const {ctx,data,prior,group}=await stageCollectionLink([],false,'live2d',null,true);
+        const a=ctx.groupKey('A'),b=ctx.groupKey('B'),result={};
+        ctx.commitChoice({key:'third',text:'C'},{owner:'B',family:'live2d',mode:'manage'});
+        ctx.activeGroup=ctx.ownedGroup();
+        assert.equal(ctx.window.commitWardrobeTransfer('B',null,result),true);
+        assert.equal(result.finishSource(),true);
+        ctx.RequestHelper.fetchJson=async()=>({'猫娘':{B:{character_uid:'new-b'}}});
+        assert.equal(await result.verifyCleanup(),false);
+        assert.equal(result.reselectTarget,true);
+        assert.deepEqual(JSON.parse(data.get(a)),[group]);
+        assert.equal(data.get(b),prior);
+        ctx.roster.D={character_uid:'uid-d'};
+        const newB=ctx.groupKey('B'),d=ctx.groupKey('D');
+        assert.notEqual(newB,b);
+        ctx.loadGroups();
+        ctx.activeGroup=ctx.ownedGroup();
+        assert.deepEqual(Array.from(ctx.groups,g=>g.name),['B','C']);
+        assert.equal(ctx.window.commitWardrobeTransfer('B',null,{}),false);
+        const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+        let prompts=0;
+        Object.assign(ctx,{location:{search:'?lanlan_name=B'},URLSearchParams,showBinding:()=>prompts++});
+        vm.runInNewContext(src.slice(src.indexOf('window.wardrobeCanSave ='),src.indexOf('function openCards(')),ctx);
+        assert.equal(await ctx.window.wardrobeCanSave('live2d','B',true),false);
+        assert.equal(prompts,1);
+        assert.equal(ctx.persistGroups(),true);
+        assert.equal(data.has(newB),false);
+        const choice={owner:'B',type:'live2d',key:'skin',group:ctx.activeGroup};
+        await ctx.linkCard(destination,choice);
+        assert.equal(data.has(newB),false);
+        assert.equal(data.has(d),false);
+        const ready={};
+        assert.equal(ctx.window.commitWardrobeTransfer(destination,ctx.cardUid(destination),ready),true);
+        assert.equal(ready.finishSource,undefined,'the original collection stays restored');
+        const saved=JSON.parse(data.get(ctx.groupKey(destination)));
+        assert.deepEqual(saved.find(g=>g.name==='C').keys,['third']);
+        assert.deepEqual(JSON.parse(data.get(a)),[group]);
+        if (destination==='D') assert.equal(data.has(newB),false);
     });
 }
 

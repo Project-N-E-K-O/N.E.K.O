@@ -1236,7 +1236,7 @@
     }
 
     async function fetchCharacterDetail(characterName) {
-        return requestJson(`/api/cloudsave/character/${encodeURIComponent(characterName)}`);
+        return requestJson(`/api/cloudsave/character/${encodeURIComponent(characterName)}`, { cache: 'no-store' });
     }
 
     function buildConfirmMessage(item, action) {
@@ -1468,6 +1468,12 @@
             }
 
             if (hostFrame && !hostFrame.closest('dialog[open]')) return;
+            if (action === 'download' && (latestDetail?.download_in_progress ||
+                hostFrame?.isRestorePending?.(item.character_name))) {
+                await showAlert(translate('cloudsave.dialog.operationInProgress',
+                    'An operation for this character is already in progress. Please wait a moment.'));
+                return;
+            }
             pendingDetails.delete(actionKey);
             inflightActions.add(actionKey);
             updateEmbeddedClose();

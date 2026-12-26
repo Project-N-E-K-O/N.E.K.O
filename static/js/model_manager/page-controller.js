@@ -7308,6 +7308,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                         if (!finished) {
                             window.hasUnsavedChanges = true;
                             window._savedModelSnapshot = null;
+                            if (cleanup.reselectTarget) {
+                                linkedSaveReceipt = null;
+                                const warning = t('wardrobe.transferConflict', '分组已更改，草稿已保留。')
+                                    + ' ' + t('wardrobe.unlinked', '未绑定 · 关联角色卡');
+                                showStatus(warning, 0, 'warning');
+                                showModelManagerToast(warning, 6500, 'warning');
+                                return;
+                            }
                             if (cleanup.retryTransfer) {
                                 receipt.transferComplete = false;
                                 receipt.cleanup = null;
