@@ -1,7 +1,7 @@
 <template>
   <div class="under">
     <el-popover v-model:visible="opened" trigger="click" placement="top-start" :width="280" popper-class="agency-pop" :persistent="false">
-      <template #reference><button type="button" class="plain" data-testid="under-kind"><span class="is-code" :style="{ color: kind.tag ? kindColor(row.runtime) : undefined }">{{ kindName }}</span><NekoIcon :icon="iconChevDown" class="plain__caret" /></button></template>
+      <template #reference><button type="button" class="plain" data-testid="under-kind"><KindTag :kind="row.runtime" class="plain__mark" /><span class="is-code">{{ kindName }}</span><NekoIcon :icon="iconChevDown" class="plain__caret" /></button></template>
       <div class="card" data-testid="kind-card">
         <strong class="card__name">{{ kind.full ?? t('kind.house') }}</strong>
         <p v-if="row.model" class="card__model">{{ row.model }}</p>
@@ -19,8 +19,9 @@ import { computed, ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { iconChart, iconChat, iconChevDown, iconFolder, iconShield } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
+import KindTag from './KindTag.vue'
 import type { KindAbilities, SessionRow } from '../journal/types'
-import { kindColor, kindOf } from '../kinds'
+import { kindOf } from '../kinds'
 import { asksOf } from '../summon/kindRow'
 import { useWords } from '../words'
 
@@ -57,6 +58,7 @@ const can = computed(() => {
 .plain { display: inline-flex; flex: none; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: 0; border-radius: var(--nk-r-row); background: none; color: var(--nk-ink-2); font: var(--nk-type-hint); font-size: var(--nk-fs-xs); letter-spacing: calc(var(--nk-ls) * .06em); }
 button.plain { cursor: pointer; transition: background var(--nk-t-fast) var(--nk-ease); }
 button.plain:hover { background: var(--nk-primary-soft); }
+.plain__mark { --nk-ktag-size: 17px; --nk-ktag-mark: 13px; flex: none; }
 .plain__caret { width: 11px; height: 11px; stroke-width: 2.2; }
 .plain--path { flex: 0 1 auto; min-width: 0; }
 .plain__path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

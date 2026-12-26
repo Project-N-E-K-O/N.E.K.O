@@ -263,6 +263,37 @@ describe('what a familiar changed in a worktree of its own', () => {
     }))
   })
 
+  it.each([
+    ['the project is all of the repository', { path: 'D:\\wt\\t1', workdir: 'D:\\wt\\t1', project_dir: 'D:\\repo' }, 'D:\\repo'],
+    ['the project is a directory within it', { path: 'D:\\wt\\t1', workdir: 'D:\\wt\\t1\\apps\\web', project_dir: 'D:\\repo\\Apps\\web' }, 'D:\\repo'],
+    ['the repository is all of a drive', { path: 'C:\\wt\\t1', workdir: 'C:\\wt\\t1\\apps\\web', project_dir: 'D:\\apps\\web' }, 'D:\\'],
+    ['the repository is everything there is', { path: '/wt/t1', workdir: '/wt/t1/apps/web', project_dir: '/apps/web' }, '/'],
+    ['nobody can say where that begins', { path: '/wt/t1', workdir: '/wt/t1/apps/web', project_dir: '/linked' }, '/linked'],
+  ])('says where merging it instead writes, where %s', async (_, where, written) => {
+    await mount(TreeActions, { tree: tree({ state: 'held', reason: 'pr_approval', conflicts: [], pr_asked: true, ...where }) })
+    await click(byTest('tree-land-instead'))
+    expect(document.body.textContent).toContain(words.trees.landInsteadText.replace('{path}', written))
+  })
+
+  it('is merged instead of the pull request its familiar wanted only once that is confirmed, and only where nobody else wants one', async () => {
+    api.landWorktree.mockResolvedValue({ status: 'landed', files: ['a.py'], more: 0, conflicts: [], resolving: false, detail: '' })
+    const wanted = { state: 'held' as const, reason: 'pr_approval', conflicts: [], pr_target: { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' } }
+    await mount(TreeActions, { tree: tree(wanted) })
+    expect(byTest('tree-land-instead')).toBeNull()
+    cleanup?.()
+    const delivering = vi.fn()
+    await mount(TreeActions, { tree: tree({ ...wanted, pr_asked: true, project_dir: 'D:/moving' }), onDelivering: delivering })
+    await click(byTest('tree-land-instead'))
+    // Kept in the list meanwhile, whatever a reading of it in between says.
+    expect(delivering).toHaveBeenLastCalledWith('t1', true)
+    expect(api.landWorktree).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain(words.trees.landInsteadText.replace('{path}', 'D:/moving'))
+    await click(byTest('tree-land-instead-confirm'))
+    expect(api.landWorktree).toHaveBeenCalledWith('t1', { strategy: 'working_files', instead_of_pr: true })
+    expect(byTest('tree-note')?.textContent).toContain(words.trees.landed.replace('{count}', '1'))
+    expect(delivering).toHaveBeenLastCalledWith('t1', false)
+  })
+
   it('is discarded only once that is confirmed', async () => {
     api.discardWorktree.mockResolvedValue({ removed: true })
     await mount(TreeActions, { tree: tree() })
@@ -663,6 +694,51 @@ describe('more familiars for a project', () => {
     api.getProjectBoard.mockResolvedValue({ revision: 'r', projects: [], loose: [card()] })
     await mount(FamiliarsPane, { project: null, selectedId: '' })
     expect(byTest('crew-tools')).toBeNull()
+  })
+})
+
+describe('what is merged instead of the pull request it was meant for, from the card of its familiar', () => {
+  it.each([['left open', false], ['put away meanwhile', true]])('stays there while the board has it at work, its question %s, and says what came of it', async (_, away) => {
+    const waits = tree({ state: 'held', reason: 'pr_approval', conflicts: [], pr_asked: true, pr_target: { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' } })
+    const member = card({ id: 's2', name: 'App/worker', state: 'held', tree: waits })
+    api.listWorktrees.mockResolvedValue({ worktrees: [] })
+    api.getProjectBoard.mockResolvedValue(board([card(), member]))
+    let done!: (landing: unknown) => void
+    api.landWorktree.mockReturnValue(new Promise(resolve => { done = resolve }))
+    await mount(FamiliarsPane, { project: 'App', selectedId: 's2' })
+    await click(byTest('tree-land-instead'))
+    await click(byTest('tree-land-instead-confirm'))
+    if (away) await click(byTest('tree-land-instead-confirm')?.previousElementSibling)
+    // The host is at it: the board has nothing for the user to decide on any more.
+    api.getProjectBoard.mockResolvedValue(board([card(), { ...member, state: 'landing', tree: null }]))
+    const read = api.getProjectBoard.mock.calls.length
+    await vi.waitFor(() => expect(api.getProjectBoard.mock.calls.length).toBeGreaterThan(read), { timeout: 4000 })
+    await flush()
+    expect(document.querySelector('[data-detail="s2"] [data-testid="tree-actions"]')).toBeTruthy()
+    done({ status: 'landed', files: [{ path: 'a.py' }], more: 0, conflicts: [], resolving: false, detail: '' })
+    await flush()
+    await flush()
+    expect(document.querySelector('[data-detail="s2"] [data-testid="tree-actions"]')).toBeNull()
+    expect(byTest('tree-said')?.textContent).toBe(words.trees.landed.replace('{count}', '1'))
+  })
+
+  it('is not shown as it was any more once its familiar was off the board meanwhile', async () => {
+    const waits = tree({ state: 'held', reason: 'pr_approval', conflicts: [], pr_asked: true, pr_target: { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' } })
+    const member = card({ id: 's2', name: 'App/worker', state: 'held', tree: waits })
+    api.listWorktrees.mockResolvedValue({ worktrees: [] })
+    api.getProjectBoard.mockResolvedValue(board([card(), member]))
+    let done!: (landing: unknown) => void
+    api.landWorktree.mockReturnValue(new Promise(resolve => { done = resolve }))
+    await mount(FamiliarsPane, { project: 'App', selectedId: 's2' })
+    await click(byTest('tree-land-instead'))
+    await click(byTest('tree-land-instead-confirm'))
+    api.getProjectBoard.mockResolvedValue(board([card()]))
+    await vi.waitFor(() => expect(byTest('familiar-past')).toBeTruthy(), { timeout: 4000 })
+    done({ status: 'landed', files: [{ path: 'a.py' }], more: 0, conflicts: [], resolving: false, detail: '' })
+    api.getProjectBoard.mockResolvedValue(board([card(), { ...member, state: 'idle', tree: null }]))
+    await vi.waitFor(() => expect(byTest('familiar-past')).toBeNull(), { timeout: 4000 })
+    expect(document.querySelector('[data-detail="s2"]')).toBeTruthy()
+    expect(document.querySelector('[data-detail="s2"] [data-testid="tree-actions"]')).toBeNull()
   })
 })
 

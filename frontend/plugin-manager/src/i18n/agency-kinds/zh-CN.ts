@@ -112,7 +112,7 @@ const messages = {
     comes: '随喵能力自带', version: '版本 {version}', using: '{count} 只使魔在用', fetched: '用到的时候再下载', how: '照官方的说明装好，再回来就能看见它', away: '还没请来的 {count} 种',
     limits: {
       none: '不限', hoursNone: '不限时长', messagesNone: '不限条数',
-      title: '什么时候停下来问你', hours: '{count} 小时', messages: '{count} 条', from: '只管外部程序，改了从下一件事开始算',
+      title: '什么时候停下来问你', hours: '{count} 小时', messages: '{count} 条', from: '只管外部程序。正在办的不变，新开工和停下再接着办的按新的算；之前你多准的还算数',
       hoursName: '一件事最多连着办多久', hoursHint: '到了就停下来，问你要不要接着办', hoursUnit: '小时',
       messagesName: '一件事最多来回多少条', messagesHint: '它们不报用了多少，只能这样替你数着', messagesUnit: '条',
     },

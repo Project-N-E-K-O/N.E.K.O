@@ -3547,9 +3547,12 @@ class NekoPowerHost:
         self._first_use()
         return await self.task_agents.trees_view(project=project, lanlan_name=lanlan_name)
 
-    async def land_worktree(self, tree_id: str, *, landing: Any = None) -> dict[str, Any]:
+    async def land_worktree(self, tree_id: str, *, landing: Any = None, instead_of_pr: bool = False) -> dict[str, Any]:
         """Merge what a git worktree holds into its project's directory (or deliver via ``landing``), as the user asks; see ``TreeWork.land_tree``."""
         self._first_use()
+        if instead_of_pr:
+            # (Where a target is named as well, that is what holds: ``land_tree`` goes by it.)
+            return await self.task_agents.land_tree(tree_id, landing=landing, instead_of_pr=True)
         if landing is None:
             return await self.task_agents.land_tree(tree_id)
         return await self.task_agents.land_tree(tree_id, landing=landing)

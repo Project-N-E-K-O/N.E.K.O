@@ -61,6 +61,7 @@ const messages: AgencyMessages = {
   },
   turn: {
     unheard: '아직 못 들었어요',
+    unsaid: '못 들었어요',
     you: '나',
     her: '{name}의 전달',
     familiar: '{name}의 부탁',
@@ -132,6 +133,11 @@ const messages: AgencyMessages = {
   },
   tail: { new: '새 파일', gone: '삭제됨', moreFiles: '파일 {count}개 더' },
   trouble: {
+    unsaid: {
+      plain: '못 들은 말이 **{count}개** 있어요',
+      left: '못 들은 말이 **{count}개** 있어요. “{act}”를 눌러도 전해지지 않아요',
+      told: '못 들은 말이 **{count}개** 있어요. “{act}”를 누르면 함께 전해져요',
+    },
     failed: '이 일은 끝내지 못했어요',
     blocked: '중간에 막혔어요',
     stopped: '여기서 멈추게 하셨어요',
@@ -268,6 +274,7 @@ const messages: AgencyMessages = {
     ofTask: '이번 일',
     aloud: { context: '기억이 {share} 찼어요', speed: '1초에 {rate} 쓰고 있어요', allowance: '이번 일에 {share} 썼어요', unknown: '{what}, 이 종류는 알려 주지 않아요' },
     context: {
+      short: '기억 {share}',
       title: '얼마나 더 기억할 수 있나',
       used: '사용 중',
       messages: '대화',

@@ -183,7 +183,7 @@ function requestPath(url: unknown): string {
  * plugin-cli package build/import (including legacy aliases), one plugin
  * permission decision (allow / refuse / back to undecided), a consent
  * decision (approve / deny / revoke), plugin project routes that set the
- * development state (create, register, in-development), project Python
+ * development state (create, register, in-development), removing a project, project Python
  * package writes (save requirements, start / cancel a task), and runtime
  * scheduler / advisory mutations (/plugin/runtime/*).
  * Without a token the server rejects these, so a failed bootstrap stops them
@@ -193,6 +193,7 @@ function requestPath(url: unknown): string {
  */
 const PERMISSION_DECISION_PATH = /^\/plugin-permissions\/plugins\/[^/]+\/permissions\/[^/]+$/
 const CONSENT_DECISION_PATH = /^\/plugin-consent\/plugins\/[^/]+$/
+const PROJECT_PATH = /^\/plugin-projects\/[^/]+$/
 const PROJECT_DEVELOPMENT_PATH = /^\/plugin-projects\/[^/]+\/in-development$/
 const PROJECT_PACKAGE_REQUIREMENTS_PATH = /^\/plugin-projects\/[^/]+\/python-packages\/requirements$/
 const PROJECT_PACKAGE_TASK_PATH = /^\/plugin-projects\/[^/]+\/python-packages\/tasks(?:\/[^/]+\/cancel)?$/
@@ -208,7 +209,7 @@ function requiresCsrfToken(config: Pick<AxiosRequestConfig, 'method' | 'url'>): 
   if (PROJECT_PACKAGE_REQUIREMENTS_PATH.test(path)) return method === 'put'
   if (PROJECT_PACKAGE_TASK_PATH.test(path)) return method === 'post'
   if (path === '/plugin-projects/create' || path === '/plugin-projects/register') return method === 'post'
-  if (method === 'delete') return /^\/plugin\/[^/]+$/.test(path) || path === '/plugin-cli/upload'
+  if (method === 'delete') return /^\/plugin\/[^/]+$/.test(path) || PROJECT_PATH.test(path) || path === '/plugin-cli/upload'
   return /^\/plugin\/[^/]+\/(?:start|stop|refresh|reload)$/.test(path)
     || (method === 'put' && /^\/plugin\/[^/]+\/auto-start$/.test(path))
     || /^\/plugins\/(?:refresh|reload)$/.test(path)

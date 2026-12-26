@@ -125,7 +125,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSlash))
 .roster--large .roster__group { grid-template-columns: repeat(3, minmax(0, 118px)); gap: 10px 14px; }
 .roster--large .tile { row-gap: 8px; height: 114px; padding: 12px 2px 0; }
 .roster--large .tile__head { --nk-fam-size: 66px; }
-.roster--large .tile__head :deep(.nk-ktag) { right: -8px; bottom: 0; min-width: 26px; height: 16px; font-size: 10.5px; }
+.roster--large .tile__head :deep(.nk-ktag:not(.nk-ktag--mark)) { right: -8px; bottom: 0; min-width: 26px; height: 16px; font-size: 10.5px; }
+.roster--large .tile__head :deep(.nk-ktag--mark) { --nk-ktag-size: 26px; --nk-ktag-mark: 19px; }
 .roster--large .tile__name { max-width: 110px; font: var(--nk-fw-text) var(--nk-fs-sm)/1.3 var(--nk-font); }
 .roster--small .roster__group { grid-template-columns: repeat(4, minmax(0, 88px)); gap: 8px 10px; }
 .roster--small .tile { row-gap: 7px; height: 98px; padding: 10px 2px 0; }

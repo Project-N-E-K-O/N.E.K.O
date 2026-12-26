@@ -30,7 +30,7 @@ from collections import OrderedDict
 from fastapi import Request
 from utils.shutdown_steps import ShutdownCancellationBudget, run_shutdown_step
 
-from .api_console import build_console_router
+from .api_console import brings_token, build_console_router
 from .api_shared import (  # noqa: F401
     AgentServerEventBridge,
     Any,
@@ -1586,6 +1586,16 @@ def _console_token() -> str:
     from config import AUTOSTART_CSRF_TOKEN
 
     return AUTOSTART_CSRF_TOKEN
+
+
+def require_launch_token(request: Request) -> None:
+    """Refuse a request without the token of this launch, as the console routes do (a route's dependency).
+
+    For what is the user's to switch: the main server, which the pages ask, brings it. A program on this
+    computer that asks for the token first is not kept out by this.
+    """
+    if not brings_token(request, _console_token()):
+        raise HTTPException(403, {"code": "forbidden"})
 
 
 # One at a time: it is only shown, and takes the locks that what is used is counted under.

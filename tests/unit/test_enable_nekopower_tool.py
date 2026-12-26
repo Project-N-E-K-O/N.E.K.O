@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+import config
 from config.prompts.prompts_nekopower_enable import (
     ENABLE_ALREADY_ON,
     ENABLE_ASKED,
@@ -858,8 +859,8 @@ def test_switching_on_says_why_it_did_not_and_keeps_the_switches_as_the_panel_do
     sent = []
 
     class _AgentProcess:
-        async def post(self, url, json=None, timeout=None):
-            sent.append((url, json))
+        async def post(self, url, json=None, headers=None, timeout=None):
+            sent.append((url, json, headers))
             if answer == "connect":
                 raise httpx.ConnectError("down")
             if answer == "timeout":
@@ -872,6 +873,7 @@ def test_switching_on_says_why_it_did_not_and_keeps_the_switches_as_the_panel_do
     assert {k: sent[0][1][k] for k in ("command", "enabled", "lanlan_name")} == {
         "command": "set_agent_enabled", "enabled": True, "lanlan_name": NAME,
     }
+    assert sent[0][2] == {"X-CSRF-Token": config.AUTOSTART_CSRF_TOKEN}
     # As the panel switch: plugins come on with it; taken back only where it did not get there.
     assert unconfirmed.log == [("write", {"agent_enabled": True, "user_plugin_enabled": True}), ("settle", kept)]
 
