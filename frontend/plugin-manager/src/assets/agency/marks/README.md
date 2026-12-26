@@ -10,4 +10,4 @@
 |---|---|---|
 | `dsh.svg` | DeepSeek | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) 的 `apps/web/public/favicon.svg`（提交 fcc0ad46，MIT）；它的 `BRAND_GUIDELINES.md` |
 | `qwen-code.svg` | 阿里巴巴 | [QwenLM/qwen-code](https://github.com/QwenLM/qwen-code) 的 `packages/desktop/bootstrap/qwen-code-logo.svg`（提交 224ee53a，Apache-2.0） |
-| `codebuddy.svg` | 腾讯 | 腾讯 WorkBuddy Code（原 CodeBuddy）官方标志的 SVG，取左边的方形图标，右边的字没用 |
+| `codebuddy.svg` | 腾讯 | 项目负责人 2026-12-26 提供的 WorkBuddy Code（原 CodeBuddy）标志 SVG，取左边的方形图标，右边的字没用 |
