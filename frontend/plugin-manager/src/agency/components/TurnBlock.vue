@@ -4,7 +4,7 @@
       <template v-for="entry in hold.entries.value" :key="entry.id">
         <LineNote v-if="(entry.type === 'notice' || entry.type === 'compacted') && !isQueued(entry)" :entry="entry" />
         <!-- It waits for its turn, and goes into that as it begins. (What its familiar may have by now is told once more, and is not to be had back. Its session may be at another one meanwhile.) -->
-        <BriefBubble v-else-if="entry.type === 'brief'" :from="fromWords(entry)" :time="momentWords(entry.at, now, locale)" :text="entry.text">
+        <BriefBubble v-else-if="entry.type === 'brief'" :data-entry="entry.id" :from="fromWords(entry)" :time="momentWords(entry.at, now, locale)" :text="entry.text">
           <WaitLine v-if="queued" :word="t('notice.queued')" :back="entry.from === 'user' && (entry.given === true || entry.unheard === true)" :busy="taking" data-testid="brief-queued" @back="emit('back', entry)" />
           <WaitLine v-else-if="isUnheard(entry)" :word="t('turn.unheard')" back :busy="taking" data-testid="brief-unheard" @back="emit('back', entry)" />
           <WaitLine v-else-if="entry.unsaid" v-bind="unsaidOf(entry)" data-testid="brief-unsaid" @back="emit('again-said', [entry.text])" />
@@ -12,7 +12,7 @@
       </template>
     </template>
     <template v-else>
-      <BriefBubble v-for="brief in view.briefs" :key="brief.id" :from="fromWords(brief)" :time="momentWords(brief.at, now, locale)" :text="brief.text" :fresh="fresh">
+      <BriefBubble v-for="brief in view.briefs" :key="brief.id" :data-entry="brief.id" :from="fromWords(brief)" :time="momentWords(brief.at, now, locale)" :text="brief.text" :fresh="fresh">
         <WaitLine v-if="isUnheard(brief)" :word="t('turn.unheard')" back :busy="taking" data-testid="brief-unheard" @back="emit('back', brief)" />
         <WaitLine v-else-if="brief.unsaid" v-bind="unsaidOf(brief)" data-testid="brief-unsaid" @back="emit('again-said', [brief.text])" />
       </BriefBubble>
@@ -21,8 +21,8 @@
         <template v-if="view.loaded">
           <template v-for="(piece, index) in view.pieces" :key="piece.id">
               <ProcessGroup v-if="piece.kind === 'process'" :block="piece" :end="view.end" :waiting="waiting && index === lastProcess" />
-              <ReplyBlock v-else-if="piece.kind === 'reply'" :text="piece.text" :draft="piece.draft" />
-              <BriefBubble v-else-if="piece.kind === 'brief'" class="turn__aside" :from="fromWords(piece.entry)" :time="momentWords(piece.entry.at, now, locale)" :text="piece.entry.text">
+              <ReplyBlock v-else-if="piece.kind === 'reply'" :data-entry="[piece.id, ...(piece.also ?? [])].join(' ')" :text="piece.text" :draft="piece.draft" />
+              <BriefBubble v-else-if="piece.kind === 'brief'" class="turn__aside" :data-entry="piece.id" :from="fromWords(piece.entry)" :time="momentWords(piece.entry.at, now, locale)" :text="piece.entry.text">
                 <WaitLine v-if="isUnheard(piece.entry)" :word="t('turn.unheard')" back :busy="taking" data-testid="brief-unheard" @back="emit('back', piece.entry)" />
                 <WaitLine v-else-if="piece.entry.unsaid" v-bind="unsaidOf(piece.entry)" data-testid="brief-unsaid" @back="emit('again-said', [piece.entry.text])" />
               </BriefBubble>

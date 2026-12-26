@@ -131,6 +131,10 @@ class _LettingGo(StreamingResponse):
             self._on_end()
 
 
+# How long giving up an installation is waited for: less than the server in front of this one waits for an answer.
+_CANCEL_WAIT_SECONDS = 20.0
+
+
 def _refuse(status: int, code: str, **more: Any) -> HTTPException:
     return HTTPException(status, {"code": code, **more})
 
@@ -366,8 +370,8 @@ def build_console_router(
     # -- the runtime ------------------------------------------------------
 
     def install_of(name: str) -> dict[str, Any]:
-        """The installing of a runtime: the task at it, and why the last one came to nothing."""
-        return installs.setdefault(name, {"task": None, "error": None})
+        """The installing of a runtime: the task at it, and why the last one came to nothing (``why``: its code, and what goes with that)."""
+        return installs.setdefault(name, {"task": None, "error": None, "why": None})
 
     async def start_install(host: Any, name: str) -> None:
         """Start downloading and installing a runtime, unless that is under way. Its status says how far it is."""
@@ -375,13 +379,16 @@ def build_console_router(
         running = install["task"]
         if running is not None and not running.done():
             return
-        install["error"] = None
+        install["error"] = install["why"] = None
 
         async def work() -> None:
             try:
                 await host.install_runtime(name)
             except Exception as exc:  # noqa: BLE001 - shown to the user by the next status
                 install["error"] = str(exc)
+                code, facts = getattr(exc, "code", None), getattr(exc, "facts", None)
+                if isinstance(code, str):
+                    install["why"] = {**(facts if isinstance(facts, dict) else {}), "code": code}
                 logger.warning("installing %s failed (exc_type=%s)", name, type(exc).__name__)
 
         install["task"] = asyncio.create_task(work())
@@ -390,7 +397,7 @@ def build_console_router(
         """Remove a runtime; refused while it is downloaded, and where it says itself why it is not removed.
 
         The codes of dsh are those its page has words for; any other
-        runtime is refused with its name and what it said.
+        runtime is refused with its name, its own code where it has one, and what it said.
         """
         install = install_of(name)
         running = install["task"]
@@ -401,20 +408,29 @@ def build_console_router(
         except Exception as exc:  # noqa: BLE001 - a runtime's own error, imported nowhere here
             if isinstance(exc, LookupError) or not host.runtime_refused(name, exc):
                 raise
-            code = (_error_code(str(exc)) or "dsh_install") if name == "dsh" else "runtime_refused"
+            said = getattr(exc, "code", None)
+            code = (_error_code(str(exc)) or "dsh_install") if name == "dsh" else said if isinstance(said, str) else "runtime_refused"
             raise _refuse(409, code, runtime=name, message=str(exc)) from None
-        install["error"] = None
+        install["error"] = install["why"] = None
 
-    def with_install(item: dict[str, Any]) -> dict[str, Any]:
-        """A runtime as the host lists it, with whether it is being installed and why the last try came to nothing."""
+    def under_way() -> set[str]:
+        """The runtimes being installed. Looked at before what there is of them: where one is done in between, a page is
+        told that it is still coming, and asks again; the other way round it would be told of neither."""
+        return {name for name, install in installs.items() if install["task"] is not None and not install["task"].done()}
+
+    def with_install(item: dict[str, Any], coming: set[str]) -> dict[str, Any]:
+        """A runtime as the host lists it, with whether it is being installed (``under_way``) and why the last try came to nothing."""
         install = install_of(item["name"])
-        running = install["task"]
-        installing = running is not None and not running.done()
-        return {**item, "installing": installing, "install_error": None if installing else install["error"]}
+        installing = item["name"] in coming
+        return {
+            **item, "installing": installing,
+            "install_error": None if installing else install["error"], "install_problem": None if installing else install["why"],
+        }
 
     async def runtimes_view(host: Any) -> dict[str, Any]:
+        coming = under_way()
         listed = await host.runtimes()
-        return {"success": True, **listed, "runtimes": [with_install(item) for item in listed["runtimes"]]}
+        return {"success": True, **listed, "runtimes": [with_install(item, coming) for item in listed["runtimes"]]}
 
     @router.get("/runtimes")
     async def list_runtimes() -> dict[str, Any]:
@@ -433,8 +449,9 @@ def build_console_router(
 
     async def optional_runtime(host: Any, name: str) -> dict[str, Any]:
         """An optional runtime with what its installation says of itself; 404 for any other name."""
+        coming = under_way()
         try:
-            return with_install(await host.runtime_status(name))
+            return with_install(await host.runtime_status(name), coming)
         except LookupError:
             raise _refuse(404, "no_runtime") from None
 
@@ -538,6 +555,35 @@ def build_console_router(
         await optional_runtime(host, name)
         await start_install(host, name)
         return await runtimes_view(host)
+
+    @router.get("/runtimes/{name}/install")
+    async def get_install(name: str) -> dict[str, Any]:
+        """Return how far the installing of an optional runtime is, or why the last one came to nothing.
+
+        ``install`` is what there is to install and how far that is
+        (``nekopower.acp.install.AgentPrograms.state``), None for a runtime
+        that says so elsewhere. No program is asked anything: a page may look every second.
+        """
+        host = await get_host()
+        coming = under_way()
+        try:
+            state = await host.runtime_install_state(name)
+        except LookupError:
+            raise _refuse(404, "no_runtime") from None
+        return {"success": True, **with_install({"name": name, "install": state}, coming)}
+
+    @router.post("/runtimes/{name}/install/cancel")
+    async def cancel_install(name: str) -> dict[str, Any]:
+        """Give up the installing that is under way; answers once what it had fetched is removed. Nothing to give up is no error.
+
+        What it answers is how it stands then: installed, where it was being put in its place already.
+        """
+        if name in under_way():
+            running = install_of(name)["task"]
+            running.cancel()
+            # A large file that is being unpacked is finished first: the answer says then that it is at it still.
+            await asyncio.wait({running}, timeout=_CANCEL_WAIT_SECONDS)
+        return await get_install(name)
 
     @router.post("/runtimes/{name}/uninstall")
     async def uninstall_runtime(name: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1423,6 +1469,43 @@ def build_console_router(
         if found is None:
             raise _refuse(404, "no_full_text")
         return {"success": True, **found}
+
+    @router.get("/journal/search")
+    async def search_journals(q: str | None = None, session: str | None = None, offset: int = 0) -> dict[str, Any]:
+        """Return the sessions in which the words ``q`` were said, the one where that was last first, with where in each.
+
+        In what they were given, told and answered, and in what they
+        replied; ``session`` asks for one alone, and for more of its
+        places (``offset`` goes on in these). ``whole`` is false while not all that is on record was
+        looked through yet: asked again, there may be more.
+        """
+        if not isinstance(q, str) or not q.split() or len(q) > _QUERY_LIMIT:
+            raise _refuse(400, "bad_query")
+        if not 0 <= offset <= _ROW_MAX:
+            raise _refuse(400, "bad_number", field="offset")
+        from nekopower.host.journal.search import SearchUnavailable
+
+        host = await get_host()
+        try:
+            found = await host.search_journals(q, outside=nearby(), session_id=session or None, offset=offset)
+        except SearchUnavailable as exc:
+            logger.warning("what was said could not be looked through (reason=%s)", exc)
+            raise _refuse(503, "search_unavailable") from None
+        return {"success": True, **found}
+
+    @router.post("/sessions/{session_id}/pin")
+    async def pin_session(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Have a session stand at the top of the list of them, or (``pinned`` false) no more.
+
+        Answers with its row in that list as it is by then (``session``).
+        """
+        pinned = (payload or {}).get("pinned")
+        if not isinstance(pinned, bool):
+            raise _refuse(400, "bad_value", field="pinned")
+        taken = await (await get_host()).pin_session(session_id, pinned)
+        if taken is None:
+            raise _refuse(404, "no_familiar")
+        return {"success": True, **taken}
 
     @router.post("/sessions/{session_id}/read")
     async def read_session(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:

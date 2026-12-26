@@ -352,6 +352,8 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
     },
   }
 }
+/** Under what stands what was said in no turn. */
+export const betweenOf = (entry: string) => `${BETWEEN}${entry}`
 export const isBetween = (turn: string) => turn.startsWith(BETWEEN)
 /** That it was put into the queue: said under the words that wait there, for as long as they do, and nowhere else. */
 export const isQueued = (entry: JournalEntry) => entry.type === 'notice' && entry.code === 'queued'

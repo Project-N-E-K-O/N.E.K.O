@@ -82,10 +82,36 @@ def _session_prefix() -> str:
     return SESSION_ROWS_PREFIX
 
 
+_FACTS = (
+    "SELECT c.id, c.source, c.dispatch_text, c.user_text, c.status, c.created_at, "
+    "(SELECT s.name FROM commissions p JOIN sessions s ON s.id = p.session_id WHERE p.id = c.parent_id) AS filed_by"
+)
+
+
+def _facts(row: sqlite3.Row) -> Facts:
+    return Facts(
+        id=str(row["id"]),
+        source=str(row["source"] or ""),
+        dispatch_text=str(row["dispatch_text"] or ""),
+        status=str(row["status"] or ""),
+        filed_by=str(row["filed_by"] or ""),
+        user_text=str(row["user_text"] or ""),
+    )
+
+
+def facts_of(conn: sqlite3.Connection, commission_ids: list[str]) -> dict[str, Facts]:
+    """What the entries of these commissions are made with besides their rows, by id."""
+    found = {}
+    for start in range(0, len(commission_ids), 400):
+        some = commission_ids[start : start + 400]
+        for row in conn.execute(f"{_FACTS} FROM commissions c WHERE c.id IN ({', '.join('?' for _ in some)})", some):
+            found[str(row["id"])] = _facts(row)
+    return found
+
+
 def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
     rows = conn.execute(
-        "SELECT c.id, c.source, c.dispatch_text, c.user_text, c.status, c.created_at, "
-        "(SELECT s.name FROM commissions p JOIN sessions s ON s.id = p.session_id WHERE p.id = c.parent_id) AS filed_by, "
+        f"{_FACTS}, "
         "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = c.id) AS own, "
         "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions k JOIN events e ON e.commission_id = k.id "
         " WHERE k.parent_id = c.id AND e.type IN ('status', 'taken_back')) AS children "
@@ -98,20 +124,7 @@ def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
     # What was said in it before it was gone on with here, and in its own program since: as of one more commission.
     outside = [_Mark(Facts(id=key_of(session_id), source="outside", dispatch_text="", status="done"), 0.0, int(theirs), 0)]
     return (outside if theirs else []) + [
-        _Mark(
-            Facts(
-                id=str(row["id"]),
-                source=str(row["source"] or ""),
-                dispatch_text=str(row["dispatch_text"] or ""),
-                status=str(row["status"] or ""),
-                filed_by=str(row["filed_by"] or ""),
-                user_text=str(row["user_text"] or ""),
-            ),
-            float(row["created_at"] or 0.0),
-            int(row["own"] or 0),
-            int(row["children"] or 0),
-        )
-        for row in rows
+        _Mark(_facts(row), float(row["created_at"] or 0.0), int(row["own"] or 0), int(row["children"] or 0)) for row in rows
     ]
 
 
@@ -126,15 +139,19 @@ def _last_row(conn: sqlite3.Connection) -> int:
     return int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])
 
 
-def _rows(conn: sqlite3.Connection, commission_ids: list[str], upto: int) -> dict[str, list[Row]]:
+def rows_of(
+    conn: sqlite3.Connection, commission_ids: list[str], upto: int | None = None, *, without: tuple[str, ...] = ()
+) -> dict[str, list[Row]]:
+    """The rows of these commissions, by id; as far as ``upto``. Of the types ``without``, only that they are there: with nothing in them."""
     found: dict[str, list[Row]] = {cid: [] for cid in commission_ids}
+    payload_of = f"CASE WHEN type IN ({', '.join('?' for _ in without)}) THEN NULL ELSE payload END" if without else "payload"
     for start in range(0, len(commission_ids), 400):
         some = commission_ids[start : start + 400]
         marks = ", ".join("?" for _ in some)
         for row in conn.execute(
-            f"SELECT rowid, commission_id, seq, ts, type, payload FROM events WHERE commission_id IN ({marks}) "
-            "AND rowid <= ? ORDER BY rowid",
-            (*some, upto),
+            f"SELECT rowid, commission_id, seq, ts, type, {payload_of} AS payload FROM events WHERE commission_id IN ({marks}) "
+            + ("" if upto is None else "AND rowid <= ? ") + "ORDER BY rowid",
+            (*without, *some, *(() if upto is None else (upto,))),
         ):
             payload = _parsed(row["payload"])
             # Of a session of another program: when it was said there, not when it was read here; 0 where that is not told.
@@ -246,7 +263,7 @@ class Journal:
         if stale:
             ids = [mark.facts.id for mark in stale]
             # How each stands is as it was read with ``marks``: as of ``upto``, as the rows read now are.
-            rows, children = await self._ledger.run(lambda conn: (_rows(conn, ids, upto), _children(conn, ids, upto)))
+            rows, children = await self._ledger.run(lambda conn: (rows_of(conn, ids, upto), _children(conn, ids, upto)))
 
             def made_anew() -> list[Normalized]:
                 # Of what is handed to it alone (``normalize`` touches nothing else): off the event

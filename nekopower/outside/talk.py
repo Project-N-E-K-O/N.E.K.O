@@ -323,7 +323,7 @@ class Talks:
             raise OutsideRefused("failed", "the host is shutting down")
         key = (*place.key, name)
         while True:
-            await self._may_begin(place.kind)
+            await self.may_begin(place.kind)
             async with self._locks.setdefault(key, asyncio.Lock()):
                 if place.kind in self._held_back:
                     # Since this waited for its turn. (Not waited for in here: ``let_go`` waits for whoever is.)
@@ -363,7 +363,7 @@ class Talks:
         self, place: Place, args: Sequence[str], *, cwd: str = "", timeout: float = REQUEST_SECONDS, ok: Iterable[int] = (0,),
     ) -> str:
         """Run a command of the place's program to its end and return what it said; raises ``OutsideRefused`` where it fails."""
-        await self._may_begin(place.kind)
+        await self.may_begin(place.kind)
         over: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         running = self._running.setdefault(place.key, set())
         running.add(over)
@@ -415,7 +415,8 @@ class Talks:
             del self._held_back[kind]
             again.set()
 
-    async def _may_begin(self, kind: str) -> None:
+    async def may_begin(self, kind: str) -> None:
+        """Wait for as long as nothing of a kind is begun (``held_back``)."""
         while (again := self._held_back.get(kind)) is not None:
             await again.wait()
 
@@ -432,6 +433,12 @@ class Talks:
             await asyncio.wait(ending)
         while running := self._running.get((kind, account)):
             await asyncio.wait(running)
+
+    async def let_go_of_all(self, kind: str) -> None:
+        """The same for every account of a kind: its program is about to be removed."""
+        whose = {tuple(key[:2]) for key in (*self._locks, *self._ending.values(), *self._running)}
+        for _kind, account in [each for each in whose if each[0] == kind]:
+            await self.let_go(kind, account)
 
     async def close(self) -> None:
         self._closed = True

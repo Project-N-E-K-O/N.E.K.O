@@ -57,6 +57,7 @@ import contextlib
 import json
 import logging
 import os
+import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from functools import partial
 from pathlib import Path
@@ -234,6 +235,7 @@ class NekoPowerHost:
             driver.name: driver
             for driver in runtime_drivers.shipped_drivers(
                 dsh, dsh_runtime_factory, dsh_root=self.paths.dsh, accounts_root=self.paths.familiar_accounts,
+                programs_root=self.paths.agents,
             )
         }
         self.runtime_settings = RuntimeSettingsStore(self.paths.runtimes_json)
@@ -338,7 +340,7 @@ class NekoPowerHost:
         self.outside = OutsideSessions(
             self.ledger, self._runtime_drivers, state_dir=self.paths.familiar_accounts, projects=self._project_folders,
             followed=lambda: self._journal_hub.followed if self._journal_hub is not None else frozenset(),
-            working=self._at_work_in,
+            working=self._at_work_in, removed=lambda outside_id: self.journal_search.forget_theirs(outside_id),
         )
         self.task_agents.outside_ready = self.outside.ready
         self.accounts = FamiliarAccounts(
@@ -442,6 +444,7 @@ class NekoPowerHost:
         # The journals of the sessions, and what is pushed of them to a page while one is open
         # (``nekopower.host.journal``): made when first asked for.
         self._journal: Any = None
+        self._journal_search: Any = None
         self._journal_hub: Any = None
         self._journal_hub_lock = asyncio.Lock()
         # The whole of its long texts goes with a commission that becomes another session's: they are
@@ -1079,6 +1082,15 @@ class NekoPowerHost:
             self._journal = Journal(self.ledger, self.task_agents.journal_texts, self.task_agents.session_dir_of)
         return self._journal
 
+    @property
+    def journal_search(self) -> Any:
+        """Looks for words in what was said in the sessions (``journal.search.JournalSearch``)."""
+        if self._journal_search is None:
+            from nekopower.host.journal.search import JournalSearch
+
+            self._journal_search = JournalSearch(self.ledger, self.paths.journal_search)
+        return self._journal_search
+
     async def journal_hub(self) -> Any:
         """What pushes the changes of the journals to the pages that are open (``journal.stream.Hub``), started.
 
@@ -1128,6 +1140,10 @@ class NekoPowerHost:
         tasks = self.task_agents
         tasks.journal_texts.move(commission_id, lambda: (tasks.session_dir_of(was), tasks.session_dir_of(now)))
 
+    async def _close_journal_search(self) -> None:
+        if self._journal_search is not None:
+            await self._journal_search.close()
+
     async def _close_journal_texts(self) -> None:
         # After the task agents: what their last events keep whole is handed over before this.
         self.task_agents.journal_texts.close()
@@ -1144,6 +1160,66 @@ class NekoPowerHost:
 
         self._first_use()
         return await listing.listing(self, archived=archived, before=before)
+
+    async def search_journals(
+        self, words: str, *, outside: bool = True, session_id: str | None = None, offset: int = 0
+    ) -> dict[str, Any]:
+        """Return the sessions in which ``words`` were said, each with where, and with who works in it.
+
+        See ``JournalSearch.find``. ``who`` is what a page draws it by
+        (``journal.listing.who``); ``theirs`` the row of a session the user
+        has in another program and said nothing in here yet. Without
+        ``outside`` nothing is told of what the user has in other programs.
+        Reads only; no model is asked.
+        """
+        from nekopower.host.journal import listing
+
+        self._first_use()
+        # A task agent another one started, and a copy, are shown for as long as they are on it.
+        board = await self.board(outside=outside)
+        answer = await self.journal_search.find(
+            words, outside=outside, on_board=listing.on_board(board), session=session_id, offset=offset
+        )
+        ids = [each["session"] for each in answer["found"]]
+        who = await listing.who(self, ids, board)
+        theirs = await self.outside.records.those([each for each in ids if each not in who]) if outside else {}
+        found = [
+            {**each, "who": who.get(each["session"]), "theirs": held.to_json() if (held := theirs.get(each["session"])) else None}
+            for each in answer["found"]
+            if each["session"] in who or each["session"] in theirs
+        ]
+        return {**answer, "found": found}
+
+    async def pin_session(self, session_id: str, pinned: bool) -> dict[str, Any] | None:
+        """Put on record that the user wants a task agent at the top of the list, or no more, by the session it works in now.
+
+        None for any other: one that is no lasting task agent's (one another
+        started, or a copy, is in the list only for as long as it is on the
+        board), and one its task agent works in no longer. A page that asks
+        for that one has not heard yet that it was recalled into another, or
+        merged into somebody else, and means neither. Nor is one put at the
+        top that was put away meanwhile: it would be there only once it is
+        recalled, whoever does that.
+
+        One that is there already stays where it stands among the pinned.
+        Returns the row of it (``session``) as the list and the stream have
+        it, read after this was written: a page takes it as any other row,
+        by how new it is. None there for one that is shown nowhere by then.
+        """
+        now = self.ledger._clock()
+
+        def work(conn: sqlite3.Connection) -> bool:
+            agent = conn.execute("SELECT id, pinned_at, dismissed_at FROM agents WHERE session_id = ?", (session_id,)).fetchone()
+            if agent is None or (pinned and agent["dismissed_at"] is not None):
+                return False
+            if (agent["pinned_at"] is not None) != pinned:
+                conn.execute("UPDATE agents SET pinned_at = ? WHERE id = ?", (now if pinned else None, agent["id"]))
+                self.ledger._session_changed(conn, session_id, "pinned_at")
+            return True
+
+        if not await self.ledger.run(work):
+            return None
+        return {"session": (await self._rows_by_id([session_id])).get(session_id)}
 
     async def mark_read(self, session_id: str, cursor: int) -> bool:
         """Put on record that the user read a session's journal as far as ``cursor``; False for a session not on record."""
@@ -2553,8 +2629,24 @@ class NekoPowerHost:
         return await self.runtime_status(name)
 
     async def uninstall_runtime(self, name: str, *, purge: bool = False) -> dict[str, Any]:
-        await self._runtime_driver(name).uninstall(partial(self.task_agents.stop_runtime, name), purge=purge)
+        async def stop(then: Any = None, *, clear: Any = None) -> bool:
+            async def alone() -> None:
+                # Those the host has up to look at the sessions the user has in it are ended as well.
+                async with self.outside.none_up(name):
+                    await then()
+
+            return await self.task_agents.stop_runtime(name, alone if then is not None else None, clear=clear)
+
+        await self._runtime_driver(name).uninstall(stop, purge=purge)
         return await self.runtime_status(name)
+
+    async def runtime_install_state(self, name: str) -> dict[str, Any] | None:
+        """Return how far the installing of an optional runtime is, for a page that looks again and again; None for one that does not say.
+
+        Nothing is started for it. dsh says so in ``dsh_status``.
+        """
+        state = getattr(self._runtime_driver(name), "install_state", None)
+        return await asyncio.to_thread(state) if state is not None else None
 
     def runtime_refused(self, name: str, error: Exception) -> bool:
         """Whether an error of an installing or a removing is that runtime's own word on why it was not done."""
@@ -3813,6 +3905,7 @@ class NekoPowerHost:
             {"key": "task_agents", "path": str(root / "task_agents")},
             {"key": "space", "path": str(self.paths.space().root)},
             {"key": "dsh", "path": str(self.paths.dsh())},
+            {"key": "agents", "path": str(self.paths.agents())},
             {"key": "browser_profile", "path": str(root / "browser_profile")},
             {"key": "browser_headless_profile", "path": str(root / "browser_headless_profile")},
             {"key": "worktrees", "path": str(self.paths.worktrees_dir())},
@@ -4197,6 +4290,7 @@ class NekoPowerHost:
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),
             ("journal push", self._close_journal_hub),
+            ("journal search", self._close_journal_search),
             ("sessions of other programs", self.outside.close),
             # What is being added to dsh is stopped and undone before dsh itself goes.
             ("plugins of dsh", self._dsh_driver.close_plugins),

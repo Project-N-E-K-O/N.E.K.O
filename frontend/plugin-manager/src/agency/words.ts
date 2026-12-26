@@ -13,6 +13,14 @@ import pt from '@/i18n/agency/pt'
 import ru from '@/i18n/agency/ru'
 import zhCN from '@/i18n/agency/zh-CN'
 import zhTW from '@/i18n/agency/zh-TW'
+import findEnUS from '@/i18n/agency-find/en-US'
+import findEs from '@/i18n/agency-find/es'
+import findJa from '@/i18n/agency-find/ja'
+import findKo from '@/i18n/agency-find/ko'
+import findPt from '@/i18n/agency-find/pt'
+import findRu from '@/i18n/agency-find/ru'
+import findZhCN from '@/i18n/agency-find/zh-CN'
+import findZhTW from '@/i18n/agency-find/zh-TW'
 import kindsEnUS from '@/i18n/agency-kinds/en-US'
 import kindsEs from '@/i18n/agency-kinds/es'
 import kindsJa from '@/i18n/agency-kinds/ja'
@@ -31,10 +39,10 @@ import outsideZhCN from '@/i18n/agency-outside/zh-CN'
 import outsideZhTW from '@/i18n/agency-outside/zh-TW'
 
 export const AGENCY_WORDS = {
-  'zh-CN': { ...zhCN, kinds: kindsZhCN, outside: outsideZhCN }, 'zh-TW': { ...zhTW, kinds: kindsZhTW, outside: outsideZhTW },
-  'en-US': { ...enUS, kinds: kindsEnUS, outside: outsideEnUS }, ja: { ...ja, kinds: kindsJa, outside: outsideJa },
-  ko: { ...ko, kinds: kindsKo, outside: outsideKo }, ru: { ...ru, kinds: kindsRu, outside: outsideRu },
-  es: { ...es, kinds: kindsEs, outside: outsideEs }, pt: { ...pt, kinds: kindsPt, outside: outsidePt },
+  'zh-CN': { ...zhCN, rail: findZhCN, kinds: kindsZhCN, outside: outsideZhCN }, 'zh-TW': { ...zhTW, rail: findZhTW, kinds: kindsZhTW, outside: outsideZhTW },
+  'en-US': { ...enUS, rail: findEnUS, kinds: kindsEnUS, outside: outsideEnUS }, ja: { ...ja, rail: findJa, kinds: kindsJa, outside: outsideJa },
+  ko: { ...ko, rail: findKo, kinds: kindsKo, outside: outsideKo }, ru: { ...ru, rail: findRu, kinds: kindsRu, outside: outsideRu },
+  es: { ...es, rail: findEs, kinds: kindsEs, outside: outsideEs }, pt: { ...pt, rail: findPt, kinds: kindsPt, outside: outsidePt },
 } as const
 
 export interface Words {

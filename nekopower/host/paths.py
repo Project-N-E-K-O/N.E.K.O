@@ -18,6 +18,8 @@
 
     <data root>/nekopower/
     ├─ ledger.db                 the commission ledger
+    ├─ journal_search.db         what was said, to look for words in: made
+    │                            anew from the ledger whenever it is gone
     ├─ permissions.json          permission settings
     ├─ plugin_short_descriptions.json
     │                            short descriptions written for plugins
@@ -333,6 +335,14 @@ class HostPaths:
     def ledger_db(self) -> Path:
         return self.root() / "ledger.db"
 
+    def journal_search(self) -> Path:
+        """Return where what was said is kept to look for words in (``nekopower.host.journal.search``).
+
+        Nothing is in it that the ledger does not have: it is in no backup,
+        and does not move when the storage location is changed.
+        """
+        return self.root() / "journal_search.db"
+
     def permissions_json(self) -> Path:
         return self.root() / "permissions.json"
 
@@ -392,6 +402,14 @@ class HostPaths:
         downloaded again, and what was said in dsh's sessions stays behind.
         """
         return self.root() / "dsh"
+
+    def agents(self) -> Path:
+        """Return where the agents of other makers are that the user had the host install (``nekopower.acp.install``).
+
+        Their programs only: accounts are in ``familiar_accounts``. Left out
+        of a change of the storage location, as with ``dsh``.
+        """
+        return self.root() / "agents"
 
     def worktrees_dir(self) -> Path:
         """Return where the git worktrees side sessions work in are made (``nekopower.host.worktrees``).

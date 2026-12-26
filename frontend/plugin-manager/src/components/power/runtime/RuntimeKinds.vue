@@ -98,7 +98,7 @@ let changes = 0
 /** One that is being fetched goes on over there, also after an answer that did not come: looked at again and again until it is here. One such look at a time. */
 function goOn() {
   clearTimeout(later)
-  if (!gone && view.value?.dsh.downloading) later = setTimeout(() => void load(), error.value ? EVERY_MS * 3 : EVERY_MS)
+  if (!gone && (view.value?.dsh.downloading || rows.value.some((row) => row.installing))) later = setTimeout(() => void load(), error.value ? EVERY_MS * 3 : EVERY_MS)
 }
 async function load() {
   clearTimeout(later)
@@ -132,7 +132,7 @@ function aboutRow(row: KindRow): string {
   const using = row.sessions ? n('kinds.runtime.using', row.sessions) : ''
   if (state === 'house') return [t('kinds.runtime.comes'), using].filter(Boolean).join(' · ')
   if (state === 'away' || state === 'coming') {
-    if (row.name !== 'dsh') return t('kinds.runtime.how')
+    if (row.name !== 'dsh') return t(row.installable ? 'kinds.fetch.here' : 'kinds.runtime.how')
     const { dsh } = view.value!
     return dsh.downloading || dsh.last_error_code || !dsh.supported ? wordsOfDsh(dsh, tt, te) : t('kinds.runtime.fetched')
   }

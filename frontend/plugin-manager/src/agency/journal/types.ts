@@ -10,7 +10,7 @@
  * later is larger, in one session and across all.
  */
 import type { BoardAsk } from '@/api/console'
-import type { OutsideEvent } from '../outside/types'
+import type { OutsideEvent, OutsideRow } from '../outside/types'
 
 // -- sessions ---------------------------------------------------------------------------------
 
@@ -26,9 +26,15 @@ export interface SessionCommission {
   status: string
   /** Which run of it this is: another once it was taken up again after it had ended. A stop that says it stops that one and no other. */
   run?: number | null
+  /** The ledger's row with which its status came to be what it is: of the same series as `rev`, and as the `cursor` of a list. */
+  status_rev?: number
+  /** What it changed waits to be decided on, or as a pull request. (`tree` of the row may be of one before it.) */
+  left_changes?: boolean
   started_at: number | null
   /** It names a kind of familiar that cannot be started: the kind, and why. Null otherwise. Of an account (`account_…`), whether the house can take it over is said by `builtin`. */
   stuck_on_runtime?: ({ wanted: string; code?: string | null; reason: string; builtin?: boolean } & AccountStop) | null
+  /** The user handed it over in this window: she does not say that it is over. */
+  by_user?: boolean
 }
 
 export interface SessionRow {
@@ -51,6 +57,8 @@ export interface SessionRow {
   project: string | null
   parent_id: string | null
   forked_from: string | null
+  /** A familiar of its own. Those another sent out, and copies, are in the list for a while only. */
+  lasts: boolean
   lanlan_name: string | null
   state: SessionState
   /** How many it started that are still at work. */
@@ -63,6 +71,8 @@ export interface SessionRow {
   unlanded: boolean
   /** The copy of the project it worked in, where that is still there for the user to see to: held back or not merged, waiting for its pull request, or kept. */
   tree: 'held' | 'unlanded' | 'pr_open' | 'kept' | null
+  /** Since when the user wants it at the top of the list. One that was put away for being out of use for long is there as well. */
+  pinned_at?: number | null
   archived: boolean
   last_active_at: number
   /** What it is at in a few words, or the beginning of the last thing it said. */
@@ -81,6 +91,32 @@ export interface SessionRow {
 
 /** `cursor`: the ledger's last row when it was read. A session that is not in it and is newer than that was not left out. */
 export interface SessionList { sessions: SessionRow[]; next: number | null; cursor: number }
+
+// -- what was said, looked through ------------------------------------------------------------
+
+/** A place where the words that were looked for were said: an entry of the journal, with the part of it they are in. */
+export interface FoundPlace {
+  commission: string
+  entry: string
+  turn: string | null
+  cursor: number
+  at: number
+  what: 'brief' | 'answer' | 'reply'
+  /** Who said it; empty for the familiar itself. */
+  from: BriefFrom | ''
+  pieces: { text: string; found: boolean }[]
+}
+/** A session it was said in. `who`: what it is drawn by. Null for one of another program in which nothing was said here yet: `theirs` is its row then. */
+export interface FoundSession {
+  session: string
+  /** In how many entries; `places` are the latest of them. */
+  total: number
+  places: FoundPlace[]
+  who: (Pick<SessionRow, 'id' | 'name' | 'preset' | 'avatar' | 'runtime' | 'project' | 'archived'> & { outside: boolean }) | null
+  theirs: OutsideRow | null
+}
+/** `next`: where to go on, in the sessions, or in the places of the one that was asked for alone. `whole`: all that is on record was looked through. Asked again otherwise, there may be more. */
+export interface FoundList { found: FoundSession[]; next: number | null; whole: boolean }
 
 // -- the journal ------------------------------------------------------------------------------
 

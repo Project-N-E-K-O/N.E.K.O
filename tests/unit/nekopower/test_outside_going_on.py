@@ -561,6 +561,80 @@ async def test_what_was_said_in_one_is_not_told_to_a_page_on_another_computer(th
     assert (await client.get(f"/console/sessions/{mine.id}/journal", headers=HEADERS)).status_code == 200
 
 
+async def test_what_was_said_in_one_is_found_until_it_is_removed(there, tmp_path, monkeypatch):  # noqa: F811
+    host, _client, _driver, theirs, session = await gone_on(there, tmp_path)
+    theirs.put("theirs-2", "plum jam", workdir=str(tmp_path), title="Jam")
+    theirs.put("theirs-3", "quince jelly", workdir=str(tmp_path), title="Jelly")
+    ids = {row["title"]: row["id"] for row in (await listed(host))["sessions"]}
+    other = ids["Jam"]
+    # Only what was read of it is there to be looked through.
+    assert (await host.search_journals("plum"))["found"] == []
+    await host.outside.open(other)
+
+    async def found(words: str, **more: Any) -> list[tuple[str, bool, bool]]:
+        return [(each["session"], each["who"] is not None, each["theirs"] is not None) for each in (await host.search_journals(words, **more))["found"]]
+
+    # One that was gone on with here is among the host's own as well.
+    assert (await found("plum"), await found("begin"), await found("fine")) == ([(other, False, True)], [(session, True, False)], [(session, True, False)])
+    for words in ("plum", "begin", "fine"):
+        assert await found(words, outside=False) == []
+    await host.outside.records.note(other, hidden=1)
+    assert await found("plum") == []
+    await host.outside.records.note(other, hidden=0)
+
+    def held() -> int:
+        return host.journal_search._file.conn().execute("SELECT COUNT(*) FROM said WHERE commission = ?", (f"outside:{other}",)).fetchone()[0]
+
+    assert await host.journal_search._on(lambda _file: held()) > 0
+    # Deleted, nothing of it is kept here either; at once, not when somebody looks next.
+    await host.outside.delete(other)
+    assert await host.journal_search._on(lambda _file: held()) == 0
+    assert await found("plum") == []
+
+    # Whatever is removed from the ledger is told no more, also where the file has it still: it hears of that later, or not at all.
+    jelly = ids["Jelly"]
+    await host.outside.open(jelly)
+    assert await found("quince") == [(jelly, False, True)]
+    records, index = host.outside.records, host.journal_search
+    # Let go of, and opened anew and looked through before that is told here: it is told of what is gone, and what was read since stays.
+    await records.clear(jelly)
+    await host.outside.open(jelly)
+    assert await found("quince") == [(jelly, False, True)]
+    await index.forget_theirs(jelly)
+    assert await found("quince") == [(jelly, False, True)]
+
+    async def as_the_file_is() -> bool:
+        return False
+
+    monkeypatch.setattr(index, "_caught_up", as_the_file_is)
+
+    async def texts(which: str) -> int:
+        return await index._on(lambda file: file.conn().execute("SELECT COUNT(*) FROM said WHERE commission = ?", (f"outside:{which}",)).fetchone()[0])
+
+    # Nobody looked at it for long: it is let go of, and stays in the list.
+    assert await texts(jelly) > 0
+    await records.clear(jelly)
+    assert await texts(jelly) > 0 and await found("quince") == []
+    # One that was gone on with: what was said here stays, and what was read of it does not.
+    assert await found("begin") == [(session, True, False)] and await texts(session) > 0
+    await records.drop(session)
+    assert await texts(session) > 0 and await found("begin") == []
+
+
+async def test_one_that_is_wanted_at_the_top_stays_there_however_long_it_was_out_of_use(there, tmp_path):  # noqa: F811
+    host, _client, _driver, _theirs, session = await gone_on(there, tmp_path)
+    past = host.ledger._clock() - 30 * 86400
+
+    async def shown() -> list[tuple[bool, bool]]:
+        await host.ledger.run(lambda conn: conn.execute("UPDATE sessions SET last_active_at = ?", (past,)))
+        rows = (await host.sessions_listing())["sessions"]
+        return [(row["archived"], row["pinned_at"] is not None) for row in rows if row["id"] == session]
+
+    assert await shown() == []
+    assert await host.pin_session(session, True)
+    assert await shown() == [(False, True)]
+
+
 async def test_a_journal_says_how_often_it_was_written_anew(there):  # noqa: F811
     host, client, _driver, theirs = there
     theirs.put("one", "a", "b")
@@ -1885,7 +1959,7 @@ async def test_nothing_of_one_gone_on_with_is_told_to_a_page_on_another_computer
     words = ("plum", "Fix the shop", session, theirs.id, asks.id)
     before = await telling(words, (theirs, session))
     for path in ("commissions", "commissions/{commission_id}", "commissions/{commission_id}/events", "timeline", "waits", "board", "sessions", "questions", "timeline/start", "runtimes/{name}/accounts",
-                 "usage", "usage/requests"):
+                 "usage", "usage/requests", "journal/search"):
         assert f"/console/{path}" in before
     about_other = await telling(("pear", other.id), (plain, other.id))
     monkeypatch.setattr("app.agent_server.api_console.is_remote_backend_deployment", lambda: True)

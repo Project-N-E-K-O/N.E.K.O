@@ -7,7 +7,7 @@ const messages: AgencyMessages = {
     sessions: 'Familiares',
     resize: 'Ancho de la lista',
     find: 'Buscar un familiar',
-    findPlaceholder: 'Nombre o proyecto',
+    findPlaceholder: 'Nombre, proyecto o palabras',
     findNone: 'Nadie con ese nombre',
     summon: 'Invocar familiar',
     console: 'Consola',

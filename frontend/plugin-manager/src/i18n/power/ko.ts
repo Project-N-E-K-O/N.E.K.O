@@ -313,6 +313,7 @@ const messages: PowerMessages = {
         worktrees: '사역마의 Git 작업 사본',
         space: '사역마 공간',
         dsh: 'DeepSeek Harness',
+        agents: '여기서 설치한 외부 프로그램',
         browser_profile: '사역마의 브라우저 프로필 디렉터리',
         browser_headless_profile: '사역마의 헤드리스 브라우저 프로필 디렉터리',
         account_backups: '삭제한 계정이 남긴 세션 백업',

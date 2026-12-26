@@ -5,7 +5,7 @@ import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fixture from './fixtures/sessions.json'
 import { askEphemeralCommission, getCommissionDetail, getCommissionEvents, takeBackCommission, tellCommission } from '@/api/console'
-import { getChanges, getJournal, getKinds, getOutline, getSessions, openStream, startCommission } from './journal/client'
+import { getChanges, getJournal, getKinds, getOutline, getSessions, openStream, pinSession, startCommission } from './journal/client'
 import type { StreamHandlers } from './journal/client'
 import type { BriefEntry, SessionList, SessionRow } from './journal/types'
 import { deleteOutside, getOutside, getOutsideSession, openOutside } from './outside/client'
@@ -14,7 +14,7 @@ import { useAgencyStore } from './store'
 
 vi.mock('./journal/client', () => ({
   getSessions: vi.fn(), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [{ name: 'builtin', capabilities: {} }] })), getOutline: vi.fn(), getJournal: vi.fn(), getChanges: vi.fn(),
-  markRead: vi.fn(async () => ({ success: true })), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })), openStream: vi.fn(),
+  pinSession: vi.fn(), markRead: vi.fn(async () => ({ success: true })), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })), openStream: vi.fn(),
 }))
 vi.mock('./outside/client', () => ({ getOutside: vi.fn(), getOutsideSession: vi.fn(), openOutside: vi.fn(), deleteOutside: vi.fn() }))
 vi.mock('@/api/console', () => ({
@@ -52,6 +52,129 @@ beforeEach(() => {
   store = useAgencyStore()
 })
 afterEach(() => { store.stop(); vi.useRealTimers(); vi.clearAllMocks() })
+
+describe('where the user asked to be taken', () => {
+  it('is let go of with the conversation it is in, and with no other', async () => {
+    await store.start()
+    store.wanted = { session: 'b', turn: 't', entry: 'e' }
+    store.show('b')
+    expect(store.wanted).not.toBeNull()
+    store.show(null)
+    expect(store.wanted).toBeNull()
+  })
+})
+
+describe('one that is wanted at the top', () => {
+  /** As the host answers: with its row, by then. */
+  const stands = (id: string, rev: number, pinned_at: number | null, more: Partial<SessionRow> = {}) => ({ success: true, session: row(id, { rev, pinned_at, ...more }) })
+  const top = (id: string) => store.listed.find((each) => each.id === id)?.pinned_at ?? null
+  it('is there at once, and is not where the host did not take it', async () => {
+    await store.start()
+    // (While the connection does not stand, the list is asked for with it.)
+    pushed.open()
+    const answer = later<ReturnType<typeof stands>>()
+    vi.mocked(pinSession).mockReturnValueOnce(answer.answer)
+    const mine = store.pin('a', true)
+    expect([top('a'), store.rowOf('a')?.pinned_at]).toEqual([expect.any(Number), expect.any(Number)])
+    // What the rows say is the host's word alone.
+    expect(store.rows.get('a')?.pinned_at).toBeFalsy()
+    answer.give(stands('a', 6, 7))
+    await mine
+    expect([top('a'), store.rows.get('a')?.pinned_at]).toEqual([7, 7])
+    expect(pinSession).toHaveBeenCalledWith('a', true)
+    // Told anew on the way of a refusal, it is as the host says.
+    vi.mocked(pinSession).mockImplementationOnce(async () => {
+      pushed.sessions({ sessions: [row('b', { rev: 9, name: 'later' })] })
+      throw new Error('no')
+    })
+    await expect(store.pin('b', true)).rejects.toThrow('no')
+    expect([top('b'), store.rowOf('b')?.name]).toEqual([null, 'later'])
+  })
+  it('is as the user chose last, or as the host has it where that did not take it', async () => {
+    await store.start()
+    pushed.open()
+    const answers: { on: boolean; give: (rev: number) => void; refuse: () => void }[] = []
+    vi.mocked(pinSession).mockImplementation((id, on) => new Promise((give, refuse) => {
+      answers.push({ on, give: (rev) => give(stands(id, rev, on ? rev : null)), refuse: () => refuse(new Error('no')) })
+    }))
+    const both = () => Promise.allSettled([store.pin('a', true), store.pin('a', false)])
+    // One after the other: the second is not asked for before the first is answered.
+    let asked = both()
+    await settle()
+    expect([top('a'), answers.map((each) => each.on)]).toEqual([null, [true]])
+    answers[0]!.give(10)
+    await settle()
+    expect([top('a'), answers.map((each) => each.on)]).toEqual([null, [true, false]])
+    answers[1]!.give(11)
+    await asked
+    expect(top('a')).toBeNull()
+    // Neither was taken: as before the first. What was read meanwhile stays so.
+    asked = both()
+    await settle()
+    store.seen('a', 9)
+    answers[2]!.refuse()
+    await settle()
+    answers[3]!.refuse()
+    // Of the first nothing is said: they chose anew since.
+    expect((await asked).map((each) => each.status)).toEqual(['fulfilled', 'rejected'])
+    expect([top('a'), store.rowOf('a')?.read_cursor]).toEqual([null, 9])
+    // Only the first was.
+    asked = both()
+    await settle()
+    answers[4]!.give(12)
+    await settle()
+    answers[5]!.refuse()
+    await asked
+    expect(top('a')).toBe(12)
+  })
+  it('is as the newest that was told of it says, whichever way that came', async () => {
+    await store.start()
+    pushed.open()
+    // Another window had it otherwise since, and that was told before the answer came.
+    vi.mocked(pinSession).mockImplementationOnce(async (id) => { pushed.sessions({ sessions: [row(id, { rev: 21, pinned_at: null })] }); return stands(id, 20, 7) })
+    await store.pin('a', true)
+    expect(top('a')).toBeNull()
+    // Told before it, it is as the answer says: also since when, where another window had put it there already.
+    vi.mocked(pinSession).mockImplementationOnce(async (id) => { pushed.sessions({ sessions: [row(id, { rev: 22, name: 'before' })] }); return stands(id, 23, 5) })
+    await store.pin('a', true)
+    expect(top('a')).toBe(5)
+    pushed.sessions({ sessions: [row('a', { rev: 22, pinned_at: null })] })
+    expect(top('a')).toBe(5)
+    pushed.sessions({ sessions: [row('a', { rev: 24, pinned_at: null })] })
+    expect(top('a')).toBeNull()
+  })
+  it('is not taken away by a list from before it, and does not bring back who is gone', async () => {
+    await store.start()
+    pushed.open()
+    // Out of use for long, it is in no list but for being wanted at the top. One was made before that, and comes after it.
+    const early = later<SessionList>()
+    vi.mocked(getSessions).mockReturnValueOnce(early.answer)
+    const reading = store.loadSessions()
+    vi.mocked(pinSession).mockResolvedValueOnce(stands('b', 30, 7, { archived: true }))
+    await store.pin('b', true)
+    early.give({ ...list(row('a')), cursor: 29 })
+    await reading
+    expect(top('b')).toBe(7)
+    // The same the other way round.
+    vi.mocked(getSessions).mockResolvedValueOnce({ ...list(row('a')), cursor: 31 })
+    vi.mocked(pinSession).mockImplementationOnce(async () => { await store.loadSessions(); return stands('b', 32, 8, { archived: true }) })
+    await store.pin('b', true)
+    expect(top('b')).toBe(8)
+    vi.mocked(pinSession).mockImplementationOnce(async () => { heard = '34'; pushed.sessions({ sessions: [], gone: ['b'] }); return stands('b', 33, 9) })
+    await store.pin('b', true)
+    expect(store.rows.has('b')).toBe(false)
+    // Or it went on in another session, and there is no row of it.
+    vi.mocked(pinSession).mockResolvedValueOnce({ success: true, session: null })
+    await store.pin('b', false)
+    expect(store.rows.has('b')).toBe(false)
+  })
+  it('is listed also once it was put away for being out of use, and not otherwise', async () => {
+    vi.mocked(getSessions).mockResolvedValue(list(row('a', { archived: true, pinned_at: 3 }), row('b', { archived: true }), row('c')))
+    await store.start()
+    expect(store.listed.map((each) => each.id)).toEqual(['a', 'c'])
+    expect(store.sessions.map((each) => each.id)).toEqual(['c'])
+  })
+})
 
 describe('of how many sign-ins there are', () => {
   it('is asked again as the window is come back to, and once the connection stands again: accounts are looked after elsewhere too', async () => {

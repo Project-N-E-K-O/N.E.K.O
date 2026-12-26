@@ -115,10 +115,13 @@ class OutsideSessions:
         projects: Callable[[], Awaitable[Mapping[str, str]]],
         followed: Callable[[], frozenset[str]] = frozenset,
         working: Callable[[str], Awaitable[bool]] | None = None,
+        removed: Callable[[str], Awaitable[None]] | None = None,
         talks: Talks | None = None,
         ways: Callable[[str, Any], Way | None] = way_of,
     ) -> None:
         self.records = OutsideRecords(ledger)
+        # Told of each whose text was removed from the ledger: what is kept of it elsewhere goes as well.
+        self._removed = removed
         self._ledger = ledger
         self._drivers = drivers
         self._state_dir = state_dir
@@ -194,6 +197,8 @@ class OutsideSessions:
         way, driver = self.way(kind), self._drivers.get(kind)
         if way is None or driver is None:
             raise OutsideRefused("not_installed")
+        # Which program there is, is not told while the host removes one (``none_up``).
+        await self._talks.may_begin(kind)
         found, unfit = await asyncio.to_thread(driver.finder.look)
         if found is None:
             code = getattr(unfit, "code", "") or ""
@@ -791,10 +796,29 @@ class OutsideSessions:
                     await asyncio.shield(self.records.note(outside_id, deleting_at=None))
                     raise
             await self.records.drop(outside_id)
+        await self._tell_removed(outside_id)
+
+    async def _tell_removed(self, outside_id: str) -> None:
+        if self._removed is None:
+            return
+        try:
+            await self._removed(outside_id)
+        except Exception as failure:  # noqa: BLE001 - it is gone all the same, and what is left of it is found out when it is next looked at
+            logger.warning("what was kept of a removed session could not be removed (exc_type=%s)", type(failure).__name__)
 
     async def let_go(self, runtime: str, account_id: str) -> None:
         """End what is up for an account whose directory is about to change."""
         await self._talks.let_go(runtime, account_id)
+
+    @contextlib.asynccontextmanager
+    async def none_up(self, kind: str) -> AsyncIterator[None]:
+        """Have no program of a kind up that was started to look at its sessions, for as long as it is being removed.
+
+        What is up is ended; whoever asks for something meanwhile waits.
+        """
+        async with self._sharing.setdefault(kind, asyncio.Lock()), self._talks.held_back(kind):
+            await self._talks.let_go_of_all(kind)
+            yield
 
     async def forget_unread(self) -> int:
         """Remove what was read of sessions nobody looked at for a while; returns of how many."""
@@ -803,6 +827,7 @@ class OutsideSessions:
         old = await self.records.unread_since(self._ledger._clock() - OUTSIDE_KEPT_DAYS * 86400.0)
         for outside_id in old:
             await self.records.clear(outside_id)
+            await self._tell_removed(outside_id)
         return len(old)
 
     # -- several accounts with one set of sessions ---------------------------------------

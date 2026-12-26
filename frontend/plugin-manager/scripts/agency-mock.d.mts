@@ -16,6 +16,8 @@ export interface AgencyMock {
     files: Map<string, Loose>
     pdf: string | Uint8Array
     folders: string[]
+    /** The words that were looked for. */
+    searches: string[]
     kinds?: Loose
   }
   server: Server
