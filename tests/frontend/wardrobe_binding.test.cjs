@@ -543,7 +543,7 @@ test('same-card links save edited lighting, idle and position with the current U
     assert.equal(window._modelManagerCharacterName, 'A');
     const writes=[];
     Object.assign(ctx,{
-        modelData:{vrm:'a.vrm',idle_animation:['new.vrma']}, modelName:'a.vrm',characterName:'A',
+        vrmLightingOwner:window._modelManagerLoadedOwner, modelData:{vrm:'a.vrm',idle_animation:['new.vrma']}, modelName:'a.vrm',characterName:'A',
         positionPath:'',savingModelType:'live3d',effectiveLive3dSubType:'vrm',
         document:{getElementById:id=>({'ambient-light-slider':{value:'0.45'},'main-light-slider':{value:'1.3'}})[id]},
         RequestHelper:{fetchJson:async(url,opts)=>{writes.push([url,JSON.parse(opts.body)]);return {success:true};}},
@@ -587,6 +587,44 @@ test('editor drafts survive the settings snapshot check and trigger the leave pr
         assert.equal(await ctx.confirmLeaveModelManager(),true);
     }
     assert.equal(prompts,2);
+
+    const lifecycle=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/window-lifecycle.js'),'utf8');
+    ctx.window.addEventListener=(_,fn)=>{ctx.unload=fn;};
+    ctx.notifyCardMakerFallbackOwnerClosing=()=>{};
+    ctx.isFullscreen=()=>false;
+    ctx.clearPendingParameterEditorSaveState=async()=>{};
+    vm.runInNewContext(lifecycle,ctx);
+    let blocked=0;
+    const unload=()=>ctx.unload({preventDefault(){blocked++;}});
+    vm.runInNewContext('drafts.set("face",{})',ctx);
+    unload();
+    assert.equal(blocked,1);
+    ctx.showConfirm=async()=>true;
+    assert.equal(await ctx.confirmLeaveModelManager(),true);
+    unload();
+    assert.equal(blocked,1);
+    unload();
+    assert.equal(blocked,2);
+});
+
+test('workshop checks existing editor drafts before applying and again before reload',async()=>{
+    let host, drafts=true, reloads=0;
+    const ctx={window:{NekoModelWorkshop:{mount(_,options){host=options;}},
+        hasWardrobeEditorDrafts:()=>drafts,location:{reload(){reloads++;}}},
+        document:{getElementById:()=>({})},getCharacterName:async()=>'A',
+        captureSettingsSnapshot:()=>({}),userModelSelectionGeneration:0,savingInProgress:false,
+        isModelManagerSettingsWaiting:()=>false,snapshotsEqual:()=>true,
+        notifyModelManagerCardSaved(){},sendMessageToMainPage(){}};
+    vm.runInNewContext(section('if (window.NekoModelWorkshop) {','await restorePendingParameterEditorSaveState('),ctx);
+    const context=await host.capture();
+    assert.equal(await host.current(context,'A'),false);
+    const saved={phase:'saved',character_name:'A'};
+    host.applied(saved,true);
+    assert.equal(reloads,0);
+    drafts=false;
+    assert.equal(await host.current(context,'A'),true);
+    host.applied(saved,true);
+    assert.equal(reloads,1);
 });
 
 test('wide tutorial exposes controls before filtering and restores the previous wardrobe',()=>{
@@ -623,19 +661,40 @@ test('embedded card model edits return to the same form without opening a popup'
     const calls=[];
     const ctx={frame,dialog,window:{frameElement:frame,parent:{}},Event,selected:'',target:'A',switching:false,
         ensureSafeExistingCharacterPathName:async()=>true,getProfileNameFromCharacterForm:(_form,name)=>name,
-        selectCharacter:async(name,uid)=>{calls.push([name,uid]);return true;},view(){},
-        observeTemporaryModelManager:()=>calls.push('resume')};
+        selectCharacter:async(name,uid)=>{calls.push([name,uid]);return true;},view(){}};
+    const parent=ctx.window.parent;
+    parent.document={getElementById:id=>id===frame.id?frame:null};
+    const notify=vm.runInNewContext(bridge.slice(bridge.indexOf('function notifyModelManagerCardSaved('),
+        bridge.indexOf('function markModelChangedForCardFacePrompt('))+'notifyModelManagerCardSaved',{window:parent,CustomEvent});
     vm.runInNewContext(wardrobe.slice(wardrobe.indexOf('let suspendedCards ='),wardrobe.indexOf('function openCards('))
         +wardrobe.slice(wardrobe.indexOf('let leaving = false;'),wardrobe.indexOf('function returnToAppearance()'))
         +cards.slice(cards.indexOf('async function openModelManagerForCharacterForm('),cards.indexOf('function getProfileNameFromCharacterForm(')),ctx);
     const receipt={name:'B',uid:'b'};
-    await ctx.openModelManagerForCharacterForm({_isNew:true,_autoCreated:receipt},'B');
+    const form={_isNew:true,_autoCreated:receipt,_temporaryCatgirls:new Set([receipt])};
+    await ctx.openModelManagerForCharacterForm(form,'B');
     assert.equal(dialog.open,false);
     assert.equal(ctx.selected,'B');
+    parent._modelManagerCharacterName='B';
+    parent._modelManagerLoadedOwner={name:'B',uid:'other'};
+    notify('B');
+    assert.equal(form._temporaryCatgirls.size,1);
+    parent._modelManagerLoadedOwner.uid='b';
+    notify('B');
+    assert.equal(form._temporaryCatgirls.size,0);
+    parent._modelManagerHasSaved=false;
     assert.equal(ctx.window.resumeWardrobeCards(),true);
     assert.equal(dialog.open,true);
-    assert.equal(receipt.popup,null);
-    assert.deepEqual(calls,[['B','b'],'resume']);
+    assert.equal(receipt.embedded,false);
+    assert.deepEqual(calls,[['B','b']]);
+    // A later save outside the suspended form must not settle its unsaved receipt.
+    const other={name:'B',uid:'other'};
+    form._temporaryCatgirls.add(other);
+    form._autoCreated=other;
+    await ctx.openModelManagerForCharacterForm(form,'B');
+    assert.equal(ctx.window.resumeWardrobeCards(),true);
+    parent._modelManagerLoadedOwner.uid='other';
+    notify('B');
+    assert.equal(form._temporaryCatgirls.size,1);
     ctx.selectCharacter=async()=>false;
     await ctx.openModelManagerForCharacterForm({},'C');
     assert.equal(dialog.open,true);
@@ -905,6 +964,16 @@ test('embedded morphs require the selected model path, not just a matching basen
     assert.equal(ctx.hostMatchesSelection(), false);
     ctx.currentModelInfo.url = 'https://example.test/b/model.pmx';
     assert.equal(ctx.hostMatchesSelection(), true);
+});
+
+test('rename selects the new card without moving a prior occupant’s name-only wardrobe',()=>{
+    const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/wardrobe.js'),'utf8');
+    const frame=new EventTarget();
+    const ctx={frame,target:'A',selected:'',localStorage:{getItem:()=>JSON.stringify([{name:'A',card:'A',keys:['old']}])},
+        writeGroups(){assert.fail('a rename must not transfer an unverified legacy partition');}};
+    vm.runInNewContext(src.slice(src.indexOf("frame.addEventListener('wardrobe-selection'"),src.indexOf('header.append(label, back)')),ctx);
+    frame.dispatchEvent(new CustomEvent('wardrobe-selection',{detail:{name:'B',renamedFrom:'A'}}));
+    assert.equal(ctx.selected,'B');
 });
 
 test('wardrobe storage follows UID across renames and rejects a stale write', () => {
@@ -2277,7 +2346,7 @@ function vrmReloadFixture() {
             return {猫娘:{B:target}};
         }}
     });
-    vm.runInContext(section('async function loadCharacterLighting(', '// 注意：VRM 模型列表')
+    vm.runInContext('let vrmLightingOwner = null;'+section('async function loadCharacterLighting(', '// 注意：VRM 模型列表')
         + section('async function loadVRMAnimations(', 'function updateVRMAnimationDropdown('),ctx);
     const reload = () => vm.runInContext('(async()=>{' +
         section('const restoring = isSuppressedModelManagerChangeEvent(e);', "window.dispatchEvent(new Event('wardrobe:3d-ready'))") +
@@ -2676,6 +2745,55 @@ test('a new character restore still supersedes a pending VRM motion request', as
     assert.equal(await older,false);
     assert.equal(await newer,true);
     assert.equal(select.value,'b.vrma');
+});
+
+test('ordinary VRM switch keeps the model usable without saving stale settings until recovery', async () => {
+    const fixture = vrmReloadFixture();
+    const {ctx, reload} = fixture;
+    const writes = [];
+    const read = ctx.RequestHelper.fetchJson;
+    ctx.RequestHelper.fetchJson = async (url, opts) => {
+        if (opts?.method !== 'PUT') return read(url);
+        writes.push([url, JSON.parse(opts.body)]);
+        return {success:true};
+    };
+    Object.assign(ctx, {
+        linkedTarget:null, linkedUid:null, modelName:'b.vrm', characterName:'B',
+        positionPath:'', savingModelType:'live3d', effectiveLive3dSubType:'vrm',
+        captureSettingsSnapshot:()=>({live3d:'b.vrm'}), captureVrmLightingSnapshot:()=>({}),
+        isCurrentPreview:()=>true, createModelSaveResult:status=>status
+    });
+    ctx.document.getElementById = id => ({
+        'ambient-light-slider':{value:fixture.light?.ambient ?? 0.99},
+        'main-light-slider':{value:fixture.light?.main ?? 0.99}
+    })[id];
+    const save = section('// An unavailable catalog is not', 'if (error?.writeUnconfirmed)').split('} catch (error) {')[0];
+    const submit = () => {
+        ctx.modelData = {vrm:'b.vrm',idle_animation:['a.vrma'],vrm_animation:'a.vrma'};
+        return vm.runInContext('(async()=>{'+save+'})()',ctx);
+    };
+    assert.equal(await reload(),true);
+    assert.equal(await submit(),'partial');
+    assert.deepEqual(writes,[['/api/characters/catgirl/l2d/B',{vrm:'b.vrm'}]]);
+    fixture.failed = false;
+    fixture.ready = false;
+    assert.equal(await reload(),true);
+    assert.equal(await submit(),'partial');
+    assert.equal(writes.length,2);
+    fixture.ready = true;
+    ctx.loadIdleAnimationOptions = async()=>false;
+    assert.equal(await reload(),true);
+    assert.equal(await submit(),'ok');
+    assert.equal(writes[3][0],'/api/characters/catgirl/B/lighting');
+    assert.equal(writes[3][1].expected_character_uid,'uid-b');
+    assert.equal(writes[3][1].lighting.ambient,0.4);
+    assert.equal(writes[3][1].lighting.main,2);
+
+    // Losing settings on a later reload must invalidate a previously successful read too.
+    fixture.failed = true;
+    assert.equal(await reload(),true);
+    assert.equal(await submit(),'partial');
+    assert.equal(writes.length,5);
 });
 
 test('VRM reload requires target settings, replaces the prior motion and preserves same-card edits', async () => {

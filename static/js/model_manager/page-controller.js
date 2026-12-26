@@ -1859,6 +1859,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     let wardrobeInitialLayout = null;
     let linkedTarget = null;
     let linkedUid = null;
+    let vrmLightingOwner = null;
     // A confirmed binding, a completed local transfer and a restored preview
     // are separate milestones. Retry only the stages that have not succeeded.
     let linkedSaveReceipt = null;
@@ -2148,6 +2149,16 @@ document.addEventListener('DOMContentLoaded', async () => {
             const main = document.getElementById('main-light-slider');
             const saveLighting = savingModelType === 'live3d' && effectiveLive3dSubType === 'vrm' && Boolean(ambient && main);
             const saveMmdSettings = savingModelType === 'live3d' && effectiveLive3dSubType === 'mmd';
+            const lightingOwner = saveLighting ? vrmLightingOwner : null;
+            const lightingReady = lightingOwner?.name === characterName
+                && (!linking || lightingOwner.uid === linkedUid);
+            if (saveLighting && !lightingReady) {
+                // Both selectors can also still show the previous card after a failed settings read.
+                delete modelData.idle_animation;
+                delete modelData.vrm_animation;
+            } else if (saveLighting && !linking && lightingOwner.uid) {
+                modelData.expected_character_uid = lightingOwner.uid;
+            }
             if (saveMmdSettings && !linking) {
                 const uid = getMmdSettingsUid(characterName);
                 if (uid) modelData.expected_character_uid = uid;
@@ -2201,13 +2212,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // 4. 如果是 VRM/Live3D 模式且当前子类型为 VRM，单独保存光照设置
             // PUT 返回时预览可能已切换，不能让旧请求保存新预览的设置。
-            if (saveLighting && !settingsSkipped) {
+            if (saveLighting && !settingsSkipped && lightingReady && lightingOwner === vrmLightingOwner) {
                 const fillSlider = document.getElementById('fill-light-slider');
                 const rimSlider = document.getElementById('rim-light-slider');
                 const topSlider = document.getElementById('top-light-slider');
                 const bottomSlider = document.getElementById('bottom-light-slider');
                 const lightingData = {
-                    ...(linking ? {expected_character_uid:linkedUid || null} : {}),
+                    expected_character_uid: lightingOwner.uid,
                     lighting: {
                         ambient: parseFloat(ambient.value),
                         main: parseFloat(main.value),
@@ -4250,7 +4261,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const animationsReady = await loadVRMAnimations(false, restoring ? settings : null, isCurrentSelection);
                 if (!isCurrentSelection()) return;
                 if (restoring && linkedTarget && !animationsReady) return false;
-                if (restoring && (!settings || !animationsReady)) {
+                if (restoring && !settings) {
+                    showModelManagerToast(t('modelManager.loadLightingConfigFailed', '加载打光配置失败'), 4000, 'warning');
+                } else if (restoring && !animationsReady) {
                     showModelManagerToast(t('modelManager.loadAnimationListFailed', '加载动作列表失败'), 4000, 'warning');
                 }
 
@@ -5999,7 +6012,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 加载角色的打光配置并应用
     // 【保留但简化】只加载角色的”直接打光配置”，去掉了预设逻辑
     async function loadCharacterLighting(options = {}) {
-        const isSuperseded = options.isSuperseded || options.isMmdSuperseded || (() => false);
+        // A usable model preview does not mean its character's controls have loaded.
+        const vrmLoad = options.isMmdSuperseded ? null : {};
+        if (vrmLoad) vrmLightingOwner = vrmLoad;
+        const stale = options.isSuperseded || options.isMmdSuperseded || (() => false);
+        const isSuperseded = () => stale() || (vrmLoad && vrmLightingOwner !== vrmLoad);
         try {
             const characterName = await getCharacterName();
             if (!characterName) return;
@@ -6022,12 +6039,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                 });
                 if (isSuperseded() || (!restored && linkedTarget)) return false;
                 if (!restored) showModelManagerToast(t('modelManager.loadLightingConfigFailed', '加载打光配置失败'), 4000, 'warning');
-            } else if (options.restore) {
+            } else if (vrmLoad) {
                 // Missing or partial settings must not inherit the prior character's sliders.
                 const lighting = { outlineWidthScale: 1, ...window.VRM_DEFAULT_LIGHTING, ...charData.lighting };
                 if (applyLightingValues(lighting, { requireReady: true }) === false) return false;
-            } else if (charData.lighting) {
-                applyLightingValues(charData.lighting);
+                vrmLoad.name = characterName;
+                vrmLoad.uid = charData._reserved?.character_uid || charData.character_uid || null;
             }
 
             if (!restoringMmd) {
@@ -7547,6 +7564,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 用户确认离开，重置未保存状态，避免被 beforeunload 拦截
             window.hasUnsavedChanges = false;
             await clearPendingParameterEditorSaveState();
+            window._modelManagerDraftExitConfirmed = Boolean(window.hasWardrobeEditorDrafts?.());
         }
         return true;
     }
@@ -10034,7 +10052,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             current: async (context, name) => {
                 const character = await getCharacterName();
                 return context && character === name && context.character === name
-                    && !savingInProgress && !window.hasUnsavedChanges
+                    && !savingInProgress && !window.hasUnsavedChanges && !window.hasWardrobeEditorDrafts?.()
                     && !window._modelManagerParameterEditedSinceSave && !isModelManagerSettingsWaiting()
                     && context.selection === userModelSelectionGeneration
                     && snapshotsEqual(context.settings, captureSettingsSnapshot());
@@ -10045,7 +10063,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // Use the established role-filtered notification, then the page's
                 // original startup loader. No form fields or second save are sent.
                 sendMessageToMainPage('reload_model', { lanlan_name: data.character_name });
-                if (clean) {
+                if (clean && !window.hasWardrobeEditorDrafts?.()) {
                     // The workshop saved a new type without using the local type
                     // selector. Align only its clean reload with that committed type;
                     // restoring the old mode can preload another model and race the

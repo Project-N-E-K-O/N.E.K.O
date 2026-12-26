@@ -1827,6 +1827,7 @@ for (const kind of ['vrm', 'mmd']) {
                 savePositionBtn: { addEventListener(_, fn) { save = fn; } },
                 currentModelType: 'live3d', currentLive3dSubType: kind, live2dModelLoadGeneration: 0,
                 currentModelInfo: { path: model, type: kind },
+                vrmLightingOwner: { name: 'original', uid: null },
                 vrmModelSelect: { value: model, options: [] }, vrmAnimationSelect: null, mmdAnimationSelect: null,
                 getSelectedIdleAnimations: () => [], localStorage: { getItem: () => null },
                 getMmdSettingsUid: () => null,

@@ -98,6 +98,7 @@ window.createLiveEditors = function (panel, tr, framePreview) {
         }
     }
     function changed(s) {
+        window._modelManagerDraftExitConfirmed = false;
         drafts.set(s.key, s.draft);
         save.disabled = false;
         note(tr('unsaved'));

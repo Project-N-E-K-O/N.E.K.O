@@ -1499,25 +1499,8 @@
         let selected = '';
         frame.addEventListener('wardrobe-selection', event => {
             const { name, renamedFrom } = event.detail;
-            if (renamedFrom && renamedFrom !== name) {
-                for (const mode of ['live2d', 'live3d', 'pngtuber']) {
-                    const prefix = 'neko.wardrobe.' + mode + '.v1:';
-                    try {
-                        const raw = localStorage.getItem(prefix + renamedFrom);
-                        if (!raw) continue;
-                        const entries = JSON.parse(raw);
-                        for (const group of entries) {
-                            if (group.card !== renamedFrom) continue;
-                            group.card = name;
-                            if (group.name === renamedFrom) group.name = name;
-                        }
-                        writeGroups({
-                            key: prefix + name, raw: null,
-                            migration: {key: prefix + renamedFrom, raw}
-                        }, entries);
-                    } catch (error) { console.warn('Cannot migrate wardrobe', error); }
-                }
-            }
+            // UID partitions already follow renames. A legacy name-only key
+            // can belong to an earlier occupant, so never move it on rename.
             if (!renamedFrom || (selected || target) === renamedFrom) selected = name;
         });
         header.append(label, back);

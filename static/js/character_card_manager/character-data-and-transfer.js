@@ -826,14 +826,20 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
     if (frame?.id === 'wardrobe-card-frame' && frame.openWardrobeModel) {
         const opened = await frame.openWardrobeModel(catgirlName, receipt?.uid);
         if (opened && receipt) {
-            // The embedded manager remains open after we return to the form.
-            // Keep the receipt only if the preview hasn't been saved or switched.
-            receipt.popup = window.parent;
-            const resume = () => {
-                observeTemporaryModelManager(form, receipt, window.parent);
-                receipt.popup = null;
+            // Settle this receipt at save time. Selecting another preview resets
+            // the manager's current save flag before the form may resume.
+            receipt.embedded = true;
+            const saved = ({detail}) => {
+                if (detail?.source !== window.parent || detail.name !== receipt.name ||
+                    (detail.uid && detail.uid !== receipt.uid)) return;
+                form._temporaryCatgirls.delete(receipt);
             };
-            frame.addEventListener('wardrobe-resume', resume, {once:true});
+            frame.addEventListener('neko:model-manager-card-saved', saved);
+            frame.addEventListener('wardrobe-resume', () => {
+                frame.removeEventListener('neko:model-manager-card-saved', saved);
+                receipt.embedded = false;
+                if (receipt.rollbackWhenClosed) void rollbackAutoCreatedCatgirl(form, { only: receipt });
+            }, {once:true});
         }
         return;
     }

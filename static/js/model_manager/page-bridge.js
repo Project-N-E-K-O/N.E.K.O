@@ -389,6 +389,11 @@ Object.assign(window, {
 function notifyModelManagerCardSaved(name) {
     if (!name || name !== window._modelManagerCharacterName) return;
     try {
+        const frame = window.document?.getElementById('wardrobe-card-frame');
+        const owner = window._modelManagerLoadedOwner;
+        frame?.dispatchEvent(new CustomEvent('neko:model-manager-card-saved', {
+            detail: { source: window, name, uid: owner?.name === name ? owner.uid : null }
+        }));
         const opener = window.opener;
         if (!opener || opener.closed || opener.location.origin !== window.location.origin) return;
         opener.dispatchEvent(new CustomEvent('neko:model-manager-card-saved', { detail: { source: window, name } }));

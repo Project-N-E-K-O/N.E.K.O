@@ -9,6 +9,15 @@ window.addEventListener('beforeunload', (e) => {
         return message;
     }
 
+    // Native refresh/close can bypass the in-page leave dialog.
+    const confirmed = window._modelManagerDraftExitConfirmed;
+    window._modelManagerDraftExitConfirmed = false;
+    if (!confirmed && window.hasWardrobeEditorDrafts?.()) {
+        e.preventDefault();
+        e.returnValue = true;
+        return;
+    }
+
     // 尝试退出全屏
     if (isFullscreen()) {
         try {

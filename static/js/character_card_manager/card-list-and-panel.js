@@ -1346,7 +1346,7 @@ async function rollbackAutoCreatedCatgirl(form, { only, except } = {}) {
                 || receipt.saveUnconfirmed || receipt.targetUnavailable) continue;
         if (receipt.popup) observeTemporaryModelManager(form, receipt, receipt.popup);
         if (!pending.has(receipt)) continue;
-        if (receipt.popup) {
+        if (receipt.popup || receipt.embedded) {
             receipt.rollbackWhenClosed = true;
             continue;
         }
