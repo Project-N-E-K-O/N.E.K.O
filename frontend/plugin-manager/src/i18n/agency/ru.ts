@@ -61,6 +61,7 @@ const messages: AgencyMessages = {
   },
   turn: {
     unheard: 'Ещё не услышано',
+    unsaid: 'Не услышано',
     you: 'Вы',
     her: 'Передано от {name}',
     familiar: 'От {name}',
@@ -134,6 +135,11 @@ const messages: AgencyMessages = {
   },
   tail: { new: 'новый', gone: 'удалён', moreFiles: 'ещё {count} файл | ещё {count} файла | ещё {count} файлов' },
   trouble: {
+    unsaid: {
+      plain: 'Не услышана **{count} фраза** | Не услышаны **{count} фразы** | Не услышано **{count} фраз**',
+      left: 'Не услышана **{count} фраза**; «{act}» её не передаст | Не услышаны **{count} фразы**; «{act}» их не передаст | Не услышано **{count} фраз**; «{act}» их не передаст',
+      told: 'Не услышана **{count} фраза**; «{act}» передаст и её | Не услышаны **{count} фразы**; «{act}» передаст и их | Не услышано **{count} фраз**; «{act}» передаст и их',
+    },
     failed: 'Довести это до конца не удалось',
     blocked: 'Дело застряло',
     stopped: 'Здесь вы его остановили',
@@ -270,6 +276,7 @@ const messages: AgencyMessages = {
     ofTask: 'на дело',
     aloud: { context: 'Память занята на {share}', speed: 'Пишет {rate} в секунду', allowance: 'На это дело ушло {share}', unknown: '{what}: этот вид не сообщает' },
     context: {
+      short: 'память {share}',
       title: 'Сколько он ещё запомнит',
       used: 'занято',
       messages: 'Разговор',

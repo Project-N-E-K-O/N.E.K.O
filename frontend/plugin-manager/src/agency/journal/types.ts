@@ -169,6 +169,8 @@ export interface BriefEntry extends EntryBase {
   given?: boolean
   /** The user said it, and the familiar does not have it yet: it can be taken back. */
   unheard?: boolean
+  /** The user said it, and what it was said to is over or stuck without its familiar having it. Gone on with, it is told it, and this is taken away. */
+  unsaid?: boolean
   /** The user took it back. It is only told to a page that has it: nothing of it is shown. */
   gone?: boolean
   text: string
@@ -240,6 +242,8 @@ export interface AskEntry extends EntryBase {
   /** The choice that was made (`once`, `deny`, ...), and the words of the answer. */
   choice?: string
   answer?: string
+  /** Its familiar does not have the answer, and what asked is over or stuck; as with what the user said (`BriefEntry`). */
+  unsaid?: boolean
 }
 export interface Artifact { id: string; name: string; mime: string; bytes: number }
 export interface ReportEntry extends EntryBase {

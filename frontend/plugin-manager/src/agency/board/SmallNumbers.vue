@@ -3,7 +3,7 @@
   <div v-if="meter && (meter.context || meter.speed || meter.allowance)" class="numbers" data-testid="small-numbers">
     <el-popover v-model:visible="shown.context.value" trigger="click" placement="top" :width="344" popper-class="agency-pop" :persistent="false" :popper-options="KEEP_IN">
       <template #reference>
-        <button type="button" class="number" :aria-label="aloud.context" data-testid="number-context"><i class="nk-ring" :style="{ '--p': contextShare * 100 }" :data-tone="nearly ? 'high' : undefined" /><span class="nk-num">{{ meter.context ? shareWords(contextShare, locale) : t('board.unknown') }}</span></button>
+        <button type="button" class="number" :aria-label="aloud.context" data-testid="number-context"><i class="nk-ring" :style="{ '--p': contextShare * 100 }" :data-tone="nearly ? 'high' : undefined" /><span class="nk-num"><template v-if="meter.context"><template v-for="(piece, at) in piecesOf(t('board.context.short', { share: strong(shareWords(contextShare, locale)) }))" :key="at"><template v-if="piece.strong">{{ piece.text }}</template><small v-else class="number__beside number__what">{{ piece.text }}</small></template></template><template v-else>{{ t('board.unknown') }}</template></span></button>
       </template>
       <ContextCard :session="session" :context="meter.context" @usage="emit('usage')" />
     </el-popover>
@@ -88,5 +88,7 @@ const aloud = computed(() => {
 .number:hover, .number[aria-expanded="true"] { background: var(--nk-primary-soft); }
 .number .nk-num { font-size: 13px; font-weight: 500; line-height: 1; white-space: nowrap; }
 .number .number__beside { margin-inline-start: 0; white-space: pre; }
+/* The first to go where the line is short: the ring and the card say it as well. */
+@container (max-width: 600px) { .number .number__what { display: none; } }
 .number small { margin-inline-start: 4px; font: var(--nk-type-hint); font-size: var(--nk-fs-xs); letter-spacing: calc(var(--nk-ls) * .06em); }
 </style>

@@ -12,11 +12,13 @@ type NekoIconsGlobal = {
 // 登记表里的全部名字（按字母序）。写了这里没有的名字，类型检查会报；
 // 这份和登记表对不上（登记表加了、删了名字），NekoIcon.test.tsx 会报。
 export const NEKO_ICON_NAMES = [
+  'archive',
   'arrow-down', 'arrow-left', 'arrow-right', 'arrow-up', 'bell', 'bolt', 'book', 'box', 'calendar', 'camera',
   'cart', 'cat', 'cat-sleep', 'chart', 'chat', 'check', 'check-circle', 'chev-down', 'chev-left', 'chev-right',
   'chev-up', 'chevs-left', 'chevs-right', 'choices', 'clock', 'cloud', 'cloud-alert', 'cloud-off', 'coin', 'copy',
   'cup', 'cursor', 'danmaku', 'diff', 'dock-corner', 'download', 'draw-arrow', 'drive', 'droplet', 'edit', 'eraser',
-  'exclaim', 'expand', 'export', 'external', 'eye', 'eye-off', 'file', 'filter', 'flag', 'flask', 'folder',
+  'exclaim', 'expand', 'export', 'external', 'eye', 'eye-off', 'file',
+  'file-code', 'file-doc', 'file-pdf', 'file-sheet', 'file-slides', 'file-text', 'filter', 'flag', 'flask', 'folder',
   'folder-plus', 'fullscreen', 'gear', 'gift', 'globe', 'grid', 'grip', 'hammer', 'heart', 'help',
   'highlighter', 'home', 'hoop', 'id-card', 'image', 'image-add', 'import', 'info', 'key', 'keycap',
   'link', 'list', 'lock', 'logs', 'lollipop', 'media-next', 'media-pause', 'media-play', 'media-prev', 'media-stop',

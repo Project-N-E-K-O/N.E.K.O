@@ -32,7 +32,7 @@ test('of the three cards over the small numbers one is open at a time, and Escap
 test('a kind that says only how much it remembers has that number, and what it does not say is not put as nothing', async ({ page }) => {
   mock.state.sessions.find(({ id }) => id === 's-xiaodi')!.runtime = 'codex'
   await open(page, session)
-  await expect(page.getByTestId('number-context')).toHaveText('34%')
+  await expect(page.getByTestId('number-context')).toHaveText('记了 34%')
   await expect(page.getByTestId('number-speed')).toHaveText('—')
   await expect(page.getByTestId('number-allowance')).toHaveText('—')
   await page.getByTestId('number-context').click()

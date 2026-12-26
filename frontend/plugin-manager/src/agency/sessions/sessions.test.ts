@@ -3,7 +3,8 @@ import fixture from '../fixtures/sessions.json'
 import type { SessionRow } from '../journal/types'
 import { kindOf, registerKinds, tagClass } from '../kinds'
 import { groupSessions, SHOWN_PRESSING } from './groups'
-import { accountStop, poseOf, statusOf } from './status'
+import { accountStop, poseOf, standingOf, statusOf } from './status'
+import { markOf } from '../marks'
 
 const rows = fixture.sessions as unknown as SessionRow[]
 const row = (id: string, more: Partial<SessionRow> = {}): SessionRow => ({ ...rows[5]!, id, name: id, last_active_at: 0, ...more })
@@ -25,6 +26,18 @@ describe('what a line shows', () => {
     // (As the host has them: `ACCOUNT_REFUSALS` in nekopower/host/runtimes.py.)
     expect(['account_needs_login', 'account_or_network', 'account_gone', 'account_quota', 'gone'].map((code) => accountStop(code, null))).toEqual(['login', 'either', 'gone', 'quota', null])
     expect(statusOf(row('a', { commission, state: 'waiting_user' }))).toBe('waiting')
+  })
+  it('says above its conversation what did not get done, also once the user has seen it, until something else is in hand', () => {
+    const ended = (status: string, more: Partial<SessionRow> = {}) => standingOf(row('a', { commission: { ...rows[0]!.commission!, status }, ...more }))
+    expect(['done', 'cancelled', 'failed', 'blocked'].map((status) => ended(status))).toEqual(['idle', 'idle', 'failed', 'stuck'])
+    // It did what it was asked, and left what it changed to be decided on: that is no trouble.
+    expect(ended('blocked', { tree: 'held' })).toBe('idle')
+    // As the host has nearly all of them that are over: nothing has them open.
+    expect(['done', 'failed', 'blocked', 'resting'].map((status) => ended(status, { state: 'asleep' }))).toEqual(['asleep', 'failed', 'stuck', 'asleep'])
+    expect(ended('failed', { state: 'working' })).toBe('working')
+    expect(ended('failed', { subagents_running: 1 })).toBe('helpers')
+    const commission = { ...rows[0]!.commission!, status: 'blocked', stuck_on_runtime: { wanted: 'dsh', reason: 'gone' } }
+    expect([standingOf(row('a', { commission })), standingOf(row('a', { commission, state: 'waiting_user' }))]).toEqual(['stuck', 'waiting'])
   })
   it('draws one whose changes wait to be merged as such, but not over a question', () => {
     expect(poseOf(row('a', { unlanded: true }))).toBe('unlanded')
@@ -89,6 +102,13 @@ describe('kinds', () => {
     registerKinds(['two', 'three', 'four', 'five', 'six'].map((name, at) => ({ name, full: name, short: name, tag: `K${at}` })))
     expect(tagClass('five')).toEqual(['nk-ktag--5'])
     expect(tagClass('six')).toEqual(['nk-ktag--1', 'nk-ktag--hollow'])
+  })
+  it('has the marks of their makers for the kinds there are, and none of its own for the house or one it does not know', () => {
+    for (const kind of ['dsh', 'codex', 'claude-code', 'opencode', 'kimi-code', 'qwen-code', 'codebuddy', 'qoder', 'zcode', 'antigravity']) {
+      expect(markOf(kind)).toMatch(new RegExp(`/${kind}[^/]*\\.(svg|png)`))
+    }
+    expect(['builtin', 'gemini-cli'].map(markOf)).toEqual(['', ''])
+    expect(markOf('qoder-cn')).toBe(markOf('qoder'))
   })
   it('marks one it does not know by its first letters', () => {
     expect(kindOf('zcode')).toMatchObject({ full: 'Zcode', short: 'Zcode', tag: 'ZC' })

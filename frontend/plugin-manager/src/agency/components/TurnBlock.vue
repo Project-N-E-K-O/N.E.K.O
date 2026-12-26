@@ -7,12 +7,14 @@
         <BriefBubble v-else-if="entry.type === 'brief'" :data-entry="entry.id" :from="fromWords(entry)" :time="momentWords(entry.at, now, locale)" :text="entry.text">
           <WaitLine v-if="queued" :word="t('notice.queued')" :back="entry.from === 'user' && (entry.given === true || entry.unheard === true)" :busy="taking" data-testid="brief-queued" @back="emit('back', entry)" />
           <WaitLine v-else-if="isUnheard(entry)" :word="t('turn.unheard')" back :busy="taking" data-testid="brief-unheard" @back="emit('back', entry)" />
+          <WaitLine v-else-if="entry.unsaid" v-bind="unsaidOf(entry)" data-testid="brief-unsaid" @back="emit('again-said', [entry.text])" />
         </BriefBubble>
       </template>
     </template>
     <template v-else>
       <BriefBubble v-for="brief in view.briefs" :key="brief.id" :data-entry="brief.id" :from="fromWords(brief)" :time="momentWords(brief.at, now, locale)" :text="brief.text" :fresh="fresh">
         <WaitLine v-if="isUnheard(brief)" :word="t('turn.unheard')" back :busy="taking" data-testid="brief-unheard" @back="emit('back', brief)" />
+        <WaitLine v-else-if="brief.unsaid" v-bind="unsaidOf(brief)" data-testid="brief-unsaid" @back="emit('again-said', [brief.text])" />
       </BriefBubble>
       <SpeakerLine class="turn__who" :row="row" :at="view.at" :live="view.end === null && lastWho < 0" />
       <div class="turn__body">
@@ -22,6 +24,7 @@
               <ReplyBlock v-else-if="piece.kind === 'reply'" :data-entry="[piece.id, ...(piece.also ?? [])].join(' ')" :text="piece.text" :draft="piece.draft" />
               <BriefBubble v-else-if="piece.kind === 'brief'" class="turn__aside" :data-entry="piece.id" :from="fromWords(piece.entry)" :time="momentWords(piece.entry.at, now, locale)" :text="piece.entry.text">
                 <WaitLine v-if="isUnheard(piece.entry)" :word="t('turn.unheard')" back :busy="taking" data-testid="brief-unheard" @back="emit('back', piece.entry)" />
+                <WaitLine v-else-if="piece.entry.unsaid" v-bind="unsaidOf(piece.entry)" data-testid="brief-unsaid" @back="emit('again-said', [piece.entry.text])" />
               </BriefBubble>
               <SpeakerLine v-else-if="piece.kind === 'who'" class="turn__again" :row="row" :at="piece.at" :live="view.end === null && index === lastWho" />
               <LineNote v-else :entry="piece.entry" :under="view.pieces[index - 1]?.kind === 'process'" />
@@ -30,7 +33,7 @@
           <p v-else-if="writing" class="turn__writing"><i class="nk-star" /><span>{{ t('turn.writing') }}</span></p>
           <p v-else-if="view.retrying" class="turn__writing turn__retrying" role="status" data-testid="turn-retrying"><i class="nk-star" /><span>{{ t('turn.retrying', { kind: kindOf(row.runtime).full ?? t('kind.house') }) }}</span></p>
           <!-- What came of it: once it is over, or stopped at something. While it goes on the steps say it. -->
-          <TurnTail v-if="view.end !== null" :view="view" :row="row" :latest="latest" />
+          <TurnTail v-if="view.end !== null" :view="view" :row="row" :latest="latest" @again-said="emit('again-said', $event)" />
         </template>
         <template v-else>
           <ProcessGroup v-if="view.outline?.steps" :block="null" :counted="countedOfOutline(view.outline)" :end="view.end" />
@@ -61,6 +64,7 @@ import { stillOf } from '../journal/still'
 import { countedOfOutline } from '../journal/turns'
 import type { BriefEntry, SessionRow } from '../journal/types'
 import { kindOf } from '../kinds'
+import { useAgencyStore } from '../store'
 import { useNow } from '../useNow'
 import { useWords } from '../words'
 
@@ -69,7 +73,7 @@ import { useWords } from '../words'
  * `queued`: what is said here waits for its turn. `taking`: it is being taken back. `since`: it is at work, from then on, and listened to.
  */
 const props = defineProps<{ hold: TurnHold; row: SessionRow; latest: boolean; fresh: boolean; queued?: boolean; taking?: boolean; since?: number | null }>()
-const emit = defineEmits<{ again: []; back: [entry: BriefEntry] }>()
+const emit = defineEmits<{ again: []; back: [entry: BriefEntry]; 'again-said': [texts: string[]] }>()
 const { t } = useWords()
 const { locale } = useI18n()
 const now = useNow()
@@ -91,6 +95,17 @@ const still = computed(() => (props.latest && typeof props.since === 'number' &&
 /** It is at work on what this was said to, and does not have it yet. (Of one that is over or stuck, nobody is about to hear it.) */
 const AT_IT = new Set(['queued', 'working', 'waiting_user', 'resting'])
 const isUnheard = (brief: BriefEntry) => brief.unheard === true && props.row.commission?.id === brief.commission && AT_IT.has(props.row.commission.status)
+const store = useAgencyStore()
+/**
+ * It was said to something that ended without its familiar having it. Where that got done, nobody will tell it any more. Of a turn that
+ * did not get done, the card at its end says how many there were and has the way back for all of them.
+ */
+function unsaidOf(brief: BriefEntry) {
+  const { commission } = props.row
+  const done = between.value ? commission?.id === brief.commission && commission.status === 'done' : view.value.end === 'done' || view.value.end === 'closed'
+  const back = !props.row.archived && (between.value || done) && !store.isSaidSince(props.hold.id, brief.text)
+  return { word: t('turn.unsaid'), tone: done ? 'said' as const : 'warn' as const, back, busy: store.isDrafted(props.row.id, [brief.text]) }
+}
 function fromWords(brief: BriefEntry): string {
   if (brief.from === 'user') return t('turn.you')
   if (brief.from === 'character') return t('turn.her', { name: props.row.lanlan_name ?? '' })

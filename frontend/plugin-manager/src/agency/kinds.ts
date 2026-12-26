@@ -4,8 +4,8 @@
  * (docs/design/nekopower-agency/04-agency-ui.md, 3.4), and `registerKinds` takes them.
  *
  * Three names: the full one for a title, written as its maker writes it; the short one after a
- * familiar's name (the full one unless that is longer than twelve characters); two capital letters
- * on the tag, no two alike.
+ * familiar's name (the full one unless that is longer than twelve characters); two capital letters, no
+ * two alike, on the tag of one whose maker's mark we do not have (`marks.ts`).
  */
 import { shallowReactive } from 'vue'
 
@@ -45,4 +45,3 @@ export function tagClass(name: string): string[] {
   const place = at < 0 ? tagged.length : at
   return [`nk-ktag--${(place % CATEGORIES) + 1}`, ...(Math.floor(place / CATEGORIES) % 2 ? ['nk-ktag--hollow'] : [])]
 }
-export const kindColor = (name: string) => `var(--nk-cat-${Number(tagClass(name)[0]!.slice(-1))})`

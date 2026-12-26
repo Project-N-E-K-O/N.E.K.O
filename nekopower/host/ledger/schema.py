@@ -1929,6 +1929,8 @@ class Tree:
         """Return the delivery target and PR link shown on worktree and familiar cards."""
         return {
             **({"pr_target": target} if (target := self.pr_target()) else {}),
+            # Its task agent asked for that, and no one else: the user may have it merged instead (``TreeWork.land_tree``).
+            **({"pr_asked": True} if self.by_pr and self.pr_asked and not self.pr_url else {}),
             **({"pr_auto_repair": bool(self.pr_auto_repair)} if self.pr_repository and self.pr_url else {}),
             **({"pr_url": self.pr_url} if self.state in (
                 TREE_WAITING_FOR_PR, "active", "landing", "resolving", "held", "unlanded",

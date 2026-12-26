@@ -3104,11 +3104,12 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
    使魔的头像：一块圆底上一只小猫（static/assets/familiars/hud/ 那套预先合成的小图），右下角可以挂种类的牌子，左上角可以有一个记号。
      <span class="nk-fam nk-fam--sm">
        <span class="nk-fam__plate"><img src="…/general-idle.webp" alt=""></span>
-       <span class="nk-ktag nk-ktag--2">DS</span>                         种类的牌子：两个大写字母，由种类目录登记；内置的不挂
+       <span class="nk-ktag nk-ktag--mark"><img src="…" alt=""></span>    种类的牌子：那一家自己的标志；内置的不挂
+       <span class="nk-ktag nk-ktag--2">DS</span>                         没有标志可用的：两个大写字母，由种类目录登记
        <span class="nk-fam__mark"><svg class="nk-icon nk-icon--bold">…</svg></span>   等你回话；出了错加 nk-fam__mark--bad
      </span>
    牌子的颜色按登记顺序轮分类色 nk-ktag--1 … --5；第六到第十种是同样五个颜色的镂空牌（再加 nk-ktag--hollow）。
-   认一种靠那两个字母，颜色和实心镂空只是帮着分。不用各家自己的颜色和标志。
+   没有标志的那些，认一种靠那两个字母，颜色和实心镂空只是帮着分。
 
    代码块 .nk-code：等宽、不折行、放不下横着滚；里面的高亮认 highlight.js 的类名，颜色是 --nk-code-*。
    改动块 .nk-diff：一行一个 .nk-diff__line（行号、加减号、内容），加 --add、--del。 */
@@ -3188,6 +3189,11 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 }
 .nk-fam > .nk-ktag { position: absolute; right: -7px; bottom: -3px; }
 .nk-fam--sm > .nk-ktag { bottom: -4px; min-width: 18px; height: 12px; font-size: 8.5px; }
+/* 有标志的那些：各家自己的标志放在白底上，不改色、不变形。星辉里也是白底，自带深浅两套的标志用浅底的那一套 */
+.nk-ktag--mark, .nk-fam > .nk-ktag--mark { min-width: 0; width: var(--nk-ktag-size, 20px); height: var(--nk-ktag-size, 20px); padding: 0; border-radius: 30%; background: #fff; color-scheme: light; }
+.nk-ktag--mark > img { display: block; width: var(--nk-ktag-mark, 16px); height: var(--nk-ktag-mark, 16px); object-fit: contain; user-select: none; -webkit-user-drag: none; }
+.nk-fam > .nk-ktag--mark { right: -5px; bottom: -4px; }
+.nk-fam--sm > .nk-ktag--mark { --nk-ktag-size: 16px; --nk-ktag-mark: 13px; }
 /* 晴空玻璃上：牌子外面那一圈是玻璃的颜色，看着像从头像上剪开的 */
 .nk-glass--sky .nk-ktag { --nk-ktag-rim: var(--nk-sky-a); }
 

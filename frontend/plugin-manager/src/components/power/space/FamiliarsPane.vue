@@ -111,8 +111,8 @@
       </dl>
 
       <!-- It works in a git worktree of its own, or left what it changed there for the user. -->
-      <TreeActions v-if="selected.tree" :key="selected.tree.id" :tree="selected.tree" :title="selected.commission?.title" @changed="treeChanged" />
-      <p v-if="treeSaid.said && selected.tree?.id !== treeSaid.tree" class="tree-said" role="status" data-testid="tree-said">
+      <TreeActions v-if="treeShown" :key="treeShown.id" :tree="treeShown" :title="selected.commission?.title" @changed="treeChanged" @delivering="onDelivering" />
+      <p v-if="treeSaid.said && treeShown?.id !== treeSaid.tree" class="tree-said" role="status" data-testid="tree-said">
         {{ treeSaid.said }}<a v-if="treeSaid.prUrl && treeSaid.prUrl !== pullRequest?.url" :href="treeSaid.prUrl" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="tree-said-pr-link">{{ treeSaid.prUrl }}</a>
       </p>
       <FamiliarPullRequest
@@ -297,7 +297,7 @@ import {
   askEphemeralCommission, changeDuty, consoleErrorCode, dismissFamiliar, getFamiliarPullRequest, getProjectBoard, getRoleModels, getRuntimes, getTemplates,
   mergeFamiliar, redirectCommission, renameFamiliar, setFamiliarModel, stopCommission, tellCommission, writeCard,
 } from '@/api/console'
-import type { Board, BoardCard, FamiliarTemplate, RoleModelSlot, RuntimeListing, WorktreePullRequest } from '@/api/console'
+import type { Board, BoardCard, BoardTree, FamiliarTemplate, RoleModelSlot, RuntimeListing, WorktreePullRequest } from '@/api/console'
 import AskBox from '../AskBox.vue'
 import { answeringAs, describeAnswerError, rememberAsks, saysSomething } from '../ask'
 import type { GivenAnswer } from '../ask'
@@ -844,6 +844,17 @@ async function saveCard() {
   }
 }
 
+// The one its card asks about or has something under way with: at work on it, the host has it stand otherwise meanwhile, and the
+// board shows another or none. It is shown as it was until that is over, with what comes of it.
+const treeHeld = ref<BoardTree | null>(null)
+const treeShown = computed(() => treeHeld.value ?? selected.value?.tree ?? null)
+function onDelivering(tree: string, active: boolean) {
+  if (active && treeShown.value?.id === tree) treeHeld.value = treeShown.value
+  else if (!active && treeHeld.value?.id === tree) treeHeld.value = null
+}
+// Its familiar off the board, the card is gone with it, and cannot say any more that it is over.
+watch(() => selected.value !== null, there => { if (!there) treeHeld.value = null })
+
 function treeChanged(tree: string, said: string, prUrl = '') {
   treeSaid.value = { tree, said, prUrl }
   if (prUrl) void loadPullRequest()
@@ -905,6 +916,7 @@ watch(() => props.selectedId, () => {
   note.value = carried.id === props.selectedId ? carried.said : ''
   carried = { id: '', said: '' }
   treeSaid.value = { tree: '', said: '', prUrl: '' }
+  treeHeld.value = null
   sentence.value = ''
   sideAnswer.value = null
   view.value = startingView()
