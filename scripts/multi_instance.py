@@ -647,6 +647,29 @@ def _validated_handoff_ports(journal_path: Path, raw: Any) -> dict[str, int]:
     return ports
 
 
+def _restore_committed_electron_ports(
+    profile: dict[str, Any], journal_path: Path,
+) -> None:
+    """Repair a partial Electron port write from the manifest's committed ports.
+
+    A journal must not be replayed onto a newer launcher, but discarding it
+    while core_config.txt/port_config.json hold a partial older write would
+    leave them inconsistent with the manifest until the next successful launch.
+    """
+    committed = profile.get("ports")
+    if not isinstance(committed, dict) or not committed:
+        _discard_port_journal(journal_path)
+        return
+    try:
+        _write_electron_ports(profile, committed)
+    except OSError as exc:
+        raise OSError(
+            f"cannot restore committed Electron ports for {profile.get('name')!r}: {exc}; "
+            f"port handoff journal {journal_path.name} kept for retry"
+        ) from exc
+    _discard_port_journal(journal_path)
+
+
 def _resolve_port_handoff_locked(
     root: Path, manifest: dict[str, Any], journal_path: Path, *, allow_stopped: bool = False,
 ) -> None:
@@ -684,28 +707,33 @@ def _resolve_port_handoff_locked(
         )
     ports = _validated_handoff_ports(journal_path, journal.get("ports"))
     current = manifest["profiles"].get(name)
-    current_launcher_pid = current.get("pid") if isinstance(current, dict) else None
-    current_launcher_token = current.get("pid_token") if isinstance(current, dict) else None
-    journal_has_launcher = (
-        journal_launcher_pid is not None or journal_launcher_token not in (None, "")
-    )
-    current_has_launcher = (
-        current_launcher_pid not in (None, "", 0)
-        or current_launcher_token not in (None, "")
-    )
-    launcher_matches = (
-        journal_launcher_pid is not None
-        and current_launcher_pid == journal_launcher_pid
-        and str(current_launcher_token or "") == str(journal_launcher_token or "")
-    )
-    # instance_id survives an owner storage-relaunch, while the launcher
-    # process does not.  Only replay when the journal names the launcher still
-    # registered in the manifest; refuse legacy journals once a launcher is
-    # registered, since they cannot prove which launcher generation they saw.
     matches_instance = (
         isinstance(current, dict)
         and str(current.get("instance_id") or "") == instance_id
-        and (launcher_matches or (not journal_has_launcher and not current_has_launcher))
+    )
+    current_launcher_pid = current.get("pid") if isinstance(current, dict) else None
+    current_launcher_token = current.get("pid_token") if isinstance(current, dict) else None
+    journal_identity_complete = (
+        journal_launcher_pid is not None and journal_launcher_token not in (None, "")
+    )
+    current_identity_complete = (
+        current_launcher_pid not in (None, "", 0)
+        and current_launcher_token not in (None, "")
+    )
+    launcher_matches = (
+        journal_identity_complete
+        and current_identity_complete
+        and current_launcher_pid == journal_launcher_pid
+        and str(current_launcher_token or "") == str(journal_launcher_token or "")
+    )
+    # Only a complete identity in both places can prove that the still
+    # registered launcher is a different generation.  Missing identity fields
+    # are "unknown", not proof of replacement: the original launcher may have
+    # exited and the owner may have cleared its pid/token while keeping the
+    # instance id.  Such journals stay for ready-record or post-stop recovery.
+    confirmed_successor = (
+        matches_instance and journal_identity_complete
+        and current_identity_complete and not launcher_matches
     )
     # Stop clears the generation id after stopping the verified processes.  A
     # journal that belongs to that stopped build can still repair its Electron
@@ -718,10 +746,29 @@ def _resolve_port_handoff_locked(
             or (allow_stopped and journal_build is None)
         )
     )
-    if not (matches_instance or matches_stopped):
-        # The generation moved on (or the profile was removed); the journal has
-        # nothing to apply and must not overwrite a newer generation's config.
-        _discard_port_journal(journal_path)
+    if matches_stopped:
+        apply_journal = True
+    elif launcher_matches:
+        apply_journal = True
+    elif confirmed_successor:
+        apply_journal = False
+    elif not matches_instance:
+        # The profile was removed or moved to a new generation.
+        apply_journal = False
+    elif not _ready_launcher_matches_journal(current, ports):
+        # Identity is incomplete or the launcher exited; no successor was
+        # proven.  Keep the journal for a later ready record or post-stop
+        # recovery instead of replaying or discarding it.
+        return
+    else:
+        apply_journal = True
+    if not apply_journal:
+        # Do not replay the old ports, but repair any partial Electron write
+        # from the manifest's last committed ports before discarding the log.
+        if isinstance(current, dict):
+            _restore_committed_electron_ports(current, journal_path)
+        else:
+            _discard_port_journal(journal_path)
         return
     try:
         _write_electron_ports(current, ports)
@@ -1558,14 +1605,27 @@ def _ports_from_launcher_record(
     return resolved
 
 
-def _ready_launcher_ports(profile: dict[str, Any]) -> dict[str, int] | None:
-    """Ports from a ready launcher record of this generation, if any.
+def _launcher_record_pid(record: dict[str, Any]) -> int | None:
+    try:
+        pid = int(record.get("pid"))
+    except (TypeError, ValueError):
+        return None
+    return pid if pid > 0 else None
 
-    During an owner relaunch the successor may already be ready on alternate
-    ports while the manifest still has the pre-restart ports.  A stop must use
-    those actual ports to issue an orderly shutdown rather than falling back to
-    killing the process because the stale port fails its health check.
-    """
+
+def _launcher_record_parent_pid(record: dict[str, Any]) -> int | None:
+    """The Windows venv python.exe wrapper may be the manifest-registered pid."""
+    try:
+        pid = int(record.get("parent_pid"))
+    except (TypeError, ValueError):
+        return None
+    return pid if pid > 0 else None
+
+
+def _ready_launcher_info(
+    profile: dict[str, Any],
+) -> tuple[dict[str, Any], int, dict[str, int]] | None:
+    """The live ready launcher record (identity + ports) of this generation."""
     instance_id = str(profile.get("instance_id") or "")
     if not instance_id or not str(profile.get("runtime_dir") or "").strip():
         return None
@@ -1574,13 +1634,56 @@ def _ready_launcher_ports(profile: dict[str, Any]) -> dict[str, int] | None:
         return None
     if str(record.get("instance_id") or "") != instance_id:
         return None
-    try:
-        record_pid = int(record.get("pid"))
-    except (TypeError, ValueError):
+    record_pid = _launcher_record_pid(record)
+    if record_pid is None or _proc_start_state(record_pid)[0] == "dead":
         return None
-    if record_pid <= 0 or _proc_start_state(record_pid)[0] == "dead":
+    ports = _ports_from_launcher_record(record, profile.get("ports") or {})
+    if ports is None:
         return None
-    return _ports_from_launcher_record(record, profile.get("ports") or {})
+    return record, record_pid, ports
+
+
+def _ready_launcher_ports(profile: dict[str, Any]) -> dict[str, int] | None:
+    """Ports from a ready launcher record of this generation, if any.
+
+    During an owner relaunch the successor may already be ready on alternate
+    ports while the manifest still has the pre-restart ports.  A stop must use
+    those actual ports to issue an orderly shutdown rather than falling back to
+    killing the process because the stale port fails its health check.
+    """
+    info = _ready_launcher_info(profile)
+    return info[2] if info is not None else None
+
+
+def _ready_launcher_matches_journal(
+    profile: dict[str, Any], ports: dict[str, int],
+) -> bool:
+    """Whether the current live ready launcher reports the journal's ports.
+
+    Used only while the journal's launcher identity is incomplete (legacy
+    journal or the original launcher exited and its pid/token were cleared).
+    A real successor may have a different ready record, in which case the
+    journal must stay untouched instead of being replayed or discarded.
+    """
+    info = _ready_launcher_info(profile)
+    if info is None:
+        return False
+    record, record_pid, record_ports = info
+    if record_ports != ports:
+        return False
+    current_pid = profile.get("pid")
+    if current_pid not in (None, "", 0):
+        try:
+            current_pid_i = int(current_pid)
+        except (TypeError, ValueError):
+            return False
+        accepted = {record_pid}
+        parent_pid = _launcher_record_parent_pid(record)
+        if parent_pid is not None:
+            accepted.add(parent_pid)
+        if current_pid_i not in accepted:
+            return False
+    return True
 
 
 def wait_for_launch_ready(
@@ -1600,6 +1703,7 @@ def wait_for_launch_ready(
             isinstance(record, dict)
             and record.get("state") == "ready"
             and str(record.get("instance_id") or "") == str(expected_instance_id)
+            and _launcher_record_pid(record) is not None
         ):
             ports = _ports_from_launcher_record(record, profile.get("ports") or {})
             if ports is not None:
@@ -1658,8 +1762,33 @@ def _write_electron_ports(profile: dict[str, Any], ports: dict[str, int]) -> Non
 
 def _commit_launch_ready(
     root: Path, name: str, instance_id: str, actual_ports: dict[str, int],
+    *, observed_launcher_pid: int, observed_parent_pid: int | None = None,
 ) -> dict[str, Any] | None:
-    """Commit actual ports + Electron config only if this launch still owns the profile."""
+    """Commit actual ports + Electron config only if this launch still owns the profile.
+
+    ``observed_launcher_pid``/``observed_parent_pid`` come from the ready
+    record; the manifest may register either the launcher pid or its Windows
+    venv wrapper parent, but the registered identity must be one we actually
+    observed -- never just whatever launcher the manifest names at commit time.
+    """
+    if isinstance(observed_launcher_pid, bool):
+        return None
+    try:
+        observed_pid = int(observed_launcher_pid)
+    except (TypeError, ValueError):
+        return None
+    if observed_pid <= 0:
+        return None
+    observed_pids = {observed_pid}
+    if observed_parent_pid is not None:
+        if isinstance(observed_parent_pid, bool):
+            return None
+        try:
+            parent_pid = int(observed_parent_pid)
+        except (TypeError, ValueError):
+            return None
+        if parent_pid > 0:
+            observed_pids.add(parent_pid)
     with _manifest_lock(root):
         manifest = load_manifest(root)
         entry = manifest["profiles"].get(name)
@@ -1667,12 +1796,21 @@ def _commit_launch_ready(
             return None
         if entry.get("stopping"):
             return None
+        try:
+            current_pid = int(entry.get("pid"))
+        except (TypeError, ValueError):
+            return None
+        if current_pid not in observed_pids:
+            # The ready record belongs to a previous launcher; an owner
+            # storage relaunch may have registered a successor with the same
+            # instance id.  Never bind the old ports to that successor.
+            return None
         journal_path = _port_handoff_journal_path(root, name)
         write_json(journal_path, {
             "name": name,
             "instance_id": instance_id,
             "build_id": entry.get("build_id"),
-            "launcher_pid": entry.get("pid"),
+            "launcher_pid": current_pid,
             "launcher_token": entry.get("pid_token"),
             "ports": actual_ports,
         })
@@ -2316,8 +2454,15 @@ def _handoff_relaunched_ports(
     if result is None:
         return False
     _record, actual_ports = result
+    observed_launcher_pid = _launcher_record_pid(_record)
+    if observed_launcher_pid is None:
+        return False
     try:
-        committed = _commit_launch_ready(root, name, instance_id, actual_ports)
+        committed = _commit_launch_ready(
+            root, name, instance_id, actual_ports,
+            observed_launcher_pid=observed_launcher_pid,
+            observed_parent_pid=_launcher_record_parent_pid(_record),
+        )
     except OSError as exc:
         print(f"_owner: could not commit relaunched ports: {exc}", file=sys.stderr)
         return False
@@ -2708,17 +2853,22 @@ def cmd_launch(args: argparse.Namespace) -> int:
             rc = 1
             continue
         _record, actual_ports = result
+        observed_launcher_pid = _launcher_record_pid(_record)
         try:
-            committed = _commit_launch_ready(root, name, instance_id, actual_ports)
+            committed = _commit_launch_ready(
+                root, name, instance_id, actual_ports,
+                observed_launcher_pid=observed_launcher_pid,
+                observed_parent_pid=_launcher_record_parent_pid(_record),
+            )
         except OSError as exc:
             print(f"{name}: failed to commit ready ports: {exc}", file=sys.stderr)
             _cleanup_failed_launch(root, name, instance_id)
             rc = 1
             continue
         if committed is None:
-            print(f"{name}: profile changed while launching; abandoning this launch",
+            print(f"{name}: profile or launcher changed while launching; abandoning "
+                  "this port commit without stopping the current instance",
                   file=sys.stderr)
-            _cleanup_failed_launch(root, name, instance_id)
             rc = 1
             continue
         profile = committed

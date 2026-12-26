@@ -808,7 +808,7 @@ def test_wait_for_launch_ready_requires_record_and_health_identity(tmp_path, mon
     runtime.mkdir()
     profile = {"runtime_dir": str(runtime), "ports": mi.ports_for_base(49611)}
     record = {
-        "state": "ready", "instance_id": "abc",
+        "state": "ready", "instance_id": "abc", "pid": os.getpid(),
         "ports": {"MAIN_SERVER_PORT": 51001, "MEMORY_SERVER_PORT": 51002, "TOOL_SERVER_PORT": 51005},
         "internal_ports": {"USER_PLUGIN_SERVER_PORT": 51006},
     }
@@ -848,7 +848,7 @@ def test_wait_for_launch_ready_ignores_unknown_owner_query(tmp_path, monkeypatch
     runtime.mkdir()
     profile = {"runtime_dir": str(runtime), "ports": mi.ports_for_base(49611)}
     (runtime / "launcher.json").write_text(json.dumps({
-        "state": "ready", "instance_id": "abc",
+        "state": "ready", "instance_id": "abc", "pid": os.getpid(),
         "ports": {"MAIN_SERVER_PORT": 51001, "MEMORY_SERVER_PORT": 51002, "TOOL_SERVER_PORT": 51005},
         "internal_ports": {"USER_PLUGIN_SERVER_PORT": 51006},
     }), encoding="utf-8")
@@ -922,11 +922,12 @@ def test_launch_shell_gets_isolated_profile_env_without_shutdown_token(
         token = mi._proc_start_token(pid)
         mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
             "owner_pid": pid, "owner_token": token,
+            "pid": pid, "pid_token": token,
         }))
         return FakeProc(pid)
 
     def fake_wait(profile, instance_id, timeout, watch_pid=None):
-        return {"state": "ready"}, dict(actual)
+        return {"state": "ready", "pid": os.getpid()}, dict(actual)
 
     def fake_spawn(root_, name_, instance_id_, shell_path_, shell_env):
         captured["env"] = shell_env
@@ -969,6 +970,53 @@ def test_launch_shell_gets_isolated_profile_env_without_shutdown_token(
         )
     else:
         assert owner_kwargs["start_new_session"] is True
+
+
+def test_launch_generation_change_does_not_stop_successor(tmp_path, monkeypatch, capsys):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    successor = _spawn_sleeper()
+    actual = mi.ports_for_base(49611)
+    cleanup_calls = []
+
+    class FakeProc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def poll(self):
+            return None
+
+    def fake_popen(cmd, **kwargs):
+        assert "_owner" in cmd
+        pid = os.getpid()
+        token = mi._proc_start_token(pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "owner_pid": pid, "owner_token": token,
+        }))
+        return FakeProc(pid)
+
+    def fake_wait(profile, instance_id, timeout, watch_pid=None):
+        token = mi._proc_start_token(successor.pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "pid": successor.pid, "pid_token": token,
+        }))
+        return {"state": "ready", "pid": 999999, "ports": {}}, dict(actual)
+
+    monkeypatch.setattr(mi, "_cleanup_failed_launch",
+                        lambda *args, **kwargs: cleanup_calls.append(args))
+    monkeypatch.setattr(mi.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(mi, "wait_for_launch_ready", fake_wait)
+
+    try:
+        assert mi.main(["--root", str(root), "launch", "beta", "--no-browser"]) == 1
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["pid"] == successor.pid
+        assert successor.poll() is None
+        assert cleanup_calls == []
+        assert "without stopping the current instance" in capsys.readouterr().err
+    finally:
+        _kill_quietly(successor)
 
 
 def test_shutdown_requests_runtime_endpoint_and_kills_shell(tmp_path):
@@ -1064,7 +1112,9 @@ def test_port_handoff_journal_recovers_interrupted_commit(tmp_path, monkeypatch)
 
     monkeypatch.setattr(mi, "_write_electron_ports", failing)
     with pytest.raises(OSError):
-        mi._commit_launch_ready(root, "beta", "iid", actual)
+        mi._commit_launch_ready(
+            root, "beta", "iid", actual, observed_launcher_pid=43210,
+        )
     journal = mi._port_handoff_journal_path(root, "beta")
     assert journal.is_file()
     journal_data = _read_json(journal)
@@ -1112,6 +1162,8 @@ def test_port_handoff_journal_from_previous_launcher_is_discarded_for_successor(
     }))
     stale_ports = mi.ports_for_base(51311)
     assert stale_ports != before["ports"]
+    user_data = Path(before["user_data_dir"])
+    mi._write_electron_ports(before, stale_ports)
     journal = mi._port_handoff_journal_path(root, "beta")
     mi.write_json(journal, {
         "name": "beta", "instance_id": "iid", "build_id": "b1",
@@ -1129,27 +1181,127 @@ def test_port_handoff_journal_from_previous_launcher_is_discarded_for_successor(
     assert not journal.exists()
 
 
-def test_legacy_port_handoff_journal_not_replayed_to_registered_launcher(tmp_path):
+def test_legacy_port_handoff_journal_recovers_with_matching_ready_launcher(tmp_path):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    before = _read_json(root / "profiles.json")["profiles"]["beta"]
+    sleeper = _spawn_sleeper()
+    try:
+        token = mi._proc_start_token(sleeper.pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "instance_id": "iid", "build_id": "b1",
+            "pid": sleeper.pid, "pid_token": token,
+        }))
+        ports = mi.ports_for_base(51411)
+        runtime = Path(before["runtime_dir"])
+        runtime.mkdir(parents=True, exist_ok=True)
+        (runtime / "launcher.json").write_text(json.dumps({
+            "state": "ready", "instance_id": "iid", "pid": sleeper.pid,
+            "ports": {
+                "MAIN_SERVER_PORT": ports["MAIN_SERVER_PORT"],
+                "MEMORY_SERVER_PORT": ports["MEMORY_SERVER_PORT"],
+                "TOOL_SERVER_PORT": ports["TOOL_SERVER_PORT"],
+            },
+            "internal_ports": {
+                "USER_PLUGIN_SERVER_PORT": ports["USER_PLUGIN_SERVER_PORT"],
+            },
+        }), encoding="utf-8")
+        journal = mi._port_handoff_journal_path(root, "beta")
+        mi.write_json(journal, {
+            "name": "beta", "instance_id": "iid", "build_id": "b1",
+            "ports": ports,
+        })
+
+        mi._recover_pending_port_handoffs(root)
+
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["ports"] == ports
+        user_data = Path(saved["user_data_dir"])
+        assert _read_json(user_data / "core_config.txt")["customPorts"] == ports
+        assert not journal.exists()
+    finally:
+        _kill_quietly(sleeper)
+
+
+def test_legacy_port_handoff_journal_kept_for_ready_launcher_with_other_ports(tmp_path):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    before = _read_json(root / "profiles.json")["profiles"]["beta"]
+    sleeper = _spawn_sleeper()
+    try:
+        token = mi._proc_start_token(sleeper.pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "instance_id": "iid", "build_id": "b1",
+            "pid": sleeper.pid, "pid_token": token,
+        }))
+        ready_ports = mi.ports_for_base(51511)
+        runtime = Path(before["runtime_dir"])
+        runtime.mkdir(parents=True, exist_ok=True)
+        (runtime / "launcher.json").write_text(json.dumps({
+            "state": "ready", "instance_id": "iid", "pid": sleeper.pid,
+            "ports": {
+                "MAIN_SERVER_PORT": ready_ports["MAIN_SERVER_PORT"],
+                "MEMORY_SERVER_PORT": ready_ports["MEMORY_SERVER_PORT"],
+                "TOOL_SERVER_PORT": ready_ports["TOOL_SERVER_PORT"],
+            },
+            "internal_ports": {
+                "USER_PLUGIN_SERVER_PORT": ready_ports["USER_PLUGIN_SERVER_PORT"],
+            },
+        }), encoding="utf-8")
+        journal = mi._port_handoff_journal_path(root, "beta")
+        mi.write_json(journal, {
+            "name": "beta", "instance_id": "iid", "build_id": "b1",
+            "ports": mi.ports_for_base(51411),
+        })
+
+        mi._recover_pending_port_handoffs(root)
+
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["ports"] == before["ports"]
+        user_data = Path(saved["user_data_dir"])
+        assert _read_json(user_data / "core_config.txt")["customPorts"] == before["ports"]
+        assert journal.exists()
+    finally:
+        _kill_quietly(sleeper)
+
+
+def test_port_handoff_journal_kept_when_launcher_identity_cleared_then_stop_recovers(
+    tmp_path,
+):
     source = _make_source(tmp_path / "source-data")
     root = tmp_path / "instances"
     _init_beta(root, source)
     before = _read_json(root / "profiles.json")["profiles"]["beta"]
     mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
         "instance_id": "iid", "build_id": "b1",
-        "pid": 999998, "pid_token": "successor-launcher-token",
+        "pid": None, "pid_token": None,
     }))
+    ports = mi.ports_for_base(51611)
     journal = mi._port_handoff_journal_path(root, "beta")
     mi.write_json(journal, {
         "name": "beta", "instance_id": "iid", "build_id": "b1",
-        "ports": mi.ports_for_base(51411),
+        "launcher_pid": 888888, "launcher_token": "previous-launcher-token",
+        "ports": ports,
     })
 
     mi._recover_pending_port_handoffs(root)
 
     saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert saved["instance_id"] == "iid"
     assert saved["ports"] == before["ports"]
     user_data = Path(saved["user_data_dir"])
     assert _read_json(user_data / "core_config.txt")["customPorts"] == before["ports"]
+    assert journal.exists()
+
+    assert mi.main(["--root", str(root), "stop", "beta"]) == 0
+
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert saved["instance_id"] is None
+    assert saved["ports"] == ports
+    assert _read_json(user_data / "core_config.txt")["customPorts"] == ports
+    assert _read_json(user_data / "port_config.json") == ports
     assert not journal.exists()
 
 
@@ -1157,7 +1309,9 @@ def test_commit_survives_port_journal_cleanup_failure(tmp_path, monkeypatch):
     source = _make_source(tmp_path / "source-data")
     root = tmp_path / "instances"
     _init_beta(root, source)
-    mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({"instance_id": "iid"}))
+    mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+        "instance_id": "iid", "pid": 43210, "pid_token": "launcher-token",
+    }))
     actual = mi.ports_for_base(51011)
     journal = mi._port_handoff_journal_path(root, "beta")
     original_unlink = Path.unlink
@@ -1168,7 +1322,9 @@ def test_commit_survives_port_journal_cleanup_failure(tmp_path, monkeypatch):
         return original_unlink(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "unlink", failing_unlink)
-    committed = mi._commit_launch_ready(root, "beta", "iid", actual)
+    committed = mi._commit_launch_ready(
+        root, "beta", "iid", actual, observed_launcher_pid=43210,
+    )
     assert committed is not None and committed["ports"] == actual
     assert journal.exists()
     saved = _read_json(root / "profiles.json")["profiles"]["beta"]
@@ -1357,7 +1513,7 @@ def test_wait_for_launch_ready_ignores_stale_record_and_old_backend_health(tmp_p
     runtime.mkdir()
     profile = {"runtime_dir": str(runtime), "ports": mi.ports_for_base(49611)}
     stale = {
-        "state": "ready", "instance_id": "old",
+        "state": "ready", "instance_id": "old", "pid": os.getpid(),
         "ports": {"MAIN_SERVER_PORT": 51001, "MEMORY_SERVER_PORT": 51002, "TOOL_SERVER_PORT": 51005},
         "internal_ports": {"USER_PLUGIN_SERVER_PORT": 51006},
     }
@@ -1857,25 +2013,59 @@ def test_commit_launch_ready_checks_generation(tmp_path):
     }), encoding="utf-8")
     mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
         "name": "beta", "instance_id": "B", "ports": old_ports,
+        "pid": 43210, "pid_token": "launcher-token",
         "user_data_dir": str(user_data),
     }}})
 
-    assert mi._commit_launch_ready(root, "beta", "A", new_ports) is None
+    assert mi._commit_launch_ready(
+        root, "beta", "A", new_ports, observed_launcher_pid=43210,
+    ) is None
     saved = _read_json(root / "profiles.json")["profiles"]["beta"]
     assert saved["ports"] == old_ports
     core = _read_json(user_data / "core_config.txt")
     assert core["customPorts"] == old_ports and core["marker"] == "keep"
 
     mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({"stopping": True}))
-    assert mi._commit_launch_ready(root, "beta", "B", new_ports) is None
+    assert mi._commit_launch_ready(
+        root, "beta", "B", new_ports, observed_launcher_pid=43210,
+    ) is None
     assert _read_json(root / "profiles.json")["profiles"]["beta"]["ports"] == old_ports
     mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({"stopping": False}))
 
-    committed = mi._commit_launch_ready(root, "beta", "B", new_ports)
+    committed = mi._commit_launch_ready(
+        root, "beta", "B", new_ports, observed_launcher_pid=43210,
+    )
     assert committed is not None and committed["ports"] == new_ports
     assert _read_json(root / "profiles.json")["profiles"]["beta"]["ports"] == new_ports
     assert _read_json(user_data / "core_config.txt")["customPorts"] == new_ports
     assert _read_json(user_data / "port_config.json") == new_ports
+
+
+def test_commit_launch_ready_rejects_previous_launcher_observation(tmp_path):
+    root = tmp_path / "instances"
+    user_data = root / "beta" / "userdata"
+    user_data.mkdir(parents=True)
+    old_ports = mi.ports_for_base(49611)
+    new_ports = mi.ports_for_base(49711)
+    (user_data / "core_config.txt").write_text(json.dumps({
+        "customPorts": old_ports, "marker": "keep",
+    }), encoding="utf-8")
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "instance_id": "B", "ports": old_ports,
+        "pid": 222, "pid_token": "successor-token",
+        "user_data_dir": str(user_data),
+    }}})
+
+    assert mi._commit_launch_ready(
+        root, "beta", "B", new_ports, observed_launcher_pid=111,
+    ) is None
+
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert saved["ports"] == old_ports and saved["pid"] == 222
+    core = _read_json(user_data / "core_config.txt")
+    assert core["customPorts"] == old_ports and core["marker"] == "keep"
+    journal = mi._port_handoff_journal_path(root, "beta")
+    assert not journal.exists()
 
 
 def test_recover_pending_rebuild_rolls_back_uncommitted_swap(tmp_path):
@@ -2713,7 +2903,8 @@ def test_owner_relaunch_carries_storage_layout_and_commits_new_ports(tmp_path):
         "server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)\n"
         "port = server.server_address[1]\n"
         "record = {\n"
-        "    'state': 'ready', 'instance_id': 'iid',\n"
+        "    'state': 'ready', 'instance_id': 'iid', 'pid': os.getpid(),\n"
+        "    'parent_pid': os.getppid(),\n"
         "    'ports': {'MAIN_SERVER_PORT': port, 'MEMORY_SERVER_PORT': port + 1,\n"
         "              'TOOL_SERVER_PORT': port + 5},\n"
         "    'internal_ports': {'USER_PLUGIN_SERVER_PORT': port + 6},\n"
