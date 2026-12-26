@@ -297,11 +297,14 @@ class AgentPrograms:
     def _node_missing(self, release: Release) -> bool:
         return bool(release.script) and not self._node_program(self._node_version).is_file()
 
+    def _parts(self, release: Release, tag: str, *, desktop: bool = False) -> list[Package | NodeBuild]:
+        """Return what there is to fetch; with ``desktop`` for its adapter alone."""
+        node = [self._node_builds[tag]] if self._node_missing(release) else []
+        return [*node, *(release.common if desktop else release.packages(tag))]
+
     def _amounts(self, release: Release, tag: str, *, desktop: bool = False) -> tuple[int, int]:
-        """Return how much there is to fetch, and how much that is once unpacked; with ``desktop`` of its adapter alone."""
-        parts: list[Any] = list(release.common if desktop else release.packages(tag))
-        if self._node_missing(release):
-            parts.append(self._node_builds[tag])
+        """Return how much there is to fetch, and how much that is once unpacked."""
+        parts = self._parts(release, tag, desktop=desktop)
         return sum(part.size for part in parts), sum(part.unpacked for part in parts)
 
     # -- installing ----------------------------------------------------------
@@ -338,9 +341,9 @@ class AgentPrograms:
             self._doing[kind.id] = Doing(0, 0)
             work: Path | None = None
             try:
-                download, unpacked = await asyncio.to_thread(partial(self._amounts, release, tag, desktop=desktop))
-                self._doing[kind.id] = Doing(0, download)
-                await asyncio.to_thread(self._make_room, kind, packages, unpacked)
+                parts = await asyncio.to_thread(partial(self._parts, release, tag, desktop=desktop))
+                self._doing[kind.id] = Doing(0, sum(part.size for part in parts))
+                await asyncio.to_thread(self._make_room, kind, parts)
                 work = await to_thread_through_cancellation(self._begin, kind.id)
                 await self._fetch(kind, release, packages, tag, work, on_progress)
                 await to_thread_through_cancellation(partial(self._put_in_place, kind.id, release, tag, work, desktop=desktop))
@@ -359,14 +362,14 @@ class AgentPrograms:
                     await to_thread_through_cancellation(remove_path, work)
             return True
 
-    def _make_room(self, kind: Kind, packages: Sequence[Package], unpacked: int) -> None:
+    def _make_room(self, kind: Kind, parts: Sequence[Package | NodeBuild]) -> None:
         """Refuse where the disk has no room for it. Blocking.
 
         Each file is removed once it is unpacked: at most the largest lies beside what is in it.
         """
         root = self.root()
         root.mkdir(parents=True, exist_ok=True)
-        need = unpacked + max(package.size for package in packages)
+        need = sum(part.unpacked for part in parts) + max(part.size for part in parts)
         short = need - shutil.disk_usage(root).free
         if short > 0:
             raise AcpUnavailable(

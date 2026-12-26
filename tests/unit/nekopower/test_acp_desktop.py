@@ -322,6 +322,22 @@ async def test_it_is_not_fetched_whole_where_the_program_went_after_the_page_was
         assert refused.value.code == "runtime_desktop_gone" and maker.asked == [] and programs.state(app.kind)["doing"] is None
 
 
+async def test_a_disk_without_room_for_the_archive_of_node_is_said_before_anything_is_fetched(
+    tmp_path: Path, maker: Maker, app: App, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app.brings("1.7.0")
+    programs = _with(maker, tmp_path, app)
+    common, node = maker.releases["adapted"].common, maker.node[1][TAG]
+    # Without the program itself the Node is the largest there is to fetch, and lies beside what is in it as well.
+    node = maker.node[1][TAG] = dataclasses.replace(node, size=max(item.size for item in common) + 1000)
+    need = node.size + node.unpacked + sum(item.unpacked for item in common)
+    usage = types.SimpleNamespace(free=need - 1)
+    monkeypatch.setattr("nekopower.acp.install.shutil.disk_usage", lambda _path: usage)
+    with pytest.raises(AcpUnavailable) as refused:
+        await programs.install(app.kind, desktop=True)
+    assert refused.value.code == "runtime_install_disk" and refused.value.facts["short"] == 1 and maker.asked == []
+
+
 async def test_one_installed_whole_goes_before_it_and_the_adapter_goes_then(tmp_path: Path, maker: Maker, app: App) -> None:
     path = app.brings("1.7.0")
     driver = AcpKindDriver(app.kind, search=[], programs=_with(maker, tmp_path, app))
