@@ -219,23 +219,28 @@ describe('what was over before the list was read', () => {
     class Told { static permission = 'granted'; onclick = null; close() {} constructor(title: string, { tag }: { tag: string }) { shown.push(`${title} ${tag}`) } }
     vi.stubGlobal('Notification', Told)
     vi.spyOn(document, 'hasFocus').mockReturnValue(false)
-    const row = (id: string, status: string): SessionRow =>
-      ({ ...(fixture.sessions[0] as unknown as SessionRow), id: `s-${id}`, last_active_at: Date.now() / 1000, commission: { id, title: id, status, started_at: 1, by_user: true } })
+    const row = (id: string, status: string, run = 1): SessionRow =>
+      ({ ...(fixture.sessions[0] as unknown as SessionRow), id: `s-${id}`, commission: { id, title: id, status, run, started_at: 1, by_user: true } })
     const rows = ref<SessionRow[]>([])
-    const read = ref(false)
+    const read = ref<number | null>(null)
     const app = createApp(defineComponent({ setup: () => { useNotice(() => rows.value, () => read.value, { t: (key: string) => key }, () => {}); return () => null } }))
     app.mount(document.createElement('div'))
     window.dispatchEvent(new Event('focus'))
     await nextTick()
     rows.value = [row('a', 'done'), row('b', 'working')]
-    read.value = true
+    read.value = 100
     await nextTick()
     expect(shown).toEqual([])
     // From here on it goes by what it is told, whether the list can be read or not.
-    read.value = false
+    read.value = null
     rows.value = [row('a', 'done'), row('b', 'done')]
     await nextTick()
     expect(shown).toEqual(['rail.notice.over.done neko-agency:b'])
+    // Also of what nothing was heard of: it goes by where the list was as it was read first, and not by where it is now.
+    read.value = 300
+    rows.value = [row('b', 'done'), row('c', 'done', 200), row('d', 'done', 50)]
+    await nextTick()
+    expect(shown.slice(1)).toEqual(['rail.notice.over.done neko-agency:c'])
     app.unmount()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
@@ -243,9 +248,9 @@ describe('what was over before the list was read', () => {
 })
 
 describe('what is over', () => {
-  const row = (id: string, status: string, more: Partial<SessionRow['commission'] & object> = {}, at = 0): SessionRow =>
-    ({ ...(fixture.sessions[0] as unknown as SessionRow), id: `s-${id}`, last_active_at: at, commission: { id, title: id, status, run: 1, started_at: 1, by_user: true, ...more } })
-  const told = (ended: Map<string, number>, ...rows: SessionRow[]) => overSince(ended, rows, 1000).map(({ row: { commission }, how }) => [commission!.id, how])
+  const row = (id: string, status: string, more: Partial<SessionRow['commission'] & object> = {}): SessionRow =>
+    ({ ...(fixture.sessions[0] as unknown as SessionRow), id: `s-${id}`, commission: { id, title: id, status, run: 1, started_at: 1, by_user: true, ...more } })
+  const told = (ended: Map<string, number>, ...rows: SessionRow[]) => overSince(ended, rows, 100).map(({ row: { commission }, how }) => [commission!.id, how])
   it('is told of once, as it came to be so, and only of what the user handed over here', () => {
     const ended = new Map<string, number>()
     expect(told(ended, row('a', 'working'), row('b', 'queued'), row('c', 'waiting_user'), row('d', 'working', { by_user: false }), row('e', 'done'))).toEqual([])
@@ -261,8 +266,9 @@ describe('what is over', () => {
     expect(told(ended, row('b', 'working', { run: 4 }), row('b', 'failed', { run: 3 }), row('b', 'done', { run: 4 }))).toEqual([])
     // What the user stopped themselves is none either.
     expect(told(ended, row('c', 'cancelled', { run: 2 }))).toEqual([])
-    // One that came and went while nothing could be read is, however long that was; one that comes into the list and was over before
-    // the window came up (at 1000) is not.
-    expect(told(ended, row('new', 'done', {}, 1001), row('old', 'done', {}, 999))).toEqual([['new', 'done']])
+    // One that came and went while nothing could be read is; one that comes into the list and had begun before it was first read
+    // (at 100) is not, until it is gone on with.
+    expect(told(ended, row('new', 'done', { run: 101 }), row('old', 'failed', { run: 99 }))).toEqual([['new', 'done']])
+    expect(told(ended, row('new', 'done', { run: 101 }), row('old', 'failed', { run: 102 }))).toEqual([['old', 'failed']])
   })
 })

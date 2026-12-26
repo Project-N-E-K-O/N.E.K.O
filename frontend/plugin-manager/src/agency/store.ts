@@ -690,7 +690,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
 
   return {
-    rows, sessions, listed, wanted, pin, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, unstopped, taking, unsureOf, hush, settled, abilitiesOf, several, handing, handingOver,
+    rows, sessions, listed, asOf: () => listedTo, wanted, pin, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, unstopped, taking, unsureOf, hush, settled, abilitiesOf, several, handing, handingOver,
     again, readOn, start, stop, show, loadSessions, loadKinds, say, sayAgain, isDrafted, isSaidSince, takeBack, takeBackWaiting, forget, seen,
   }
 })
