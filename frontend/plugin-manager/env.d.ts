@@ -29,7 +29,6 @@ interface NekoWindowControlResult {
 interface NekoWindowControlApi {
   minimize?: () => Promise<unknown> | unknown
   restore?: () => Promise<unknown> | unknown
-  restoreIfMinimized?: () => Promise<unknown> | unknown
   maximize?: () => Promise<NekoWindowControlResult> | NekoWindowControlResult
   isMaximized?: () => Promise<boolean> | boolean
   getPinState?: () => Promise<NekoWindowControlResult> | NekoWindowControlResult

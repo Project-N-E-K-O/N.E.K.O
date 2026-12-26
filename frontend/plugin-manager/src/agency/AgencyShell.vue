@@ -32,7 +32,8 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { rememberAsks } from '@/components/power/ask'
 import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
-import { RESTORE_WINDOW, type GoesWithin } from '@/utils/openAgency'
+import type { GoesWithin } from '@/utils/openAgency'
+import { front } from '@/utils/windowFront'
 import SessionHead from './components/SessionHead.vue'
 import SessionRail from './components/SessionRail.vue'
 import type { FoundPlace, SessionRow } from './journal/types'
@@ -76,7 +77,8 @@ const { on: told, turn: tellMe } = useNoticeChoice()
 function toConsole(of?: SessionRow | null) {
   // (One of another program is a member of no project: there it is among those that belong to none.)
   const to = of ? { path: '/familiars/space', query: { project: of.outside ? undefined : of.project ?? undefined, familiar: of.id } } : { path: '/' }
-  window.open(router.resolve(to).href, 'neko_plugin_dashboard')
+  const console_ = window.open(router.resolve(to).href, 'neko_plugin_dashboard')
+  if (console_) front(console_)
 }
 const PartnerDrawer = defineAsyncComponent(() => import('./partners/PartnerDrawer.vue'))
 const partnersAsked = ref(false)
@@ -170,16 +172,6 @@ function onKey(event: KeyboardEvent) {
   event.preventDefault()
 }
 
-/** Asked for in another window while this one is minimized (`openAgency`). */
-async function onMessage(event: MessageEvent) {
-  if (event.origin !== window.location.origin || event.data?.type !== RESTORE_WINDOW) return
-  try {
-    await window.nekoWindowControl?.restoreIfMinimized?.()
-  } catch {
-    // The shell of another version: it stays where it is.
-  }
-}
-
 /** How often the page that is shown was asked for again as its address has it. */
 const anew = ref(0)
 /** Sent to a page by another window (`openAgency`). */
@@ -196,7 +188,6 @@ onMounted(() => {
   void store.start()
   window.addEventListener('resize', fit)
   window.addEventListener('keydown', onKey)
-  window.addEventListener('message', onMessage)
   ;(window as GoesWithin).nekoAgencyGo = goTo
   // The picture shown before the application was there (index.html) goes once this one stands.
   stopWaiting = waitForPendingPaletteBoot(() => document.getElementById(BOOT_SHELL)?.remove())
@@ -208,7 +199,6 @@ onBeforeUnmount(() => {
   if (losing) clearTimeout(losing)
   window.removeEventListener('resize', fit)
   window.removeEventListener('keydown', onKey)
-  window.removeEventListener('message', onMessage)
   delete (window as GoesWithin).nekoAgencyGo
 })
 </script>

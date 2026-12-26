@@ -1179,10 +1179,10 @@ describe('its window', () => {
     openAgency()
     expect(open).toHaveBeenCalledTimes(1)
     expect(there.focus).toHaveBeenCalledTimes(2)
-    // Minimized, that does not bring it back: it is told to ask the shell for that itself, as the windows of the main page are.
+    // On the desktop that does not raise it: it is told to ask the shell for that itself, as the windows of the main page are.
     openAgency('s-xiaodi')
     expect(open).toHaveBeenCalledTimes(2)
-    expect(there.postMessage.mock.calls).toEqual(Array(3).fill([{ type: 'neko:restore-window-if-minimized' }, window.location.origin]))
+    expect(there.postMessage.mock.calls).toEqual(Array(3).fill([{ type: 'neko:restore-window' }, window.location.origin]))
     there.closed = true
     openAgency()
     expect(open).toHaveBeenCalledTimes(3)

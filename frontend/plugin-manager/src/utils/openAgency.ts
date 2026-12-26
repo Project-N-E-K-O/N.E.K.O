@@ -1,3 +1,5 @@
+import { front } from './windowFront'
+
 /**
  * The agency's window: one for all, found again by its name. The desktop shell knows it by that
  * name as well, and gives it the same size (docs/design/nekopower-agency/04-agency-ui.md, 2).
@@ -5,18 +7,10 @@
 export const AGENCY_WINDOW = 'neko_agency'
 export const AGENCY_SIZE = { width: 1440, height: 900, share: 0.85, minWidth: 960, minHeight: 640 } as const
 
-/** Told to a window that is there: come back, where you are minimized (as static/common_dialogs.js has it). */
-export const RESTORE_WINDOW = 'neko:restore-window-if-minimized'
-
 /** Kept on the agency's window while it stands: it goes to another of its pages without being loaded anew. */
 export type GoesWithin = { nekoAgencyGo?: (page: string) => void }
 
 let opened: Window | null = null
-/** To the front. A minimized one does not come for that: on the desktop only the shell brings it back, and a window asks it for itself. */
-function front(window_: Window): void {
-  window_.postMessage({ type: RESTORE_WINDOW }, window.location.origin)
-  window_.focus()
-}
 /** With `session`: that familiar's conversation. Without: whatever the window shows, or the colony in a new one. */
 export function openAgency(session?: string): void {
   // Opened by its name again it would be loaded anew: one that is there only comes to the front.
