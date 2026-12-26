@@ -1737,6 +1737,93 @@ test('source cleanup rechecks the destination after preview eviction',async()=>{
     assert.deepEqual(JSON.parse(data.get('A')),[group]);
 });
 
+for (const type of ['live2d','live3d','pngtuber']) {
+    test(type+' first UID migration detects a name-key save after publication and loads it on retry',async()=>{
+        const {ctx,data}=await stageCollectionLink([],false,type,'uid-b',true);
+        const key=ctx.groupKey('A'), legacy='neko.wardrobe.'+type+'.v1:A';
+        const original=data.get(key);
+        data.set(legacy,original);
+        data.delete(key);
+        const edited=[{name:'updated',card:'A',keys:['new-skin']}];
+        const write=ctx.localStorage.setItem;
+        ctx.localStorage.setItem=(k,v)=>{
+            write(k,v);
+            if (k===key) {
+                ctx.localStorage.setItem=write;
+                ctx.writeGroups({key:legacy,raw:original},edited);
+            }
+        };
+        const latest=ctx.readGroups('A');
+        assert.equal(latest.raw,JSON.stringify(edited));
+        assert.equal(latest.entries[0].keys[0],'new-skin');
+        assert.equal(data.get(key),JSON.stringify(edited));
+        assert.equal(data.has(legacy),false);
+    });
+}
+
+test('repeated legacy edits bound migration retries and leave the latest version readable',async()=>{
+    const {ctx,data}=await stageCollectionLink([],false,'live2d','uid-b',true);
+    const key=ctx.groupKey('A'),legacy='neko.wardrobe.live2d.v1:A';
+    data.set(legacy,data.get(key));
+    data.delete(key);
+    const write=ctx.localStorage.setItem;
+    let edits=0;
+    ctx.localStorage.setItem=(k,v)=>{
+        write(k,v);
+        if (k===key) data.set(legacy,JSON.stringify([{name:'edit'+(++edits),keys:['skin']}]));
+    };
+    assert.throws(()=>ctx.readGroups('A'),/another window/);
+    assert.equal(edits,2);
+    assert.equal(data.has(key),false);
+    ctx.localStorage.setItem=write;
+    assert.equal(ctx.readGroups('A').entries[0].name,'edit2');
+});
+
+test('a migration conflict never retracts another UID writer or removes its legacy input',async()=>{
+    const {ctx,data}=await stageCollectionLink([],false,'live2d','uid-b',true);
+    const key=ctx.groupKey('A'),legacy='neko.wardrobe.live2d.v1:A';
+    data.set(legacy,data.get(key));
+    data.delete(key);
+    const migrated=ctx.readGroups('A',true);
+    const newer=JSON.stringify([{name:'uid edit',keys:['new']}]);
+    ctx.localStorage.setItem=()=>{
+        data.set(legacy,'[]');
+        data.set(key,newer);
+    };
+    assert.throws(()=>ctx.writeGroups(migrated,migrated.entries),/another window/);
+    assert.equal(data.get(key),newer);
+    assert.equal(data.get(legacy),'[]');
+});
+
+test('a racing legacy destination save blocks source cleanup and retry preserves both edits',async()=>{
+    const {ctx,data,prior}=await stageCollectionLink([],false,'live2d','uid-b',true);
+    const source=ctx.groupKey('A'),before=data.get(source);
+    const key=ctx.groupKey('B'),legacy='neko.wardrobe.live2d.v1:B';
+    data.delete(key);
+    data.set(legacy,prior);
+    Object.assign(ctx.groupSnapshot,{raw:null,migration:{key:legacy,raw:prior}});
+    const edited=JSON.stringify([...JSON.parse(prior),{name:'added',keys:['new-skin']}]);
+    const write=ctx.localStorage.setItem;
+    ctx.localStorage.setItem=(k,v)=>{
+        write(k,v);
+        if (k===key) {
+            ctx.localStorage.setItem=write;
+            data.set(legacy,edited);
+        }
+    };
+    const result={};
+    assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),false);
+    assert.equal(result.conflict,true);
+    assert.equal(result.finishSource,undefined);
+    assert.equal(data.get(source),before);
+    assert.equal(data.has(key),false);
+    assert.equal(data.get(legacy),edited);
+    assert.equal(commitAndFinish(ctx),true);
+    assert.equal(data.has(legacy),false);
+    assert.equal(data.get(source),'[]');
+    assert.deepEqual(JSON.parse(data.get(key)).flatMap(g=>g.keys).sort(),['alternate','new-skin','original','skin']);
+});
+
 for (const changed of [true,false]) {
     test('quota retry checks the legacy revision before UID migration, changed='+changed,async()=>{
         const {ctx,data}=await stageCollectionLink([],false,'live2d','uid-b',true);

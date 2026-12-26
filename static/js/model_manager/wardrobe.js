@@ -159,7 +159,7 @@
         }
         return entries;
     }
-    function readGroups(owner, previewOnly = false) {
+    function readGroups(owner, previewOnly = false, retryMigration = true) {
         const key = groupKey(owner);
         const legacy = 'neko.wardrobe.' + family() + '.v1:' + owner;
         let raw = localStorage.getItem(key);
@@ -172,7 +172,16 @@
                 } else {
                     const snapshot = {key, raw, migration:{key:legacy, raw:old}};
                     storeGroupRaw(snapshot, old);
-                    finishMigration(snapshot);
+                    try {
+                        finishMigration(snapshot);
+                    } catch (error) {
+                        // A read can retry once with the latest version. Staged
+                        // transfers must instead rebase their edits on retry.
+                        if (retryMigration && error instanceof WardrobeConflictError) {
+                            return readGroups(owner, false, false);
+                        }
+                        throw error;
+                    }
                     raw = old;
                 }
             }
@@ -235,15 +244,28 @@
         }
     }
 
-    function writeGroups(snapshot, entries, deferMigration = false, destination = null) {
+    function writeGroups(snapshot, entries, destination = null) {
         storeGroupRaw(snapshot, JSON.stringify(entries), destination);
-        if (!deferMigration) finishMigration(snapshot);
+        finishMigration(snapshot);
     }
     function finishMigration(snapshot) {
         const legacy = snapshot.migration;
         if (!legacy) return;
-        if (localStorage.getItem(snapshot.key) === snapshot.raw &&
-            localStorage.getItem(legacy.key) === legacy.raw) localStorage.removeItem(legacy.key);
+        if (localStorage.getItem(snapshot.key) !== snapshot.raw) {
+            throw new WardrobeConflictError('UID wardrobe changed in another window');
+        }
+        const current = localStorage.getItem(legacy.key);
+        // An older window can still save to the name partition during
+        // publication. Only retract our unchanged copy so it cannot mask
+        // the newer edit on reload. A missing key may already be migrated.
+        if (current !== null && current !== legacy.raw) {
+            if (localStorage.getItem(snapshot.key) === snapshot.raw) {
+                localStorage.removeItem(snapshot.key);
+                snapshot.raw = null;
+            }
+            throw new WardrobeConflictError('Legacy wardrobe changed in another window');
+        }
+        if (current !== null) localStorage.removeItem(legacy.key);
         snapshot.migration = null;
     }
     function groupWriteFailed(error) {
@@ -966,7 +988,7 @@
             const entries = transfer.retry ? retrySkins(dest.entries, transfer, choice.key) : groups;
             owned.last = choice.key;
             const priorDestination = dest.raw;
-            writeGroups(dest, entries, true);
+            writeGroups(dest, entries);
             const publishedDestination = dest.raw;
             // Check publication immediately. A lost destination write must leave
             // the source intact and all pending keys available for retry.
@@ -1097,7 +1119,7 @@
                                 revision.raw = before;
                             }
                         }
-                        writeGroups(revision, remaining, true, {key:dest.key, raw:checked});
+                        writeGroups(revision, remaining, {key:dest.key, raw:checked});
                         removed = true;
                         if (localStorage.getItem(dest.key) !== checked) {
                             throw new WardrobeConflictError('Destination changed during source cleanup');
@@ -1201,9 +1223,6 @@
                 loadGroups(dest);
                 activeGroup = ownedGroup();
             }
-            // Destination migration is separate from deferred source cleanup.
-            try { finishMigration(dest); }
-            catch (error) { console.warn('Cannot remove legacy wardrobe', error); }
             return true;
         } catch (error) {
             result.conflict = error instanceof WardrobeConflictError;
