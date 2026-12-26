@@ -395,6 +395,19 @@
         return cloudsaveSyncChannel;
     }
 
+    // A DOM event is only a signal. Only an actual unconfirmed download in
+    // this document can supply its name and fingerprint, once, during dispatch.
+    const restoreTickets = new WeakMap();
+    if (hostFrame) {
+        Object.defineProperty(window, 'takeCloudsaveRestoreTicket', {
+            value(event) {
+                const ticket = restoreTickets.get(event);
+                restoreTickets.delete(event);
+                return ticket;
+            }
+        });
+    }
+
     function notifyCharacterManagerSync(detail = {}) {
         const payload = {
             type: CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE,
@@ -406,11 +419,17 @@
         // Only the embedding card manager should continue an uncertain download.
         // Hand off synchronously before this iframe can close.
         if (hostFrame && detail.action === 'download' && detail.verifyRestore === true) {
-            hostFrame.dispatchEvent(new CustomEvent('cloudsave-verify-restore', { detail: {
+            const signal = new Event('cloudsave-verify-restore');
+            restoreTickets.set(signal, {
                 character_name: payload.character_name,
                 previousFingerprint: detail.previousFingerprint,
                 restoreId: globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random()
-            } }));
+            });
+            try {
+                hostFrame.dispatchEvent(signal);
+            } finally {
+                restoreTickets.delete(signal);
+            }
         }
 
         try {

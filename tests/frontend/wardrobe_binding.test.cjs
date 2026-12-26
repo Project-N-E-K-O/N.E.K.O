@@ -600,16 +600,29 @@ test('only the host frame receives restore tickets, even for simultaneous same-n
     const stored = [], broadcast = [], tickets = [];
     let id = 0;
     const ctx = {window:{}, Date:{now:()=>12}, crypto:{randomUUID:()=>String(++id)},
-        CustomEvent:class { constructor(type,opts){this.type=type;this.detail=opts.detail;} },
-        hostFrame:{dispatchEvent:event=>{
-            assert.equal(event.type,'cloudsave-verify-restore');
-            tickets.push(event.detail.restoreId);
+        Event:class { constructor(type){this.type=type;} },
+        hostFrame:{isConnected:true,contentDocument:{},addEventListener(type,listener){
+            assert.equal(type,'cloudsave-verify-restore');
+            this.receive=listener;
+        },dispatchEvent(event){
+            event.target=this;
+            this.receive(event);
+            this.receive(event);
         }},
         CLOUDSAVE_CHARACTER_SYNC_EVENT_KEY:'sync', CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE:'cloudsave_character_changed',
         localStorage:{setItem:(_, value)=>stored.push(JSON.parse(value))},
         getCloudsaveSyncChannel:()=>({postMessage:data=>broadcast.push({...data})})};
-    vm.runInNewContext(src.slice(src.indexOf('function notifyCharacterManagerSync('),
+    vm.runInNewContext(src.slice(src.indexOf('const restoreTickets ='),
         src.indexOf('function summarizeWarningTitle(')), ctx);
+    const host=fs.readFileSync(path.join(__dirname,'../../static/js/character_card_manager/core-and-upload.js'),'utf8');
+    const frame=ctx.hostFrame;
+    frame.contentWindow=ctx.window;
+    ctx.window.location={pathname:'/cloudsave_manager'};
+    vm.runInNewContext(host.slice(host.indexOf("frame.addEventListener('cloudsave-verify-restore'"),
+        host.indexOf("dialog.addEventListener('cancel'",host.indexOf("frame.addEventListener('cloudsave-verify-restore'"))),
+        {frame,dialog:{open:true},checkEmbeddedRestore:ticket=>tickets.push(ticket.restoreId)});
+    frame.dispatchEvent({type:'cloudsave-verify-restore',detail:{character_name:'fake',restoreId:'forged'}});
+    assert.deepEqual(tickets,[]);
     const detail = {action:'download',character_name:'A',verifyRestore:true};
     ctx.notifyCharacterManagerSync(detail);
     ctx.notifyCharacterManagerSync(detail);
@@ -1838,6 +1851,42 @@ test('VRM reload requires target settings, replaces the prior motion and preserv
     assert.equal(ctx.persistedVrmAnimationValue,null);
 });
 
+test('lost PNG receipt resolves only the first inferred metadata file and pins it for reload', async () => {
+    const base='/user_pngtuber/kitten';
+    const pngtuber={idle_image:base+'/images/idle.png', talking_image:base+'/talk.png'};
+    const expected={characterName:'B',modelType:'pngtuber',path:pngtuber.idle_image,pngtuber};
+    const receipt={name:'B',type:'pngtuber',uid:'b',result:{status:'unconfirmed',details:{expectedBinding:expected}}};
+    const avatar={model_type:'pngtuber',pngtuber:{...pngtuber,layered_metadata:base+'/metadata.json'}};
+    const probes=[];
+    let firstStatus=200;
+    const ctx={AbortSignal,RequestHelper:{fetchJson:async()=>({'猫娘':{B:{_reserved:{character_uid:'b',avatar}}}})},
+        fetch:async(url,opts)=>{
+            probes.push([url,opts.method,opts.cache]);
+            const status=url.endsWith('/metadata.json')?200:url.includes('remix')?firstStatus:404;
+            return {status,ok:status===200};
+        }};
+    vm.runInNewContext(section('function pngtuberBindingKey(', 'function pngtuberAssetReady('),ctx);
+    assert.equal(await ctx.verifyTransferDestination(receipt),false);
+    assert.equal(expected.metadata,undefined);
+    firstStatus=503;
+    assert.equal(await ctx.verifyTransferDestination(receipt),null);
+    firstStatus=404;
+    probes.length=0;
+    assert.equal(await ctx.verifyTransferDestination(receipt),true);
+    assert.deepEqual(probes,['metadata.pngtube-remix.json','metadata.pngtuber-plus.json','metadata.json']
+        .map(file=>[base+'/'+file,'HEAD','no-store']));
+    assert.equal(expected.metadata,avatar.pngtuber.layered_metadata);
+    assert.equal(pngtuber.layered_metadata,undefined);
+    receipt.result.status='ok';
+    avatar.pngtuber.layered_metadata=base+'/other.json';
+    assert.equal(await ctx.verifyTransferDestination(receipt),false);
+    receipt.result.status='unconfirmed';
+    delete expected.metadata;
+    pngtuber.metadata=base+'/explicit.json';
+    assert.equal(await ctx.verifyTransferDestination(receipt),false);
+    assert.equal(probes.length,3);
+});
+
 for (const mode of ['live2d','vrm','mmd','pngtuber']) {
     const type = ['vrm','mmd'].includes(mode) ? 'live3d' : mode;
     const subType = type === 'live3d' ? mode : 'vrm';
@@ -2108,6 +2157,21 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
     });
 }
 
+test('a deferred cleanup cannot adopt a foreign destination revision after a reload and local edit', async () => {
+    const {ctx,data}=await stageCollectionLink([],false,'live2d',null);
+    const original=data.get('A');
+    const result={};
+    assert.equal(ctx.window.commitWardrobeTransfer('B',null,result),true);
+    const foreign=JSON.parse(data.get('B'));
+    foreign[0].keys.push('foreign');
+    data.set('B',JSON.stringify(foreign));
+    ctx.loadGroups();
+    ctx.commitChoice({key:'alternate'},{owner:'B',family:'live2d',group:ctx.ownedGroup()});
+    assert.equal(result.finishSource(),false);
+    assert.equal(data.get('A'),original);
+    assert.ok(JSON.parse(data.get('B'))[0].keys.includes('foreign'));
+});
+
 test('a legacy transfer keeps the original through a failed preview and rechecks before cleanup', async () => {
     const {ctx,data}=await stageCollectionLink([],false,'live2d',null);
     const source=data.get('A');
@@ -2134,8 +2198,18 @@ test('a legacy transfer keeps the original through a failed preview and rechecks
     assert.equal(notices.at(-1),'wardrobe.sourceCleanupPending');
     assert.equal(data.get('A'),source);
     matches=true;
+    // A skin change persists last, including after a round trip through another picker.
+    ctx.commitChoice({key:'alternate'},{owner:'B',family:'live2d',group:ctx.ownedGroup()});
+    assert.equal(JSON.parse(data.get('B'))[0].last,'alternate');
+    ctx.loadGroups();
+    ctx.commitChoice({key:'original'},{owner:'B',family:'live2d',group:ctx.ownedGroup()});
+    ctx.retry=null;
+    ctx.restoreOnly=false;
+    ctx.selectionGeneration++;
     await reload();
+    assert.equal(notices.at(-1),'wardrobe.saved');
     assert.equal(data.get('A'),'[]');
+    assert.equal(ctx.linkedTarget,null);
     assert.equal(ctx.linkedSaveReceipt,null);
 });
 

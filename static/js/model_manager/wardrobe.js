@@ -224,12 +224,21 @@
         loadGroups();
         window.dispatchEvent(new CustomEvent('wardrobe:error', {detail:tr('retry')}));
     }
+    // Only one link can await legacy source cleanup in this window.
+    let deferredDestination = null;
     function persistGroups() {
         try {
             if (groupSnapshot?.key !== groupKey(target)) throw new Error('Wardrobe owner changed');
             // Selecting a different skin can also persist groups while linking.
             // Keep all edits to this staged snapshot local until the model PUT succeeds.
-            if (pendingTransfer?.destination !== groupSnapshot) writeGroups(groupSnapshot, groups);
+            if (pendingTransfer?.destination !== groupSnapshot) {
+                // Advance only from our own last publication. A reload after a
+                // foreign edit must not silently authorize deleting the source.
+                const ours = deferredDestination?.key === groupSnapshot.key
+                    && deferredDestination.raw === groupSnapshot.raw;
+                writeGroups(groupSnapshot, groups);
+                if (ours) deferredDestination.raw = groupSnapshot.raw;
+            }
             return true;
         } catch (error) {
             groupWriteFailed(error);
@@ -921,16 +930,21 @@
             if (source && !uid) {
                 // A legacy name disappearing may mean a rename. Keep the original
                 // until the target preview and binding have both been verified.
-                const published = dest.raw;
+                const destination = { key: dest.key, raw: dest.raw };
+                deferredDestination = destination;
                 result.finishSource = () => {
+                    const published = destination.raw;
                     const revision = { ...source };
                     try {
-                        if (localStorage.getItem(dest.key) !== published) return false;
+                        if (destination !== deferredDestination || localStorage.getItem(dest.key) !== published) return false;
+                        const owned = JSON.parse(published).find(group => group.card === name);
+                        if (!owned || !transfer.keys.every(key => owned.keys.includes(key))) return false;
                         writeGroups(revision, transfer.remaining, true);
                         if (localStorage.getItem(dest.key) !== published) {
                             restoreSource(revision);
                             return false;
                         }
+                        deferredDestination = null;
                         return true;
                     } catch (error) {
                         console.warn('Cannot finish legacy wardrobe transfer', error);

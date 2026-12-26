@@ -497,7 +497,11 @@ function openCloudsaveManager() {
     };
     frame.addEventListener('cloudsave-dismiss', dismiss);
     frame.addEventListener('cloudsave-verify-restore', event => {
-        if (dialog.open && frame.isConnected) checkEmbeddedRestore(event.detail);
+        if (!dialog.open || !frame.isConnected || event.target !== frame) return;
+        const child = frame.contentWindow;
+        if (!frame.contentDocument || child.location.pathname !== '/cloudsave_manager') return;
+        const ticket = child.takeCloudsaveRestoreTicket?.(event);
+        if (ticket) checkEmbeddedRestore(ticket);
     });
     dialog.addEventListener('cancel', event => {
         if (frame.hasAttribute('data-busy')) event.preventDefault();
