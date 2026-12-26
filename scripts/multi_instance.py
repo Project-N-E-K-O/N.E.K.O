@@ -668,11 +668,44 @@ def _resolve_port_handoff_locked(
     journal_build = journal.get("build_id")
     if journal_build is not None and not isinstance(journal_build, str):
         raise SystemExit(f"malformed port handoff journal {journal_path}: invalid build_id")
+    journal_launcher_pid = journal.get("launcher_pid")
+    if journal_launcher_pid is not None and (
+        isinstance(journal_launcher_pid, bool)
+        or not isinstance(journal_launcher_pid, int)
+        or journal_launcher_pid <= 0
+    ):
+        raise SystemExit(
+            f"malformed port handoff journal {journal_path}: invalid launcher_pid"
+        )
+    journal_launcher_token = journal.get("launcher_token")
+    if journal_launcher_token is not None and not isinstance(journal_launcher_token, str):
+        raise SystemExit(
+            f"malformed port handoff journal {journal_path}: invalid launcher_token"
+        )
     ports = _validated_handoff_ports(journal_path, journal.get("ports"))
     current = manifest["profiles"].get(name)
+    current_launcher_pid = current.get("pid") if isinstance(current, dict) else None
+    current_launcher_token = current.get("pid_token") if isinstance(current, dict) else None
+    journal_has_launcher = (
+        journal_launcher_pid is not None or journal_launcher_token not in (None, "")
+    )
+    current_has_launcher = (
+        current_launcher_pid not in (None, "", 0)
+        or current_launcher_token not in (None, "")
+    )
+    launcher_matches = (
+        journal_launcher_pid is not None
+        and current_launcher_pid == journal_launcher_pid
+        and str(current_launcher_token or "") == str(journal_launcher_token or "")
+    )
+    # instance_id survives an owner storage-relaunch, while the launcher
+    # process does not.  Only replay when the journal names the launcher still
+    # registered in the manifest; refuse legacy journals once a launcher is
+    # registered, since they cannot prove which launcher generation they saw.
     matches_instance = (
         isinstance(current, dict)
         and str(current.get("instance_id") or "") == instance_id
+        and (launcher_matches or (not journal_has_launcher and not current_has_launcher))
     )
     # Stop clears the generation id after stopping the verified processes.  A
     # journal that belongs to that stopped build can still repair its Electron
@@ -1639,6 +1672,8 @@ def _commit_launch_ready(
             "name": name,
             "instance_id": instance_id,
             "build_id": entry.get("build_id"),
+            "launcher_pid": entry.get("pid"),
+            "launcher_token": entry.get("pid_token"),
             "ports": actual_ports,
         })
         _write_electron_ports(entry, actual_ports)

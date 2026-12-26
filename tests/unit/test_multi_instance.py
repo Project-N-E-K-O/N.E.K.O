@@ -1051,7 +1051,9 @@ def test_port_handoff_journal_recovers_interrupted_commit(tmp_path, monkeypatch)
     source = _make_source(tmp_path / "source-data")
     root = tmp_path / "instances"
     _init_beta(root, source)
-    mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({"instance_id": "iid"}))
+    mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+        "instance_id": "iid", "pid": 43210, "pid_token": "launcher-token",
+    }))
     before = _read_json(root / "profiles.json")["profiles"]["beta"]
     old_ports = before["ports"]
     actual = mi.ports_for_base(51011)
@@ -1065,6 +1067,9 @@ def test_port_handoff_journal_recovers_interrupted_commit(tmp_path, monkeypatch)
         mi._commit_launch_ready(root, "beta", "iid", actual)
     journal = mi._port_handoff_journal_path(root, "beta")
     assert journal.is_file()
+    journal_data = _read_json(journal)
+    assert journal_data["launcher_pid"] == 43210
+    assert journal_data["launcher_token"] == "launcher-token"
     assert _read_json(root / "profiles.json")["profiles"]["beta"]["ports"] == old_ports
 
     monkeypatch.setattr(mi, "_write_electron_ports", original)
@@ -1087,6 +1092,60 @@ def test_port_handoff_journal_for_old_generation_is_discarded(tmp_path):
         "name": "beta", "instance_id": "old", "ports": mi.ports_for_base(51011),
     })
     mi._recover_pending_port_handoffs(root)
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert saved["ports"] == before["ports"]
+    user_data = Path(saved["user_data_dir"])
+    assert _read_json(user_data / "core_config.txt")["customPorts"] == before["ports"]
+    assert not journal.exists()
+
+
+def test_port_handoff_journal_from_previous_launcher_is_discarded_for_successor(
+    tmp_path,
+):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    before = _read_json(root / "profiles.json")["profiles"]["beta"]
+    mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+        "instance_id": "iid", "build_id": "b1",
+        "pid": 999999, "pid_token": "successor-launcher-token",
+    }))
+    stale_ports = mi.ports_for_base(51311)
+    assert stale_ports != before["ports"]
+    journal = mi._port_handoff_journal_path(root, "beta")
+    mi.write_json(journal, {
+        "name": "beta", "instance_id": "iid", "build_id": "b1",
+        "launcher_pid": 888888, "launcher_token": "previous-launcher-token",
+        "ports": stale_ports,
+    })
+
+    assert mi.main(["--root", str(root), "status"]) == 0
+
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert saved["ports"] == before["ports"]
+    user_data = Path(saved["user_data_dir"])
+    assert _read_json(user_data / "core_config.txt")["customPorts"] == before["ports"]
+    assert _read_json(user_data / "port_config.json") == before["ports"]
+    assert not journal.exists()
+
+
+def test_legacy_port_handoff_journal_not_replayed_to_registered_launcher(tmp_path):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    before = _read_json(root / "profiles.json")["profiles"]["beta"]
+    mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+        "instance_id": "iid", "build_id": "b1",
+        "pid": 999998, "pid_token": "successor-launcher-token",
+    }))
+    journal = mi._port_handoff_journal_path(root, "beta")
+    mi.write_json(journal, {
+        "name": "beta", "instance_id": "iid", "build_id": "b1",
+        "ports": mi.ports_for_base(51411),
+    })
+
+    mi._recover_pending_port_handoffs(root)
+
     saved = _read_json(root / "profiles.json")["profiles"]["beta"]
     assert saved["ports"] == before["ports"]
     user_data = Path(saved["user_data_dir"])
@@ -1146,6 +1205,7 @@ def test_stop_all_does_not_wait_for_port_handoff_repair(tmp_path, monkeypatch, c
         journal = mi._port_handoff_journal_path(root, "beta")
         mi.write_json(journal, {
             "name": "beta", "instance_id": "iid", "build_id": "b1",
+            "launcher_pid": first.pid, "launcher_token": first_token,
             "ports": mi.ports_for_base(51011),
         })
         original = mi._write_electron_ports
