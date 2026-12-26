@@ -399,7 +399,7 @@ ACP 缺的三样由宿主补：
 | | 规矩 | 新接口 |
 |---|---|---|
 | 读 | 过同源检查（`plugin/server/infrastructure/mutation_auth.py:320-340`） | 列表、目录、条目、全文、搜索、推送 |
-| 写 | 过改动口令（`require_plugin_mutation_access`）；后端不在本机时一律 501（`console_proxy.py:488-497`） | 派活、已读位置 |
+| 写 | 必须带改动口令，本机请求也一样（`require_plugin_token_mutation_access`）；后端不在本机时一律 501（`console_proxy.py:488-497`） | 派活、已读位置 |
 | agent 服务一侧 | 整个 `/console` 路由要这次启动的口令（`api_console.py:215`），由插件服务转发时带上 | 推送的 GET 也带 |
 
 另外三条：
