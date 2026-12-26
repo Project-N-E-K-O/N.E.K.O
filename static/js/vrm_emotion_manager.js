@@ -6,6 +6,10 @@
     'use strict';
 
     // DOM 元素
+    const inlineFrame = window.frameElement?.id === 'salon-3d-emotion' ? window.frameElement : null;
+    const getHost = () => inlineFrame ? window.parent : window.opener;
+    if (inlineFrame) document.body.classList.add('emotion-inline');
+
     const modelSelect = document.getElementById('model-select');
     const modelSingleselect = document.getElementById('model-singleselect');
     const modelSingleselectHeader = modelSingleselect.querySelector('.singleselect-header');
@@ -79,7 +83,7 @@
 
     function getSource() {
         try {
-            return window.opener && !window.opener.closed ? window.opener.VRMEmotionSource : null;
+            return getHost() && !getHost().closed ? getHost().VRMEmotionSource : null;
         } catch (_) {
             return null;
         }
@@ -424,6 +428,9 @@
 
                 // Mapping APIs share one identity per exact stem, including built-in/user copies.
                 const mappingNames = new Set();
+                const requested = inlineFrame?.dataset.path;
+                const matches = model => model.path === requested || model.url === requested;
+                if (requested) data.models.sort((a,b) => Number(matches(b)) - Number(matches(a)));
                 data.models.forEach(model => {
                     if (mappingNames.has(model.name)) return;
                     mappingNames.add(model.name);
@@ -455,6 +462,15 @@
 
                 syncModelSelectorPlaceholder();
                 syncEmptyHint();
+                if (inlineFrame && !currentModelInfo) {
+                    const {path, model} = inlineFrame.dataset;
+                    const options = Array.from(modelSelect.options).filter(option => option.dataset.info);
+                    const selected = options.find(option => {
+                        const info = JSON.parse(option.dataset.info);
+                        return path && (info.path === path || info.url === path);
+                    }) || options.find(option => option.value === model);
+                    if (selected) selectModelFromDropdown(selected.value, JSON.parse(selected.dataset.info));
+                }
             } else {
                 modelListState = 'empty';
                 const emptyText = getModelPlaceholderText();

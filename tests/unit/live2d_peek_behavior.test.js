@@ -1550,6 +1550,10 @@ function installModelSaveHandler(context) {
     const handler = source.indexOf('let savingInProgress = false;');
     const exit = source.indexOf('async function prepareModelManagerExit(');
     context.userModelSelectionGeneration = context.modelDisplaySwitchGeneration = 0;
+    context.vrmSelectionLoad = null;
+    context.isVrmUploadPreview = () => false;
+    context.characterLoading = false;
+    context.linkedTarget = null;
     vm.runInNewContext(bridge.slice(resolveRole, bridge.indexOf('\n}', resolveRole) + 2)
         + '\n' + bridge.slice(snapshot, bridge.indexOf('\n}', check) + 2)
         + '\n' + source.slice(getRole, source.indexOf('\n    }', getRole) + 6)
@@ -1565,9 +1569,13 @@ function captureModelReloads(context) {
         notifyCardMakerFallbackOwnerClosing() {}, isModelManagerSettingsWaiting: () => false,
         sendMessageToMainPage(type, data) { reloads.push([type, data.lanlan_name]); }
     });
-    let unload;
+    const events = new EventTarget();
     context.window.opener = {};
-    context.window.addEventListener = (_, listener) => { unload = listener; };
+    context.window.addEventListener = events.addEventListener.bind(events);
+    const unload = () => {
+        events.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+        events.dispatchEvent(new Event('pagehide'));
+    };
     vm.runInNewContext(fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/window-lifecycle.js'), 'utf8'), context);
     return { reloads, unload };
 }
@@ -1823,8 +1831,11 @@ for (const kind of ['vrm', 'mmd']) {
                 savePositionBtn: { addEventListener(_, fn) { save = fn; } },
                 currentModelType: 'live3d', currentLive3dSubType: kind, live2dModelLoadGeneration: 0,
                 currentModelInfo: { path: model, type: kind },
+                vrmLightingOwner: { name: 'original', uid: null },
                 vrmModelSelect: { value: model, options: [] }, vrmAnimationSelect: null, mmdAnimationSelect: null,
                 getSelectedIdleAnimations: () => [], localStorage: { getItem: () => null },
+                getMmdSettingsUid: () => null,
+                retryMmdSettingsForSave: async () => {},
                 collectMmdSettings: () => ({ lighting: { ambientIntensity: Number(slider.value) } }),
                 _mmdSettingsLoadPromise: stage === 'settings load' ? { then(resolve) { change(); resolve(); } } : null,
                 RequestHelper: { async fetchJson(url, init) {

@@ -256,6 +256,8 @@ def _build_local_character_snapshot(
     characters_config_path: Path,
     workshop_origin_index: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
+    from utils.config_manager import get_character_uid
+
     binding_payload = _derive_character_binding_summary(
         config_manager,
         character_name,
@@ -269,6 +271,7 @@ def _build_local_character_snapshot(
     updated_paths.extend(_list_fact_archive_shard_paths(memory_root))
     return {
         "character_name": character_name,
+        "character_uid": get_character_uid(character_payload),
         "display_name": str(character_payload.get("档案名") or character_name),
         "model_type": str(binding_payload.get("model_type") or ""),
         "asset_source": str(binding_payload.get("asset_source") or ""),

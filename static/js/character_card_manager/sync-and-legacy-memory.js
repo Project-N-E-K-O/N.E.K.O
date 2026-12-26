@@ -4,14 +4,106 @@ const CLOUDSAVE_CHARACTER_SYNC_EVENT_KEY = 'neko_cloudsave_character_sync';
 const CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE = 'cloudsave_character_changed';
 const CLOUDSAVE_CHARACTER_SYNC_CHANNEL_NAME = 'neko_cloudsave_character_sync';
 
-function handleCloudsaveCharacterSync(data) {
-    if (!data || data.type !== CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE) return;
+// The cloud iframe can close after a timeout while the server is still restoring.
+// Let the card list own the follow-up reads. Never replay a download.
+const pendingRestoreChecks = new Map();
+function isCloudsaveRestorePending(name, uid) {
+    // Only distinct, known identities can safely bypass a same-name ticket.
+    return Array.from(pendingRestoreChecks.values()).some(ticket =>
+        ticket.character_name === name && (!uid || !ticket.expectedUid || ticket.expectedUid === uid));
+}
+let cloudsaveCardRefreshPending = false;
+
+function requestCloudsaveCardRefresh() {
     if (hasUnsavedNewCatgirlDraft()) {
-        console.log('[CharacterCardManager] Unsaved draft detected, deferring sync refresh');
+        cloudsaveCardRefreshPending = true;
         return;
     }
-    console.log('[CharacterCardManager] Received cloudsave sync:', data.action);
+    cloudsaveCardRefreshPending = false;
+    // List loads have their own sequence guard. A stalled load must not
+    // block verification of the restore or cleanup of its ticket.
     loadCharacterCards().catch(e => console.warn('Cloudsave sync refresh failed:', e));
+}
+
+function flushPendingCloudsaveCardRefresh() {
+    if (cloudsaveCardRefreshPending) requestCloudsaveCardRefresh();
+}
+
+function refreshAfterRestoreCheck(name) {
+    requestCloudsaveCardRefresh();
+    // Other card windows need the updated list, not a separate verification loop.
+    const signal = { type: CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE, character_name: name, timestamp: Date.now() };
+    try {
+        localStorage.setItem(CLOUDSAVE_CHARACTER_SYNC_EVENT_KEY, JSON.stringify(signal));
+    } catch {
+        if (typeof BroadcastChannel !== 'function') return;
+        try {
+            const channel = new BroadcastChannel(CLOUDSAVE_CHARACTER_SYNC_CHANNEL_NAME);
+            channel.postMessage(signal);
+            channel.close();
+        } catch (error) { console.warn('Cloudsave refresh notification failed:', error); }
+    }
+}
+
+async function verifyCloudsaveRestore(name, key, ticket) {
+    let previousFingerprint = ticket.previousFingerprint;
+    const delays = [2000, 5000, 10000, 20000, 40000, 60000, 120000, 180000];
+    let sawPendingApply = false;
+    try {
+        for (const delay of delays) {
+            await new Promise(resolve => setTimeout(resolve, delay));
+            try {
+                const response = await fetch('/api/cloudsave/character/' + encodeURIComponent(name), {
+                    cache: 'no-store', signal: AbortSignal.timeout(15000),
+                });
+                const detail = response.ok && await response.json();
+                // A reload failure can still roll back a matching snapshot.
+                if (detail?.download_in_progress) {
+                    sawPendingApply = true;
+                    continue;
+                }
+                const item = detail?.item;
+                // A same-name successor can match its own snapshot. Only end
+                // early for the original instance and requested cloud version.
+                // New and legacy cards without an initial UID use the bounded fallback.
+                const sameRestore = ticket.expectedUid && ticket.expectedFingerprint
+                    && detail?.local_summary?.character_uid === ticket.expectedUid
+                    && item?.cloud_fingerprint === ticket.expectedFingerprint;
+                if ((sameRestore && item.relation_state === 'matched') || delay === delays.at(-1)) break;
+                // Normalization can change the local fingerprint without an exact
+                // match. Refresh on change but keep checking for a final match.
+                if (item && (sawPendingApply ||
+                    (item.local_fingerprint && item.local_fingerprint !== previousFingerprint))) {
+                    refreshAfterRestoreCheck(name);
+                    sawPendingApply = false;
+                    previousFingerprint = item.local_fingerprint;
+                }
+            } catch (error) {
+                // A transient read failure says nothing about the original write.
+                console.warn('Cloudsave restore check failed:', error);
+            }
+        }
+        // Re-read once at the limit too: local normalization can leave a
+        // restored snapshot diverged. A refresh does not assert success.
+        refreshAfterRestoreCheck(name);
+    } finally {
+        pendingRestoreChecks.delete(key);
+    }
+}
+
+function checkEmbeddedRestore(data) {
+    const name = data?.character_name;
+    if (typeof name !== 'string' || !name || !data.restoreId) return;
+    const key = JSON.stringify([name, data.restoreId]);
+    if (pendingRestoreChecks.has(key)) return;
+    pendingRestoreChecks.set(key, data);
+    verifyCloudsaveRestore(name, key, data)
+        .catch(e => console.warn('Cloudsave refresh failed:', e));
+}
+
+function handleCloudsaveCharacterSync(data) {
+    // Public same-origin signals can refresh the list, never start detail polling.
+    if (data?.type === CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE) requestCloudsaveCardRefresh();
 }
 
 (function initCloudsaveSync() {
@@ -37,18 +129,16 @@ function handleCloudsaveCharacterSync(data) {
     });
 })();
 
-// sendBeacon 生命周期
-window.addEventListener('beforeunload', function () {
-    try {
-        navigator.sendBeacon('/api/beacon/shutdown');
-    } catch (e) { /* ignore */ }
-});
-
-window.addEventListener('unload', function () {
-    try {
-        navigator.sendBeacon('/api/beacon/shutdown');
-    } catch (e) { /* ignore */ }
-});
+// sendBeacon 生命周期：内嵌角色卡的刷新和关闭不代表应用退出。
+if (window.top === window) {
+    const notifyShutdown = () => {
+        try {
+            navigator.sendBeacon('/api/beacon/shutdown');
+        } catch (e) { /* ignore */ }
+    };
+    window.addEventListener('beforeunload', notifyShutdown);
+    window.addEventListener('unload', notifyShutdown);
+}
 
 // =========================================================================
 // 清理遗留记忆（Legacy Memory Cleanup）

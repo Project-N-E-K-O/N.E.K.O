@@ -59,10 +59,13 @@ function installController(parent, manager, models, options, calls) {
             loadVRMExpressions = () => deps.calls.push({ expressions: vrmManager.currentModel?.url }),
             markModelChangedForCardFacePrompt = () => {};
         const isSuppressedModelManagerChangeEvent = () => false;
+        ${code.slice(code.indexOf('    function reportWardrobePreview('), code.indexOf('    function findPNGTuberOptionByConfig('))}
         ${pathHelpers}
         ${code.slice(selectionStart, selectionEnd)}
         ${code.slice(resetStart, resetEnd)}
-        return { get loadCount() { return typeof vrmSelectionLoadCount === 'number'
+        const characterLoading = false, savingInProgress = false;
+        ${code.slice(code.indexOf('    function modelSaveBlocked()'), code.indexOf('    function recordModelManagerSave('))}
+        return { modelSaveBlocked, get loadCount() { return typeof vrmSelectionLoadCount === 'number'
             ? vrmSelectionLoadCount : Number(Boolean(vrmSelectionLoad)); },
             get retainedLoadCount() { return typeof vrmSelectionLoads !== 'undefined'
                 ? vrmSelectionLoads.size : Number(Boolean(vrmSelectionLoad)); },
@@ -928,14 +931,17 @@ for (const stage of ['parse', 'frame', 'beforeSave', 'save']) test(`superseded u
         frameWait: fn => frames.push(fn), preferenceSave: () => saving.promise });
     const uploadUrl = '/user_vrm/upload.vrm';
     const probe = s.controller.orientUpload(uploadUrl); const observed = probe.catch(error => error);
+    assert.equal(s.controller.modelSaveBlocked(), true);
     if (stage !== 'parse') {
         jobs[0].resolve(); await flush();
         const steps = stage === 'frame' ? 0 : stage === 'beforeSave' ? 3 : 4;
         for (let i = 0; i < steps; i++) { frames.shift()(); await flush(); }
     }
+    assert.equal(s.controller.modelSaveBlocked(), true);
     s.controller.select.value = '/static/vrm/B.vrm';
     s.controller.select.dispatchEvent(new s.w.opener.Event('change')); await flush();
     jobs[1].resolve(); await flush();
+    assert.equal(s.controller.modelSaveBlocked(), false);
     if (stage === 'parse') jobs[0].resolve();
     saving.resolve(true); await flush();
     for (let i = 0; frames.length && i < 10; i++) { frames.shift()(); await flush(); }
@@ -964,7 +970,9 @@ for (const invalidation of ['sameUrl', 'close', 'managerReplacement']) test(`upl
 
 test('current upload saves its own transform and disposes only its temporary model', async t => {
     const s = surface(t, { state: 'ready', actualController: true });
+    assert.equal(s.controller.modelSaveBlocked(), false);
     await s.controller.orientUpload('/user_vrm/upload.vrm');
+    assert.equal(s.controller.modelSaveBlocked(), true, 'empty canvas before automatic selection');
     const saves = s.calls.filter(x => x.preferences);
     assert.equal(saves.length, 1); assert.equal(saves[0].preferences, '/user_vrm/upload.vrm');
     assert.equal(saves[0].rotation.y, 0.5);

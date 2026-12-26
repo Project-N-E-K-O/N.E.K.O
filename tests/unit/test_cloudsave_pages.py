@@ -71,6 +71,6 @@ def test_character_card_manager_disables_cloudsave_entry_when_provider_is_unavai
     assert "steamAutoCloud.disabled === true" in source
     assert "setCloudsaveManagerEntryDisabled(openCloudsaveManagerBtn, false);" in source
     assert "openCloudsaveManagerBtn.disabled" in source
-    assert "if (openCloudsaveManagerBtn.disabled)" in source
+    assert source.index("if (!trigger || trigger.disabled ||") < source.index("dialog.id = 'card-cloudsave-dialog'")
     assert ".sidebar-cloudsave-btn:hover:not(:disabled)" in css_source
     assert ".sidebar-cloudsave-btn:active:not(:disabled)" in css_source

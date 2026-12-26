@@ -118,7 +118,7 @@ for (const rawPath of ['/user_vrm/a%20b.vrm', 'a%20b.vrm', '/user_vrm/a b.vrm', 
     const expected = rawPath.split('/').pop();
     assert.equal(ModelPathHelper.findVrmOption(options, rawPath).getAttribute('data-filename'), expected);
 }}
-assert.equal({source.count("ModelPathHelper.findVrmOption(vrmModelSelect.options,")}, 2, 'both selection and restoration must use the same identity rule');
+assert.equal({source.count("ModelPathHelper.findVrmOption(vrmModelSelect.options,")}, 3, 'selection, restoration and wardrobe must use the same VRM identity rule');
 """)
 
 
@@ -218,7 +218,7 @@ assert.equal(
     'a%20b.vrm',
     'raw data-path match for literal %20 must win over encoded space URL'
 );
-assert.equal({source.count("ModelPathHelper.findMmdOption(vrmModelSelect.options,")}, 2, 'both MMD selection and restoration must use the same identity rule');
+assert.equal({source.count("ModelPathHelper.findMmdOption(vrmModelSelect.options,")}, 3, 'selection, restoration and wardrobe must use the same MMD identity rule');
 """)
 
 
@@ -364,7 +364,7 @@ const vm = require('node:vm');
 const options = [], items = [];
 const models = [{{name: 'Avatar', filename: 'Avatar.vrm'}}, {{name: 'Avatar', filename: 'Avatar.VRM'}}, {{name: 'Other', filename: 'Other.vrm'}}];
 const context = vm.createContext({{
-    modelListController: null, modelListState: 'loading', disposed: false, AbortController,
+    inlineFrame: null, modelListController: null, modelListState: 'loading', disposed: false, AbortController,
     fetch: async (_url, init) => {{
         assert.equal(init.signal.aborted, false);
         return {{ok: true, json: async () => ({{success: true, models}})}};
@@ -731,9 +731,10 @@ def test_live2d_preview_ignores_stale_load_upload_and_persistent_list():
 
     boot = source.split("} else {\n                // Live2D 模型\n", 1)[1]
     boot = boot.split("InitializationTouchSet(catgirlConfig);", 1)[0]
-    assert "currentModelType !== 'live2d'" in boot.split("await RequestHelper.fetchJson(apiUrl);", 1)[0]
-    assert "currentModelType !== 'live2d'" in boot.split("await RequestHelper.fetchJson(apiUrl);", 1)[1]
-    assert "currentModelType !== 'live2d'" in boot.split("await loadModel(model_name, model_info, model_info.item_id);", 1)[1]
+    before, after = boot.split("await RequestHelper.fetchJson('/api/characters/current_live2d_model?' + params, readOptions);", 1)
+    assert "currentModelType !== 'live2d'" in before
+    assert "currentModelType !== 'live2d'" in after.split("if (!currentModelData.success)", 1)[0]
+    assert "currentModelType !== 'live2d'" in boot.split("await loadModel(model_name, model_info, model_info.item_id,", 1)[1]
 
 
 def test_static_asset_version_tracks_vrm_motion_player():
@@ -741,28 +742,25 @@ def test_static_asset_version_tracks_vrm_motion_player():
     assert '_PROJECT_ROOT / "static/vrm/motion/player.js"' in source
 
 
-def test_avatar_model_manager_popup_opens_fullscreen():
+def test_avatar_model_manager_popup_opens_windowed():
     source = Path("static/avatar/avatar-ui-popup.js").read_text(encoding="utf-8")
 
-    assert "function buildAvatarFullscreenWindowFeatures()" in source
-    assert "screenRef.availWidth || screenRef.width" in source
-    assert "screenRef.availHeight || screenRef.height" in source
-    assert "features = buildAvatarFullscreenWindowFeatures();" in source
+    assert "features = buildAvatarCenteredWindowFeatures(1200, 760);" in source
     assert "openModelManagerWindow(finalUrl, windowName, features);" in source
     assert "window.handleHideMainUI()" not in source
 
 
-def test_yui_model_manager_handoff_opens_fullscreen():
+def test_yui_model_manager_handoff_opens_windowed():
     source = Path("static/tutorial/yui-guide/page-handoff.js").read_text(encoding="utf-8")
 
-    assert "function buildFullscreenWindowFeatures()" in source
+    assert "function buildModelManagerWindowFeatures()" in source
     assert "function isModelManagerPageUrl(openUrl)" in source
     assert "if (isModelManagerPageUrl(openUrl))" in source
-    assert "return buildFullscreenWindowFeatures();" in source
+    assert "return buildModelManagerWindowFeatures();" in source
     start = source.index("function openModelManagerPage(")
     end = source.index("\n    function ", start + len("function openModelManagerPage("))
     model_manager_block = source[start:end]
-    assert "buildFullscreenWindowFeatures()" in model_manager_block
+    assert "buildModelManagerWindowFeatures()" in model_manager_block
     assert "{ keepMainUIVisible: true }" in model_manager_block
 
 

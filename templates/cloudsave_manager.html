@@ -10,7 +10,12 @@
     <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version }}">
-    <link rel="stylesheet" href="/static/css/cloudsave_manager.css?v={{ static_asset_version }}">
+    <script>
+        if (window.frameElement?.id === 'card-cloudsave-frame') {
+            document.documentElement.classList.add('cloudsave-embedded');
+        }
+    </script>
+    <link rel="stylesheet" href="/static/css/cloudsave_manager.css?v=inline2-{{ static_asset_version }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}"></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version }}" defer></script>
@@ -75,6 +80,6 @@
         </div>
     </div>
 
-    <script src="/static/js/cloudsave_manager.js?v={{ static_asset_version }}"></script>
+    <script src="/static/js/cloudsave_manager.js?v=inline2-{{ static_asset_version }}"></script>
 </body>
 </html>

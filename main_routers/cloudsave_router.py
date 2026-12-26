@@ -28,6 +28,7 @@ enforced by ``scripts/check_api_trailing_slash.py``.
 import asyncio
 import logging
 import threading
+from collections import Counter
 from pathlib import Path
 
 from fastapi import APIRouter, Request
@@ -67,6 +68,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/cloudsave", tags=["cloudsave"])
 _character_download_apply_lock = asyncio.Lock()
+# Track queued and active restores per character on the event loop.
+_character_downloads: Counter[str] = Counter()
 # Held by worker threads, always before the cloud apply fence taken inside.
 _character_upload_lock = threading.Lock()
 _claim_recovery_tasks: set[asyncio.Task] = set()
@@ -488,6 +491,10 @@ async def get_cloudsave_character_detail(name: str):
             status_code=404,
             character_name=name,
         )
+    # Sample before yielding. An imported snapshot can already match here
+    # while the runtime reload is still able to roll it back.
+    if _character_downloads[name]:
+        detail["download_in_progress"] = True
     detail["sync_backend"] = STEAM_AUTO_CLOUD_SYNC_BACKEND
     detail["steam_autocloud"] = await asyncio.to_thread(_build_steam_autocloud_payload, config_manager)
     return await _enrich_cloudsave_payload_with_workshop_status(detail)
@@ -721,6 +728,23 @@ async def post_cloudsave_character_download(name: str, request: Request):
             message_key="cloudsave.error.invalidBooleanParameter",
             message_params={"parameter": "force"},
         )
+    # Include waits for the identity check and handle release, even when
+    # the request exits before it can acquire the apply lock.
+    _character_downloads[name] += 1
+    try:
+        return await _download_cloudsave_character(
+            config_manager, name, overwrite=overwrite,
+            backup_before_overwrite=backup_before_overwrite, force=force_val,
+        )
+    finally:
+        _character_downloads[name] -= 1
+        if not _character_downloads[name]:
+            del _character_downloads[name]
+
+
+async def _download_cloudsave_character(
+    config_manager, name: str, *, overwrite: bool, backup_before_overwrite: bool, force: bool,
+):
     released_memory_handle = False
     release_needs_resume = False
     release_claim_token = create_derived_task_claim_token()
@@ -774,7 +798,7 @@ async def post_cloudsave_character_download(name: str, request: Request):
 
     block_reason = _active_session_block_reason(name)
     if block_reason:
-        if not isinstance(force_val, bool) or not force_val:
+        if not force:
             return _cloudsave_error_response(
                 "ACTIVE_SESSION_BLOCKED",
                 block_reason,

@@ -7,6 +7,16 @@
         expandedCharacterNames: new Set(),
     };
     const inflightActions = new Set();
+    // Preflight reads are deduplicated, but can be dismissed before confirmation.
+    const pendingDetails = new Set();
+    const hostFrame = window.frameElement?.id === 'card-cloudsave-frame' ? window.frameElement : null;
+
+    function updateEmbeddedClose() {
+        if (!hostFrame) return;
+        const busy = inflightActions.size > 0;
+        hostFrame.toggleAttribute('data-busy', busy);
+        document.getElementById('back-to-chara-manager-btn').disabled = busy;
+    }
 
     const CLOUDSAVE_CHARACTER_SYNC_EVENT_KEY = 'neko_cloudsave_character_sync';
     const CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE = 'cloudsave_character_changed';
@@ -387,6 +397,19 @@
         return cloudsaveSyncChannel;
     }
 
+    // A DOM event is only a signal. Only an actual unconfirmed download in
+    // this document can supply its name and fingerprint, once, during dispatch.
+    const restoreTickets = new WeakMap();
+    if (hostFrame) {
+        Object.defineProperty(window, 'takeCloudsaveRestoreTicket', {
+            value(event) {
+                const ticket = restoreTickets.get(event);
+                restoreTickets.delete(event);
+                return ticket;
+            }
+        });
+    }
+
     function notifyCharacterManagerSync(detail = {}) {
         const payload = {
             type: CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE,
@@ -395,6 +418,23 @@
             character_name: detail.character_name || '',
             timestamp: Date.now(),
         };
+        // Only the embedding card manager should continue an uncertain download.
+        // Hand off synchronously before this iframe can close.
+        if (hostFrame && detail.action === 'download' && detail.verifyRestore === true) {
+            const signal = new Event('cloudsave-verify-restore');
+            restoreTickets.set(signal, {
+                character_name: payload.character_name,
+                previousFingerprint: detail.previousFingerprint,
+                expectedUid: detail.expectedUid,
+                expectedFingerprint: detail.expectedFingerprint,
+                restoreId: globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random()
+            });
+            try {
+                hostFrame.dispatchEvent(signal);
+            } finally {
+                restoreTickets.delete(signal);
+            }
+        }
 
         try {
             localStorage.setItem(CLOUDSAVE_CHARACTER_SYNC_EVENT_KEY, JSON.stringify(payload));
@@ -1182,7 +1222,11 @@
 
     async function requestJson(url, options) {
         const response = await fetch(url, options);
-        const payload = await response.json().catch(() => ({}));
+        const payload = await response.json().catch(error => {
+            // A failed body read is not a successful empty response.
+            if (response.ok || options?.signal?.aborted) throw error;
+            return {};
+        });
         if (!response.ok || payload.success === false) {
             const error = new Error(payload.message || payload.error || `HTTP ${response.status}`);
             error.payload = payload;
@@ -1192,7 +1236,7 @@
     }
 
     async function fetchCharacterDetail(characterName) {
-        return requestJson(`/api/cloudsave/character/${encodeURIComponent(characterName)}`);
+        return requestJson(`/api/cloudsave/character/${encodeURIComponent(characterName)}`, { cache: 'no-store' });
     }
 
     function buildConfirmMessage(item, action) {
@@ -1283,18 +1327,52 @@
             state.preferredCharacterName = latestItem.character_name;
         }
         if (action === 'download') {
-            notifyCharacterManagerSync({
-                action,
-                character_name: state.preferredCharacterName || latestItem.character_name || item.character_name,
-            });
-            window.dispatchEvent(new CustomEvent('neko-cloudsave-character-reloaded', {
-                detail: { character_name: state.preferredCharacterName || latestItem.character_name },
-            }));
+            refreshDownloadedCharacter(state.preferredCharacterName || item.character_name);
         }
         await loadSummary();
     }
 
-    async function _handleDownloadError(error) {
+    function refreshDownloadedCharacter(name, pendingItem = null) {
+        notifyCharacterManagerSync({
+            action: 'download', character_name: name, verifyRestore: !!pendingItem,
+            previousFingerprint: pendingItem?.local_fingerprint,
+            expectedUid: pendingItem?.local_character_uid,
+            expectedFingerprint: pendingItem?.cloud_fingerprint,
+        });
+        window.dispatchEvent(new CustomEvent('neko-cloudsave-character-reloaded', {
+            detail: { character_name: name },
+        }));
+    }
+
+    async function submitCloudSave(endpoint, payload) {
+        try {
+            return await requestJson(endpoint, {
+                method: 'POST',
+                // Only embedded downloads can hand off verification to the host.
+                // Uploads must wait for the server to finish exporting the snapshot.
+                signal: hostFrame && endpoint.endsWith('/download') ? AbortSignal.timeout(60000) : undefined,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+        } catch (error) {
+            const failure = error.payload;
+            if (failure?.success === false || failure?.code || failure?.error) throw error;
+            // No definitive reply: the server may already have applied the write.
+            throw Object.assign(new Error('Cloud save result unconfirmed', { cause: error }), { unconfirmed: true });
+        }
+    }
+
+    async function _handleDownloadError(error, action, latestItem) {
+        if (error.unconfirmed) {
+            // Do not retry a write whose result is unknown. Re-read both sides.
+            if (action === 'download') refreshDownloadedCharacter(latestItem.character_name, latestItem);
+            await loadSummary({ silent: true }).catch(refreshError => {
+                console.warn('Could not verify cloud save status', refreshError);
+            });
+            await showAlert(translate('cloudsave.dialog.resultUnconfirmed',
+                'The result is unknown. Check the refreshed status before trying again.'));
+            return;
+        }
         const payloadError = error.payload || {};
         const message = translateErrorPayload(
             payloadError,
@@ -1350,7 +1428,7 @@
         }
 
         const actionKey = `${item && item.character_name ? item.character_name : ''}::${action}`;
-        if (inflightActions.has(actionKey)) {
+        if (pendingDetails.has(actionKey) || inflightActions.has(actionKey)) {
             await showAlert(
                 translate(
                     'cloudsave.dialog.operationInProgress',
@@ -1359,8 +1437,7 @@
             );
             return;
         }
-        inflightActions.add(actionKey);
-
+        pendingDetails.add(actionKey);
         try {
             let latestDetail;
             try {
@@ -1390,7 +1467,19 @@
                 return;
             }
 
-            const latestItem = latestDetail && latestDetail.item ? latestDetail.item : null;
+            if (hostFrame && !hostFrame.closest('dialog[open]')) return;
+            if (action === 'download' && (latestDetail?.download_in_progress ||
+                hostFrame?.isRestorePending?.(item.character_name, latestDetail?.local_summary?.character_uid))) {
+                await showAlert(translate('cloudsave.dialog.operationInProgress',
+                    'An operation for this character is already in progress. Please wait a moment.'));
+                return;
+            }
+            pendingDetails.delete(actionKey);
+            inflightActions.add(actionKey);
+            updateEmbeddedClose();
+            const latestItem = latestDetail?.item && {
+                ...latestDetail.item, local_character_uid: latestDetail.local_summary?.character_uid
+            };
             if (!latestItem) {
                 await refreshSummaryAfterStateChange(item.character_name);
                 return;
@@ -1443,11 +1532,7 @@
                 : { overwrite: isOverwrite, backup_before_overwrite: true };
 
             try {
-                const result = await requestJson(endpoint, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload),
-                });
+                const result = await submitCloudSave(endpoint, payload);
                 await _handleDownloadSuccess(result, action, latestItem, item);
             } catch (error) {
                 const payloadError = error.payload || {};
@@ -1466,22 +1551,20 @@
                         return;
                     }
                     try {
-                        const retryResult = await requestJson(endpoint, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ ...payload, force: true }),
-                        });
+                        const retryResult = await submitCloudSave(endpoint, { ...payload, force: true });
                         await _handleDownloadSuccess(retryResult, action, latestItem, item);
                     } catch (retryError) {
-                        await _handleDownloadError(retryError);
+                        await _handleDownloadError(retryError, action, latestItem);
                     }
                     return;
                 }
 
-                await _handleDownloadError(error);
+                await _handleDownloadError(error, action, latestItem);
             }
         } finally {
+            pendingDetails.delete(actionKey);
             inflightActions.delete(actionKey);
+            updateEmbeddedClose();
         }
     }
 
@@ -1994,7 +2077,11 @@
         };
         let swapped = false;
         try {
-            const summary = await requestJson('/api/cloudsave/summary');
+            // The initial list and manual refresh must work on slow providers.
+            // Keep background checks and post-write close locks bounded.
+            const summary = await requestJson('/api/cloudsave/summary', {
+                signal: silent || inflightActions.size ? AbortSignal.timeout(15000) : undefined,
+            });
             if (generation !== summaryLoadGeneration) {
                 // Do not drop a fresher summary while a newer superseding request is still in flight
                 // (unless that newer request is already running its own swap leave).
@@ -2074,8 +2161,20 @@
         }
 
         const backButton = document.getElementById('back-to-chara-manager-btn');
+        if (hostFrame && backButton) {
+            document.addEventListener('keydown', event => {
+                if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+                if (document.querySelector('.modal-overlay, dialog[open]')) return;
+                event.preventDefault();
+                if (!inflightActions.size) backButton.click();
+            });
+        }
         if (backButton) {
             backButton.addEventListener('click', () => {
+                if (hostFrame) {
+                    hostFrame.dispatchEvent(new CustomEvent('cloudsave-dismiss'));
+                    return;
+                }
                 if (window.opener && !window.opener.closed) {
                     window.close();
                     return;

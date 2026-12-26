@@ -45,6 +45,34 @@ class DummyConfigManager:
         self.save_characters(characters, character_json_path)
 
 
+@pytest.mark.asyncio
+async def test_pngtuber_retry_uses_save_root_and_file_priority(monkeypatch, tmp_path):
+    idle = '/workshop/123/images/idle.png'
+    cfg = DummyConfigManager({'猫娘': {'B': {'_reserved': {'avatar': {'pngtuber': {'idle_image': idle}}}}}})
+    cfg.workshop_dir = tmp_path / 'primary'
+    extra = tmp_path / 'extra' / '123'
+    extra.mkdir(parents=True)
+    (extra / 'metadata.json').write_text('{}')
+    monkeypatch.setattr(characters_router_module, 'get_config_manager', lambda: cfg)
+
+    async def probe():
+        response = await characters_router_module.get_pngtuber_metadata_for_retry('B')
+        assert response.status_code == 200
+        return json.loads(response.body)['metadata']
+
+    assert await probe() == ''
+    cfg.characters['猫娘']['B'] = {}
+    response = await characters_router_module.get_pngtuber_metadata_for_retry('B', idle)
+    assert json.loads(response.body) == {'success': True, 'idle_image': idle, 'metadata': ''}
+    cfg.characters['猫娘']['B'] = {'pngtuber': {'idle_image': idle}}
+    root = cfg.workshop_dir / '123'
+    root.mkdir(parents=True)
+    for filename in ('metadata.json', 'metadata.pngtuber-plus.json', 'metadata.pngtube-remix.json'):
+        (root / filename).write_text('{}')
+        assert await probe() == '/workshop/123/' + filename
+        assert await probe() == characters_router_module._infer_pngtuber_metadata_from_idle(idle)
+
+
 def test_live2d_idle_animation_is_reserved_and_hidden_from_editable_fields():
     assert 'live2d_idle_animation' in CHARACTER_RESERVED_FIELDS
 
@@ -336,6 +364,209 @@ async def test_live2d_idle_only_update_skips_current_live3d_model(monkeypatch):
     }
     assert saved is None
     assert init_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('replaced', [False, True])
+@pytest.mark.parametrize('legacy', [False, True])
+async def test_linked_card_face_checks_uid_after_image_decode(monkeypatch, replaced, legacy):
+    import io
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from fastapi import UploadFile
+    from PIL import Image
+    from starlette.datastructures import Headers
+
+    from utils import screenshot_utils
+    from utils.config_manager import assign_new_character_uid
+
+    cards = importlib.import_module('main_routers.characters_router.cards')
+    original = _build_characters_fixture()
+    uid = None if legacy else assign_new_character_uid(original['猫娘']['测试角色'])
+    validate = screenshot_utils._validate_image_data
+    decoded = False
+
+    def decode(image):
+        nonlocal decoded
+        result = validate(image)
+        if replaced:
+            assign_new_character_uid(original['猫娘']['测试角色'])
+        decoded = True
+        return result
+
+    reads = []
+
+    async def read_characters():
+        reads.append((decoded, cards.character_config_mutation_lock.locked()))
+        return copy.deepcopy(original)
+
+    async def store_face(*args):
+        assert decoded and cards.character_config_mutation_lock.locked()
+        return SimpleNamespace(status_code=200)
+
+    manager = SimpleNamespace(aload_characters=read_characters)
+    monkeypatch.setattr(screenshot_utils, '_validate_image_data', decode)
+    monkeypatch.setattr(cards, 'get_config_manager', lambda: manager)
+    store = AsyncMock(side_effect=store_face)
+    monkeypatch.setattr(cards, '_store_card_face', store)
+    data = io.BytesIO()
+    Image.new('RGB', (16, 16)).save(data, format='PNG')
+    data.seek(0)
+    image = UploadFile(data, headers=Headers({'content-type': 'image/png'}))
+    response = await cards.put_card_face(
+        '测试角色', image, expected_character_uid=uid, expect_missing_character_uid=legacy,
+    )
+    assert response.status_code == (409 if replaced else 200)
+    assert reads == [(False, False), (True, True)]
+    assert store.await_count == (0 if replaced else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stage', ['image', 'metadata'])
+async def test_cancelled_card_face_waits_for_active_write(monkeypatch, tmp_path, stage):
+    from threading import Event
+    from types import SimpleNamespace
+
+    cards = importlib.import_module('main_routers.characters_router.cards')
+    started = asyncio.Event()
+    release = Event()
+    loop = asyncio.get_running_loop()
+    lock = asyncio.Lock()
+
+    def block_write(*args):
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+
+    manager = SimpleNamespace(
+        ensure_card_faces_directory=lambda: None,
+        card_faces_dir=tmp_path,
+        card_face_meta_path=lambda name: tmp_path / 'face.json',
+    )
+    write_bytes = type(tmp_path).write_bytes
+    write_meta = cards._write_card_meta
+
+    def write_image(path, content):
+        if stage == 'image':
+            block_write()
+        return write_bytes(path, content)
+
+    def write_metadata(path, meta):
+        if stage == 'metadata':
+            block_write()
+        return write_meta(path, meta)
+
+    monkeypatch.setattr(type(tmp_path), 'write_bytes', write_image)
+    monkeypatch.setattr(cards, '_write_card_meta', write_metadata)
+
+    async def store():
+        async with lock:
+            await cards._store_card_face(manager, 'A', b'image')
+
+    task = asyncio.create_task(store())
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert lock.locked()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert not lock.locked()
+    assert (tmp_path / 'A.png').read_bytes() == b'image'
+    meta = json.loads((tmp_path / 'face.json').read_text(encoding='utf-8'))
+    assert meta['origin'] == 'self' and meta['created_at'] and meta['updated_at']
+
+
+@pytest.mark.asyncio
+async def test_link_pins_inferred_metadata_including_empty_path(monkeypatch):
+    idle = '/user_pngtuber/cat/idle.png'
+    metadata = '/user_pngtuber/cat/metadata.json'
+    payload = {'model_type': 'pngtuber', 'pngtuber': {'idle_image': idle},
+               'preserve_pngtuber_placement': True, 'expected_pngtuber_metadata': ''}
+    monkeypatch.setattr(characters_router_module, '_infer_pngtuber_metadata_from_idle',
+                        lambda path, *, strict: metadata)
+    response, _, saved = await _call_update(monkeypatch, payload)
+    assert response.status_code == 409 and saved is None
+    payload['expected_pngtuber_metadata'] = metadata
+    response, body, saved = await _call_update(monkeypatch, payload)
+    assert response.status_code == 200
+    assert body['pngtuber_layered_metadata'] == metadata
+    assert get_reserved(_single_saved_catgirl(saved), 'avatar', 'pngtuber')['layered_metadata'] == metadata
+
+
+@pytest.mark.asyncio
+async def test_same_card_lighting_rejects_a_replacement_between_writes(monkeypatch):
+    from utils.config_manager import assign_new_character_uid
+
+    characters = _build_characters_fixture()
+    card = characters['猫娘']['测试角色']
+    uid = assign_new_character_uid(card)
+    assign_new_character_uid(card)
+    cfg = DummyConfigManager(characters)
+    monkeypatch.setattr(characters_router_module, 'get_config_manager', lambda: cfg)
+    request = DummyRequest({'expected_character_uid': uid, 'lighting': {'ambient': 0.4}})
+    request.query_params = {}
+    response = await characters_router_module.update_catgirl_lighting('测试角色', request)
+    assert response.status_code == 409
+    assert cfg.saved_characters is None
+
+
+@pytest.mark.asyncio
+async def test_link_only_preserves_latest_placement_and_checks_card_uid(monkeypatch):
+    from utils.config_manager import assign_new_character_uid
+
+    characters = _build_characters_fixture()
+    card = characters['猫娘']['测试角色']
+    uid = assign_new_character_uid(card)
+    set_reserved(card, 'avatar', 'pngtuber', {'scale': 0.6, 'offset_x': 17, 'mirror': True})
+    payload = {
+        'model_type': 'pngtuber',
+        'pngtuber': {'idle_image': '/static/pngtuber/default/idle.png', 'scale': 3},
+        'preserve_pngtuber_placement': True,
+        'expected_character_uid': uid,
+    }
+    payload['pngtuber']['metadata'] = '/static/pngtuber/default/metadata.json'
+    response, body, saved = await _call_update(monkeypatch, payload, characters)
+    assert response.status_code == 200
+    png = get_reserved(_single_saved_catgirl(saved), 'avatar', 'pngtuber')
+    assert body['pngtuber_layered_metadata'] == png['layered_metadata'] == payload['pngtuber']['metadata']
+    assert (png['scale'], png['offset_x'], png['mirror']) == (0.6, 17, True)
+    assert 'mobile_scale' not in png  # Runtime derives min(desktop scale, 1).
+    assert 'position_anchor' not in png
+    assert png['idle_image'] == payload['pngtuber']['idle_image']
+
+    assign_new_character_uid(card)
+    response, _, saved = await _call_update(monkeypatch, payload, characters)
+    assert response.status_code == 409
+    assert saved is None
+
+
+@pytest.mark.asyncio
+async def test_legacy_link_rejects_a_new_uid_under_the_same_name(monkeypatch):
+    from utils.config_manager import assign_new_character_uid
+
+    characters = _build_characters_fixture()
+    payload = {
+        'model_type': 'pngtuber',
+        'pngtuber': {'idle_image': '/static/pngtuber/default/idle.png'},
+        'expected_character_uid': None,
+    }
+    response, _, saved = await _call_update(monkeypatch, payload, characters)
+    assert response.status_code == 200
+    assert saved is not None
+
+    assign_new_character_uid(characters['猫娘']['测试角色'])
+    response, _, saved = await _call_update(monkeypatch, payload, characters)
+    assert response.status_code == 409
+    assert saved is None
+
+    # An ordinary model save with no precondition still works.
+    del payload['expected_character_uid']
+    response, _, saved = await _call_update(monkeypatch, payload, characters)
+    assert response.status_code == 200
+    assert saved is not None
 
 
 @pytest.mark.asyncio
@@ -641,6 +872,43 @@ async def test_switching_self_created_character_to_workshop_model_marks_current_
     assert get_reserved(saved_catgirl, 'avatar', 'asset_source_id') == expected_source_id
     assert get_reserved(saved_catgirl, 'character_origin', 'source', default='') == ''
     assert get_reserved(saved_catgirl, 'character_origin', 'source_id', default='') == ''
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('model_type', ['live2d', 'live3d'])
+async def test_live2d_path_and_owner_come_from_one_snapshot(monkeypatch, model_type):
+    from main_routers import workshop_router
+    from utils.config_manager import assign_new_character_uid
+
+    name = '测试角色'
+    path = '/static/mao_pro/mao_pro.model3.json'
+    profile = {'_reserved': {'avatar': {
+        'model_type': model_type,
+        'live2d': {'model_path': 'mao_pro/mao_pro.model3.json'},
+    }}}
+    uid = assign_new_character_uid(profile)
+    manager = DummyConfigManager({'猫娘': {name: profile}})
+
+    async def replace_during_resolution():
+        # A different owner now has the same name and model path.
+        replacement = manager.characters['猫娘'][name]
+        assign_new_character_uid(replacement)
+        replacement['_reserved']['avatar']['model_type'] = 'pngtuber'
+        return {'success': True, 'items': []}
+
+    monkeypatch.setattr(characters_router_module, 'get_config_manager', lambda: manager)
+    monkeypatch.setattr(characters_router_module, 'find_models', lambda: [
+        {'name': 'mao_pro', 'source': 'static', 'path': path},
+    ])
+    monkeypatch.setattr(workshop_router, 'get_subscribed_workshop_items', replace_during_resolution)
+    body = json.loads((await characters_router_module.get_current_live2d_model(name)).body)
+
+    assert manager.characters['猫娘'][name]['_reserved']['character_uid'] != uid
+    assert body['success'] is True
+    assert body['character_uid'] == uid
+    assert body['model_type'] == model_type
+    assert body['model_info']['path'] == path
+    assert not body['model_info'].get('is_fallback')
 
 
 @pytest.mark.asyncio

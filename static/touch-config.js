@@ -26,6 +26,19 @@ function interpolateTouchAnimText(text, options) {
     })
 }
 
+function translateTouchPreview(test) {
+    test.textContent = test.dataset.retry ? touchAnimText('previewRetry', 'Retry') : '▷ ' + touchAnimText('previewTest', 'Test')
+    test.title = touchAnimText('previewTitle', 'Test touch') + ' · ' + test.dataset.areaTitle
+    test.setAttribute('aria-label', test.title)
+}
+
+window.addEventListener?.('localechange', () => {
+    document.querySelectorAll('.touch-try').forEach(translateTouchPreview)
+    document.querySelectorAll('[data-touch-label]').forEach(el => {
+        el.textContent = touchAnimText(el.dataset.touchLabel, el.textContent)
+    })
+})
+
 function touchAnimText(key, fallback, options) {
     const fullKey = key.startsWith('live2d.') ? key : `live2d.touchAnim.${key}`
     let text = fallback
@@ -219,7 +232,16 @@ function syncTouchSetDataToManager(touchSetData) {
     return touchSetData
 }
 
+// DOM bindings belong to the model and character that opened the form.
+let touchFormOwner = null
+function touchFormIsCurrent(owner = touchFormOwner) {
+    if (!owner) return true
+    const character = new URLSearchParams(window.location.search).get('lanlan_name') || window.lanlan_config?.lanlan_name
+    return owner === touchFormOwner && owner.model === window.live2dManager?.modelName && owner.character === character
+}
+
 function syncCurrentTouchSetConfigToManager() {
+    if (!touchFormIsCurrent()) return null
     return syncTouchSetDataToManager(collectAllTouchSetData())
 }
 
@@ -235,27 +257,31 @@ function hasLoadedTouchSetForModel(manager, modelName) {
 
 let touchPageOpenInFlight = false
 
-async function touchPage_open(){
-    if (touchPageOpenInFlight) {
+async function touchPage_open({ inlineHost } = {}){
+    const showError = ({ content }) => {
+        if (inlineHost) inlineHost.textContent = content
+        else createTouchConfigFloatingWindow({ content })
+    }
+    if (touchPageOpenInFlight && !inlineHost) {
         return
     }
-    touchPageOpenInFlight = true
+    if (!inlineHost) touchPageOpenInFlight = true
     try {
         const live2dManager = window.live2dManager
         if (!live2dManager) {
-            createTouchConfigFloatingWindow({ content: window.t('live2d.touchAnim.managerNotFound', 'Live2DManager 未找到') })
+            showError({ content: window.t('live2d.touchAnim.managerNotFound', 'Live2DManager 未找到') })
             return
         }
         
         const model = live2dManager.getCurrentModel()
         if (!model) {
-            createTouchConfigFloatingWindow({ content: window.t('live2d.touchAnim.modelNotFound', '当前没有加载模型') })
+            showError({ content: window.t('live2d.touchAnim.modelNotFound', '当前没有加载模型') })
             return
         }
         
         const internalModel = model.internalModel
         if (!internalModel || !internalModel.settings) {
-            createTouchConfigFloatingWindow({ content: window.t('live2d.touchAnim.modelDataNotReady', '模型内部数据未准备好') })
+            showError({ content: window.t('live2d.touchAnim.modelDataNotReady', '模型内部数据未准备好') })
             return
         }
 
@@ -274,7 +300,7 @@ async function touchPage_open(){
                 return
             }
             if ((loaded !== true && loaded !== 'superseded') || !hasLoadedTouchSetForModel(live2dManager, modelName)) {
-                createTouchConfigFloatingWindow({ content: window.t('live2d.touchAnim.modelDataNotReady', '模型内部数据未准备好') })
+                showError({ content: window.t('live2d.touchAnim.modelDataNotReady', '模型内部数据未准备好') })
                 return
             }
         }
@@ -285,12 +311,13 @@ async function touchPage_open(){
         const motions = settings.FileReferences?.Motions || {}
         const expressions = settings.FileReferences?.Expressions || []
         
-        showTouchSetConfigWindow(hitAreas, motions, expressions)
+        if (inlineHost && !inlineHost.isConnected) return
+        showTouchSetConfigWindow(hitAreas, motions, expressions, inlineHost)
     } catch (error) {
-        createTouchConfigFloatingWindow({ content: `错误: ${error.message}` })
+        showError({ content: `错误: ${error.message}` })
         console.error("获取 HitAreas 失败:", error)
     } finally {
-        touchPageOpenInFlight = false
+        if (!inlineHost) touchPageOpenInFlight = false
     }
 }
 
@@ -425,7 +452,8 @@ async function InitializationTouchSet(characterJson, options = {}) {
 
 const TOUCH_SET_SAVE_TIMEOUT_MS = 10000
 
-async function saveTouchSetToServer() {
+async function saveTouchSetToServer(snapshot, owner = touchFormOwner) {
+    if (!touchFormIsCurrent(owner)) return false
     const modelName = window.live2dManager?.modelName;
     const characterName = new URLSearchParams(window.location.search).get('lanlan_name') || window.lanlan_config?.lanlan_name;
     
@@ -434,7 +462,7 @@ async function saveTouchSetToServer() {
         return false;
     }
     
-    const touchSetData = syncCurrentTouchSetConfigToManager();
+    const touchSetData = snapshot || syncCurrentTouchSetConfigToManager();
     
     const saveController = typeof AbortController !== 'undefined' ? new AbortController() : null
     const saveTimeout = saveController
@@ -457,8 +485,10 @@ async function saveTouchSetToServer() {
         const result = await response.json();
 
         if (result.success) {
-            touchConfigDirty = false;
-            syncTouchSetDataToManager(touchSetData);
+            if (window.live2dManager?.modelName === modelName && touchFormIsCurrent(owner)) {
+                touchConfigDirty = false;
+                syncTouchSetDataToManager(touchSetData);
+            }
             broadcastTouchSetUpdated(modelName)
             console.log(`[TouchSet] 已保存模型 ${modelName} 的触摸配置到服务器`);
             return true;
@@ -506,7 +536,7 @@ function collectAllTouchSetData() {
     return touchSetData;
 }
 
-function showTouchSetConfigWindow(hitAreas, motions, expressions){
+function showTouchSetConfigWindow(hitAreas, motions, expressions, inlineHost){
     
     const customAreaButton = document.createElement("button")
     customAreaButton.type = "button"
@@ -517,15 +547,24 @@ function showTouchSetConfigWindow(hitAreas, motions, expressions){
     customAreaLabel.textContent = touchAnimText('customAreaButton', '自定义区域')
     customAreaButton.appendChild(customAreaLabel)
 
-    const floatingWindow = createTouchConfigFloatingWindow({
+    const floatingWindow = inlineHost ? null : createTouchConfigFloatingWindow({
         title: touchAnimText('title', '触摸动画配置'),
         showCloseButton: true,
         headerActions: [customAreaButton]
     })
     
-    const container = floatingWindow.getContentContainer()
+    const container = inlineHost ? document.createElement('div') : floatingWindow.getContentContainer()
+    if (inlineHost) {
+        container.className = 'area-bindings'
+        container.append(customAreaButton)
+        inlineHost.replaceChildren(container)
+    }
     
     const nowmodle = window.live2dManager?.modelName || '';
+    const owner = touchFormOwner = {
+        model: nowmodle,
+        character: new URLSearchParams(window.location.search).get('lanlan_name') || window.lanlan_config?.lanlan_name
+    }
     const hasLoadedSnapshot = Boolean(nowmodle) && hasLoadedTouchSetForModel(window.live2dManager, nowmodle);
     touchConfigDirty = false;
     const TouchSet = getCurrentModelTouchSet();
@@ -534,18 +573,41 @@ function showTouchSetConfigWindow(hitAreas, motions, expressions){
         document.removeEventListener('click', closeAllMultiselects);
         document.querySelectorAll('.custom-multiselect.active').forEach(closeMultiSelect);
     };
-    floatingWindow.onClose = function(){
+    const onClose = function(){
+        if (owner !== touchFormOwner) return cleanupMultiselect()
         const hadPendingAutoSave = Boolean(autoSaveTimeout);
         if (autoSaveTimeout) {
             clearTimeout(autoSaveTimeout)
             autoSaveTimeout = null
         }
-        if (hasLoadedSnapshot && (hadPendingAutoSave || touchConfigDirty)) {
+        if (hasLoadedSnapshot && (hadPendingAutoSave || (touchConfigDirty && !isSaving))) {
             saveTouchSetToServer()
         }
         cleanupMultiselect()
         console.log("[TouchSet] 配置窗口已关闭")
     }
+
+    if (inlineHost) {
+        inlineHost.addEventListener('touch-config-close', onClose, { once: true })
+        inlineHost.flushPending = async () => {
+            const started = Date.now()
+            while (isSaving) {
+                if (Date.now() - started >= TOUCH_SET_SAVE_TIMEOUT_MS) return false
+                await new Promise(resolve => setTimeout(resolve, 50))
+            }
+            if (!autoSaveTimeout && !touchConfigDirty) return true
+            if (!hasLoadedSnapshot || !touchFormIsCurrent(owner)) return false
+            clearTimeout(autoSaveTimeout)
+            autoSaveTimeout = null
+            isSaving = true
+            try {
+                return await saveTouchSetToServer(undefined, owner)
+            } finally {
+                isSaving = false
+            }
+        }
+    }
+    else floatingWindow.onClose = onClose
 
     const configDiv = document.createElement("div")
     configDiv.className = "hitarea-config nk-groupcard"
@@ -555,6 +617,8 @@ function showTouchSetConfigWindow(hitAreas, motions, expressions){
         window.live2dManager.touchSet[nowmodle] = latestTouchSet
         openCustomTouchAreaWindow({
             area: null,
+            inlineHost,
+            onRefresh: () => renderTouchAreaConfigList(configDiv, hitAreas, motions, expressions, getCurrentModelTouchSet()),
             touchSet: latestTouchSet,
             onSave: (customArea) => {
                 const currentData = collectAllTouchSetData()
@@ -566,12 +630,11 @@ function showTouchSetConfigWindow(hitAreas, motions, expressions){
             }
         })
     }
+    container.appendChild(configDiv)
     renderTouchAreaConfigList(configDiv, hitAreas, motions, expressions, TouchSet)
     
-    container.appendChild(configDiv)
-    
     setTimeout(() => {
-        document.addEventListener('click', closeAllMultiselects)
+        if (!inlineHost || inlineHost.isConnected) document.addEventListener('click', closeAllMultiselects)
     }, 100)
 }
 
@@ -625,6 +688,7 @@ function renderTouchAreaConfigList(configDiv, hitAreas, motions, expressions, to
 
     hitAreasCopy.forEach(hitArea => {
         configDiv.appendChild(createTouchAreaConfigItem(hitArea, {
+            inline: !!configDiv.closest(".salon-touch"),
             touchSet,
             motionOptions,
             expressionOptions,
@@ -643,6 +707,7 @@ function renderTouchAreaConfigList(configDiv, hitAreas, motions, expressions, to
             motionOptions,
             expressionOptions,
             isCustom: true,
+            inline: !!configDiv.closest(".salon-touch"),
             onRefresh: () => renderTouchAreaConfigList(configDiv, hitAreas, motions, expressions, getCurrentModelTouchSet())
         }))
     })
@@ -753,6 +818,28 @@ function createTouchAreaConfigItem(hitArea, options) {
         titleDiv.textContent = hitAreaName
     }
     titleRow.appendChild(titleDiv)
+    if (options.inline) {
+        const test = document.createElement('button')
+        test.type = 'button'
+        test.className = 'touch-try nk-btn nk-btn--secondary nk-btn--sm'
+        test.dataset.areaTitle = titleDiv.textContent
+        translateTouchPreview(test)
+        test.onclick = async () => {
+            const manager = window.live2dManager
+            if (!manager?._playTouchSetWithFallback) return
+            test.disabled = true
+            try {
+                await manager._playTouchSetWithFallback(hitAreaId)
+            } catch (error) {
+                console.warn('[TouchSet] Preview failed', error)
+                test.dataset.retry = 'true'
+                translateTouchPreview(test)
+            } finally {
+                test.disabled = false
+            }
+        }
+        titleRow.append(test)
+    }
 
     if (customArea) {
         const actionWrap = document.createElement("div")
@@ -772,6 +859,8 @@ function createTouchAreaConfigItem(hitArea, options) {
             window.live2dManager.touchSet[window.live2dManager.modelName] = currentData
             openCustomTouchAreaWindow({
                 area: customArea,
+                inlineHost: editButton.closest(".salon-touch"),
+                onRefresh: options.onRefresh,
                 touchSet: currentData,
                 onSave: (updatedArea) => {
                     const latestData = collectAllTouchSetData()
@@ -844,6 +933,70 @@ function createTouchAreaConfigItem(hitArea, options) {
     return itemDiv
 }
 
+// Attach only the drawing layer to the existing renderer. The bindings stay
+// mounted so their values are available to the regular save pipeline.
+function createInlineTouchEditor(host, title) {
+    const panel = host.closest('#sidebar')
+    const footer = panel.querySelector('.mm-sidebar-footer')
+    const content = document.createElement('div')
+    content.className = 'area-fields'
+    const heading = document.createElement('h3')
+    heading.textContent = title
+    content.append(heading)
+    // A quick reopen can interrupt the previous detail's exit animation.
+    host.querySelector('.area-leaving')?.remove()
+    const bindings = host.querySelector('.area-bindings')
+    bindings.classList.remove('area-returning')
+    const trigger = document.activeElement
+    const scroll = host.parentElement
+    const previousTop = scroll.scrollTop
+    bindings.inert = true
+    host.append(content)
+    scroll.scrollTop = 0
+    panel.dataset.areaEditing = ''
+    const layer = document.createElement('div')
+    layer.className = 'touch-config-overlay area-layer'
+    document.getElementById('live2d-container').append(layer)
+    const actions = document.createElement('div')
+    actions.className = 'area-actions'
+    footer.append(actions)
+    const lifecycle = new AbortController()
+    const editor = {
+        layer, actions,
+        getContentContainer: () => content,
+        close() {
+            if (lifecycle.signal.aborted) return
+            lifecycle.abort()
+            editor.onClose?.()
+            layer.remove()
+            actions.remove()
+            bindings.inert = false
+            bindings.classList.add('area-returning')
+            content.querySelector('input')?.removeAttribute('id')
+            content.inert = true
+            content.classList.add('area-leaving')
+            const leaving = content.getAnimations()
+            if (leaving.length) Promise.allSettled(leaving.map(a => a.finished)).then(() => content.remove())
+            else content.remove()
+            scroll.scrollTop = previousTop
+            if (trigger?.isConnected) trigger.focus({preventScroll: true})
+            delete panel.dataset.areaEditing
+        }
+    }
+    host.addEventListener('touch-config-close', editor.close, {signal: lifecycle.signal})
+    document.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || event.isComposing) return
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        editor.close()
+    }, {capture: true, signal: lifecycle.signal})
+    layer.addEventListener('wheel', event => {
+        event.preventDefault()
+        event.stopPropagation()
+    }, {passive: false})
+    return editor
+}
+
 function openCustomTouchAreaWindow(options = {}) {
     const manager = window.live2dManager
     const model = manager?.getCurrentModel?.()
@@ -859,16 +1012,19 @@ function openCustomTouchAreaWindow(options = {}) {
         ? touchAnimText('editCustomAreaTitle', '编辑自定义区域')
         : touchAnimText('newCustomAreaTitle', '新建自定义区域')
 
-    const floatingWindow = createTouchConfigFloatingWindow({ title, showCloseButton: true })
+    const inline = options.inlineHost
+    const floatingWindow = inline
+        ? createInlineTouchEditor(inline, title)
+        : createTouchConfigFloatingWindow({ title, showCloseButton: true })
     const content = floatingWindow.getContentContainer()
-    if (content.parentElement) content.parentElement.classList.add('touch-custom-window')
+    if (!inline && content.parentElement) content.parentElement.classList.add('touch-custom-window')
 
     const nameRow = document.createElement('div')
     nameRow.className = 'touch-custom-name-row'
 
     const nameLabel = document.createElement('label')
     nameLabel.className = 'hitarea-label'
-    nameLabel.textContent = touchAnimText('customAreaName', '区域名称') + ':'
+    nameLabel.textContent = touchAnimText('customAreaName', '区域名称') + (inline ? '' : ':')
     nameRow.appendChild(nameLabel)
 
     const nameInput = document.createElement('input')
@@ -909,7 +1065,39 @@ function openCustomTouchAreaWindow(options = {}) {
     hoverLabel.className = 'touch-custom-hover-label'
     previewWrap.appendChild(hoverLabel)
 
-    content.appendChild(previewWrap)
+    if (inline) {
+        floatingWindow.layer.append(previewWrap)
+        const hint = document.createElement('p')
+        hint.dataset.touchLabel = 'drawHint'
+        hint.textContent = touchAnimText('drawHint', 'Drag on the model to draw. Drag inside to move or use the handles to resize.')
+        const tools = document.createElement('div')
+        tools.className = 'area-tools'
+        const reset = document.createElement('button')
+        const grid = document.createElement('button')
+        reset.type = grid.type = 'button'
+        reset.className = grid.className = 'nk-btn nk-btn--secondary nk-btn--sm'
+        reset.dataset.touchLabel = 'redraw'
+        reset.textContent = touchAnimText('redraw', 'Redraw')
+        grid.dataset.touchLabel = 'grid'
+        grid.textContent = touchAnimText('grid', 'Grid')
+        grid.setAttribute('aria-pressed', 'false')
+        grid.onclick = () => {
+            const enabled = previewWrap.classList.toggle('with-grid')
+            grid.setAttribute('aria-pressed', String(enabled))
+            if (enabled) window.NekoUI?.flash?.(grid)
+            else window.NekoUI?.flashOff?.(grid)
+        }
+        reset.onclick = () => {
+            selectionRect = null
+            initialSelectionApplied = true
+            applyBoxRect(selectionBox, null)
+            status.textContent = ''
+        }
+        tools.append(reset, grid)
+        content.append(hint, tools)
+        nameLabel.htmlFor = nameInput.id = 'area-name'
+        nameInput.focus()
+    } else content.appendChild(previewWrap)
 
     const status = document.createElement('div')
     status.className = 'touch-custom-status'
@@ -945,7 +1133,12 @@ function openCustomTouchAreaWindow(options = {}) {
     saveButton.textContent = touchAnimText('saveCustomArea', '保存区域')
     buttons.appendChild(saveButton)
 
-    content.appendChild(buttons)
+    if (inline) {
+        cancelButton.className = 'nk-btn nk-btn--secondary'
+        saveButton.className = 'nk-btn nk-btn--primary'
+        floatingWindow.actions.append(cancelButton, saveButton)
+    }
+    else content.appendChild(buttons)
 
     let previewMetrics = null
     let animationFrameId = null
@@ -1178,6 +1371,20 @@ function openCustomTouchAreaWindow(options = {}) {
     }
 
     function getPreviewBaseBounds() {
+        if (inline) {
+            const bounds = manager._getModelBoundsRect(model)
+            const screen = manager.pixi_app?.renderer?.screen
+            if (!bounds || !screen?.width || !screen.height) return null
+            const canvas = document.getElementById('live2d-canvas').getBoundingClientRect()
+            const wrap = previewWrap.getBoundingClientRect()
+            const sx = canvas.width / screen.width
+            const sy = canvas.height / screen.height
+            return {
+                left: canvas.left - wrap.left + bounds.left * sx,
+                top: canvas.top - wrap.top + bounds.top * sy,
+                width: bounds.width * sx, height: bounds.height * sy
+            }
+        }
         if (previewBaseBounds) return previewBaseBounds
         if (!previewModelReady || !previewModel) return null
         try {
@@ -1512,7 +1719,12 @@ function openCustomTouchAreaWindow(options = {}) {
             || rootStyle.getPropertyValue('--neko-popup-success').trim()
             || '#4b9e78'
         _cachedTouchCanvasThemeKey = themeKey
-        _cachedTouchCanvasThemeColors = { primary, palette: [primary, secondary, tertiary] }
+        _cachedTouchCanvasThemeColors = {
+            primary, palette: [primary, secondary, tertiary],
+            ink: rootStyle.getPropertyValue('--nk-ink').trim() || primary,
+            surface: rootStyle.getPropertyValue('--nk-surface-solid').trim(),
+            font: rootStyle.getPropertyValue('--nk-type-note').trim()
+        }
         return _cachedTouchCanvasThemeColors
     }
 
@@ -1540,6 +1752,17 @@ function openCustomTouchAreaWindow(options = {}) {
 
             ctx.globalAlpha = isDraft ? 0.92 : 0.68
             drawAreaBoundary(ctx, effectivePieces, modelRect, baseColor, isDraft ? 2 : 1.5)
+            if (inline && !isDraft && effectivePieces.length) {
+                const box = normalizedRectToPreviewRect(effectivePieces[0], modelRect)
+                ctx.font = themeColors.font
+                const text = record.area.name
+                const width = ctx.measureText(text).width
+                const y = Math.max(20, box.y - 4)
+                ctx.fillStyle = themeColors.surface
+                ctx.fillRect(box.x, y - 18, width + 12, 20)
+                ctx.fillStyle = themeColors.ink
+                ctx.fillText(text, box.x + 6, y - 3)
+            }
             ctx.restore()
 
             previousAreas.push(record.area)
@@ -1627,6 +1850,10 @@ function openCustomTouchAreaWindow(options = {}) {
     }
 
     function drawPreviewFrame() {
+        if (inline && (!inline.isConnected || manager.getCurrentModel() !== model)) {
+            floatingWindow.close()
+            return
+        }
         const selectionBeforeLayout = !drawing && selectionRect ? selectionToNormalizedRect() : null
         const previewSizeChanged = resizePreviewRenderer()
         if (previewModelReady && (!previewModelFitted || previewSizeChanged)) {
@@ -1672,6 +1899,7 @@ function openCustomTouchAreaWindow(options = {}) {
     }
 
     previewWrap.addEventListener('pointerdown', (event) => {
+        if (inline && (!event.isPrimary || event.button !== 0)) return
         event.preventDefault()
         const modelRect = getModelPreviewRect()
         if (!modelRect) {
@@ -1765,7 +1993,8 @@ function openCustomTouchAreaWindow(options = {}) {
         return true
     }
 
-    async function flushTouchSetSaveBeforePreviewClose() {
+    async function flushTouchSetSaveBeforePreviewClose(snapshot) {
+        const owner = touchFormOwner
         if (autoSaveTimeout) {
             clearTimeout(autoSaveTimeout)
             autoSaveTimeout = null
@@ -1780,7 +2009,9 @@ function openCustomTouchAreaWindow(options = {}) {
 
         isSaving = true
         try {
-            const success = await saveTouchSetToServer()
+            if (!touchFormIsCurrent(owner) || (snapshot && manager.getCurrentModel() !== model)) return false
+            const success = await saveTouchSetToServer(snapshot, owner)
+            if (!touchFormIsCurrent(owner)) return false
             if (success) {
                 showSaveIndicator()
             }
@@ -1828,20 +2059,25 @@ function openCustomTouchAreaWindow(options = {}) {
         }
         const id = draftAreaId
         const name = nameInput.value.trim() || id
-        if (typeof options.onSave === 'function') {
-            options.onSave({
-                id,
-                type: 'rect',
-                name,
-                createdAt: draftCreatedAt,
-                rect
-            })
+        const area = { id, type: 'rect', name, createdAt: draftCreatedAt, rect }
+        // Keep drafts out of the live bindings until the server accepts them.
+        let snapshot
+        if (inline) {
+            snapshot = collectAllTouchSetData()
+            snapshot[id] = { motions: [], expressions: [], ...snapshot[id], customArea: area }
+        } else if (typeof options.onSave === 'function') {
+            options.onSave(area)
         }
         saveButton.disabled = true
         cancelButton.disabled = true
         saveBeforeCloseInProgress = true
         try {
-            const saveSuccess = await flushTouchSetSaveBeforePreviewClose()
+            const [saveSuccess] = await Promise.all([
+                flushTouchSetSaveBeforePreviewClose(snapshot),
+                inline && window.NekoUI?.waitFlash?.(saveButton)
+            ])
+            if (inline && !inline.isConnected) return
+            if (inline && saveSuccess) options.onRefresh()
             if (!saveSuccess) {
                 status.textContent = window.t
                     ? window.t('live2d.saveFailedGeneral', '保存失败!')
@@ -1861,6 +2097,7 @@ function openCustomTouchAreaWindow(options = {}) {
             cancelAnimationFrame(animationFrameId)
             animationFrameId = null
         }
+        if (inline) return
         const shouldReloadSourceModel = previewLoadStarted
         const canReloadSourceModel = shouldReloadSourceModel
             ? await drainTouchSetSaveBeforePreviewReload()
@@ -1878,7 +2115,7 @@ function openCustomTouchAreaWindow(options = {}) {
         }
     }
 
-    loadPreviewModel().catch(error => {
+    if (!inline) loadPreviewModel().catch(error => {
         if (previewDisposed) return
         console.warn('[TouchConfig] Failed to load custom touch area preview model:', error)
         status.textContent = touchAnimText('previewUnavailable', '当前无法打开自定义区域预览')
@@ -2040,6 +2277,8 @@ let isSaving = false
 let touchConfigDirty = false
 
 function triggerAutoSave() {
+    const owner = touchFormOwner
+    if (!touchFormIsCurrent(owner)) return
     touchConfigDirty = true
     syncCurrentTouchSetConfigToManager()
 
@@ -2048,6 +2287,8 @@ function triggerAutoSave() {
     }
     
     autoSaveTimeout = setTimeout(async () => {
+        if (!touchFormIsCurrent(owner)) return
+        autoSaveTimeout = null
         if (isSaving) {
             triggerAutoSave()
             return
@@ -2268,7 +2509,7 @@ async function touchPage_init(){
     if (goIcon) d.appendChild(goIcon)
 
     d.onclick = function(){
-        touchPage_open(d)
+        touchPage_open()
     }
 
 }

@@ -73,7 +73,11 @@ async def test_concurrent_downloads_serialize_before_async_apply_fence():
             ), patch.object(
                 module,
                 "_enrich_cloudsave_payload_with_workshop_status",
-                AsyncMock(return_value={}),
+                AsyncMock(side_effect=lambda payload: payload),
+            ), patch.object(
+                module, "build_cloudsave_character_detail", side_effect=lambda *_: {},
+            ), patch.object(
+                module, "_build_steam_autocloud_payload", return_value={},
             ):
                 first = asyncio.create_task(
                     module.post_cloudsave_character_download(
@@ -81,16 +85,30 @@ async def test_concurrent_downloads_serialize_before_async_apply_fence():
                     )
                 )
                 assert await asyncio.to_thread(first_started.wait, 3)
+                # Only A is being restored. B may still submit and wait for the same lock.
+                assert (await module.get_cloudsave_character_detail("A"))["download_in_progress"]
+                assert not (await module.get_cloudsave_character_detail("B")).get("download_in_progress")
                 second = asyncio.create_task(
                     module.post_cloudsave_character_download(
                         "B", _DummyRequest({}),
                     )
                 )
-                await asyncio.sleep(0)
-                assert fence_entries == 1
-                release_first.set()
-                await asyncio.gather(first, second)
+                try:
+                    await asyncio.sleep(0)
+                    assert fence_entries == 1
+                    assert (await module.get_cloudsave_character_detail("B"))["download_in_progress"]
+                    # Cancelling another waiter for B must not clear its pending status.
+                    waiter = asyncio.create_task(module.post_cloudsave_character_download("B", _DummyRequest({})))
+                    await asyncio.sleep(0)
+                    waiter.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await waiter
+                    assert (await module.get_cloudsave_character_detail("B"))["download_in_progress"]
+                finally:
+                    release_first.set()
+                    await asyncio.gather(first, second)
 
+        assert not module._character_downloads
         assert fence_entries == 2
 from utils.config_manager import ConfigManager, get_character_uid
 from utils.cloudsave_runtime import (
@@ -585,11 +603,17 @@ async def test_cloudsave_router_handles_not_found_and_release_failures():
             assert download_missing.status_code == 404
             assert download_missing_payload["code"] == "CLOUD_CHARACTER_NOT_FOUND"
 
-            with patch.object(cloudsave_router_module, "release_memory_server_character", AsyncMock(return_value=False)):
+            async def fail_release(name, **_kwargs):
+                detail = await cloudsave_router_module.get_cloudsave_character_detail(name)
+                assert detail["download_in_progress"]
+                return False
+
+            with patch.object(cloudsave_router_module, "release_memory_server_character", new=fail_release):
                 release_failed = await cloudsave_router_module.post_cloudsave_character_download(
                     "本地角色",
                     _DummyRequest({"overwrite": True, "backup_before_overwrite": True}),
                 )
+            assert not cloudsave_router_module._character_downloads
             release_failed_payload = json.loads(release_failed.body)
             assert release_failed.status_code == 503
             assert release_failed_payload["code"] == "MEMORY_SERVER_RELEASE_FAILED"
@@ -765,6 +789,7 @@ async def test_cloudsave_router_download_without_overwrite_returns_conflict_befo
         blocked_payload = json.loads(blocked.body)
         assert blocked.status_code == 409
         assert blocked_payload["code"] == "LOCAL_CHARACTER_EXISTS"
+        assert not cloudsave_router_module._character_downloads
         release_mock.assert_not_awaited()
         import_mock.assert_not_called()
 
@@ -1060,7 +1085,13 @@ async def test_cloudsave_router_download_reload_failure_rolls_back():
 
             cloudsave_router_module = importlib.import_module("main_routers.cloudsave_router")
 
-            with patch.object(cloudsave_router_module, "_reload_after_character_download", AsyncMock(return_value=(False, "forced reload failure"))), \
+            snapshots = []
+
+            async def fail_reload(name, *_):
+                snapshots.append(await cloudsave_router_module.get_cloudsave_character_detail(name))
+                return False, "forced reload failure"
+
+            with patch.object(cloudsave_router_module, "_reload_after_character_download", fail_reload), \
                  patch.object(cloudsave_router_module, "release_memory_server_character", AsyncMock(return_value=True)), \
                  patch.object(cloudsave_router_module, "notify_memory_server_reload", AsyncMock(return_value=True)):
                 failed = await cloudsave_router_module.post_cloudsave_character_download(
@@ -1073,6 +1104,11 @@ async def test_cloudsave_router_download_reload_failure_rolls_back():
             assert failed_payload["code"] == "LOCAL_RELOAD_FAILED_ROLLED_BACK"
             _assert_localized_error_payload(failed_payload, "cloudsave.error.localReloadFailedRolledBack")
             assert failed_payload["rolled_back"] is True
+            assert snapshots[0]["item"]["relation_state"] == "matched"
+            assert snapshots[0]["download_in_progress"] is True
+            restored = await cloudsave_router_module.get_cloudsave_character_detail("小满")
+            assert restored["item"]["relation_state"] == "diverged"
+            assert not restored.get("download_in_progress")
             assert target_cm.load_characters() == original_characters
             assert target_recent.read_text(encoding="utf-8") == original_recent
             assert recent_file.capture_recent_generation(target_recent) == admitted_generation

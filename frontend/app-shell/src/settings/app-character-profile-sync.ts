@@ -101,6 +101,31 @@ export function init(): void {
         panel.className = 'neko-dialog nk-popup nk-glass--sky nk-surface-enter';
         panel.setAttribute('role', 'dialog');
         panel.setAttribute('aria-labelledby', id + '-title');
+        if (titleKey === 'cloudImport' && document.body.classList?.contains('character-card-manager-page')) {
+            panel.classList.add('cloud-import');
+            var surface = document.createElement('div');
+            surface.className = 'cloud-import-surface ccm-modal-dialog ccm-modal-dialog--choice';
+            var heading = document.createElement('div');
+            heading.className = 'ccm-modal-title';
+            heading.id = id + '-title';
+            heading.textContent = text(titleKey);
+            surface.appendChild(heading);
+            panel.appendChild(surface);
+            // Older desktop webviews lack native light dismissal. Require both
+            // ends of the gesture to be outside so dragging across the edge is safe.
+            panel.setAttribute('closedby', 'any');
+            if (!Reflect.has(panel, 'closedBy')) {
+                var startedOutside = false;
+                panel.addEventListener('pointerdown', function (event) {
+                    startedOutside = event.target === panel && event.button === 0;
+                });
+                panel.addEventListener('click', function (event) {
+                    if (startedOutside && event.target === panel) panel.close();
+                    startedOutside = false;
+                });
+            }
+            return panel;
+        }
         var header = document.createElement('div'); header.className = 'chat-sync-dialog-header nk-popup__head';
         var star = document.createElement('i'); star.className = 'nk-star nk-star--mark'; star.setAttribute('aria-hidden', 'true');
         var title = document.createElement('h2'); title.id = id + '-title'; title.className = 'nk-popup__title'; title.textContent = text(titleKey);
@@ -202,12 +227,15 @@ export function init(): void {
         // binds, enables or creates a local character.
         if (dialog || promptDialog) return;
         var panel = openDialog('cloudImport'), state = document.createElement('p');
-        state.className = 'chat-sync-status'; state.textContent = text('working');
-        state.setAttribute('role', 'status'); panel.appendChild(state);
-        var rolesList = document.createElement('div'); rolesList.className = 'chat-sync-role-list nk-card'; panel.appendChild(rolesList);
-        var actions = document.createElement('div'); actions.className = 'chat-sync-actions nk-popup__foot'; panel.appendChild(actions);
+        var surface = panel.querySelector<HTMLElement>('.cloud-import-surface');
+        var content = surface || panel;
+        var secondary = surface ? 'nk-btn nk-btn--secondary' : 'chat-sync-button nk-btn nk-btn--ghost';
+        state.className = surface ? 'ccm-modal-desc' : 'chat-sync-status'; state.textContent = text('working');
+        state.setAttribute('role', 'status'); content.appendChild(state);
+        var rolesList = document.createElement('div'); rolesList.className = surface ? 'chat-sync-role-list' : 'chat-sync-role-list nk-card'; content.appendChild(rolesList);
+        var actions = document.createElement('div'); actions.className = surface ? 'chat-sync-actions' : 'chat-sync-actions nk-popup__foot'; content.appendChild(actions);
         var close = document.createElement('button'); close.textContent = text('close'); close.type = 'button';
-        close.className = 'chat-sync-button nk-btn nk-btn--ghost';
+        close.className = secondary;
         close.addEventListener('click', function () { panel.close(); }); actions.appendChild(close);
         let recoverButton: HTMLButtonElement | null = null;
         let recoverTargetUid: string | null = null;
@@ -308,7 +336,7 @@ export function init(): void {
                     let loading = false;
                     var choose = document.createElement('button'); choose.type = 'button';
                     choose.textContent = role.locallyDeleted ? text('cloudRoleLocallyDeleted', {name: role.displayName}) : role.displayName;
-                    choose.className = 'chat-sync-button nk-btn nk-btn--secondary';
+                    choose.className = surface ? 'ccm-choice-btn' : 'chat-sync-button nk-btn nk-btn--secondary';
                     choose.addEventListener('click', async function () {
                         if (loading || deleting || removed || dialog !== panel || currentList !== listGeneration) return;
                         const request = ++previewRequest;
@@ -319,7 +347,7 @@ export function init(): void {
                             // A closed dialog cannot issue a late import or delete request.
                             if (dialog !== panel || removed || request !== previewRequest || currentList !== listGeneration) return;
                             var old = panel.querySelector('[data-profile-preview]'); if (old) old.remove();
-                            var section = document.createElement('section'); section.dataset.profilePreview = 'true'; panel.insertBefore(section, actions);
+                            var section = document.createElement('section'); section.dataset.profilePreview = 'true'; content.insertBefore(section, actions);
                             let localDeletedHint: HTMLParagraphElement | undefined;
                             if (role.locallyDeleted) {
                                 localDeletedHint = document.createElement('p');
@@ -352,7 +380,7 @@ export function init(): void {
                             };
                             if (head.profile) {
                                 create = document.createElement('button'); create.type = 'button'; create.textContent = text('cloudCreate');
-                                create.className = 'chat-sync-button nk-btn nk-btn--primary';
+                                create.className = surface ? 'nk-btn nk-btn--primary' : 'chat-sync-button nk-btn nk-btn--primary';
                                 create.addEventListener('click', async function () {
                                     if (dialog !== panel || removed || deleting || importing || imported || !create || currentList !== listGeneration) return;
                                     importing = true;

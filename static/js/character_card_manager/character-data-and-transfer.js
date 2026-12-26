@@ -490,23 +490,23 @@ async function loadCharacterCards() {
 
     // 获取角色数据
     const characterData = await loadCharacterData();
-    if (!characterData) return;
+    if (loadSequence !== characterCardLoadSequence || !characterData) return;
 
     // 模型扫描可能受 Linux 新存储根、创意工坊目录或 Steam 状态影响变慢。
     // 角色列表不应被模型扫描阻塞；扫描完成后再用于预览/上传等增强能力。
     const modelScanPromise = scanModels(loadSequence);
 
-    // 转换角色数据为角色卡格式（定义为全局变量，供其他函数使用）
-    window.characterCards = [];
+    // 每次加载单独组装列表，避免较慢的请求把旧导入卡追加到新列表。
+    const cards = [];
     let idCounter = 1;
 
     // 只处理猫娘数据，忽略其他角色类型（包括主人）
     const catgirls = characterData['猫娘'] || {};
-    if (loadSequence === characterCardLoadSequence && typeof _observeListedRoleNames === 'function') {
+    if (typeof _observeListedRoleNames === 'function') {
         _observeListedRoleNames(catgirls);
     }
     for (const [name, data] of Object.entries(catgirls)) {
-        window.characterCards.push(buildCharacterCardEntry(name, data, idCounter++));
+        cards.push(buildCharacterCardEntry(name, data, idCounter++));
     }
 
     // 从character_cards文件夹加载角色卡
@@ -516,7 +516,7 @@ async function loadCharacterCards() {
             const data = await response.json();
             if (data.success) {
                 for (const card of data.character_cards) {
-                    window.characterCards.push({
+                    cards.push({
                         id: idCounter++,
                         name: card.name,
                         description: card.description,
@@ -533,17 +533,17 @@ async function loadCharacterCards() {
     // 扫描模型文件夹中的 character_settings JSON 文件仅用于旧格式兼容，不能阻塞角色管理主列表。
     const characterSettingsStartId = idCounter;
 
-    // 渲染角色卡列表（改为下拉选单）
+    if (loadSequence !== characterCardLoadSequence) return;
+    window.characterCards = cards;
+    globalCharacterCards = cards;
     refreshCharacterCardSelectOptions();
-
-    // 将角色卡列表保存到全局变量（已使用window.characterCards，这里保持兼容）
-    globalCharacterCards = window.characterCards || [];
 
     // 获取当前猫娘
     try {
         const currentResp = await fetch('/api/characters/current_catgirl');
         if (currentResp.ok) {
             const currentData = await currentResp.json();
+            if (loadSequence !== characterCardLoadSequence) return;
             applyWorkshopCurrentCatgirlSnapshot(currentData.current_catgirl, currentData.switch_revision);
         }
     } catch (e) {
@@ -552,9 +552,12 @@ async function loadCharacterCards() {
     }
 
     // 预取已设置卡面的猫娘名单（避免逐个发起 404 请求）
-    await loadCardFaceNames();
+    if (loadSequence !== characterCardLoadSequence) return;
+    await loadCardFaceNames(loadSequence);
+    if (loadSequence !== characterCardLoadSequence) return;
     // 预取卡面元数据（作者/创建时间/来源）
-    await loadCardMetas();
+    await loadCardMetas(loadSequence);
+    if (loadSequence !== characterCardLoadSequence) return;
 
     // 渲染卡片/列表视图
     renderCharaCardsView();
@@ -596,11 +599,12 @@ async function loadCharacterCards() {
 // 已设置卡面的猫娘名集合（避免无卡面的 404 控制台噪声）
 window._cardFaceNames = window._cardFaceNames || new Set();
 const CHARACTER_MANAGER_CARD_MAKER_WINDOW_NAME = 'neko_card_maker';
-async function loadCardFaceNames() {
+async function loadCardFaceNames(loadSequence = characterCardLoadSequence) {
     try {
         const resp = await fetch('/api/characters/card-faces');
         if (!resp.ok) return;
         const data = await resp.json();
+        if (loadSequence !== characterCardLoadSequence) return;
         if (data && data.success && Array.isArray(data.names)) {
             window._cardFaceNames = new Set(data.names);
         }
@@ -818,6 +822,27 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
     }
 
     const receipt = form?._autoCreated;
+    const frame = window.frameElement;
+    if (frame?.id === 'wardrobe-card-frame' && frame.openWardrobeModel) {
+        const opened = await frame.openWardrobeModel(catgirlName, receipt?.uid);
+        if (opened && receipt) {
+            // Settle this receipt at save time. Selecting another preview resets
+            // the manager's current save flag before the form may resume.
+            receipt.embedded = true;
+            const saved = ({detail}) => {
+                if (detail?.source !== window.parent || detail.name !== receipt.name ||
+                    (detail.uid && detail.uid !== receipt.uid)) return;
+                form._temporaryCatgirls.delete(receipt);
+            };
+            frame.addEventListener('neko:model-manager-card-saved', saved);
+            frame.addEventListener('wardrobe-resume', () => {
+                frame.removeEventListener('neko:model-manager-card-saved', saved);
+                receipt.embedded = false;
+                if (receipt.rollbackWhenClosed) void rollbackAutoCreatedCatgirl(form, { only: receipt });
+            }, {once:true});
+        }
+        return;
+    }
     const url = '/model_manager?lanlan_name=' + encodeURIComponent(catgirlName);
     if (!window._openSettingsWindows) window._openSettingsWindows = {};
     const existingWindow = window._openSettingsWindows[url];
@@ -832,8 +857,11 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
     }
     delete window._openSettingsWindows[url];
 
-    const modelManagerFeatures =
-        'toolbar=no,location=no,status=no,menubar=no,scrollbars=yes,resizable=yes,width=' + screen.availWidth + ',height=' + screen.availHeight + ',top=0,left=0';
+    const width = Math.min(1200, Math.max(720, screen.availWidth - 80));
+    const height = Math.min(760, Math.max(560, screen.availHeight - 80));
+    const modelManagerFeatures = typeof window.buildCenteredPopupFeatures === 'function'
+        ? window.buildCenteredPopupFeatures(width, height)
+        : `width=${width},height=${height},resizable=yes,scrollbars=yes`;
     let reusedModelManagerWindow = false;
     const popup = typeof window.openOrFocusWindow === 'function'
         ? window.openOrFocusWindow(url, 'neko_model_manager_singleton', modelManagerFeatures, {
@@ -1003,11 +1031,12 @@ async function showProfileNameRequiredDialog(key = 'character.fillProfileNameFir
 
 // 卡面元数据缓存 { name: { author, origin, created_at, updated_at } }
 window._cardMetas = window._cardMetas || {};
-async function loadCardMetas() {
+async function loadCardMetas(loadSequence = characterCardLoadSequence) {
     try {
         const resp = await fetch('/api/characters/card-metas');
         if (!resp.ok) return;
         const data = await resp.json();
+        if (loadSequence !== characterCardLoadSequence) return;
         if (data && data.success && data.metas && typeof data.metas === 'object') {
             window._cardMetas = data.metas;
         }

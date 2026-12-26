@@ -15,6 +15,11 @@
         const getCharacterName = deps.getCharacterName || (async () => '');
         const updateMmdOutlineStatusText = deps.updateMmdOutlineStatusText || (() => {});
 
+        // Match config/character_defaults.py without changing physics or idle motions.
+        const defaultMmdControls = {
+            lighting: { ambientIntensity: 3, ambientColor: '#aaaaaa', directionalIntensity: 2, directionalColor: '#ffffff' },
+            rendering: { toneMapping: 7, exposure: 1, outline: true }
+        };
         let internalMmdSettingsLoadPromise = null;
         const getMmdSettingsLoadPromise = deps.getMmdSettingsLoadPromise
             || (() => internalMmdSettingsLoadPromise);
@@ -70,6 +75,10 @@
         }
 
         function bindVrmLightingControls() {
+            doc.getElementById('vrm-reset-lighting')?.addEventListener('click', () => {
+                applyLightingValues({ outlineWidthScale: 1, ...win.VRM_DEFAULT_LIGHTING });
+                win.hasUnsavedChanges = true;
+            });
             // VRM 打光控制 (已简化)
             const ambientLightSlider = doc.getElementById('ambient-light-slider');
             const mainLightSlider = doc.getElementById('main-light-slider');
@@ -216,15 +225,23 @@
 
         // ==================== MMD 控件事件绑定 ====================
         function setupMmdControlBindings() {
+            doc.getElementById('mmd-reset-lighting')?.addEventListener('click', () => {
+                loadMmdSettingsToUI(defaultMmdControls);
+                // Reset explicitly chooses every default, even when already displayed.
+                if (failedMmdLoad) failedMmdLoad.resetAll = true;
+                applyMmdSettings();
+                win.hasUnsavedChanges = true;
+            });
             // --- MMD 光照 ---
             const mmdLightSliders = [
-                { el: mmdAmbientIntensitySlider, valId: 'mmd-ambient-intensity-value', fmt: v => v.toFixed(1) },
-                { el: mmdDirectionalIntensitySlider, valId: 'mmd-directional-intensity-value', fmt: v => v.toFixed(1) },
-                { el: mmdExposureSlider, valId: 'mmd-exposure-value', fmt: v => v.toFixed(2) }
+                { el: mmdAmbientIntensitySlider, field: 'ambientIntensity', valId: 'mmd-ambient-intensity-value', fmt: v => v.toFixed(1) },
+                { el: mmdDirectionalIntensitySlider, field: 'directionalIntensity', valId: 'mmd-directional-intensity-value', fmt: v => v.toFixed(1) },
+                { el: mmdExposureSlider, field: 'exposure', valId: 'mmd-exposure-value', fmt: v => v.toFixed(2) }
             ];
-            mmdLightSliders.forEach(({ el, valId, fmt }) => {
+            mmdLightSliders.forEach(({ el, field, valId, fmt }) => {
                 if (el) {
                     el.addEventListener('input', (e) => {
+                        failedMmdLoad?.edited.add(field);
                         const v = parseFloat(e.target.value);
                         const valEl = doc.getElementById(valId);
                         if (valEl) valEl.textContent = fmt ? fmt(v) : v;
@@ -236,11 +253,12 @@
 
             // 颜色选择器
             [
-                { el: mmdAmbientColorPicker, valId: 'mmd-ambient-color-value' },
-                { el: mmdDirectionalColorPicker, valId: 'mmd-directional-color-value' }
-            ].forEach(({ el, valId }) => {
+                { el: mmdAmbientColorPicker, field: 'ambientColor', valId: 'mmd-ambient-color-value' },
+                { el: mmdDirectionalColorPicker, field: 'directionalColor', valId: 'mmd-directional-color-value' }
+            ].forEach(({ el, field, valId }) => {
                 if (el) {
                     el.addEventListener('input', (e) => {
+                        failedMmdLoad?.edited.add(field);
                         const valEl = doc.getElementById(valId);
                         if (valEl) valEl.textContent = e.target.value;
                         applyMmdSettings();
@@ -252,6 +270,7 @@
             // 色调映射
             if (mmdTonemappingSelect) {
                 mmdTonemappingSelect.addEventListener('change', (e) => {
+                    failedMmdLoad?.edited.add('toneMapping');
                     applyMmdSettings();
                     // 无色调映射时禁用曝光滑块
                     const value = parseInt(e.target.value);
@@ -271,6 +290,7 @@
             // 描边开关
             if (mmdOutlineToggle) {
                 mmdOutlineToggle.addEventListener('change', () => {
+                    failedMmdLoad?.edited.add('outline');
                     updateMmdOutlineStatusText();
                     applyMmdSettings();
                     win.hasUnsavedChanges = true;
@@ -280,8 +300,21 @@
             // 像素比例、物理、鼠标跟踪 已移至 popup-ui 统一控制
         }
 
-        function collectMmdSettings() {
+        // Save only controls populated for this window's card. The shared cache
+        // may have been updated by another character, including during a load.
+        let loadedMmdOwner = null;
+        let failedMmdLoad = null;
+        let activeMmdRequest = null;
+        function getMmdSettingsUid(characterName) {
+            return activeMmdRequest?.characterName === characterName ? activeMmdRequest.uid : null;
+        }
+        function collectMmdSettings(characterName) {
+            if (characterName && loadedMmdOwner !== characterName) {
+                throw new Error('MMD settings have not loaded for this character');
+            }
+            const uid = characterName && getMmdSettingsUid(characterName);
             return {
+                ...(uid ? { expected_character_uid: uid } : {}),
                 lighting: {
                     ambientIntensity: mmdAmbientIntensitySlider ? parseFloat(mmdAmbientIntensitySlider.value) : 3,
                     ambientColor: mmdAmbientColorPicker ? mmdAmbientColorPicker.value : '#aaaaaa',
@@ -315,11 +348,9 @@
             } catch (e) { /* ignore */ }
         }
 
-        function loadMmdSettingsToUI() {
+        function loadMmdSettingsToUI(settings) {
             try {
-                const saved = storage.getItem('mmdSettings');
-                if (!saved) return;
-                const s = JSON.parse(saved);
+                const s = settings ?? defaultMmdControls;
                 if (s.lighting) {
                     if (mmdAmbientIntensitySlider && s.lighting.ambientIntensity != null) {
                         mmdAmbientIntensitySlider.value = s.lighting.ambientIntensity;
@@ -369,9 +400,49 @@
                     }
                 }
                 // physics 和 cursorFollow 由 popup-ui 统一控制，不在此加载
+                return true;
             } catch (e) {
                 console.warn('[MMD Settings] 加载UI设置失败:', e);
+                return false;
             }
+        }
+
+        // Retry only ordinary loads that displayed defaults. Failed cross-card
+        // restores still require the full model and physics reload.
+        async function retryMmdSettingsForSave(characterName, isCurrentPreview) {
+            const failure = failedMmdLoad;
+            if (!failure || failure.characterName !== characterName || failure.stale()) return;
+            const result = await fetchMmdSettings(characterName, failure.uid);
+            if (failure !== failedMmdLoad || failure.stale() || !isCurrentPreview()) return;
+            if (!result?.settings.lighting || !result.settings.rendering) return;
+
+            // Read after the request so edits made during the retry also win.
+            const local = collectMmdSettings();
+            const merged = {};
+            for (const section of ['lighting', 'rendering']) {
+                merged[section] = { ...defaultMmdControls[section], ...result.settings[section] };
+                for (const [key, value] of Object.entries(local[section])) {
+                    if (failure.resetAll || failure.edited.has(key)) {
+                        merged[section][key] = value;
+                    }
+                }
+            }
+            if (!loadMmdSettingsToUI(merged)) {
+                loadMmdSettingsToUI(local);
+                return;
+            }
+            applyMmdSettings();
+            activeMmdRequest.uid = result.uid;
+            loadedMmdOwner = characterName;
+            failedMmdLoad = null;
+        }
+
+        async function fetchMmdSettings(characterName, expectedUid) {
+            const result = await requestHelper.fetchJson(
+                `/api/characters/catgirl/${encodeURIComponent(characterName)}/mmd_settings`
+            );
+            if (!result?.success || !result.settings || (expectedUid && result.character_uid !== expectedUid)) return null;
+            return { characterName, uid: result.character_uid, settings: result.settings };
         }
 
         /**
@@ -379,52 +450,87 @@
          * 在切换到MMD模式时调用
          * @returns {Promise} 设置加载完成的 Promise
          */
-        function loadMmdSettingsFromServer() {
-            // 如果已有进行中的加载，返回同一个 Promise，避免重复请求
+        function loadMmdSettingsFromServer({ ordinaryFor, restoreFor, isSuperseded = () => false, mmdSnapshot, expectedUid } = {}) {
+            if (isSuperseded()) return Promise.resolve(false);
             const existingPromise = getMmdSettingsLoadPromise();
-            if (existingPromise) {
+            if (existingPromise && !restoreFor && activeMmdRequest && !activeMmdRequest.restoreFor &&
+                activeMmdRequest.ordinaryFor === ordinaryFor && activeMmdRequest.uid === expectedUid &&
+                !activeMmdRequest.isSuperseded()) {
                 return existingPromise;
             }
+            // Publish the new owner immediately. The old response and its delayed
+            // scene update must not apply while the next load waits its turn.
+            const request = { ordinaryFor, restoreFor, isSuperseded, characterName: restoreFor || ordinaryFor, uid: expectedUid };
+            activeMmdRequest = request;
+            const stale = () => request !== activeMmdRequest || isSuperseded();
+            loadedMmdOwner = null;
+            failedMmdLoad = null;
             const nextPromise = (async () => {
+                let characterName = restoreFor || ordinaryFor;
                 try {
+                    if (existingPromise) {
+                        await existingPromise;
+                        if (stale()) return false;
+                    }
                     // 优先使用 getCharacterName() 获取角色名，fallback 到 DOM
-                    let characterName = await getCharacterName();
+                    characterName ||= await getCharacterName();
                     if (!characterName) {
                         characterName = doc.getElementById('lanlan-name')?.textContent?.trim();
                     }
-                    // 角色名仍然缺失时，应用本地缓存的设置而非静默返回
-                    if (!characterName) {
-                        console.warn('[MMD Settings] 角色名缺失，应用本地缓存设置');
-                        loadMmdSettingsToUI();
-                        setTimer(() => applyMmdSettings(), 100);
-                        return;
+                    if (!characterName) return false;
+                    request.characterName = characterName;
+                    const result = await fetchMmdSettings(characterName, expectedUid);
+                    if (stale() || !result) return false;
+                    request.uid = result.uid;
+                    if (mmdSnapshot && (mmdSnapshot.characterName !== characterName || mmdSnapshot.uid !== result.uid ||
+                        (mmdSnapshot.settings.physics?.enabled ?? true) !== (result.settings.physics?.enabled ?? true))) {
+                        return false;
                     }
-                    const result = await requestHelper.fetchJson(
-                        `/api/characters/catgirl/${encodeURIComponent(characterName)}/mmd_settings`
-                    );
-                    if (result.success && result.settings) {
-                        // 写入 localStorage 并应用到UI
-                        storage.setItem('mmdSettings', JSON.stringify(result.settings));
-                        loadMmdSettingsToUI();
-                        // 延迟应用到场景（等待 MMD 模型初始化）
-                        setTimer(() => applyMmdSettings(), 500);
-                        console.log('[MMD Settings] 已从服务器加载MMD设置');
+                    const settings = result.settings;
+                    if (!settings.lighting || !settings.rendering) return false;
+                    const restored = {
+                        ...settings,
+                        lighting: { ...defaultMmdControls.lighting, ...settings.lighting },
+                        rendering: { ...defaultMmdControls.rendering, ...settings.rendering }
+                    };
+                    // applySettings can toggle the flag, but only loadModel creates the physics engine.
+                    if (restoreFor && restored.physics?.enabled && !win.mmdManager?.currentModel?.physics) return false;
+                    if (!loadMmdSettingsToUI(restored)) return false;
+                    try {
+                        storage.setItem('mmdSettings', JSON.stringify(restored));
+                    } catch (error) {
+                        if (restoreFor) throw error;
+                        console.warn('[MMD Settings] Cannot cache settings', error);
                     }
+                    if (restoreFor) {
+                        win.mmdManager?.applySettings?.(restored);
+                    } else {
+                        // Apply only if this card still owns the controls after scene initialization.
+                        setTimer(() => {
+                            if (!stale() && loadedMmdOwner === characterName) applyMmdSettings();
+                        }, 500);
+                    }
+                    loadedMmdOwner = characterName;
+                    return true;
                 } catch (e) {
-                    console.warn('[MMD Settings] 从服务器加载MMD设置失败，使用本地缓存:', e);
-                    // 服务器加载失败时也尝试应用本地缓存
-                    loadMmdSettingsToUI();
-                    setTimer(() => applyMmdSettings(), 100);
+                    console.warn('[MMD Settings] 加载角色设置失败:', e);
+                    return false;
                 } finally {
-                    setMmdSettingsLoadPromise(null);
+                    if (!restoreFor && !loadedMmdOwner && !stale()) {
+                        if (loadMmdSettingsToUI(defaultMmdControls) && characterName) {
+                            failedMmdLoad = { characterName, stale, edited: new Set(), uid: request.uid };
+                        }
+                    }
                 }
-            })();
+            })().finally(() => {
+                if (request === activeMmdRequest) setMmdSettingsLoadPromise(null);
+            });
             setMmdSettingsLoadPromise(nextPromise);
             return nextPromise;
         }
 
         // 应用打光值到UI和场景
-        function applyLightingValues(lighting) {
+        function applyLightingValues(lighting, { requireReady = false } = {}) {
             // 【修复】非 VRM 子类型不应用 VRM 打光配置：
             // MMD 子类型时 switchModelDisplay 会跳过 VRM 初始化（避免 sister1.0 闪现），
             // 此时 vrmManager.ambientLight 等永远不存在，若继续执行会陷入每 100ms 的
@@ -454,6 +560,7 @@
             const vrmManager = getVrmManager();
             // 确保光照已经初始化，如果没有则等待一小段时间
             if (!vrmManager?.ambientLight || !vrmManager?.mainLight || !vrmManager?.fillLight || !vrmManager?.rimLight) {
+                if (requireReady) return false;
                 // 如果光照未初始化，延迟重试
                 setTimer(() => {
                     applyLightingValues(lighting);
@@ -552,8 +659,11 @@
             bindVrmLightingControls,
             setupMmdControlBindings,
             collectMmdSettings,
+            getMmdSettingsUid,
+            retryMmdSettingsForSave,
             applyMmdSettings,
             loadMmdSettingsToUI,
+            fetchMmdSettings,
             loadMmdSettingsFromServer,
             applyLightingValues,
         };

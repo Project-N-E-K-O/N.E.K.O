@@ -331,11 +331,13 @@ def test_cloudsave_group_titles_use_my_characters_copy_in_all_supported_locales(
 
 
 @pytest.mark.unit
-def test_chara_manager_cloudsave_window_handle_is_cached_after_open():
+def test_chara_manager_cloudsave_dialog_is_not_opened_twice():
     script = _read_chara_manager_script()
 
-    assert "window._openedWindows[windowName] = openedWindow;" in script
-    assert "if (!window._openedWindows || typeof window._openedWindows !== 'object') {" in script
+    guard = "document.getElementById('card-cloudsave-dialog')) return;"
+    assert script.index(guard) < script.index("dialog.id = 'card-cloudsave-dialog'")
+    assert "frame.id = 'card-cloudsave-frame'" in script
+
 
 
 @pytest.mark.unit

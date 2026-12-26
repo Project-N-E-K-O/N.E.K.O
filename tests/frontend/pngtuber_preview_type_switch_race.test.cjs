@@ -856,7 +856,7 @@ test('角色自动加载链携带手动选择世代号：同模式手选使自�
 
     // 角色加载链：捕获先于链内第一个 await；/api/characters 返回后复查；
     // pngtuber 路径守卫并入同一复查（覆盖 switchModelDisplay 期间的手选）
-    const fnStart = source.indexOf('async function loadCurrentCharacterModel() {');
+    const fnStart = source.indexOf('async function loadCurrentCharacterModel(');
     assert.ok(fnStart > 0, 'loadCurrentCharacterModel 不存在');
     const captureIdx = source.indexOf('const selectionGenerationAtStart = userModelSelectionGeneration;', fnStart);
     const firstAwaitIdx = source.indexOf('await getCharacterName();', fnStart);

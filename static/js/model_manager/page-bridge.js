@@ -282,14 +282,22 @@ function captureMmdLightingSnapshot() {
 function captureSettingsSnapshot() {
     const modelSelect = document.getElementById('model-select');
     const vrmModelSelect = document.getElementById('vrm-model-select');
+    const modelType = typeof currentModelType !== 'undefined' ? currentModelType : window._modelManagerCurrentAvatarType || '';
+    const png = modelType === 'pngtuber' && window.pngtuberManager?.config;
     return {
-        modelType: typeof currentModelType !== 'undefined' ? currentModelType : '',
+        modelType,
+        // Freeze the persisted values, not the mutable config or the centered preview.
+        pngPlacement: png ? JSON.stringify([
+            png.scale, png.offset_x, png.offset_y, png.mobile_scale, png.mobile_offset_x,
+            png.mobile_offset_y, png.position_anchor, png.mirror
+        ]) : '',
         live2d: modelSelect ? modelSelect.value : '',
         live3d: vrmModelSelect ? vrmModelSelect.value : '',
         ...captureVrmLightingSnapshot(),
         ...captureMmdLightingSnapshot(),
         // 待机动作（多选，序列化为 JSON 数组）
         live2dIdleAnimation: document.getElementById('motion-select')?.value ?? '',
+        preserveLive2DIdle: Boolean(document.getElementById('motion-select')?.dataset?.preserveIdle),
         idleAnimation: JSON.stringify(_getSelectedIdleAnimationsGlobal('vrm-idle-animation-multiselect')),
         mmdIdleAnimation: JSON.stringify(_getSelectedIdleAnimationsGlobal('mmd-idle-animation-multiselect')),
         // VRM/MMD 手动动作选择
@@ -381,6 +389,11 @@ Object.assign(window, {
 function notifyModelManagerCardSaved(name) {
     if (!name || name !== window._modelManagerCharacterName) return;
     try {
+        const frame = window.document?.getElementById('wardrobe-card-frame');
+        const owner = window._modelManagerLoadedOwner;
+        frame?.dispatchEvent(new CustomEvent('neko:model-manager-card-saved', {
+            detail: { source: window, name, uid: owner?.name === name ? owner.uid : null }
+        }));
         const opener = window.opener;
         if (!opener || opener.closed || opener.location.origin !== window.location.origin) return;
         opener.dispatchEvent(new CustomEvent('neko:model-manager-card-saved', { detail: { source: window, name } }));
@@ -402,7 +415,9 @@ function dispatchModelManagerChange(target, options = {}) {
     if (options.suppress || window._suppressModelManagerChange) {
         event._suppressModelManagerChange = true;
     }
-    return target.dispatchEvent(event);
+    const dispatched = target.dispatchEvent(event);
+    // Native dispatchEvent only reports cancellation, not async loader completion.
+    return options.waitForLoad ? event.modelLoad ?? false : dispatched;
 }
 
 async function suppressModelManagerChange(fn) {
@@ -530,6 +545,8 @@ function openCardMakerFromModelManager(characterName, options = {}) {
         mode: 'maker',
         source: 'model_manager'
     });
+    if (options.expectedCharacterUid) params.set('expected_character_uid', options.expectedCharacterUid);
+    else if (options.expectedCharacterUid === null) params.set('expect_missing_character_uid', '1');
     if (options.fallbackDefaultOnClose) {
         params.set('fallback_default_on_close', '1');
     }

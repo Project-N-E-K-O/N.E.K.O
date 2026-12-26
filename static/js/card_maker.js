@@ -1721,6 +1721,13 @@
 
             const formData = new FormData();
             formData.append('image', cardBlob, 'card_face.png');
+            const expectedUid = _urlParams.get('expected_character_uid');
+            if (currentCharaName === fallbackPageName) {
+                if (expectedUid) formData.append('expected_character_uid', expectedUid);
+                else if (_urlParams.get('expect_missing_character_uid') === '1') {
+                    formData.append('expect_missing_character_uid', '1');
+                }
+            }
 
             const response = await cardMakerMutationFetch(
                 `/api/characters/catgirl/${encodeURIComponent(currentCharaName)}/card-face`,

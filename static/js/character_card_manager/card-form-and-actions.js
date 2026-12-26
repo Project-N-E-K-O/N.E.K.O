@@ -3672,6 +3672,9 @@ function _broadcastCommittedRename(result) {
 
 function _broadcastCatgirlSwitched(newCatgirl, oldCatgirl, switchRevision = 0, renamedUid = '') {
     if (!newCatgirl || newCatgirl === oldCatgirl) return;
+    if (window.frameElement?.id === 'wardrobe-card-frame') {
+        window.frameElement.dispatchEvent(new CustomEvent('wardrobe-selection', {detail: {name: newCatgirl, renamedFrom: renamedUid ? oldCatgirl : ''}}));
+    }
     if (typeof BroadcastChannel === 'undefined') return;
     try {
         const channel = _ensureCharaSwitchChannel();

@@ -55,6 +55,7 @@ import asyncio
 import copy
 import struct
 import zlib
+from typing import Annotated
 from datetime import datetime
 from pathlib import Path
 from fastapi import APIRouter, Request, File, UploadFile, Form
@@ -1735,7 +1736,12 @@ async def get_card_face(name: str):
 
 
 @mutation_router.put('/catgirl/{name}/card-face')
-async def put_card_face(name: str, image: UploadFile = File(...)):
+async def put_card_face(
+    name: str,
+    image: UploadFile = File(...),
+    expected_character_uid: Annotated[str | None, Form()] = None,
+    expect_missing_character_uid: Annotated[bool, Form()] = False,
+):
     """Save the character's custom card-face image."""
     _config_manager = get_config_manager()
     name_error = _validate_existing_character_path_name(name)
@@ -1781,16 +1787,37 @@ async def put_card_face(name: str, image: UploadFile = File(...)):
     if len(png_bytes) > MAX_CARD_FACE_SIZE:
         return JSONResponse({'success': False, 'error': '文件过大（重编码后超过10MB）'}, status_code=413)
 
+    # Image decoding can outlive a delete/recreate. Check the card under the
+    # same lock as character mutations until both face and metadata are written.
+    async with character_config_mutation_lock:
+        characters = await _config_manager.aload_characters()
+        target = characters.get('猫娘', {}).get(name)
+        if target is None:
+            return JSONResponse({'success': False, 'error': '猫娘不存在'}, status_code=404)
+        # Multipart has no JSON null. Preserve the explicit legacy-card precondition.
+        owner_uid = get_character_uid(target)
+        if (expect_missing_character_uid and owner_uid is not None) or (
+            expected_character_uid is not None and expected_character_uid != owner_uid
+        ):
+            return JSONResponse({'success': False, 'error': '角色已变更，请刷新后重试'}, status_code=409)
+        return await _store_card_face(_config_manager, name, png_bytes)
+
+
+async def _store_card_face(_config_manager, name: str, png_bytes: bytes):
     # Ensure the directory exists
     _config_manager.ensure_card_faces_directory()
 
     face_path = _config_manager.card_faces_dir / f"{name}.png"
-    await asyncio.to_thread(face_path.write_bytes, png_bytes)
-
-    # Update sidecar metadata together
     meta_path = _config_manager.card_face_meta_path(name)
+    # Keep both writes in one worker. Cancellation must not skip metadata
+    # after a successful image write or release the caller's lock early.
+    return await to_thread_through_cancellation(_write_card_face, face_path, png_bytes, meta_path)
+
+
+def _write_card_face(face_path, png_bytes: bytes, meta_path):
+    face_path.write_bytes(png_bytes)
     try:
-        meta = await asyncio.to_thread(_read_card_meta, meta_path)
+        meta = _read_card_meta(meta_path)
         now_iso = datetime.now().isoformat(timespec='seconds')
         # Upload means local creation; refresh creation time if previously imported
         previous_origin = meta.get('origin')
@@ -1798,7 +1825,7 @@ async def put_card_face(name: str, image: UploadFile = File(...)):
         if previous_origin != 'self' or not meta.get('created_at'):
             meta['created_at'] = now_iso
         meta['updated_at'] = now_iso
-        await asyncio.to_thread(_write_card_meta, meta_path, meta)
+        _write_card_meta(meta_path, meta)
     except Exception as meta_err:
         logger.warning(f"[上传卡面] 写入 sidecar 元数据失败: {meta_err}")
         return JSONResponse({

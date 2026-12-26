@@ -98,6 +98,20 @@ function renderCharaCardsView(options) {
         renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys);
     }
 
+    const frame = window.frameElement;
+    if (frame?.id === 'wardrobe-card-frame' && frame.dataset.linkedCard) {
+        const linked = Array.from(container.querySelectorAll('.card-name, .list-name'))
+            .find(node => node.textContent === frame.dataset.linkedCard);
+        const entry = linked?.closest('.chara-card-item, .chara-list-item');
+        if (entry) {
+            entry.classList.add('wardrobe-linked');
+            if (!frame.dataset.positioned) {
+                entry.scrollIntoView({block:'nearest'});
+                frame.dataset.positioned = 'true';
+            }
+        }
+    }
+
     // 恢复按钮激活状态
     document.getElementById('chara-view-card-btn')?.classList.toggle('active', charaCardsViewMode === 'card');
     document.getElementById('chara-view-list-btn')?.classList.toggle('active', charaCardsViewMode === 'list');
@@ -516,6 +530,9 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
                 avatarImg.onload = null;   // 用完就摘：它拽着被换下来的旧图，旧图又拽着更旧的，一张都放不掉
                 // 取图期间这一格已经换过图了（又重画过一次，旧图挪到新的那张卡里去了；或者用户刚存了新卡面）：手上这张更旧，不放
                 if (avatar.querySelector('.card-face-img') !== shownFace || shownFace?.src !== shownSrc) return;
+                if (avatarImg.naturalHeight * 3 >= 4 * avatarImg.naturalWidth) {
+                    avatarImg.dataset.portrait = 'full';
+                }
                 placeholderSpan.style.display = 'none';
                 if (shownFace) shownFace.remove();
                 avatar.insertBefore(avatarImg, placeholderSpan);
@@ -1329,7 +1346,7 @@ async function rollbackAutoCreatedCatgirl(form, { only, except } = {}) {
                 || receipt.saveUnconfirmed || receipt.targetUnavailable) continue;
         if (receipt.popup) observeTemporaryModelManager(form, receipt, receipt.popup);
         if (!pending.has(receipt)) continue;
-        if (receipt.popup) {
+        if (receipt.popup || receipt.embedded) {
             receipt.rollbackWhenClosed = true;
             continue;
         }
@@ -1467,5 +1484,6 @@ async function closeCatgirlPanel() {
     await new Promise(resolve => setTimeout(resolve, 400));
     overlay.remove();
     _catgirlPanelOpen = false;
+    if (typeof flushPendingCloudsaveCardRefresh === 'function') flushPendingCloudsaveCardRefresh();
 }
 window.closeCatgirlPanel = closeCatgirlPanel;

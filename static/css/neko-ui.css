@@ -98,6 +98,10 @@
   /* 动效：晴窗是「漫」。光是从窗外漫进来的：慢、连续、大面积、不闪，没有回弹。（星辉是「点」，写在夜间那一组里。）
      两个主题是同一批变量名：值不同，挑的动画也不同（--nk-lit-fx 这类变量里放的是动画名）。组件只引用这些变量和 8.5 节的动画名。
      加一套新配色时不用碰这里：它建在哪种底上，就沿用那种底的动效 */
+  /* Horizontal detail transitions: the outgoing content stays in place. */
+  --nk-detail-shift: 12px;
+  --nk-detail-in: cubic-bezier(0, 0, .2, 1);
+  --nk-detail-out: cubic-bezier(.4, 0, 1, 1);
   --nk-t-fast: 200ms;  --nk-t-base: 360ms;  --nk-t-slow: 560ms;
   --nk-ease: cubic-bezier(.45, .05, .25, 1);          /* 两头都缓 */
   --nk-ease-bounce: cubic-bezier(.45, .05, .25, 1);   /* 名字是旧的：两个主题都不回弹，和 --nk-ease 是同一条曲线，别处引用不用改 */
@@ -307,6 +311,7 @@
   color-scheme: dark;
 
   /* 动效：星辉是「点」。光是从她身上点起来的：一下就亮，余辉慢慢收；小而亮；有星芒。变量和晴窗那一组一一对应（黑金沿用这一组） */
+  --nk-detail-shift: 5px;
   --nk-t-fast: 90ms;  --nk-t-base: 150ms;  --nk-t-slow: 260ms;
   --nk-ease: cubic-bezier(.1, .8, .2, 1);             /* 起得快，收得慢 */
   --nk-ease-bounce: cubic-bezier(.1, .8, .2, 1);

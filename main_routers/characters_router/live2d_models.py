@@ -28,6 +28,7 @@ import asyncio
 import re
 import os
 import math
+import stat
 from urllib.parse import quote, unquote, urlparse
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -38,6 +39,7 @@ from ..shared_state import (
 from utils.asyncio_retirement import await_completion_with_cancel, await_retirement
 from utils.character_memory import character_config_mutation_lock
 from utils.config_manager import (
+    get_character_uid,
     get_reserved,
     set_reserved,
 )
@@ -429,6 +431,70 @@ def _resolve_live2d_model_binding(model_identifier: str, *, item_id: str = "") -
     return resolved_model_path, resolved_source_id, resolved_source
 
 
+def _infer_pngtuber_metadata_from_idle(idle_path: str, *, strict: bool = False) -> str:
+    parts = [part for part in idle_path.split('/') if part]
+    if len(parts) < 3:
+        return ''
+    source_prefix = parts[0]
+    model_folder = parts[1]
+    if model_folder in ('.', '..') or ':' in model_folder:
+        return ''
+    try:
+        config_manager = get_config_manager()
+        if source_prefix == 'user_pngtuber':
+            root = config_manager.pngtuber_dir / model_folder
+            url_prefix = '/user_pngtuber'
+        elif source_prefix == 'static':
+            root = config_manager.project_root / 'static' / model_folder
+            url_prefix = '/static'
+        elif source_prefix == 'workshop':
+            root = config_manager.workshop_dir / model_folder
+            url_prefix = '/workshop'
+        else:
+            return ''
+    except Exception:
+        if strict:
+            raise
+        return ''
+    for filename in (
+        'metadata.pngtube-remix.json',
+        'metadata.pngtuber-plus.json',
+        'metadata.json',
+    ):
+        try:
+            is_file = stat.S_ISREG((root / filename).stat().st_mode)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            if strict:
+                raise
+            continue
+        if is_file:
+            return f'{url_prefix}/{model_folder}/{filename}'
+    return ''
+
+
+@router.get('/catgirl/{name}/pngtuber_metadata')
+async def get_pngtuber_metadata_for_retry(name: str, idle_image: str = ''):
+    # Pin the same sibling path the PUT will use, before a receipt can be lost.
+    # Older clients request the saved image without a query parameter.
+    cards = (await get_config_manager().aload_characters()).get('猫娘') or {}
+    card = cards.get(name)
+    if not isinstance(card, dict):
+        return JSONResponse({'success': False}, status_code=404)
+    config = get_reserved(card, 'avatar', 'pngtuber', default={}, legacy_keys=('pngtuber',))
+    saved_idle = config.get('idle_image') if isinstance(config, dict) else ''
+    idle = str(idle_image or saved_idle or '').strip().replace('\\', '/')
+    if not idle or '..' in idle or not idle.startswith(('/user_pngtuber/', '/static/', '/workshop/')):
+        return JSONResponse({'success': False}, status_code=409)
+    try:
+        metadata = await asyncio.to_thread(_infer_pngtuber_metadata_from_idle, idle, strict=True)
+    except (OSError, ValueError):
+        return JSONResponse({'success': False}, status_code=503)
+    return JSONResponse({'success': True, 'idle_image': idle, 'metadata': metadata},
+                        headers={'Cache-Control': 'no-store'})
+
+
 @router.get('/current_live2d_model')
 async def get_current_live2d_model(catgirl_name: str = "", item_id: str = ""):
     """Get Live2D model info for the specified or current character.
@@ -715,6 +781,8 @@ async def resolve_live2d_model_snapshot(catgirl_name: str, item_id: str, charact
         return JSONResponse(content={
             'success': True,
             'catgirl_name': catgirl_name,
+            'character_uid': get_character_uid(profile),
+            'model_type': _get_persisted_avatar_model_type(profile),
             'model_name': live2d_model_name,
             'model_info': model_info
         })
@@ -861,38 +929,16 @@ async def update_catgirl_l2d(name: str, request: Request):
                 or ''
             ).strip().replace('\\', '/')
 
-            def _infer_pngtuber_metadata_from_idle(idle_path: str) -> str:
-                parts = [part for part in idle_path.split('/') if part]
-                if len(parts) < 3:
-                    return ''
-                source_prefix = parts[0]
-                model_folder = parts[1]
-                try:
-                    config_manager = get_config_manager()
-                    if source_prefix == 'user_pngtuber':
-                        root = config_manager.pngtuber_dir / model_folder
-                        url_prefix = '/user_pngtuber'
-                    elif source_prefix == 'static':
-                        root = config_manager.project_root / 'static' / model_folder
-                        url_prefix = '/static'
-                    elif source_prefix == 'workshop':
-                        root = config_manager.workshop_dir / model_folder
-                        url_prefix = '/workshop'
-                    else:
-                        return ''
-                except Exception:
-                    return ''
-                for filename in (
-                    'metadata.pngtube-remix.json',
-                    'metadata.pngtuber-plus.json',
-                    'metadata.json',
-                ):
-                    if (root / filename).is_file():
-                        return f'{url_prefix}/{model_folder}/{filename}'
-                return ''
-
             if not metadata_path:
-                metadata_path = _infer_pngtuber_metadata_from_idle(idle_image)
+                if data.get('preserve_pngtuber_placement') is True and 'expected_pngtuber_metadata' in data:
+                    try:
+                        metadata_path = await asyncio.to_thread(_infer_pngtuber_metadata_from_idle, idle_image, strict=True)
+                    except (OSError, ValueError):
+                        return JSONResponse({'success': False, 'error': 'PNGTuber metadata unavailable'}, status_code=503)
+                    if metadata_path != data['expected_pngtuber_metadata']:
+                        return JSONResponse({'success': False, 'error': 'PNGTuber metadata changed'}, status_code=409)
+                else:
+                    metadata_path = _infer_pngtuber_metadata_from_idle(idle_image)
 
             if metadata_path:
                 if metadata_path.startswith('data:'):
@@ -1005,6 +1051,27 @@ async def update_catgirl_l2d(name: str, request: Request):
                     {'success': False, 'error': '猫娘不存在'},
                     status_code=404
                 )
+
+            target = characters['猫娘'][name]
+            # Omitted means unconditional. Explicit null requires a still-unidentified card.
+            if 'expected_character_uid' in data and data['expected_character_uid'] != get_character_uid(target):
+                return JSONResponse(
+                    {'success': False, 'error': '角色已变更，请刷新后重试'},
+                    status_code=409,
+                )
+            # A model-only link must preserve the latest placement, even if a
+            # different window changed it after the wardrobe was opened.
+            if model_type_str == 'pngtuber' and data.get('preserve_pngtuber_placement') is True:
+                previous = get_reserved(target, 'avatar', 'pngtuber', default={}, legacy_keys=('pngtuber',))
+                if isinstance(previous, dict) and previous:
+                    # Preserve absent fields too. The runtime derives a legacy card's
+                    # mobile scale from its desktop scale and anchor from its offsets.
+                    for key in ('scale', 'offset_x', 'offset_y', 'mobile_scale', 'mobile_offset_x',
+                                'mobile_offset_y', 'position_anchor', 'mirror'):
+                        if key in previous:
+                            pngtuber_payload[key] = previous[key]
+                        else:
+                            pngtuber_payload.pop(key, None)
 
             # When switching model types, preserve the inactive model configurations to avoid losing idle motions / lighting settings after switching back and forth.
             if model_type_str == 'live3d':
@@ -1217,11 +1284,15 @@ async def update_catgirl_l2d(name: str, request: Request):
         else:
             message = f'已更新角色 {name} 的Live2D模型为 {live2d_model}'
 
-        return JSONResponse(content={
+        result = {
             'success': True,
             'message': message,
             'applied_runtime': applied_runtime,
-        })
+        }
+        if model_type_str == 'pngtuber' and data.get('preserve_pngtuber_placement') is True:
+            # Only the server knows which sibling metadata file was inferred.
+            result['pngtuber_layered_metadata'] = pngtuber_payload['layered_metadata']
+        return JSONResponse(content=result)
 
     except MaintenanceModeError:
         raise
@@ -1346,6 +1417,12 @@ async def update_catgirl_lighting(name: str, request: Request):
                     'error': '角色不存在'
                 }, status_code=404)
 
+            if 'expected_character_uid' in data and data['expected_character_uid'] != get_character_uid(characters['猫娘'][name]):
+                return JSONResponse(
+                    {'success': False, 'error': '角色已变更，请刷新后重试'},
+                    status_code=409,
+                )
+
             model_type = get_reserved(
                 characters['猫娘'][name],
                 'avatar',
@@ -1467,6 +1544,12 @@ async def update_catgirl_mmd_settings(name: str, request: Request):
                     'error': '角色不存在'
                 }, status_code=404)
 
+            if 'expected_character_uid' in data and data['expected_character_uid'] != get_character_uid(characters['猫娘'][name]):
+                return JSONResponse(
+                    {'success': False, 'error': '角色已变更，请刷新后重试'},
+                    status_code=409,
+                )
+
             from config import (
                 get_default_mmd_settings,
                 MMD_LIGHTING_RANGES,
@@ -1489,7 +1572,10 @@ async def update_catgirl_mmd_settings(name: str, request: Request):
 
             # --- Rendering ---
             if 'rendering' in data and isinstance(data['rendering'], dict):
-                rendering = {**defaults['rendering'], **data['rendering']}
+                # The model editor only sends the rendering controls it owns.
+                # Preserve this card's other fields (e.g. pixelRatio) under the mutation lock.
+                existing = get_reserved(characters['猫娘'][name], 'avatar', 'mmd', 'rendering', default=None)
+                rendering = {**defaults['rendering'], **(existing if isinstance(existing, dict) else {}), **data['rendering']}
                 for key, (min_val, max_val) in MMD_RENDERING_RANGES.items():
                     if key in rendering:
                         val = rendering[key]
@@ -1566,6 +1652,7 @@ async def get_catgirl_mmd_settings(name: str):
 
         return JSONResponse(content={
             'success': True,
+            'character_uid': get_character_uid(characters['猫娘'][name]),
             'settings': {
                 'lighting': lighting if isinstance(lighting, dict) else defaults['lighting'],
                 'rendering': rendering if isinstance(rendering, dict) else defaults['rendering'],

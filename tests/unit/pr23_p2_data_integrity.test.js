@@ -1091,7 +1091,11 @@ test('PR3976 U8 + T12 + T13: rapid MMD model switch A -> B isolates session clea
     const endedOverlays = [];
     const restoredCanvases = [];
 
+    const readyEvents = [];
     const mmdCtx = vm.createContext({
+        Event,
+        vrmModelSelect: { value: 'modelB.pmx', selectedOptions: [{value:'modelB.pmx'}] },
+        reportWardrobePreview(option) { readyEvents.push(option.value); },
         mmdModelSelect,
         mmdContainer: { classList: { remove() {}, add() {} }, style: {} },
         vrmContainer: { classList: { add() {} }, style: {} },
@@ -1115,6 +1119,7 @@ test('PR3976 U8 + T12 + T13: rapid MMD model switch A -> B isolates session clea
         t: (_k, fb) => fb,
         document: { getElementById: () => ({ id: 'mmd-canvas' }) },
         window: {
+            dispatchEvent(event) { readyEvents.push(event.type); },
             mmdModuleLoaded: true,
             vrmManager: null,
             _createMMDLoadingSessionId: (p) => `${p}-${++sessionSeq}`,
@@ -1126,7 +1131,7 @@ test('PR3976 U8 + T12 + T13: rapid MMD model switch A -> B isolates session clea
                     mmdListeners.loadedModels.push(modelPath);
                     return new Promise(resolve => {
                         if (modelPath === 'modelA.pmx') resolveModelA = resolve;
-                        else resolveModelB = resolve;
+                        else resolveModelB = () => { this.currentModel = { url: modelPath }; resolve({}); };
                     });
                 },
                 async loadAnimation(anim) { mmdListeners.loadedAnimations.push(anim); },
@@ -1157,6 +1162,7 @@ test('PR3976 U8 + T12 + T13: rapid MMD model switch A -> B isolates session clea
     // Current modelB finishes loading -> proceeds normally with session 2
     resolveModelB();
     await loadBPromise;
+    assert.deepEqual(readyEvents, ['wardrobe:3d-ready', 'modelB.pmx']);
     assert.equal(mmdListeners.loadedAnimations.length, 1, 'latest MMD load B must load idle animation');
     assert.equal(mmdListeners.playedAnimations, 1, 'latest MMD load B must play idle animation');
     assert.deepEqual(endedOverlays, ['mmd-manager-1', 'mmd-manager-2']);

@@ -2879,11 +2879,19 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
                 for (const emotion of Object.keys(this.emotionMapping.expressions)) {
                     const before = this.emotionMapping.expressions[emotion];
                     if (!Array.isArray(before)) continue;
-                    this.emotionMapping.expressions[emotion] = before.filter(f => {
+                    const verified = before.filter(f => {
                         if (this._workshopExpressionIndex) return this._workshopExpressionIndex.has(f);
                         const base = String(f).split('/').pop().toLowerCase();
                         return verifiedExpressionBasenames.has(base);
                     });
+                    // An authored [] disables playback. Losing the last file
+                    // during verification should still allow legacy fallback.
+                    // Resident expressions keep their own no-fallback semantics.
+                    if (before.length && !verified.length && emotion !== '常驻') {
+                        delete this.emotionMapping.expressions[emotion];
+                    } else {
+                        this.emotionMapping.expressions[emotion] = verified;
+                    }
                 }
                 console.log('已根据服务器验证结果过滤 emotionMapping');
             }

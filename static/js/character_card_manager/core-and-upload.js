@@ -477,55 +477,49 @@ function buildCloudsaveManagerUrl() {
     return qs ? '/cloudsave_manager?' + qs : '/cloudsave_manager';
 }
 
-// 打开云存档管理窗口（与 chara_manager.js 中的实现保持行为一致）
+// Reuse the full cloud manager without navigating away from the card editor.
 function openCloudsaveManager() {
-    const openCloudsaveManagerBtn = document.getElementById('open-cloudsave-manager-btn');
-    if (!openCloudsaveManagerBtn) {
-        return;
-    }
-    if (openCloudsaveManagerBtn.disabled) {
-        return;
-    }
+    const trigger = document.getElementById('open-cloudsave-manager-btn');
+    if (!trigger || trigger.disabled || document.getElementById('card-cloudsave-dialog')) return;
 
-    const url = buildCloudsaveManagerUrl();
-    const windowName = 'neko_cloudsave_manager';
-    const width = 1180;
-    const height = 860;
-    const left = Math.max(0, Math.floor((screen.width - width) / 2));
-    const top = Math.max(0, Math.floor((screen.height - height) / 2));
-    const features = `width=${width},height=${height},left=${left},top=${top},menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes`;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'card-cloudsave-dialog';
+    const frame = document.createElement('iframe');
+    frame.id = 'card-cloudsave-frame';
+    // A reopened iframe must respect verification started by its predecessor.
+    frame.isRestorePending = isCloudsaveRestorePending;
+    frame.title = trigger.textContent.trim() || trigger.title;
+    frame.src = buildCloudsaveManagerUrl();
+    dialog.setAttribute('aria-label', frame.title);
+    dialog.setAttribute('closedby', 'any');
+    dialog.append(frame);
 
-    const existingWindow = window._openedWindows && window._openedWindows[windowName];
-    if (existingWindow && !existingWindow.closed) {
-        try {
-            const targetUrl = new URL(url, window.location.origin).toString();
-            if (existingWindow.location.href !== targetUrl) {
-                existingWindow.location.href = targetUrl;
-            }
-            if (typeof window.requestOpenedWindowRestore === 'function') {
-                window.requestOpenedWindowRestore(existingWindow);
-            }
-            existingWindow.focus();
-            return;
-        } catch (error) {
-            console.warn('更新云存档管理窗口地址失败:', error);
-        }
+    const dismiss = () => {
+        if (dialog.open && !frame.hasAttribute('data-busy')) dialog.close();
+    };
+    frame.addEventListener('cloudsave-dismiss', dismiss);
+    frame.addEventListener('cloudsave-verify-restore', event => {
+        if (!dialog.open || !frame.isConnected || event.target !== frame) return;
+        const child = frame.contentWindow;
+        if (!frame.contentDocument || child.location.pathname !== '/cloudsave_manager') return;
+        const ticket = child.takeCloudsaveRestoreTicket?.(event);
+        if (ticket) checkEmbeddedRestore(ticket);
+    });
+    dialog.addEventListener('cancel', event => {
+        if (frame.hasAttribute('data-busy')) event.preventDefault();
+    });
+    // On older webviews only the backdrop targets the dialog, not the iframe.
+    if (!('closedBy' in dialog)) {
+        dialog.addEventListener('click', event => {
+            if (event.target === dialog) dismiss();
+        });
     }
-
-    const openedWindow = typeof window.openOrFocusWindow === 'function'
-        ? window.openOrFocusWindow(url, windowName, features)
-        : window.open(url, windowName, features);
-
-    if (openedWindow && !openedWindow.closed) {
-        if (!window._openedWindows || typeof window._openedWindows !== 'object') {
-            window._openedWindows = {};
-        }
-        window._openedWindows[windowName] = openedWindow;
-    }
-
-    if (!openedWindow) {
-        window.location.href = url;
-    }
+    dialog.addEventListener('close', () => {
+        dialog.remove();
+        trigger.focus({preventScroll: true});
+    }, {once: true});
+    document.body.append(dialog);
+    dialog.showModal();
 }
 window.openCloudsaveManager = openCloudsaveManager;
 
