@@ -680,7 +680,7 @@ it('what was not heard is still offered where only the beginning of what was sai
   const said = at('b2', 11, 't2', { type: 'brief', from: 'user', human: true, text: `${long}乙` })
   const outline = { turn: 't2', commission: 't2', first: 10, last: 12, at: 10, from: 'user', human: true, brief: long, end: 'done', ended_at: 12, steps: 0, kinds: {} } as unknown as TurnOutline
   const hold = (id: string, entries: JournalEntry[], told: TurnOutline | null, loaded: boolean) => markRaw({ id, entries: ref(entries), view: ref(turnView(id, entries, [], told, loaded)) })
-  const store = useAgencyStore()
+  const store = useAgencyStore(createPinia())
   const since = (...later: ReturnType<typeof hold>[]) => { store.journal = markRaw({ turns: ref([hold('t1', early, null, true), ...later]) }) as unknown as typeof store.journal }
   since(hold('t2', [], outline, false))
   expect(store.isSaidSince('t1', long)).toBe(false)

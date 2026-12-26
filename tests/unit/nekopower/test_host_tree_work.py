@@ -2073,7 +2073,7 @@ async def test_what_could_not_be_merged_at_the_users_word_may_go_every_way_it_mi
     assert (row.state, row.pr_repository, row.pr_optional, row.pr_asked) == ("unlanded", *stands)
 
 
-@pytest.mark.parametrize("comes_to", ["landed", "a-clash", "failed"])
+@pytest.mark.parametrize("comes_to", ["landed", "there-already", "a-clash", "failed"])
 async def test_the_user_may_have_merged_what_its_task_agent_wanted_a_pull_request_of(hosts, tmp_path, comes_to):
     """At their word alone. It goes by none after that, whatever was asked for; where nothing was merged, it might as before."""
     target = "github.com/example/project"
@@ -2092,10 +2092,18 @@ async def test_the_user_may_have_merged_what_its_task_agent_wanted_a_pull_reques
         await agents.land_tree(tree.id)
     if comes_to == "failed":
         trees.results = [MergeResult("failed", detail="the disk is full")]
+    if comes_to == "there-already":
+        trees.results = [MergeResult("unchanged", skipped=("big.bin",))]
     if comes_to == "a-clash":
         trees.results = [MergeResult("conflict", conflicts=("links.txt",))]
         members["broken links"].turns[:] = [[say("merged"), finish()]]
     answer = await host.land_worktree(tree.id, instead_of_pr=True)
+    if comes_to == "there-already":
+        # It stays for what is never carried over, and goes on from what its project has: no pull request would have all of it.
+        row = await ledger.get_tree(tree.id)
+        assert (answer["status"], answer["skipped"]) == ("unchanged", ["big.bin"])
+        assert (row.state, row.reason, row.no_pr_any_more, row.pr_asked) == ("unlanded", "skipped", True, 0)
+        return
     if comes_to == "failed":
         row = await ledger.get_tree(tree.id)
         assert answer["status"] == "failed" and not (workdir / "links.txt").exists()

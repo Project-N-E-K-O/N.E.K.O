@@ -3246,8 +3246,10 @@ class TreeWork:
                         await self._finish_reviewed_pr(reviewing, merged=terminal_pr_state == "merged")
                     raise ValueError(f"pr_update_{terminal_pr_state}")
                 explicit_delivery = landing is not None and not isinstance(landing, WorkingFiles)
-                if result.status == "landed":
-                    # (Of one that clashed: once that is there for its task agent to merge, or them.)
+                if result.status == "landed" or (instead and result.status == "unchanged"):
+                    # (Of one that clashed: once that is there for its task agent to merge, or them.
+                    # Where its project has all of it already, it goes on from there as well, should
+                    # it stay for what is never carried over: a pull request would not have the rest.)
                     row = await self._merged_as_the_user_says(row, delivered=explicit_delivery)
                 return await self._landed_at_the_users_word(
                     tree_id, row, handle, result, was.state == "kept", explicit_delivery=explicit_delivery
