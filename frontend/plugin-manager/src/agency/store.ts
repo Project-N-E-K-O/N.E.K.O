@@ -540,8 +540,13 @@ export const useAgencyStore = defineStore('agency', () => {
         else shown.failure = reason
       } else if (shown) Object.assign(shown, { state: 'failed', failure: reason })
       // Written down already, it was let go of here. The host says itself that it went nowhere all the same, and why.
-      else if (mine.state !== 'back' && refused(reason)) sent.value.push({ ...mine, state: 'failed', failure: reason })
-      if (shown && isUnsettled(shown)) void settle(shown).then(lookSoon)
+      // Where no reply came, that may have been the same said from elsewhere: it is let go of again if it is there by its number.
+      else if (mine.state === 'there' || (mine.state !== 'back' && refused(reason))) {
+        sent.value.push({ ...mine, state: 'failed', failure: reason })
+        reconcile()
+      }
+      const left = now()
+      if (left && isUnsettled(left)) void settle(left).then(lookSoon)
     }
   }
   /** What the host says became of something no reply came to. It is not taken any more, where it was not: said again, it is heard once. Null where nobody can say. */

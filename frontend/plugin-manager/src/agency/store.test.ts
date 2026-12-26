@@ -468,14 +468,14 @@ describe('what the user said', () => {
     pushed.item({ session: 'a', entry: { ...brief(9, '早先的'), commission: 'c9' } })
     expect(shown()).toEqual([])
     // Nor where the host has not answered yet, and it goes by the words.
-    const replies = [later<never>(), later<never>()]
+    const replies = [later<{ commission_id: string }>(), later<{ commission_id: string }>()]
     for (const { answer } of replies) vi.mocked(startCommission).mockReturnValueOnce(answer)
     const saying = replies.map(() => store.say('a', '早先的', 'start'))
     pushed.item({ session: 'a', entry: brief(11, '早先的') })
     expect(shown()).toEqual(['早先的'])
     pushed.item({ session: 'a', entry: brief(12, '早先的') })
     expect(shown()).toEqual([])
-    for (const { fail } of replies) fail(new Error('Network Error'))
+    for (const { give } of replies) give({ commission_id: 'c1' })
     await Promise.all(saying)
     expect(shown()).toEqual([])
   })
@@ -1084,7 +1084,7 @@ describe('what the user said', () => {
     pushed.open()
     for (const [cursor, text, failure, states] of [
       [20, '再称一下', { response: { status: 409, data: { detail: { code: 'not_taken' } } } }, ['failed']],
-      // Of a reply that got lost nothing is known, and there it is.
+      // Of a reply that got lost nothing is known, and there it is, by its number.
       [30, '再排一下', new Error('Network Error'), []],
     ] as const) {
       const reply = later<never>()
@@ -1092,7 +1092,7 @@ describe('what the user said', () => {
       const saying = store.say('a', text, 'tell')
       // No question was on the screen: what waits for one is not answered by it.
       expect(tellCommission).toHaveBeenLastCalledWith(expect.any(String), text, { question_id: null, request: expect.any(String) })
-      pushed.item({ session: 'a', entry: brief(cursor, text) })
+      pushed.item({ session: 'a', entry: { ...brief(cursor, text), request: vi.mocked(tellCommission).mock.lastCall![2]!.request } })
       await settle()
       expect(shown()).toEqual([])
       reply.fail(failure)
@@ -1303,6 +1303,26 @@ describe('what the user said', () => {
         await vi.advanceTimersByTimeAsync(3000)
         await settle()
         expect(vi.mocked(takeBackCommission).mock.calls).toEqual(stopped)
+      })
+      it.each([
+        ['from elsewhere, and this never arrived', false, 'not_taken', [['failed', 'not']]], ['from elsewhere, and this did as well', false, 'taken', []],
+        ['by its number', true, 'going', []],
+      ] as const)('in the journal before there was a reply, which never came: %s', async (_what, numbered, state, left) => {
+        working('c9')
+        await store.loadSessions()
+        const reply = later<never>()
+        vi.mocked(tellCommission).mockReset().mockReturnValueOnce(reply.answer)
+        vi.mocked(settleRequest).mockReset().mockResolvedValue({ state } as never)
+        const saying = store.say('a', '甲', 'tell')
+        const request = vi.mocked(tellCommission).mock.lastCall![2]!.request!
+        pushed.item({ session: 'a', entry: { ...brief(30, '甲'), commission: 'c9', ...(numbered && { request }) } })
+        await settle()
+        expect(store.sent).toEqual([])
+        reply.fail(offline)
+        await saying
+        await settle()
+        expect(store.sent.map((each) => [each.state, each.known])).toEqual(left)
+        expect(vi.mocked(settleRequest).mock.calls).toEqual(numbered ? [] : [[request, 'c9']])
       })
       it('put back as nobody could say, and changed there by the user: the same begun from elsewhere since is not stopped for it', async () => {
         await store.say('a', '甲', 'start')
