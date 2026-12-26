@@ -26,7 +26,7 @@
             <FamiliarCard
               :card="card" :profession="originalProfession(card, costumes)" :success-cue="successCues[card.id]" :class="{ sub: hive.led && !card.leader }" answers
               :busy="card.commission ? busyOf(card.commission) : ''" :error="lost[card.id] || (card.commission ? failedOf(card.commission) : '')"
-              @open="open(hive, $event)" @answer="answerCard(card, $event)"
+              @open="open" @answer="answerCard(card, $event)"
             />
             <!-- Whether another is to do what waits for this one, busy with something else: drawn beside it, not there yet. -->
             <BesideAsk
@@ -48,6 +48,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import { isInAgency, openAgency } from '@/utils/openAgency'
 import { consoleErrorCode, getBoard } from '@/api/console'
 import type { Board, BoardCard } from '@/api/console'
 import { rememberAsks } from '../ask'
@@ -65,9 +66,9 @@ import { useDeliveryCues } from '../colony/useDeliveryCues'
 type Hive = { key: string; name: string; loose: boolean; led: boolean; workdir: string | null; doneToday: number; members: BoardCard[] }
 
 const { t, te } = useI18n()
+const router = useRouter()
 const timeline = useTimeline(() => null, failure => describeConsoleError(failure, t, te))
 const successCues = useDeliveryCues(timeline.entries, () => timeline.initialized.value && !timeline.loading.value, () => timeline.historicalThrough.value)
-const router = useRouter()
 const board = ref<Board | null>(null)
 const loaded = ref(false)
 const error = ref('')
@@ -166,11 +167,11 @@ function besidesOf(hive: Hive, sessionId: string | null): Beside[] {
     && (sessionId === null ? !hive.members.some(card => card.id === item.beside) : item.beside === sessionId))
 }
 
-function open(hive: Hive, card: BoardCard) {
-  void router.push({
-    path: '/familiars/space',
-    query: { project: hive.loose ? undefined : hive.name, familiar: card.id },
-  })
+
+/** To what was said in it: the agency has the conversations. */
+function open(card: BoardCard) {
+  if (isInAgency(card)) openAgency(card.id)
+  else void router.push({ path: '/familiars/space', query: { familiar: card.id } })
 }
 
 async function load() {

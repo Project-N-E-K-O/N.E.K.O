@@ -1350,9 +1350,12 @@ describe('the colony on the home page', () => {
     api.getBoard.mockResolvedValue(quiet)
     await mount(FamiliarColony)
     expect(document.querySelector('[data-ask-of]')).toBeNull()
+    const opened = vi.spyOn(window, 'open').mockReturnValue(null)
     ;(document.querySelector('[data-ask-label="kid"]') as HTMLElement).click()
     await flush()
-    expect(push).toHaveBeenCalledWith({ path: '/familiars/space', query: { project: 'Blog', familiar: 'kid', view: 'talk' } })
+    expect(opened).toHaveBeenCalledWith(expect.stringMatching(/agency\/s\/kid$/), 'neko_agency', expect.any(String))
+    expect(push).not.toHaveBeenCalled()
+    opened.mockRestore()
     // No dialog with nothing in it to answer.
     expect(document.querySelector('.el-dialog')).toBeNull()
   })

@@ -6,8 +6,8 @@ import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
 import type { Board, BoardCard, FamiliarResume, ShelvedFamiliar } from '@/api/console'
-import NewFamiliarDialog from './home/NewFamiliarDialog.vue'
 import FamiliarsPane from './space/FamiliarsPane.vue'
+import { AGENCY_WINDOW } from '@/utils/openAgency'
 import LibraryPane from './space/LibraryPane.vue'
 import ResumePane from './space/ResumePane.vue'
 
@@ -90,115 +90,6 @@ beforeEach(() => {
   ] })
 })
 afterEach(() => { cleanup?.(); cleanup = undefined; document.body.innerHTML = ''; vi.useRealTimers(); vi.unstubAllGlobals() })
-
-describe('making a familiar', () => {
-  const made = vi.fn()
-  const closed = vi.fn()
-  const open = () => mount(NewFamiliarDialog, { modelValue: true, onMade: made, 'onUpdate:modelValue': closed })
-  beforeEach(() => { made.mockClear(); closed.mockClear() })
-
-  it('fills the form in from a sentence and a folder, and makes it with what the user left in it', async () => {
-    api.pickDirectory.mockResolvedValue({ path: 'D:/code/ledger-tool' })
-    api.draftFamiliar.mockResolvedValue({ draft: {
-      name: 'Ledger tool', title: 'Keeper of the books', preset: 'scout', duty: 'Keeps the ledger tool working',
-      description: 'A small bookkeeping program', rules: '- Use Decimal for money.',
-    } })
-    api.makeFamiliar.mockResolvedValue({ project: { name: 'Ledger tool' }, session_id: 's1' })
-    await open()
-    expect((byTest('familiar-fill') as HTMLButtonElement).disabled).toBe(true)
-    await type('familiar-about', 'looks after my bookkeeping tool')
-    await click(byTest('familiar-pick'))
-    expect(field('familiar-folder').value).toBe('D:/code/ledger-tool')
-    await click(byTest('familiar-fill'))
-    expect(api.draftFamiliar).toHaveBeenCalledWith('looks after my bookkeeping tool', 'D:/code/ledger-tool')
-    expect(field('familiar-name').value).toBe('Ledger tool')
-    expect(field('familiar-rules').value).toBe('- Use Decimal for money.')
-
-    // What was drafted is the user's to change before it is made.
-    await type('familiar-title', 'Bookkeeper')
-    await click(byTest('familiar-make'))
-    expect(api.makeFamiliar).toHaveBeenCalledWith({
-      name: 'Ledger tool', title: 'Bookkeeper', preset: 'scout', duty: 'Keeps the ledger tool working',
-      description: 'A small bookkeeping program', rules: '- Use Decimal for money.', workdir: 'D:/code/ledger-tool',
-    })
-    expect(made).toHaveBeenCalledWith('Ledger tool', 's1')
-    expect(closed).toHaveBeenCalledWith(false)
-  })
-
-  it('can be filled in by hand, and is not sent without a name', async () => {
-    api.makeFamiliar.mockResolvedValue({ project: { name: 'Trip' }, session_id: 's2' })
-    await open()
-    await click(byTest('familiar-make'))
-    expect(api.makeFamiliar).not.toHaveBeenCalled()
-    expect(byTest('familiar-error')?.textContent).toContain(words.home.nameRequired)
-    await type('familiar-name', '  Trip ')
-    await click(byTest('familiar-make'))
-    expect(api.makeFamiliar).toHaveBeenCalledWith({ name: 'Trip', title: '', preset: 'general', duty: '', description: '', rules: '', workdir: '' })
-    expect(api.draftFamiliar).not.toHaveBeenCalled()
-  })
-
-  it('says why the form could not be filled in or the familiar not made, and keeps what was typed', async () => {
-    api.draftFamiliar.mockRejectedValue(refusal('draft_failed', { reason: 'timeout' }, 502))
-    api.makeFamiliar.mockRejectedValue(refusal('name_taken'))
-    await open()
-    await type('familiar-about', 'looks after my bookkeeping tool')
-    await type('familiar-name', 'Ledger tool')
-    await click(byTest('familiar-fill'))
-    expect(byTest('familiar-error')?.textContent).toContain(words.home.drafts.timeout)
-    expect(field('familiar-name').value).toBe('Ledger tool')
-    await click(byTest('familiar-make'))
-    expect(byTest('familiar-error')?.textContent).toContain(words.errors.name_taken)
-    expect(made).not.toHaveBeenCalled()
-    expect(closed).not.toHaveBeenCalled()
-  })
-
-  it('does not put a draft into a form that was closed and opened again meanwhile', async () => {
-    let answer!: (value: unknown) => void
-    api.draftFamiliar.mockReturnValue(new Promise(resolve => { answer = resolve }))
-    const { state } = await mount(NewFamiliarDialog, { modelValue: true })
-    await type('familiar-about', 'looks after the ledger tool')
-    await click(byTest('familiar-fill'))
-    state.props = { modelValue: false }
-    await flush()
-    state.props = { modelValue: true }
-    await flush()
-    await type('familiar-name', 'Travel plans')
-    answer({ draft: { name: 'Ledger tool', title: 'Keeper of the books', preset: 'boss', duty: '', description: '', rules: '' } })
-    await flush()
-    expect(field('familiar-name').value).toBe('Travel plans')
-    expect(field('familiar-title').value).toBe('')
-  })
-
-  it('keeps the kind that was chosen when the model drafts one that cannot be', async () => {
-    api.draftFamiliar.mockResolvedValue({ draft: { name: 'N', title: '', preset: 'broken', duty: '', description: '', rules: '' } })
-    api.makeFamiliar.mockResolvedValue({ project: { name: 'N' }, session_id: 's3' })
-    await open()
-    await type('familiar-about', 'something')
-    await click(byTest('familiar-fill'))
-    await click(byTest('familiar-make'))
-    expect(api.makeFamiliar.mock.calls[0][0].preset).toBe('general')
-  })
-
-  it('is a worker until another kind is chosen, and says that a boss only hands the work on', async () => {
-    api.draftFamiliar.mockResolvedValue({ draft: { name: 'N', title: '', preset: 'boss', duty: '', description: '', rules: '' } })
-    await open()
-    expect(byTest('familiar-preset')?.textContent).toContain(words.home.presets.general)
-    expect(byTest('familiar-boss-hint')).toBeNull()
-    await type('familiar-about', 'something')
-    await click(byTest('familiar-fill'))
-    expect(byTest('familiar-boss-hint')?.textContent).toBe(words.home.bossHint)
-  })
-
-  it('offers a worker when the kinds cannot be read', async () => {
-    api.getTemplates.mockRejectedValue(new Error('down'))
-    api.makeFamiliar.mockResolvedValue({ project: { name: 'N' }, session_id: 's4' })
-    await open()
-    expect(byTest('familiar-preset')?.textContent).toContain(words.home.presets.general)
-    await type('familiar-name', 'N')
-    await click(byTest('familiar-make'))
-    expect(api.makeFamiliar.mock.calls[0][0].preset).toBe('general')
-  })
-})
 
 describe('a familiar up close', () => {
   it('keeps the latest GitHub PR visible after delivery and refreshes its state', async () => {
@@ -404,29 +295,28 @@ describe('a familiar up close', () => {
     expect(byTest('familiar-reply')).toBeTruthy()
   })
 
-  it('shows what was said in it and what it used when asked, and reads what it used anew as it uses more', async () => {
+  it('leads to what was said in it, and shows what it used when asked, read anew as it uses more', async () => {
     vi.useFakeTimers()
     const working = (tokens: number) => card({
       state: 'working', usage: { requests: 3, tokens }, context_tokens: 900,
       commission: { id: 'c1', title: 'Add an Excel export', status: 'working', started_at: 0 },
     })
-    api.getTranscript.mockResolvedValue({ readable: true, before: null, entries: [
-      { at: 0, role: 'user', text: 'add an export', cut: false, calls: [], tool: null, failed: false, pictures: 0, time: null },
-    ] })
     api.getSessionUsage.mockResolvedValue({
       session: { requests: 3, input: 100, output: 20, cache_read: 0, cache_write: 0, tokens: 120, context_tokens: 900 },
       window: null, commission: null,
     })
     await show([working(120)])
-    // What it has in hand at first; neither of the other two was read for nothing.
+    // What it has in hand at first; the other was not read for nothing. What was said in it is in the agency, and not here as well.
     expect(byTest('familiar-summary')).toBeTruthy()
     expect(api.getTranscript).not.toHaveBeenCalled()
     expect(api.getSessionUsage).not.toHaveBeenCalled()
-    await click(document.querySelector('[data-view="talk"]'))
-    expect(api.getTranscript).toHaveBeenCalledWith('s1', { before: null })
-    expect(byTest('transcript-pane')?.textContent).toContain('add an export')
-    expect(byTest('familiar-summary')).toBeNull()
+    expect([...document.querySelectorAll('[role="tab"]')].map(each => each.getAttribute('data-view'))).toEqual(['doing', 'usage'])
+    const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+    await click(byTest('familiar-to-agency'))
+    expect(opened).toHaveBeenCalledWith(expect.stringMatching(/agency\/s\/s1$/), AGENCY_WINDOW, expect.any(String))
+    opened.mockRestore()
     await click(document.querySelector('[data-view="usage"]'))
+    expect(byTest('familiar-summary')).toBeNull()
     expect(api.getSessionUsage).toHaveBeenCalledTimes(1)
 
     // The board says it used more, the same thing still in hand: read again. Nothing new on it: not read again.
@@ -438,6 +328,15 @@ describe('a familiar up close', () => {
     await vi.advanceTimersByTimeAsync(2100)
     await flush()
     expect(api.getSessionUsage).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows here what was said in one that carries messages: the agency does not list those', async () => {
+    api.getTranscript.mockResolvedValue({ readable: true, before: null, entries: [
+      { at: 0, role: 'user', text: 'tell the others', cut: false, calls: [], tool: null, failed: false, pictures: 0, time: null },
+    ] })
+    await show([card({ kind: 'dialogue' })])
+    expect(byTest('transcript-pane')?.textContent).toContain('tell the others')
+    expect(byTest('familiar-to-agency')).toBeNull()
   })
 
   it('shows what was said in one that is not on the board any more, and what it used, by its session', async () => {

@@ -287,6 +287,23 @@ test('familiars are opened with Enter and their group is moved with the arrow ke
   expect(d.manual).toBe(true)
   await expect(page.getByTestId('colony-tidy')).toBeVisible()
   await expect(cat).toBeFocused()
+  // What was said in it is in the agency's window; this one stays where it is.
+  const opened = page.waitForEvent('popup')
   await page.keyboard.press('Enter')
-  await expect(page).toHaveURL(/\/familiars\/space\?.*familiar=a/)
+  expect(new URL((await opened).url()).pathname).toBe('/ui/agency/s/a')
+  await expect(page).toHaveURL(/\/ui\/$/)
+})
+
+test('a familiar is opened with the mouse in the agency, and summoned there', async ({ page }) => {
+  await setup(page)
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await colonyReady(page)
+  await quietColony(page)
+  const opened = page.waitForEvent('popup')
+  await page.locator('[data-cat="b"]').click()
+  expect(new URL((await opened).url()).pathname).toBe('/ui/agency/s/b')
+  // The window is one: it goes there also when it is open.
+  await page.getByTestId('familiar-create').click()
+  await expect(await opened).toHaveURL(/\/ui\/agency\/summon$/)
+  await expect(page).toHaveURL(/\/ui\/$/)
 })

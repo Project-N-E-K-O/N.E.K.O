@@ -23,9 +23,11 @@ export function openAgency(session?: string): void {
   }
   show(session ? `/s/${encodeURIComponent(session)}` : '')
 }
-/** Where a familiar of that kind is summoned; the window goes there also when it is open. */
-export function openSummon(kind: string): void {
-  show(`/summon?kind=${encodeURIComponent(kind)}&step=what`)
+/** Whether what was said in one of the board is in the agency: of all but those that carry messages for a channel, which it does not list. */
+export const isInAgency = (card: { kind?: string } | null | undefined) => card?.kind !== 'dialogue'
+/** Where a familiar is summoned, of that kind where one is named; the window goes there also when it is open. */
+export function openSummon(kind?: string): void {
+  show(kind ? `/summon?kind=${encodeURIComponent(kind)}&step=what` : '/summon')
 }
 
 function show(page: string): void {
