@@ -15,7 +15,7 @@
       <button v-else type="button" class="nk-winbtn rail__plus" :aria-label="t('shell.summon')" :title="t('shell.summon')" data-testid="agency-summon" @click="emit('summon')"><NekoIcon :icon="iconPlus" :size="18" /></button>
     </div>
 
-    <div ref="list" class="rail__list" @keydown="onArrow">
+    <div ref="list" class="rail__list" @keydown="onArrow" @pointerdown.capture="comesDown">
       <p v-if="unread && !rows" class="rail__said" role="status">{{ describe(unread) }}</p>
       <p v-else-if="find.trim() && !strip && !rows && !said.found.value.length && said.state.value === 'done' && !said.failure.value" class="rail__said">{{ t('shell.findNone') }}</p>
       <!-- One list for all groups, so that a familiar that changes groups is seen to go there. -->
@@ -30,7 +30,7 @@
           </template>
           <template v-else-if="item.type === 'row'">
             <SessionLine data-line :row="item.row" :current="item.row.id === current" :strip="strip" :nested="nestedAt.get(item.row.id)" @click="emit('open', item.row.id)" />
-            <PinButton v-if="!strip && !shelf && item.row.lasts" class="rail__pin" :row="item.row" @flip="flip(item.row)" @past="emit('open', item.row.id)" />
+            <PinButton v-if="!strip && !shelf && item.row.lasts" class="rail__pin" :row="item.row" @press="press(item.row, $event)" />
           </template>
           <button v-else type="button" class="rail__more" :data-more="item.group.key" :aria-label="strip ? moreWords(item.group) : undefined" :title="strip ? moreWords(item.group) : undefined" @click="toggleAll(item.group.key)">{{ !strip ? moreWords(item.group) : opened.has(item.group.key) ? '−' : `+${item.group.hidden}` }}</button>
         </li>
@@ -91,7 +91,17 @@ const lookedFor = computed(() => !props.strip && Boolean(find.value.trim()))
 const said = useFound(() => (props.strip ? '' : find.value))
 /** Why one could not be pinned, until something else is done with the list. */
 const { said: unpinned, say: refused } = useForAWhile<unknown>()
-const flip = ({ id, pinned_at }: SessionRow) => void store.pin(id, !pinned_at).catch(refused)
+/**
+ * The pin that a finger or the mouse came down on last, anew each time; null for anything else. A finger comes down on the line while its
+ * pin is not to be seen; for the browser that points at the line as well, the pin shows, and the press that follows is on that.
+ */
+let down: Element | null = null
+const comesDown = ({ target }: PointerEvent) => { down = (target as Element).closest('[data-pin]') }
+function press({ id, pinned_at }: SessionRow, { currentTarget, detail }: MouseEvent) {
+  // (With the keys nothing comes down.)
+  if (detail && down !== currentTarget) return emit('open', id)
+  void store.pin(id, !pinned_at).catch(refused)
+}
 
 const folded = reactive(new Set<string>())
 /** Drawn below the one that sent them: both are in one group. */
@@ -177,7 +187,7 @@ defineExpose({ openFind: () => { if (!finding.value) toggleFind(); else field.va
 .rail__rows { position: relative; margin: 0; padding: 0; list-style: none; }
 .rail__item--row { position: relative; padding-top: 2px; }
 /* In the place of the time, while the line is pointed at or gone to with the keys: nothing moves for it. Until it is seen, what comes
-   down there comes down on the line (see `past`). */
+   down there comes down on the line (see `comesDown`). */
 .rail__pin { position: absolute; right: 8px; top: 17px; opacity: 0; pointer-events: none; transition: opacity var(--nk-t-fast) var(--nk-ease); }
 .rail__item--row:is(:hover, :focus-within) > .rail__pin { opacity: 1; pointer-events: auto; }
 .rail__item--row :deep(.line__end) { transition: opacity var(--nk-t-fast) var(--nk-ease); }

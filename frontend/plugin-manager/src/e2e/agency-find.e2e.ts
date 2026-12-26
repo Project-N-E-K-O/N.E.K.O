@@ -319,6 +319,21 @@ test.describe('with a finger', () => {
     await expect(page.locator('[data-pin="s-sanhuo"]')).toHaveCSS('opacity', '1')
     await tap()
     await expect.poll(asked).toEqual([{ pinned: true }])
+    // One that comes down on it and slides away presses nothing, and has no say in where the next one comes down.
+    const pinned = page.locator('[data-pin="s-sanhuo"]')
+    const at = async () => { const box = (await pinned.boundingBox())!; return { x: box.x + box.width / 2, y: box.y + box.height / 2 } }
+    const from = await at()
+    const finger = await page.context().newCDPSession(page)
+    await finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] })
+    for (const by of [20, 50, 90]) await finger.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from.x, y: from.y + by }] })
+    await finger.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await page.locator('[data-session="s-xiaodi"]').tap()
+    await expect(page).toHaveURL(/s-xiaodi$/)
+    await expect(pinned).toHaveCSS('opacity', '0')
+    const again = await at()
+    await page.touchscreen.tap(again.x, again.y)
+    await expect(page).toHaveURL(/s-sanhuo$/)
+    expect(asked()).toEqual([{ pinned: true }])
   })
 })
 

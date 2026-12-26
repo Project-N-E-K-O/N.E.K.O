@@ -326,9 +326,14 @@ async def test_one_is_not_told_as_stuck_without_the_changes_it_left(hosts, tmp_p
             seen.add((row["commission"]["status"], row["commission"]["left_changes"]))
     # (That there are changes may be told a moment before.)
     assert ("blocked", False) not in seen and {("blocked", True), ("working", False)} <= seen
-    # Of the session it is left all the same; the next one that is stuck there has none of its own.
-    await ledger.update_tree("t", state="held")
+    # One that is stuck by its own word is stuck, whatever it left.
+    await ledger.update_tree("t", state="unlanded", reason="stopped")
     assert (await ledger.transition(commission.id, "blocked")).applied
+    (row,) = (await host.sessions_listing())["sessions"]
+    assert (row["tree"], row["commission"]["status"], row["commission"]["left_changes"]) == ("unlanded", "blocked", False)
+    # Of the session it is left all the same; the next one that is stuck there has none of its own.
+    await ledger.update_tree("t", state="held", reason="ask")
+    assert (await host.sessions_listing())["sessions"][0]["commission"]["left_changes"] is True
     following, _made = await ledger.create(
         lanlan_name="Lan", title="t", dispatch_text="y", user_text="y", source="console", route="task_agent", session_id=sid,
     )
