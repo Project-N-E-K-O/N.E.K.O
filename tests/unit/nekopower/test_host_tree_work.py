@@ -2596,6 +2596,36 @@ async def test_what_is_said_as_a_landing_is_put_down_as_failed_takes_it_up_again
     await wait_until(lambda: two.commission_id not in agents._tree_of, what="its worktree being forgotten")
 
 
+async def test_one_that_is_at_work_on_what_clashed_is_not_stopped_over_what_could_not_be_written_after_that(hosts, tmp_path, monkeypatch):
+    """It was told what clashed, and whoever told it failed right after: its next end lands it."""
+    hold = asyncio.Event()
+
+    async def wait() -> None:
+        await hold.wait()
+
+    host, trees, workdir, _one, two, members = await _two_members(hosts, tmp_path, second=[
+        _write("links.txt", "repaired"), _report("links repaired"), [wait, *_write("links.txt", "both")], _report("merged by hand"),
+    ])
+    trees.results, agents = [MergeResult("conflict", conflicts=("links.txt",))], host.task_agents
+    says, told = agents._say_to, []
+
+    async def saying(commission_id: str, *args: Any, **values: Any) -> Any:
+        said = await says(commission_id, *args, **values)
+        if commission_id == two.commission_id and not told:
+            told.append(said)
+            await wait_until(lambda: len(members["broken links"].requests) >= 3, what="it being at work on that")
+            raise OSError("the disk is full")
+        return said
+
+    monkeypatch.setattr(agents, "_say_to", saying)
+    host.release.set()
+    await wait_until(lambda: told and two.commission_id not in agents._landings, what="its landing being given up")
+    assert (await host.ledger.get(two.commission_id)).status == "working"
+    hold.set()
+    done = await wait_status(host, two.commission_id, "done")
+    assert done.result_summary.startswith("merged by hand") and (workdir / "links.txt").read_text() == "both"
+
+
 async def test_a_worktree_is_the_users_to_see_to_where_that_it_is_could_not_be_written_as_it_was(hosts, tmp_path, monkeypatch):
     """That its changes are left for the user could not be put on record, and its commission failed: nobody is at work in it any more."""
     host, trees, workdir, _one, two, _members = await _two_members(hosts, tmp_path, second=[_write("links.txt", "repaired"), _report("links repaired")])

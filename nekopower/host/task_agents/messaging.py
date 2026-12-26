@@ -259,18 +259,19 @@ class MessagingMixin:
     async def _put_down_at_last(
         self, of: str, what: Any, write: Callable[[], Awaitable[Any]], says: dict[str, Any] | None = None, *,
         later: Callable[[], Awaitable[Any]] | None = None,
-    ) -> bool:
+    ) -> Any:
         """Write something that is told once and nobody comes back to; owed where the ledger does not take it this moment.
 
         Whoever calls goes on as if it were written. ``of`` and ``what`` say
         what it is: of the same, the last one holds. ``later`` writes it
         where it is owed by then, and sees for itself whether it holds still
         (``write`` again, where that needs no look). ``says``: what a reader
-        of the ledger is to go by meanwhile. Returns whether it is written.
+        of the ledger is to go by meanwhile. Returns what ``write`` does,
+        None where it is owed.
         """
         self._rows_owed.pop((of, what), None)
         try:
-            await write()
+            return await write()
         except asyncio.CancelledError:
             # The ledger's thread may have written it all the same: written twice, it is as written once.
             self._owe_row(of, what, later or write, says)
@@ -278,8 +279,7 @@ class MessagingMixin:
         except Exception:  # noqa: BLE001 - owed from here on
             logger.warning("putting down %s of %s failed; it is written later", what, of, exc_info=True)
             self._owe_row(of, what, later or write, says)
-            return False
-        return True
+            return None
 
     def _owe_row(self, of: str, what: Any, write: Callable[[], Awaitable[Any]], says: dict[str, Any] | None = None) -> None:
         """Have something written once the ledger can be; as the host shuts down, for that to write (``_settle_at_close``)."""

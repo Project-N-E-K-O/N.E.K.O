@@ -1768,15 +1768,14 @@ class TreeWork:
                 raise
             except Exception:  # noqa: BLE001 - nor can that be put on record
                 logger.warning("that what commission %s changed is not landed cannot be put on record", commission_id, exc_info=True)
-                live = self._sessions.get(commission_id)
-                if live is not None and (not live.idle or self._more_to_say(live)):
-                    # More was said to it meanwhile, and it is at work on that: landed once that run is over.
-                    return
+            was = self._sessions.get(commission_id)
+            if commission_id in self._tree_of and was is not None and (not was.idle or self._more_to_say(was)):
+                # At work in its worktree again, on what clashed or on what was said to it since: landed once that run is over.
+                return
             # Its changes are landed (or left for the user), and how it ended could not be put on
             # record: not left at work for nobody. Nothing is merged a second time. Its session is on its way
             # out first, with nothing awaited since it was looked at: what the user says from here on begins
             # no run there, to be cut off (in a worktree that may be gone), and has it taken up again after.
-            was = self._sessions.get(commission_id)
             await self._close_after_landing(commission_id)
             failed = await self._fail(
                 commission_id, "what came of it could not be put on record", said="run",

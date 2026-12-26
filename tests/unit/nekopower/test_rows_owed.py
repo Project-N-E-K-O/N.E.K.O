@@ -165,6 +165,17 @@ async def test_one_that_goes_on_as_that_it_failed_is_about_to_be_written_is_not_
     assert told_in(world.heard(), A) == [A]
 
 
+async def test_whoever_puts_down_that_it_failed_is_told_whether_that_was_written(world: World) -> None:
+    """One that goes on is left as it is, and so is what it started: not written is not the same as nothing having failed."""
+    agents, ledger = world.host.task_agents, world.host.ledger
+    commission_id = (await busy(world)).commission_id
+    assert not await agents._fail(commission_id, "it went wrong", said="run", unless=lambda: True)
+    assert (await ledger.get(commission_id)).status == "working" and not agents._rows_owed
+    assert await agents._fail(commission_id, "it went wrong", said="run", unless=lambda: False)
+    assert (await ledger.get(commission_id)).status == "failed"
+    world.let_go()
+
+
 @pytest.mark.parametrize("at", range(8))
 async def test_what_is_said_as_that_it_failed_is_written_later_takes_it_up_again(world: World, at: int) -> None:
     """At whichever look at the ledger, the very write of it included: heard once, by a run that goes on to its end."""

@@ -2573,10 +2573,11 @@ class RuntimeEventsMixin:
                 self._reported.pop(commission_id, None)
                 await self._fail_once(commission_id, _NOT_ON_RECORD_REASON, done, said="run", unless=goes_on)
 
+        # (True only where it was written: nothing is, and nothing is owed, where ``unless`` says so.)
         return await self._put_down_at_last(
             commission_id, "failed", lambda: self._fail_once(commission_id, reason, done, **how),
             later=self._unless_it_goes_on(commission_id, failed),
-        )
+        ) is True
 
     def _taken_up_since(self, commission_id: str, was: _Session | None) -> bool:
         """Whether a commission is taken up again since ``was`` was its session: in another, or on its way to one."""
