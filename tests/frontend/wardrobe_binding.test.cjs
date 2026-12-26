@@ -1563,6 +1563,57 @@ for (const offline of [false, true]) {
     });
 }
 
+for (const mode of ['empty roster','link after offline','preview replaced draft']) {
+    test('keep the complete legacy recovery draft: '+mode,async()=>{
+        const {ctx,data,group}=await stageCollectionLink([],false,'live2d','uid-b',true,null);
+        const a=ctx.groupKey('A'), b=ctx.groupKey('B'), result={};
+        const d={character_uid:'uid-d'};
+        ctx.roster.D=d;
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),true);
+        const published=data.get(b);
+        assert.equal(result.finishSource(),true);
+        ctx.RequestHelper.fetchJson=async()=>({'猫娘':mode==='empty roster'?{}:null});
+        assert.equal(await result.verifyCleanup(),false);
+        const editor=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/live-editors.js'),'utf8');
+        vm.runInNewContext(editor.slice(editor.indexOf('const drafts ='),editor.indexOf('const pending =')),ctx);
+        const choice=()=>({owner:'B',type:'live2d',key:'skin',group:ctx.activeGroup});
+        if (mode!=='empty roster') {
+            assert.equal(result.reselectTarget,undefined);
+            ctx.RequestHelper.fetchJson=async()=>({'猫娘':{A2:{},D:d}});
+            Object.assign(ctx,{linkedSaveReceipt:{cleanup:result},linkedTarget:'B',linkedUid:'uid-b',
+                savingInProgress:false,characterLoading:false,characterRevision:0,currentModelType:'live2d',URL,
+                location:{href:'https://example.test/model_manager?lanlan_name=B'},
+                history:{replaceState:(_,title,url)=>{ctx.location.href=url.href;}},
+                t:k=>k,showModelManagerToast(){},showStatus(){},markModelChangedForCardFacePrompt(){},
+                document:{getElementById:()=>null},rememberModelManagerCharacterNameFallback(){}});
+            ctx.window._modelManagerCharacterName='B';
+            vm.runInNewContext(section('async function restoreWardrobeSource(', 'function modelSaveBlocked(')
+                +section('window.wardrobeRollbackPending =','async function loadCurrentCharacterModel'),ctx);
+            assert.equal(ctx.window.hasWardrobeEditorDrafts(),true);
+            if (mode==='preview replaced draft') {
+                ctx.window.previewWardrobeCharacter=async()=>ctx.restoreWardrobeSource(result);
+            }
+            await ctx.linkCard('D',choice());
+            assert.equal(ctx.target,'B');
+            assert.equal(ctx.window._modelManagerCharacterName,'B');
+            assert.equal(new URL(ctx.location.href).searchParams.get('lanlan_name'),'B');
+        }
+        assert.equal(result.reselectTarget,true);
+        assert.equal(result.restoreSource,undefined);
+        assert.equal(ctx.window.hasWardrobeEditorDrafts(),true);
+        assert.deepEqual(Array.from(ctx.activeGroup.keys),group.keys);
+        assert.equal(data.get(a),'[]');
+        assert.equal(data.get(b),published);
+        ctx.roster.D=d;
+        if (mode==='preview replaced draft') ctx.window.previewWardrobeCharacter=async()=>true;
+        await ctx.linkCard('D',choice());
+        assert.equal(ctx.window.hasWardrobeEditorDrafts(),true);
+        assert.equal(ctx.window.commitWardrobeTransfer('D','uid-d',{}),true);
+        assert.deepEqual(JSON.parse(data.get(ctx.groupKey('D')))[0].keys,group.keys);
+        assert.equal(ctx.window.hasWardrobeEditorDrafts(),false);
+    });
+}
+
 test('legacy recovery checks the current source owner again before each write', async()=>{
     const {ctx,data}=await stageCollectionLink([],false,'live2d','uid-b',true,null);
     const a=ctx.groupKey('A'),before=data.get(a),result={};

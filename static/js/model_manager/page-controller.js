@@ -9394,13 +9394,22 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     };
     window.addEventListener('wardrobe:error', event => showModelManagerToast(event.detail, 2600, 'error'));
+    window.wardrobeRollbackPending = () => !!linkedSaveReceipt?.cleanup?.restoreSource;
     window.wardrobeSaving = () => savingInProgress || characterLoading || (currentModelType === 'live3d' && Boolean(vrmSelectionLoad));
     window.confirmWardrobeDiscard = () => showConfirm(
         t('dialogs.unsavedChanges', '您有未保存的设置，确定要离开吗？'),
         t('dialogs.confirmLeave', '确认离开'), { danger: true });
     window.previewWardrobeCharacter = async function (name, keepPreview = false, uid = null) {
         if (savingInProgress || characterLoading) return false;
-        const recoveryPending = linkedSaveReceipt?.cleanup?.restoreSource && !await restoreWardrobeSource(linkedSaveReceipt.cleanup);
+        const cleanup = linkedSaveReceipt?.cleanup;
+        const recoveryPending = cleanup?.restoreSource && !await restoreWardrobeSource(cleanup);
+        // Save can continue into the binding picker, but this preview was
+        // requested before recovery. Keep the URL and linked owner unchanged.
+        if (cleanup?.reselectTarget) {
+            showModelManagerToast(t('wardrobe.transferConflict', '分组已更改，草稿已保留。')
+                + ' ' + t('wardrobe.unlinked', '未绑定 · 关联角色卡'), 6500, 'warning');
+            return false;
+        }
         if (recoveryPending && !await showConfirm(
             t('wardrobe.sourceRollbackPending', '原分组未能恢复。请检查存储空间和分组冲突，在关闭窗口前重试保存。') + '\n' + t('dialogs.unsavedChanges', '您有未保存的设置，确定要离开吗？'),
             t('dialogs.confirmLeave', '确认离开'), { danger:true })) return false;

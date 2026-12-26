@@ -13,7 +13,8 @@ window.createLiveEditors = function (panel, tr, framePreview) {
     const save = panel.querySelector('.le-save');
     const note = text => root.querySelector('.le-note').textContent = text;
     const drafts = new Map();
-    window.hasWardrobeEditorDrafts = () => drafts.size > 0;
+    window.hasWardrobeEditorDrafts = () => drafts.size > 0 ||
+        !!window.wardrobeHasRecoveryDraft?.() || !!window.wardrobeRollbackPending?.();
     const pending = new Map();
     let session;
     const current = s => session === s && window.getWardrobeLiveModel()?.model === s.model;

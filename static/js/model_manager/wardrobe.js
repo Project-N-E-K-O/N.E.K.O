@@ -336,6 +336,7 @@
         }
         return entries.filter(g => g === owned || g.keys.length);
     }
+    window.wardrobeHasRecoveryDraft = () => !!(pendingTransfer?.detached || pendingTransfer?.recovering);
     window.wardrobeHasForeignDraft = type => !!pendingTransfer && pendingTransfer.type !== type;
     window.wardrobeStagedOption = type => {
         if (switching || !pendingTransfer || pendingTransfer.type !== type || family() !== type ||
@@ -989,6 +990,9 @@
                 }
                 function retainDraft(draft) {
                     pendingTransfer = draft;
+                    window._modelManagerDraftExitConfirmed = false;
+                    window.hasUnsavedChanges = true;
+                    window._savedModelSnapshot = null;
                     deferredDestination = null;
                     result.reselectTarget = true;
                     if (target === name && family() === transfer.type) {
@@ -1031,7 +1035,7 @@
                                 // The name-only source may have been renamed. If the UID destination
                                 // also vanished, keep our own skins for explicit re-linking only.
                                 const profiles = Object.values(cards);
-                                if (!uid || !profiles.length || profiles.some(profile =>
+                                if (!uid || profiles.some(profile =>
                                     !profile || typeof profile !== 'object' || Array.isArray(profile) ||
                                     (profile._reserved?.character_uid || profile.character_uid) === uid) ||
                                     pendingTransfer || deferredDestination !== destination ||
@@ -1378,9 +1382,12 @@
                 (entry.name === group.name && !entry.card) || group.keys.some(key => entry.keys.includes(key))))) {
                 throw new WardrobeConflictError('Recovery destination already has these groups or skins');
             }
-            if (!await window.previewWardrobeCharacter(name, true, uid || null)) return;
+            // Recovery during preview can replace the draft. Never publish keys
+            // calculated from the previous selection over that recovered group.
+            const staged = pendingTransfer;
+            if (!await window.previewWardrobeCharacter(name, true, uid || null) || staged !== pendingTransfer) return;
             pendingTransfer = {
-                name, uid: uid || null, type: choice.type, keys, destination, originalOwners,
+                name, uid: uid || null, type: choice.type, keys, destination, originalOwners, recovering,
                 linkedKeys: new Set(keys),
                 // A second link must never flush the first link's unconfirmed preview.
                 source: name !== target && !choice.group.card && pendingTransfer?.destination !== source
