@@ -7,6 +7,8 @@
  * 桌面端在同一个任务里同步派发 neko:same-window-chat-view-shift（detail.dx、detail.dy 是页面坐标要加的量），
  * 这里把本页按像素摆的元素（收起后的球、气泡、展开时钉着的替身球）挪回原来的屏幕位置，看上去一动不动。
  * 条的位置由桌面端排版（CSS 变量）管，不在这里挪。
+ * 桌面端也可以让视图固定成整个工作区：那时上面这些时候视图原点都不变，拖球、桌面端挪球改用这个事件，
+ * 球直接在本页里挪。对这里是一样的：dx、dy 是多少就挪多少。
  *
  * 只在 chat.html 里加载；网页版和其他桌面平台没有这个事件，这里什么都不做。
  * Classic global script, loaded after minimized-message-preview.js and before resize-drag-and-api.js.
