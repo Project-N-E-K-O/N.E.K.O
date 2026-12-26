@@ -1888,7 +1888,7 @@ def _cleanup_retained_runtime_root(
                 # Removing large regenerable directories takes a while; an
                 # entry put back meanwhile (a sync client) must keep the
                 # cleanup pending rather than be left there unannounced.
-                remaining_entries = _collect_remaining()
+                remaining_entries = (*_collect_remaining(), *user_text_entries_left(retained_path))
     return remaining_entries, retained_root_kept
 
 

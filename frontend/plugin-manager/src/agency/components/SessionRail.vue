@@ -30,7 +30,7 @@
           </template>
           <template v-else-if="item.type === 'row'">
             <SessionLine data-line :row="item.row" :current="item.row.id === current" :strip="strip" :nested="nestedAt.get(item.row.id)" @click="emit('open', item.row.id)" />
-            <PinButton v-if="!strip && !shelf && item.row.lasts" class="rail__pin" :row="item.row" @failed="unpinned = $event" />
+            <PinButton v-if="!strip && !shelf && item.row.lasts" class="rail__pin" :row="item.row" @failed="refused" />
           </template>
           <button v-else type="button" class="rail__more" :data-more="item.group.key" :aria-label="strip ? moreWords(item.group) : undefined" :title="strip ? moreWords(item.group) : undefined" @click="toggleAll(item.group.key)">{{ !strip ? moreWords(item.group) : opened.has(item.group.key) ? '−' : `+${item.group.hidden}` }}</button>
         </li>
@@ -63,6 +63,7 @@ import { useFound } from '../sessions/found'
 import { groupSessions, SHOWN } from '../sessions/groups'
 import type { SessionGroup } from '../sessions/groups'
 import PinButton from '../sessions/PinButton.vue'
+import { useForAWhile } from '../useForAWhile'
 import { useAgencyStore } from '../store'
 import { useWords } from '../words'
 
@@ -89,8 +90,7 @@ const FoundList = defineAsyncComponent(() => import('../sessions/FoundList.vue')
 const lookedFor = computed(() => !props.strip && Boolean(find.value.trim()))
 const said = useFound(() => (props.strip ? '' : find.value))
 /** Why one could not be pinned, until something else is done with the list. */
-const unpinned = shallowRef<unknown>(null)
-watch(() => store.listed, () => { unpinned.value = null })
+const { said: unpinned, say: refused } = useForAWhile<unknown>()
 
 const folded = reactive(new Set<string>())
 /** Drawn below the one that sent them: both are in one group. */

@@ -30,10 +30,17 @@ export function useFound(typed: () => string) {
   const joined = (now: FoundSession[], had: FoundSession[]) => [...now, ...had.filter((each) => !now.some((other) => other.session === each.session))]
   const there = (session: string) => found.value.find((each) => each.session === session)
   /** With the places of it that come after those that are there. Where none come there are no more, whatever was said before. */
-  async function wider(each: FoundSession): Promise<FoundSession> {
-    const { found: [only] } = await findSaid(words.value, { session: each.session, offset: each.places.length })
+  async function wider(each: FoundSession): Promise<{ wide: FoundSession; whole: boolean }> {
+    const { found: [only], whole } = await findSaid(words.value, { session: each.session, offset: each.places.length })
     const places = both(each.places, only?.places ?? [])
-    return { ...each, places, total: only && places.length > each.places.length ? only.total : places.length }
+    return { wide: { ...each, places, total: only && places.length > each.places.length ? only.total : places.length }, whole }
+  }
+  /** More was said since all was looked through, and the host is at that: what there is of it is asked for as at first. */
+  function goOn() {
+    if (state.value !== 'done') return
+    const mine = turn
+    state.value = 'reading'
+    later(() => void ask(mine), AGAIN_MS)
   }
 
   async function ask(mine: number) {
@@ -50,8 +57,9 @@ export function useFound(typed: () => string) {
       const shown = (each: FoundSession) => (state.value === 'asking' ? 0 : there(each.session)?.places.length ?? 0)
       const lacks = (each: FoundSession) => each.places.length < Math.min(shown(each), each.total)
       for (let one = now.find(lacks); one && mine === turn; one = now.find(lacks)) {
-        const wide = await wider(one)
-        now = now.map((each) => (each.session === wide.session ? wide : each))
+        const more = await wider(one)
+        now = now.map((each) => (each.session === more.wide.session ? more.wide : each))
+        whole &&= more.whole
       }
       if (mine !== turn) return
       found.value = upto ? joined(now, found.value) : now
@@ -102,6 +110,7 @@ export function useFound(typed: () => string) {
       failure.value = null
       found.value = joined(found.value, answer.found)
       next.value = answer.next
+      if (!answer.whole) goOn()
     } catch (reason) {
       if (mine === turn) failure.value = reason
     }
@@ -112,9 +121,10 @@ export function useFound(typed: () => string) {
     const mine = turn
     try {
       for (let had = there(session); had; ) {
-        const wide = await wider(had)
+        const { wide, whole } = await wider(had)
         if (mine !== turn) return
         failure.value = null
+        if (!whole) goOn()
         const now = there(session)
         if (now === had) found.value = found.value.map((each) => (each === now ? wide : each))
         // Asked for twice at once, they are there already. Told anew meanwhile, what came may not follow on what is there now.

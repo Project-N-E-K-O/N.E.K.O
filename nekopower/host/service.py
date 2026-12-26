@@ -57,6 +57,7 @@ import contextlib
 import json
 import logging
 import os
+import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from functools import partial
 from pathlib import Path
@@ -1188,24 +1189,34 @@ class NekoPowerHost:
         ]
         return {**answer, "found": found}
 
-    async def pin_session(self, session_id: str, pinned: bool) -> bool:
-        """Put on record that the user wants a session at the top of the list, or no more; False for one that cannot be kept there.
+    async def pin_session(self, session_id: str, pinned: bool) -> int | None:
+        """Put on record that the user wants a session at the top of the list, or no more; None for one that cannot be kept there.
 
         That is one not on record, and one that is no lasting task agent's: one
         another started, or a copy, is in the list only for as long as it is on the board.
 
         One that is there already stays where it stands among the pinned. Of
         one its task agent was recalled out of, it is the session it works in now.
+        Returns the latest row of ``events`` by then: a row of the list with a
+        lower ``rev`` was told before this.
         """
-        agent = (await self.ledger.agents_of([session_id])).get(session_id)
-        if agent is None:
-            return False
         now = self.ledger._clock()
 
-        def stands(since: float | None) -> float | None:
-            return (since if since is not None else now) if pinned else None
+        def work(conn: sqlite3.Connection) -> int | None:
+            # (Which session that is, and what is written of it, in one: it may be recalled at any moment.)
+            row = conn.execute(
+                "SELECT works.id, works.pinned_at FROM sessions s JOIN agents a ON a.id = s.agent_id "
+                "JOIN sessions works ON works.id = a.session_id WHERE s.id = ?",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            if (row["pinned_at"] is not None) != pinned:
+                conn.execute("UPDATE sessions SET pinned_at = ? WHERE id = ?", (now if pinned else None, row["id"]))
+                self.ledger._session_changed(conn, row["id"], "pinned_at")
+            return int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])
 
-        return await self.ledger.rewrite_session(agent.session_id, "pinned_at", stands)
+        return await self.ledger.run(work)
 
     async def mark_read(self, session_id: str, cursor: int) -> bool:
         """Put on record that the user read a session's journal as far as ``cursor``; False for a session not on record."""

@@ -110,6 +110,16 @@ async def test_words_are_found_as_a_person_looks_for_them(host):
         assert await where(host, words) == [], words
 
 
+def test_two_words_are_marked_where_they_are_two_and_not_where_they_are_one():
+    sought = Sought.of("config.js")
+    assert sought is not None
+    # The index does not take the first for them: that is not where it was found.
+    pieces = sought.pieces("configjs " + "word " * 50 + "config.json")
+    assert [piece["text"] for piece in pieces if piece["found"]] == ["config.js"] and "configjs" not in "".join(piece["text"] for piece in pieces)
+    together = Sought.of("\u8868abc")
+    assert together is not None and [piece["found"] for piece in together.pieces("\u8868 abc, \u8868abc")] == [True, False, True]
+
+
 def test_of_a_long_text_the_part_is_shown_where_the_words_are():
     sought = Sought.of("kitchen")
     assert sought is not None
@@ -337,7 +347,7 @@ async def test_one_another_started_and_a_copy_are_found_for_as_long_as_they_are_
     member = await host.ledger.create_session(lanlan_name="Lan", name="house/member", kind="line", project="house", parent_id=session.id)
     each = [painter.session_id, copy.id, session.id, member.id]
     rows = {row["id"]: row["lasts"] for row in (await listing.listing(host, archived=False))["sessions"]}
-    assert [rows[one] for one in each] == [await host.pin_session(one, True) for one in each] == [False, False, True, True]
+    assert [rows[one] for one in each] == [await host.pin_session(one, True) is not None for one in each] == [False, False, True, True]
     # Its part is over, and some time went by: it is in no list any more, and is not led to.
     await _done(host, painter.id)
     moved = await host.ledger.transition(lead.id, "done", reason="test", result_summary="done")

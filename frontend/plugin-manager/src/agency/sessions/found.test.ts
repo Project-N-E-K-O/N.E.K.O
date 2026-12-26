@@ -127,6 +127,20 @@ describe('what was said', () => {
     await more
     expect(said.found.value[0]!.places.map((each) => each.at)).toEqual([10, 9, 8, 7, 6, 5, 4])
   })
+  it('goes on where more was said since all was looked through, whatever is asked for then', async () => {
+    for (const [at, onwards] of [() => said.more(), () => said.further('a')].entries()) {
+      asked.mockReset()
+      asked.mockResolvedValueOnce(answer([one('a', 2)], { next: 1 }))
+      await type(`清单 ${at}`)
+      expect(said.state.value).toBe('done')
+      asked.mockResolvedValueOnce(answer([{ ...one('a', 2), places: [place('a:2')] }], { whole: false }))
+      await onwards()
+      expect(said.state.value).toBe('reading')
+      asked.mockResolvedValue(answer([one('new'), { ...one('a', 2), places: [place('a:1'), place('a:2')] }]))
+      await vi.advanceTimersByTimeAsync(1500)
+      expect([names(said.found.value), said.state.value]).toEqual([['new', 'a'], 'done'])
+    }
+  })
   it('is not read on in with other words than it was found with', async () => {
     asked.mockResolvedValueOnce(answer([one('a')], { next: 1 }))
     await type('first')

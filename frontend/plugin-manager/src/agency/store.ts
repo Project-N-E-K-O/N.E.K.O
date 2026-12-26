@@ -645,8 +645,9 @@ export const useAgencyStore = defineStore('agency', () => {
     const asked = choice.last.then(() => pinSession(session, on))
     choice.last = asked.then(() => {}, () => {})
     try {
-      await asked
-      if (Boolean(choice.held) !== on) choice.held = since
+      const { rev } = await asked
+      // Told later than that, it is as it was told: another window may have had it otherwise since.
+      if (Boolean(choice.held) !== on && (rows.get(session)?.rev ?? 0) < rev) choice.held = since
       if (!live.value) void loadSessions()
     } finally {
       choice.left -= 1

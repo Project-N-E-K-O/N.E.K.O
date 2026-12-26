@@ -63,10 +63,54 @@ test('what was said is found, and leads to where it was said: in the conversatio
   await expect(found).toHaveCount(0)
 })
 
+test('the place that was asked for last is the one that is gone to, and one that could not be read once it can', async ({ page }) => {
+  await open(page)
+  const place = (words: string) => page.getByTestId('found').locator('.found__place', { hasText: words })
+  const said = (words: string) => page.locator('[data-entry]', { hasText: words })
+  // What is far up is read when it is gone to: held back for the first, and refused for the third.
+  let let_go = () => {}
+  let how: 'hold' | 'refuse' | '' = 'hold'
+  await page.route(/\/journal\?.*before=/, async (route) => {
+    const now = how
+    if (now === 'hold') { how = ''; await new Promise<void>((done) => { let_go = done }) }
+    if (now === 'refuse') return route.fulfill({ status: 500, body: '{}' })
+    return route.continue()
+  })
+  await find(page, '第 121 件事')
+  await place('第 121 件事').click()
+  await page.locator('.rail__field input').fill('第 180 件事')
+  await place('第 180 件事').click()
+  await expect(said('第 180 件事').first()).toBeInViewport()
+  let_go()
+  await page.waitForTimeout(700)
+  await expect(said('第 180 件事').first()).toBeInViewport()
+
+  how = 'refuse'
+  await page.locator('.rail__field input').fill('第 60 件事')
+  await place('第 60 件事').click()
+  // (Those around it could not be read either.)
+  const again = page.locator('.stream__turns > *').filter({ has: said('第 60 件事') }).locator('.turn__failed .textlink')
+  await expect(again).toBeInViewport()
+  how = ''
+  await again.click()
+  // As one that is gone to stands: a third of the way down, and not where its turn begins.
+  const there = page.locator('[data-entry]:not([data-entry^="outline:"])', { hasText: '第 60 件事' }).first()
+  await expect.poll(() => there.evaluate((el) => {
+    const talk = document.querySelector('.stream__scroll')!
+    return Math.round((el.getBoundingClientRect().top - talk.getBoundingClientRect().top) / talk.clientHeight * 10)
+  })).toBe(3)
+})
+
 test('one that is pinned goes to the top and stays there, and back', async ({ page }) => {
   await open(page)
   const line = page.locator('[data-session="s-sanhuo"]')
   const head = page.locator('.rail__title', { hasText: '置顶' })
+  await expect(head).toHaveCount(0)
+  // Refused, it says why, and stays where it is; what goes on in the list meanwhile does not take that away.
+  await page.route('**/pin', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"detail":{"code":"boom"}}' }), { times: 1 })
+  await page.getByTestId('session-more').click()
+  await page.getByRole('menuitem', { name: '置顶' }).click()
+  await expect(page.getByTestId('agency-unpinned')).toBeVisible()
   await expect(head).toHaveCount(0)
   // One that was sent out by another is there for a while only: it goes with that one, and has no pin.
   await expect(page.locator('[data-session="s-dagong"]')).toBeVisible()

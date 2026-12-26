@@ -152,7 +152,11 @@ class Sought:
             # The last word may be the beginning of a longer one.
             matches.append(f'"{quoted}"' + ("" if _CHARACTER.match(tokens[-1]) else " *"))
             begins = "" if _CHARACTER.match(tokens[0]) else f"(?<![^\\W_{_ALONE}])"
-            patterns.append(begins + "[\\W_]*".join(re.escape(token) for token in tokens))
+            # Two words are parted by something; a character that is one by itself need not be.
+            pattern = begins + re.escape(tokens[0])
+            for before, token in zip(tokens, tokens[1:]):
+                pattern += ("[\\W_]*" if _CHARACTER.match(before) or _CHARACTER.match(token) else "[\\W_]+") + re.escape(token)
+            patterns.append(pattern)
         if not matches:
             return None
         return cls(" AND ".join(matches), re.compile("|".join(sorted(patterns, key=len, reverse=True))))

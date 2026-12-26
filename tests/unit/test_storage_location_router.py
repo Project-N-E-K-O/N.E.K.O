@@ -6141,6 +6141,29 @@ def test_storage_location_cleanup_keeps_pending_when_an_entry_comes_back_while_f
 
 
 @pytest.mark.unit
+def test_storage_location_cleanup_keeps_pending_when_the_search_file_comes_back_while_finishing(tmp_path, monkeypatch):
+    """Looked for and gone, then a sync client put it back before the root could go."""
+    source_root, _target_root = _migrate_config_and_memory(tmp_path)
+    original_left = storage_location_router_module.user_text_entries_left
+    said = source_root / "nekopower" / "journal_search.db"
+
+    def _left_and_then_back(root):
+        left = original_left(root)
+        if not said.exists():
+            said.parent.mkdir(exist_ok=True)
+            said.write_bytes(b"word for word")
+        return left
+
+    monkeypatch.setattr(storage_location_router_module, "user_text_entries_left", _left_and_then_back)
+
+    response = _cleanup_request(tmp_path, source_root)
+
+    assert response.status_code == 409, response.json()
+    assert response.json()["remaining_entries"] == ["nekopower/journal_search.db"]
+    assert load_storage_migration(_make_real_config_manager(tmp_path))["retained_source_mode"] != "cleaned"
+
+
+@pytest.mark.unit
 def test_storage_location_cleanup_finishes_when_state_is_a_plain_file(tmp_path):
     """A file named state in the old root: state/game_scores cannot exist
     below it, so it is not left pending forever."""

@@ -11,6 +11,7 @@
     <main class="agency__main">
       <SessionHead :row="current ? row : null" @menu="fromHead" />
       <p v-if="lost" class="agency__lost" role="status" data-testid="agency-lost">{{ t('shell.lost') }}</p>
+      <p v-else-if="unpinned" class="agency__lost" role="status" data-testid="agency-unpinned">{{ describe(unpinned) }}</p>
       <!-- One screen gives way to another by its opacity alone, the old one gone before the new one comes. -->
       <router-view v-slot="{ Component, route: shown }">
         <Transition name="agency-swap" mode="out-in">
@@ -37,8 +38,10 @@ import SessionRail from './components/SessionRail.vue'
 import type { FoundPlace, SessionRow } from './journal/types'
 import { sessionOf, useOutsideStore } from './outside/store'
 import { betweenOf } from './journal/journal'
+import { useRefusals } from './refusals'
 import { useNotice, useNoticeChoice } from './sessions/notice'
 import { useAgencyStore } from './store'
+import { useForAWhile } from './useForAWhile'
 import { provideWords } from './words'
 
 /**
@@ -83,8 +86,12 @@ watch(current, (session) => {
   partners.value = false
   store.show(session)
 }, { immediate: true, flush: 'sync' })
+const describe = useRefusals()
+const { said: unpinned, say: refused, hush } = useForAWhile<unknown>()
+watch(current, hush)
 function fromHead(what: string) {
-  if (what === 'pin') return void (row.value && store.pin(row.value.id, !row.value.pinned_at).catch(() => {}))
+  hush()
+  if (what === 'pin') return void (row.value && store.pin(row.value.id, !row.value.pinned_at).catch(refused))
   if (what === 'notice') return void tellMe(!told.value)
   if (what !== 'partners') return toConsole(row.value)
   partnersAsked.value = true

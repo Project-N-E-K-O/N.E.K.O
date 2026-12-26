@@ -8,7 +8,7 @@
             <div v-for="item in items" :key="String(item.key)" :ref="measure" :data-index="item.index">
               <TurnBlock
                 :hold="turns[item.index]!" :row="row" :latest="turns[item.index] === latest" :fresh="isFresh(turns[item.index]!.id)" :queued="isWaiting(turns[item.index]!)" :taking="taking" :since="since"
-                @again="journal.ensure(turns[item.index]!.id)" @back="emit('waiting', $event)"
+                @again="again(turns[item.index]!.id)" @back="emit('waiting', $event)"
               />
             </div>
           </div>
@@ -279,22 +279,32 @@ watch([() => latest.value?.id ?? '', () => {
 }], ([of, text]) => { if (drawn.value && (text || of !== aloud.value.of)) aloud.value = { of, text } })
 /** For how long a place that was gone to is kept in sight while what is around it is still being drawn. */
 const FINDING_MS = 500
+/** Where the user asked to be taken last, until they are there. */
+let bound: { turn: string; entry: string } | null = null
 /** To something that was done, wherever it is: its turn is drawn, the process it is in opens, and it stands a third of the way down. */
-async function show({ turn, entry }: { turn: string; entry: string }) {
-  const index = turns.value.findIndex((each) => each.id === turn)
-  if (index < 0) return
+async function show(place: { turn: string; entry: string }) {
+  const { turn, entry } = place
+  if (!turns.value.some((each) => each.id === turn)) return
+  bound = place
   follow.value = false
   await props.journal.ensure(turn)
-  const within = turns.value[index]?.view.value.pieces.find((piece) => piece.kind === 'process' && piece.steps.some((step) => step.id === entry))
+  // They asked for another place meanwhile.
+  if (bound !== place) return
+  const index = turns.value.findIndex((each) => each.id === turn)
+  const held = turns.value[index]
+  if (!held) return
+  const within = held.view.value.pieces.find((piece) => piece.kind === 'process' && piece.steps.some((step) => step.id === entry))
   if (within) for (const id of [within.id, `${within.id}:all`]) chosen.set(id, true)
   virtual.value.scrollToIndex(index, { align: 'start' })
+  // It could not be read: to where that is said, and to the place itself once it was read after all (`again`).
+  if (held.failed.value && !held.loaded.value) return
   const until = performance.now() + FINDING_MS
   let found: HTMLElement | null = null
   let going = true
   const mine = () => { going = false }
   const el = scroller.value
   el?.addEventListener('wheel', mine, { passive: true, once: true })
-  while (going && el && performance.now() < until) {
+  while (going && bound === place && el && performance.now() < until) {
     await new Promise((resolve) => requestAnimationFrame(resolve))
     const here = el.querySelector<HTMLElement>(`[data-entry~="${CSS.escape(entry)}"]`)
     if (!here) continue
@@ -306,6 +316,11 @@ async function show({ turn, entry }: { turn: string; entry: string }) {
     el.scrollTop += here.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientHeight / 3
   }
   el?.removeEventListener('wheel', mine)
+  if (bound === place) bound = null
+}
+async function again(turn: string) {
+  await props.journal.ensure(turn)
+  if (bound?.turn === turn) void show(bound)
 }
 defineExpose({ toLatest, show })
 </script>
