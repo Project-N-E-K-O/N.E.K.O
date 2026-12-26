@@ -370,11 +370,15 @@ def _taken_back(conn: sqlite3.Connection, upto: int, taken: Mapping[str, int]) -
 
 
 def _is_spoiled(failure: BaseException) -> bool:
-    """Whether the file itself is what is wrong (not a database, damaged, a table missing), and not the disk or a lock."""
+    """Whether the file itself is what is wrong (not a database, damaged, a table missing, taken away while it was open), and not the disk or a lock."""
     if not isinstance(failure, sqlite3.DatabaseError):
         return False
-    code = (getattr(failure, "sqlite_errorcode", None) or 0) & 0xFF
-    return code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB) or "no such table" in str(failure)
+    code = getattr(failure, "sqlite_errorcode", None) or 0
+    return (
+        code & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+        or code == sqlite3.SQLITE_READONLY_DBMOVED
+        or "no such table" in str(failure)
+    )
 
 
 class _File:
@@ -700,6 +704,8 @@ class JournalSearch:
                 _sessions_of(conn, {each[1] for each in matching}, outside, on_board), _removed(conn, matching), _taken_back(conn, upto_row, taken)
             )
         )
+        # What is held back for that is told once the file has heard of it: until then this is not all there is.
+        whole = whole and not any(commission in taken_back for _number, commission, _cursor in matching)
         by_session: dict[str, list[int]] = {}
         for number, commission, _cursor in matching:
             of = shown_in.get(commission)

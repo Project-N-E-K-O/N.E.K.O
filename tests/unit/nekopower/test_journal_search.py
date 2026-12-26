@@ -171,6 +171,10 @@ async def test_what_the_user_took_back_is_not_found_any_more(host, monkeypatch, 
 
         monkeypatch.setattr(host.journal_search, "_caught_up", as_the_file_is)
 
+    async def as_if_it_had() -> bool:
+        # It came to its end by what it knew as it began.
+        return True
+
     async def found(words: str) -> int:
         return sum(each["total"] for each in (await host.search_journals(words))["found"])
     seq = next(event.seq for event in await host.ledger.events(cid) if event.type == "told")
@@ -181,6 +185,12 @@ async def test_what_the_user_took_back_is_not_found_any_more(host, monkeypatch, 
 
     await host.ledger.run(taken_back)
     assert await found("letters") == 0 and await found("second") == 1
+    # What else was said there is held back with it as long as that is so, and it is not said that this is all.
+    monkeypatch.setattr(host.journal_search, "_caught_up", host.journal_search._caught_up if heard else as_if_it_had)
+    kitchen = await host.search_journals("kitchen")
+    assert (len(kitchen["found"]), kitchen["whole"]) == ((1, True) if heard else (0, False))
+    second = await host.search_journals("second")
+    assert (len(second["found"]), second["whole"]) == (1, True)
     # All of it, before it was begun.
     await host.ledger.append_event(other.id, "status", {"from": "queued", "to": "cancelled", "reason": "stopped"})
     assert await found("second") == 1
@@ -188,8 +198,8 @@ async def test_what_the_user_took_back_is_not_found_any_more(host, monkeypatch, 
     assert await found("second") == 0
 
 
-@pytest.mark.parametrize("harm", ["gone", "garbage", "a table is missing", "of an earlier build"])
-async def test_a_file_that_cannot_be_used_is_made_anew(host, harm):
+@pytest.mark.parametrize("harm", ["gone", "garbage", "a table is missing", "of an earlier build", "gone while it is open"])
+async def test_a_file_that_cannot_be_used_is_made_anew(host, monkeypatch, harm):
     moving = await opened(host, "Moving")
     await talked(host, moving, "the kitchen first")
     assert await where(host, "kitchen") == [("Moving", "kitchen")]
@@ -199,6 +209,21 @@ async def test_a_file_that_cannot_be_used_is_made_anew(host, harm):
         # Found out as it is looked in: told that there is more to come.
         answer = await host.search_journals("kitchen")
         assert (answer["found"], answer["whole"]) == ([], False)
+    elif harm == "gone while it is open":
+        # (Not everywhere can it be taken away then: as SQLite says it.) Written to, it says so; read, it does not.
+        real, refused = search._File._written, []
+
+        def written(self: Any, work: Any) -> Any:
+            if refused:
+                return real(self, work)
+            refused.append(True)
+            failure = sqlite3.OperationalError("attempt to write a readonly database")
+            failure.sqlite_errorcode = sqlite3.SQLITE_READONLY_DBMOVED
+            raise failure
+
+        monkeypatch.setattr(search._File, "_written", written)
+        await talked(host, moving, "the attic next")
+        assert await where(host, "attic") == [("Moving", "attic")] and refused
     else:
         await host.journal_search._on(lambda _file: file.close())
         if harm == "gone":
