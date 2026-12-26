@@ -2170,7 +2170,17 @@ async def test_an_answer_told_after_the_idle_session_was_closed_waits_for_a_plac
     assert {"role": "user", "content": "the photos are in D:/Camera"} in scripts["sort the photos"].requests[1]
 
 
-async def test_answer_arriving_before_the_asking_run_has_ended_is_not_lost(hosts, tmp_path):
+async def test_answer_arriving_before_the_asking_run_has_ended_is_not_lost(hosts, tmp_path, monkeypatch):
+    from nekopower.runtime.session import TaskAgentSession
+
+    answered, after_call = asyncio.Event(), TaskAgentSession._after_tool_call
+
+    async def once_answered(self: Any, *args: Any) -> Any:
+        # The run ends after its report by itself, however long the ledger takes to put that down.
+        await asyncio.wait_for(answered.wait(), 10)
+        return await after_call(self, *args)
+
+    monkeypatch.setattr(TaskAgentSession, "_after_tool_call", once_answered)
     llm = ScriptedLLM(
         [
             _report("waiting", "Which folder holds the photos?"),
@@ -2187,6 +2197,7 @@ async def test_answer_arriving_before_the_asking_run_has_ended_is_not_lost(hosts
             # The report is being handled while its run is still winding down.
             running = host.task_agents._builtin_runtime.core._sessions[session.commission_id].running
             early.append(running and await host.task_agents.answer(session.commission_id, "it is D:/Camera"))
+            answered.set()
 
     host.task_agents._on_report = answer_at_once
 
