@@ -316,6 +316,12 @@ def build_console_router(
         if asked and not nearby() and await (await get_host()).outside.records.elsewhere(asked):
             raise _refuse(501, "remote_backend")
 
+    async def told_of_here(host: Any, ids: list[str | None]) -> None:
+        """``told_there``, of what is not named in the path."""
+        about = [each for each in ids if each]
+        if about and not nearby() and await host.outside.records.elsewhere(about):
+            raise _refuse(501, "remote_backend")
+
     async def of_here(host: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """``rows``; for a page on another computer without those about a session the user has in another program (``told_there``)."""
         if nearby():
@@ -1104,8 +1110,12 @@ def build_console_router(
         without it, work that was handed over.
         """
         number = number_of({"request": number})
+        said_to = text_of(payload or {}, "commission_id")
         host = await get_host()
-        return {"success": True, **await host.requests.settle(number, text_of(payload or {}, "commission_id"))}
+        await told_of_here(host, [said_to])
+        said = await host.requests.settle(number, said_to)
+        await told_of_here(host, [said.get("commission_id")])
+        return {"success": True, **said}
 
     @router.get("/space/projects")
     async def list_projects() -> dict[str, Any]:

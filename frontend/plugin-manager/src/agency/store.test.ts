@@ -1362,6 +1362,19 @@ describe('what the user said', () => {
         await settle()
         expect(takeBackCommission).not.toHaveBeenCalled()
       })
+      it('what the host refused is not among what had been said by then', async () => {
+        working('c9')
+        await store.loadSessions()
+        vi.mocked(tellCommission).mockReset().mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: 'not_taken' } } } }).mockRejectedValueOnce(offline)
+        await store.say('a', '乙', 'tell')
+        await store.say('a', '丙', 'tell')
+        const unknown = vi.mocked(tellCommission).mock.lastCall![2]!.request!
+        await store.say('a', '甲', 'start')
+        await settle()
+        const mine = store.sent.find((each) => each.text === '甲')!
+        store.takeBack(mine.id)
+        expect(mine.had!.own).toEqual([unknown])
+      })
       it('told more from another window since, of which nothing is known here: it goes on, and has what is in the input', async () => {
         await store.say('a', '甲', 'start')
         await settle()

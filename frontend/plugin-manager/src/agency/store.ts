@@ -594,7 +594,8 @@ export const useAgencyStore = defineStore('agency', () => {
   const takenBack = (mine: Sent) => Object.assign(mine, {
     state: 'back', had: {
       seen: Math.max(mine.after, journal.value?.session === mine.session ? journal.value.last.value : 0),
-      own: sent.value.filter((each) => each.session === mine.session && each.how !== 'start' && !each.first).map((each) => each.request),
+      // (Not what the host refused: it has none of that.)
+      own: sent.value.filter((each) => each.session === mine.session && each.how !== 'start' && !each.first && isOpen(each)).map((each) => each.request),
     },
   })
   /** Something that was not sent yet, into the input again. What it has in it that no reply came to stands there as if put back by itself. */

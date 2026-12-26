@@ -351,6 +351,28 @@ async def test_what_the_page_is_told_was_not_taken_is_not_heard_with_the_next_ei
     assert tab.heard() == 1 and [said.get("unsaid") for said in await tab.said()] == [True, None]
 
 
+@pytest.mark.parametrize("how", ["start", "tell"])
+async def test_what_became_of_what_was_said_in_another_program_is_not_for_a_page_on_another_computer(tab: Page, monkeypatch: Any, how: str) -> None:
+    """As of whatever names its commission in the path (``told_there``)."""
+    await _ready(tab, how)
+    path, body = tab.asks(how)
+    reply = (await tab.post(path, request=N, **body))[1]
+    theirs = reply.get("commission_id") or tab.cid
+
+    async def elsewhere(ids: Any) -> frozenset[str]:
+        return frozenset(ids) & {theirs}
+
+    monkeypatch.setattr(tab.host.outside.records, "elsewhere", elsewhere)
+    asked = {} if how == "start" else {"commission_id": tab.cid}
+    assert (await tab.post(f"/requests/{N}/settle", **asked))[1]["state"] == "taken"
+    monkeypatch.setattr("app.agent_server.api_console.is_remote_backend_deployment", lambda: True)
+    status, refused = await tab.post(f"/requests/{N}/settle", **asked)
+    assert (status, refused["detail"]["code"]) == (501, "remote_backend")
+    # Of the host's own it is told, there as well.
+    theirs = ""
+    assert (await tab.post(f"/requests/{N}/settle", **asked))[1]["state"] == "taken"
+
+
 async def test_what_the_host_refused_is_not_taken(tab: Page) -> None:
     await _ready(tab, "tell")
     tab.gate.set()
