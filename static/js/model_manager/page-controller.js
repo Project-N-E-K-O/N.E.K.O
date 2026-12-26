@@ -7274,11 +7274,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                         const cleanup = receipt.cleanup;
                         const finished = valid === true && cleanup.finishSource() &&
                             (!cleanup.verifyCleanup || await cleanup.verifyCleanup());
+                        // A new skin may inherit this receipt while the owner read is
+                        // pending. Retire completed work without marking that skin saved.
+                        if (finished && receipt.cleanup === cleanup) receipt.cleanup = null;
                         if (currentReceipt() !== receipt) return;
                         if (!finished) {
                             window.hasUnsavedChanges = true;
                             window._savedModelSnapshot = null;
-                            if (receipt.cleanup.retryTransfer) {
+                            if (cleanup.retryTransfer) {
                                 receipt.transferComplete = false;
                                 receipt.cleanup = null;
                             }

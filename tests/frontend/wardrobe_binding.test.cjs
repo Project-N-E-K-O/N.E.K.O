@@ -2255,7 +2255,7 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         assert.ok(JSON.parse(data.get('B'))[0].keys.includes('alternate'));
     });
 
-    for (const scenario of ['committed','lost-reply','orphaned']) test(mode+' linked save retry: '+scenario, async () => {
+    for (const scenario of ['committed','lost-reply','orphaned','switch-during-cleanup']) test(mode+' linked save retry: '+scenario, async () => {
         const staged=await stageCollectionLink([],false,type);
         const checks=[];
         let destination, save, server, available=false, fallback=false;
@@ -2318,6 +2318,37 @@ for (const mode of ['live2d','vrm','mmd','pngtuber']) {
         vm.runInNewContext(section('function pngtuberBindingKey(', 'function pngtuberAssetReady(')
             + section("savePositionBtn.addEventListener('click', async () => {",'// 情感配置伴生'),ctx);
         const originalSource=staged.data.get('A');
+        if (scenario==='switch-during-cleanup') {
+            available=true;
+            destination={_reserved:{character_uid:'uid-b',get avatar(){return avatar();}}};
+            let rechecks=0;
+            staged.ctx.RequestHelper.fetchJson=async()=>{
+                // Change the picker during the final owner read, after source removal.
+                rechecks++;
+                ctx.currentModelInfo={name:'second'};
+                ctx.vrmModelSelect.value='second';
+                ctx.userModelSelectionGeneration++;
+                staged.ctx.selected='alternate';
+                staged.ctx.commitChoice({key:'alternate'},{owner:'B',family:type,group:staged.ctx.ownedGroup()});
+                return {'猫娘':{B:destination}};
+            };
+            await save();
+            assert.equal(rechecks,1);
+            assert.equal(staged.data.get('A'),'[]');
+            assert.equal(JSON.parse(staged.data.get('B'))[0].last,'alternate');
+            assert.equal(window.hasUnsavedChanges,true);
+            assert.equal(ctx.linkedUid,'uid-b');
+            assert.equal(notices.includes('wardrobe.saved'),false);
+            await save();
+            assert.equal(notices.at(-1),'wardrobe.saved');
+            assert.equal(rechecks,1);
+            assert.deepEqual(reads,['first','second']);
+            assert.equal(ctx.linkedTarget,null);
+            assert.equal(ctx.linkedUid,null);
+            assert.equal(ctx.linkedSaveReceipt,null);
+            assert.equal(window.hasUnsavedChanges,false);
+            return;
+        }
         if (scenario==='lost-reply') {
             await save();
             assert.deepEqual(writes,['first']);
