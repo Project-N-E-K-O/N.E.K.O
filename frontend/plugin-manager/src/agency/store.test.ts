@@ -1340,6 +1340,28 @@ describe('what the user said', () => {
         expect(startCommission).toHaveBeenCalledTimes(1)
         expect(takeBackCommission).not.toHaveBeenCalled()
       })
+      it.each([
+        ['as it was', '甲', (words: string) => words, '', false], ['with more under it', '甲\n乙', (words: string) => words, '乙', false],
+        ['changed', '甲', (words: string) => `${words}改过`, '甲改过', true], ['gone', '甲', () => '', '', true],
+      ] as const)('nobody can say, and the host has it after all: what it began goes on where the words are still in the input %s', async (_how, text, edit, left, stopped) => {
+        vi.mocked(getSessions).mockResolvedValue(list(row('a', { commission: null })))
+        await store.loadSessions()
+        vi.mocked(takeBackCommission).mockClear()
+        vi.mocked(startCommission).mockReset().mockRejectedValueOnce(offline)
+        const { said } = await again(text, 'start')
+        asked.give({ state: 'going' } as never)
+        await said
+        expect(store.drafts.a).toBe(text)
+        store.hush('a')
+        store.drafts.a = edit(store.drafts.a!)
+        vi.mocked(settleRequest).mockResolvedValue({ state: 'taken', commission_id: 'c9', run: 1 } as never)
+        await vi.advanceTimersByTimeAsync(3000)
+        await settle()
+        expect(store.drafts.a).toBe(left)
+        expect(vi.mocked(takeBackCommission).mock.calls.map((call) => call[0])).toEqual(stopped ? ['c9'] : [])
+        expect(store.sent.map((each) => [each.text, each.state, each.commission])).toEqual(stopped ? [] : [['甲', 'there', 'c9']])
+        expect(startCommission).toHaveBeenCalledTimes(1)
+      })
       it('and where that is over already, it begins something of its own', async () => {
         vi.mocked(getSessions).mockResolvedValue(list(row('a', { commission: null })))
         await store.loadSessions()

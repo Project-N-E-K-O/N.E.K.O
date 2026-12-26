@@ -53,8 +53,8 @@ export type Say = 'tell' | 'redirect' | 'aside'
  * more to be sent). `commission`: what was made of it. `to`: the one it was said to. `request`: the number it goes by.
  * `known`: what the host said of it since, as no reply came: it does not have it, and will not; or that it cannot say.
  * `under`: what stood in the input as it was put back there, under that. `first`: what it has in it that no reply came to, and what
- * stands over that in it: the host is asked about those before it goes, and what it has is not said again. `bounced`: that nobody
- * could say then is why the words are in the input again.
+ * stands over that in it: the host is asked about those before it goes, and what it has is not said again. `bounced`: the words
+ * are in the input again because nobody could say then, and not for the user wanting them back; true as long as that is said.
  */
 export interface Sent { id: number; request: string; session: string; text: string; how: Say | 'start'; to?: string; state: 'going' | 'there' | 'failed' | 'back'; at: number; after: number; commission?: string; run?: number | null; failure?: unknown; known?: 'not' | 'never'; under?: string; first?: { id: number; under: string }[]; bounced?: boolean }
 /**
@@ -531,7 +531,8 @@ export const useAgencyStore = defineStore('agency', () => {
   const firstOf = (whole: Sent) => sent.value.filter((each) => whole.first?.some((at) => at.id === each.id))
   /**
    * The host has something no reply came to: it is not to be said once more. It leaves what is about to be said, and the input. Taken back
-   * and not said again, what was made of it is stopped; else it is shown until it is among the entries.
+   * and not said again, what was made of it is stopped: also where nobody could say as it was said again, and the user changed it in the
+   * input since. Else it is shown until it is among the entries.
    */
   function isHeard(mine: Sent, { commission_id: made, run }: Partial<Settled>) {
     const { session, how } = mine
@@ -546,13 +547,14 @@ export const useAgencyStore = defineStore('agency', () => {
       if (whole.how === 'start' && how === 'start' && made && (held?.id !== made || IN_HAND.has(held.status))) Object.assign(whole, { how: 'tell', to: made })
       if (!whole.text) forget(whole.id)
     }
-    if (mine.state === 'back' && !wholes.length) {
+    const inInput = mine.state === 'back' && !wholes.length
+    if (inInput && how === 'start' && (mine.bounced === undefined || without(drafts[session] ?? '', mine) === null)) {
       forget(mine.id)
-      if (how !== 'start') undraft(mine)
-      else if (made) void callOff(session, made, run)
+      if (made) void callOff(session, made, run)
       return
     }
     undraft(mine)
+    if (inInput && how !== 'start') return forget(mine.id)
     Object.assign(mine, { state: 'there', failure: undefined, under: undefined, bounced: undefined, ...(how === 'start' && { commission: made, run }) })
   }
   /** Something that was not sent yet, into the input again. What it has in it that no reply came to stands there as if put back by itself. */
@@ -781,7 +783,7 @@ export const useAgencyStore = defineStore('agency', () => {
   /** The user goes on with something else: that is not said any more. It is looked up all the same. */
   function hush(session: string) {
     for (const each of unsure()) if (each.session === session) each.failure = null
-    for (const each of sent.value) if (each.session === session) each.bounced = undefined
+    for (const each of sent.value) if (each.session === session && each.bounced) each.bounced = false
   }
   /** `run`: the one that began with what is taken back, where its reply told. Gone on with elsewhere since, it is another one. */
   async function callOff(session: string, commission: string, run?: number | null) {
