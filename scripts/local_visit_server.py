@@ -1581,6 +1581,15 @@ def _announce(state: VisitState, args: argparse.Namespace) -> None:
         f"NEKO_SOCIAL_BASE_URL={base}  NEKO_VISIT_DEV_LIVEKIT_URL={state.config.livekit_url}",
     )
     out("  Do not expose this server: tokens are fixed and there is no isolation.")
+    if (
+        state.config.livekit_api_key == DEFAULT_LIVEKIT_API_KEY
+        and state.config.livekit_api_secret == DEFAULT_LIVEKIT_API_SECRET
+    ):
+        out("  WARNING: using public livekit-server --dev credentials (devkey/secret).")
+        out("           The per-data-dir room namespace is not access control; LiveKit API")
+        out("           permissions are instance-wide. Keep this LiveKit inside a trusted")
+        out("           test boundary, or set --livekit-api-key/--livekit-api-secret and use")
+        out("           a separate LiveKit instance per trust boundary. Do not expose 7880.")
 
 
 def main(argv: list[str] | None = None) -> int:

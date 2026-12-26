@@ -102,6 +102,7 @@ PROCESS_FIELDS = (("owner_pid", "owner_token"), ("pid", "pid_token"), ("shell_pi
 GRACEFUL_SHUTDOWN_TIMEOUT = 50.0
 OWNER_MAX_RELAUNCHES = 5
 OWNER_RELAUNCH_READY_TIMEOUT = 120.0
+LAUNCHER_REGISTRATION_WAIT_S = 5.0
 REBUILD_JOURNAL_PREFIX = ".rebuild-"
 REMOVE_JOURNAL_PREFIX = ".remove-"
 PORT_HANDOFF_JOURNAL_PREFIX = ".ports-"
@@ -1763,6 +1764,7 @@ def _write_electron_ports(profile: dict[str, Any], ports: dict[str, int]) -> Non
 def _commit_launch_ready(
     root: Path, name: str, instance_id: str, actual_ports: dict[str, int],
     *, observed_launcher_pid: int, observed_parent_pid: int | None = None,
+    expected_owner_pid: int | None = None, expected_owner_token: str | None = None,
 ) -> dict[str, Any] | None:
     """Commit actual ports + Electron config only if this launch still owns the profile.
 
@@ -1770,6 +1772,10 @@ def _commit_launch_ready(
     record; the manifest may register either the launcher pid or its Windows
     venv wrapper parent, but the registered identity must be one we actually
     observed -- never just whatever launcher the manifest names at commit time.
+    When the instance and expected owner still match but the owner has not
+    registered its new launcher yet, release the lock and retry briefly rather
+    than abandoning a first launch; a registered but different launcher is a
+    confirmed successor and is rejected immediately.
     """
     if isinstance(observed_launcher_pid, bool):
         return None
@@ -1789,38 +1795,73 @@ def _commit_launch_ready(
             return None
         if parent_pid > 0:
             observed_pids.add(parent_pid)
-    with _manifest_lock(root):
-        manifest = load_manifest(root)
-        entry = manifest["profiles"].get(name)
-        if not isinstance(entry, dict) or str(entry.get("instance_id") or "") != str(instance_id):
-            return None
-        if entry.get("stopping"):
+    expected_owner_pid_i: int | None = None
+    if expected_owner_pid is not None:
+        if isinstance(expected_owner_pid, bool):
             return None
         try:
-            current_pid = int(entry.get("pid"))
+            expected_owner_pid_i = int(expected_owner_pid)
         except (TypeError, ValueError):
             return None
-        if current_pid not in observed_pids:
-            # The ready record belongs to a previous launcher; an owner
-            # storage relaunch may have registered a successor with the same
-            # instance id.  Never bind the old ports to that successor.
+        if expected_owner_pid_i <= 0:
             return None
-        journal_path = _port_handoff_journal_path(root, name)
-        write_json(journal_path, {
-            "name": name,
-            "instance_id": instance_id,
-            "build_id": entry.get("build_id"),
-            "launcher_pid": current_pid,
-            "launcher_token": entry.get("pid_token"),
-            "ports": actual_ports,
-        })
-        _write_electron_ports(entry, actual_ports)
-        entry["ports"] = actual_ports
-        entry["launch_pid"] = None
-        entry["launch_token"] = None
-        save_manifest(root, manifest)
-        _discard_port_journal(journal_path)
-        return dict(entry)
+    deadline = time.monotonic() + max(0.0, float(LAUNCHER_REGISTRATION_WAIT_S))
+    while True:
+        with _manifest_lock(root):
+            manifest = load_manifest(root)
+            entry = manifest["profiles"].get(name)
+            if not isinstance(entry, dict) or str(entry.get("instance_id") or "") != str(instance_id):
+                return None
+            if entry.get("stopping"):
+                return None
+            if expected_owner_pid_i is not None:
+                try:
+                    current_owner_pid = int(entry.get("owner_pid"))
+                except (TypeError, ValueError):
+                    return None
+                if current_owner_pid != expected_owner_pid_i:
+                    return None
+                if (
+                    expected_owner_token is not None
+                    and str(entry.get("owner_token") or "") != str(expected_owner_token)
+                ):
+                    return None
+            raw_pid = entry.get("pid")
+            if raw_pid in (None, "", 0):
+                if expected_owner_pid_i is None:
+                    return None
+                # The owner registered itself but not its launcher yet.  The
+                # lock must be released while waiting so the owner can record
+                # the new launcher pid; do not wait through a changed owner.
+            else:
+                try:
+                    current_pid = int(raw_pid)
+                except (TypeError, ValueError):
+                    return None
+                if current_pid not in observed_pids:
+                    # The ready record belongs to a previous launcher; an owner
+                    # storage relaunch may have registered a successor with the
+                    # same instance id.  Never bind the old ports to it.
+                    return None
+                journal_path = _port_handoff_journal_path(root, name)
+                write_json(journal_path, {
+                    "name": name,
+                    "instance_id": instance_id,
+                    "build_id": entry.get("build_id"),
+                    "launcher_pid": current_pid,
+                    "launcher_token": entry.get("pid_token"),
+                    "ports": actual_ports,
+                })
+                _write_electron_ports(entry, actual_ports)
+                entry["ports"] = actual_ports
+                entry["launch_pid"] = None
+                entry["launch_token"] = None
+                save_manifest(root, manifest)
+                _discard_port_journal(journal_path)
+                return dict(entry)
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.05)
 
 
 def _begin_launch_generation(
@@ -2445,7 +2486,7 @@ def _owner_ready_timeout() -> float:
 
 def _handoff_relaunched_ports(
     root: Path, name: str, instance_id: str, profile: dict[str, Any], env: dict[str, str],
-    child_pid: int,
+    child_pid: int, *, owner_pid: int, owner_token: str,
 ) -> bool:
     """Run the same record + health handoff for a launcher started by the owner."""
     result = wait_for_launch_ready(
@@ -2462,6 +2503,8 @@ def _handoff_relaunched_ports(
             root, name, instance_id, actual_ports,
             observed_launcher_pid=observed_launcher_pid,
             observed_parent_pid=_launcher_record_parent_pid(_record),
+            expected_owner_pid=owner_pid,
+            expected_owner_token=owner_token,
         )
     except OSError as exc:
         print(f"_owner: could not commit relaunched ports: {exc}", file=sys.stderr)
@@ -2592,6 +2635,7 @@ def cmd_owner(args: argparse.Namespace) -> int:
                 while child.poll() is None:
                     if _handoff_relaunched_ports(
                         root, args.name, instance_id, profile, env, child.pid,
+                        owner_pid=os.getpid(), owner_token=self_token,
                     ):
                         break
                     if child.poll() is not None:
@@ -2841,6 +2885,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
             rc = 1
             continue
         effective_owner = int(current.get("owner_pid") or owner.pid)
+        expected_owner_token = current.get("owner_token")
         preview_port = int(profile["ports"]["MAIN_SERVER_PORT"])
         print(f"{name}: owner pid={effective_owner}, waiting for http://127.0.0.1:{preview_port} ...",
               flush=True)
@@ -2859,6 +2904,8 @@ def cmd_launch(args: argparse.Namespace) -> int:
                 root, name, instance_id, actual_ports,
                 observed_launcher_pid=observed_launcher_pid,
                 observed_parent_pid=_launcher_record_parent_pid(_record),
+                expected_owner_pid=effective_owner,
+                expected_owner_token=expected_owner_token,
             )
         except OSError as exc:
             print(f"{name}: failed to commit ready ports: {exc}", file=sys.stderr)
@@ -2866,8 +2913,9 @@ def cmd_launch(args: argparse.Namespace) -> int:
             rc = 1
             continue
         if committed is None:
-            print(f"{name}: profile or launcher changed while launching; abandoning "
-                  "this port commit without stopping the current instance",
+            print(f"{name}: profile or launcher changed (or launcher registration "
+                  "timed out) while launching; abandoning this port commit without "
+                  "stopping the current instance",
                   file=sys.stderr)
             rc = 1
             continue

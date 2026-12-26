@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -915,6 +916,8 @@ def test_launch_shell_gets_isolated_profile_env_without_shutdown_token(
         def poll(self):
             return None
 
+    registration_threads = []
+
     def fake_popen(cmd, **kwargs):
         assert "_owner" in cmd
         captured["owner_kwargs"] = kwargs
@@ -922,11 +925,20 @@ def test_launch_shell_gets_isolated_profile_env_without_shutdown_token(
         token = mi._proc_start_token(pid)
         mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
             "owner_pid": pid, "owner_token": token,
-            "pid": pid, "pid_token": token,
         }))
         return FakeProc(pid)
 
     def fake_wait(profile, instance_id, timeout, watch_pid=None):
+        def register_launcher():
+            time.sleep(0.1)
+            token = mi._proc_start_token(os.getpid())
+            mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+                "pid": os.getpid(), "pid_token": token,
+            }))
+
+        thread = threading.Thread(target=register_launcher)
+        registration_threads.append(thread)
+        thread.start()
         return {"state": "ready", "pid": os.getpid()}, dict(actual)
 
     def fake_spawn(root_, name_, instance_id_, shell_path_, shell_env):
@@ -941,6 +953,8 @@ def test_launch_shell_gets_isolated_profile_env_without_shutdown_token(
         "--social-base", "http://127.0.0.1:48990",
         "--livekit-dev-url", "ws://127.0.0.1:7880",
     ]) == 0
+    for thread in registration_threads:
+        thread.join(timeout=2.0)
     env = captured["env"]
     profile = _read_json(root / "profiles.json")["profiles"]["beta"]
     assert profile["ports"] == actual
@@ -2066,6 +2080,72 @@ def test_commit_launch_ready_rejects_previous_launcher_observation(tmp_path):
     assert core["customPorts"] == old_ports and core["marker"] == "keep"
     journal = mi._port_handoff_journal_path(root, "beta")
     assert not journal.exists()
+
+
+def test_commit_launch_ready_waits_bounded_for_unregistered_launcher(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "instances"
+    user_data = root / "beta" / "userdata"
+    user_data.mkdir(parents=True)
+    old_ports = mi.ports_for_base(49611)
+    new_ports = mi.ports_for_base(49711)
+    (user_data / "core_config.txt").write_text(json.dumps({
+        "customPorts": old_ports, "marker": "keep",
+    }), encoding="utf-8")
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "instance_id": "B", "ports": old_ports,
+        "owner_pid": 111, "owner_token": "owner-token", "pid": None,
+        "user_data_dir": str(user_data),
+    }}})
+    monkeypatch.setattr(mi, "LAUNCHER_REGISTRATION_WAIT_S", 0.2)
+
+    assert mi._commit_launch_ready(
+        root, "beta", "B", new_ports,
+        observed_launcher_pid=43210,
+        expected_owner_pid=111, expected_owner_token="owner-token",
+    ) is None
+
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert saved["ports"] == old_ports and saved["pid"] is None
+    core = _read_json(user_data / "core_config.txt")
+    assert core["customPorts"] == old_ports and core["marker"] == "keep"
+    assert not mi._port_handoff_journal_path(root, "beta").exists()
+
+
+def test_commit_launch_ready_rejects_changed_owner_without_waiting(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "instances"
+    user_data = root / "beta" / "userdata"
+    user_data.mkdir(parents=True)
+    old_ports = mi.ports_for_base(49611)
+    new_ports = mi.ports_for_base(49711)
+    (user_data / "core_config.txt").write_text(json.dumps({
+        "customPorts": old_ports, "marker": "keep",
+    }), encoding="utf-8")
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "instance_id": "B", "ports": old_ports,
+        "owner_pid": 222, "owner_token": "other-owner", "pid": None,
+        "user_data_dir": str(user_data),
+    }}})
+    from tests.fake_clock import patch_module_clock
+
+    sleeps = []
+    patch_module_clock(monkeypatch, mi, sleep=lambda delay: sleeps.append(delay))
+
+    assert mi._commit_launch_ready(
+        root, "beta", "B", new_ports,
+        observed_launcher_pid=43210,
+        expected_owner_pid=111, expected_owner_token="owner-token",
+    ) is None
+    assert sleeps == []
+
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert saved["ports"] == old_ports and saved["pid"] is None
+    core = _read_json(user_data / "core_config.txt")
+    assert core["customPorts"] == old_ports and core["marker"] == "keep"
+    assert not mi._port_handoff_journal_path(root, "beta").exists()
 
 
 def test_recover_pending_rebuild_rolls_back_uncommitted_swap(tmp_path):

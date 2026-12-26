@@ -1144,6 +1144,25 @@ def test_announce_does_not_print_bearer_tokens(tmp_path, capsys):
     assert "Local user " in captured.err
 
 
+def test_announce_warns_only_for_public_dev_livekit_credentials(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    app = lvs.create_app(lvs.ServerConfig(data_dir=tmp_path / "public", users=USERS))
+    lvs._announce(app.state.visit, SimpleNamespace(port=48990))
+    app.state.visit.close()
+    err = capsys.readouterr().err
+    assert "public livekit-server --dev credentials" in err
+    assert "instance-wide" in err
+
+    custom = lvs.create_app(lvs.ServerConfig(
+        data_dir=tmp_path / "custom", users=USERS,
+        livekit_api_key="my-key", livekit_api_secret="my-secret",
+    ))
+    lvs._announce(custom.state.visit, SimpleNamespace(port=48990))
+    custom.state.visit.close()
+    assert "public livekit-server --dev credentials" not in capsys.readouterr().err
+
+
 def test_livekit_guest_probe_checks_participant_identity(tmp_path, monkeypatch):
     calls = []
     config = lvs.ServerConfig(

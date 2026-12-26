@@ -110,6 +110,8 @@ livekit-server --dev --keys "mykey: mysecret"
 ```
 
 `--dev` 保留 LiveKit 的自动建房间行为（与生产部署模板的 `auto_create:false` 不同），空房会自动回收。
+
+> **信任边界**：`--dev` 默认的 `devkey` / `secret` 是公开的开发凭据，任何能访问该 LiveKit 且知道这组凭据的调用方都能签出 LiveKit 实例级权限的 token，进而影响同一实例上的其他测试房间及其元数据，不限于本替身或某个 `--data-dir`。下面按 data-dir 派生的房名命名空间只隔离“由各本地替身正常签发的房间凭证”，**不是 LiveKit 的访问控制**；本服务只绑 `127.0.0.1`、只做只读 `ListRooms` 也不能限制另一个 LiveKit 监听器。请把 `livekit-server --dev` 限制在可信测试边界（单人测试机、隔离网络或容器）内，不要把 7880 暴露给不可信调用方；需要跨信任边界共享时，用 `--keys` 更换默认凭据，并让不同信任边界使用各自的 LiveKit 实例。使用默认开发凭据时启动公告会打印警告。
 本脚本**不会**通过 LiveKit API 删房，所以房主取消邀请/房间到期只影响本服务签发的凭证与邀请码，
 已在 LiveKit 里的客户端不会被踢。
 
@@ -323,4 +325,5 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
 - 客户端 `NEKO_SOCIAL_BASE_URL` 指向本服务后，**其它**社区功能（云存档、好友通知、OAuth 登录等）也会
   打到这个只实现了上面这些端点的服务上，会失败；只建议在专门的两个本地测试 profile 里这样设。
 - 服务器只绑 `127.0.0.1`，没有鉴权隔离；不要把固定 token 的它暴露到局域网。
+- **LiveKit 开发凭据是实例级权限**：`livekit-server --dev` 的默认 `devkey`/`secret` 公开，任何能访问该实例的调用方都能签出实例级 token；每 data-dir 的房名命名空间只隔离本替身正常签发的房间凭证，不是访问控制，本服务只绑 `127.0.0.1` 或只读列房也不限制别的 LiveKit 监听器。请把开发 LiveKit 限制在可信测试边界内，或更换 `--keys` 并为不同信任边界隔离实例。
 
