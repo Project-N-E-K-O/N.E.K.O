@@ -29,6 +29,14 @@ describe('what became of a request no reply came to', () => {
     expect(await answer).toBeNull()
     expect(asked()).toHaveBeenCalledTimes(4)
   })
+  it('is not waited for longer than that where the host is stuck: whoever asks has the user wait', async () => {
+    asked().mockImplementation((what) => new Promise((_said, fail) => { setTimeout(() => fail(offline), what.timeout ?? 30_000) }))
+    const began = Date.now()
+    const answer = whatBecameOf('n-1')
+    await vi.runAllTimersAsync()
+    expect(await answer).toBeNull()
+    expect(Date.now() - began).toBeLessThanOrEqual(6000)
+  })
 })
 
 describe('what is taken back', () => {

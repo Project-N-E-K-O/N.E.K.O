@@ -235,6 +235,30 @@ async def test_what_is_taken_back_goes_on_where_it_was_told_more_since(tab: Page
     await wait_status(tab.host, tab.cid, "cancelled")
 
 
+async def test_what_was_stopped_already_is_taken_back_whatever_it_was_told_before_that(tab: Page) -> None:
+    """Told more and then stopped in another window: it is over, and what is in the input of the one that took it back stays there."""
+    await _ready(tab, "tell")
+    seen = await _last_row(tab)
+    path, body = tab.asks("tell")
+    assert (await tab.post(path, request=N, **body))[0] == 200
+    # (It heard that: else nobody is told it any more as it stops, and it is not counted.)
+    await tab.host.ledger.run(lambda conn: conn.execute("UPDATE to_tell SET state = 'taken' WHERE kind = 'said'"))
+    assert (await tab.post(f"/commissions/{tab.cid}/stop"))[0] == 200
+    await wait_status(tab.host, tab.cid, "cancelled")
+    status, reply = await tab.post(f"/commissions/{tab.cid}/take-back", seen=seen, own=[])
+    assert (status, reply.get("stopped")) == (200, True)
+
+
+@pytest.mark.parametrize("kind, void", [("said", True), ("redirect", True), ("note", False), ("child", False)])
+async def test_only_what_the_user_said_is_marked_as_theirs_to_have_back_as_nobody_is_told_it(tab: Page, kind: str, void: bool) -> None:
+    ledger = tab.host.ledger
+    made, _new = await ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", route="task_agent")
+    row = await ledger.to_tell_add(made.id, kind, "the boxes", noted=("told", {"text": "the boxes", "human": void}))
+    await ledger.to_tell_settle({row.id: ("void", "gone", None)})
+    ends = await ledger.run(lambda conn: [json.loads(each["payload"]) for each in conn.execute("SELECT payload FROM events WHERE type = 'waits_no_more'")])
+    assert [each.get("void") for each in ends] == ([True] if void else [])
+
+
 async def test_what_the_page_itself_had_said_before_goes_with_what_is_taken_back(tab: Page) -> None:
     """It did not hear of that being on record either: it knows that it had said it."""
     await _ready(tab, "tell")

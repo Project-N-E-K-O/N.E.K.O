@@ -690,10 +690,10 @@ class CommissionsMixin:
         if only_run is not None and self._run_of(conn, commission_id) != only_run:
             # Before all else: what is said of its status below would be said of another run.
             return Transition(False, current, current.status, ANOTHER_RUN_REFUSAL)
-        if unless_told_since is not None and self._told_since(conn, commission_id, *unless_told_since):
-            return Transition(False, current, current.status, TOLD_SINCE_REFUSAL)
         if status == current.status:
             return Transition(False, current, current.status, f"already {status}")
+        if unless_told_since is not None and self._told_since(conn, commission_id, *unless_told_since):
+            return Transition(False, current, current.status, TOLD_SINCE_REFUSAL)
         if only_from is not None and current.status not in only_from:
             return Transition(False, current, current.status, f"{current.status}, not {sorted(only_from)}")
         if (

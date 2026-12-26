@@ -734,22 +734,23 @@ export interface Settled {
   note_taken?: boolean | null
 }
 /** Of a request no reply came to, by its number (`request`, `randomId`). `commission`: what was said to that one; without, work that was handed over. */
-export const settleRequest = (request: string, commission?: string) =>
-  send<Settled>('post', `/console/requests/${encodeURIComponent(request)}/settle`, commission ? { commission_id: commission } : {})
-const SETTLE_TRIES = 4
+export const settleRequest = (request: string, commission?: string, timeout?: number) =>
+  send<Settled>('post', `/console/requests/${encodeURIComponent(request)}/settle`, commission ? { commission_id: commission } : {}, undefined, timeout)
+const SETTLE_MOST_MS = 6000
 const SETTLE_PAUSE_MS = 1500
-/** The same, tried for a few seconds. Null where nobody could say by then. */
+/** The same, tried for a few seconds in all, however long the host takes to say anything. Null where nobody could say by then. */
 export async function whatBecameOf(request: string, commission?: string): Promise<Settled | null> {
-  for (let tries = 1; ; tries += 1) {
+  const until = Date.now() + SETTLE_MOST_MS
+  for (;;) {
     try {
-      const settled = await settleRequest(request, commission)
+      const settled = await settleRequest(request, commission, until - Date.now())
       if (settled.state !== 'going') return settled
     } catch (failure) {
       // The host has no answer to that, and will have none.
       const status = (failure as { response?: { status?: number } } | undefined)?.response?.status ?? 0
       if ((status >= 400 && status < 500) || status === 501) return null
     }
-    if (tries === SETTLE_TRIES) return null
+    if (Date.now() + SETTLE_PAUSE_MS >= until) return null
     await new Promise((next) => setTimeout(next, SETTLE_PAUSE_MS))
   }
 }
