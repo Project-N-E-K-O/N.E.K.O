@@ -1,3 +1,5 @@
+import { isLoopbackOrigin } from '@/powerDeepLink'
+
 /** Told to a window that is there: come to the front (as static/common_dialogs.js has it). */
 const RESTORE_WINDOW = 'neko:restore-window'
 
@@ -7,11 +9,24 @@ export function front(window_: Window): void {
   window_.focus()
 }
 
-/** Has this window come when it is asked for, the console and the agency alike: by what opened it (the main page has another origin) or by one of its own. */
+/**
+ * The main page has another origin: another port of this machine. `window.opener` alone does not tell it: opened again by
+ * its name, a window has whoever did so last for its opener, and the main page goes on asking the one it opened first.
+ */
+function mayAsk({ source, origin }: MessageEvent): boolean {
+  if (source && source === window.opener) return true
+  if (isLoopbackOrigin(origin) && isLoopbackOrigin(window.location.origin)) return true
+  try {
+    return new URL(origin).hostname === window.location.hostname
+  } catch {
+    return false
+  }
+}
+
+/** Has this window come when it is asked for, the console and the agency alike. */
 export function comeWhenAsked(): void {
   window.addEventListener('message', async (event) => {
-    if (event.data?.type !== RESTORE_WINDOW) return
-    if (event.origin !== window.location.origin && !(event.source && event.source === window.opener)) return
+    if (event.data?.type !== RESTORE_WINDOW || !mayAsk(event)) return
     try {
       await window.nekoWindowControl?.restore?.()
     } catch {

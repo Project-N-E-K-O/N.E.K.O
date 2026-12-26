@@ -5,6 +5,7 @@ import { comeWhenAsked, front } from './windowFront'
 const restore = vi.fn()
 const RESTORE = { type: 'neko:restore-window' }
 const mainPage = 'http://127.0.0.1:48911'
+const elsewhere = 'https://main.example'
 
 function told(data: unknown, origin: string, source: Window | null = window) {
   restore.mockClear()
@@ -18,17 +19,23 @@ beforeAll(() => {
 })
 afterEach(() => { Object.defineProperty(window, 'opener', { configurable: true, value: null }) })
 
-it('comes when what opened it asks, which has another origin, or another window of its own', () => {
+it('comes when the main page asks, also where another window has opened it again since', () => {
+  // The API settings or the agency: `window.opener` is theirs by then, and the main page still has its own handle.
+  Object.defineProperty(window, 'opener', { configurable: true, value: {} })
+  for (const origin of [mainPage, 'http://localhost:48911', window.location.origin]) expect(told(RESTORE, origin), origin).toBe(1)
+})
+
+it('comes when what opened it asks, on whatever machine that is', () => {
   const opener = {} as Window
-  expect(told(RESTORE, mainPage, opener)).toBe(0)
+  expect(told(RESTORE, elsewhere, opener)).toBe(0)
   Object.defineProperty(window, 'opener', { configurable: true, value: opener })
-  expect(told(RESTORE, mainPage, opener)).toBe(1)
-  expect(told(RESTORE, window.location.origin)).toBe(1)
+  expect(told(RESTORE, elsewhere, opener)).toBe(1)
 })
 
 it('stays for anybody else, and for anything else', () => {
   // Without an opener both are null: that is not the same window.
-  expect(told(RESTORE, 'https://elsewhere.example', null)).toBe(0)
+  expect(told(RESTORE, elsewhere, null)).toBe(0)
+  expect(told(RESTORE, 'null')).toBe(0)
   for (const data of [{ type: 'neko:restore-window-if-minimized' }, 'neko:restore-window', null]) expect(told(data, window.location.origin)).toBe(0)
 })
 
