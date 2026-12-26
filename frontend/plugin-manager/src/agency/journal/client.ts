@@ -31,8 +31,8 @@ export const getWhole = (session: string, ref: FullRef, offset = 0) =>
 /** Where these words were said: in every session, or (all the places of) one. */
 export const findSaid = (words: string, { session, offset }: { session?: string; offset?: number } = {}) =>
   get<FoundList>('/console/journal/search', { q: words, ...(session ? { session } : {}), ...(offset ? { offset } : {}) })
-/** `rev`: a row of it with a lower one was told before this. */
-export const pinSession = (session: string, pinned: boolean) => post<{ success: boolean; rev: number }>(`${of(session)}/pin`, { pinned })
+/** `pinned_at`: since when it is there. `rev`: a row of it with a lower one was told before this. */
+export const pinSession = (session: string, pinned: boolean) => post<{ success: boolean; pinned_at: number | null; rev: number }>(`${of(session)}/pin`, { pinned })
 export const markRead = (session: string, cursor: number) => post<{ success: boolean }>(`${of(session)}/read`, { cursor })
 /** Give a familiar that has nothing in hand something to do. `run`: which run of it that begins. */
 export const startCommission = (session: string, text: string) =>

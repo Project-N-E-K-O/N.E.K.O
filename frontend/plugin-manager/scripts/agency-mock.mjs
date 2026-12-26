@@ -357,8 +357,8 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       }
       if (what === 'pin') {
         if (!rowOf(id)) return refuse('no_session', 404)
-        change(id, { pinned_at: body.pinned ? nowSeconds() : null })
-        return json({ success: true, rev: state.cursor })
+        if (Boolean(rowOf(id).pinned_at) !== body.pinned) change(id, { pinned_at: body.pinned ? nowSeconds() : null })
+        return json({ success: true, pinned_at: rowOf(id).pinned_at ?? null, rev: state.cursor })
       }
       if (what === 'read') {
         const row = rowOf(id)

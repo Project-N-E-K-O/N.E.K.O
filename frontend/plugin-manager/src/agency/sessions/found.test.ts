@@ -8,6 +8,7 @@ import { findSaid } from '../journal/client'
 import type { FoundList, FoundSession, SessionRow } from '../journal/types'
 import { useFound } from './found'
 import { overSince, useNotice } from './notice'
+import type { Stood } from './notice'
 
 vi.mock('../journal/client', () => ({ findSaid: vi.fn() }))
 vi.mock('../sprites', () => ({ spriteOf: () => '' }))
@@ -245,9 +246,9 @@ describe('what was over before the list was read', () => {
 describe('what is over', () => {
   const row = (id: string, status: string, more: Partial<SessionRow['commission'] & object> = {}, at = 0): SessionRow =>
     ({ ...(fixture.sessions[0] as unknown as SessionRow), id: `s-${id}`, last_active_at: at, commission: { id, title: id, status, started_at: 1, by_user: true, ...more } })
-  const told = (before: Map<string, string>, ...rows: SessionRow[]) => overSince(before, rows, 1000).map(({ row: { commission }, how }) => [commission!.id, how])
+  const told = (before: Map<string, Stood>, ...rows: SessionRow[]) => overSince(before, rows, 1000).map(({ row: { commission }, how }) => [commission!.id, how])
   it('is told of once, as it came to be so, and only of what the user handed over here', () => {
-    const before = new Map<string, string>()
+    const before = new Map<string, Stood>()
     expect(told(before, row('a', 'working'), row('b', 'queued'), row('c', 'waiting_user'), row('d', 'working', { by_user: false }), row('e', 'done'))).toEqual([])
     const after = [row('a', 'done'), row('b', 'failed'), row('c', 'blocked'), row('d', 'done'), row('e', 'done')]
     expect(told(before, ...after)).toEqual([['a', 'done'], ['b', 'failed'], ['c', 'stuck']])
@@ -258,6 +259,9 @@ describe('what is over', () => {
     // What it was stuck on came to an end without it: that is news again, and once.
     expect(told(before, row('c', 'done'))).toEqual([['c', 'done']])
     expect(told(before, row('c', 'done'))).toEqual([])
+    // Taken up again and over the same way, which was not seen in between: another run of it, and news once more.
+    expect(told(before, row('c', 'done', { run: 2 }))).toEqual([['c', 'done']])
+    expect(told(before, row('c', 'done', { run: 2 }))).toEqual([])
     // One that came and went between two looks is; one that comes into the list and was over long ago is not.
     expect(told(before, row('new', 'done', {}, 990), row('old', 'done', {}, 100))).toEqual([['new', 'done']])
   })

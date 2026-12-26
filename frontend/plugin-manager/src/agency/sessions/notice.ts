@@ -13,17 +13,23 @@ const OVER: Record<string, How> = { done: 'done', failed: 'failed', blocked: 'st
 /** One nothing was known of before: over for no longer than this, it came and went between two looks. */
 const LATELY = 60
 
+/** How a commission stood when it was last looked at, and which run of it that was. */
+export interface Stood { status: string; run: number | null }
+
 /** What is over that was under way when it was last looked at. `before`: how each commission stood then; it is brought up to date. */
-export function overSince(before: Map<string, string>, rows: Iterable<SessionRow>, now: number): { row: SessionRow; how: How }[] {
+export function overSince(before: Map<string, Stood>, rows: Iterable<SessionRow>, now: number): { row: SessionRow; how: How }[] {
   const found: { row: SessionRow; how: How }[] = []
   for (const row of rows) {
     const held = row.commission
     if (!held?.by_user) continue
     const was = before.get(held.id)
-    before.set(held.id, held.status)
+    const run = held.run ?? null
+    before.set(held.id, { status: held.status, run })
     const how = OVER[held.status]
-    // (Stuck is not done: it may come to that without being at work in between, as with its pull request merged.)
-    if (how && (was === undefined ? now - row.last_active_at < LATELY : OVER[was] !== how && was !== 'cancelled')) found.push({ row, how })
+    // Taken up again and over once more, also where nobody saw it at work in between. (Stuck is not done: it may come to that in the
+    // same run, as with its pull request merged.)
+    const anew = was && (was.run !== run || (OVER[was.status] !== how && was.status !== 'cancelled'))
+    if (how && (was ? anew : now - row.last_active_at < LATELY)) found.push({ row, how })
   }
   return found
 }
@@ -55,7 +61,7 @@ export function useNoticeChoice() {
 /** `ready`: that the list was read. What is told before that is no news. */
 export function useNotice(rows: () => Iterable<SessionRow>, ready: () => boolean, { t }: Pick<Words, 't'>, open: (session: string) => void): void {
   const choice = useNoticeChoice()
-  const before = new Map<string, string>()
+  const before = new Map<string, Stood>()
   const now = () => Date.now() / 1000
   let begun = false
   // It may have been changed where the browser or the system keeps it.

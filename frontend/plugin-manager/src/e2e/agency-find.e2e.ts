@@ -104,7 +104,8 @@ test('the place that was asked for last is the one that is gone to, and one that
 })
 
 test.describe('what they do before they are there counts, and not where they asked to be taken before that', () => {
-  const said = (page: Page, words: string) => page.locator('[data-entry]', { hasText: words }).first()
+  // (The words themselves: a line of the table of contents, which has them as well, is there before they are read.)
+  const said = (page: Page, words: string) => page.locator('[data-entry]:not([data-entry^="outline:"])', { hasText: words }).first()
   const entryOf = (session: string, type: string, commission?: string) =>
     mock.state.journals.get(session)!.find((each) => each.type === type && (!commission || each.commission === commission))!
   /** These places are what is found, whatever is looked for. */

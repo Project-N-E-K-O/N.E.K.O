@@ -94,7 +94,7 @@ async def test_words_are_looked_for_and_a_session_is_pinned_through_the_routes(a
     (row,) = [row for row in (await client.get("/console/sessions", headers=HEADERS)).json()["sessions"] if row["id"] == sid]
     assert row["pinned_at"] is not None
     again = (await client.post(f"/console/sessions/{sid}/pin", json={"pinned": True}, headers=HEADERS)).json()
-    assert again == {"success": True, "rev": again["rev"]} and again["rev"] >= row["rev"]
+    assert again == {"success": True, "pinned_at": row["pinned_at"], "rev": again["rev"]} and again["rev"] >= row["rev"]
 
 
 async def test_work_is_handed_in_the_agency_and_read_back_through_the_routes(agency):

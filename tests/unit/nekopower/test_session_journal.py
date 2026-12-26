@@ -206,14 +206,14 @@ async def test_a_session_the_user_wants_at_the_top_says_so_wherever_it_is_listed
     assert await host.pin_session(first, True) and await host.pin_session(second, True)
     rows = await listed()
     assert 0 < rows[first]["pinned_at"] <= rows[second]["pinned_at"] and rows[first]["rev"] > before[first]["rev"]
-    # Once more is no change: it stays where it stands.
-    assert await host.pin_session(first, True)
+    # Once more is no change: it stays where it stands, and that is what is answered.
+    assert (await host.pin_session(first, True))["pinned_at"] == rows[first]["pinned_at"]
     assert (await listed())[first] == rows[first]
     assert not await host.pin_session("nobody", True)
     # What it answers says which rows were told before it: those of before it are, and the one that has it is not.
     early = (await listed())[second]["rev"]
     as_of = await host.pin_session(second, False)
-    assert early < as_of <= (await listed())[second]["rev"]
+    assert as_of["pinned_at"] is None and early < as_of["rev"] <= (await listed())[second]["rev"]
     assert await host.pin_session(second, True)
     # Out of use for long it is put away as any, and is at the top all the same.
     past = host.ledger._clock() - 30 * 86400

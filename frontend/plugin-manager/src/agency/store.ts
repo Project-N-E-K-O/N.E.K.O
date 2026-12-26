@@ -675,10 +675,10 @@ export const useAgencyStore = defineStore('agency', () => {
     const asked = choice.last.then(() => pinSession(session, on))
     choice.last = asked.then(() => {}, () => {})
     try {
-      const { rev } = await asked
+      const { rev, pinned_at } = await asked
       // Told later than that, it is as it was told: another window may have had it otherwise since.
       if ((rows.get(session)?.rev ?? 0) < rev) {
-        if (Boolean(choice.held) !== on) choice.held = since
+        choice.held = pinned_at
         choice.rev = rev
       }
       if (!live.value) void loadSessions()

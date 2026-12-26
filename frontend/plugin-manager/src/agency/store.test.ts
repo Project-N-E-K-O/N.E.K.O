@@ -14,7 +14,7 @@ import { useAgencyStore } from './store'
 
 vi.mock('./journal/client', () => ({
   getSessions: vi.fn(), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [{ name: 'builtin', capabilities: {} }] })), getOutline: vi.fn(), getJournal: vi.fn(), getChanges: vi.fn(),
-  pinSession: vi.fn(async () => ({ success: true, rev: 1000 })), markRead: vi.fn(async () => ({ success: true })), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })), openStream: vi.fn(),
+  pinSession: vi.fn(async (_session: string, on: boolean) => ({ success: true, pinned_at: on ? 7 : null, rev: 1000 })), markRead: vi.fn(async () => ({ success: true })), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })), openStream: vi.fn(),
 }))
 vi.mock('./outside/client', () => ({ getOutside: vi.fn(), getOutsideSession: vi.fn(), openOutside: vi.fn(), deleteOutside: vi.fn() }))
 vi.mock('@/api/console', () => ({
@@ -90,7 +90,7 @@ describe('one that is wanted at the top', () => {
     const answers: { on: boolean; give: () => void; refuse: () => void }[] = []
     const asked = () => answers.map((each) => each.on)
     vi.mocked(pinSession).mockImplementation((_session, on) => new Promise((give, refuse) => {
-      answers.push({ on, give: () => give({ success: true, rev: 1000 }), refuse: () => refuse(new Error('no')) })
+      answers.push({ on, give: () => give({ success: true, pinned_at: on ? 7 : null, rev: 1000 }), refuse: () => refuse(new Error('no')) })
     }))
     const top = () => Boolean(store.rowOf('a')?.pinned_at)
     const settled = async () => { for (let at = 0; at < 5; at++) await Promise.resolve() }
@@ -134,7 +134,8 @@ describe('one that is wanted at the top', () => {
       if (on) {
         // A list from before it, which comes only now, says nothing of it, but what else it has is taken; what is as new as it does.
         pushed.sessions({ sessions: [row('b', { rev: 999, pinned_at: null, name: 'before' })] })
-        expect([Boolean(store.rowOf('b')?.pinned_at), store.rowOf('b')?.name]).toEqual([true, 'before'])
+        // (Since when it is there is the host's to say: it may have been there before they asked.)
+        expect([store.rowOf('b')?.pinned_at, store.rowOf('b')?.name]).toEqual([7, 'before'])
         pushed.sessions({ sessions: [row('b', { rev: 1000, pinned_at: 5 })] })
         expect(store.rowOf('b')?.pinned_at).toBe(5)
         pushed.sessions({ sessions: [row('b', { rev: 1001, pinned_at: null })] })
@@ -142,7 +143,7 @@ describe('one that is wanted at the top', () => {
       }
       store.rows.delete('b')
     }
-    vi.mocked(pinSession).mockImplementation(async () => ({ success: true, rev: 1000 }))
+    vi.mocked(pinSession).mockImplementation(async (_session, on) => ({ success: true, pinned_at: on ? 7 : null, rev: 1000 }))
   })
   it('is listed also once it was put away for being out of use, and not otherwise', async () => {
     vi.mocked(getSessions).mockResolvedValue(list(row('a', { archived: true, pinned_at: 3 }), row('b', { archived: true }), row('c')))

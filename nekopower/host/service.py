@@ -1189,7 +1189,7 @@ class NekoPowerHost:
         ]
         return {**answer, "found": found}
 
-    async def pin_session(self, session_id: str, pinned: bool) -> int | None:
+    async def pin_session(self, session_id: str, pinned: bool) -> dict[str, Any] | None:
         """Put on record that the user wants a task agent at the top of the list, or no more, by the session it works in now.
 
         None for any other: one that is no lasting task agent's (one another
@@ -1199,19 +1199,22 @@ class NekoPowerHost:
         merged into somebody else, and means neither.
 
         One that is there already stays where it stands among the pinned.
-        Returns the latest row of ``events`` by then: a row of the list with a
-        lower ``rev`` was told before this.
+        Returns since when it is there (``pinned_at``), and the latest row of
+        ``events`` by then (``rev``): a row of the list with a lower one was
+        told before this.
         """
         now = self.ledger._clock()
 
-        def work(conn: sqlite3.Connection) -> int | None:
+        def work(conn: sqlite3.Connection) -> dict[str, Any] | None:
             agent = conn.execute("SELECT id, pinned_at FROM agents WHERE session_id = ?", (session_id,)).fetchone()
             if agent is None:
                 return None
-            if (agent["pinned_at"] is not None) != pinned:
-                conn.execute("UPDATE agents SET pinned_at = ? WHERE id = ?", (now if pinned else None, agent["id"]))
+            since = agent["pinned_at"]
+            if (since is not None) != pinned:
+                since = now if pinned else None
+                conn.execute("UPDATE agents SET pinned_at = ? WHERE id = ?", (since, agent["id"]))
                 self.ledger._session_changed(conn, session_id, "pinned_at")
-            return int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])
+            return {"pinned_at": since, "rev": int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])}
 
         return await self.ledger.run(work)
 
