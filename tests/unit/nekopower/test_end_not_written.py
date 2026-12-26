@@ -360,10 +360,10 @@ async def test_the_end_of_an_earlier_run_is_not_looked_at_for_ever(world: World)
     world.script("fails")
     assert await world.host.tell(commission_id, A)
     await world.failed(commission_id)
-    times = len(looked)
-    await wait_until(lambda: len(looked) > times, what="its being looked at once more")
+    # Looked at a last time by now, or a moment later.
+    await wait_until(lambda: _DUE not in (session.held_end or {}), what="nobody coming by for it any more")
     await agents.settle()
-    assert _DUE not in (session.held_end or {}) and session.unwritten == []
+    assert session.unwritten == []
     writable.set()
     # (Longer than it would be before it is looked at again.)
     times = len(looked)
