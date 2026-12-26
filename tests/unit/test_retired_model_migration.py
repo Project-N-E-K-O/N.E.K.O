@@ -145,11 +145,12 @@ def test_coding_plan_qwen35_plus_becomes_plan_default():
 
 
 @pytest.mark.unit
-def test_ark_coding_plan_glm_53_becomes_glm_54():
+def test_ark_coding_plan_retiring_models_become_their_successors():
     document = {'version': 1, 'plans': {
         'ark_coding_plan': {'enabled': True, 'api_key': 'ark-secret', 'region': '', 'tiers': {
             'conversation': 'glm-5.3',
             'memory': ' GLM-5.3 ',
+            'agent': 'kimi-k2.8-preview',
             'agent_small': 'glm-5.3-flash',
             'agent_advanced': 'doubao-seed-2.1-pro',
         }},
@@ -158,6 +159,7 @@ def test_ark_coding_plan_glm_53_becomes_glm_54():
     }}
 
     assert sorted(migrate_retired_subscription_models(document)) == [
+        ('ark_coding_plan.agent', 'kimi-k2.8-preview', 'kimi-k3.1-pro'),
         ('ark_coding_plan.conversation', 'glm-5.3', 'glm-5.4'),
         ('ark_coding_plan.memory', 'glm-5.3', 'glm-5.4'),
     ]
@@ -165,6 +167,7 @@ def test_ark_coding_plan_glm_53_becomes_glm_54():
         'enabled': True, 'api_key': 'ark-secret', 'region': '', 'tiers': {
             'conversation': 'glm-5.4',
             'memory': 'glm-5.4',
+            'agent': 'kimi-k3.1-pro',
             'agent_small': 'glm-5.3-flash',
             'agent_advanced': 'doubao-seed-2.1-pro',
         }}

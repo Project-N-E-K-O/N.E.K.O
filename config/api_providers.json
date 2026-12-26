@@ -1157,8 +1157,7 @@
         "glm-5.4",
         "deepseek-v4.1-flash",
         "deepseek-v4-pro",
-        "kimi-k3.1-pro",
-        "kimi-k2.8-preview"
+        "kimi-k3.1-pro"
       ],
       "default_models": {
         "conversation": "doubao-seed-2.1-lite",
