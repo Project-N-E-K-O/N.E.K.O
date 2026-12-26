@@ -106,7 +106,7 @@ async def _commission_of(host: Any, session_id: str, card_commission: dict[str, 
             return None
         commission_id = last.id
     # (All of one moment, whatever it was at as the card was made.)
-    commission, run, status_rev = await host.ledger.get_as_of(commission_id)
+    commission, run, status_rev, left_changes = await host.ledger.get_as_of(commission_id)
     if commission is None:
         return None
     return {
@@ -117,6 +117,9 @@ async def _commission_of(host: Any, session_id: str, card_commission: dict[str, 
         "by_user": commission.source == "console",
         # Since which row of the ledger it stands so: that it is over is told once of each, and of none from before the page came up.
         "status_rev": status_rev,
+        # What it changed waits to be seen to: put down as stuck then, it is done but for that. (``tree`` of the row is of whatever was
+        # left in the session, by this one or one before it.)
+        "left_changes": left_changes,
         # Which run of it this is: a stop that names it stops this one and no later (``Ledger.run_of``).
         "run": run,
     }
@@ -179,9 +182,6 @@ async def _rows_of(
     ids = [card["id"] for card, _project in cards]
     if not ids:
         return []
-    # How each commission stands is read before its worktree: that the user is to see to what is in that is put down first, and that the
-    # commission stands still for it after. So none is told as stuck without the changes it left.
-    commissions = {card["id"]: await _commission_of(host, card["id"], card.get("commission")) for card, _project in cards}
     marks = await host.ledger.run(lambda conn: _marks(conn, ids))
     for found in marks.values():
         found["rev"] = min(found["rev"], read_at)
@@ -189,7 +189,7 @@ async def _rows_of(
     rows = []
     for card, project in cards:
         card = dict(card)
-        card["_commission"] = commissions[card["id"]]
+        card["_commission"] = await _commission_of(host, card["id"], card.get("commission"))
         mark = marks.get(card["id"])
         if mark is not None:
             mark["account"] = await host.accounts.named(mark["runtime"], mark["account"])

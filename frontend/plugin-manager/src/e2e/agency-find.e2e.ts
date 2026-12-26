@@ -336,9 +336,9 @@ test('that something handed over here is over is told while the window is not in
     document.hasFocus = () => !(window as any).away
   })
   const row = rowOf('s-xiaodi')
-  const stands = (status: string, state: string, tree: string | null = null) => {
+  const stands = (status: string, state: string, left_changes = false) => {
     const rev = mock.state.cursor += 1
-    Object.assign(row, { state, tree, ask: null, subagents_running: 0, last_active_at: Date.now() / 1000, commission: { ...row.commission, id: 'c-mine', title: '厨房那几箱', status, status_rev: rev, by_user: true }, rev })
+    Object.assign(row, { state, ask: null, subagents_running: 0, last_active_at: Date.now() / 1000, commission: { ...row.commission, id: 'c-mine', title: '厨房那几箱', status, status_rev: rev, left_changes, by_user: true }, rev })
     mock.push('sessions', { sessions: [row] })
   }
   stands('working', 'working')
@@ -363,7 +363,7 @@ test('that something handed over here is over is told while the window is not in
   // Over once more is another one, and does not take the place of the first unheard; with changes left to see to, it is not stuck.
   stands('working', 'working')
   await expect(page.locator('.head__state')).toContainText('在忙')
-  stands('blocked', 'idle', 'held')
+  stands('blocked', 'idle', true)
   await expect.poll(async () => (await told()).slice(1)).toEqual([{ title: `${row.name}有改动等你看`, body: '厨房那几箱', tag: mark() }])
   // Not any more, once they say so.
   await page.getByTestId('session-more').click()

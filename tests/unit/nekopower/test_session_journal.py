@@ -296,6 +296,12 @@ async def test_one_is_not_told_as_stuck_without_the_changes_it_left(hosts, tmp_p
         lanlan_name="Lan", title="t", dispatch_text="x", user_text="x", source="console", route="task_agent", session_id=sid,
     )
     path = str(tmp_path / "tree")
+
+    async def nothing() -> None:
+        return None
+
+    # (There is no such directory: looking after what an earlier run left, the host would take it off the record.)
+    monkeypatch.setattr(host, "_look_at_trees_left", nothing)
     await ledger.add_tree(id="t", project_dir=str(tmp_path), path=path, workdir=path, state="active", session_id=sid, commission_id=commission.id)
     seen, after, more = set(), 0, True
     while more:
@@ -317,9 +323,18 @@ async def test_one_is_not_told_as_stuck_without_the_changes_it_left(hosts, tmp_p
         (row,) = (await host.sessions_listing())["sessions"]
         monkeypatch.setattr(ledger, "run", run)
         if more := reads >= after:
-            seen.add((row["commission"]["status"], row["tree"]))
+            seen.add((row["commission"]["status"], row["commission"]["left_changes"]))
     # (That there are changes may be told a moment before.)
-    assert ("blocked", None) not in seen and {("blocked", "held"), ("working", None)} <= seen
+    assert ("blocked", False) not in seen and {("blocked", True), ("working", False)} <= seen
+    # Of the session it is left all the same; the next one that is stuck there has none of its own.
+    await ledger.update_tree("t", state="held")
+    assert (await ledger.transition(commission.id, "blocked")).applied
+    following, _made = await ledger.create(
+        lanlan_name="Lan", title="t", dispatch_text="y", user_text="y", source="console", route="task_agent", session_id=sid,
+    )
+    assert (await ledger.transition(following.id, "blocked")).applied
+    (row,) = (await host.sessions_listing())["sessions"]
+    assert (row["tree"], row["commission"]["id"], row["commission"]["status"], row["commission"]["left_changes"]) == ("held", following.id, "blocked", False)
 
 
 async def test_that_one_is_wanted_at_the_top_goes_with_it_and_not_to_the_one_it_is_merged_into(hosts, tmp_path):

@@ -544,18 +544,24 @@ class CommissionsMixin:
             )
         )
 
-    async def get_as_of(self, commission_id: str) -> tuple[Commission | None, int | None, int]:
-        """Return a commission, which run of it that is (``run_of``), and the row of ``events`` with which its status came to be what it is.
+    async def get_as_of(self, commission_id: str) -> tuple[Commission | None, int | None, int, bool]:
+        """Return a commission, which run of it that is (``run_of``), the row of ``events`` with which its status came to be what it is, and whether changes of its own wait to be seen to.
 
-        That row is 0 while it is as it was filed. Read as one: read one after
-        the other, how one run came to its end might be told of the next,
-        which began in between.
+        That row is 0 while it is as it was filed. The changes are those it
+        left in a worktree for the user to decide on (``TREE_STATES_WAITING``)
+        or as a pull request, and none another one left in the same session.
+        Read as one: read one after the other, how one run came to its end
+        might be told of the next, which began in between.
         """
 
-        def work(conn: sqlite3.Connection) -> tuple[Commission | None, int | None, int]:
+        def work(conn: sqlite3.Connection) -> tuple[Commission | None, int | None, int, bool]:
             row = conn.execute("SELECT * FROM commissions WHERE id = ?", (commission_id,)).fetchone()
             last = conn.execute("SELECT MAX(rowid) FROM events WHERE commission_id = ? AND type = 'status'", (commission_id,)).fetchone()
-            return _commission(row), self._run_of(conn, commission_id), int(last[0] or 0)
+            states = (*sorted(TREE_STATES_WAITING), TREE_WAITING_FOR_PR)
+            left = conn.execute(
+                f"SELECT 1 FROM worktrees WHERE commission_id = ? AND state IN ({', '.join('?' for _ in states)}) LIMIT 1", (commission_id, *states),
+            ).fetchone()
+            return _commission(row), self._run_of(conn, commission_id), int(last[0] or 0), left is not None
 
         return await self.run(work)
 

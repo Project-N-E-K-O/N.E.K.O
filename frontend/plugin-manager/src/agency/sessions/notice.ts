@@ -27,7 +27,7 @@ export function overSince(ended: Map<string, number>, rows: Iterable<SessionRow>
     const at = held.status_rev ?? 0
     if (at <= (ended.get(held.id) ?? since)) continue
     ended.set(held.id, at)
-    if (how) found.push({ row, how: how === 'stuck' && row.tree ? 'changes' : how })
+    if (how) found.push({ row, how: how === 'stuck' && held.left_changes && !held.stuck_on_runtime ? 'changes' : how })
   }
   return found
 }

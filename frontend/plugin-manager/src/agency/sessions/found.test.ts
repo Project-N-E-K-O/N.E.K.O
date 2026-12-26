@@ -269,7 +269,9 @@ describe('what is over', () => {
     // What the user stopped themselves is none either, nor how it stood before that.
     expect(told(row('c', 'cancelled', 130), row('c', 'blocked', 129))).toEqual([])
     // One that left changes to be decided on is not stuck, whatever the ledger has it as.
-    expect(told({ ...row('g', 'blocked', 126), tree: 'held' }, { ...row('h', 'blocked', 127), tree: 'pr_open' })).toEqual([['g', 'changes'], ['h', 'changes']])
+    expect(told(row('g', 'blocked', 126, { left_changes: true }))).toEqual([['g', 'changes']])
+    // Changes left by one before it are not its own, and one whose kind cannot be started is stuck whatever it left.
+    expect(told({ ...row('h', 'blocked', 127), tree: 'kept' }, row('i', 'blocked', 128, { left_changes: true, stuck_on_runtime: { wanted: 'codex', reason: '' } }))).toEqual([['h', 'stuck'], ['i', 'stuck']])
     // One that came and went while nothing could be read is; one that comes into the list and was over before it was first read is not.
     expect(told(row('new', 'done', 131), row('old', 'failed', 99))).toEqual([['new', 'done']])
   })

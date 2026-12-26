@@ -28,6 +28,8 @@ export interface SessionCommission {
   run?: number | null
   /** The ledger's row with which its status came to be what it is: of the same series as `rev`, and as the `cursor` of a list. */
   status_rev?: number
+  /** What it changed waits to be decided on, or as a pull request. (`tree` of the row may be of one before it.) */
+  left_changes?: boolean
   started_at: number | null
   /** It names a kind of familiar that cannot be started: the kind, and why. Null otherwise. Of an account (`account_…`), whether the house can take it over is said by `builtin`. */
   stuck_on_runtime?: ({ wanted: string; code?: string | null; reason: string; builtin?: boolean } & AccountStop) | null
