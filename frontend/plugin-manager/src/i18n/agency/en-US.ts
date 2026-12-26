@@ -68,7 +68,6 @@ const messages = {
   turn: {
     unheard: 'Not heard yet',
     unsaid: 'Not heard',
-    undelivered: 'Never reached it',
     you: 'You',
     her: 'Passed on by {name}',
     familiar: 'From {name}',

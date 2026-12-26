@@ -62,7 +62,6 @@ const messages: AgencyMessages = {
   turn: {
     unheard: '还没听到',
     unsaid: '没听到',
-    undelivered: '没送到',
     you: '你',
     her: '她转交',
     familiar: '{name}交代的',

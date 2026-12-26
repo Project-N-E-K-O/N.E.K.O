@@ -62,7 +62,6 @@ const messages: AgencyMessages = {
   turn: {
     unheard: 'Ещё не услышано',
     unsaid: 'Не услышано',
-    undelivered: 'Не дошло',
     you: 'Вы',
     her: 'Передано от {name}',
     familiar: 'От {name}',

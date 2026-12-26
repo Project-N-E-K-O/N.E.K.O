@@ -637,7 +637,7 @@ it('what the user said and nobody heard says so once that is over, and can be sa
   journal.put(head('done', 9))
   useAgencyStore().drafts[row.id] = ''
   await set({ row: over('done') })
-  expect(lines()).toEqual(['没送到放回输入框', '没送到放回输入框'])
+  expect(lines()).toEqual(['没听到放回输入框', '没听到放回输入框'])
   host.querySelector<HTMLElement>('[data-testid="brief-unsaid"] button')!.click()
   expect(again).toHaveBeenLastCalledWith(['b2 的话'])
   journal.close()

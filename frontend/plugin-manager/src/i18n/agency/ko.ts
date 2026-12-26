@@ -62,7 +62,6 @@ const messages: AgencyMessages = {
   turn: {
     unheard: '아직 못 들었어요',
     unsaid: '못 들었어요',
-    undelivered: '전해지지 않았어요',
     you: '나',
     her: '{name}의 전달',
     familiar: '{name}의 부탁',

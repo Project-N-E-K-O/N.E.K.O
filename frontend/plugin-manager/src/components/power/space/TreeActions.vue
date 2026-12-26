@@ -23,11 +23,14 @@
         {{ t(updatesPr ? 'power.trees.updatePr' : tree.pr_target ? 'power.trees.createDraftPr' : 'power.trees.deliverPr') }}
       </el-button>
       <el-button v-if="tree.pr_asked && !skipped" size="small" :disabled="busy !== ''" data-testid="tree-land-instead" @click="instead = true">{{ t('power.trees.land') }}</el-button>
-      <el-button size="small" :loading="busy === 'open'" :disabled="busy !== ''" data-testid="tree-open" @click="open">{{ t('power.trees.open') }}</el-button>
-      <el-button
-        v-if="tree.state !== 'kept'" size="small" :loading="busy === 'keep'" :disabled="busy !== ''" data-testid="tree-keep" @click="keep"
-      >{{ t('power.trees.keep') }}</el-button>
-      <el-button class="btn-discard" type="danger" size="small" :disabled="busy !== ''" data-testid="tree-discard" @click="discarding = true">{{ t('power.trees.discard') }}</el-button>
+      <!-- Where there is not room for all in one line these go to the next together: none is left there by itself. -->
+      <span class="buttons__rest">
+        <el-button size="small" :loading="busy === 'open'" :disabled="busy !== ''" data-testid="tree-open" @click="open">{{ t('power.trees.open') }}</el-button>
+        <el-button
+          v-if="tree.state !== 'kept'" size="small" :loading="busy === 'keep'" :disabled="busy !== ''" data-testid="tree-keep" @click="keep"
+        >{{ t('power.trees.keep') }}</el-button>
+        <el-button class="btn-discard" type="danger" size="small" :disabled="busy !== ''" data-testid="tree-discard" @click="discarding = true">{{ t('power.trees.discard') }}</el-button>
+      </span>
     </div>
     <div v-else-if="tree.state === 'pr_open'" class="buttons">
       <el-button
@@ -389,6 +392,12 @@ async function discard() {
   align-items: center;
   gap: var(--nk-s-2);
   margin-top: var(--nk-s-3);
+}
+
+.buttons__rest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2);
 }
 
 .buttons .el-button + .el-button {
