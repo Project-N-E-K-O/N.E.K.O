@@ -26,7 +26,7 @@
             <span v-if="strip" class="rail__gap" />
             <h2 v-else-if="item.group.kind === 'waiting' || item.group.kind === 'archived'" class="rail__head rail__head--waiting"><span>{{ t(`groups.${item.group.kind}`) }}</span><span class="rail__count">{{ item.group.total }}</span></h2>
             <button v-else type="button" class="rail__head" :aria-expanded="!folded.has(item.group.key)" :data-group="item.group.key" @click="fold(item.group.key)">
-              <NekoIcon :icon="iconChevDown" class="rail__chev" :class="{ 'is-folded': folded.has(item.group.key) }" /><span class="rail__title">{{ item.group.kind === 'loose' ? t('groups.loose') : item.group.kind === 'pinned' ? t('pin.group') : item.group.name }}</span>
+              <NekoIcon :icon="iconChevDown" class="rail__chev" :class="{ 'is-folded': folded.has(item.group.key) }" /><span class="rail__title">{{ item.group.kind === 'loose' ? t('groups.loose') : item.group.kind === 'pinned' ? t('rail.pin.group') : item.group.name }}</span>
             </button>
           </template>
           <template v-else-if="item.type === 'row'">

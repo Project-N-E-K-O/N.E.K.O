@@ -1,6 +1,6 @@
 <template>
   <!-- Beside the line and not in it: a button cannot be in another. -->
-  <button type="button" class="pin nk-winbtn" :class="{ 'is-on': on }" :aria-label="t(on ? 'pin.off' : 'pin.on')" :title="t(on ? 'pin.off' : 'pin.on')" :aria-pressed="on" :data-pin="row.id" @click="flip">
+  <button type="button" class="pin nk-winbtn" :class="{ 'is-on': on }" :aria-label="t(on ? 'rail.pin.off' : 'rail.pin.on')" :title="t(on ? 'rail.pin.off' : 'rail.pin.on')" :aria-pressed="on" :data-pin="row.id" @click="flip">
     <NekoIcon :icon="iconPin" :size="15" />
   </button>
 </template>

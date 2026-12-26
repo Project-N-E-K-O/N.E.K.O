@@ -2,9 +2,9 @@
   <!-- One line, as the one about the allowance: asked once, where something was just handed over. -->
   <div class="ask nk-surface-enter" role="status" data-testid="notice-ask">
     <NekoIcon :icon="iconBell" :size="15" class="ask__sign" />
-    <span class="ask__said">{{ t('notice.ask') }}</span>
-    <button type="button" class="ask__do" data-testid="notice-yes" @click="turn(true)">{{ t('notice.yes') }}</button>
-    <button type="button" class="nk-winbtn ask__x" :aria-label="t('notice.no')" :title="t('notice.no')" data-testid="notice-no" @click="putAway"><NekoIcon :icon="iconX" :size="13" /></button>
+    <span class="ask__said">{{ t('rail.notice.ask') }}</span>
+    <button type="button" class="ask__do" data-testid="notice-yes" @click="turn(true)">{{ t('rail.notice.yes') }}</button>
+    <button type="button" class="nk-winbtn ask__x" :aria-label="t('rail.notice.no')" :title="t('rail.notice.no')" data-testid="notice-no" @click="putAway"><NekoIcon :icon="iconX" :size="13" /></button>
   </div>
 </template>
 

@@ -63,7 +63,7 @@ export function useNotice(rows: () => Iterable<SessionRow>, ready: () => boolean
 
   function tell(row: SessionRow, how: How) {
     // (By what it is of: of two windows that both tell, one is shown.)
-    const shown = new Notification(t(`notice.over.${how}`, { name: row.name }), {
+    const shown = new Notification(t(`rail.notice.over.${how}`, { name: row.name }), {
       body: row.commission?.title ?? '', tag: `neko-agency:${row.commission?.id}`, icon: new URL(spriteOf(row.avatar, row.preset, how === 'done' ? 'success' : 'unlanded'), window.location.href).href,
     })
     shown.onclick = () => {

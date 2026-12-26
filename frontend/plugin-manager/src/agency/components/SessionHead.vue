@@ -51,13 +51,13 @@ const since = computed(() => {
 /** One that goes on in another program has none of the host's tools, and so nobody to ask in. */
 const { allowed, on: told } = useNoticeChoice()
 const menu = computed(() => [
-  ...(props.row && (!props.row.archived || props.row.pinned_at) ? [{ id: 'pin', label: t(props.row.pinned_at ? 'pin.off' : 'pin.on'), icon: iconPin }] : []),
+  ...(props.row && (!props.row.archived || props.row.pinned_at) ? [{ id: 'pin', label: t(props.row.pinned_at ? 'rail.pin.off' : 'rail.pin.on'), icon: iconPin }] : []),
   ...(props.row?.outside ? [] : [{ id: 'partners', label: t('kinds.partners.entry'), icon: iconUsers }]),
   { id: 'console', label: t('shell.inConsole'), icon: iconPanel },
   // Of all of them, not of this one alone.
   ...(allowed.value === 'unsupported' ? [] : [{
-    id: 'notice', label: t('notice.entry'), icon: iconBell, divided: true,
-    ...(allowed.value === 'denied' ? { disabled: true, note: t('notice.blocked') } : { checked: told.value }),
+    id: 'notice', label: t('rail.notice.entry'), icon: iconBell, divided: true,
+    ...(allowed.value === 'denied' ? { disabled: true, note: t('rail.notice.blocked') } : { checked: told.value }),
   }]),
 ])
 </script>

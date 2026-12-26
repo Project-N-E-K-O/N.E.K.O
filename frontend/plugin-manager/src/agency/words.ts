@@ -39,10 +39,10 @@ import outsideZhCN from '@/i18n/agency-outside/zh-CN'
 import outsideZhTW from '@/i18n/agency-outside/zh-TW'
 
 export const AGENCY_WORDS = {
-  'zh-CN': { ...zhCN, ...findZhCN, kinds: kindsZhCN, outside: outsideZhCN }, 'zh-TW': { ...zhTW, ...findZhTW, kinds: kindsZhTW, outside: outsideZhTW },
-  'en-US': { ...enUS, ...findEnUS, kinds: kindsEnUS, outside: outsideEnUS }, ja: { ...ja, ...findJa, kinds: kindsJa, outside: outsideJa },
-  ko: { ...ko, ...findKo, kinds: kindsKo, outside: outsideKo }, ru: { ...ru, ...findRu, kinds: kindsRu, outside: outsideRu },
-  es: { ...es, ...findEs, kinds: kindsEs, outside: outsideEs }, pt: { ...pt, ...findPt, kinds: kindsPt, outside: outsidePt },
+  'zh-CN': { ...zhCN, rail: findZhCN, kinds: kindsZhCN, outside: outsideZhCN }, 'zh-TW': { ...zhTW, rail: findZhTW, kinds: kindsZhTW, outside: outsideZhTW },
+  'en-US': { ...enUS, rail: findEnUS, kinds: kindsEnUS, outside: outsideEnUS }, ja: { ...ja, rail: findJa, kinds: kindsJa, outside: outsideJa },
+  ko: { ...ko, rail: findKo, kinds: kindsKo, outside: outsideKo }, ru: { ...ru, rail: findRu, kinds: kindsRu, outside: outsideRu },
+  es: { ...es, rail: findEs, kinds: kindsEs, outside: outsideEs }, pt: { ...pt, rail: findPt, kinds: kindsPt, outside: outsidePt },
 } as const
 
 export interface Words {

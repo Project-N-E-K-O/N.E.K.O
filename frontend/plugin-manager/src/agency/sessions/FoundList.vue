@@ -1,6 +1,6 @@
 <template>
-  <section class="found" :aria-label="t('find.said')" :aria-busy="state === 'asking' || state === 'reading'" data-testid="found">
-    <h2 class="found__head">{{ t('find.said') }}</h2>
+  <section class="found" :aria-label="t('rail.find.said')" :aria-busy="state === 'asking' || state === 'reading'" data-testid="found">
+    <h2 class="found__head">{{ t('rail.find.said') }}</h2>
     <ul class="found__list">
       <li v-for="{ row, each } in shown" :key="each.session" class="found__one" :data-found="each.session">
         <button type="button" class="found__who" data-line @click="emit('open', each.session)">
@@ -9,14 +9,14 @@
           <span class="found__time">{{ each.places[0]?.at ? agoWords(each.places[0].at, now, words) : '' }}</span>
         </button>
         <button v-for="place in each.places" :key="place.entry" type="button" class="found__place" data-line :data-place="place.entry" @click="emit('open', each.session, place)">
-          <span v-if="place.from" class="found__from">{{ t(`find.from.${place.from}`) }}</span><template v-for="(piece, at) in place.pieces" :key="at"><mark v-if="piece.found">{{ piece.text }}</mark><template v-else>{{ piece.text }}</template></template>
+          <span v-if="place.from" class="found__from">{{ t(`rail.find.from.${place.from}`) }}</span><template v-for="(piece, at) in place.pieces" :key="at"><mark v-if="piece.found">{{ piece.text }}</mark><template v-else>{{ piece.text }}</template></template>
         </button>
-        <button v-if="each.total > each.places.length" type="button" class="found__more" @click="emit('all', each.session)">{{ n('find.morePlaces', each.total - each.places.length) }}</button>
+        <button v-if="each.total > each.places.length" type="button" class="found__more" @click="emit('all', each.session)">{{ n('rail.find.morePlaces', each.total - each.places.length) }}</button>
       </li>
     </ul>
-    <button v-if="next" type="button" class="found__more found__more--sessions" data-testid="found-more" @click="emit('more')">{{ t('find.older') }}</button>
+    <button v-if="next" type="button" class="found__more found__more--sessions" data-testid="found-more" @click="emit('more')">{{ t('rail.find.older') }}</button>
     <p v-if="failure" class="found__note" role="status">{{ describe(failure) }}</p>
-    <p v-else-if="state === 'reading' || (state === 'asking' && !found.length)" class="found__note" role="status"><i class="nk-star" />{{ t('find.reading') }}</p>
+    <p v-else-if="state === 'reading' || (state === 'asking' && !found.length)" class="found__note" role="status"><i class="nk-star" />{{ t('rail.find.reading') }}</p>
   </section>
 </template>
 
