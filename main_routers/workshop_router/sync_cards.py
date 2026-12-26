@@ -266,6 +266,7 @@ async def sync_workshop_character_cards(
     restored_deleted_names: list[str] = []
     memory_conflicts: set[str] = set()
     pending_duplicates: set[str] = set()
+    ambiguous_visit_names: set[str] = set()
     tombstone_cleanup_deferred = False
     publish_cancelled = False
     pending_publications: dict[str, _WorkshopPublication] = {}
@@ -621,15 +622,31 @@ async def sync_workshop_character_cards(
                                         )
                                 skipped_count += 1
                                 continue
+                            if chara_name in ambiguous_visit_names:
+                                skipped_count += 1
+                                continue
                             from main_routers.visit_router import character_hooks as visit_hooks
 
-                            if await visit_hooks.name_blocked(config_mgr, chara_name):
-                                # A deleted same-named character is still retiring visit data: skip creation this round and retry next synchronization
-                                logger.info(
-                                    "sync_workshop_character_cards: 同名旧角色的串门数据仍在清理，暂不添加 '%s' (物品 %s)",
-                                    chara_name,
-                                    item_id,
-                                )
+                            visit_block = await visit_hooks.name_block_reason(config_mgr, chara_name)
+                            if visit_block is not None:
+                                reason, ambiguous_names = visit_block
+                                if reason == visit_hooks.NAME_AMBIGUOUS:
+                                    # Permanent ambiguity needs the user to delete one of the two characters; log once per name per run
+                                    if chara_name not in ambiguous_visit_names:
+                                        ambiguous_visit_names.add(chara_name)
+                                        logger.warning(
+                                            "sync_workshop_character_cards: 同名角色间有无法自动整理的改名（涉及 %s），需先删除其中一个角色才能添加 '%s'，暂跳过 (物品 %s)",
+                                            ", ".join(sorted(ambiguous_names)),
+                                            chara_name,
+                                            item_id,
+                                        )
+                                else:
+                                    # A deleted same-named character is still retiring visit data: skip creation this round and retry next synchronization
+                                    logger.info(
+                                        "sync_workshop_character_cards: 同名旧角色的串门数据仍在清理，暂不添加 '%s' (物品 %s)",
+                                        chara_name,
+                                        item_id,
+                                    )
                                 skipped_count += 1
                                 continue
                             

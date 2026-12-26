@@ -336,6 +336,28 @@ async def test_a_snapshot_rename_queues_behind_an_earlier_pending_rename(tmp_pat
     assert await lc.name_marker_state(config_dir, "C") == lc.NAME_RENAMING
 
 
+async def test_a_snapshot_rename_queues_behind_a_parked_marker_in_an_empty_slot(tmp_path):
+    from main_logic.visit.subjects import add_roster_marker_item
+    from tests.unit.visit_memory_test_helpers import PEER_X
+
+    config_dir = tmp_path
+    uid_x, uid_y = "a" * 32, "b" * 32
+    roster = await seed_roster(config_dir, own_char="B")
+    parked = {"old": "B", "new": "C", "uid": uid_y}
+    await add_roster_marker_item(config_dir, "pending_rename_queue", parked)
+    record = removed_characters_recorder(SimpleNamespace(config_dir=str(config_dir)))
+    record([], frozenset(), [{"old": "B", "new": "D", "uid": uid_x}])
+    peers = json.loads((config_dir / "visit_peers.json").read_text(encoding="utf-8"))
+    # The parked marker stays first even though the slot is empty; writing into the slot would let X's rename run first and take Y's entries
+    # (mutation: inserting into the empty slot must fail)
+    assert peers["pending_rename"] == parked
+    assert peers["pending_rename_queue"] == [{"old": "B", "new": "D", "uid": uid_x, "source": "cloudsave"}]
+    unsettled = await lc.reconcile_renames(config_dir, {"C", "D"}, {"C": uid_y, "D": uid_x})
+    assert unsettled == frozenset()
+    assert await roster.get_char_entry(PEER_X, "C") is not None
+    assert await roster.get_char_entry(PEER_X, "D") is None
+
+
 async def test_a_snapshot_renaming_two_characters_migrates_both(tmp_path):
     from tests.unit.visit_memory_test_helpers import PEER_X, PEER_Y, TAG_Y
 

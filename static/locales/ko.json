@@ -4308,7 +4308,9 @@
         "saveMasterSuccess": "내 프로필이 저장되었습니다",
         "editCardFace": "카드 이미지 편집",
         "cardFaceModelSettings": "카드 모델 설정",
-        "cardMakerPopupBlocked": "카드 제작 페이지를 자동으로 열 수 없습니다. 브라우저의 팝업을 허용한 뒤 다시 시도하거나, 카드 영역을 클릭해 직접 열어 주세요."
+        "cardMakerPopupBlocked": "카드 제작 페이지를 자동으로 열 수 없습니다. 브라우저의 팝업을 허용한 뒤 다시 시도하거나, 카드 영역을 클릭해 직접 열어 주세요.",
+        "visitDataBusy": "이 이름의 방문 데이터를 정리하는 중입니다(같은 이름의 캐릭터가 방금 삭제되었거나 이름이 변경되었습니다). 잠시 후 다시 시도해 주세요.",
+        "visitDataAmbiguous": "'{{first}}'와(과) '{{second}}' 사이에 완료되지 않은 이름 변경이 있어 방문 데이터를 자동으로 분리할 수 없습니다. 두 캐릭터 중 하나를 삭제한 뒤 다시 시도해 주세요."
     },
     "app": {
         "socialOpenFailed": "소셜 창을 열지 못했습니다: {{error}}",

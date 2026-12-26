@@ -641,6 +641,11 @@ def _promote_marker_sync(path: Path, slot_key: str, queue_key: str) -> Any:
         return copy.deepcopy(item)
 
 
+def promote_roster_marker_sync(config_dir: str | Path, slot_key: str, queue_key: str) -> Any:
+    """Blocking :func:`promote_roster_marker`, for callers already off the event loop (a startup import thread)."""
+    return _promote_marker_sync(Path(config_dir) / VISIT_PEERS_FILENAME, slot_key, queue_key)
+
+
 async def promote_roster_marker(config_dir: str | Path, slot_key: str, queue_key: str) -> Any:
     """Move the first item of the list ``queue_key`` into the empty slot ``slot_key``; return it.
 
@@ -649,8 +654,7 @@ async def promote_roster_marker(config_dir: str | Path, slot_key: str, queue_key
     queue that is not a list, or an unreadable roster, raises
     :class:`RosterCorruptError`.
     """
-    path = Path(config_dir) / VISIT_PEERS_FILENAME
-    return await asyncio.to_thread(_promote_marker_sync, path, slot_key, queue_key)
+    return await asyncio.to_thread(promote_roster_marker_sync, config_dir, slot_key, queue_key)
 
 
 def _rotate_marker_sync(path: Path, slot_key: str, queue_key: str, expected: Any) -> Any:
@@ -675,6 +679,38 @@ async def rotate_roster_marker(config_dir: str | Path, slot_key: str, queue_key:
     """
     path = Path(config_dir) / VISIT_PEERS_FILENAME
     return await asyncio.to_thread(_rotate_marker_sync, path, slot_key, queue_key, expected)
+
+
+def _park_marker_sync(path: Path, slot_key: str, queue_key: str, expected: Any) -> bool:
+    with path_lock(path):
+        data = _read_top_level_sync_unlocked(path)
+        if expected is None or data.get(slot_key) != expected:
+            return False
+        queue = data.get(queue_key)
+        if queue is None:
+            queue = []
+        elif not isinstance(queue, list):
+            raise RosterCorruptError(f"{path.name}: {queue_key!r} is not a list")
+        del data[slot_key]
+        # Keep the parked marker ahead of any queued renames that depend on its names: appending to the tail
+        # would let a dependent marker reconcile first and mix both characters' visit entries
+        data[queue_key] = [copy.deepcopy(expected), *queue]
+        atomic_write_json(path, data)
+        return True
+
+
+async def park_roster_marker(config_dir: str | Path, slot_key: str, queue_key: str, expected: Any) -> bool:
+    """Move the slot ``slot_key`` (while it equals ``expected``) to the front of ``queue_key``; True if moved.
+
+    Keeping it ahead of the existing queue preserves the original order of
+    dependent renames. Unlike :func:`rotate_roster_marker`, this leaves the
+    slot empty even when the queue is empty, so an unresolved marker can step
+    aside for an unrelated transaction. One write; an unreadable roster
+    raises :class:`RosterCorruptError`.
+    """
+    return await asyncio.to_thread(
+        _park_marker_sync, Path(config_dir) / VISIT_PEERS_FILENAME, slot_key, queue_key, expected,
+    )
 
 
 def _prune_marker_items_sync(path: Path, key: str, keep: Callable[[Any], bool]) -> list[Any]:

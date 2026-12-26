@@ -4308,7 +4308,9 @@
         "saveMasterSuccess": "My profile saved successfully",
         "editCardFace": "Edit Card Face",
         "cardFaceModelSettings": "Card Model Settings",
-        "cardMakerPopupBlocked": "The card maker page could not open automatically. Please allow popups and retry, or click the card area to open it manually."
+        "cardMakerPopupBlocked": "The card maker page could not open automatically. Please allow popups and retry, or click the card area to open it manually.",
+        "visitDataBusy": "Visit data under this name is still being sorted out (a character with this name was just deleted or renamed). Please try again later.",
+        "visitDataAmbiguous": "An unfinished rename between \"{{first}}\" and \"{{second}}\" left their visit data impossible to separate automatically. Delete one of the two characters, then try again."
     },
     "app": {
         "socialOpenFailed": "Failed to open social window: {{error}}",

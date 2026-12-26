@@ -4308,7 +4308,9 @@
         "saveMasterSuccess": "我的档案保存成功",
         "editCardFace": "编辑卡面",
         "cardFaceModelSettings": "卡面模型设置",
-        "cardMakerPopupBlocked": "卡面制作页面未能自动打开，请允许浏览器弹窗后重试，或点击卡面区域手动打开。"
+        "cardMakerPopupBlocked": "卡面制作页面未能自动打开，请允许浏览器弹窗后重试，或点击卡面区域手动打开。",
+        "visitDataBusy": "这个名字的串门数据还在整理（同名角色刚被删除或改名），请稍后再试。",
+        "visitDataAmbiguous": "「{{first}}」和「{{second}}」之间未完成的改名使它们的串门数据无法自动区分。请先删除这两个角色中的一个，然后再试。"
     },
     "app": {
         "socialOpenFailed": "社交窗口打开失败：{{error}}",

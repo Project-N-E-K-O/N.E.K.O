@@ -4308,7 +4308,9 @@
         "saveMasterSuccess": "Mi perfil se guardó correctamente",
         "editCardFace": "Editar portada",
         "cardFaceModelSettings": "Ajustes del modelo",
-        "cardMakerPopupBlocked": "La página del creador de tarjetas no se pudo abrir automáticamente. Permite las ventanas emergentes y vuelve a intentarlo, o haz clic en el área de la tarjeta para abrirla manualmente."
+        "cardMakerPopupBlocked": "La página del creador de tarjetas no se pudo abrir automáticamente. Permite las ventanas emergentes y vuelve a intentarlo, o haz clic en el área de la tarjeta para abrirla manualmente.",
+        "visitDataBusy": "Los datos de visitas con este nombre aún se están organizando (un personaje con este nombre se eliminó o se renombró hace poco). Inténtalo de nuevo más tarde.",
+        "visitDataAmbiguous": "Un cambio de nombre sin terminar entre «{{first}}» y «{{second}}» impide separar automáticamente sus datos de visitas. Elimina uno de los dos personajes y vuelve a intentarlo."
     },
     "app": {
         "socialOpenFailed": "No se pudo abrir la ventana social: {{error}}",
