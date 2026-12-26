@@ -403,7 +403,7 @@ async def test_one_that_is_to_go_on_elsewhere_and_cannot_be_queued_for_a_while(w
 
     world.monkeypatch.setattr(ledger, "transition", moving)
     world.script("goes_away")
-    commission_id, (_session, _writable) = await asyncio.gather(world.dispatch(), held_end(world, "failed"))
+    commission_id = (await asyncio.gather(world.dispatch(), held_end(world, "failed")))[0]
     world.script()
     assert await world.host.tell(commission_id, A)
     await wait_until(lambda: tried, timeout=30, what="its being queued again")

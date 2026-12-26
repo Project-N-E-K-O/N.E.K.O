@@ -68,6 +68,7 @@ from .types import (
     _LOOKS,
     _COUNTED,
     _SINCE,
+    _DUE,
     _NEXT,
     _UNWRITABLE,
     _UNWRITTEN_MAX,
@@ -232,8 +233,8 @@ class RuntimeEventsMixin:
             self._let_go(session, oldest)
 
     def _nobody_writes_what_waits(self, session: _Session) -> None:
-        """Let go of the rows of a session that is gone, but where the end of its run is still to be put on record, and they ahead of that (``_stands_later``)."""
-        if session.held_end is None:
+        """Let go of the rows of a session that is gone, but where somebody comes by for the end of its run, and writes them ahead of that (``_stands_later``)."""
+        if session.held_end is None or _DUE not in session.held_end:
             rows, session.unwritten = session.unwritten, []
             for row in rows:
                 if row.lost is not None:
@@ -1705,7 +1706,7 @@ class RuntimeEventsMixin:
         if self._closed or event.get("reason") == "closed":
             # (A session that is gone holds nothing.)
             return
-        session.held_end = event
+        session.held_end, event[_DUE] = event, True
         if session.sent == sent:
             # No run is under way: what it is given now begins one.
             session.idle = True
@@ -1720,23 +1721,26 @@ class RuntimeEventsMixin:
         from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
 
         commission_id = session.commission_id
-        live = self._sessions.get(commission_id)
-        if self._closed or session.held_end is not event or live is not None and live is not session:
-            # Another run ended since, or it goes on in another session.
-            return
-        if live is None and (commission_id in self._queue or commission_id in self._requeueing or commission_id in self._taking_up):
-            return
-        # (None is, in one whose process is gone, whatever it was sent.)
-        busy = event.get("error") != PROCESS_EXITED_ERROR and (session.sent != sent or live is not None and not live.idle)
-        if busy or live is not None and live.closing:
-            # A run is under way, whose end decides. What began it may be refused yet, though, and this one stands then;
-            # and a session on its way out may be gone with nobody else to come by.
-            self._stands_later(session, event, sent)
-            return
-        session.held_end = None
-        await self._on_ended(session, event)
-        if self._sessions.get(commission_id) is not session:
-            self._nobody_writes_what_waits(session)
+        event.pop(_DUE, None)
+        try:
+            live = self._sessions.get(commission_id)
+            if self._closed or session.held_end is not event or live is not None and live is not session:
+                # Another run ended since, or it goes on in another session.
+                return
+            if live is None and (commission_id in self._queue or commission_id in self._requeueing or commission_id in self._taking_up):
+                return
+            # (None is, in one whose process is gone, whatever it was sent.)
+            busy = event.get("error") != PROCESS_EXITED_ERROR and (session.sent != sent or live is not None and not live.idle)
+            if busy or live is not None and live.closing:
+                # A run is under way, whose end decides. What began it may be refused yet, though, and this one stands then;
+                # and a session on its way out may be gone with nobody else to come by.
+                self._stands_later(session, event, sent)
+                return
+            session.held_end = None
+            await self._on_ended(session, event)
+        finally:
+            if self._sessions.get(commission_id) is not session:
+                self._nobody_writes_what_waits(session)
 
     async def _given_up_on(self, session: _Session, event: dict[str, Any]) -> bool:
         """Put a commission down as failed whose run's end was looked at often enough: what came of it cannot be put on record as it is.

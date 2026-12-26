@@ -173,6 +173,7 @@ from .types import (  # noqa: F401
     _LOOKS,
     _COUNTED,
     _SINCE,
+    _DUE,
     _END_LOOKS,
     _UNWRITABLE,
     _UNWRITTEN_MAX,

@@ -202,17 +202,35 @@ async def test_the_last_words_of_a_session_that_is_closed_are_tried_again(course
     assert [entry[:3] for entry in await course.page() if entry[0] in ("turn", "reply")] == [("turn", 1, "closed"), ("reply", 1, "one ")]
 
 
-async def test_what_was_to_be_kept_whole_takes_no_room_once_nobody_writes_the_rows_it_is_of(course: Course) -> None:
-    """The session is closed, and the ledger takes nothing for as long as that is tried."""
+@pytest.mark.parametrize("held", ["nothing", "for-another-run", "to-be-looked-at", "and-taken-over"])
+async def test_what_was_to_be_kept_whole_takes_no_room_once_nobody_writes_the_rows_it_is_of(course: Course, held: str) -> None:
+    """The ledger takes nothing until the session is closed. Rows are kept past that only where the end of its run is, and somebody comes by for it."""
     await course.begin()
+    if held == "for-another-run":
+        # The run ended having taken fewer texts than it was sent, and the next never came.
+        was_sent(course.session, 2)
+    await course.ledger.transition(course.child, "done", reason="it is done")
     await course.says(say("one"))
     course.failing = range(len(course.wrote) + 1, 1000)
     start, *_rest = tool("a")
     await course.says({**start, "args": {"pattern": "x" * LONG}})
-    texts = course.manager.journal_texts
+    texts, manager = course.manager.journal_texts, course.manager
     assert sum(texts._unwritten.values()) > LONG
+    if held != "nothing":
+        await course.says(ended("completed"))
+        assert course.session.held_end is not None
     await course.says(ended("closed"))
-    assert course.cid not in course.manager._sessions and not texts._unwritten and course.session.unwritten == []
+    waits = held in ("to-be-looked-at", "and-taken-over")
+    assert course.cid not in manager._sessions and bool(texts._unwritten) is bool(course.session.unwritten) is waits
+    if held == "and-taken-over":
+        manager._requeueing.add(course.cid)
+    if waits:
+        course.failing = () if held == "to-be-looked-at" else course.failing
+        await manager._stands_by_now(course.session, course.session.held_end, course.session.sent)
+        assert not texts._unwritten and course.session.unwritten == []
+        manager._requeueing.discard(course.cid)
+        written = "tool" in [entry[0] for entry in await course.page(all_there=False)]
+        assert written is (held == "to-be-looked-at")
 
 
 async def test_where_too_much_waits_the_page_says_that_something_is_missing(course: Course, monkeypatch: Any) -> None:

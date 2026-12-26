@@ -98,6 +98,8 @@ _END_LOOKS = 6
 _COUNTED = "nekopower/counted"
 # In the same: what tells whether something was said to the session since it was first looked at (``_said_since``).
 _SINCE = "nekopower/since"
+# In the same, for as long as somebody comes by to look at it again (``_stands_later``).
+_DUE = "nekopower/due"
 # What the ledger says of a row it can never take, for what is in it (text that is no text, say): trying again
 # would not help. Anything else it says of itself, and of this moment.
 _UNWRITABLE = (ValueError, TypeError, OverflowError, sqlite3.DataError, sqlite3.InterfaceError)
