@@ -266,6 +266,8 @@ describe('what a familiar changed in a worktree of its own', () => {
   it.each([
     ['the project is all of the repository', { path: 'D:\\wt\\t1', workdir: 'D:\\wt\\t1', project_dir: 'D:\\repo' }, 'D:\\repo'],
     ['the project is a directory within it', { path: 'D:\\wt\\t1', workdir: 'D:\\wt\\t1\\apps\\web', project_dir: 'D:\\repo\\Apps\\web' }, 'D:\\repo'],
+    ['the repository is all of a drive', { path: 'C:\\wt\\t1', workdir: 'C:\\wt\\t1\\apps\\web', project_dir: 'D:\\apps\\web' }, 'D:\\'],
+    ['the repository is everything there is', { path: '/wt/t1', workdir: '/wt/t1/apps/web', project_dir: '/apps/web' }, '/'],
     ['nobody can say where that begins', { path: '/wt/t1', workdir: '/wt/t1/apps/web', project_dir: '/linked' }, '/linked'],
   ])('says where merging it instead writes, where %s', async (_, where, written) => {
     await mount(TreeActions, { tree: tree({ state: 'held', reason: 'pr_approval', conflicts: [], pr_asked: true, ...where }) })

@@ -273,7 +273,10 @@ const writtenTo = computed(() => {
   const { path, workdir, project_dir: project } = props.tree
   const plain = (text: string) => text.replace(/\\/g, '/').toLowerCase()
   const inside = workdir.slice(path.length)
-  return inside && plain(workdir).startsWith(`${plain(path)}/`) && plain(project).endsWith(plain(inside)) ? project.slice(0, -inside.length) : project
+  if (!inside || !plain(workdir).startsWith(`${plain(path)}/`) || !plain(project).endsWith(plain(inside))) return project
+  const whole = project.slice(0, -inside.length)
+  // The root of a drive, or of everything, is none without its separator.
+  return /^([a-z]:)?$/i.test(whole) ? whole + project.charAt(whole.length) : whole
 })
 const land = () => act('land', async tree => landed(await landWorktree(tree.id), tree.state))
 async function landInstead() {
