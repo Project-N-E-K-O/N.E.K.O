@@ -45,16 +45,16 @@ export function useFound(typed: () => string) {
     try {
       let answer = await findSaid(words.value)
       let { found: now, whole } = answer
-      // As far down as those that are shown go, and as many places of each: what was found since may stand anywhere among them.
-      // (One that is not found any more is nowhere, and is shown no longer.) The user may read on in either meanwhile: both are
-      // looked at again after every answer, and nothing is waited for between that and where it takes the place of what is shown.
+      // As many as are shown, and as many places of each, from the first on: what was found since may stand anywhere among them,
+      // and what is not found any more is shown no longer. What is pushed out at the end by that is read on to. The user may read
+      // on in either meanwhile: both are looked at again after every answer, and nothing is waited for between that and where it
+      // takes the place of what is shown.
       const shown = () => (state.value === 'asking' ? [] : found.value)
-      const missing = () => shown().some((each) => !now.some((other) => other.session === each.session))
       const short = () => now.find((each) => each.places.length < Math.min(shown().find((other) => other.session === each.session)?.places.length ?? 0, each.total))
       for (;;) {
         if (mine !== turn) return
         const one = short()
-        if (answer.next !== null && missing()) {
+        if (answer.next !== null && now.length < shown().length) {
           answer = await findSaid(words.value, { offset: answer.next })
           now = joined(now, answer.found)
           whole &&= answer.whole
