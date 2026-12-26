@@ -223,7 +223,7 @@ export interface CompactedEntry extends EntryBase {
 }
 export interface NoticeEntry extends EntryBase {
   type: 'notice'
-  /** `woken`, `usage_limit`, `model_fallback`, `runtime_fallback`, `runtime_changed`, `retry`, ...; its words are the page's. */
+  /** `woken`, `usage_limit`, `model_fallback`, `runtime_fallback`, `runtime_changed`, `retry`, `not_on_record`, ...; its words are the page's. */
   code: string
   level: 'info' | 'warn' | 'error'
   /** What goes into the words: `attempt`, `model`, `runtime`, ... */

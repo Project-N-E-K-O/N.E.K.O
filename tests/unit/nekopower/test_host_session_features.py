@@ -3267,9 +3267,9 @@ async def test_what_a_request_used_is_counted_though_it_could_not_be_noted_among
         await _let_go(host)
     finally:
         host.ledger.append_event = append
-    # The note of it among the commission's events was not taken; what it used is on the account
-    # all the same, once, which is what the limit goes by.
-    assert refused == [first.id] and await _events(host, first.id, "usage") == []
+    # The note of it among the commission's events was not taken, and went with the next that was; what it
+    # used is on the account once, which is what the limit goes by.
+    assert refused == [first.id] and len(await _events(host, first.id, "usage")) == 1
     after, session = await host.ledger.get(first.id), await host.ledger.get_session(first.id)
     assert (after.requests, after.tokens) == (1, 930) and (session.requests, session.tokens) == (1, 930)
     assert manager._usage_owed == {}

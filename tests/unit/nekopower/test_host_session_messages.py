@@ -4662,10 +4662,11 @@ async def test_a_refusal_that_cannot_be_put_on_record_is_acted_on_all_the_same(h
     # Not on record, and acted on: the text is not counted, and what it brought waits again.
     assert session.sent == sent and wakes_on_the_way(session) == {}
     assert await _pending_ids(host, building.session_id) == [wake.id]
-    # Any other event that cannot be written is the event pump's to report, as before.
-    with pytest.raises(OSError):
-        await host.task_agents._handle({"type": "usage", "session_id": session.session_id})
+    # So is any other event, whose row goes with the next that can be written.
+    await host.task_agents._handle({"type": "usage", "session_id": session.session_id})
     monkeypatch.setattr(host.ledger, "append_event", append_event)
+    await host.task_agents._flush(session)
+    assert [event.type for event in await host.ledger.events(building.id) if event.type in ("error", "usage")][-2:] == ["error", "usage"]
     session.refused_until = 0.0
     release.set()
     await wait_status(host, building.id, "done")

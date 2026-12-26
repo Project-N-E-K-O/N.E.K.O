@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from nekopower.host import call_audit
+from nekopower.host.journal.entries import NOT_ON_RECORD
 from nekopower.host.ledger import ACTIVE_STATUSES, HOST_SHUT_DOWN_REASON, Commission, Ledger
 from nekopower.host.paths import ACP_SESSION_NAME, DSH_SESSION_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS
@@ -100,6 +101,10 @@ _SINCE = "nekopower/since"
 # What the ledger says of a row it can never take, for what is in it (text that is no text, say): trying again
 # would not help. Anything else it says of itself, and of this moment.
 _UNWRITABLE = (ValueError, TypeError, OverflowError, sqlite3.DataError, sqlite3.InterfaceError)
+# How many rows of a session's journal wait to be written at the most (``_Session.unwritten``). Beyond that the oldest are let
+# go of, but for those that say where a turn begins and ends; what stands in their place says that something is missing.
+_UNWRITTEN_MAX = 400
+_TURN_ROWS = frozenset({"turn_start", "ended"})
 _CAUGHT_UP_SECONDS = 10.0
 _SHUT_DOWN_REASON = HOST_SHUT_DOWN_REASON
 # She reads them when she asks how the commission went: they name no period,
@@ -355,6 +360,22 @@ class _LeaderAsk(Exception):
 
 
 @dataclass(slots=True)
+class _Unwritten:
+    """A row of a session's journal that is not on record yet (``_Session.unwritten``)."""
+
+    kind: str
+    payload: dict[str, Any]
+    # What is done once it is, with its sequence number; and where it is let go of instead.
+    then: Callable[[int], None] | None = None
+    lost: Callable[[], None] | None = None
+
+    @property
+    def is_gap(self) -> bool:
+        """Whether it stands for what was let go of."""
+        return self.kind == "notice" and self.payload.get("code") == NOT_ON_RECORD
+
+
+@dataclass(slots=True)
 class _Session:
     """A commission's place: the session it is worked on in, open in a runtime or on its way there."""
 
@@ -396,15 +417,16 @@ class _Session:
     text_size: int = 0
     updates: dict[str, list[str]] = field(default_factory=dict)
     update_names: dict[str, str] = field(default_factory=dict)
-    # Whether an earlier write of what waits there failed: it is tried once more, and then let go (``_flush``).
-    flush_failed: bool = False
+    # The rows of its journal that could not be written yet, in the order they are to have: written all at once with the next
+    # (``_write_left``), so that none comes before what it follows.
+    unwritten: list[_Unwritten] = field(default_factory=list)
     # What the journal of the session is told as the run goes (``nekopower.host.journal``):
     # the turn under way (the id of its entry, from its ``turn_start`` row), the reply being
     # said (the id of its entry, from its ``reply_start`` row, and how long it is so far), the
     # thought being had (the sequence number of its ``thinking`` row, and its words so far),
     # each call by the sequence number of its ``tool_start`` row, and how much output each sent
     # so far. Lengths in UTF-16 code units. Never anything a model is given.
-    # (The turn is "" where it is under way and its row could not be written yet: tried again with what comes next.)
+    # (The turn, or the reply, is "" where it is under way and its row waits in ``unwritten``.)
     turn_id: str | None = None
     reply_id: str | None = None
     reply_size: int = 0
@@ -478,7 +500,7 @@ class _Session:
     given: list[Given] = field(default_factory=list)
     held_end: dict[str, Any] | None = None
     # What it reported (not a step on the way) and was not acted on yet, and how many texts it had been sent by then:
-    # what the ledger took nothing of is acted on as its run ends (``_reported_after_all``).
+    # what the ledger took nothing of is acted on as its run ends (``_reported_after_all``), or kept for how it ends then.
     report_left: tuple[dict[str, Any], int] | None = None
     # Counts what was sent to it, refused or not: every text goes under a number of its own.
     serial: int = 0

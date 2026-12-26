@@ -170,6 +170,7 @@ const messages: AgencyMessages = {
     mode_changed: '前よりたずねる回数が減りました',
     runtime_error: '使い魔のプログラムが受け付けなかった操作があります',
     late_result_held: '遅れて届いた結果があります。次に話しかけたときに渡します',
+    not_on_record: 'ここの一部は記録できませんでした',
     other: '何かが起こりました',
   },
   ask: {

@@ -170,6 +170,7 @@ const messages: AgencyMessages = {
     mode_changed: '它現在問得比之前少了',
     runtime_error: '有一步它的程式沒有接受',
     late_result_held: '有一步的結果來晚了，下次跟它說話時一起給它',
+    not_on_record: '這裡有幾段沒記上',
     other: '發生了一件事',
   },
   ask: {

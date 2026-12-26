@@ -35,6 +35,7 @@ from collections.abc import (
 from pathlib import Path
 from typing import Any
 
+from nekopower.host.journal.entries import NOT_ON_RECORD
 from nekopower.host.ledger import (
     ACTIVE_STATUSES,
     ENDED_STATUSES,
@@ -69,6 +70,9 @@ from .types import (
     _SINCE,
     _NEXT,
     _UNWRITABLE,
+    _UNWRITTEN_MAX,
+    _TURN_ROWS,
+    _Unwritten,
 )
 from .untold import Given, given_as, refusal_of, taken_up_to, wakes_taken_back, what_became_of
 
@@ -76,103 +80,199 @@ from .untold import Given, given_as, refusal_of, taken_up_to, wakes_taken_back, 
 class RuntimeEventsMixin:
     # -- events -----------------------------------------------------------
 
-    async def _flush(self, session: _Session, *, ending: bool = True, keep: bool = False) -> None:
-        """Write buffered text and tool output as event rows.
+    async def _flush(self, session: _Session, *, ending: bool = True) -> bool:
+        """Write buffered text and tool output as event rows, after what waits already; returns whether nothing is left to write.
 
         ``ending``: what the session puts out next is no text, so the reply
         it was saying is over (``_Session.reply_id``).
-
-        Where the ledger cannot be written this moment, all of it stays in
-        the buffers and goes with the next write, as one with what came
-        since, and the reply is not over yet either. Once: where what comes
-        next has a row of its own (``ending``) and it fails again, it is let
-        go, so that it neither keeps that row off the record nor is shown
-        after it, or in the next turn. (Not with ``keep``: whoever calls tries
-        again.) So is, at once, what cannot be written for what it is
-        (``_UNWRITABLE``).
         """
+        await self._gather(session, ending=ending)
+        return await self._write_left(session)
+
+    async def _gather(self, session: _Session, *, ending: bool = True) -> None:
+        """Put buffered text and tool output among the rows that are to be written next (``ending``: as for ``_flush``)."""
         from config.nekopower_settings import TASK_AGENT_EVENT_TEXT_MAX_CHARS
         from nekopower.host.journal.text import units
 
-        rows: list[tuple[str, dict[str, Any]]] = []
+        rows: list[_Unwritten] = []
         said = "".join(session.text)
         for start in range(0, len(said), TASK_AGENT_EVENT_TEXT_MAX_CHARS):
-            rows.append(("text", {"text": said[start : start + TASK_AGENT_EVENT_TEXT_MAX_CHARS]}))
-        # (Of text alone the next try comes after as much again, and not with each piece of it.)
+            rows.append(_Unwritten("text", {"text": said[start : start + TASK_AGENT_EVENT_TEXT_MAX_CHARS]}))
+        session.text.clear()
         session.text_size = 0
-        sizes: dict[str, int] = {}
-        outputs: list[tuple[str, str, bool]] = []
-        for call_id, parts in session.updates.items():
+        updates, session.updates = session.updates, {}
+        for call_id, parts in updates.items():
             text = "".join(parts)
             # Of long output the end is what shows where the tool stands.
             shown = text[-TASK_AGENT_EVENT_TEXT_MAX_CHARS:]
             # Where what is kept stands in all the call put out so far (for the journal).
             before = session.output_sizes.get(call_id, 0)
             whole = units(text)
-            sizes[call_id] = before + whole
+            session.output_sizes[call_id] = before + whole
+            session.output_pending.pop(call_id, None)
             # Whether this piece goes into the whole as well: said in the row, which the journal
             # goes by (one piece left out, and the whole is not whole any more).
             kept = session.call_seqs.get(call_id) is not None and await self._may_keep(session, text)
+            payload = {
+                "tool_call_id": call_id,
+                "tool_name": session.update_names.pop(call_id, ""),
+                "text": shown,
+                "offset": before + whole - units(shown),
+                "kept": kept,
+                # How much came before it: a piece whose row could not be written is missed by this.
+                "_after": before,
+            }
             rows.append(
-                (
-                    "tool_update",
-                    {
-                        "tool_call_id": call_id,
-                        "tool_name": session.update_names.get(call_id, ""),
-                        "text": shown,
-                        "offset": before + whole - units(shown),
-                        "kept": kept,
-                        # How much came before it: a piece whose row could not be written is missed by this.
-                        "_after": before,
-                    },
-                )
+                self._with_whole(session, "tool_update", payload, [("output", text)], of=call_id, append=True, opens=before == 0)
+                if kept else _Unwritten("tool_update", payload)
             )
-            if kept:
-                # Whether it opens the whole: one that does not is added only where what came before it is.
-                outputs.append((call_id, text, before == 0))
+        if ending:
+            session.reply_id = None
+        for row in rows:
+            self._leave(session, row)
 
-        def taken() -> None:
-            session.flush_failed = False
-            session.text.clear()
-            session.updates.clear()
-            session.update_names.clear()
-            session.output_sizes.update(sizes)
-            for call_id in sizes:
-                session.output_pending.pop(call_id, None)
-            if ending:
-                session.reply_id = None
+    def _with_whole(self, session: _Session, kind: str, payload: dict[str, Any], wholes: list[tuple[str, str]], *, of: str, **how: Any) -> _Unwritten:
+        """Return a row the whole of which is kept beside it (``wholes``: field and text), by the call it is ``of``, once it is on record."""
 
-        if rows:
+        def then(seq: int) -> None:
+            at = seq if kind == "tool_start" else session.call_seqs.get(of)
+            directory = self._journal_dirs.get(session.session_id)
+            for field_name, text in wholes:
+                if at is None or not directory:
+                    self._forgo_wholes(session, [text])
+                else:
+                    self.journal_texts.put(directory, session.commission_id, at, field_name, text, **how)
+
+        return _Unwritten(kind, payload, then, lambda: self._forgo_wholes(session, [text for _name, text in wholes]))
+
+    # -- the rows of the journal, in their order ----------------------------
+    #
+    # Where a turn begins and ends, what the session said in it and what its tools did are one course of rows: one that is
+    # missing puts what comes after it in the wrong place. So what cannot be written waits (``_Session.unwritten``), whatever
+    # it is, and goes with the next row in one transaction. What the event means is acted on meanwhile all the same.
+
+    async def _write_row(self, session: _Session, row: _Unwritten) -> int | None:
+        """Write a row after all that waits; returns its sequence number, None where it waits now as well."""
+        if not await self._write_left(session):
+            self._leave(session, row)
+            return None
+        try:
+            seq = await self._ledger.append_event(session.commission_id, row.kind, row.payload)
+        except asyncio.CancelledError:
+            # (Cut off, it is written all the same: the ledger's thread goes on, ``Ledger.run``. What is kept whole is not.)
+            if row.lost is not None:
+                row.lost()
+            raise
+        except Exception as exc:  # noqa: BLE001 - it goes with the next
+            logger.warning("a row of the journal (%s) of commission %s could not be written yet", row.kind, session.commission_id, exc_info=True)
+            self._leave(session, row)
+            if isinstance(exc, _UNWRITABLE):
+                await self._write_left(session)
+            return None
+        if row.then is not None:
+            row.then(seq)
+        return seq
+
+    async def _write_left(self, session: _Session) -> bool:
+        """Write the rows that wait, all of them or none; returns whether none is left."""
+        rows = list(session.unwritten)
+        if not rows:
+            return True
+        try:
+            seqs = await self._ledger.append_events(session.commission_id, [(row.kind, row.payload) for row in rows])
+        except asyncio.CancelledError:
+            del session.unwritten[: len(rows)]
+            for row in rows:
+                if row.lost is not None:
+                    row.lost()
+            raise
+        except _UNWRITABLE:
+            return await self._write_one_by_one(session)
+        except Exception:  # noqa: BLE001 - they go with the next
+            logger.warning("%d rows of the journal of commission %s could not be written yet", len(rows), session.commission_id, exc_info=True)
+            return False
+        del session.unwritten[: len(rows)]
+        for row, seq in zip(rows, seqs):
+            if row.then is not None:
+                row.then(seq)
+        return True
+
+    async def _write_one_by_one(self, session: _Session) -> bool:
+        """``_write_left``, where one of them can never be written for what is in it: that one is let go of, and keeps nothing else off the record."""
+        while session.unwritten:
+            row = session.unwritten[0]
             try:
-                await self._ledger.append_events(session.commission_id, rows)
-            except (Exception, asyncio.CancelledError) as exc:
-                self._forgo_wholes(session, [text for _call_id, text, _opens in outputs])
-                if isinstance(exc, (asyncio.CancelledError, *_UNWRITABLE)):
-                    # (Cut off, it is written all the same: the ledger's thread goes on, ``Ledger.run``.)
-                    taken()
-                    raise
-                if keep or not ending or not session.flush_failed:
-                    session.flush_failed = True
-                    raise
-                logger.warning("what the session of commission %s put out could not be written", session.commission_id, exc_info=True)
-                taken()
+                (seq,) = await self._ledger.append_events(session.commission_id, [(row.kind, row.payload)])
+            except asyncio.CancelledError:
+                # (It is written all the same, as above.)
+                del session.unwritten[0]
+                if row.lost is not None:
+                    row.lost()
+                raise
+            except _UNWRITABLE:
+                logger.warning("a row of the journal (%s) of commission %s can never be written", row.kind, session.commission_id, exc_info=True)
+                self._let_go(session, 0)
+                continue
+            except Exception:  # noqa: BLE001 - they go with the next
+                logger.warning("the journal of commission %s could not be written yet", session.commission_id, exc_info=True)
+                return False
+            del session.unwritten[0]
+            if row.then is not None:
+                row.then(seq)
+        return True
+
+    def _leave(self, session: _Session, row: _Unwritten) -> None:
+        """Have a row wait to be written after those that do; where that are too many, the oldest are let go of (``_UNWRITTEN_MAX``)."""
+        rows = session.unwritten
+        rows.append(row)
+        while len(rows) > _UNWRITTEN_MAX:
+            oldest = next((at for at, each in enumerate(rows) if each.kind not in _TURN_ROWS and not each.is_gap), None)
+            if oldest is None:
+                break
+            self._let_go(session, oldest)
+
+    @staticmethod
+    def _let_go(session: _Session, at: int) -> None:
+        """Let go of a row that waits: where it was, the journal says that something is missing. Where a turn begins or ends is said all the same."""
+        rows, row = session.unwritten, session.unwritten[at]
+        if row.lost is not None:
+            row.lost()
+        if row.kind in _TURN_ROWS and row.payload:
+            # (Of an end, without the words it came with, which are what cannot be written.)
+            bare = {name: value for name, value in row.payload.items() if name == "reason"}
+            rows[at] = _Unwritten(row.kind, {} if bare == row.payload else bare, row.then)
+        elif row.is_gap or row.kind in _TURN_ROWS or any(rows[beside].is_gap for beside in (at - 1, at + 1) if 0 <= beside < len(rows)):
+            del rows[at]
+        else:
+            rows[at] = _Unwritten("notice", {"code": NOT_ON_RECORD, "level": "warn"})
+
+    async def _write_end_row(self, session: _Session, row: _Unwritten) -> None:
+        """Write that a run is over, after all it said: nothing more of it comes for that to go with, so it is tried a few times.
+
+        No longer than that: how the commission ended does not wait for its
+        journal. What is left then goes with the next turn, or with the end
+        of the session, and ahead of how the commission ended where that
+        cannot be written either (``_stands_later``).
+        """
+        from config.nekopower_settings import REST_LOOK_RETRY_DELAYS
+
+        if await self._write_row(session, row) is not None:
+            return
+        for delay in REST_LOOK_RETRY_DELAYS:
+            if not session.unwritten:
                 return
-        taken()
-        for call_id, text, opens in outputs:
-            directory = await self._journal_dir(session)
-            if directory is not None:
-                self.journal_texts.put(
-                    directory, session.commission_id, session.call_seqs[call_id], "output", text, append=True, opens=opens
-                )
+            await asyncio.sleep(delay)
+            await self._write_left(session)
 
     # -- the journal of the session (``nekopower.host.journal``) ------------
     #
     # Rows only the journal reads (``JOURNAL_ONLY_EVENT_TYPES``), and the whole of what a row keeps
-    # a piece of. None of it is ever given to a model, and none of it may hold up a runtime's events:
-    # a row that cannot be written leaves the journal without it.
+    # a piece of. None of it is ever given to a model, and none of it may hold up a runtime's events.
 
     async def _journal_row(self, session: _Session, kind: str, payload: dict[str, Any]) -> int | None:
-        """Write a row only the journal reads; its sequence number, None where it could not be written."""
+        """Write a row of a thought, which is of no use without its number; that, or None where the journal goes without it."""
+        if not await self._write_left(session):
+            return None
         try:
             return await self._ledger.append_event(session.commission_id, kind, payload)
         except asyncio.CancelledError:
@@ -181,35 +281,18 @@ class RuntimeEventsMixin:
             logger.warning("a row of the journal (%s) could not be written", kind, exc_info=True)
             return None
 
-    async def _flush_what_is_left(self, session: _Session, *, at_the_end: bool = False) -> None:
-        """Write what an earlier write left in the buffers, where that can be done now: before a row it is not to come after.
-
-        ``at_the_end`` of a run, of which nothing more comes for it to go
-        with: tried a few times, as all that is written then. No longer than
-        that: how the commission ended does not wait for its journal.
-        """
-        if not (session.text or session.updates):
-            return
-        try:
-            if at_the_end:
-                await self._looked(lambda: self._flush(session, keep=True), what="to put down what a run said last")
-            else:
-                await self._flush(session)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - it stays there, for the next write
-            logger.warning("what the session of commission %s put out cannot be written yet", session.commission_id, exc_info=True)
-
     async def _begin_turn(self, session: _Session) -> None:
         """Begin a turn of the journal, where none is under way."""
-        if session.turn_id is None:
-            # Of the turn before. What waits there from here on is of this one, and comes after its row.
-            await self._flush_what_is_left(session)
-            session.turn_id = ""
-        if not session.turn_id:
-            begun = await self._journal_row(session, "turn_start", {})
-            if begun is not None:
-                session.turn_id = f"{session.commission_id}/{begun}"
+        if session.turn_id is not None:
+            return
+
+        def then(seq: int) -> None:
+            # (Not where that turn is over by now. Where another is under way, its own row comes after this one.)
+            if session.turn_id is not None:
+                session.turn_id = f"{session.commission_id}/{seq}"
+
+        session.turn_id = ""
+        await self._write_row(session, _Unwritten("turn_start", {}, then))
 
     def _journal_delta(self, session: _Session, entry: str, kind: str, offset: int, text: str) -> None:
         """Tell whoever shows the journal a piece of text as it is said; it is on record once its row is."""
@@ -528,9 +611,9 @@ class RuntimeEventsMixin:
             # For a page alone. It is no sign either that the run is at work or took what it was sent; but it is
             # under way, and what was begun is over: whatever comes next has a row of its own after this one.
             await self._end_thought(session)
-            await self._flush(session)
             await self._begin_turn(session)
-            await self._journal_row(session, "retrying", {})
+            await self._gather(session)
+            await self._write_row(session, _Unwritten("retrying", {}))
             return
         if kind in ("text", "thinking", "tool_start", "usage", "ended", "error") and not (
             kind == "error" and event.get("command") == "start" and session.refused_runtime
@@ -560,7 +643,9 @@ class RuntimeEventsMixin:
             self._track_external_taint(event)
         if kind == "report" and event.get("status") != "progress":
             # In hand until it is acted on: where the ledger takes nothing of it, that is as its run ends (``_reported_after_all``).
-            session.report_left = (event, session.sent)
+            earlier, session.report_left = session.report_left, (event, session.sent)
+            if earlier is not None:
+                await self._reported_before_that(session, earlier[0])
         if kind == "tool_start":
             tool_name = str(event.get("tool_name") or "")
             raw_args = event.get("args")
@@ -703,13 +788,12 @@ class RuntimeEventsMixin:
             # may take what was used a moment later, and what it does
             # not take is owed. Left out when a note fails, the request
             # would be missing from the account, and from what the limit
-            # goes by. What the noting failed with is raised as before,
-            # once it is counted.
+            # goes by.
             try:
                 if at_work:
-                    await self._note_opened(session)
-                await self._flush(session)
-                await self._ledger.append_event(session.commission_id, str(kind), self._compact(event))
+                    await self._note_opened_or_later(session)
+                await self._gather(session)
+                await self._write_row(session, _Unwritten(str(kind), self._compact(event)))
             finally:
                 await self._on_usage(session, event)
             return
@@ -730,25 +814,14 @@ class RuntimeEventsMixin:
         if kind == "model_fallback":
             try:
                 if at_work:
-                    await self._note_opened(session)
-                await self._flush(session)
-                await self._ledger.append_event(session.commission_id, str(kind), self._compact(event))
+                    await self._note_opened_or_later(session)
+                await self._gather(session)
+                await self._write_row(session, _Unwritten(str(kind), self._compact(event)))
             finally:
                 await self._on_model_fallback(session, event)
             return
         if at_work:
-            try:
-                await self._note_opened(session)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - the end of a run is acted on all the same, see below
-                if kind not in ("ended", "error"):
-                    raise
-                # Like the event itself where it cannot be put on record:
-                # an end that is not acted on would leave the senders of
-                # what the run took without word, and the session's place
-                # held. That the commission was opened is noted later.
-                logger.warning("noting that a commission was opened failed; its run's end is acted on all the same", exc_info=True)
+            await self._note_opened_or_later(session)
         if kind == "thinking":
             delta = str(event.get("delta") or "")
             if event.get("begins") is True:
@@ -778,8 +851,13 @@ class RuntimeEventsMixin:
 
             delta = str(event.get("delta") or "")
             if session.reply_id is None:
-                begun = await self._journal_row(session, "reply_start", {})
-                session.reply_id, session.reply_size = (f"{session.commission_id}:{begun}" if begun is not None else ""), 0
+
+                def replied(seq: int) -> None:
+                    if session.reply_id is not None:
+                        session.reply_id = f"{session.commission_id}:{seq}"
+
+                session.reply_id, session.reply_size = "", 0
+                await self._write_row(session, _Unwritten("reply_start", {}, replied))
             if session.reply_id:
                 self._journal_delta(session, session.reply_id, "reply", session.reply_size, delta)
             session.reply_size += units(delta)
@@ -805,42 +883,34 @@ class RuntimeEventsMixin:
             return
         if kind == "report":
             event = await self._as_it_goes_on(session, event)
-        try:
-            await self._flush(session)
-            payload = self._compact(event)
-            wholes = await self._journal_wholes(session, str(kind), event, payload)
-            try:
-                written = await self._ledger.append_event(session.commission_id, str(kind), payload)
-            except (Exception, asyncio.CancelledError):
-                self._forgo_wholes(session, [text for _field, text in wholes])
-                raise
-            call_id = str(event.get("tool_call_id") or "")
-            if kind == "tool_start" and call_id:
-                session.call_seqs[call_id] = written
-            # The whole, by the row of the call it is of (``nekopower.host.journal.fulltext``).
-            of = written if kind == "tool_start" else session.call_seqs.get(call_id)
-            for field_name, text in wholes:
-                if of is not None:
-                    self.journal_texts.put(await self._journal_dir(session), session.commission_id, of, field_name, text)
-                else:
-                    self._forgo_wholes(session, [text])
-            if kind == "tool_end":
-                session.output_sizes.pop(call_id, None)
-                session.output_pending.pop(call_id, None)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - what the event means is acted on all the same, see below
-            if kind not in ("ended", "error"):
-                raise
-            # That a run or the session ended, or that the session refused
-            # what it was sent, is not on record. It is acted on all the
-            # same: left at that, what the session was handed would stay on
-            # record as on its way with nobody to put it back, and a
-            # session that is gone would keep its place.
-            logger.warning("putting a runtime event (%s) on record failed; it is acted on all the same", kind, exc_info=True)
+        await self._gather(session)
+        payload = self._compact(event)
+        wholes = await self._journal_wholes(session, str(kind), event, payload)
+        call_id = str(event.get("tool_call_id") or "")
+        # The whole, by the row of the call it is of (``nekopower.host.journal.fulltext``).
+        row = self._with_whole(session, str(kind), payload, wholes, of=call_id) if wholes else _Unwritten(str(kind), payload)
+        if kind == "tool_start" and call_id:
+            keeps = row.then
+
+            def begun(seq: int) -> None:
+                session.call_seqs[call_id] = seq
+                if keeps is not None:
+                    keeps(seq)
+
+            row.then = begun
+        # Not on record this moment, it waits, and what it means is acted on all the same.
+        if kind == "ended":
+            await self._write_end_row(session, row)
+        else:
+            await self._write_row(session, row)
+        if kind == "tool_end":
+            session.output_sizes.pop(call_id, None)
+            session.output_pending.pop(call_id, None)
         if kind == "report":
+            left = session.report_left
             await self._on_report(session, event)
-            session.report_left = None
+            if session.report_left is left:
+                session.report_left = None
         elif kind in ("tool_start", "tool_end"):
             self._schedule_doing_update(session.commission_id)
         elif kind == "ended":
@@ -1066,6 +1136,8 @@ class RuntimeEventsMixin:
             return
         session.opening_sent = False
         try:
+            # (After the row its turn begins with, where that waits.)
+            await self._write_left(session)
             await self._ledger.append_event(session.commission_id, "opened", {
                 "session_id": session.session_id,
                 **({"begun_anew": session.begun_anew} if session.begun_anew else {}),
@@ -1103,6 +1175,15 @@ class RuntimeEventsMixin:
                 await self._ledger.merged_told(merged)
             except Exception:  # noqa: BLE001 - told again with the next commission, which does little harm
                 logger.warning("noting that a task agent was told whom it took over failed", exc_info=True)
+
+    async def _note_opened_or_later(self, session: _Session) -> None:
+        """``_note_opened`` with an event of the session, which is acted on and put on record whether or not that can be: it is noted with a later one then."""
+        try:
+            await self._note_opened(session)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - see above
+            logger.warning("that commission %s was opened could not be noted yet", session.commission_id, exc_info=True)
 
     async def _note_started_as(self, session: _Session) -> None:
         """Put on record which preset a session's task agent was started under, where a start has that to say.
@@ -1282,6 +1363,11 @@ class RuntimeEventsMixin:
         )
         if not ended and target == "done" and told_more():
             await self._reported_too_soon(session, event)
+        elif not ended and target != "done" and since():
+            # Said before that could be written: it goes on with it, and is
+            # stuck all the same where nothing comes of that (taken back,
+            # say), as its run ends (``_reported_after_all``).
+            session.report_left = (event, sent_before)
 
     def _not_known_of(self, session: _Session, event: dict[str, Any]) -> bool:
         """Whether the user said something that a session was sent and did not know of as it reported this: it was on its way, or is not read yet.
@@ -1333,6 +1419,11 @@ class RuntimeEventsMixin:
             raise
         except Exception:  # noqa: BLE001 - told all the same, unless this process ends before
             logger.warning("putting on record what commission %s reported done failed", commission_id, exc_info=True)
+
+    async def _reported_before_that(self, session: _Session, event: dict[str, Any]) -> None:
+        """Keep what a session reported done and could not be acted on, where it goes on: with what it reports or ends with next, as one that came too soon."""
+        if event.get("status") == "ready" and session.handing_over is None and session.carries_on_for is None:
+            await self._reported_too_soon(session, event)
 
     def _reported_before(self, commission: Commission) -> dict[str, Any] | None:
         """Return what was reported done of a commission and nobody was told yet, as an earlier host process may have left it on record."""
@@ -1735,6 +1826,11 @@ class RuntimeEventsMixin:
             # commission's status is the close's business, not an error's.
             # Any other error while closing is followed by the close's own end.
             reason = "closed"
+        if gone and session.held_end is not None and _LOOKS in session.held_end and session.idle:
+            # Its run was over before, and how is still to be put on record
+            # (``_stands_later``); nothing was under way since. That end
+            # stands, as where such a session is closed.
+            reason = "closed"
         inputs = event.get("inputs")
         # The end of a run that took fewer texts than were sent is followed
         # by another run, which may be under way already and using what this
@@ -1778,12 +1874,18 @@ class RuntimeEventsMixin:
             # the commission up again from its transcript: ``_release``.)
             await self._release(commission_id)
             return
-        # What it said last is on record before how the commission stands with that.
-        await self._flush_what_is_left(session, at_the_end=True)
+        # What it said is on record before how the commission stands with that, where it can be by now (``_write_end_row``).
+        await self._write_left(session)
         if await self._reported_after_all(session):
             return
         commission = await self._looked(lambda: self._ledger.get(commission_id))
         if commission is None:
+            return
+        if _LOOKS in event and reason != "completed" and commission.status not in ENDED_STATUSES and since():
+            # Said since this was looked at first, and not heard yet (its
+            # session may have turned it away once): passed on before this
+            # is put down, as the user was told.
+            await self._goes_on(session, event)
             return
         if reason == "completed":
             if isinstance(inputs, int) and inputs < session.sent:
@@ -1898,14 +2000,11 @@ class RuntimeEventsMixin:
                 # down as stuck before its run was stopped: it stays so.)
                 ended = await self._end(commission_id, "cancelled", reason="the run was stopped", text="", since=since)
                 if not ended and since():
-                    session.held_end = event
+                    await self._goes_on(session, event)
                     return
         elif reason == "error" and _LOOKS in event and commission.status in ENDED_STATUSES:
             # Down as failed since this was looked at first: only its session was still to be let go.
             pass
-        elif gone and _LOOKS in event and since():
-            await self._goes_on_elsewhere(session)
-            return
         elif reason == "error":
             if _COUNTED not in event:
                 event[_COUNTED] = None
@@ -1982,35 +2081,41 @@ class RuntimeEventsMixin:
                     commission_id, error or "the run failed", said="run", detail=error, free=session.free,
                     stuck_on=self._stuck_on_account(session, event), at_work=True, since=since,
                 )
-            if gone and not ended and since():
-                await self._goes_on_elsewhere(session)
-                return
             if not ended and since():
-                # Said while that could not be written: it is passed on, as the user was told, and begins another run.
-                session.held_end = event
+                await self._goes_on(session, event)
                 return
         await self._end_what_it_started(commission_id)
         self._give_back_woken(commission_id)
         await self._close_session(session)
 
-    async def _goes_on_elsewhere(self, session: _Session) -> None:
-        """Let go of a session whose process is gone, where something was said to it while that its commission failed could not be written.
+    async def _goes_on(self, session: _Session, event: dict[str, Any]) -> None:
+        """Have a commission go on with what was said to it while how its run ended (``event``) could not be written.
 
-        The user was told that it is passed on: its commission, at work
-        still, is taken up again with that (``_release``). It is not over,
-        and so what it started goes on as well.
+        The user was told that it is passed on, and it begins another run.
+        In a session whose process is gone it begins none: that is let go
+        of, and the commission, at work still, is taken up again with it
+        (``_release``). It is not over, and so what it started goes on.
         """
-        await self._close_session(session)
+        from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
+
+        if event.get("error") == PROCESS_EXITED_ERROR:
+            await self._close_session(session)
+        else:
+            session.held_end = event
 
     async def _reported_after_all(self, session: _Session) -> bool:
         """Act on what a session reported in the run that is over, where that could not be put on record; returns whether its commission is handed back by that.
 
         Before what the run's end means is looked at: one that reported it is
         stuck, or asked the user something, is not done for having ended its
-        run. Not where more was said to it since: it goes on with that.
+        run. Not where more was said to it since: it goes on with that, and
+        what it reported done is told with what comes of it.
         """
         left, session.report_left = session.report_left, None
-        if left is None or left[1] != session.sent or self._more_to_say(session):
+        if left is None:
+            return False
+        if left[1] != session.sent or self._more_to_say(session):
+            await self._reported_before_that(session, left[0])
             return False
         # What the user says as it is put to them waits until that is written, and is the answer then (``tell``): taken in
         # as something said to one at work, it would wait behind the question.

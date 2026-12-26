@@ -24,7 +24,6 @@ own tests use (``frontend/plugin-manager/src/agency/fixtures``).
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 from pathlib import Path
 from typing import Any
@@ -1714,8 +1713,8 @@ async def test_work_said_in_the_agency_that_was_begun_and_failed_was_taken(hosts
     [
         (None, None, None, 12000, 12000),
         (0, None, None, None, None), (1, None, None, None, None), (2, None, None, None, None),
-        # What could not be put on record goes with the next, as one with it.
-        (None, 0, None, 12000, 12000), (None, 1, None, 12000, 12000), (0, 0, None, 12000, 12000), (1, 1, None, 12000, 12000),
+        # What could not be put on record goes with the next. (Where it found no room, it is in no whole then either.)
+        (None, 0, None, 12000, 12000), (None, 1, None, 12000, 12000), (0, 0, None, None, None), (1, 1, None, None, None),
         # The last of them is on no record yet: what is there is all that was put on it.
         (None, 2, None, 8000, 8000), (2, 2, None, 8000, 8000),
         # On record, and not there: never what is there as if it were all.
@@ -1735,7 +1734,7 @@ async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_mis
     seq = await host.ledger.append_event(cid, "tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "ls"}})
     session = SimpleNamespace(
         commission_id=cid, session_id=sid, text=[], text_size=0, updates={}, update_names={}, reply_id=None,
-        output_sizes={}, output_pending={}, call_seqs={"a": seq}, flush_failed=False,
+        output_sizes={}, output_pending={}, call_seqs={"a": seq}, unwritten=[],
     )
     append_events, may_keep = host.ledger.append_events, manager._may_keep
     at = {"piece": 0}
@@ -1743,9 +1742,10 @@ async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_mis
     async def appending(*args: Any) -> Any:
         if at["piece"] == failing:
             raise OSError("the ledger is busy")
-        await append_events(*args)
+        written = await append_events(*args)
         if at["piece"] == stopped:
             raise asyncio.CancelledError
+        return written
 
     async def keeping(*args: Any) -> bool:
         return at["piece"] != no_room and await may_keep(*args)
@@ -1755,9 +1755,7 @@ async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_mis
     for at["piece"] in range(3):
         session.updates.setdefault("a", []).append(str(at["piece"]) * 4000)
         try:
-            await manager._flush(session)
-        except OSError:
-            assert at["piece"] == failing
+            assert await manager._flush(session) is (at["piece"] != failing)
         except asyncio.CancelledError:
             assert at["piece"] == stopped
 
@@ -1795,12 +1793,12 @@ async def test_what_it_said_is_in_the_journal_though_the_ledger_was_busy_as_it_w
     # Which write of what it said fails: that of a piece alone, of the rest before a call, of its last words.
     fails = {"as-it-says-much": {1}, "as-a-call-begins": {2}, "as-its-run-ends": {3}, "for-a-while-then": {3, 4, 5}}[busy]
 
-    async def writing(commission_id: str, rows: Any) -> None:
+    async def writing(commission_id: str, rows: Any) -> Any:
         if any(kind == "text" for kind, _row in rows):
             asked.append(1)
             if len(asked) in fails:
                 raise OSError("the ledger is busy")
-        await writes(commission_id, rows)
+        return await writes(commission_id, rows)
 
     monkeypatch.setattr(host.ledger, "append_events", writing)
     done = await _over(host, await _dispatch(host, "tidy the notes"))
@@ -1812,83 +1810,6 @@ async def test_what_it_said_is_in_the_journal_though_the_ledger_was_busy_as_it_w
     assert max(at for at, (kind, _to) in enumerate(rows) if kind == "text") < rows.index(("status", "done"))
 
 
-@pytest.mark.parametrize("where", ["a-call", "the-next-turn"])
-async def test_what_could_not_be_written_twice_is_let_go_and_nothing_after_it(hosts, tmp_path, monkeypatch, where):
-    """It neither keeps what comes next off the record, nor is shown after that, or as said in another turn."""
-    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
-    sid = (await host.open_session("Lan", "Moving"))["session_id"]
-    cid = (await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="dispatch", session_id=sid))[0].id
-    from nekopower.host.task_agents import _Session
-
-    manager, session, writes = host.task_agents, _Session(cid, session_id=sid), host.ledger.append_events
-    manager._sessions[cid], manager._held_by[sid] = session, cid
-
-    async def no_text(commission_id: str, rows: Any) -> None:
-        if any(kind == "text" for kind, _row in rows):
-            raise OSError("the ledger is busy")
-        await writes(commission_id, rows)
-
-    say_, sees = {"type": "text", "session_id": sid}, {"type": "tool_start", "session_id": sid, "tool_name": "glob", "args": {}}
-    try:
-        await manager._handle({**say_, "delta": "lost"})
-        monkeypatch.setattr(host.ledger, "append_events", no_text)
-        with pytest.raises(OSError):
-            await manager._handle({**sees, "tool_call_id": "c1"})
-        if where == "a-call":
-            await manager._handle({**sees, "tool_call_id": "c2"})
-        else:
-            session.turn_id = None
-        await manager._handle({**say_, "delta": "there"})
-        monkeypatch.setattr(host.ledger, "append_events", writes)
-        await manager._flush(session)
-    finally:
-        del manager._sessions[cid], manager._held_by[sid]
-    rows = [(event.type, event.payload.get("text") or event.payload.get("tool_call_id")) for event in await host.ledger.events(cid)]
-    kinds = [row for row in rows if row[0] in ("text", "tool_start")]
-    assert kinds == ([("tool_start", "c2")] if where == "a-call" else []) + [("text", "there")]
-
-
-@pytest.mark.parametrize("busy", [1, 3])
-@pytest.mark.parametrize("piece", ["a", "a" * 5000], ids=["short", "more-than-waits"])
-async def test_what_a_turn_begins_with_is_of_that_turn_though_the_ledger_was_busy_as_it_began(hosts, tmp_path, monkeypatch, busy, piece):
-    """Its first words wait for the row it begins with, and none of them is let go for that."""
-    from nekopower.host.task_agents import _Session
-
-    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
-    sid = (await host.open_session("Lan", "Moving"))["session_id"]
-    cid = (await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="dispatch", session_id=sid))[0].id
-    manager, session = host.task_agents, _Session(cid, session_id=sid)
-    manager._sessions[cid], manager._held_by[sid] = session, cid
-    writes, rows_of, left = host.ledger.append_event, host.ledger.append_events, [busy]
-
-    async def one(commission_id: str, *args: Any, **values: Any) -> Any:
-        if left[0]:
-            raise OSError("the ledger is busy")
-        return await writes(commission_id, *args, **values)
-
-    async def many(commission_id: str, rows: Any) -> None:
-        if left[0]:
-            raise OSError("the ledger is busy")
-        await rows_of(commission_id, rows)
-
-    monkeypatch.setattr(host.ledger, "append_event", one)
-    monkeypatch.setattr(host.ledger, "append_events", many)
-    said = [letter * len(piece) for letter in "ABCDE"]
-    try:
-        for delta in said:
-            with contextlib.suppress(OSError):
-                await manager._handle({"type": "text", "session_id": sid, "delta": delta})
-            left[0] = max(0, left[0] - 1)
-        await manager._flush(session)
-    finally:
-        del manager._sessions[cid], manager._held_by[sid]
-    rows = await host.ledger.run(lambda conn: conn.execute(
-        "SELECT type, payload FROM events WHERE commission_id = ? AND type IN ('turn_start', 'text') ORDER BY seq", (cid,)
-    ).fetchall())
-    assert [row["type"] for row in rows].index("turn_start") == 0
-    assert "".join(json.loads(row["payload"]).get("text", "") for row in rows) == "".join(said)
-
-
 async def test_what_can_never_be_written_does_not_keep_what_comes_after_it_out_of_the_journal(hosts, tmp_path):
     """Half a character, say: the ledger takes no such text, however often it is asked."""
     host = _builtin(hosts, tmp_path, ScriptedLLM([
@@ -1896,7 +1817,9 @@ async def test_what_can_never_be_written_does_not_keep_what_comes_after_it_out_o
     ]))
     done = await _over(host, await _dispatch(host, "tidy the notes"))
     entries = (await host.journal.page(done.session_id, before=None, limit=80))["entries"]
-    assert done.status == "done" and [entry["text"] for entry in entries if entry["type"] == "reply"][-1] == "That is all."
+    # Where it was, the page says that something is missing.
+    shown = [entry.get("code") or entry.get("text") or entry["type"] for entry in entries if entry["type"] in ("reply", "tool", "notice")]
+    assert done.status == "done" and [each for each in shown if each] == ["reply", "not_on_record", "tool", "That is all."]
 
 
 async def test_work_said_in_the_agency_that_waits_for_a_place_is_not_begun_once_nekopower_is_switched_off(hosts, tmp_path, monkeypatch):

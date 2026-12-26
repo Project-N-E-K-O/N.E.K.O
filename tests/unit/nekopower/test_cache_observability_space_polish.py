@@ -1394,7 +1394,7 @@ async def test_service_event_pump_forwards_primary_and_fallback_models_to_token_
             assert len(recorded) == 4
             # Non-model runtime error (e.g. _refresh_tasks failure before model call) must not
             # record a model error, while an actual model failure (model_error=True) must.
-            mgr._looked = AsyncMock(return_value=SimpleNamespace(id="c-eph", status="working"))  # type: ignore[method-assign]
+            mgr._looked = AsyncMock(return_value=SimpleNamespace(id="c-eph", status="working", session_id=None))  # type: ignore[method-assign]
             mgr._run_over = AsyncMock()  # type: ignore[method-assign]
             mgr._fail = AsyncMock()  # type: ignore[method-assign]
             mgr._end_what_it_started = AsyncMock()  # type: ignore[method-assign]
@@ -2871,17 +2871,16 @@ async def test_inline_summary_model_error_event_and_resilient_fallback_ledger_tr
                     "summary": True,
                 }
             )
-            with pytest.raises(OSError, match="disk full"):
-                await mgr._handle(
-                    {
-                        "type": "model_fallback",
-                        "session_id": "s-resilient",
-                        "from_model": "claude-sonnet-4",
-                        "to_model": "gpt-5-mini",
-                        "reason": "server_error",
-                        "status_code": 503,
-                    }
-                )
+            await mgr._handle(
+                {
+                    "type": "model_fallback",
+                    "session_id": "s-resilient",
+                    "from_model": "claude-sonnet-4",
+                    "to_model": "gpt-5-mini",
+                    "reason": "server_error",
+                    "status_code": 503,
+                }
+            )
         assert [(r["model"], r["call_type"], r["success"]) for r in recorded] == [
             ("claude-sonnet-4", "task_agent_compact", False),
             ("claude-sonnet-4", "task_agent", False),

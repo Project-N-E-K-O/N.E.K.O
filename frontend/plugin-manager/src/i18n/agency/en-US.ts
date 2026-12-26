@@ -178,6 +178,7 @@ const messages = {
     mode_changed: 'It now asks less than before',
     runtime_error: 'Its program did not accept something',
     late_result_held: 'A result came late: it gets it with your next message',
+    not_on_record: 'Something is missing here: it could not be written down',
     other: 'Something happened',
   },
   ask: {
