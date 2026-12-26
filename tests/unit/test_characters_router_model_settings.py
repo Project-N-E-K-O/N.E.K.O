@@ -61,6 +61,10 @@ async def test_pngtuber_retry_uses_save_root_and_file_priority(monkeypatch, tmp_
         return json.loads(response.body)['metadata']
 
     assert await probe() == ''
+    cfg.characters['猫娘']['B'] = {}
+    response = await characters_router_module.get_pngtuber_metadata_for_retry('B', idle)
+    assert json.loads(response.body) == {'success': True, 'idle_image': idle, 'metadata': ''}
+    cfg.characters['猫娘']['B'] = {'pngtuber': {'idle_image': idle}}
     root = cfg.workshop_dir / '123'
     root.mkdir(parents=True)
     for filename in ('metadata.json', 'metadata.pngtuber-plus.json', 'metadata.pngtube-remix.json'):
@@ -476,13 +480,30 @@ async def test_cancelled_card_face_waits_for_active_write(monkeypatch, tmp_path,
 
 
 @pytest.mark.asyncio
+async def test_link_pins_inferred_metadata_including_empty_path(monkeypatch):
+    idle = '/user_pngtuber/cat/idle.png'
+    metadata = '/user_pngtuber/cat/metadata.json'
+    payload = {'model_type': 'pngtuber', 'pngtuber': {'idle_image': idle},
+               'preserve_pngtuber_placement': True, 'expected_pngtuber_metadata': ''}
+    monkeypatch.setattr(characters_router_module, '_infer_pngtuber_metadata_from_idle',
+                        lambda path, *, strict: metadata)
+    response, _, saved = await _call_update(monkeypatch, payload)
+    assert response.status_code == 409 and saved is None
+    payload['expected_pngtuber_metadata'] = metadata
+    response, body, saved = await _call_update(monkeypatch, payload)
+    assert response.status_code == 200
+    assert body['pngtuber_layered_metadata'] == metadata
+    assert get_reserved(_single_saved_catgirl(saved), 'avatar', 'pngtuber')['layered_metadata'] == metadata
+
+
+@pytest.mark.asyncio
 async def test_link_only_preserves_latest_placement_and_checks_card_uid(monkeypatch):
     from utils.config_manager import assign_new_character_uid
 
     characters = _build_characters_fixture()
     card = characters['猫娘']['测试角色']
     uid = assign_new_character_uid(card)
-    set_reserved(card, 'avatar', 'pngtuber', {'scale': 2, 'offset_x': 17, 'mirror': True})
+    set_reserved(card, 'avatar', 'pngtuber', {'scale': 0.6, 'offset_x': 17, 'mirror': True})
     payload = {
         'model_type': 'pngtuber',
         'pngtuber': {'idle_image': '/static/pngtuber/default/idle.png', 'scale': 3},
@@ -494,7 +515,9 @@ async def test_link_only_preserves_latest_placement_and_checks_card_uid(monkeypa
     assert response.status_code == 200
     png = get_reserved(_single_saved_catgirl(saved), 'avatar', 'pngtuber')
     assert body['pngtuber_layered_metadata'] == png['layered_metadata'] == payload['pngtuber']['metadata']
-    assert (png['scale'], png['offset_x'], png['mirror']) == (2, 17, True)
+    assert (png['scale'], png['offset_x'], png['mirror']) == (0.6, 17, True)
+    assert 'mobile_scale' not in png  # Runtime derives min(desktop scale, 1).
+    assert 'position_anchor' not in png
     assert png['idle_image'] == payload['pngtuber']['idle_image']
 
     assign_new_character_uid(card)

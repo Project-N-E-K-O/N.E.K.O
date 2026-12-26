@@ -475,15 +475,16 @@ def _infer_pngtuber_metadata_from_idle(idle_path: str, *, strict: bool = False) 
 
 
 @router.get('/catgirl/{name}/pngtuber_metadata')
-async def get_pngtuber_metadata_for_retry(name: str):
-    # Only inspect the saved idle image. Static workshop URLs can resolve
-    # through additional libraries that are outside the save resolver's scope.
+async def get_pngtuber_metadata_for_retry(name: str, idle_image: str = ''):
+    # Pin the same sibling path the PUT will use, before a receipt can be lost.
+    # Older clients request the saved image without a query parameter.
     cards = (await get_config_manager().aload_characters()).get('猫娘') or {}
     card = cards.get(name)
     if not isinstance(card, dict):
         return JSONResponse({'success': False}, status_code=404)
     config = get_reserved(card, 'avatar', 'pngtuber', default={}, legacy_keys=('pngtuber',))
-    idle = str(config.get('idle_image') or '').strip().replace('\\', '/') if isinstance(config, dict) else ''
+    saved_idle = config.get('idle_image') if isinstance(config, dict) else ''
+    idle = str(idle_image or saved_idle or '').strip().replace('\\', '/')
     if not idle or '..' in idle or not idle.startswith(('/user_pngtuber/', '/static/', '/workshop/')):
         return JSONResponse({'success': False}, status_code=409)
     try:
@@ -929,7 +930,15 @@ async def update_catgirl_l2d(name: str, request: Request):
             ).strip().replace('\\', '/')
 
             if not metadata_path:
-                metadata_path = _infer_pngtuber_metadata_from_idle(idle_image)
+                if data.get('preserve_pngtuber_placement') is True and 'expected_pngtuber_metadata' in data:
+                    try:
+                        metadata_path = await asyncio.to_thread(_infer_pngtuber_metadata_from_idle, idle_image, strict=True)
+                    except (OSError, ValueError):
+                        return JSONResponse({'success': False, 'error': 'PNGTuber metadata unavailable'}, status_code=503)
+                    if metadata_path != data['expected_pngtuber_metadata']:
+                        return JSONResponse({'success': False, 'error': 'PNGTuber metadata changed'}, status_code=409)
+                else:
+                    metadata_path = _infer_pngtuber_metadata_from_idle(idle_image)
 
             if metadata_path:
                 if metadata_path.startswith('data:'):
@@ -1054,11 +1063,15 @@ async def update_catgirl_l2d(name: str, request: Request):
             # different window changed it after the wardrobe was opened.
             if model_type_str == 'pngtuber' and data.get('preserve_pngtuber_placement') is True:
                 previous = get_reserved(target, 'avatar', 'pngtuber', default={}, legacy_keys=('pngtuber',))
-                if isinstance(previous, dict):
+                if isinstance(previous, dict) and previous:
+                    # Preserve absent fields too. The runtime derives a legacy card's
+                    # mobile scale from its desktop scale and anchor from its offsets.
                     for key in ('scale', 'offset_x', 'offset_y', 'mobile_scale', 'mobile_offset_x',
                                 'mobile_offset_y', 'position_anchor', 'mirror'):
                         if key in previous:
                             pngtuber_payload[key] = previous[key]
+                        else:
+                            pngtuber_payload.pop(key, None)
 
             # When switching model types, preserve the inactive model configurations to avoid losing idle motions / lighting settings after switching back and forth.
             if model_type_str == 'live3d':

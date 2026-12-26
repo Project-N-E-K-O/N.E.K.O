@@ -117,7 +117,7 @@ test('linked Live2D waits for the saved idle motion and rejects incomplete or st
     assert.equal(await ctx.restoreLive2DIdleAnimation(),false);
     const tail=section('// 启用其他控件', '        } catch (error) {');
     const reload=idleConfig=>{
-        ctx.options={idleConfig};
+        ctx.options={idleConfig,waitForIdle:true};
         return vm.runInNewContext('(async()=>{'+tail+'})()',ctx);
     };
     for (const saved of ['',null]) {
@@ -153,7 +153,7 @@ test('incompatible idle ends link mode without clearing the old action on an unr
     const ctx={window,live2dModel:model,motionSelect:select,playMotionBtn:{},currentModelFiles:{motion_files:['new.motion3.json']},
         document:{getElementById:id=>id==='motion-select'?select:null},console:{log(){},warn(){},error(){}},
         updateMotionPlayButtonIcon(){},updateMotionSelectButtonText(){},isCurrentSelection:()=>true,
-        showStatus(){},t:key=>key,modelName:'model',options:{idleConfig:{_reserved:{character_uid:'uid-b'},live2d_idle_animation:'old.motion3.json'}},
+        showStatus(){},t:key=>key,modelName:'model',options:{waitForIdle:true,idleConfig:{_reserved:{character_uid:'uid-b'},live2d_idle_animation:'old.motion3.json'}},
         setControlsDisabled(value){select.disabled=value;},linkedTarget:'B',linkedUid:'uid-b',linkedSaveReceipt:receipt,
         retry:receipt,restoreOnly:true,bindingOnly:true,modelFullySaved:true,modelSavedAtLeastPartially:true,
         saveContextStillCurrent:true,isCurrentPreview:()=>true,modelSaveResult:{details:{}},saveContext:{},
@@ -188,6 +188,53 @@ test('incompatible idle ends link mode without clearing the old action on an unr
     ctx.options.idleConfig={live2d_idle_animation:''};
     await ctx.loadCurrentCharacterModel();
     assert.deepEqual(payload(),{live2d_idle_animation:''});
+
+    // Switch from A's unavailable idle to B and make a choice while B is loading.
+    ctx.options.idleConfig={_reserved:{character_uid:'uid-a'},live2d_idle_animation:'old.motion3.json'};
+    await ctx.loadCurrentCharacterModel();
+    assert.deepEqual(payload(),{expected_character_uid:'uid-a'});
+    ctx.currentModelFiles.motion_files=[];
+    ctx.characterRevision=1;
+    select.options=[];
+    select.appendChild=option=>select.options.push(option);
+    ctx.document.createElement=()=>({dataset:{}});
+    ctx.motionManager=null;
+    vm.runInNewContext(section('function updateSelectWithOptions(', '// 情绪映射加载'),ctx);
+    const rebuild=section('// 添加模型交互监听器，跟踪位置和缩放变化','// 更新动作选择器按钮和下拉菜单');
+    vm.runInNewContext(rebuild,ctx);
+    await ctx.loadCurrentCharacterModel();
+    assert.equal(select.options[0].value,'_no_motion_');
+    assert.equal(select.options[0].dataset.placeholder,undefined);
+    assert.equal(select.value,'_no_motion_');
+    assert.deepEqual(payload(),{expected_character_uid:'uid-a'});
+    await select.change({target:select});
+    assert.deepEqual(payload(),{expected_character_uid:'uid-a',live2d_idle_animation:''});
+    ctx.currentModelFiles.motion_files=['new.motion3.json'];
+    await ctx.loadCurrentCharacterModel();
+    ctx.options={};
+    let resolveB;
+    ctx.getCharacterName=async()=>'B';
+    ctx.RequestHelper={fetchJson:()=>new Promise(resolve=>{resolveB=resolve;})};
+    vm.runInNewContext(rebuild,ctx);
+    assert.deepEqual(payload(),{expected_character_uid:'uid-a'},'same card keeps the UID guard while switching skins');
+    ctx.characterRevision++;
+    vm.runInNewContext(rebuild,ctx);
+    await ctx.loadCurrentCharacterModel();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(payload(),{},'pending settings must not send A’s UID or clear B’s idle');
+    select.value='new.motion3.json';
+    await select.change({target:select});
+    resolveB({'猫娘':{B:{_reserved:{character_uid:'uid-b'},live2d_idle_animation:''}}});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(payload(),{live2d_idle_animation:'new.motion3.json'});
+    select.value='_no_motion_';
+    await select.change({target:select});
+    assert.deepEqual(payload(),{live2d_idle_animation:''});
+
+    let attempts=0;
+    ctx.RequestHelper.fetchJson=async()=>{attempts++;throw Error('offline');};
+    assert.equal(await ctx.restoreLive2DIdleAnimation(),false);
+    assert.equal(attempts,2);
 });
 
 test('linked Live2D requires the submitted entry even when a fallback loads successfully', async () => {
@@ -210,7 +257,8 @@ test('linked Live2D requires the submitted entry even when a fallback loads succ
         switchModelDisplay:async () => true, getLive2DModelSelection:()=>({}),
         ensureLive2DOptionForModel:()=>null, live2DStoredPath:p=>p, rememberLive2DSelection(){},
         loadModel:async (name,info,id,options) => {
-            assert.equal(options?.idleConfig,info.is_fallback?undefined:config);
+            assert.equal(options.idleConfig,config);
+            assert.equal(options.waitForIdle,!info.is_fallback);
             events.push('load');
             window.live2dManager._lastLoadedModelPath = actual;
             return true;
@@ -2342,46 +2390,44 @@ test('VRM reload requires target settings, replaces the prior motion and preserv
     assert.equal(ctx.persistedVrmAnimationValue,null);
 });
 
-test('lost PNG receipt resolves only the first inferred metadata file and pins it for reload', async () => {
-    const base='/user_pngtuber/kitten';
-    const pngtuber={idle_image:base+'/images/idle.png', talking_image:base+'/talk.png'};
-    const expected={characterName:'B',modelType:'pngtuber',path:pngtuber.idle_image,pngtuber};
-    const receipt={name:'B',type:'pngtuber',uid:'b',result:{status:'unconfirmed',details:{expectedBinding:expected}}};
-    const avatar={model_type:'pngtuber',pngtuber:{...pngtuber,layered_metadata:base+'/metadata.json'}};
-    const probes=[];
-    let metadata=base+'/metadata.pngtube-remix.json', uid='b', rebind=false;
-    const ctx={RequestHelper:{fetchJson:async(url,opts)=>{
-        assert.equal(opts.cache,'no-store');
-        probes.push(url);
-        if (url==='/api/characters') return {'猫娘':{B:{_reserved:{character_uid:uid,avatar}}}};
-        assert.equal(url,'/api/characters/catgirl/B/pngtuber_metadata');
-        if (rebind) uid='other';
-        return {success:metadata!==null, idle_image:pngtuber.idle_image, metadata};
-    }}};
-    vm.runInNewContext(section('function pngtuberBindingKey(', 'function pngtuberAssetReady('),ctx);
-    assert.equal(await ctx.verifyTransferDestination(receipt),false);
-    assert.equal(expected.metadata,undefined);
-    metadata=null;
-    assert.equal(await ctx.verifyTransferDestination(receipt),null);
-    metadata=base+'/metadata.json';
-    rebind=true;
-    assert.equal(await ctx.verifyTransferDestination(receipt),false);
-    assert.equal(expected.metadata,undefined);
-    rebind=false;
-    receipt.uid=uid=null;
-    probes.length=0;
-    assert.equal(await ctx.verifyTransferDestination(receipt),true);
-    assert.deepEqual(probes,['/api/characters/catgirl/B/pngtuber_metadata','/api/characters']);
-    assert.equal(expected.metadata,avatar.pngtuber.layered_metadata);
-    assert.equal(pngtuber.layered_metadata,undefined);
-    receipt.result.status='ok';
-    avatar.pngtuber.layered_metadata=base+'/other.json';
-    assert.equal(await ctx.verifyTransferDestination(receipt),false);
-    receipt.result.status='unconfirmed';
-    delete expected.metadata;
-    pngtuber.metadata=base+'/explicit.json';
-    assert.equal(await ctx.verifyTransferDestination(receipt),false);
-    assert.equal(probes.length,4);
+test('lost PNG receipts verify the metadata pinned before PUT even after the catalog changes', async () => {
+    const idle='/user_pngtuber/kitten/images/idle.png';
+    const save=section('const linking = linkedTarget === characterName;', 'let lightingResult = null;');
+    for (const metadata of ['', '/user_pngtuber/kitten/metadata.json']) {
+        const config={idle_image:idle};
+        const stored={...config,layered_metadata:metadata};
+        const card={_reserved:{character_uid:'b',avatar:{model_type:'pngtuber',pngtuber:stored}}};
+        let reads=0;
+        const ctx={
+            linkedTarget:'B',linkedUid:'b',characterName:'B',savingModelType:'pngtuber',
+            positionPath:idle,effectiveLive3dSubType:'',modelData:{pngtuber:config},
+            modelSelect:{selectedIndex:0,options:[{getAttribute:()=>JSON.stringify(config)}]},
+            document:{getElementById:()=>null},isCurrentPreview:()=>true,
+            RequestHelper:{fetchJson:async(url,opts)=>{
+                if (opts.method==='PUT') {
+                    assert.equal(JSON.parse(opts.body).expected_pngtuber_metadata,metadata);
+                    throw Error('lost response');
+                }
+                assert.equal(opts.cache,'no-store');
+                if (url==='/api/characters') return {'猫娘':{B:card}};
+                assert.equal(url,'/api/characters/catgirl/B/pngtuber_metadata?idle_image='+encodeURIComponent(idle));
+                reads++;
+                return {success:true,idle_image:idle,metadata};
+            }}
+        };
+        vm.runInNewContext(section('function pngtuberBindingKey(', 'function pngtuberAssetReady('),ctx);
+        await assert.rejects(vm.runInNewContext('(async()=>{'+save+'})()',ctx),/lost response/);
+        const receipt={name:'B',type:'pngtuber',uid:'b',result:{status:'unconfirmed',details:ctx.linkDetails}};
+        assert.equal(await ctx.verifyTransferDestination(receipt),true);
+        assert.equal(ctx.linkDetails.expectedBinding.metadata,metadata);
+        assert.equal(ctx.linkDetails.expectedBinding.pngtuber.layered_metadata,undefined);
+        stored.layered_metadata='/user_pngtuber/kitten/metadata.pngtube-remix.json';
+        assert.equal(await ctx.verifyTransferDestination(receipt),false);
+        stored.layered_metadata=metadata;
+        card._reserved.character_uid='other';
+        assert.equal(await ctx.verifyTransferDestination(receipt),false);
+        assert.equal(reads,1,'verification must not probe the changed filesystem');
+    }
 });
 
 for (const mode of ['live2d','vrm','mmd','pngtuber']) {

@@ -274,12 +274,20 @@ document.addEventListener('DOMContentLoaded', async () => {
             const stillCurrent = () => isCurrentSelection() && token === window._currentLive2DMotionToken
                 && window.live2dManager?.getCurrentModel() === initialModel;
 
-            // Linked reloads already fetched a no-store roster and validated the owner.
+            // Card loads already have the destination snapshot. Manual model picks
+            // need a fresh read and must yield to a newer preview or user action.
             let charData = verifiedConfig;
             if (!charData) {
                 const characterName = await getCharacterName();
                 if (!characterName || !stillCurrent()) return false;
-                const data = await RequestHelper.fetchJson('/api/characters');
+                const readCard = () => RequestHelper.fetchJson('/api/characters', { cache: 'no-store' });
+                let data;
+                try {
+                    data = await readCard();
+                } catch {
+                    if (!stillCurrent()) return false;
+                    data = await readCard();
+                }
                 charData = data?.['猫娘']?.[characterName];
             }
             if (!charData || !stillCurrent()) return false;
@@ -335,7 +343,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 motionSelect.dataset.preserveIdle = '1';
                 // Keep the identity guard even after the user explicitly clears/replaces the fallback.
                 motionSelect.dataset.idleOwnerUid = charData._reserved?.character_uid || charData.character_uid || '';
-                motionSelect.value = motionFiles.length ? '_no_motion_' : '';
+                motionSelect.value = '_no_motion_';
                 if (typeof updateMotionSelectButtonText === 'function') updateMotionSelectButtonText();
                 if (typeof updateMotionDropdown === 'function') updateMotionDropdown();
                 return true;
@@ -2102,6 +2110,19 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (!config.idle_image) throw new Error(t('live2d.pleaseSelectModel', '请先选择模型'));
                     modelData.preserve_pngtuber_placement = true;
                     modelData.pngtuber = config;
+                    // Pin even an empty inference before PUT. A lost response must
+                    // not make the retry depend on later changes to the catalog.
+                    const idle = String(config.idle_image).trim().replace(/\\/g, '/');
+                    if (!String(config.layered_metadata || config.metadata || '').trim()
+                        && /^\/(?:user_pngtuber|static|workshop)\//.test(idle)) {
+                        const probe = await RequestHelper.fetchJson('/api/characters/catgirl/'
+                            + encodeURIComponent(characterName) + '/pngtuber_metadata?idle_image=' + encodeURIComponent(idle),
+                            { cache: 'no-store' });
+                        if (!isCurrentPreview() || !probe?.success || probe.idle_image !== idle || typeof probe.metadata !== 'string') {
+                            throw new Error(t('live2d.saveModelSettingsFailed', '保存模型设置失败'));
+                        }
+                        modelData.expected_pngtuber_metadata = probe.metadata;
+                    }
                 }
             }
             // 3. 使用【专用模型接口】保存模型设置（包含光照和待机动作）
@@ -2129,7 +2150,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (linking) {
                 linkDetails = {
                     characterName, effectiveLive3dSubType, expectedCharacterUid: modelData.expected_character_uid,
-                    expectedBinding: modelData.pngtuber ? { ...reloadTarget, pngtuber: modelData.pngtuber } : expectedBinding,
+                    expectedBinding: modelData.pngtuber ? {
+                        ...reloadTarget, pngtuber: modelData.pngtuber, metadata: modelData.expected_pngtuber_metadata
+                    } : expectedBinding,
                     workshopEntry: modelData.live2d?.startsWith('/workshop/') ? modelData.live2d : null
                 };
             }
@@ -6296,6 +6319,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
             }
 
+            // The shared selector must not carry another card's UID into this preview.
+            // Omit the placeholder on save until restoration or an explicit choice.
+            if (motionSelect.dataset.idleCardRevision !== String(characterRevision)) {
+                delete motionSelect.dataset.idleOwnerUid;
+            }
+            motionSelect.dataset.idleCardRevision = String(characterRevision);
+            motionSelect.dataset.preserveIdle = '1';
             updateSelectWithOptions(motionSelect, currentModelFiles.motion_files, t('live2d.selectMotion', '选择动作'), 'motion');
             // 更新动作选择器按钮和下拉菜单
             if (typeof updateMotionSelectButtonText === 'function') {
@@ -6322,26 +6352,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             await loadPersistentExpressions();
             if (!isCurrentSelection()) return false;
 
-            // 如果没有动作文件，禁用动作相关控件
-            if (currentModelFiles.motion_files.length === 0) {
-                motionSelect.disabled = true;
-                const motionSelectBtn = document.getElementById('motion-select-btn');
-                if (motionSelectBtn) motionSelectBtn.disabled = true;
-                playMotionBtn.disabled = true;
-                motionSelect.innerHTML = `<option value="" data-placeholder="true">${t('live2d.noMotionFiles', '没有动作文件')}</option>`;
-                // 更新按钮文字
-                if (typeof updateMotionSelectButtonText === 'function') {
-                    updateMotionSelectButtonText();
-                }
-            } else {
-                // 启用动作选择器按钮和隐藏的select
-                motionSelect.disabled = false;
-                const motionSelectBtn = document.getElementById('motion-select-btn');
-                if (motionSelectBtn) motionSelectBtn.disabled = false;
-                // 播放按钮保持可用：未选择动作时由点击逻辑提示“请先选择动作”
-                playMotionBtn.disabled = false;
-            }
-
             // 表情播放按钮：仅当有表情文件且已选择有效表情时启用
             playExpressionBtn.disabled = !(
                 currentModelFiles.expression_files &&
@@ -6364,7 +6374,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!isCurrentSelection()) return false;
             // Keep the binding receipt until the destination's idle control is restored.
             const idleReady = restoreLive2DIdleAnimation(options.idleConfig, isCurrentSelection);
-            if (options.idleConfig && !await idleReady) return false;
+            if (options.waitForIdle && !await idleReady) return false;
             if (!isCurrentSelection()) return false;
             setControlsDisabled(false);
             showStatus(t('live2d.modelLoadSuccess', `模型 ${modelName} 加载成功`, { model: modelName }));
@@ -9161,6 +9171,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         select.innerHTML = '';
 
         if (type === 'motion') {
+            // Even with no files, allow explicitly clearing an incompatible saved idle.
             const noMotionOption = document.createElement('option');
             noMotionOption.value = '_no_motion_';
             noMotionOption.textContent = noMotionText;
@@ -9391,20 +9402,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             return matchesLive2DBinding(live, expected, uid);
         }
-        // Resolve before fetching the final UID and binding. The static workshop
-        // mount searches more libraries than the save handler does.
-        let inferred;
-        const png = expected.pngtuber;
-        if (type === 'pngtuber' && result.status === 'unconfirmed' && expected.metadata == null
-            && !String(png?.layered_metadata || png?.metadata || '').trim()) {
-            const idle = String(png?.idle_image || '').trim().replace(/\\/g, '/');
-            if (/^\/(?:user_pngtuber|static|workshop)\//.test(idle)) {
-                const probe = await RequestHelper.fetchJson(
-                    '/api/characters/catgirl/' + encodeURIComponent(name) + '/pngtuber_metadata', options);
-                if (!probe?.success || probe.idle_image !== idle || typeof probe.metadata !== 'string') return null;
-                inferred = probe.metadata;
-            }
-        }
         const data = await RequestHelper.fetchJson('/api/characters', options);
         const roster = data?.['猫娘'];
         if (!roster) return null;
@@ -9424,10 +9421,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (type === 'pngtuber') {
             const stored = avatar?.pngtuber || card.pngtuber;
             const submitted = expected.pngtuber;
-            const key = pngtuberBindingKey(submitted, inferred ?? expected.metadata);
-            if (!key || pngtuberBindingKey(stored) !== key) return false;
-            if (inferred !== undefined) expected.metadata = inferred;
-            return true;
+            const key = pngtuberBindingKey(submitted, expected.metadata);
+            return !!key && pngtuberBindingKey(stored) === key;
         }
         return false;
     }
@@ -9899,9 +9894,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
 
                     // 加载模型
-                    const loaded = expectedBinding
-                        ? await loadModel(model_name, model_info, model_info.item_id, { idleConfig: catgirlConfig })
-                        : await loadModel(model_name, model_info, model_info.item_id);
+                    const loaded = await loadModel(model_name, model_info, model_info.item_id, {
+                        idleConfig: catgirlConfig, waitForIdle: Boolean(expectedBinding)
+                    });
                     if (!loaded || (expectedBinding
                         && window.live2dManager?._lastLoadedModelPath !== expectedBinding.path)) return false;
                     if (currentModelType !== 'live2d'
