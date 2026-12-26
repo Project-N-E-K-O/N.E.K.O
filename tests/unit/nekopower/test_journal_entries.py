@@ -267,6 +267,27 @@ def test_what_the_user_said_and_it_was_not_told_as_it_ended_is_marked_until_it_g
     assert [unsaid for _text, unsaid, _rev in said(done)] == [True, True]
 
 
+def test_what_nobody_is_told_after_all_is_shown_as_that_whatever_the_commission_becomes():
+    rows = _rows(
+        ("turn_start", {}), ("told", {"text": "one", "_waits": True}), ("status", {"from": "working", "to": "waiting_user", "reason": "asks"}),
+        ("asked", {"question_id": "q1", "kind": "report", "summary": "Which colour?"}), ("status", {"from": "waiting_user", "to": "queued", "reason": "answered"}),
+        ("answered", {"text": "blue", "resumed": True}), ("told", {"text": "two", "_waits": True}),
+        ("waits_no_more", {"of": [2], "void": True}), ("waits_no_more", {"of": [6], "void": True}),
+        ("status", {"from": "queued", "to": "failed", "reason": "gone", "_untold": [7]}), ("status", {"from": "failed", "to": "queued", "reason": "again"}),
+    )
+
+    def shown(upto: int) -> dict[str, tuple[Any, Any, int]]:
+        made = normalize(_facts(), rows[:upto])
+        return {entry.get("answer") or entry["text"]: (entry.get("unheard"), entry.get("unsaid"), entry["rev"]) for kind in ("brief", "ask") for entry in _by_type(made, kind)}
+
+    # As new as the row that says so, and each by itself.
+    assert shown(8)["one"] == (None, True, rows[7].rowid) and shown(8)["blue"][1] is None and shown(8)["two"][:2] == (True, None)
+    assert shown(9)["blue"][1:] == (True, rows[8].rowid)
+    assert [shown(10)[text][1] for text in ("one", "blue", "two")] == [True, True, True]
+    # Taken up again, what waited is about to be heard; what was given up is not.
+    assert [shown(11)[text][:2] for text in ("one", "blue", "two")] == [(None, True), (None, True), (True, None)]
+
+
 def test_what_the_user_said_is_shown_as_not_heard_until_it_is_on_record_that_it_waits_no_more():
     said = [("told", {"text": text, "_waits": True}) for text in ("make it blue", "keep the logo", "mind the margins")]
 

@@ -58,7 +58,7 @@ import json
 import logging
 import os
 import sqlite3
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal
@@ -109,6 +109,7 @@ from nekopower.host.ledger import (
 from nekopower.host.model_capabilities import ModelCapabilityStore
 from nekopower.host.orchestrator import WORKING_PRESET
 from nekopower.host.outbox import OutboxSender, SendReport
+from nekopower.host.page_requests import PageRequests
 from nekopower.host.paths import DEFAULT_PROJECT, HostPaths
 from nekopower import runtime_drivers
 from nekopower.host.delivery import ManagedDelivery
@@ -343,6 +344,8 @@ class NekoPowerHost:
             working=self._at_work_in, removed=lambda outside_id: self.journal_search.forget_theirs(outside_id),
         )
         self.task_agents.outside_ready = self.outside.ready
+        # What pages asked for, by the numbers they gave that: for one that never heard back.
+        self.requests = PageRequests(self._request_on_record)
         self.accounts = FamiliarAccounts(
             self.ledger, self._runtime_drivers, rows=self._rows_by_id, instance=self.task_agents.runtime_instance,
             let_go_of_outside=self.outside.let_go, host_model=self.task_agents.role_models.agent,
@@ -834,10 +837,11 @@ class NekoPowerHost:
     # -- what the commission board uses -----------------------------------
 
     async def abort(
-        self, commission_id: str, *, reason: str = "stopped", all_told: bool = False, run: int | None = None
+        self, commission_id: str, *, reason: str = "stopped", all_told: bool = False, run: int | None = None,
+        unless_told_since: tuple[int, Collection[str]] | None = None,
     ) -> Commission | None:
         self._first_use()
-        return await self.brain.abort(commission_id, reason=reason, all_told=all_told, run=run)
+        return await self.brain.abort(commission_id, reason=reason, all_told=all_told, run=run, unless_told_since=unless_told_since)
 
     async def tell(self, commission_id: str, text: str, **seen: Any) -> bool:
         """Pass a sentence of the user's on; ``seen_question`` as ``SteeringMixin.tell`` takes it."""
@@ -853,9 +857,9 @@ class NekoPowerHost:
         """Put on record that the user took back a commission, which is stopped: of one that never began, its journal shows nothing."""
         await self.ledger.append_event(commission_id, "taken_back", {"all": True})
 
-    async def run_of(self, commission_id: str) -> int | None:
+    async def run_of(self, commission_id: str, *, first: bool = False) -> int | None:
         """Return which run of a commission is the one under way, or the last (``Ledger.run_of``); None for none on record."""
-        return await self.ledger.run_of(commission_id)
+        return await self.ledger.run_of(commission_id, first=first)
 
     async def give_to_builtin(self, commission_id: str) -> bool:
         """Have the built-in runtime take a commission that is stuck on the one it was asked to run in."""
@@ -868,12 +872,25 @@ class NekoPowerHost:
         text: str,
         *,
         spare_background_jobs: bool = True,
+        **by: Any,
     ) -> bool:
         """Soft-interrupt a working task agent and redirect it in the same hot session."""
         self._first_use()
         return await self.task_agents.redirect(
-            commission_id, text, spare_background_jobs=spare_background_jobs
+            commission_id, text, spare_background_jobs=spare_background_jobs, **by
         )
+
+    async def _request_on_record(self, number: str, *, commission_id: str | None = None) -> dict[str, Any] | None:
+        """What came of a page's request that is on record: of which commission it is, the run that began with it, and whether it was taken."""
+        found = await self.ledger.request_on_record(number, commission_id=commission_id)
+        if found is None:
+            return None
+        # Neither what nobody was told after all, nor work that was over before any task agent was given it (for want of
+        # room, or the host shutting down): it may be asked for again. (What was said to such work is still told, once it
+        # is taken up again.)
+        never_begun = commission_id is None and found["status"] in ENDED_STATUSES and found["started_at"] is None
+        taken = not found["void"] and not never_begun
+        return {"commission_id": found["commission_id"], "run": found["run"], "taken": taken}
 
     async def import_space_guides(
         self,
@@ -1240,7 +1257,7 @@ class NekoPowerHost:
         ).fetchone() is not None)
 
     async def commission_in_session(
-        self, session_id: str, text: str, *, character: Callable[[], Awaitable[str | None]] | None = None,
+        self, session_id: str, text: str, *, character: Callable[[], Awaitable[str | None]] | None = None, request: str = "",
     ) -> str:
         """File what the user said in the agency as a commission of one session, and start it. Returns its id.
 
@@ -1259,7 +1276,8 @@ class NekoPowerHost:
 
         One the user began in another program becomes a session of the host's
         own with this (``OutsideSessions.before_work``, with the codes it
-        refuses it with), ``character``'s.
+        refuses it with), ``character``'s. ``request``: the number of the
+        page's request, on record with the commission.
         """
         self._first_use()
         if not self._agency_takes_work():
@@ -1288,7 +1306,7 @@ class NekoPowerHost:
 
         try:
             commission_id = await self.task_agents.commission_in_session(
-                session_id, text, still_wanted=self._agency_takes_work, room_to_work=room_to_work
+                session_id, text, still_wanted=self._agency_takes_work, room_to_work=room_to_work, request=request,
             )
         except ValueError as refused:
             if str(refused) == "not_taking_work" and not self._agency_takes_work():
