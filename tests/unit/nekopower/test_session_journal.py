@@ -207,13 +207,12 @@ async def test_a_session_the_user_wants_at_the_top_says_so_wherever_it_is_listed
     rows = await listed()
     assert 0 < rows[first]["pinned_at"] <= rows[second]["pinned_at"] and rows[first]["rev"] > before[first]["rev"]
     # Once more is no change: it stays where it stands, and that is what is answered.
-    assert (await host.pin_session(first, True))["pinned_at"] == rows[first]["pinned_at"]
-    assert (await listed())[first] == rows[first]
+    assert (await host.pin_session(first, True))["session"] == rows[first] == (await listed())[first]
     assert not await host.pin_session("nobody", True)
-    # What it answers says which rows were told before it: those of before it are, and the one that has it is not.
-    early = (await listed())[second]["rev"]
-    as_of = await host.pin_session(second, False)
-    assert as_of["pinned_at"] is None and early < as_of["rev"] <= (await listed())[second]["rev"]
+    # What it answers is newer than what was told before it.
+    early = (await listed())[second]
+    taken = (await host.pin_session(second, False))["session"]
+    assert taken["pinned_at"] is None and early["rev"] < taken["rev"] and taken == (await listed())[second]
     assert await host.pin_session(second, True)
     # Out of use for long it is put away as any, and is at the top all the same.
     past = host.ledger._clock() - 30 * 86400
@@ -224,6 +223,15 @@ async def test_a_session_the_user_wants_at_the_top_says_so_wherever_it_is_listed
     # Put away by the user it is not, until it is recalled: also into a session of another kind of work.
     await host.ledger.dismiss_agent(first)
     assert first not in await listed() and (await listed(archived=True))[first]["pinned_at"] is None
+    # Nor is one put there that is put away by now, as if it had been before: that it is not wanted there is taken.
+    away = (await host.ledger.create_session(name="Away", lanlan_name="Lan", kind="single")).id
+    assert await host.pin_session(away, True)
+    await host.ledger.dismiss_agent(away)
+    assert await host.pin_session(away, True) is None
+    assert (await host.pin_session(away, False))["session"]["archived"] is True
+    assert await host.pin_session(away, True) is None
+    await host.ledger.recall_agent(away)
+    assert (await listed())[away]["pinned_at"] is None
     made, _agent, recalled = await host.ledger.recall_agent(first, into={"kind": "single"})
     assert recalled and made.id != first
     rows = await listed()
@@ -233,6 +241,35 @@ async def test_a_session_the_user_wants_at_the_top_says_so_wherever_it_is_listed
     assert (await listed())[made.id]["pinned_at"] == rows[made.id]["pinned_at"]
     assert await host.pin_session(made.id, False)
     assert (await listed())[made.id]["pinned_at"] is None
+
+
+async def test_a_row_does_not_tell_that_the_run_which_began_as_it_was_read_is_over(hosts, tmp_path, monkeypatch):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    ledger = host.ledger
+    sid = (await ledger.create_session(name="Moving", lanlan_name="Lan", kind="single")).id
+    commission, _made = await ledger.create(
+        lanlan_name="Lan", title="t", dispatch_text="x", user_text="x", source="console", route="task_agent", session_id=sid,
+    )
+    for status in ("working", "failed"):
+        assert (await ledger.transition(commission.id, status)).applied
+    first, look = await ledger.run_of(commission.id), ledger.run_of
+
+    async def told() -> tuple[str, int]:
+        (row,) = (await host.sessions_listing())["sessions"]
+        return row["commission"]["status"], row["commission"]["run"]
+
+    async def gone_on_with(*which: Any) -> int | None:
+        monkeypatch.setattr(ledger, "run_of", look)
+        assert (await ledger.transition(commission.id, "working")).applied
+        return await look(*which)
+
+    # Taken up again once its status was read, and before which run of it that is.
+    monkeypatch.setattr(ledger, "run_of", gone_on_with)
+    assert await told() == ("failed", first)
+    status, second = await told()
+    assert status == "working" and second > first
+    assert (await ledger.transition(commission.id, "failed")).applied
+    assert await told() == ("failed", second)
 
 
 async def test_that_one_is_wanted_at_the_top_goes_with_it_and_not_to_the_one_it_is_merged_into(hosts, tmp_path):

@@ -1,6 +1,6 @@
 <template>
   <!-- Beside the line and not in it: a button cannot be in another. -->
-  <button type="button" class="pin nk-winbtn" :class="{ 'is-on': on }" :aria-label="t(on ? 'rail.pin.off' : 'rail.pin.on')" :title="t(on ? 'rail.pin.off' : 'rail.pin.on')" :aria-pressed="on" :data-pin="row.id" @click="flip">
+  <button type="button" class="pin nk-winbtn" :class="{ 'is-on': on }" :aria-label="t(on ? 'rail.pin.off' : 'rail.pin.on')" :title="t(on ? 'rail.pin.off' : 'rail.pin.on')" :aria-pressed="on" :data-pin="row.id" @click="emit('flip')">
     <NekoIcon :icon="iconPin" :size="15" />
   </button>
 </template>
@@ -10,22 +10,13 @@ import { computed } from 'vue'
 import { iconPin } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import type { SessionRow } from '../journal/types'
-import { useAgencyStore } from '../store'
 import { useWords } from '../words'
 
-/** Keeps a familiar at the top of the list, or lets it go back to where it belongs. */
+/** Keeps a familiar at the top of the list, or lets it go back to where it belongs. Whoever has the list sees to it: this may be gone with the line by the time it is answered. */
 const props = defineProps<{ row: SessionRow }>()
-const emit = defineEmits<{ failed: [reason: unknown] }>()
+const emit = defineEmits<{ flip: [] }>()
 const { t } = useWords()
-const store = useAgencyStore()
 const on = computed(() => Boolean(props.row.pinned_at))
-async function flip() {
-  try {
-    await store.pin(props.row.id, !on.value)
-  } catch (reason) {
-    emit('failed', reason)
-  }
-}
 </script>
 
 <style scoped>

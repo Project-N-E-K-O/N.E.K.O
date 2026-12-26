@@ -14,7 +14,7 @@ import { useAgencyStore } from './store'
 
 vi.mock('./journal/client', () => ({
   getSessions: vi.fn(), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [{ name: 'builtin', capabilities: {} }] })), getOutline: vi.fn(), getJournal: vi.fn(), getChanges: vi.fn(),
-  pinSession: vi.fn(async (_session: string, on: boolean) => ({ success: true, pinned_at: on ? 7 : null, rev: 1000 })), markRead: vi.fn(async () => ({ success: true })), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })), openStream: vi.fn(),
+  pinSession: vi.fn(), markRead: vi.fn(async () => ({ success: true })), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })), openStream: vi.fn(),
 }))
 vi.mock('./outside/client', () => ({ getOutside: vi.fn(), getOutsideSession: vi.fn(), openOutside: vi.fn(), deleteOutside: vi.fn() }))
 vi.mock('@/api/console', () => ({
@@ -65,85 +65,108 @@ describe('where the user asked to be taken', () => {
 })
 
 describe('one that is wanted at the top', () => {
+  /** As the host answers: with its row, by then. */
+  const stands = (id: string, rev: number, pinned_at: number | null, more: Partial<SessionRow> = {}) => ({ success: true, session: row(id, { rev, pinned_at, ...more }) })
+  const top = (id: string) => store.listed.find((each) => each.id === id)?.pinned_at ?? null
   it('is there at once, and is not where the host did not take it', async () => {
     await store.start()
     // (While the connection does not stand, the list is asked for with it.)
     pushed.open()
-    await store.pin('a', true)
-    expect(store.rowOf('a')?.pinned_at).toBeGreaterThan(0)
+    const answer = later<ReturnType<typeof stands>>()
+    vi.mocked(pinSession).mockReturnValueOnce(answer.answer)
+    const mine = store.pin('a', true)
+    expect([top('a'), store.rowOf('a')?.pinned_at]).toEqual([expect.any(Number), expect.any(Number)])
+    // What the rows say is the host's word alone.
+    expect(store.rows.get('a')?.pinned_at).toBeFalsy()
+    answer.give(stands('a', 6, 7))
+    await mine
+    expect([top('a'), store.rows.get('a')?.pinned_at]).toEqual([7, 7])
     expect(pinSession).toHaveBeenCalledWith('a', true)
-    vi.mocked(pinSession).mockRejectedValueOnce(new Error('no'))
-    await expect(store.pin('b', true)).rejects.toThrow('no')
-    expect(store.rowOf('b')?.pinned_at).toBeFalsy()
     // Told anew on the way of a refusal, it is as the host says.
     vi.mocked(pinSession).mockImplementationOnce(async () => {
       pushed.sessions({ sessions: [row('b', { rev: 9, name: 'later' })] })
       throw new Error('no')
     })
     await expect(store.pin('b', true)).rejects.toThrow('no')
-    expect(store.rowOf('b')).toMatchObject({ name: 'later' })
-    expect(store.rowOf('b')?.pinned_at).toBeFalsy()
+    expect([top('b'), store.rowOf('b')?.name]).toEqual([null, 'later'])
   })
   it('is as the user chose last, or as the host has it where that did not take it', async () => {
     await store.start()
     pushed.open()
-    const answers: { on: boolean; give: () => void; refuse: () => void }[] = []
-    const asked = () => answers.map((each) => each.on)
-    vi.mocked(pinSession).mockImplementation((_session, on) => new Promise((give, refuse) => {
-      answers.push({ on, give: () => give({ success: true, pinned_at: on ? 7 : null, rev: 1000 }), refuse: () => refuse(new Error('no')) })
+    const answers: { on: boolean; give: (rev: number) => void; refuse: () => void }[] = []
+    vi.mocked(pinSession).mockImplementation((id, on) => new Promise((give, refuse) => {
+      answers.push({ on, give: (rev) => give(stands(id, rev, on ? rev : null)), refuse: () => refuse(new Error('no')) })
     }))
-    const top = () => Boolean(store.rowOf('a')?.pinned_at)
-    const settled = async () => { for (let at = 0; at < 5; at++) await Promise.resolve() }
+    const both = () => Promise.allSettled([store.pin('a', true), store.pin('a', false)])
     // One after the other: the second is not asked for before the first is answered.
-    let both = Promise.allSettled([store.pin('a', true), store.pin('a', false)])
-    await settled()
-    expect([top(), asked()]).toEqual([false, [true]])
-    answers[0]!.give()
-    await settled()
-    expect(asked()).toEqual([true, false])
-    answers[1]!.give()
-    await both
-    expect(top()).toBe(false)
+    let asked = both()
+    await settle()
+    expect([top('a'), answers.map((each) => each.on)]).toEqual([null, [true]])
+    answers[0]!.give(10)
+    await settle()
+    expect([top('a'), answers.map((each) => each.on)]).toEqual([null, [true, false]])
+    answers[1]!.give(11)
+    await asked
+    expect(top('a')).toBeNull()
     // Neither was taken: as before the first. What was read meanwhile stays so.
-    both = Promise.allSettled([store.pin('a', true), store.pin('a', false)])
-    await settled()
+    asked = both()
+    await settle()
     store.seen('a', 9)
     answers[2]!.refuse()
-    await settled()
+    await settle()
     answers[3]!.refuse()
     // Of the first nothing is said: they chose anew since.
-    expect((await both).map((each) => each.status)).toEqual(['fulfilled', 'rejected'])
-    expect([top(), store.rowOf('a')?.read_cursor]).toEqual([false, 9])
+    expect((await asked).map((each) => each.status)).toEqual(['fulfilled', 'rejected'])
+    expect([top('a'), store.rowOf('a')?.read_cursor]).toEqual([null, 9])
     // Only the first was.
-    both = Promise.allSettled([store.pin('a', true), store.pin('a', false)])
-    await settled()
-    answers[4]!.give()
-    await settled()
+    asked = both()
+    await settle()
+    answers[4]!.give(12)
+    await settle()
     answers[5]!.refuse()
-    await both
-    expect(top()).toBe(true)
-    // Another window had it otherwise since, and that was told before the answer came: it is as that says. Told before it, it is not.
-    for (const [rev, on] of [[1001, false], [999, true]] as const) {
-      pushed.sessions({ sessions: [row('b', { rev: 7 })] })
-      const mine = store.pin('b', true)
-      await settled()
-      pushed.sessions({ sessions: [row('b', { rev, pinned_at: null })] })
-      answers.pop()!.give()
-      await mine
-      expect(Boolean(store.rowOf('b')?.pinned_at)).toBe(on)
-      if (on) {
-        // A list from before it, which comes only now, says nothing of it, but what else it has is taken; what is as new as it does.
-        pushed.sessions({ sessions: [row('b', { rev: 999, pinned_at: null, name: 'before' })] })
-        // (Since when it is there is the host's to say: it may have been there before they asked.)
-        expect([store.rowOf('b')?.pinned_at, store.rowOf('b')?.name]).toEqual([7, 'before'])
-        pushed.sessions({ sessions: [row('b', { rev: 1000, pinned_at: 5 })] })
-        expect(store.rowOf('b')?.pinned_at).toBe(5)
-        pushed.sessions({ sessions: [row('b', { rev: 1001, pinned_at: null })] })
-        expect(store.rowOf('b')?.pinned_at).toBeNull()
-      }
-      store.rows.delete('b')
-    }
-    vi.mocked(pinSession).mockImplementation(async (_session, on) => ({ success: true, pinned_at: on ? 7 : null, rev: 1000 }))
+    await asked
+    expect(top('a')).toBe(12)
+  })
+  it('is as the newest that was told of it says, whichever way that came', async () => {
+    await store.start()
+    pushed.open()
+    // Another window had it otherwise since, and that was told before the answer came.
+    vi.mocked(pinSession).mockImplementationOnce(async (id) => { pushed.sessions({ sessions: [row(id, { rev: 21, pinned_at: null })] }); return stands(id, 20, 7) })
+    await store.pin('a', true)
+    expect(top('a')).toBeNull()
+    // Told before it, it is as the answer says: also since when, where another window had put it there already.
+    vi.mocked(pinSession).mockImplementationOnce(async (id) => { pushed.sessions({ sessions: [row(id, { rev: 22, name: 'before' })] }); return stands(id, 23, 5) })
+    await store.pin('a', true)
+    expect(top('a')).toBe(5)
+    pushed.sessions({ sessions: [row('a', { rev: 22, pinned_at: null })] })
+    expect(top('a')).toBe(5)
+    pushed.sessions({ sessions: [row('a', { rev: 24, pinned_at: null })] })
+    expect(top('a')).toBeNull()
+  })
+  it('is not taken away by a list from before it, and does not bring back who is gone', async () => {
+    await store.start()
+    pushed.open()
+    // Out of use for long, it is in no list but for being wanted at the top. One was made before that, and comes after it.
+    const early = later<SessionList>()
+    vi.mocked(getSessions).mockReturnValueOnce(early.answer)
+    const reading = store.loadSessions()
+    vi.mocked(pinSession).mockResolvedValueOnce(stands('b', 30, 7, { archived: true }))
+    await store.pin('b', true)
+    early.give({ ...list(row('a')), cursor: 29 })
+    await reading
+    expect(top('b')).toBe(7)
+    // The same the other way round.
+    vi.mocked(getSessions).mockResolvedValueOnce({ ...list(row('a')), cursor: 31 })
+    vi.mocked(pinSession).mockImplementationOnce(async () => { await store.loadSessions(); return stands('b', 32, 8, { archived: true }) })
+    await store.pin('b', true)
+    expect(top('b')).toBe(8)
+    vi.mocked(pinSession).mockImplementationOnce(async () => { heard = '34'; pushed.sessions({ sessions: [], gone: ['b'] }); return stands('b', 33, 9) })
+    await store.pin('b', true)
+    expect(store.rows.has('b')).toBe(false)
+    // Or it went on in another session, and there is no row of it.
+    vi.mocked(pinSession).mockResolvedValueOnce({ success: true, session: null })
+    await store.pin('b', false)
+    expect(store.rows.has('b')).toBe(false)
   })
   it('is listed also once it was put away for being out of use, and not otherwise', async () => {
     vi.mocked(getSessions).mockResolvedValue(list(row('a', { archived: true, pinned_at: 3 }), row('b', { archived: true }), row('c')))

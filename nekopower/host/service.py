@@ -1196,27 +1196,29 @@ class NekoPowerHost:
         started, or a copy, is in the list only for as long as it is on the
         board), and one its task agent works in no longer. A page that asks
         for that one has not heard yet that it was recalled into another, or
-        merged into somebody else, and means neither.
+        merged into somebody else, and means neither. Nor is one put at the
+        top that was put away meanwhile: it would be there only once it is
+        recalled, whoever does that.
 
         One that is there already stays where it stands among the pinned.
-        Returns since when it is there (``pinned_at``), and the latest row of
-        ``events`` by then (``rev``): a row of the list with a lower one was
-        told before this.
+        Returns the row of it (``session``) as the list and the stream have
+        it, read after this was written: a page takes it as any other row,
+        by how new it is. None there for one that is shown nowhere by then.
         """
         now = self.ledger._clock()
 
-        def work(conn: sqlite3.Connection) -> dict[str, Any] | None:
-            agent = conn.execute("SELECT id, pinned_at FROM agents WHERE session_id = ?", (session_id,)).fetchone()
-            if agent is None:
-                return None
-            since = agent["pinned_at"]
-            if (since is not None) != pinned:
-                since = now if pinned else None
-                conn.execute("UPDATE agents SET pinned_at = ? WHERE id = ?", (since, agent["id"]))
+        def work(conn: sqlite3.Connection) -> bool:
+            agent = conn.execute("SELECT id, pinned_at, dismissed_at FROM agents WHERE session_id = ?", (session_id,)).fetchone()
+            if agent is None or (pinned and agent["dismissed_at"] is not None):
+                return False
+            if (agent["pinned_at"] is not None) != pinned:
+                conn.execute("UPDATE agents SET pinned_at = ? WHERE id = ?", (now if pinned else None, agent["id"]))
                 self.ledger._session_changed(conn, session_id, "pinned_at")
-            return {"pinned_at": since, "rev": int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])}
+            return True
 
-        return await self.ledger.run(work)
+        if not await self.ledger.run(work):
+            return None
+        return {"session": (await self._rows_by_id([session_id])).get(session_id)}
 
     async def mark_read(self, session_id: str, cursor: int) -> bool:
         """Put on record that the user read a session's journal as far as ``cursor``; False for a session not on record."""

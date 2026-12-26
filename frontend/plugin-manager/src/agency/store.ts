@@ -114,10 +114,19 @@ export const useAgencyStore = defineStore('agency', () => {
   /** What became of a question, as it was pushed: the last one of each session. */
   const settled = shallowReactive(new Map<string, AskEvent>())
 
+  /**
+   * Who the user wants at the top, or no more, for as long as the host has not answered that. It is shown over what the rows say of it
+   * and never put into them: they are what the host told, and how new they are is all there is to go by.
+   */
+  const wishes = shallowReactive(new Map<string, { since: number | null; last: Promise<void> }>())
+  const asWished = (row: SessionRow): SessionRow => {
+    const wish = wishes.get(row.id)
+    return wish ? { ...row, pinned_at: wish.since } : row
+  }
   /** Without those that were just put away: such a row comes once more, saying so, and is as new as that. */
   const sessions = computed(() => [...rows.values()].filter((row) => !row.archived))
   /** With those that were put away for being out of use, and that the user wants at the top all the same. */
-  const listed = computed(() => [...rows.values()].filter((row) => !row.archived || row.pinned_at))
+  const listed = computed(() => [...rows.values()].map(asWished).filter((row) => !row.archived || row.pinned_at))
   /**
    * Where the user asked to be taken last, until they are there or went somewhere themselves. The only word on that: whatever takes
    * them there asks after every wait whether it still is what it set out for.
@@ -126,7 +135,10 @@ export const useAgencyStore = defineStore('agency', () => {
   /** Those put away: not kept up to date, read when they are looked at. */
   const archived = ref<SessionRow[]>([])
   const shelfFailure = shallowRef<unknown>(null)
-  const rowOf = (id: string) => rows.get(id) ?? archived.value.find((row) => row.id === id) ?? null
+  const rowOf = (id: string) => {
+    const row = rows.get(id) ?? archived.value.find((each) => each.id === id)
+    return row ? asWished(row) : null
+  }
   /** Null: not known. Then nothing is offered that it may not be able to do, and nothing is said of it. */
   const abilitiesOf = (kind: string) => abilities.get(kind) ?? (kind === 'builtin' ? HOUSE : null)
 
@@ -149,16 +161,8 @@ export const useAgencyStore = defineStore('agency', () => {
       before = answer.next
     }
   }
-  /**
-   * Whether one is at the top: `wanted`, as the user chose it, for as long as the host has not answered all it was asked (`left`);
-   * then `held`, as the host has it, for as long as nothing was told that is as new as its answer (`rev`).
-   */
-  const pins = new Map<string, { wanted: number | null; held: number | null; rev: number; left: number; last: Promise<void> }>()
-  /**
-   * The one way in for a row, pushed or read: it never takes the place of a newer one, and what was read here stays read.
-   * `told`: by the host.
-   */
-  function putRow(row: SessionRow, told = false) {
+  /** The one way in for a row, pushed, read or answered: it never takes the place of a newer one, and what was read here stays read. */
+  function putRow(row: SessionRow) {
     const before = rows.get(row.id)
     if (before && before.rev > row.rev) return
     if (before?.state === 'waiting_user' && row.state === 'working') {
@@ -167,14 +171,6 @@ export const useAgencyStore = defineStore('agency', () => {
       if (timer) clearTimeout(timer)
       holding.set(row.id, setTimeout(() => release(row.id), HOLD_MS))
     } else if (held.has(row.id) && row.state !== 'working') release(row.id)
-    const choice = told ? pins.get(row.id) : undefined
-    if (choice) {
-      if (row.rev >= choice.rev) {
-        choice.held = row.pinned_at ?? null
-        if (!choice.left) pins.delete(row.id)
-      }
-      row = { ...row, pinned_at: choice.left ? choice.wanted : choice.held }
-    }
     const read = Math.max(before?.read_cursor ?? 0, row.read_cursor)
     rows.set(row.id, read >= row.cursor ? { ...row, read_cursor: read, unread: false, last_failed: false } : { ...row, read_cursor: read })
   }
@@ -189,7 +185,7 @@ export const useAgencyStore = defineStore('agency', () => {
       // Not in the list: gone, unless it came after the list was made. Or it moved meanwhile: then the next reading tells.
       const absent = [...rows.values()].filter((row) => !read.has(row.id) && row.rev <= upTo)
       if (still) for (const row of absent) rows.delete(row.id)
-      for (const row of read.values()) putRow(row, true)
+      for (const row of read.values()) putRow(row)
       failure.value = null
       return still || absent.every((row) => row.archived)
     } catch (reason) {
@@ -303,7 +299,7 @@ export const useAgencyStore = defineStore('agency', () => {
       },
       gap: () => void catchUp(),
       sessions: (event) => {
-        for (const row of event.sessions) putRow(row, true)
+        for (const row of event.sessions) putRow(row)
         // Whatever becomes of something said, the row of its session is told anew with it.
         lookSoon()
         if (!event.gone?.length) return
@@ -661,36 +657,20 @@ export const useAgencyStore = defineStore('agency', () => {
 
   /** At the top of the list, or no more: at once here. Fails where the host did not take what was chosen last: then it is as the host has it. */
   async function pin(session: string, on: boolean) {
-    const show = (since: number | null) => {
-      const row = rows.get(session)
-      if (row) rows.set(session, { ...row, pinned_at: since })
-    }
-    const since = on ? Date.now() / 1000 : null
-    const choice = pins.get(session) ?? { wanted: null, held: rows.get(session)?.pinned_at ?? null, rev: 0, left: 0, last: Promise.resolve() }
-    pins.set(session, choice)
-    choice.wanted = since
-    choice.left += 1
-    show(since)
     // One after the other: what the user chose last is what the host hears last.
-    const asked = choice.last.then(() => pinSession(session, on))
-    choice.last = asked.then(() => {}, () => {})
+    const asked = (wishes.get(session)?.last ?? Promise.resolve()).then(() => pinSession(session, on))
+    const wish = { since: on ? Date.now() / 1000 : null, last: asked.then(() => {}, () => {}) }
+    wishes.set(session, wish)
     try {
-      const { rev, pinned_at } = await asked
-      // Told later than that, it is as it was told: another window may have had it otherwise since.
-      if ((rows.get(session)?.rev ?? 0) < rev) {
-        choice.held = pinned_at
-        choice.rev = rev
-      }
+      const { session: row } = await asked
+      // Not here any more, it is brought back only by what is newer than its going.
+      if (row && (rows.has(session) || row.rev > listedTo)) putRow(row)
       if (!live.value) void loadSessions()
     } catch (reason) {
       // They chose anew since: what became of this one is said no more.
-      if (choice.left === 1) throw reason
+      if (wishes.get(session) === wish) throw reason
     } finally {
-      choice.left -= 1
-      if (!choice.left) {
-        show(choice.held)
-        if ((rows.get(session)?.rev ?? 0) >= choice.rev) pins.delete(session)
-      }
+      if (wishes.get(session) === wish) wishes.delete(session)
     }
   }
 

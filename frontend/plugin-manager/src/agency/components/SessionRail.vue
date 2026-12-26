@@ -30,7 +30,7 @@
           </template>
           <template v-else-if="item.type === 'row'">
             <SessionLine data-line :row="item.row" :current="item.row.id === current" :strip="strip" :nested="nestedAt.get(item.row.id)" @click="emit('open', item.row.id)" />
-            <PinButton v-if="!strip && !shelf && item.row.lasts" class="rail__pin" :row="item.row" @failed="refused" />
+            <PinButton v-if="!strip && !shelf && item.row.lasts" class="rail__pin" :row="item.row" @flip="flip(item.row)" />
           </template>
           <button v-else type="button" class="rail__more" :data-more="item.group.key" :aria-label="strip ? moreWords(item.group) : undefined" :title="strip ? moreWords(item.group) : undefined" @click="toggleAll(item.group.key)">{{ !strip ? moreWords(item.group) : opened.has(item.group.key) ? '−' : `+${item.group.hidden}` }}</button>
         </li>
@@ -91,6 +91,7 @@ const lookedFor = computed(() => !props.strip && Boolean(find.value.trim()))
 const said = useFound(() => (props.strip ? '' : find.value))
 /** Why one could not be pinned, until something else is done with the list. */
 const { said: unpinned, say: refused } = useForAWhile<unknown>()
+const flip = ({ id, pinned_at }: SessionRow) => void store.pin(id, !pinned_at).catch(refused)
 
 const folded = reactive(new Set<string>())
 /** Drawn below the one that sent them: both are in one group. */

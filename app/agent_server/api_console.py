@@ -1451,16 +1451,15 @@ def build_console_router(
     async def pin_session(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Have a session stand at the top of the list of them, or (``pinned`` false) no more.
 
-        Answers since when it is there (``pinned_at``); a row of it with a
-        lower ``rev`` than the one answered was told before this.
+        Answers with its row in that list as it is by then (``session``).
         """
         pinned = (payload or {}).get("pinned")
         if not isinstance(pinned, bool):
             raise _refuse(400, "bad_value", field="pinned")
-        stands = await (await get_host()).pin_session(session_id, pinned)
-        if stands is None:
-            raise _refuse(404, "no_session")
-        return {"success": True, **stands}
+        taken = await (await get_host()).pin_session(session_id, pinned)
+        if taken is None:
+            raise _refuse(404, "no_familiar")
+        return {"success": True, **taken}
 
     @router.post("/sessions/{session_id}/read")
     async def read_session(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:

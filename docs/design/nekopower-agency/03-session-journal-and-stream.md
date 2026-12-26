@@ -176,7 +176,7 @@ ACP 缺的三样由宿主补：
 | `GET /console/sessions/{sid}/journal?since=&limit=` | 只要变化：这个会话里 `rev`（6.3）比 `since` 大的所有条目，新写的、变了样的都算，不管属于哪一轮。按 `rev` 从小到大给，没给完时带上下一页从哪接着要。同一个 `rev` 的几条不拆到两页 |
 | `GET /console/sessions/{sid}/journal/content?commission=&seq=&field=&offset=` | 一段全文，按字符分页。参数只有（委托号，序号，字段），宿主核对这一行属于这个会话以后才去取 |
 | `GET /console/journal/search?q=&session=&offset=` | 跨会话找说过的话：命中的会话，每个里共几处、最近三处的片段；带 `session` 只找那一个，一次给到一百处，`offset` 接着往下要。见下面「搜索」 |
-| `POST /console/sessions/{sid}/pin`，带 `pinned` | 置顶、取消置顶。置顶是使魔的，存在它自己那一行（`agents.pinned_at`），换会话、退回旧版都不丢，几个窗口看到的一致。回答里带 `pinned_at`（从什么时候起）和 `rev`。只认它现在干活的那个会话：子使魔、分身、已经换走或并进别的使魔的旧会话都不收，回 404 |
+| `POST /console/sessions/{sid}/pin`，带 `pinned` | 置顶、取消置顶。置顶是使魔的，存在它自己那一行（`agents.pinned_at`），换会话、退回旧版都不丢，几个窗口看到的一致。回答就是它在列表里的那一行（`session`），页面照别的行一样，比手上的新才认，不另记一份。只认它现在干活的那个会话：子使魔、分身、已经换走或并进别的使魔的旧会话都不收，回 404；已经被用户收起来的，也不收置顶（取消照收） |
 | `GET /console/sessions/{sid}/meter`、`…/meter/context`，`GET /console/usage`、`/console/usage/requests` | 看板的数：一只使魔的几个小数字、上下文里是什么；用量页的总览、逐次请求 |
 
 日志的几个接口都带 `epoch`（别处会话的正文整段重写过几次，见 [08](08-outside-sessions.md)）；连着三次都读到一半被重写时回 503 `journal_changing`。每页默认 80 条，最多 500 条。

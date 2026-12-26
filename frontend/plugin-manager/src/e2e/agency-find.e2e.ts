@@ -277,6 +277,15 @@ test('one that is pinned goes to the top and stays there, and back', async ({ pa
   await page.getByTestId('session-more').click()
   await page.getByRole('menuitem', { name: '取消置顶' }).click()
   await expect(head).toHaveCount(0)
+  // Not taken because it is there no more, that is said all the same: the line that was pressed went with it.
+  await page.route('**/pin', async (route) => {
+    mock.push('sessions', { sessions: [], gone: ['s-sanhuo'] })
+    await expect(line).toHaveCount(0)
+    await route.fulfill({ status: 404, contentType: 'application/json', body: '{"detail":{"code":"no_familiar"}}' })
+  }, { times: 1 })
+  await line.hover()
+  await page.locator('[data-pin="s-sanhuo"]').click()
+  await expect(page.locator('.rail__list > .rail__said')).toHaveText('这只使魔已经不在了。')
   // A member its leader has made is under that one as well, and lasts.
   rowOf('s-dagong').lasts = true
   await page.reload()

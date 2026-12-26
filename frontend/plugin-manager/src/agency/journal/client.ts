@@ -9,7 +9,7 @@ import request from '@/utils/request'
 import type { ErrorDisplayRequestConfig } from '@/utils/request'
 import { API_BASE_URL } from '@/utils/constants'
 import type {
-  FoundList, FullRef, JournalChanges, JournalOutline, JournalPage, JournalText, KindListing, SessionList, StreamEvents,
+  FoundList, FullRef, JournalChanges, JournalOutline, JournalPage, JournalText, KindListing, SessionList, SessionRow, StreamEvents,
 } from './types'
 
 const quiet: ErrorDisplayRequestConfig = { suppressErrorMessage: true }
@@ -31,8 +31,8 @@ export const getWhole = (session: string, ref: FullRef, offset = 0) =>
 /** Where these words were said: in every session, or (all the places of) one. */
 export const findSaid = (words: string, { session, offset }: { session?: string; offset?: number } = {}) =>
   get<FoundList>('/console/journal/search', { q: words, ...(session ? { session } : {}), ...(offset ? { offset } : {}) })
-/** `pinned_at`: since when it is there. `rev`: a row of it with a lower one was told before this. */
-export const pinSession = (session: string, pinned: boolean) => post<{ success: boolean; pinned_at: number | null; rev: number }>(`${of(session)}/pin`, { pinned })
+/** Answers with its row as it is by then; none for one that went on in another session, or came to its end, meanwhile. */
+export const pinSession = (session: string, pinned: boolean) => post<{ success: boolean; session: SessionRow | null }>(`${of(session)}/pin`, { pinned })
 export const markRead = (session: string, cursor: number) => post<{ success: boolean }>(`${of(session)}/read`, { cursor })
 /** Give a familiar that has nothing in hand something to do. `run`: which run of it that begins. */
 export const startCommission = (session: string, text: string) =>
