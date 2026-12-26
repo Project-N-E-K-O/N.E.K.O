@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import sqlite3
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
@@ -312,7 +313,8 @@ class MessagingMixin:
                     continue
                 if isinstance(exc, _UNWRITABLE):
                     owed.tries = _OWED_TRIES
-                elif await self._ledger.takes_writes():
+                elif getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_FULL and await self._ledger.takes_writes():
+                    # (No room for it is no fault of this one: what tells whether anything can be written needs none.)
                     owed.tries += 1
                 if owed.tries < _OWED_TRIES:
                     logger.warning("putting down %s of %s failed again", key[1], key[0], exc_info=True)

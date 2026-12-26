@@ -469,6 +469,31 @@ async def test_what_cannot_be_written_for_what_it_is_is_not_tried_for_long(world
     assert len(tries) == 2
 
 
+async def test_what_there_is_no_room_for_is_waited_for_too(world: World) -> None:
+    """The ledger itself says so: a page it has already can be written over, and none is added. That is the disk, and not this row."""
+    agents, ledger = world.host.task_agents, world.host.ledger
+    world.script("ends")
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "done")
+    tries = []
+
+    def rooms(more: int) -> Any:
+        return lambda conn: conn.execute(f"PRAGMA max_page_count = {conn.execute('PRAGMA page_count').fetchone()[0] + more}").fetchone()
+
+    async def write() -> None:
+        tries.append(1)
+        await ledger.append_event(commission_id, "notice", {"text": "x" * 400_000})
+
+    await ledger.run(rooms(0))
+    assert await ledger.takes_writes()
+    agents._owe_row(commission_id, "a long one", write)
+    await wait_until(lambda: len(tries) > _OWED_TRIES + 3 or not agents._rows_owed, what="it being tried for long")
+    assert agents._rows_owed
+    await ledger.run(rooms(10_000))
+    await nothing_owed(world)
+    assert len((await ledger.last_event_of(commission_id, "notice"))["text"]) == 400_000
+
+
 async def test_a_ledger_that_takes_nothing_at_all_is_waited_for(world: World) -> None:
     agents, ledger, tries = world.host.task_agents, world.host.ledger, []
 
