@@ -2471,12 +2471,17 @@ def build_console_router(
         same (no moment to take it back, or its runtime said nothing in time).
         Without, all of the commission: it is stopped,
         with ``run`` and refused as by ``/stop``; and of one that never began
-        its journal shows nothing any more.
+        its journal shows nothing any more. ``since`` is when the user took it
+        back (seconds, by the clock of this machine), which the page may come
+        to ask for later: told more after that, from another window, it goes
+        on (409 ``told_since``).
         """
         payload = payload or {}
-        run, entry = payload.get("run"), payload.get("entry")
+        run, entry, since = payload.get("run"), payload.get("entry"), payload.get("since")
         if run is not None and (isinstance(run, bool) or not isinstance(run, int)):
             raise _refuse(400, "bad_number", field="run")
+        if since is not None and (isinstance(since, bool) or not isinstance(since, (int, float)) or not math.isfinite(since)):
+            raise _refuse(400, "bad_number", field="since")
         host = await get_host()
         if entry is not None:
             whose, _, seq = entry.rpartition(":") if isinstance(entry, str) else ("", "", "")
@@ -2485,6 +2490,8 @@ def build_console_router(
             if not await host.take_back(commission_id, int(seq)):
                 raise _refuse(409, "kept" if int(seq) in await host.ledger.unheard(commission_id) else "begun")
             return {"success": True}
+        if since is not None and await host.ledger.told_since(commission_id, since):
+            raise _refuse(409, "told_since")
         said = await stop_commission(commission_id, {"run": run})
         if said["stopped"]:
             await host.was_taken_back(commission_id)

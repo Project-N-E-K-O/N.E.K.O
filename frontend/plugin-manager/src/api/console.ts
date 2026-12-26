@@ -796,9 +796,12 @@ export const answerCommission = (commissionId: string, answer: CommissionAnswer)
 /** `run`: which run of it is meant, where that is known. Then no later one is stopped, and it fails unless all that worked on it took the stop. */
 export const stopCommission = (commissionId: string, run?: number | null) =>
   send<{ status: string; stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/stop`, run == null ? undefined : { run })
-/** Have back what was said to it: one sentence (`entry`, of its journal) as long as it waits for its turn; without, all of it, which stops it as above. */
-export const takeBackCommission = (commissionId: string, what: { entry: string } | { run?: number | null }) =>
-  send<{ stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/take-back`, 'entry' in what || what.run != null ? what : undefined)
+/**
+ * Have back what was said to it: one sentence (`entry`, of its journal) as long as it waits for its turn; without, all of it, which stops
+ * it as above. `since`: when the user took it back, in seconds; told more after that, from anywhere, it goes on (`told_since`).
+ */
+export const takeBackCommission = (commissionId: string, what: { entry: string } | { run?: number | null; since?: number }) =>
+  send<{ stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/take-back`, 'entry' in what || what.run != null || what.since != null ? what : undefined)
 
 // -- more familiars for a project that is there -------------------------------------
 

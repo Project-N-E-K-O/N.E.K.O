@@ -1922,7 +1922,7 @@ test('words taken back while nothing is heard of them: what the host made of the
   expect(stops()).toEqual([])
   const made = mock.state.sessions.find((each) => each.id === 's-xiaodi')!.commission
   go()
-  await expect.poll(() => mock.state.calls.filter((call) => call.path.endsWith('/take-back'))).toEqual([{ method: 'POST', path: `/console/commissions/${made.id}/take-back`, body: { run: made.run } }])
+  await expect.poll(() => mock.state.calls.filter((call) => call.path.endsWith('/take-back'))).toEqual([{ method: 'POST', path: `/console/commissions/${made.id}/take-back`, body: { run: made.run, since: expect.any(Number) } }])
   await expect(field(page)).toHaveValue('把厨房再称一遍')
 })
 

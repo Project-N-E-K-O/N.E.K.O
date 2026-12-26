@@ -21,6 +21,8 @@ host was started anew since, or it is still on its way.
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 from typing import Any
 
 import pytest
@@ -210,6 +212,38 @@ async def test_what_was_taken_and_is_not_heard_any_more_is_not_said_to_be(tab: P
     for way in ("working", status):
         await tab.host.ledger.transition(made.id, way)
     assert (await tab.settle("tell"))["state"] == state
+
+
+@pytest.mark.parametrize("how", ["tell", "redirect"])
+async def test_what_is_taken_back_goes_on_where_it_was_told_more_since(tab: Page, how: str) -> None:
+    """From another window, as the page that takes it back did not hear of anything: it asks for that later, by when it was."""
+    await _ready(tab, "tell")
+    before = time.time()
+    await asyncio.sleep(0.02)
+    path, body = tab.asks(how)
+    assert (await tab.post(path, **body))[0] == 200
+    status, reply = await tab.post(f"/commissions/{tab.cid}/take-back", since=before)
+    assert (status, reply["detail"]["code"]) == (409, "told_since")
+    assert (await tab.host.ledger.get(tab.cid)).status not in ("cancelled", "failed", "done")
+    # What was said to it before that goes with it.
+    assert (await tab.post(f"/commissions/{tab.cid}/take-back", since=time.time() + 1))[0] == 200
+    await wait_status(tab.host, tab.cid, "cancelled")
+
+
+async def test_what_nobody_is_told_after_all_does_not_keep_what_is_taken_back(tab: Page) -> None:
+    made, _new = await tab.host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", route="task_agent")
+    for more in ({}, {"human": False}):
+        await tab.host.ledger.to_tell_add(made.id, "said" if not more else "note", "the boxes", noted=("told", {"text": "the boxes", **more}))
+    assert await tab.host.ledger.told_since(made.id, 0)
+    await tab.host.ledger.run(lambda conn: conn.execute("UPDATE to_tell SET state = 'void' WHERE kind = 'said'"))
+    assert not await tab.host.ledger.told_since(made.id, 0)
+
+
+@pytest.mark.parametrize("since", [True, "yesterday", float("1e999")])
+async def test_when_it_was_taken_back_is_a_number(tab: Page, since: Any) -> None:
+    await _ready(tab, "tell")
+    answer = await tab.client.post(f"/console/commissions/{tab.cid}/take-back", content=json.dumps({"since": since}), headers={**HEADERS, "content-type": "application/json"})
+    assert answer.status_code == 400
 
 
 async def test_work_handed_over_is_known_however_much_was_since(tab: Page) -> None:

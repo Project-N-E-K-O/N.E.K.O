@@ -571,7 +571,7 @@ export const useAgencyStore = defineStore('agency', () => {
     if (inInput && how === 'start' && !(made && isToldMore(mine, made)) && (mine.bounced === undefined || without(drafts[session] ?? '', mine) === null)) {
       if (made && toldSince(mine, made).length) return lookSoon()
       forget(mine.id)
-      if (made) void callOff(session, made, run)
+      if (made) void callOff(mine, made, run)
       return
     }
     undraft(mine)
@@ -621,7 +621,7 @@ export const useAgencyStore = defineStore('agency', () => {
     if (isOpen(mine) && !commission && (mine.how === 'start' || isUnsettled(mine))) takenBack(mine)
     else forget(id)
     lookSoon()
-    if (commission) void callOff(mine.session, commission, run)
+    if (commission) void callOff(takenBack(mine), commission, run)
   }
   const draft = (session: string, text: string) => { drafts[session] = [drafts[session], text].filter(Boolean).join('\n') }
   const joined = (...parts: (string | undefined)[]) => parts.filter(Boolean).join('\n')
@@ -823,19 +823,25 @@ export const useAgencyStore = defineStore('agency', () => {
     for (const each of unsure()) if (each.session === session) each.failure = null
     for (const each of sent.value) if (each.session === session && each.bounced) each.bounced = false
   }
-  /** `run`: the one that began with what is taken back, where its reply told. Gone on with elsewhere since, it is another one. */
-  async function callOff(session: string, commission: string, run?: number | null) {
+  /**
+   * What was made of something that is taken back, is stopped. `run`: the one that began with it, where its reply told. Gone on with
+   * elsewhere since, it is another one. Told more from another window since, of which this page may know nothing, it goes on: it has this.
+   */
+  async function callOff(mine: Sent, commission: string, run?: number | null) {
+    const { session, at: since } = mine
     const held = () => rows.get(session)?.commission
     let of = run ?? null
     try {
       // Else the list says which run of it that is, and may not have it yet.
       if (of === null && held()?.id !== commission) await loadSessions()
       if (of === null && held()?.id === commission) of = held()?.run ?? null
-      await takeBackCommission(commission, { run: of })
+      await takeBackCommission(commission, { run: of, since })
       if (!live.value) void catchUp()
     } catch (failure) {
+      const code = consoleErrorCode(failure)
+      if (code === 'told_since') undraft(mine)
       // Over, and taken up again since: that was somebody else.
-      if (consoleErrorCode(failure) !== 'not_taken') unstopped.value = { commission, run: of, failure }
+      else if (code !== 'not_taken') unstopped.value = { commission, run: of, failure }
     }
   }
   const forget = (id: number) => { sent.value = sent.value.filter((each) => each.id !== id) }
