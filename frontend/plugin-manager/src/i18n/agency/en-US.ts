@@ -66,6 +66,8 @@ const messages = {
     usage: { full: 'You can see what it uses', context: 'You only see how much it remembers', none: 'You cannot see what each task uses' },
   },
   turn: {
+    unheard: 'Not heard yet',
+    unsaid: 'Not heard',
     you: 'You',
     her: 'Passed on by {name}',
     familiar: 'From {name}',
@@ -139,6 +141,11 @@ const messages = {
   },
   tail: { new: 'new', gone: 'deleted', moreFiles: '1 more file | {count} more files' },
   trouble: {
+    unsaid: {
+      plain: 'It did not hear **{count} thing you said** | It did not hear **{count} things you said**',
+      left: 'It did not hear **{count} thing you said**; "{act}" will not pass it on | It did not hear **{count} things you said**; "{act}" will not pass them on',
+      told: 'It did not hear **{count} thing you said**; "{act}" will pass it on | It did not hear **{count} things you said**; "{act}" will pass them on',
+    },
     failed: 'It did not get this done',
     blocked: 'It got stuck',
     stopped: 'You stopped it here',
@@ -177,6 +184,7 @@ const messages = {
     mode_changed: 'It now asks less than before',
     runtime_error: 'Its program did not accept something',
     late_result_held: 'A result came late: it gets it with your next message',
+    not_on_record: 'Something is missing here: it could not be written down',
     other: 'Something happened',
   },
   ask: {
@@ -259,6 +267,7 @@ const messages = {
       too_long: 'Too long. Say it in parts',
       session_busy: 'It is still busy with the last thing. Give it this a little later',
       begun: 'It has already begun, so this cannot be taken back',
+      kept: 'This one cannot be taken back; it will be heard as usual',
       not_taking_work: 'This session takes nothing new to do',
       stop_unclosed: 'It is down as stopped, but something of it is still open. You can stop it again',
     },
@@ -274,6 +283,7 @@ const messages = {
     ofTask: 'of this task',
     aloud: { context: 'Its memory is {share} full', speed: 'It writes {rate} a second', allowance: '{share} of what this task may use is used', unknown: '{what}: this kind does not report it' },
     context: {
+      short: '{share} full',
       title: 'Room in its memory',
       used: 'full',
       messages: 'Conversation',
@@ -351,6 +361,31 @@ const messages = {
       cut: 'A long change: only the beginning of it was kept',
       tooLarge: 'Too large a change: none of it was kept',
       partly: 'There was too much to keep all of it',
+    },
+    file: {
+      opening: 'Opening…',
+      unread: 'This file could not be read',
+      again: 'Try again',
+      folder: 'Show in folder',
+      folderGone: 'The file is not there any more',
+      folderElsewhere: 'The file is on another machine',
+      folderFailed: 'That did not open. Try again',
+      slide: 'Slide {number}',
+      empty: 'There is nothing in it',
+      emptySheet: 'This sheet is empty',
+      cut: 'It is long: this is only the first part',
+      only: {
+        document: 'Only the text and tables are shown here. For pictures, footnotes and layout, open the file itself.',
+        slides: 'Only the text on each slide is shown here. For pictures and layout, open the file itself.',
+      },
+      why: {
+        kind: 'This kind of file cannot be shown here',
+        locked: 'The file has a password and cannot be opened here',
+        large: 'It is too large to be shown here',
+        broken: 'The file cannot be read. It may be damaged',
+        changed: 'The file has been changed since and is no longer the one handed over then',
+        gone: 'The file is no longer where it was',
+      },
     },
     usage: {
       title: 'Usage',

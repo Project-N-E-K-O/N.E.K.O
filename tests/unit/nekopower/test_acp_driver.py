@@ -395,6 +395,42 @@ async def test_what_comes_while_a_turn_is_under_way_waits_for_the_next(tmp_path:
     assert [row["text"] for row in driver.record("session/prompt")][-1] == "one more"
 
 
+async def test_what_waits_for_the_next_turn_is_given_back_and_what_the_agent_was_handed_is_not(tmp_path: Path, agent) -> None:
+    """It is the agent's as it leaves the queue, and that is told then: that the agent has it only once the turn is over."""
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    gate, second = tmp_path / "gate", tmp_path / "second"
+    position = len(driver.events.events)
+    withdraw = driver.runtime.withdraw
+    await driver.runtime.prompt("s1", f"!until {gate}", serial=1)
+    await driver.events.wait_for(lambda event: event["type"] == "handed")
+    # (The same words twice: which of them is meant is told by the number.)
+    for serial, text in ((2, "one more"), (3, "one more"), (4, f"!until {second}")):
+        await driver.runtime.steer("s1", text, serial=serial)
+    for serial in (1, 3, 3, 9):
+        await withdraw("s1", serial)
+    told = [(event["serial"], event["done"]) for event in driver.events.events if event["type"] == "withdrawn"]
+    assert told == [(1, False), (3, True), (3, False), (9, False)]
+    gate.write_text("go", encoding="utf-8")
+    handed = await driver.events.wait_for(lambda event: event["type"] == "handed" and event["inputs"] != [1])
+    assert handed["inputs"] == [2, 4]
+    before = [event["inputs"] for event in driver.events.events if event["type"] == "taken"]
+    await withdraw("s1", 4)
+    assert before == [1] and [event for event in driver.events.events if event["type"] == "withdrawn"][-1]["done"] is False
+    second.write_text("go", encoding="utf-8")
+    ended = await driver.events.wait_ended("s1", start=position)
+    assert ended["inputs"] == 4 and driver.record("session/prompt")[-1]["text"].count("one more") == 1
+    # With no turn under way, what is queued is what the next one is made for.
+    third = tmp_path / "third"
+    position = len(driver.events.events)
+    await driver.runtime.steer("s1", f"!until {third}", serial=5)
+    await withdraw("s1", 5)
+    refused = [event for event in driver.events.events if event["type"] == "withdrawn"][-1]
+    assert (refused["serial"], refused["done"]) == (5, False)
+    third.write_text("go", encoding="utf-8")
+    await driver.events.wait_ended("s1", start=position)
+
+
 async def test_an_agent_that_stops_where_it_was_refused_is_told_to_go_on_without(tmp_path: Path, agent) -> None:
     """Codex and OpenCode end their turn at a refusal: the commission would be put down as stopped, with no word of what is not done."""
     from config.prompts.prompts_nekopower_acp import ACP_NOT_ALLOWED_GO_ON
@@ -1091,9 +1127,10 @@ async def test_a_commission_is_not_over_while_more_was_said_of_it(tmp_path: Path
     ]
     # What it may have asked the user before needs no answer any more: the host is told so of the step.
     assert [event.get("done_so_far") for event in driver.events.of("report")] == [True, None]
-    # Whether it is over is the host's to say, which it is not if more was said just then: what is told next is all of it.
+    # Whether it is over is the host's to say, which it is not if more was said just then. It has all that by now, and
+    # keeps it: what is told next is what was done since, and nothing twice.
     await driver.run("s1", '!host report {"status": "ready", "summary": "and bigger"}')
-    assert [event["summary"] for event in driver.events.of("report")][2:] == ["drew it\n\nand in blue\n\nand bigger"]
+    assert [event["summary"] for event in driver.events.of("report")][2:] == ["and bigger"]
     # The next commission is another.
     await driver.run("s1", '!host report {"status": "ready", "summary": "anew"}', opening=True)
     assert _reports(driver)[3:] == [{"status": "ready", "summary": "anew"}]
@@ -1109,6 +1146,51 @@ async def test_a_pull_request_is_opened_only_if_what_was_added_leaves_it_wanted(
     )
     await driver.events.wait_ended("s1", 20)
     assert [event["create_pr"] for event in driver.events.of("report")] == [False, again]
+
+
+async def test_a_report_knows_of_what_was_said_as_it_was_made_and_not_as_it_went_through(tmp_path: Path, agent, monkeypatch) -> None:
+    """The host asks the user first (whether a pull request may be opened): the turn is over by then, and the next is of what they said."""
+    asked, allowed = asyncio.Event(), asyncio.Event()
+
+    async def asks_first(_session: str, _payload: dict[str, Any]) -> None:
+        asked.set()
+        await allowed.wait()
+
+    driver = agent(HostCallbacks(report=asks_first))
+    await driver.started(make_spec(tmp_path))
+    monkeypatch.setattr("config.nekopower_settings.ACP_TOOL_CALL_SECONDS", 0.2)
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", "!host report " + json.dumps({"status": "ready", "summary": "drew it"}))
+    await asyncio.wait_for(asked.wait(), 20)
+    async with asyncio.timeout(20):
+        while not driver.events.of("taken"):
+            await asyncio.sleep(0.01)
+    await driver.runtime.steer("s1", f"make it blue\n!until {gate}")
+    await _with_the_agent(driver)
+    allowed.set()
+    async with asyncio.timeout(20):
+        while not driver.events.of("report"):
+            await asyncio.sleep(0.01)
+    gate.touch()
+    (report,) = driver.events.of("report")
+    assert (report["status"], report["given"]) == ("ready", 1)
+
+
+async def test_a_report_knows_of_no_text_that_waits_behind_its_turn(tmp_path: Path, agent) -> None:
+    """Allowed no more, it hands over what it has, and is given nothing else: what waits it never saw."""
+    driver = agent(HostCallbacks(report=_reporting()[1]))
+    await driver.started(make_spec(tmp_path))
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", f"!until {gate}\n!host report " + json.dumps({"status": "ready", "summary": "drew it"}))
+    await _with_the_agent(driver)
+    await driver.runtime.steer("s1", "make it blue")
+    driver.runtime._sessions["s1"].winding_up = True
+    gate.touch()
+    async with asyncio.timeout(20):
+        while not driver.events.of("report"):
+            await asyncio.sleep(0.01)
+    (report,) = driver.events.of("report")
+    assert (report["status"], report["given"]) == ("ready", 1)
 
 
 _DREW = "drew it\non paper"

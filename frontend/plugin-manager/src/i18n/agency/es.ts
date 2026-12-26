@@ -60,6 +60,8 @@ const messages: AgencyMessages = {
     usage: { full: 'Ves cuánto gasta', context: 'Solo ves cuánto recuerda', none: 'No ves cuánto gasta cada tarea' },
   },
   turn: {
+    unheard: 'Aún no lo ha oído',
+    unsaid: 'No lo ha oído',
     you: 'Tú',
     her: 'De parte de {name}',
     familiar: 'De {name}',
@@ -133,6 +135,11 @@ const messages: AgencyMessages = {
   },
   tail: { new: 'nuevo', gone: 'borrado', moreFiles: '1 archivo más | {count} archivos más' },
   trouble: {
+    unsaid: {
+      plain: 'No ha oído **{count} frase tuya** | No ha oído **{count} frases tuyas**',
+      left: 'No ha oído **{count} frase tuya**; «{act}» no la incluye | No ha oído **{count} frases tuyas**; «{act}» no las incluye',
+      told: 'No ha oído **{count} frase tuya**; «{act}» se la dirá | No ha oído **{count} frases tuyas**; «{act}» se las dirá',
+    },
     failed: 'No consiguió terminarlo',
     blocked: 'Se atascó',
     stopped: 'Aquí lo paraste',
@@ -171,6 +178,7 @@ const messages: AgencyMessages = {
     mode_changed: 'Ahora pregunta menos que antes',
     runtime_error: 'Su programa no aceptó algo',
     late_result_held: 'Un resultado llegó tarde: lo recibirá con tu próximo mensaje',
+    not_on_record: 'Aquí falta algo: no se pudo anotar',
     other: 'Pasó algo',
   },
   ask: {
@@ -253,6 +261,7 @@ const messages: AgencyMessages = {
       too_long: 'Demasiado largo. Dilo por partes',
       session_busy: 'Sigue ocupado con lo anterior. Encárgaselo un poco más tarde',
       begun: 'Ya ha empezado y no se puede retirar',
+      kept: 'Esto no se puede retirar: lo oirá igualmente',
       not_taking_work: 'Esta conversación no acepta tareas nuevas',
       stop_unclosed: 'Consta como parado, pero algo sigue abierto. Puedes volver a pararlo',
     },
@@ -268,6 +277,7 @@ const messages: AgencyMessages = {
     ofTask: 'de esta tarea',
     aloud: { context: 'Su memoria está al {share}', speed: 'Escribe {rate} por segundo', allowance: 'Esta tarea ha gastado el {share}', unknown: '{what}: este tipo no lo informa' },
     context: {
+      short: 'memoria {share}',
       title: 'Cuánto más puede recordar',
       used: 'ocupado',
       messages: 'Conversación',
@@ -345,6 +355,31 @@ const messages: AgencyMessages = {
       cut: 'El cambio es largo: solo se guardó el principio',
       tooLarge: 'El cambio es demasiado grande: no se guardó su contenido',
       partly: 'Hubo demasiados cambios para guardarlos todos',
+    },
+    file: {
+      opening: 'Abriendo…',
+      unread: 'No se pudo leer el archivo',
+      again: 'Reintentar',
+      folder: 'Abrir la carpeta',
+      folderGone: 'El archivo ya no está ahí',
+      folderElsewhere: 'El archivo está en otro equipo',
+      folderFailed: 'No se abrió. Inténtalo de nuevo',
+      slide: 'Diapositiva {number}',
+      empty: 'No hay nada dentro',
+      emptySheet: 'Esta hoja está vacía',
+      cut: 'Es largo: aquí solo está la primera parte',
+      only: {
+        document: 'Aquí solo se ven el texto y las tablas. Para las imágenes, las notas al pie y el diseño, abre el archivo original.',
+        slides: 'Aquí solo se ve el texto de cada diapositiva. Para las imágenes y el diseño, abre el archivo original.',
+      },
+      why: {
+        kind: 'Este tipo de archivo no se puede ver aquí',
+        locked: 'El archivo tiene contraseña y no se puede abrir aquí',
+        large: 'Es demasiado grande para verlo aquí',
+        broken: 'El archivo no se puede leer; puede que esté dañado',
+        changed: 'El archivo ha cambiado desde entonces y ya no es el que se entregó',
+        gone: 'El archivo ya no está donde estaba',
+      },
     },
     usage: {
       title: 'Uso',

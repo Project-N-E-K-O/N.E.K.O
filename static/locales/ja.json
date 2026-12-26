@@ -9458,6 +9458,10 @@
                 "micTestRetrying": "マイク音量をまだ読み取れません。再試行しています",
                 "micTestFailed": "マイクを開けませんでした"
             },
+            "search": {
+                "placeholder": "すべての設定を検索",
+                "empty": "一致する設定がありません"
+            },
             "nav": {
                 "voice": "音声",
                 "chat": "会話",

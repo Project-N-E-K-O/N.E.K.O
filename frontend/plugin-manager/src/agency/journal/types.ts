@@ -135,6 +135,12 @@ export interface BriefEntry extends EntryBase {
   name?: string
   /** What the commission was given, not something said to it since. */
   given?: boolean
+  /** The user said it, and the familiar does not have it yet: it can be taken back. */
+  unheard?: boolean
+  /** The user said it, and what it was said to is over or stuck without its familiar having it. Gone on with, it is told it, and this is taken away. */
+  unsaid?: boolean
+  /** The user took it back. It is only told to a page that has it: nothing of it is shown. */
+  gone?: boolean
   text: string
 }
 export interface ReplyEntry extends EntryBase { type: 'reply'; text: string }
@@ -204,6 +210,8 @@ export interface AskEntry extends EntryBase {
   /** The choice that was made (`once`, `deny`, ...), and the words of the answer. */
   choice?: string
   answer?: string
+  /** Its familiar does not have the answer, and what asked is over or stuck; as with what the user said (`BriefEntry`). */
+  unsaid?: boolean
 }
 export interface Artifact { id: string; name: string; mime: string; bytes: number }
 export interface ReportEntry extends EntryBase {
@@ -219,7 +227,7 @@ export interface CompactedEntry extends EntryBase {
 }
 export interface NoticeEntry extends EntryBase {
   type: 'notice'
-  /** `woken`, `usage_limit`, `model_fallback`, `runtime_fallback`, `runtime_changed`, `retry`, ...; its words are the page's. */
+  /** `woken`, `usage_limit`, `model_fallback`, `runtime_fallback`, `runtime_changed`, `retry`, `not_on_record`, ...; its words are the page's. */
   code: string
   level: 'info' | 'warn' | 'error'
   /** What goes into the words: `attempt`, `model`, `runtime`, ... */

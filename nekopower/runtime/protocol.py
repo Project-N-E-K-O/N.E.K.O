@@ -448,6 +448,15 @@ class RedirectCommand(_Strict):
     spare_background_jobs: bool = True
 
 
+class WithdrawCommand(_Strict):
+    """Take back a text the session was given and has not come to yet; a ``withdrawn`` event says whether it was."""
+
+    type: Literal["withdraw"] = "withdraw"
+    session_id: str
+    # The number it was sent under (``PromptCommand.serial``).
+    serial: int
+
+
 class AskEphemeralCommand(_Strict):
     """Run a zero-tool, non-persisted one-shot side question reusing the live prefix."""
 
@@ -534,6 +543,7 @@ Command = Annotated[
         FollowUpCommand,
         AbortCommand,
         RedirectCommand,
+        WithdrawCommand,
         AskEphemeralCommand,
         CancelEphemeralCommand,
         CloseCommand,
@@ -651,6 +661,9 @@ class ReportEvent(_SessionEvent):
     # Of a ``progress``: the session said it is done, and more waits for it. What it
     # asked the user before that needs no answer any more.
     done_so_far: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Up to which of the texts the session was given it knew of as it reported this. One with a higher
+    # number it has not looked at: a session that says it is done is not through with that. None says nothing.
+    given: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class UsageEvent(_SessionEvent):
@@ -859,6 +872,25 @@ class TakenEvent(_SessionEvent):
     run: int | None = None
 
 
+class HandedEvent(_SessionEvent):
+    """Of a runtime that hands its agent a text and hears only later that it has it (``taken``)."""
+
+    type: Literal["handed"] = "handed"
+    # The texts, counted as ``TakenEvent.inputs`` counts them, that go to the agent this very moment:
+    # from here on none of them can be taken back (``WithdrawCommand``).
+    inputs: list[int]
+
+
+class WithdrawnEvent(_SessionEvent):
+    """What came of a ``WithdrawCommand``."""
+
+    type: Literal["withdrawn"] = "withdrawn"
+    # The number the text was sent under.
+    serial: int
+    # True: the session never comes to it. Which text it was counted as stays unused. False: it has it, or is about to.
+    done: bool
+
+
 class EndedEvent(_SessionEvent):
     type: Literal["ended"] = "ended"
     reason: EndReason
@@ -880,6 +912,10 @@ class EndedEvent(_SessionEvent):
     # by nothing else: one whose answer never got there counts here, and is
     # given again. None for ``closed``.
     inputs: int | None = None
+    # How many texts the session had been given in all as the run ended. A text with a higher number
+    # came after that and is in a run of its own by now; of those up to it that no ``taken`` was said
+    # of, none is with the runtime any more once a run went wrong or was stopped. None says neither.
+    given: int | None = Field(default=None, exclude_if=lambda value: value is None)
     # A number for this run among the session's runs, where the runtime
     # counts them: what a ``taken`` event that comes late names (its ``run``).
     run: int | None = None
@@ -990,6 +1026,8 @@ SessionEvent = Union[
     ModelErrorEvent,
     CompactedEvent,
     TakenEvent,
+    HandedEvent,
+    WithdrawnEvent,
     ForkedEvent,
     EndedEvent,
     ErrorEvent,
@@ -1016,6 +1054,8 @@ RuntimeEvent = Annotated[
         ModelErrorEvent,
         CompactedEvent,
         TakenEvent,
+        HandedEvent,
+        WithdrawnEvent,
         ForkedEvent,
         EndedEvent,
         ErrorEvent,

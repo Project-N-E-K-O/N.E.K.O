@@ -351,6 +351,7 @@ describe('the folders tab', () => {
         expired_count: 2, expired_bytes: 40 * 1024 * 1024,
         outputs_count: 1, outputs_bytes: 10 * 1024 * 1024,
       },
+      handed: { count: 2, bytes: 5 * 1024 * 1024, upto: 71, files: [{ id: 'f1', name: 'offer.pdf', bytes: 4 * 1024 * 1024 }, { id: 'f2', name: 'list.xlsx', bytes: 1024 * 1024 }] },
       settings: {
         auto_clean_work_dirs: true, work_dir_kept_days: 30,
         auto_clean_worktrees: true, worktree_kept_days: 14,
@@ -363,6 +364,49 @@ describe('the folders tab', () => {
       ...over,
     }
   }
+
+  /** What a cleaning is said to take with it, before it is agreed to. */
+  const warned = () => [...document.querySelectorAll('[data-testid="storage-confirm-warn"]')].map((each) => each.textContent!.trim())
+
+  it('counts what the familiars handed over apart, whichever tab is open, and cleans it only when asked to', async () => {
+    api.getStorage.mockResolvedValue(storageSample())
+    api.cleanTranscripts.mockResolvedValue({ cleaned: 2, freed_bytes: 5 * 1024 * 1024, skipped: 0, newer: 1 })
+    await mount(PlacesTab)
+    for (const tab of ['worktrees', 'transcripts']) {
+      await click(document.querySelector(`.section-tabs [data-tab="${tab}"]`))
+      expect(byTest('handed-files-card')?.textContent).toContain(`${settings.storage.list.transcripts.handedTitle} · 5.0 MB`)
+    }
+    // What can be cleaned without a thought has none of it.
+    expect(byTest('kpi-reclaimable')?.textContent).toContain('420 MB')
+    await click(byTest('clean-handed-files'))
+    expect(document.querySelector('.confirm-desc')?.textContent).toContain('5.0 MB')
+    expect(warned()).toEqual([settings.storage.list.confirm.handedWarn])
+    expect([...document.querySelectorAll('.confirm-list li')].map((each) => each.textContent!.trim())).toEqual(['offer.pdf4.0 MB', 'list.xlsx1.0 MB'])
+    await click(byTest('storage-confirm-submit'))
+    // Those it was told of, and no others: another one came since, which is said, and the page counts anew.
+    expect(api.cleanTranscripts.mock.calls).toEqual([['handed', { upto: 71, ids: ['f1', 'f2'] }]])
+    expect(byTest('storage-banner')?.textContent).toContain('5.0 MB')
+    expect(byTest('storage-banner')?.textContent).toContain(settings.storage.list.result.newer.replace('{count}', '1'))
+    expect(api.getStorage).toHaveBeenCalledTimes(2)
+  })
+
+  it('names every one of them, however many there are', async () => {
+    const files = Array.from({ length: 11 }, (_, at) => ({ id: `f${at}`, name: `${at}.pdf`, bytes: 1024 }))
+    api.getStorage.mockResolvedValue(storageSample({ handed: { count: 11, bytes: 11 * 1024, upto: 1, files } }))
+    api.cleanTranscripts.mockResolvedValue({ cleaned: 11, freed_bytes: 11 * 1024, skipped: 0, newer: 0 })
+    await mount(PlacesTab)
+    await click(byTest('clean-handed-files'))
+    expect([...document.querySelectorAll('.confirm-list__name')].map((each) => each.textContent)).toEqual(files.map((file) => file.name))
+    expect(document.querySelector('[data-testid="storage-confirm-dialog"]')?.textContent).not.toContain(settings.storage.list.confirm.andMore.replace('{count}', '3'))
+    await click(byTest('storage-confirm-submit'))
+    expect(api.cleanTranscripts.mock.calls[0]![1].ids).toHaveLength(11)
+  })
+
+  it('has nothing to clean where nothing was handed over', async () => {
+    api.getStorage.mockResolvedValue(storageSample({ handed: { count: 0, bytes: 0, upto: 0, files: [] } }))
+    await mount(PlacesTab)
+    expect((byTest('clean-handed-files') as HTMLButtonElement).disabled).toBe(true)
+  })
 
   it('renders the disk space breakdown, cleans a worktree with confirmation, and opens items by id', async () => {
     api.getStorage.mockResolvedValue(storageSample())
@@ -381,7 +425,7 @@ describe('the folders tab', () => {
     expect(api.openStorageItem).toHaveBeenCalledWith('worktree', 'wt-stale')
 
     await click(byTest('worktree-clean-wt-stale'))
-    expect(byTest('storage-confirm-warn')?.textContent).toContain(words.runtime.storage.confirm.worktreesUnmergedWarn)
+    expect(byTest('storage-confirm-warn')?.textContent).toContain(settings.storage.list.confirm.worktreesUnmergedWarn)
     await click(byTest('storage-confirm-submit'))
     expect(api.cleanWorktrees).toHaveBeenCalledWith(['wt-stale'])
     expect(byTest('storage-banner')?.textContent).toContain('250 MB')
@@ -413,6 +457,7 @@ describe('the folders tab', () => {
     expect((byTest('workdir-clean-session:_daily/s-live') as HTMLButtonElement).disabled).toBe(true)
 
     await click(byTest('workdir-clean-session:_daily/s-old'))
+    expect(warned()).toEqual([])
     await click(byTest('storage-confirm-submit'))
     expect(api.cleanWorkDirs).toHaveBeenCalledWith(['session:_daily/s-old'])
     expect(byTest('storage-banner')?.textContent).toContain('120 MB')
@@ -431,6 +476,7 @@ describe('the folders tab', () => {
     await mount(PlacesTab)
     await click(document.querySelector('.section-tabs [data-tab="transcripts"]'))
     await click(byTest('clean-output-caches'))
+    expect(warned()).toEqual([])
     await click(byTest('storage-confirm-submit'))
     expect(api.cleanTranscripts).toHaveBeenCalledWith('outputs')
 
@@ -441,7 +487,7 @@ describe('the folders tab', () => {
     expect((byTest('policy-save') as HTMLButtonElement).disabled).toBe(false)
     await click(byTest('policy-save'))
     expect(api.setStorageSettings).toHaveBeenCalledWith({ auto_clean_work_dirs: false })
-    expect(byTest('policy-note')?.textContent).toContain(words.runtime.storage.policy.saved)
+    expect(byTest('policy-note')?.textContent).toContain(settings.storage.list.policy.saved)
     // After refresh with persisted settings, switch stays off and save button returns to disabled.
     expect(toggle.checked).toBe(false)
     expect((byTest('policy-save') as HTMLButtonElement).disabled).toBe(true)
@@ -455,6 +501,7 @@ describe('the folders tab', () => {
 
     await mount(PlacesTab)
     await click(byTest('clean-all-stale'))
+    expect(warned()).toEqual([settings.storage.list.confirm.worktreesUnmergedWarn])
     await click(byTest('storage-confirm-submit'))
     expect(api.cleanWorktrees).toHaveBeenCalledWith(['wt-stale'])
     expect(api.cleanWorkDirs).toHaveBeenCalledWith(['session:_daily/s-old'])
@@ -484,7 +531,7 @@ describe('the folders tab', () => {
     // Confirm dialog description and warnings shrink to only the remaining uncompleted steps (160 MB, no unmerged-worktree warn).
     expect(document.querySelector('.confirm-desc')?.textContent).toContain('160 MB')
     expect(document.querySelector('.confirm-desc')?.textContent).not.toContain('410 MB')
-    expect(byTest('storage-confirm-warn')).toBeNull()
+    expect(warned()).toEqual([])
 
     // Retrying from the open confirmation dialog only submits the remaining work dirs and transcripts.
     await click(byTest('storage-confirm-submit'))

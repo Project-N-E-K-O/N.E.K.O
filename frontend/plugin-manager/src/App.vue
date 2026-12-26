@@ -8,6 +8,14 @@
       {{ $t('common.languageLoading') }}
     </div>
     <router-view v-else />
+    <div v-if="!localeBootstrapping && handoff" class="consent-loader-host">
+      <MarketHandoffDialog
+        :handoff="handoff"
+        :auto-close-on-success="$route.path === '/plugins'"
+        @finished="finishHandoff"
+        @close="closeHandoffLoader"
+      />
+    </div>
     <LocaleLoadNotice />
     <div v-if="startDialog.active" class="consent-loader-host">
       <PermissionStartDialog
@@ -33,7 +41,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { MarketHandoffDialog, useMarketHandoff } from './composables/useMarketHandoff'
+import { isValidMarketPluginId, isValidMarketVersion } from './utils/marketHandoff'
 import { elementLocale, localeLoadState } from './i18n'
 import LocaleLoadNotice from './components/common/LocaleLoadNotice.vue'
 import { PermissionStartDialog } from './components/plugin/permissionStartDialog'
@@ -57,6 +67,15 @@ function closeFor(key: number) {
   return () => startDialog.answer(true, key)
 }
 
+interface MarketHandoffWindow extends Window {
+  __nekoMarketHandoffReady?: boolean
+}
+
+const props = defineProps<{ initialNavigation: Promise<void> }>()
+const { handoff, finishHandoff, navigateToHandoff } = useMarketHandoff(props.initialNavigation)
+function closeHandoffLoader() {
+  if (handoff.value) finishHandoff(handoff.value.nonce)
+}
 const ELEMENT_Z_INDEX = 12000
 const ELEMENT_MESSAGE_CONFIG = { offset: 54 }
 const localeBootstrapping = ref(localeLoadState.pending !== null)
@@ -67,6 +86,55 @@ watch(
   },
   { immediate: true },
 )
+
+function handleMarketHandoffEvent(event: Event) {
+  const handoff = event as CustomEvent<{ pluginId?: unknown; version?: unknown }> & {
+    navigationAccepted?: Promise<boolean>
+  }
+  const { detail } = handoff
+  const pluginId = typeof detail?.pluginId === 'string' || typeof detail?.pluginId === 'number'
+    ? String(detail.pluginId)
+    : ''
+  const version = detail?.version
+  if (!isValidMarketPluginId(pluginId) || (version !== undefined && !isValidMarketVersion(version))) {
+    handoff.navigationAccepted = Promise.resolve(false)
+    return
+  }
+  const query: Record<string, string> = { marketPluginId: pluginId }
+  if (version) query.marketVersion = version
+  handoff.navigationAccepted = navigateToHandoff(query)
+}
+
+// The isolated desktop preload cannot read a Promise attached in the page world.
+function handleDesktopHandoff(event: Event) {
+  const raw = (event as CustomEvent).detail
+  if (typeof raw !== 'string' || raw.length > 512) return
+  let detail
+  try { detail = JSON.parse(raw) } catch { return }
+  const reply = detail?.reply
+  if (typeof reply !== 'string' || !/^neko:market-handoff-result:[a-f0-9-]{36}$/.test(reply)) return
+  event.preventDefault()
+  const handoff = new CustomEvent('neko:market-handoff', { detail }) as CustomEvent & {
+    navigationAccepted?: Promise<boolean>
+  }
+  handleMarketHandoffEvent(handoff)
+  const finish = (accepted: boolean) => window.dispatchEvent(new CustomEvent(reply, { detail: accepted }))
+  void handoff.navigationAccepted?.then(finish, () => finish(false))
+}
+
+onMounted(() => {
+  const win = window as MarketHandoffWindow
+  win.__nekoMarketHandoffReady = true
+  window.addEventListener('neko:market-handoff-request', handleDesktopHandoff)
+  window.addEventListener('neko:market-handoff', handleMarketHandoffEvent)
+})
+
+onBeforeUnmount(() => {
+  const win = window as MarketHandoffWindow
+  delete win.__nekoMarketHandoffReady
+  window.removeEventListener('neko:market-handoff-request', handleDesktopHandoff)
+  window.removeEventListener('neko:market-handoff', handleMarketHandoffEvent)
+})
 </script>
 
 <style scoped>

@@ -14,9 +14,9 @@ Main and Agent use HTTP for control and queries and ZeroMQ for events in separat
 |---|---|---|
 | `GET` | `/health` | N.E.K.O health fingerprint plus current agent flags |
 | `GET` | `/agent/flags` | Current master/sub-feature flags |
-| `POST` | `/agent/flags` | Partially update `computer_use_enabled`, `browser_use_enabled`, `headless_browser_enabled`, `user_plugin_enabled` |
+| `POST` | `/agent/flags` | Partially update `computer_use_enabled`, `browser_use_enabled`, `headless_browser_enabled`, `user_plugin_enabled`; needs `X-CSRF-Token` |
 | `GET` | `/agent/state` | Authoritative revision, flags, capabilities, notification, and active tasks |
-| `POST` | `/agent/command` | `set_agent_enabled`, `set_flag`, `set_task_hud_visible`, or `refresh_state` command |
+| `POST` | `/agent/command` | `set_agent_enabled`, `set_flag`, `set_task_hud_visible`, or `refresh_state` command; needs `X-CSRF-Token` |
 | `GET` | `/computer_use/availability` | Keyboard-and-mouse readiness and reasons |
 | `GET` | `/browser_use/availability` | Visible browser readiness and reasons |
 | `GET` | `/headless_browser/availability` | Silent headless browser readiness and reasons |
@@ -32,7 +32,7 @@ Main and Agent use HTTP for control and queries and ZeroMQ for events in separat
 | `GET` | `/tasks/{task_id}` | Read one task; unknown task returns `404` |
 | `POST` | `/tasks/{task_id}/cancel` | Stop one task; unknown task returns `404`, an already ended one returns `success: false` with its `status` |
 | `POST` | `/api/agent/tasks/{task_id}/complete` | Completion callback for a plugin's deferred result |
-| `POST` | `/admin/control` | Administrative control; `action: "end_all"` stops every task under way |
+| `POST` | `/admin/control` | Administrative control; `action: "end_all"` stops every task under way; any other action needs `X-CSRF-Token` |
 | `POST` | `/notify_config_changed` | Internal notification after model/API configuration changes |
 
 The task object returned by `/tasks` is described under "Task object" in [Agent API](/api/rest/agent). Its fields may grow.

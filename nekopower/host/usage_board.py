@@ -531,10 +531,11 @@ def _last_before(conn: sqlite3.Connection, commission_id: str, seq: int) -> floa
     """When the last row before this one of a commission was written.
 
     That a host went down is written by the next one as it starts, however much later that is: it was at work until about here.
+    (And with that, in a row before it, what is not to be had back any more: ``_transition``.)
     """
     return float(
         conn.execute(
-            "SELECT ts FROM events WHERE commission_id = ? AND seq < ? ORDER BY seq DESC LIMIT 1", (commission_id, seq)
+            "SELECT ts FROM events WHERE commission_id = ? AND seq < ? AND type != 'waits_no_more' ORDER BY seq DESC LIMIT 1", (commission_id, seq)
         ).fetchone()["ts"]
     )
 

@@ -41,6 +41,9 @@
 * ``messages``    - what one session wrote to another, and what the host
   tells a session of another's turn. Written here first and handed over
   afterwards, as a report is. See ``Message``.
+* ``to_tell``     - what is to be said to a commission's task agent, until that
+  one has it. Written before anyone is told that it will be passed on. See
+  ``ToTell``.
 * ``wake_requests`` - who is to be woken, why and when: a message that is
   to be handed over, a time a task agent set for itself. See ``WakeRequest``
   and ``wakes.py``, which carries them out.
@@ -72,7 +75,7 @@ the import path ``nekopower.host.ledger`` is unchanged):
   compaction, event logs and space-taint checks, timeline, outbox, commission
   archives, owner inbox, and side-answer deduplication).
 - ``__init__``: compatibility facade re-exporting all original top-level names and
-  assembling ``Ledger`` from the four domain mixins.
+  assembling ``Ledger`` from the five domain mixins.
 """
 
 from __future__ import annotations
@@ -110,10 +113,10 @@ from nekopower.host.timeline import (  # noqa: F401
 # Re-exports from ``schema`` so existing imports and monkeypatches on
 # ``nekopower.host.ledger.<attr>`` keep working unchanged.
 #
-# Rebind/monkeypatch semantics: ``Ledger`` methods live in the four domain
+# Rebind/monkeypatch semantics: ``Ledger`` methods live in the five domain
 # mixin modules, whose globals resolve against their own module dicts.
-# Configurable/hookable facade symbols (AS_OPENED, _ADDED_COLUMNS, _ADDED_SESSION_COLUMNS, _AGENTS_SINCE_VERSION, _BUSY_TIMEOUT_SECONDS, _INBOUND_STATE_SINCE_VERSION, _LEADERS_SINCE_VERSION, _NO_READS_SINCE_VERSION, _PRESETS_SINCE_VERSION, _SCHEMA, _SCHEMA_VERSION, _SESSIONS_SINCE_VERSION, _covers, _hour_used, backfill_inbound_state_conn, body_hash, call_audit, extract_capability_target, growth, is_external_taint_tool, new_commission_id, new_cron_job_id, new_session_id, parse_cursor, question_text, read_before, read_timeline, read_waits, same_directory, session_idle_lifetime, sqlite3)
-# are therefore read late via ``_ledger_facade.<attr>`` across all four
+# Configurable/hookable facade symbols (AS_OPENED, _ADDED_COLUMNS, _ADDED_SESSION_COLUMNS, _AGENTS_SINCE_VERSION, _BUSY_TIMEOUT_SECONDS, _INBOUND_STATE_SINCE_VERSION, _LEADERS_SINCE_VERSION, _NO_READS_SINCE_VERSION, _PRESETS_SINCE_VERSION, _SCHEMA, _SCHEMA_VERSION, _SESSIONS_SINCE_VERSION, _TO_TELL_SINCE_VERSION, _covers, _hour_used, backfill_inbound_state_conn, body_hash, call_audit, extract_capability_target, growth, is_external_taint_tool, new_commission_id, new_cron_job_id, new_session_id, parse_cursor, question_text, read_before, read_timeline, read_waits, same_directory, session_idle_lifetime, sqlite3)
+# are therefore read late via ``_ledger_facade.<attr>`` across all five
 # submodules (including helper-to-helper reads in ``schema``). When adding
 # a new facade patch target in tests, route its read points through
 # ``_ledger_facade`` the same way; ``test_ledger_package_contracts.py``
@@ -128,6 +131,7 @@ from .schema import (  # noqa: F401
     ENDED_STATUSES,
     _ENDED_MARKS,
     ALLOWED_TRANSITIONS,
+    FINAL_STATUSES,
     SESSION_STATUSES,
     LIVE_SESSION_STATUSES,
     SESSION_KIND_DIALOGUE,
@@ -155,9 +159,17 @@ from .schema import (  # noqa: F401
     MESSAGE_STATUSES,
     WAKE_REASONS,
     WAKE_STATUSES,
+    TO_TELL_KINDS,
+    TO_TELL_BY_THE_USER,
+    TO_TELL_STATES,
+    QUESTIONS_ANSWERED_IN_WORDS,
+    _TO_TELL_KEPT_UNTIL_TAKEN,
+    _WAITS_NO_MORE,
     COMMISSION_OVER_REASON,
     HOST_ENDED_REASON,
+    HOST_SHUT_DOWN_REASON,
     _SCHEMA_VERSION,
+    _TO_TELL_SINCE_VERSION,
     _INBOUND_STATE_SINCE_VERSION,
     _AGENTS_SINCE_VERSION,
     _NO_READS_SINCE_VERSION,
@@ -199,6 +211,7 @@ from .schema import (  # noqa: F401
     OutboxItem,
     Message,
     WakeRequest,
+    ToTell,
     Resting,
     MessageLimits,
     SessionRow,
@@ -240,11 +253,14 @@ from .schema import (  # noqa: F401
     _tree,
     _MESSAGE_COLUMNS,
     _WAKE_COLUMNS,
+    _TO_TELL_COLUMNS,
     _message,
     _wake,
+    _to_tell_row,
     body_hash,
     _hour_used,
     _OPENED_IN,
+    _OPENED_YET,
     _CARRIED_IN,
     _dump,
     _load,
@@ -256,9 +272,10 @@ from .schema import SchemaLifecycleMixin
 from .commissions import CommissionsMixin
 from .sessions import SessionsMixin
 from .events import EventsMixin
+from .untold import UntoldMixin
 
 
-class Ledger(SchemaLifecycleMixin, CommissionsMixin, SessionsMixin, EventsMixin):
+class Ledger(SchemaLifecycleMixin, CommissionsMixin, SessionsMixin, EventsMixin, UntoldMixin):
     """Asynchronous face of the ledger file. See the module docstring."""
 
     # The sessions a task agent's work was done in: its own, and the copies made of them

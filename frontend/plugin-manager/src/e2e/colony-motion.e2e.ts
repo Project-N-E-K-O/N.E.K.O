@@ -284,7 +284,9 @@ test('real pointer drags restore every profession and shadow, including an updat
         const { x, y } = await bodyPoint(page, id)
         await page.mouse.move(x, y)
         await page.mouse.down()
-        await page.mouse.move(x + 16, y + 8, { steps: 4 })
+        // Up and to the left, away from the gate in the lower right corner: each drop moves its group a little,
+        // and the last leader comes to stand right above the gate. Let go in there, it asks, and nobody else can be dragged.
+        await page.mouse.move(x - 16, y - 8, { steps: 4 })
         await expect(f).toHaveAttribute('data-state', 'dragging')
         await expect(f.locator('.paper')).toHaveCount(0)
         await expect(f).toHaveAttribute('data-role', role)

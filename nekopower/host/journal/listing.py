@@ -60,7 +60,7 @@ def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[s
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = ? || s.id) AS itself, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = ? || s.id) AS outside, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions c JOIN commissions k ON k.parent_id = c.id "
-            " JOIN events e ON e.commission_id = k.id WHERE c.session_id = s.id AND e.type = 'status') AS started, "
+            " JOIN events e ON e.commission_id = k.id WHERE c.session_id = s.id AND e.type IN ('status', 'taken_back')) AS started, "
             "(SELECT COUNT(*) FROM commissions c JOIN commissions k ON k.parent_id = c.id "
             " WHERE c.session_id = s.id AND k.status IN ('queued', 'working', 'waiting_user')) AS running, "
             "(SELECT COUNT(*) FROM commissions c WHERE c.session_id = s.id AND c.status = 'waiting_user') AS asking "

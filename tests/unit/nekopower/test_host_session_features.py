@@ -47,6 +47,8 @@ from tests.unit.nekopower.host_fakes import (
     outbox,
     scripted_runtime,
     scripts_by_commission,
+    to_be_said,
+    untold,
     wait_status,
     wait_until,
 )
@@ -3265,9 +3267,9 @@ async def test_what_a_request_used_is_counted_though_it_could_not_be_noted_among
         await _let_go(host)
     finally:
         host.ledger.append_event = append
-    # The note of it among the commission's events was not taken; what it used is on the account
-    # all the same, once, which is what the limit goes by.
-    assert refused == [first.id] and await _events(host, first.id, "usage") == []
+    # The note of it among the commission's events was not taken, and went with the next that was; what it
+    # used is on the account once, which is what the limit goes by.
+    assert refused == [first.id] and len(await _events(host, first.id, "usage")) == 1
     after, session = await host.ledger.get(first.id), await host.ledger.get_session(first.id)
     assert (after.requests, after.tokens) == (1, 930) and (session.requests, session.tokens) == (1, 930)
     assert manager._usage_owed == {}
@@ -3909,17 +3911,18 @@ async def test_a_sentence_for_a_commission_that_is_queued_already_goes_along_wit
     # An earlier sentence took it up again, and it waits for a place by now; this one read the
     # commission before that was written.
     manager._queue.append(first.id)
-    manager._resume[first.id] = "go on"
+    manager._again.add(first.id)
+    await to_be_said(manager, first.id, "go on", "the ones from Rome first")
     try:
-        assert await manager._take_up_again(first.id, "the ones from Rome first")
+        assert await manager._take_up_again(first.id)
         # Not queued a second time, and the first sentence stands: this one is added to it.
-        assert list(manager._queue) == [first.id] and manager._resume[first.id] == "go on"
-        assert manager._notes[first.id] == ["the ones from Rome first"]
+        assert list(manager._queue) == [first.id] and manager._again == {first.id}
+        assert untold(manager, first.id) == ["go on", "the ones from Rome first"]
         assert first.id not in manager._requeueing and first.id not in manager._taking_up
     finally:
         manager._queue.remove(first.id)
-        manager._resume.pop(first.id, None)
-        manager._notes.pop(first.id, None)
+        manager._again.discard(first.id)
+        manager._untold.forget(first.id)
 
 
 async def test_a_directory_that_cannot_be_removed_while_the_host_shuts_down_is_tried_again_a_few_times(
@@ -5569,7 +5572,7 @@ async def test_a_commission_that_is_stopped_while_its_opening_message_is_made_ag
     earlier = await wait_status(host, earlier.id, "done")
     await _let_go(host)
     runtime = manager._runtimes.builtin()
-    start, opening, send_text = runtime.start, manager._opening, manager._send_text
+    start, opening, send_text = runtime.start, manager._opening, manager._send
     set_up: list[bool] = []
     stopping: list[Any] = []
     sent: list[str] = []
@@ -5602,14 +5605,14 @@ async def test_a_commission_that_is_stopped_while_its_opening_message_is_made_ag
         lanlan_name="Lan", title="also rename them", dispatch_text="also rename them", source="dispatch",
         route="task_agent", lang="en", session_id=earlier.session_id, continues=earlier.id,
     )
-    runtime.start, manager._opening, manager._send_text = while_nekopower_goes_off_and_on_again, stopped_while_it_is_made_again, seen
+    runtime.start, manager._opening, manager._send = while_nekopower_goes_off_and_on_again, stopped_while_it_is_made_again, seen
     try:
         assert await manager.submit(follow)
         await wait_until(lambda: stopping, what="the commission being stopped")
         await asyncio.gather(*stopping)
         await manager.settle()
     finally:
-        runtime.start, manager._opening, manager._send_text = start, opening, send_text
+        runtime.start, manager._opening, manager._send = start, opening, send_text
     await _let_go(host)
     # Nothing is sent to a session that is no longer the commission's (the next commission may be
     # at work in it by then, and what comes of a message it did not ask for would be put down as its).

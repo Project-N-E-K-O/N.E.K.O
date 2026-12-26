@@ -9458,6 +9458,10 @@
                 "micTestRetrying": "暫時讀不到音量，正在重試",
                 "micTestFailed": "沒能打開麥克風，檢查一下裝置和權限"
             },
+            "search": {
+                "placeholder": "搜尋所有設定",
+                "empty": "找不到相關設定"
+            },
             "nav": {
                 "voice": "語音",
                 "chat": "對話",

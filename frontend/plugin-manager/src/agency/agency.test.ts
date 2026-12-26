@@ -30,8 +30,9 @@ import { getWhole, openStream } from './journal/client'
 import { openJournal } from './journal/journal'
 import { measured } from './lengths'
 import { turnView } from './journal/turns'
-import type { AskEntry, JournalEntry, KindAbilities, SessionRow, ToolEntry } from './journal/types'
+import type { AskEntry, JournalEntry, KindAbilities, SessionRow, ToolEntry, TurnOutline } from './journal/types'
 import { useRefusals } from './refusals'
+import { useAgencyStore } from './store'
 import type { KindAccount } from './summon/accounts'
 import { checkAccount } from './summon/client'
 import { AGENCY_WORDS, provideWords, russianForm } from './words'
@@ -340,8 +341,9 @@ describe('the input', () => {
     key(get(host, 'composer-field')!, 'Enter')
     expect(sent).toEqual([['排一下', 'start']])
   })
-  it('sends nothing by the Enter that picks a word, nor by Shift and Enter', () => {
+  it('sends nothing by the Enter that picks a word, nor by Shift and Enter, nor by one that is held down', () => {
     const { host, sent } = box()
+    key(get(host, 'composer-field')!, 'Enter', { repeat: true })
     key(get(host, 'composer-field')!, 'Enter', { isComposing: true })
     key(get(host, 'composer-field')!, 'Enter', { shiftKey: true })
     expect(sent).toEqual([])
@@ -549,19 +551,175 @@ describe('between two turns', () => {
 
 it('what the user said to one that waits for its turn is there meanwhile', () => {
   const journal = openJournal('s')
-  journal.put({ type: 'brief', id: 'b1', cursor: 9, rev: 9, at: 1, turn: null, commission: 'c', from: 'user', human: true, text: '先称厨房那几箱' })
+  const word = { type: 'brief', id: 'b1', cursor: 9, rev: 9, at: 1, turn: null, commission: 'c', from: 'user', human: true, unheard: true, text: '先称厨房那几箱' } as const
+  journal.put(word)
   const back = vi.fn()
-  const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row, latest: false, fresh: false, onBack: back })
+  const waits = { ...row, commission: { ...row.commission!, id: 'c', status: 'queued' } }
+  const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row: waits, latest: false, fresh: false, onBack: back })
   expect(get(host, 'brief')!.textContent).toMatch(/你.*先称厨房那几箱/s)
   expect(get(host, 'brief-queued')).toBeNull()
-  journal.close()
   return set({ queued: true }).then(async () => {
     expect(get(host, 'brief-queued')!.textContent).toBe('在排队放回输入框')
     get(host, 'brief-queued')!.querySelector('button')!.click()
+    // The second of a double click: by then it may be on another one.
+    get(host, 'brief-queued')!.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }))
     expect(back.mock.calls).toEqual([[expect.objectContaining({ id: 'b1' })]])
     await set({ taking: true })
     expect(get(host, 'brief-queued')!.querySelector('button')!.disabled).toBe(true)
+    // Its session is at another one meanwhile, which it stands behind.
+    await set({ taking: false, row: { ...waits, commission: { ...waits.commission, id: 'another', status: 'working' } } })
+    expect(get(host, 'brief-queued')!.textContent).toBe('在排队放回输入框')
+    // Said before it was at work last, its familiar may have it: it waits as well, and nothing is offered that the host would refuse.
+    const { unheard: _heard, ...had } = word
+    journal.put({ ...had, rev: 10 })
+    await set({ taking: false })
+    expect(get(host, 'brief-queued')!.textContent).toBe('在排队')
+    // What it was given is another matter: that is all of it, which is stopped.
+    journal.put({ ...had, given: true, rev: 11 })
+    await set({ taking: false })
+    expect(get(host, 'brief-queued')!.textContent).toBe('在排队放回输入框')
+    journal.close()
   })
+})
+it('what the user said to one at work and it did not hear yet says so where it stands, and can be taken back', async () => {
+  const journal = openJournal('s')
+  const at = (id: string, cursor: number, more: object) => ({ id, cursor, rev: cursor, at: cursor, turn: 't1', commission: 'c', ...more }) as JournalEntry
+  const word = (id: string, cursor: number, more: object = {}) => at(id, cursor, { type: 'brief', from: 'user', human: true, text: `${id} 的话`, ...more })
+  journal.put(at('t1', 1, { type: 'turn', ended_at: null, end: null }))
+  // Before it did anything, and in the midst of what it does; one it heard, and one that was taken back.
+  for (const entry of [word('b1', 2, { unheard: true }), at('r1', 3, { type: 'reply', text: '在称了' }), word('b2', 4, { unheard: true }), word('b3', 5), word('b4', 6, { gone: true, text: '' })]) journal.put(entry)
+  const back = vi.fn()
+  const working = { ...row, commission: { ...row.commission!, id: 'c', status: 'working' } }
+  const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row: working, latest: true, fresh: false, onBack: back })
+  const lines = () => [...host.querySelectorAll<HTMLElement>('[data-testid="brief-unheard"]')]
+  expect([...host.querySelectorAll('[data-testid="brief"]')].map((each) => each.textContent!.replace(/^.*?(?=b\d)/s, ''))).toEqual([
+    'b1 的话还没听到放回输入框', 'b2 的话还没听到放回输入框', 'b3 的话',
+  ])
+  lines()[1]!.querySelector('button')!.click()
+  expect(back.mock.calls).toEqual([[expect.objectContaining({ id: 'b2' })]])
+  await set({ taking: true })
+  expect(lines().every((line) => line.querySelector('button')!.disabled)).toBe(true)
+  // It hears it: that is all there is to say. Nor is anybody about to hear what was said to one that is over, or to another one.
+  journal.put(word('b2', 4, { rev: 9 }))
+  await set({ taking: false })
+  expect(lines()).toHaveLength(1)
+  await set({ row: { ...working, commission: { ...working.commission, status: 'failed' } } })
+  expect(lines()).toHaveLength(0)
+  await set({ row: { ...working, commission: { ...working.commission, id: 'c2' } } })
+  expect(lines()).toHaveLength(0)
+  journal.close()
+})
+it('what the user said and nobody heard says so once that is over, and can be said again', async () => {
+  const journal = openJournal('s')
+  const at = (id: string, cursor: number, more: object) => ({ id, cursor, rev: cursor, at: cursor, turn: 't1', commission: 'c', ...more }) as JournalEntry
+  const word = (id: string, cursor: number, more: object = {}) => at(id, cursor, { type: 'brief', from: 'user', human: true, text: `${id} 的话`, ...more })
+  const head = (end: string, rev = 1) => at('t1', 1, { type: 'turn', ended_at: 9, end, rev, reason: '没有回音' })
+  for (const entry of [head('failed'), word('b1', 2), at('r1', 3, { type: 'reply', text: '在称了' }), word('b2', 4, { unsaid: true }), word('b3', 5, { unsaid: true })]) journal.put(entry)
+  const again = vi.fn()
+  const over = (status: string) => ({ ...row, commission: { ...row.commission!, id: 'c', status } })
+  const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row: over('failed'), latest: true, fresh: false, onAgainSaid: again })
+  const lines = () => [...host.querySelectorAll<HTMLElement>('[data-testid="brief-unsaid"]')].map((line) => line.textContent)
+  expect(lines()).toEqual(['没听到', '没听到'])
+  // To try again is another thing, which begins with the first words alone: it is not to be thought that the rest goes along.
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到，再试一次也不会带上')
+  get(host, 'turn-unsaid-back')!.click()
+  expect(again.mock.calls).toEqual([[['b2 的话', 'b3 的话']]])
+  useAgencyStore().sayAgain(row.id, ['b2 的话', 'b3 的话'])
+  await set({ latest: true })
+  expect(useAgencyStore().drafts[row.id]).toBe('b2 的话\nb3 的话')
+  expect((get(host, 'turn-unsaid-back') as HTMLButtonElement).disabled).toBe(true)
+  // Taken up by one of the house it goes on as the same thing, which has them told.
+  await set({ row: { ...over('blocked'), commission: { ...over('blocked').commission, stuck_on_runtime: { wanted: 'dsh', reason: 'gone' } } } })
+  expect(get(host, 'turn-unsaid')!.textContent).toBe('还有 2 句它没听到，改用家里的办会一起说')
+  // So it does where its sign-in is gone; to give it to another instead leaves the rest behind, and that way stands there as well.
+  const gone = { ...over('blocked'), commission: { ...over('blocked').commission, stuck_on_runtime: { wanted: 'dsh', reason: 'gone', code: 'account_gone', builtin: true } } }
+  await set({ row: gone })
+  expect([get(host, 'trouble-another'), get(host, 'trouble-house')].every(Boolean)).toBe(true)
+  expect(get(host, 'turn-unsaid')!.textContent).toBe('还有 2 句它没听到，改用家里的办会一起说放回输入框')
+  await set({ row: { ...gone, parent_id: 'above' } })
+  expect(get(host, 'trouble-another')).toBeNull()
+  expect(get(host, 'turn-unsaid')!.textContent).toBe('还有 2 句它没听到，改用家里的办会一起说')
+  await set({ latest: false, row: over('failed') })
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到放回输入框')
+  // Done, there is no card: each has the way back beside it.
+  journal.put(head('done', 9))
+  useAgencyStore().drafts[row.id] = ''
+  await set({ row: over('done') })
+  expect(lines()).toEqual(['没听到放回输入框', '没听到放回输入框'])
+  host.querySelector<HTMLElement>('[data-testid="brief-unsaid"] button')!.click()
+  expect(again).toHaveBeenLastCalledWith(['b2 的话'])
+  journal.close()
+})
+it('an answer nobody heard is told as well, and what was said before it began has a way back once nothing says it again', async () => {
+  const journal = openJournal('s')
+  const at = (id: string, cursor: number, more: object) => ({ id, cursor, rev: cursor, at: cursor, turn: 't1', commission: 'c', ...more }) as JournalEntry
+  journal.put(at('t1', 1, { type: 'turn', ended_at: 9, end: 'failed', reason: '没有回音' }))
+  journal.put(at('b1', 2, { type: 'brief', from: 'user', human: true, text: '排一下清单' }))
+  journal.put(at('b2', 3, { type: 'brief', from: 'user', human: true, text: '编号也写上', unsaid: true }))
+  journal.put(at('q1', 4, { type: 'ask', question_id: 'q', kind: 'questions', summary: '周报按哪天截？', state: 'answered', answer: '周五', unsaid: true }))
+  const again = vi.fn()
+  const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row: { ...row, commission: { ...row.commission!, id: 'c', status: 'failed' } }, latest: true, fresh: false, onAgainSaid: again })
+  expect(host.querySelector('[data-step="ask"]')!.textContent).toContain('周五没听到')
+  // "Try again" says the last of what it was told before it began: only the answer is left.
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 1 句它没听到，再试一次也不会带上')
+  await set({ latest: false })
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到放回输入框')
+  get(host, 'turn-unsaid-back')!.click()
+  expect(again.mock.calls).toEqual([[['编号也写上', '周五']]])
+  // Done all the same there is no card: what was said has the way back beside it, and the answer one of its own.
+  journal.put(at('t1', 1, { type: 'turn', ended_at: 9, end: 'done', rev: 9 }))
+  await set({ row: { ...row, commission: { ...row.commission!, id: 'c', status: 'done' } } })
+  expect(get(host, 'turn-trouble')).toBeNull()
+  expect(get(host, 'turn-unsaid')!.textContent).toBe('还有 1 句它没听到放回输入框')
+  get(host, 'turn-unsaid-back')!.click()
+  expect(again).toHaveBeenLastCalledWith(['周五'])
+  // Words that merely stand within others were not put back yet.
+  const store = useAgencyStore()
+  store.drafts[row.id] = '别忘了周五'
+  store.sayAgain(row.id, ['周五'])
+  store.sayAgain(row.id, ['周五'])
+  expect(store.drafts[row.id]).toBe('别忘了周五\n周五')
+  journal.close()
+})
+it('what was not heard is still offered where only the beginning of what was said since is here', () => {
+  const long = '甲'.repeat(200)
+  const at = (id: string, cursor: number, turn: string, more: object) => ({ id, cursor, rev: cursor, at: cursor, turn, commission: turn, ...more }) as JournalEntry
+  const early = [at('t1', 1, 't1', { type: 'turn', ended_at: 9, end: 'failed' }), at('b1', 2, 't1', { type: 'brief', from: 'user', human: true, text: long, unsaid: true })]
+  const said = at('b2', 11, 't2', { type: 'brief', from: 'user', human: true, text: `${long}乙` })
+  const outline = { turn: 't2', commission: 't2', first: 10, last: 12, at: 10, from: 'user', human: true, brief: long, end: 'done', ended_at: 12, steps: 0, kinds: {} } as unknown as TurnOutline
+  const hold = (id: string, entries: JournalEntry[], told: TurnOutline | null, loaded: boolean) => markRaw({ id, entries: ref(entries), view: ref(turnView(id, entries, [], told, loaded)) })
+  const store = useAgencyStore(createPinia())
+  const since = (...later: ReturnType<typeof hold>[]) => { store.journal = markRaw({ turns: ref([hold('t1', early, null, true), ...later]) }) as unknown as typeof store.journal }
+  since(hold('t2', [], outline, false))
+  expect(store.isSaidSince('t1', long)).toBe(false)
+  since(hold('t2', [said], outline, true))
+  expect(store.isSaidSince('t1', long)).toBe(false)
+  expect(store.isSaidSince('t1', `${long}乙`)).toBe(true)
+  store.journal = null
+})
+it('what was not heard and was said again since is not offered once more', async () => {
+  const journal = openJournal('s')
+  const at = (id: string, cursor: number, turn: string, more: object) => ({ id, cursor, rev: cursor, at: cursor, turn, commission: turn, ...more }) as JournalEntry
+  const word = (id: string, cursor: number, turn: string, text: string, more: object = {}) => at(id, cursor, turn, { type: 'brief', from: 'user', human: true, text, ...more })
+  for (const entry of [at('t1', 1, 't1', { type: 'turn', ended_at: 9, end: 'failed' }), word('b1', 2, 't1', '排一下清单'), word('b2', 3, 't1', '编号也写上', { unsaid: true }), at('r1', 4, 't1', { type: 'reply', text: '在排' }), word('b3', 5, 't1', '编号', { unsaid: true })]) journal.put(entry)
+  const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row, latest: false, fresh: false })
+  useAgencyStore().journal = markRaw(journal)
+  await set({ latest: false })
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到')
+  // "Try again" said the last it was told before it began. (What merely stands within that is something else.)
+  journal.put(at('t2', 6, 't2', { type: 'turn', ended_at: null, end: null }))
+  journal.put(word('b4', 7, 't2', '编号也写上'))
+  await set({ latest: false })
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 1 句它没听到')
+  // Neither what somebody else told it nor what the user took back is the user saying it again; to answer it is.
+  journal.put(word('b5', 8, 't2', '编号', { from: 'schedule', human: false }))
+  journal.put(word('b6', 9, 't2', '编号', { gone: true }))
+  await set({ latest: false })
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 1 句它没听到')
+  journal.put(at('q1', 10, 't2', { type: 'ask', question_id: 'q', kind: 'questions', summary: '还缺什么？', state: 'answered', answer: '编号' }))
+  await set({ latest: false })
+  expect(get(host, 'turn-unsaid')).toBeNull()
+  journal.close()
 })
 it('what somebody else gave it waits as well, and is not the user\'s to take back', () => {
   const journal = openJournal('s')
@@ -579,8 +737,8 @@ describe('why the host would not', () => {
       unmount?.()
       return said
     }
-    expect(['no_room', 'switched_off', 'too_long', 'session_busy', 'not_taking_work', 'begun', 'stop_unclosed', 'outside_in_use', 'no_character'].map(of)).toEqual([
-      '磁盘空间不够，没法开始', '喵能力关着，没法交代新事情', '太长了，分几次说', '它还在忙上一件，等一下再交代', '这个会话不接新的事情', '它已经开始办了，收不回来',
+    expect(['no_room', 'switched_off', 'too_long', 'session_busy', 'not_taking_work', 'begun', 'kept', 'stop_unclosed', 'outside_in_use', 'no_character'].map(of)).toEqual([
+      '磁盘空间不够，没法开始', '喵能力关着，没法交代新事情', '太长了，分几次说', '它还在忙上一件，等一下再交代', '这个会话不接新的事情', '它已经开始办了，收不回来', '这句收不回，它会照常听到',
       '记成叫停了，但还有没关掉的，可以再叫停一次', expect.stringContaining('正在别处开着'), expect.stringContaining('不知道是替谁'),
     ])
   })
@@ -711,7 +869,8 @@ describe('what a turn handed over', () => {
     expect(host.querySelector('img')!.getAttribute('alt')).toBe('动线.webp')
     expect(said.slice(2).map((each) => [...each.querySelectorAll('.made__text > span')].map((line) => line.textContent))).toEqual([['标志.svg', 'SVG · 2.0 KB'], ['搬家合同.pdf', 'PDF · 2.0 KB'], ['说明', '2.0 KB']])
     said[1]!.querySelector('button')!.click()
-    expect(look.mock.calls).toEqual([[{ commission: 'c 1', made, at: 'a1' }]])
+    said[3]!.querySelector('button')!.click()
+    expect(look.mock.calls).toEqual([[{ commission: 'c 1', made, at: 'a1', file: false }], [{ commission: 'c 1', made, at: 'a3', file: true }]])
   })
   it('opens larger beside the talk, and from there in a window of its own: that of the system on the desktop', async () => {
     const { host } = show(MadeList, { commission: 'c 1', made })

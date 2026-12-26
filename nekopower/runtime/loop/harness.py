@@ -94,6 +94,9 @@ class AgentHarness:
         self._running = False
         self._steering_queue: deque[AgentMessage] = deque()
         self._follow_up_queue: deque[AgentMessage] = deque()
+        # Local change: a stretch of work was begun for what is queued (``continue_``) and has not taken it
+        # out of the queue yet. Taken from it now, the model would be asked with nothing new to answer.
+        self._begun_for_queued = False
 
     @property
     def messages(self) -> tuple[AgentMessage, ...]:
@@ -175,6 +178,7 @@ class AgentHarness:
     def continue_(self) -> AsyncIterator[AgentEvent]:
         self._ensure_not_running()
         self._running = True
+        self._begun_for_queued = self.has_queued_messages()
         return self._run()
 
     async def _run(
@@ -250,6 +254,7 @@ class AgentHarness:
             )
 
     def _drain_steering_messages(self) -> tuple[AgentMessage, ...]:
+        self._begun_for_queued = False
         return self._drain_queue(self._steering_queue)
 
     def _drain_follow_up_messages(self) -> tuple[AgentMessage, ...]:

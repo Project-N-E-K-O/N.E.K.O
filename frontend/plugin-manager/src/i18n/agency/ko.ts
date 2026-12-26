@@ -60,6 +60,8 @@ const messages: AgencyMessages = {
     usage: { full: '얼마나 썼는지 보여요', context: '얼마나 기억하는지만 보여요', none: '일마다 얼마나 썼는지 안 보여요' },
   },
   turn: {
+    unheard: '아직 못 들었어요',
+    unsaid: '못 들었어요',
     you: '나',
     her: '{name}의 전달',
     familiar: '{name}의 부탁',
@@ -131,6 +133,11 @@ const messages: AgencyMessages = {
   },
   tail: { new: '새 파일', gone: '삭제됨', moreFiles: '파일 {count}개 더' },
   trouble: {
+    unsaid: {
+      plain: '못 들은 말이 **{count}개** 있어요',
+      left: '못 들은 말이 **{count}개** 있어요. “{act}”를 눌러도 전해지지 않아요',
+      told: '못 들은 말이 **{count}개** 있어요. “{act}”를 누르면 함께 전해져요',
+    },
     failed: '이 일은 끝내지 못했어요',
     blocked: '중간에 막혔어요',
     stopped: '여기서 멈추게 하셨어요',
@@ -169,6 +176,7 @@ const messages: AgencyMessages = {
     mode_changed: '전보다 덜 물어보게 됐어요',
     runtime_error: '프로그램이 받아들이지 않은 일이 있어요',
     late_result_held: '늦게 온 결과가 있어요. 다음에 말을 걸 때 함께 전해요',
+    not_on_record: '여기 일부는 기록하지 못했어요',
     other: '무슨 일이 있었어요',
   },
   ask: {
@@ -251,6 +259,7 @@ const messages: AgencyMessages = {
       too_long: '너무 길어요. 나눠서 말해 주세요',
       session_busy: '아직 앞의 일을 하고 있어요. 조금 뒤에 맡겨 주세요',
       begun: '이미 시작해서 되돌릴 수 없어요',
+      kept: '이 말은 되돌릴 수 없어요. 그대로 전해져요',
       not_taking_work: '이 대화는 새 일을 받지 않아요',
       stop_unclosed: '멈춘 것으로 기록됐지만 아직 닫히지 않은 게 있어요. 한 번 더 멈출 수 있어요',
     },
@@ -266,6 +275,7 @@ const messages: AgencyMessages = {
     ofTask: '이번 일',
     aloud: { context: '기억이 {share} 찼어요', speed: '1초에 {rate} 쓰고 있어요', allowance: '이번 일에 {share} 썼어요', unknown: '{what}, 이 종류는 알려 주지 않아요' },
     context: {
+      short: '기억 {share}',
       title: '얼마나 더 기억할 수 있나',
       used: '사용 중',
       messages: '대화',
@@ -343,6 +353,31 @@ const messages: AgencyMessages = {
       cut: '변경이 길어서 앞부분만 남아 있어요',
       tooLarge: '변경이 너무 커서 내용이 남아 있지 않아요',
       partly: '변경이 많아서 전부 남아 있지는 않아요',
+    },
+    file: {
+      opening: '여는 중…',
+      unread: '파일을 읽지 못했어요',
+      again: '다시 시도',
+      folder: '폴더 열기',
+      folderGone: '파일이 이제 그곳에 없어요',
+      folderElsewhere: '파일이 다른 컴퓨터에 있어요',
+      folderFailed: '열지 못했어요. 다시 시도해 주세요',
+      slide: '{number}쪽',
+      empty: '내용이 비어 있어요',
+      emptySheet: '이 시트는 비어 있어요',
+      cut: '길어서 앞부분만 보여요',
+      only: {
+        document: '여기서는 본문의 글과 표만 보여요. 그림, 각주, 레이아웃은 원본 파일에서 확인하세요.',
+        slides: '여기서는 각 쪽의 글만 보여요. 그림과 레이아웃은 원본 파일에서 확인하세요.',
+      },
+      why: {
+        kind: '이런 종류의 파일은 여기서 볼 수 없어요',
+        locked: '암호가 걸려 있어 여기서 열 수 없어요',
+        large: '너무 커서 여기서 볼 수 없어요',
+        broken: '파일을 읽을 수 없어요. 손상되었을 수 있어요',
+        changed: '그 뒤에 바뀌어서 건네준 그 파일이 아니에요',
+        gone: '파일이 원래 자리에 없어요',
+      },
     },
     usage: {
       title: '사용량',

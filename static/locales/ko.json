@@ -9458,6 +9458,10 @@
                 "micTestRetrying": "지금은 음량을 읽을 수 없어 다시 시도하고 있어요",
                 "micTestFailed": "마이크를 열지 못했어요. 장치와 권한을 확인해 주세요"
             },
+            "search": {
+                "placeholder": "모든 설정 검색",
+                "empty": "일치하는 설정이 없습니다"
+            },
             "nav": {
                 "voice": "음성",
                 "chat": "대화",

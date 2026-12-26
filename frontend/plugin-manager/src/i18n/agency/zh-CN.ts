@@ -60,6 +60,8 @@ const messages: AgencyMessages = {
     usage: { full: '用了多少看得见', context: '只看得见它记了多少', none: '每件事用了多少看不见' },
   },
   turn: {
+    unheard: '还没听到',
+    unsaid: '没听到',
     you: '你',
     her: '她转交',
     familiar: '{name}交代的',
@@ -131,6 +133,11 @@ const messages: AgencyMessages = {
   },
   tail: { new: '新的', gone: '删了', moreFiles: '还有 {count} 个文件' },
   trouble: {
+    unsaid: {
+      plain: '还有 **{count} 句**它没听到',
+      left: '还有 **{count} 句**它没听到，{act}也不会带上',
+      told: '还有 **{count} 句**它没听到，{act}会一起说',
+    },
     failed: '这件事没办成',
     blocked: '它卡住了',
     stopped: '你在这里叫停了它',
@@ -169,6 +176,7 @@ const messages: AgencyMessages = {
     mode_changed: '它现在问得比之前少了',
     runtime_error: '有一步它的程序没接受',
     late_result_held: '有一步的结果来晚了，下次跟它说话时一起给它',
+    not_on_record: '这里有几段没记上',
     other: '发生了一件事',
   },
   ask: {
@@ -251,6 +259,7 @@ const messages: AgencyMessages = {
       too_long: '太长了，分几次说',
       session_busy: '它还在忙上一件，等一下再交代',
       begun: '它已经开始办了，收不回来',
+      kept: '这句收不回，它会照常听到',
       not_taking_work: '这个会话不接新的事情',
       stop_unclosed: '记成叫停了，但还有没关掉的，可以再叫停一次',
     },
@@ -266,6 +275,7 @@ const messages: AgencyMessages = {
     ofTask: '这件事',
     aloud: { context: '它记了 {share}', speed: '每秒写 {rate}', allowance: '这件事用了 {share}', unknown: '{what}，这种使魔不报' },
     context: {
+      short: '记了 {share}',
       title: '它还记得住多少',
       used: '已记',
       messages: '对话',
@@ -343,6 +353,31 @@ const messages: AgencyMessages = {
       cut: '改动太长，只留了前面一段',
       tooLarge: '改动太大，内容没留下来',
       partly: '改动太多，没有全部留下来',
+    },
+    file: {
+      opening: '在打开…',
+      unread: '没读到这个文件',
+      again: '再试一次',
+      folder: '打开所在文件夹',
+      folderGone: '文件已经不在那儿了',
+      folderElsewhere: '文件在另一台机器上',
+      folderFailed: '没打开，再试一次',
+      slide: '第 {number} 页',
+      empty: '里面是空的',
+      emptySheet: '这张表是空的',
+      cut: '太长了，这里只有前面一部分',
+      only: {
+        document: '这里只有正文的文字和表格。图片、脚注和版式，打开原文件看。',
+        slides: '这里只有每一页上的文字。图片和版式，打开原文件看。',
+      },
+      why: {
+        kind: '这种文件在这里看不了',
+        locked: '文件有密码，在这里打不开',
+        large: '太大了，在这里看不了',
+        broken: '文件读不出来，可能坏了',
+        changed: '文件后来又改过，不再是当时交的那一份',
+        gone: '文件已经不在原来的地方了',
+      },
     },
     usage: {
       title: '用量',

@@ -1560,24 +1560,19 @@ class BillingUsageMixin:
             await self._caught_up()
             caught_up = True
         if self._is_live_session(commission_id, session) and commission_id in self._graceful_wind_up:
-            remaining, recorded_notice_num = self._graceful_wind_up[commission_id]
-            if session.wind_up_notice_num == -1:
+            remaining, notice = self._graceful_wind_up[commission_id], session.wind_up_notice
+            if notice is not None and notice not in session.given:
                 # The steered wind-up notice was withdrawn before being taken:
                 # deliver it inline via the budget callback's native notice
                 # channel so the model always sees it before wind-up budget runs.
                 from config.prompts.prompts_nekopower import SUBAGENT_GRACEFUL_WIND_UP_NOTICE
 
-                session.wind_up_notice_num = session.taken
-                self._graceful_wind_up[commission_id] = (max(0, remaining - 1), session.taken)
+                session.wind_up_notice = None
+                self._graceful_wind_up[commission_id] = max(0, remaining - 1)
                 return {"notice": SUBAGENT_GRACEFUL_WIND_UP_NOTICE}, caught_up
-            notice_num = (
-                session.wind_up_notice_num
-                if session.wind_up_notice_num is not None
-                else recorded_notice_num
-            )
-            if session.taken >= notice_num:
+            if notice is None or notice in session.given[: session.taken]:
                 if remaining > 0:
-                    self._graceful_wind_up[commission_id] = (remaining - 1, notice_num)
+                    self._graceful_wind_up[commission_id] = remaining - 1
                 else:
                     verdict = await self._stop_exhausted_wind_up(session)
                     if verdict is not None:
@@ -1999,7 +1994,7 @@ class BillingUsageMixin:
         commission_id = session.commission_id
 
         def told_more() -> bool:
-            return isinstance(inputs, int) and session.sent > inputs
+            return isinstance(inputs, int) and session.sent > inputs or self._more_to_say(session)
 
         commission = await self._ledger.get(commission_id)
         active = commission is not None and commission.status in ("working", "waiting_user")
@@ -2009,17 +2004,19 @@ class BillingUsageMixin:
             # Before its run is stopped: what the run says as it stops
             # must not turn it into a stopped one.
             session.wound_up = True
-        if active and session.held_answer is None and session.untaken_answer is None:
+        if active and not self._answer_waits(commission_id, session.question_id):
             values = {"title": commission.title, "turns": turns}
             shown = REFUSED_STOPPED_FALLBACK_EN.format(**values)
             text = _texts(REFUSED_STOPPED_TEXT, commission.lang or "en").format(**values)
             ui_notice = {
                 "parts": [{"key": "agent.hudNotice.refusedStopped", "params": values, "fallback": shown}]
             }
-            root = commission.parent_id is None
-
-            async def put_down() -> bool:
-                return await self._end(
+            # What it asked is taken back first, as in ``_takes_its_question_back``: an answer given while the
+            # ledger is written is turned away, and not kept for a run whose commission is over by then.
+            asked, session.question_id = session.question_id, ""
+            waiting, session.awaiting_prompt = session.awaiting_prompt, False
+            try:
+                ended = await self._end(
                     commission_id,
                     "blocked",
                     reason=_REFUSED_REASON,
@@ -2032,16 +2029,8 @@ class BillingUsageMixin:
                     # With the change itself: of one that reports nothing, this is all the user hears.
                     unreported=self._reporter.hud_note(
                         commission.lanlan_name, about="refused_stopped", text=shown, ui_notice=ui_notice,
-                    ) if root else None,
+                    ) if commission.parent_id is None else None,
                 )
-
-            # What it asked is taken back first, as in ``_takes_its_question_back``: an answer given while the
-            # ledger is written is turned away, and not kept for a run whose commission is over by then.
-            asked, session.question_id = session.question_id, ""
-            waiting, session.awaiting_prompt = session.awaiting_prompt, False
-            try:
-                # (One of another commission's is told on after the change is made, which is not to be made twice.)
-                ended = await (self._looked(put_down, what="to put a commission down as stuck") if root else put_down())
             except BaseException:
                 session.awaiting_prompt, session.question_id, session.wound_up = waiting, asked, False
                 raise

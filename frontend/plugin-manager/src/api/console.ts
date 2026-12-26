@@ -424,6 +424,8 @@ export interface BoardTree {
   project_dir: string
   commission_id: string | null
   pr_target?: { remote: string; base_branch: string; repository: string }
+  /** The familiar asked for that pull request, nobody else did, and there is none yet: it can be merged instead. */
+  pr_asked?: boolean
   pr_url?: string
   pr_auto_repair?: boolean
 }
@@ -442,7 +444,7 @@ export interface Worktree extends BoardTree {
 
 /** Optional delivery payload when landing a worktree to a branch or pull request. */
 export type LandWorktreePayload =
-  | { strategy?: 'working_files' }
+  | { strategy?: 'working_files'; instead_of_pr?: boolean }
   | { strategy: 'update_pr' }
   | { strategy: 'branch'; branch?: string; message?: string; remote?: string | null; base_branch?: string | null }
   | {
@@ -1080,6 +1082,8 @@ export interface CommissionLandedFile {
 export interface CommissionDetail {
   id: string
   status: string
+  /** The rows of what the user said to it and it does not have yet, while it is at work: each can be taken back. */
+  unheard?: number[]
   title: string
   dispatch_text?: string | null
   user_text?: string | null
@@ -1179,6 +1183,27 @@ export interface CommissionArtifactsView {
   items: CommissionArtifactItem[]
 }
 
+/** A piece of a paragraph that looks alike. */
+export interface HandedRun { text: string; bold?: boolean; italic?: boolean }
+/** One cell of a table: its text, or that with how it is written. */
+export type HandedCell = string | { text: string; number?: boolean; bold?: boolean; span?: number }
+export type HandedBlock =
+  | { type: 'heading' | 'item'; level: number; marker?: string; runs: HandedRun[] }
+  | { type: 'paragraph'; marker?: string; runs: HandedRun[] }
+  | { type: 'table'; rows: HandedCell[][] }
+/** `large`: more than is read, so none of it is here. */
+export interface HandedSheet { name: string; rows: HandedCell[][]; truncated: boolean; large?: boolean }
+/** What there is to see of a file that was handed over (`nekopower/host/handed_files.py`, `view_of`). A PDF and a picture are fetched as they are. */
+export type HandedFileView =
+  | { kind: 'pdf' }
+  | { kind: 'picture' }
+  | { kind: 'document'; blocks: HandedBlock[]; truncated: boolean }
+  | { kind: 'sheets'; sheets: HandedSheet[]; truncated: boolean }
+  | { kind: 'slides'; slides: { number: number; lines: string[] }[]; truncated: boolean }
+  | { kind: 'markdown'; text: string; truncated: boolean }
+  | { kind: 'text'; text: string; truncated: boolean }
+  | { kind: 'closed'; why: 'kind' | 'locked' | 'large' | 'broken' | 'changed' | 'gone' }
+
 export const getCommissionDetail = (commissionId: string) =>
   get<CommissionDetail>(`/console/commissions/${encodeURIComponent(commissionId)}`)
 
@@ -1212,6 +1237,13 @@ export const getCommissionArtifacts = (commissionId: string) =>
 
 export const getCommissionArtifactContentUrl = (commissionId: string, artifactId: string) =>
   `${API_BASE_URL}/console/commissions/${encodeURIComponent(commissionId)}/artifacts/${encodeURIComponent(artifactId)}/content`
+
+export const getCommissionArtifactView = (commissionId: string, artifactId: string) =>
+  get<HandedFileView>(`/console/commissions/${encodeURIComponent(commissionId)}/artifacts/${encodeURIComponent(artifactId)}/view`)
+
+/** Shows the directory it lies in, on the machine the host runs on. */
+export const openCommissionArtifactFolder = (commissionId: string, artifactId: string) =>
+  send<{ success: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/artifacts/${encodeURIComponent(artifactId)}/open-folder`)
 
 // -- the model each kind of familiar is sent to ----------------------------------------
 
@@ -1445,6 +1477,17 @@ export interface StorageTranscripts {
   outputs_bytes: number
 }
 
+/** What the task agents handed over that lies in the host's own directories: no cleaning but its own removes it. */
+export interface StorageHanded {
+  count: number
+  bytes: number
+  /** How far the record was read for this. With the ids it says which files the user was told of: those go, and no newer one. */
+  upto: number
+  files: Array<{ id: string; name: string; bytes: number }>
+}
+
+export type TranscriptCleanMode = 'expired' | 'outputs' | 'handed'
+
 export interface StorageSettingsValues {
   auto_clean_work_dirs: boolean
   work_dir_kept_days: number
@@ -1471,6 +1514,7 @@ export interface StorageOverview {
   work_dirs: StorageWorkDir[]
   work_dirs_more: number
   transcripts: StorageTranscripts
+  handed: StorageHanded
   settings: StorageSettings
 }
 
@@ -1491,6 +1535,8 @@ export interface TranscriptCleanResult {
   cleaned: number
   freed_bytes: number
   skipped: number
+  /** Of what was handed over: how many there are by now that the user was not told of. They stay. */
+  newer?: number
 }
 
 export type StorageOpenKind = 'place' | 'work_dir' | 'worktree'
@@ -1505,8 +1551,8 @@ export const cleanWorkDirs = (ids: string[]) =>
   send<WorkDirCleanResult>('post', '/console/storage/work-dirs/clean', { ids }, undefined, CLEAN_TIMEOUT_MS)
 export const cleanWorktrees = (ids: string[]) =>
   send<WorktreeCleanResult>('post', '/console/storage/worktrees/clean', { ids }, undefined, CLEAN_TIMEOUT_MS)
-export const cleanTranscripts = (mode: 'expired' | 'outputs' = 'expired') =>
-  send<TranscriptCleanResult>('post', '/console/storage/transcripts/clean', { mode }, undefined, CLEAN_TIMEOUT_MS)
+export const cleanTranscripts = (mode: TranscriptCleanMode = 'expired', seen?: { upto: number; ids: string[] }) =>
+  send<TranscriptCleanResult>('post', '/console/storage/transcripts/clean', { mode, ...seen }, undefined, CLEAN_TIMEOUT_MS)
 export const openStorageItem = (kind: StorageOpenKind, id: string) =>
   send<{ success: boolean }>('post', '/console/storage/open', { kind, id })
 

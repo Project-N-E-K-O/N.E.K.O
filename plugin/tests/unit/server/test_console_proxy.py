@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import httpx2 as httpx
@@ -116,12 +117,37 @@ async def test_a_page_of_another_site_reads_nothing_through_this_server(app, age
         {"Origin": PAGE},
         {"Origin": PAGE, "X-CSRF-Token": "guess"},
         {"Sec-Fetch-Site": "cross-site"},
+        # A program on this computer: neither an Origin nor anything a browser says.
+        {},
+        {"X-CSRF-Token": "guess"},
     ],
 )
 async def test_a_change_without_the_page_and_its_token_is_refused_before_the_agent_hears_of_it(app, agent, headers):
     async with _client(app, headers) as client:
         answer = await client.post("/console/permissions", json={"category": "run_command", "mode": "allow"})
     assert answer.status_code == 403 and agent.requests == []
+
+
+def _changing_routes() -> list[tuple[str, str]]:
+    """Every way to change something through this server, taken from its routes: one added later is among them."""
+    return [
+        (method, re.sub(r"\{\w+:path\}", "storage/transcripts/clean", re.sub(r"\{\w+\}", "x", route.path)))
+        for route in console_proxy.router.routes
+        for method in sorted(route.methods - {"GET", "HEAD", "OPTIONS"})
+    ]
+
+
+@pytest.mark.parametrize(("method", "path"), _changing_routes())
+async def test_a_program_on_this_computer_changes_nothing_without_the_token(app, agent, method, path):
+    async with _client(app) as client:
+        refused = await client.request(method, path, json={"mode": "outputs"})
+        assert refused.status_code == 403 and refused.headers["X-CSRF-Failure"] == "token"
+        assert agent.requests == []
+        # With it the request is let in as before; what comes of it is the route's.
+        let_in = await client.request(
+            method, path, json={"mode": "outputs"}, headers={"X-CSRF-Token": mutation_auth.AUTOSTART_CSRF_TOKEN},
+        )
+    assert let_in.status_code != 403
 
 
 async def test_with_the_backend_away_from_the_user_things_are_read_and_not_changed(app, agent, monkeypatch):
@@ -688,6 +714,22 @@ async def test_console_proxy_streams_raster_artifact_with_nosniff(monkeypatch: p
         assert captured[0].headers[console_proxy.TOKEN_HEADER] == "csrf-ok"
     finally:
         await upstream.aclose()
+
+
+async def test_a_pdf_goes_through_with_the_same_headers_and_a_file_read_out_as_data(app, agent):
+    agent.answer = httpx.Response(200, content=b"%PDF-1.7", headers={"Content-Type": "application/pdf"})
+    async with _client(app, _page_reads()) as client:
+        given = await client.get("/console/commissions/c_1/artifacts/a0-1/content")
+    assert (given.status_code, given.content, given.headers["content-type"]) == (200, b"%PDF-1.7", "application/pdf")
+    assert given.headers["x-content-type-options"] == "nosniff"
+    assert given.headers["content-security-policy"] == "default-src 'none'; sandbox"
+    agent.answer = httpx.Response(200, json={"success": True, "kind": "text", "text": "<b>x</b>", "truncated": False})
+    async with _client(app, _page_reads()) as client:
+        seen = await client.get("/console/commissions/c_1/artifacts/a0-1/view")
+        # Showing its directory does something on this machine: a page that only reads may not.
+        opened = await client.post("/console/commissions/c_1/artifacts/a0-1/open-folder")
+    assert seen.headers["content-type"] == "application/json" and seen.json()["kind"] == "text"
+    assert opened.status_code == 403
 
 
 @pytest.mark.asyncio

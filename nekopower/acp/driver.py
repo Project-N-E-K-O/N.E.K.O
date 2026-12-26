@@ -96,6 +96,7 @@ from nekopower.acp.standing import (
 from nekopower.runtime import protocol
 from nekopower.runtime.host import HostBridge, NoHost
 from nekopower.runtime.protocol import EventSink
+from nekopower.runtime.reported import after, together
 from utils.asyncio_executor import to_thread_through_cancellation
 
 if TYPE_CHECKING:
@@ -229,6 +230,8 @@ class _Given(str):
     images: tuple[Any, ...] = ()
     # It opens a commission (``prompt(opening=True)``).
     opening: bool = False
+    # The sender's own number for it (``PromptCommand.serial``).
+    serial: int | None = None
 
     def __new__(cls, text: str, number: int, human: bool = True) -> "_Given":
         made = super().__new__(cls, text)
@@ -237,31 +240,8 @@ class _Given(str):
         return made
 
 
-def _together(before: dict[str, Any] | None, now: dict[str, Any]) -> dict[str, Any]:
-    """Return a report with what was reported before it, and not told as one.
-
-    Not that a pull request be opened: more was said since, that there be
-    none maybe. Whether it is wanted, and allowed, is as the last one says.
-    Nor that it be told quietly, where it ends stuck: that was wished for
-    work that was done.
-    """
-    if before is None:
-        return now
-
-    def joined(key: str) -> str | None:
-        return "\n\n".join(text for text in (before.get(key), now.get(key)) if text) or None
-
-    return {
-        **now,
-        "summary": joined("summary"),
-        "details": joined("details"),
-        "delivery": now.get("delivery") or (before.get("delivery") if now.get("status") == "ready" else None),
-        "artifacts": list(dict.fromkeys([*(before.get("artifacts") or ()), *(now.get("artifacts") or ())])) or None,
-    }
-
-
 def _untold(report: Any) -> dict[str, Any] | None:
-    """Return what is kept of a report that is told later (``_together``), as it is noted; None where there is none, or it cannot be read."""
+    """Return what is kept of a report that is told later (``together``), as it is noted; None where there is none, or it cannot be read."""
     if not isinstance(report, dict):
         return None
     texts = {key: report[key] for key in ("summary", "details", "delivery") if isinstance(report.get(key), str)}
@@ -834,6 +814,7 @@ class AcpRuntime:
             top_level=spec.top_level,
             disabled=tuple(spec.disabled_tools),
             emit_report=lambda payload: self._on_report(session, payload),
+            knows=lambda: self._knows(session),
             partners=bool(spec.partners),
         )
 
@@ -1060,20 +1041,19 @@ class AcpRuntime:
             # From a call of a session that is gone: under its id there may be
             # another session by now, whose report this is not.
             return
-        status = payload["status"]
+        status, given = payload["status"], payload.get("given")
         if status == "ready" and self._goes_on_with_more(session):
             # It has not seen yet what was said since. Told as done, its commission would be
             # over, and what it reports of the rest heard by nobody.
-            self._keep_reported(session, _together(session.reported, payload))
+            self._keep_reported(session, together(session.reported, payload))
             payload = {
                 "status": "progress", "summary": payload.get("summary"), "details": payload.get("details"), "done_so_far": True,
             }
         elif status not in ("progress", "waiting"):
-            payload = _together(session.reported, payload)
-            if session.reported is not None:
-                # Kept, where it is done, till the next commission opens: the host does not take
-                # this one for over if more was said to it just then, and what is told next is all there is.
-                self._keep_reported(session, payload if status == "ready" else None)
+            payload = together(session.reported, payload)
+            # All of it is in this one, and the host's from here on, which keeps it where it does not
+            # take it for over yet (``nekopower.runtime.reported``).
+            self._keep_reported(session, None)
         self._emit(
             session,
             protocol.ReportEvent(
@@ -1085,8 +1065,14 @@ class AcpRuntime:
                 artifacts=payload.get("artifacts"),
                 create_pr=payload.get("create_pr") is True,
                 done_so_far=payload.get("done_so_far") is True,
+                given=given,
             ),
         )
+
+    @staticmethod
+    def _knows(session: AcpSession) -> int:
+        """Return up to which of the texts it was given a session was handed: not of what waits for its turn yet."""
+        return min((text.number for text in session.queue if isinstance(text, _Given)), default=session.given + 1) - 1
 
     @staticmethod
     def _goes_on_with_more(session: AcpSession) -> bool:
@@ -1120,14 +1106,9 @@ class AcpRuntime:
         run that ends without a report: task agents it started may be at work,
         the user may be asked something, or have allowed it no more.
         """
-        before = session.reported
-        if before is None:
+        if session.reported is None:
             return {"text": session.last_text}
-        done = "\n".join(text for text in (before.get("summary"), before.get("details")) if text)
-        return {
-            "text": "\n\n".join(text for text in (done, session.last_text.strip()) if text),
-            "artifacts": list(before.get("artifacts") or ()), "delivery": before.get("delivery"),
-        }
+        return after(session.reported, session.last_text)
 
     def _own_tools(self, session: AcpSession) -> dict[str, frozenset[str]]:
         """The host's own tools a session is offered: each name an agent may give a call of one, and what it may be given.
@@ -1359,7 +1340,7 @@ class AcpRuntime:
         self._emit(
             session,
             protocol.EndedEvent(
-                session_id=session.id, reason="error", error=protocol.PROCESS_EXITED_ERROR,
+                session_id=session.id, reason="error", error=protocol.PROCESS_EXITED_ERROR, given=session.given,
                 open_inputs=list(session.unanswered), worked_on=self._worked_on(session),
             ),
         )
@@ -2369,13 +2350,14 @@ class AcpRuntime:
 
     def _queue(
         self, session: AcpSession, text: str, *, human: bool = False, opening: bool = False,
-        images: Sequence[Any] | None = (),
+        images: Sequence[Any] | None = (), serial: int | None = None,
     ) -> None:
         # Numbered as it is given, like the host numbers what it sends: a
         # text that is dropped before the agent has it leaves its number unused.
         session.given += 1
         given = self._given_type(text, session.given, human)
         given.opening = opening
+        given.serial = serial
         if images:
             given.images = tuple(images)
         self._mark_given(session, given, human=human, opening=opening)
@@ -2576,12 +2558,15 @@ class AcpRuntime:
                 if not session.queue or session.aborting or session.closing is not None:
                     break
                 texts, session.queue = _in_order(session.queue), []
+                sent = _numbers_of(texts)
+                if sent:
+                    # Out of the queue, they are the agent's: it says that it has them only as it answers (``_say_taken``).
+                    self._emit(session, protocol.HandedEvent(session_id=session.id, inputs=sent))
                 from_host = any(isinstance(text, _Given) for text in texts)
                 if from_host and session.owed:
                     # What came late and set nothing going goes with it, ahead of what is said now.
                     texts, session.owed = [*session.owed, *texts], []
                 late = [text for text in texts if isinstance(text, _Own) and text.what]
-                sent = _numbers_of(texts)
                 session.taken = max([session.taken, *sent])
                 session.unanswered = sent
                 self._before_turn(session, texts)
@@ -2753,6 +2738,7 @@ class AcpRuntime:
                 code=code if reason == "error" else None,
                 params=params if reason == "error" else {},
                 inputs=session.taken,
+                given=session.given,
                 # (Counted on as the run ended, above.)
                 run=session.runs - 1,
                 open_inputs=list(session.unanswered),
@@ -2781,7 +2767,7 @@ class AcpRuntime:
         elif session.run is not None:
             self._reject(session_id, "prompt", "a run is in progress", serial)
         else:
-            self._queue(session, text, human=human, opening=opening, images=images)
+            self._queue(session, text, human=human, opening=opening, images=images, serial=serial)
 
     async def steer(self, session_id: str, text: str, *, human: bool = True, serial: int | None = None) -> None:
         await self._add(session_id, "steer", text, serial, human)
@@ -2796,7 +2782,19 @@ class AcpRuntime:
         if self._shutdowns:
             self._reject(session_id, command, "the runtime is shutting down", serial)
             return
-        self._queue(session, text, human=human)
+        self._queue(session, text, human=human, serial=serial)
+
+    async def withdraw(self, session_id: str, serial: int) -> None:
+        session = await self._session(session_id, "withdraw", serial)
+        if session is None:
+            return
+        # Only what waits behind a turn: with none under way, what is queued is what the next one is begun for.
+        waits = session.queue if session.in_turn else ()
+        found = next((text for text in waits if isinstance(text, _Given) and text.serial == serial), None)
+        if found is not None:
+            # (By which it is, and not by what it says: the same may have been said twice.)
+            session.queue = [text for text in session.queue if text is not found]
+        self._emit(session, protocol.WithdrawnEvent(session_id=session.id, serial=serial, done=found is not None))
 
     async def abort(
         self, session_id: str, *, keep_queue: bool = False, spare_background_jobs: bool = False

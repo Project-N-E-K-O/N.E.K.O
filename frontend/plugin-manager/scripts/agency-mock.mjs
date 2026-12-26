@@ -29,6 +29,8 @@ const FIXTURES = resolve(HERE, '../src/agency/fixtures')
 /** The moment the fixtures are counted from (their "now"). */
 const FIXTURES_NOW = 1_766_300_000
 
+/** One page that has nothing on it. */
+const PDF = '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF'
 const read = (name) => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8'))
 const clone = (value) => JSON.parse(JSON.stringify(value))
 const TIMES = new Set(['at', 'ended_at', 'started_at', 'last_active_at', 'created_at', 'updated_at', 'asked_at'])
@@ -44,7 +46,7 @@ const RM_ASK = read('stream').find((each) => each.event === 'ask' && each.data.s
 const REFUSED = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080])
 
 export function createMock({ scene = 'working', pace = 260 } = {}) {
-  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], log: [], written: new Map(), timers: new Set(), waiting: new Map(), pace: 0.8, left: { trees: [], pullRequest: null } }
+  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], log: [], written: new Map(), timers: new Set(), waiting: new Map(), pace: 0.8, left: { trees: [], pullRequest: null }, files: new Map(), folders: [], pdf: PDF }
   const nowSeconds = () => Date.now() / 1000
 
   function set(name) {
@@ -346,6 +348,16 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         return json({ commission_id: made, run: holding(made)?.commission.run ?? null })
       }
     }
+    // Something that was handed over, by itself: what is to be seen of a file is told first (`state.files`).
+    const handed = /^\/console\/commissions\/[^/]+\/artifacts\/([^/]+)\/(view|content|open-folder)$/.exec(path)
+    const file = handed ? state.files.get(handed[1]) : null
+    if (handed?.[2] === 'open-folder') { state.folders.push(handed[1]); return json({ success: true }) }
+    if (handed?.[2] === 'view') return file ? json({ success: true, ...file }) : json({ detail: { code: 'no_artifact' } }, 404)
+    if (file?.kind === 'pdf') {
+      response.writeHead(200, { 'content-type': 'application/pdf', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox" })
+      response.end(state.pdf)
+      return undefined
+    }
     const commission = /^\/console\/commissions\/([^/]+)\/(.+)$/.exec(path)
     if (commission && request.method === 'POST') {
       const [, id, what] = commission
@@ -389,12 +401,18 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         return json({ status: 'cancelled', stopped: true })
       }
       if (what === 'take-back') {
-        // One sentence of those that wait, or all of what never began: nothing of it is left.
+        // One sentence of those that wait or are not heard yet, or all of what never began: nothing of it is left.
         const list = state.journals.get(row.id) ?? []
-        const word = body.entry ? list.find((each) => each.id === body.entry && each.turn === null) : null
+        const word = body.entry ? list.find((each) => each.id === body.entry && each.unheard) : null
         if (body.entry && !word) return refuse('begun')
         if (!word && body.run !== undefined && body.run !== row.commission.run) return refuse('not_taken')
         if (!word && over) return json({ status: 'done', stopped: false })
+        if (word?.turn) {
+          // In the midst of a turn: a page that has it is told that it is gone.
+          const { unheard, ...gone } = word
+          put(row.id, { ...gone, gone: true, text: '' })
+          return json({ success: true })
+        }
         const began = list.some((each) => each.type === 'turn' && each.commission === id)
         if (word || !began) {
           state.journals.set(row.id, list.filter((each) => (word ? each !== word : each.commission !== id)))
@@ -412,6 +430,18 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         actOut(row.id, text)
         return json({ success: true })
       }
+    }
+    const asked = /^\/console\/commissions\/([^/]+)$/.exec(path)
+    if (asked && request.method === 'GET') {
+      const row = holding(asked[1])
+      const unheard = (state.journals.get(row?.id) ?? []).filter((each) => each.unheard && each.commission === asked[1]).map((each) => Number(each.id.split(':').pop()))
+      return row ? json({ success: true, ...row.commission, session_id: row.id, unheard }) : refuse('no_commission', 404)
+    }
+    if (commission && commission[2] === 'events') {
+      if (!holding(commission[1])) return refuse('no_commission', 404)
+      const from = Number(url.searchParams.get('after') ?? 0)
+      const rows = [...state.journals.values()].flat().filter((each) => each.type === 'brief' && !each.gone && each.id.startsWith(`${commission[1]}:`)).map((each) => Number(each.id.split(':').pop()))
+      return json({ items: rows.filter((seq) => seq > from).sort((a, b) => a - b).slice(0, Number(url.searchParams.get('limit') ?? 200)).map((seq) => ({ seq, kind: 'told', ts: 0, payload: {} })), next_after: null, has_more: false })
     }
     if (commission && commission[2] === 'plan') return json({ available: false, content: '' })
     if (commission && commission[2] === 'diff') return json({ available: false, reason: 'no_worktree_baseline', files: [] })

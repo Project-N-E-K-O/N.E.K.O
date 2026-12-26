@@ -243,6 +243,12 @@ def _ids_in(told: Any) -> Iterator[str]:
             yield from _ids_in(each)
 
 
+def brings_token(request: Request, expected: str) -> bool:
+    """Whether a request has the token ``expected`` in ``X-CSRF-Token``; never where none is expected."""
+    given = request.headers.get(TOKEN_HEADER) or ""
+    return bool(expected) and secrets.compare_digest(given.encode(), expected.encode())
+
+
 def build_console_router(
     get_host: Callable[[], Awaitable[Any]],
     token: Callable[[], str],
@@ -273,9 +279,7 @@ def build_console_router(
     """
 
     def authorized(request: Request) -> None:
-        given = request.headers.get(TOKEN_HEADER) or ""
-        expected = token() or ""
-        if not expected or not secrets.compare_digest(given.encode(), expected.encode()):
+        if not brings_token(request, token() or ""):
             raise _refuse(403, "forbidden")
 
     def parse_finite_float(raw: Any, field: str) -> float | None:
@@ -904,12 +908,24 @@ def build_console_router(
 
     @router.post("/storage/transcripts/clean")
     async def clean_storage_transcripts(payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Clean expired session transcripts or inactive tool output caches right away."""
-        mode = (payload or {}).get("mode", "expired")
-        if mode not in ("expired", "outputs"):
+        """Clean expired session transcripts, inactive tool output caches, or the files that were handed over, right away.
+
+        Of those files (``handed``) only the ones the page told the user of:
+        ``upto`` and the ``ids`` are what the overview gave with them.
+        """
+        from nekopower.host.handed_paths import HandedSeen
+
+        given = payload or {}
+        mode, seen = given.get("mode", "expired"), None
+        if mode not in ("expired", "outputs", "handed"):
             raise _refuse(400, "bad_mode")
+        if mode == "handed":
+            upto, ids = given.get("upto"), given.get("ids")
+            if type(upto) is not int or upto < 0 or not isinstance(ids, list) or not ids or not all(isinstance(each, str) for each in ids):
+                raise _refuse(400, "bad_ids")
+            seen = HandedSeen(upto, frozenset(ids))
         host = await get_host()
-        result = await host.clean_transcripts(mode)
+        result = await host.clean_transcripts(mode, seen)
         return {"success": True, **result}
 
     @router.post("/storage/open")
@@ -2307,9 +2323,11 @@ def build_console_router(
     async def take_back(commission_id: str, payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
         """Take back what the user said to a task agent, so that they have it to say again.
 
-        With ``entry``, one sentence of theirs to a commission that waits for
-        its turn (the id of its entry in the journal): 409 ``begun`` once the
-        task agent may have it. Without, all of the commission: it is stopped,
+        With ``entry``, one sentence of theirs that the task agent has not heard
+        yet (the id of its entry in the journal): 409 ``begun`` once it may
+        have it, and ``kept`` where it does not have it and is told it all the
+        same (no moment to take it back, or its runtime said nothing in time).
+        Without, all of the commission: it is stopped,
         with ``run`` and refused as by ``/stop``; and of one that never began
         its journal shows nothing any more.
         """
@@ -2323,7 +2341,7 @@ def build_console_router(
             if whose != commission_id or not (seq.isascii() and seq.isdigit() and len(seq) <= 18):
                 raise _refuse(400, "bad_text", field="entry")
             if not await host.take_back(commission_id, int(seq)):
-                raise _refuse(409, "begun")
+                raise _refuse(409, "kept" if int(seq) in await host.ledger.unheard(commission_id) else "begun")
             return {"success": True}
         said = await stop_commission(commission_id, {"run": run})
         if said["stopped"]:
@@ -2470,7 +2488,7 @@ def build_console_router(
         return _refuse(
             409, code if code in (
                 "at_work", "busy", "gone", "not_opened", "moved",
-                "pr_confirmation_required", "pr_update_confirmation_required", "pr_repair_unavailable",
+                "pr_confirmation_required", "pr_begun", "pr_update_confirmation_required", "pr_repair_unavailable",
                 "pr_update_closed", "pr_update_merged", "pr_review_feedback_unavailable",
             ) else "worktree_refused",
         )
@@ -2484,12 +2502,19 @@ def build_console_router(
 
     @router.post("/worktrees/{tree_id}/land")
     async def land_worktree(tree_id: str, payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
-        """Land what a worktree holds: working files by default, or onto a branch / pull request when requested."""
+        """Land what a worktree holds: working files by default, or onto a branch / pull request when requested.
+
+        ``instead_of_pr`` (with working files): merged although its task agent asked for a pull request.
+        """
         landing: Any = None
+        instead_of_pr = False
         if payload:
             strategy = payload.get("strategy", "working_files")
             if strategy in (None, "", "working_files"):
                 landing = None
+                instead_of_pr = payload.get("instead_of_pr", False)
+                if not isinstance(instead_of_pr, bool):
+                    raise _refuse(400, "bad_landing")
             elif strategy == "branch":
                 from nekopower.host.worktrees import BranchCommit
 
@@ -2543,7 +2568,8 @@ def build_console_router(
                 raise _refuse(400, "bad_landing")
         host = await get_host()
         try:
-            landed = await (host.land_worktree(tree_id, landing=landing) if landing is not None else host.land_worktree(tree_id))
+            more = {"landing": landing} if landing is not None else {"instead_of_pr": True} if instead_of_pr else {}
+            landed = await host.land_worktree(tree_id, **more)
         except (LookupError, ValueError) as exc:
             raise tree_refused(exc) from None
         return {"success": True, **landed}
@@ -2960,6 +2986,15 @@ def build_console_router(
             raise _refuse(404, "no_commission")
         return {"success": True, **data}
 
+    def check_artifact_id(artifact_id: str) -> None:
+        if (
+            not artifact_id
+            or artifact_id in (".", "..")
+            or len(artifact_id) > 128
+            or any(not (ch.isascii() and (ch.isalnum() or ch in "._-")) for ch in artifact_id)
+        ):
+            raise _refuse(400, "bad_artifact_id")
+
     @router.get("/commissions/{commission_id}/artifacts")
     async def get_commission_artifacts(commission_id: str) -> dict[str, Any]:
         """Return validated media artifact metadata list for one commission."""
@@ -2971,22 +3006,17 @@ def build_console_router(
 
     @router.get("/commissions/{commission_id}/artifacts/{artifact_id}/content")
     async def get_commission_artifact_content(commission_id: str, artifact_id: str) -> Response:
-        """Stream one validated raster image artifact with strict nosniff headers."""
+        """Stream one validated raster image or PDF artifact with strict nosniff headers."""
+        from nekopower.host.handed_files import PDF_MIME
         from nekopower.host.media_artifacts import SUPPORTED_MEDIA_MIMES
 
-        if (
-            not artifact_id
-            or artifact_id in (".", "..")
-            or len(artifact_id) > 128
-            or any(not (ch.isascii() and (ch.isalnum() or ch in "._-")) for ch in artifact_id)
-        ):
-            raise _refuse(400, "bad_artifact_id")
+        check_artifact_id(artifact_id)
         host = await get_host()
         found = await host.commission_artifact_content(commission_id, artifact_id)
         if found is None:
             raise _refuse(404, "no_artifact")
         data, mime, filename = found
-        if mime not in SUPPORTED_MEDIA_MIMES:
+        if mime not in SUPPORTED_MEDIA_MIMES and mime != PDF_MIME:
             raise _refuse(415, "unsupported_media_type")
         disposition = _format_inline_content_disposition(filename)
         return Response(
@@ -2999,6 +3029,34 @@ def build_console_router(
                 "Content-Disposition": disposition,
             },
         )
+
+    @router.get("/commissions/{commission_id}/artifacts/{artifact_id}/view")
+    async def get_commission_artifact_view(commission_id: str, artifact_id: str) -> dict[str, Any]:
+        """Return what a page shows of a file that was handed over, as data: never the file, nor markup."""
+        check_artifact_id(artifact_id)
+        host = await get_host()
+        view = await host.commission_artifact_view(commission_id, artifact_id)
+        if view is None:
+            raise _refuse(404, "no_artifact")
+        return {"success": True, **view}
+
+    @router.post("/commissions/{commission_id}/artifacts/{artifact_id}/open-folder")
+    async def open_commission_artifact_folder(commission_id: str, artifact_id: str) -> dict[str, Any]:
+        """Show the directory something that was handed over lies in, in the system's file manager."""
+        check_artifact_id(artifact_id)
+        host = await get_host()
+        path = await host.commission_artifact_folder(commission_id, artifact_id)
+        if path is None:
+            raise _refuse(404, "place_missing")
+        opener = open_directory
+        if opener is None:
+            from utils.native_directory import open_directory as opener
+        try:
+            await asyncio.to_thread(opener, path)
+        except Exception as exc:  # noqa: BLE001 - NativeDirectoryError, with its own code
+            logger.warning("showing the directory of a file failed (exc_type=%s)", type(exc).__name__)
+            raise _refuse(500, "open_failed") from None
+        return {"success": True}
 
     # -- the MCP tools, and how each server is set -----------------------------
 

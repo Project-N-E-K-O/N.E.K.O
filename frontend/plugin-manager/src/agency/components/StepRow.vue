@@ -7,7 +7,7 @@
       <NekoIcon :icon="icon" class="step__icon" />
       <span class="step__verb">{{ verb }}</span>
       <span v-if="subject" class="step__what" :class="{ 'is-code': code }">{{ subject }}</span>
-      <span class="step__end">
+      <span class="step__end" :class="{ 'is-asking': entry.type === 'ask' && entry.unsaid }">
         <span v-if="changed" class="pm"><span v-if="changed.added" class="plus">+{{ changed.added }}</span><span v-if="changed.deleted" class="minus">−{{ changed.deleted }}</span></span>
         <span v-for="word in ends" :key="word">{{ word }}</span>
       </span>
@@ -122,6 +122,7 @@ const ends = computed(() => {
     if (entry.state === 'open') words.push(t('step.yourWord'))
     else if (entry.state === 'withdrawn') words.push(t('step.withdrawn'))
     else words.push(entry.choice && has(`ask.choices.${entry.choice}`) ? t(`ask.choices.${entry.choice}`) : entry.answer ?? '')
+    if (entry.unsaid) words.push(t('turn.unsaid'))
     return words.filter(Boolean)
   }
   if (entry.type !== 'tool' && entry.type !== 'thinking') return words
@@ -166,6 +167,11 @@ button.step__line:hover { background: var(--nk-primary-soft); }
 .step__what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink); }
 .step__what.is-code { font: 400 12.5px/1.4 var(--nk-font-mono); letter-spacing: 0; }
 .step__cat { margin: 2px -3px 2px -10px; }
+/* The one thing it does right now, or waits for: one line of all these. (Whom it sent out is at work beside it.) */
+.step--run:not([data-kind="agent"]) > .step__line { background: var(--nk-primary-soft); }
+.step--wait > .step__line { background: var(--nk-warn-soft); }
+:is(.step--run:not([data-kind="agent"]), .step--wait) > .step__line > .step__what { font-weight: 500; }
+:is(.step--run:not([data-kind="agent"]), .step--wait) > .step__line > .step__end { padding-inline-end: 8px; font-size: var(--nk-fs-sm); }
 /* The mark of its kind hangs below the head: the line is as high as both. */
 .step__line:has(> .step__cat > .nk-ktag) { min-height: 40px; }
 /* One of several, under the step that sent them: its head stands where the words above it begin. */
@@ -175,6 +181,7 @@ button.step__line:hover { background: var(--nk-primary-soft); }
 .minus { color: var(--nk-danger); }
 .pm { display: inline-flex; gap: 5px; }
 .step--run .step__verb { color: var(--nk-primary-ink); }
+.step--run:not([data-kind="agent"]) > .step__line > .step__end { color: var(--nk-primary-ink); }
 .step--wait :is(.step__verb, .step__end), .step__end.is-asking { color: var(--nk-warn); }
 .step--bad :is(.step__verb, .step__icon) { color: var(--nk-danger); }
 .step__more { padding: 4px 0 8px 29px; }
