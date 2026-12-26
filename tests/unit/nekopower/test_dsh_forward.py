@@ -3,19 +3,29 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from typing import Any
 
 import httpx2 as httpx
 import pytest
 
+from nekopower.dsh import forward
 from nekopower.dsh.forward import (
+    CHAT,
+    MESSAGES,
     ModelForwarder,
     Took,
+    _as_far_as_it_came,
+    _Cost,
+    _UsageReader,
+    _written_in,
+    _written_parts,
     follows_final_report,
     prepare_request,
     unsupported_reason,
 )
+from nekopower.runtime.model import usage_from_metadata
 from nekopower.runtime.protocol import ModelConfig
 
 REPORT = "mcp__host__report"
@@ -285,6 +295,305 @@ async def test_an_answer_is_passed_back_as_it_came_and_its_usage_handed_on() -> 
     sent = json.loads(seen[0].content)
     assert str(seen[0].url) == "http://model.test/v1/chat/completions" and sent["model"] == "real-model"
     assert seen[0].headers["authorization"] == "Bearer sk-real"
+
+
+async def test_dsh_asks_in_chat_completions_whatever_its_model_is_set_up_as_and_in_nothing_else() -> None:
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        return httpx.Response(200, content=_sse({"choices": [{"index": 0, "delta": {"content": "x"}}]}))
+
+    forwarder = _forwarder(handler, [])
+    # An address that answers at both.
+    forwarder.bind(PROCESS, "slot-3", "commission-1", ModelConfig(
+        model="real-model", base_url="http://model.test/v1", api_key="sk-real", provider_type="anthropic", auto_extra_body=False,
+    ))
+    statuses = []
+    for interface in (CHAT, MESSAGES):
+        asgi = _Asgi()
+        await forwarder.serve(PROCESS, json.dumps(_payload()).encode(), asgi.receive, asgi.send, interface=interface)
+        statuses.append(asgi.status)
+    await forwarder.aclose()
+    assert statuses == [200, 404] and asked == ["http://model.test/v1/chat/completions"]
+
+
+# ---------------------------------------------------------------------------
+# What a request is counted for, where the work is limited by that
+# ---------------------------------------------------------------------------
+
+_POST, _CONNECT = (type("Asked", (), {"method": method}) for method in (b"POST", b"CONNECT"))
+_CONNECTING = [("connection.connect_tcp.started", None)]
+_BEGUN = [("http11.send_request_headers.started", _POST), ("http11.send_request_body.started", _POST)]
+_OUT = [*_BEGUN, ("http11.send_request_body.complete", None)]
+
+
+def _piece(delta: dict[str, Any]) -> dict[str, Any]:
+    return {"choices": [{"index": 0, "delta": delta}]}
+
+
+_TEXT = _piece({"content": "word " * 40})
+_FIRST = {"type": "message_start", "message": {"usage": {"input_tokens": 100, "output_tokens": 1}}}
+_WORDS = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "word " * 40}}
+
+
+@pytest.mark.parametrize(("went", "status", "answer", "counted"), [
+    # The whole of it did not go out.
+    ([], None, [], None), (_CONNECTING, None, [], None), ([*_CONNECTING, *_BEGUN], None, [], None),
+    # What went out was a request of the proxy's.
+    ([*_CONNECTING, ("http11.send_request_headers.started", _CONNECT), ("http11.send_request_body.complete", None)], None, [], None),
+    # The connection it went out on was gone, and there is no other yet.
+    ([*_OUT, *_CONNECTING], None, [], None), ([*_OUT, *_BEGUN], None, [], None),
+    # It went out, and nothing came: it may have been worked on.
+    (_OUT, None, [], ("about", 0)), ([*_OUT, *_CONNECTING, *_OUT], None, [], ("about", 0)),
+    # It was refused: by its status, or by an answer that is an error.
+    (_OUT, 500, [], None), (_OUT, 429, [], None), (_OUT, 302, [], None),
+    (_OUT, 200, [{"error": {"message": "overloaded"}}], None), (_OUT, 200, [{"type": "error", "error": {"type": "overloaded_error"}}], None),
+    # What it was answered with before that is not taken back.
+    (_OUT, 200, [_TEXT, {"error": {"message": "overloaded"}}], ("about", 40)), (_OUT, 200, [_FIRST, {"type": "error", "error": {}}], (100, 1)),
+    # An answer that broke off.
+    (_OUT, 200, [], ("about", 0)), (_OUT, 200, [_TEXT], ("about", 40)), (_OUT, 200, [_FIRST], (100, 1)), (_OUT, 200, [_FIRST, _WORDS], (100, 40)),
+    # A whole one: as it says, and what it does not say as about what it was.
+    (_OUT, 200, [_TEXT, {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 7}}], (100, 7)),
+    (_OUT, 200, [_FIRST, _WORDS, {"type": "message_delta", "usage": {"output_tokens": 7}}], (100, 7)),
+    (_OUT, 200, [_TEXT, {"choices": [], "usage": {"completion_tokens": 7}}], ("about", 7)),
+    (_OUT, 200, [_TEXT, {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 0}}], (100, 40)),
+    (_OUT, 200, [_TEXT, {"choices": [], "usage": {"prompt_tokens": 0, "completion_tokens": 0}}], ("about", 40)),
+    (_OUT, 200, [{"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 0}}], (100, 0)),
+    # What else is in a piece is no word of the model's, nor is what it thought there twice.
+    (_OUT, 200, [{**_piece({"content": "word "}), "system_fingerprint": "fp_0123456789abcdef", "provider": "Somebody"} for _ in range(40)], ("about", 40)),
+    (_OUT, 200, [_piece({"reasoning": "word " * 40, "reasoning_details": [{"type": "reasoning.text", "text": "word " * 40}]})], ("about", 40)),
+    (_OUT, 200, [{"type": "content_block_delta", "delta": {"type": "signature_delta", "signature": "Eq" * 400}}, _WORDS], ("about", 40)),
+    # One that comes whole.
+    (_OUT, 200, {"choices": [{"message": {"role": "assistant", "content": "word " * 40}}], "usage": {"prompt_tokens": 100, "completion_tokens": 7}}, (100, 7)),
+    (_OUT, 200, {"choices": [{"message": {"content": "word " * 40}}], "usage": {"prompt_tokens": 100}}, (100, 40)),
+    (_OUT, 200, {"choices": [{"message": {"content": "word " * 40}}], "system_fingerprint": "fp_0123456789abcdef"}, ("about", 40)),
+    (_OUT, 200, {"type": "message", "content": [{"type": "text", "text": "word " * 40}], "usage": {"input_tokens": 100}}, (100, 40)),
+    (_OUT, 200, {"choices": [{"message": {"content": ""}}], "usage": {"prompt_tokens": 100}}, (100, 0)),
+    (_OUT, 200, {"error": {"message": "overloaded"}}, None), (_OUT, 200, {}, ("about", 0)),
+])
+async def test_what_a_request_is_counted_for_goes_by_how_far_it_came(
+    went: list[Any], status: int | None, answer: list[Any] | dict[str, Any], counted: tuple[Any, int] | None,
+) -> None:
+    reader = _UsageReader(isinstance(answer, list), keep=True)
+    cost = _Cost({"messages": [{"role": "user", "content": "said " * 400}]}, reader, limited=True)
+    for event, request in went:
+        await cost.note(event, {"request": request} if request is not None else {})
+    cost.status = status
+    if status is None or status < 400:
+        reader.feed(json.dumps(answer).encode() if isinstance(answer, dict) else _sse(*answer) if answer else b"")
+    told, in_part = cost.settled()
+    if in_part:
+        told = cost.estimated(told)
+    if counted is None:
+        assert told is None
+        return
+    used = usage_from_metadata(told)
+    assert used.input > 150 if counted[0] == "about" else used.input == counted[0]
+    assert abs(used.output - counted[1]) <= (2 if counted[1] == 40 else 0)
+
+
+_LONG = "".join(f"word {number} \"said\" 你好\n" for number in range(300))
+
+
+def _whole_answer(interface: str, what: str) -> dict[str, Any]:
+    """An answer in either interface with one kind of thing in it that the model wrote, and all else an endpoint may send."""
+    beside = {"id": "x" * 40, "model": "somebody/some-model", "system_fingerprint": "fp_0123456789abcdef", "provider": "Somebody"}
+    if interface == "chat":
+        said = {
+            "text": {"content": _LONG},
+            "thinking": {"reasoning": _LONG, "reasoning_details": [{"type": "reasoning.text", "format": "x" * 20, "text": _LONG}], "content": None},
+            "tool": {"content": None, "tool_calls": [{"index": 0, "id": "call_" + "x" * 24, "type": "function", "function": {"name": "f", "arguments": _LONG}}]},
+        }[what]
+        return {**beside, "object": "chat.completion", "created": 1, "choices": [{"index": 0, "message": {"role": "assistant", **said}, "finish_reason": "stop"}]}
+    block = {
+        "text": {"type": "text", "text": _LONG}, "thinking": {"type": "thinking", "thinking": _LONG, "signature": "Eq" * 2_000},
+        "tool": {"type": "tool_use", "id": "toolu_" + "x" * 24, "name": "f", "input": {"data": _LONG}},
+    }[what]
+    return {**beside, "type": "message", "role": "assistant", "content": [block], "stop_reason": "end_turn", "stop_sequence": None}
+
+
+def _pieces(interface: str, what: str, size: int) -> list[dict[str, Any]]:
+    """The same answer as it streams, with so many characters in each piece."""
+    written = json.dumps({"data": _LONG}, ensure_ascii=False) if (interface, what) == ("messages", "tool") else _LONG
+    cut = [written[at:at + size] for at in range(0, len(written), size)]
+    beside = {"id": "x" * 40, "model": "somebody/some-model", "system_fingerprint": "fp_0123456789abcdef", "provider": "Somebody"}
+    if interface == "chat":
+        shape = {
+            "text": lambda text: {"content": text},
+            "thinking": lambda text: {"content": "", "reasoning": text, "reasoning_details": [{"type": "reasoning.text", "format": "x" * 20, "text": text}]},
+            "tool": lambda text: {"tool_calls": [{"index": 0, "type": "function", "function": {"arguments": text}}]},
+        }[what]
+        return [{**beside, **_piece({"role": "assistant", **shape(text)})} for text in cut]
+    name = {"text": ("text_delta", "text"), "thinking": ("thinking_delta", "thinking"), "tool": ("input_json_delta", "partial_json")}[what]
+    signed = [{"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "Eq" * 2_000}}] if what == "thinking" else []
+    return [{"type": "content_block_delta", "index": 0, "delta": {"type": name[0], name[1]: text}} for text in cut] + signed
+
+
+@pytest.mark.parametrize("comes", ["a sign at a time", "in large pieces", "whole", "whole, and longer than is kept"])
+@pytest.mark.parametrize("what", ["text", "thinking", "tool"])
+@pytest.mark.parametrize("interface", ["chat", "messages"])
+def test_what_came_out_is_estimated_by_what_the_model_wrote(interface: str, what: str, comes: str, monkeypatch) -> None:
+    from utils.tokenize import count_tokens
+
+    streamed = not comes.startswith("whole")
+    if comes == "whole, and longer than is kept":
+        monkeypatch.setattr(forward, "_ERROR_BODY_MAX_BYTES", 100)
+        answer = json.dumps({**_whole_answer(interface, what), "more": "x" * 5_000}).encode()
+        fed = [answer[:-3_000], answer[-3_000:]]
+    elif streamed:
+        # (Of the pieces of a long answer far more comes than is kept of one that is whole.)
+        monkeypatch.setattr(forward, "_ERROR_BODY_MAX_BYTES", 100)
+        fed = [_sse(*_pieces(interface, what, 1 if comes == "a sign at a time" else 400))]
+    else:
+        fed = [json.dumps(_whole_answer(interface, what)).encode()]
+    reader = _UsageReader(streamed, keep=True)
+    for piece in fed:
+        reader.feed(piece)
+    cost = _Cost({"messages": []}, reader, limited=True)
+    cost.status = 200
+    told, in_part = cost.settled()
+    wrote = count_tokens(json.dumps({"data": _LONG}, ensure_ascii=False) if (interface, what) == ("messages", "tool") else _LONG)
+    assert in_part and abs(cost.estimated(told)["output_tokens"] - wrote) <= wrote * 0.01
+
+
+@pytest.mark.parametrize("what", ["text", "tool"])
+@pytest.mark.parametrize("interface", ["chat", "messages"])
+def test_an_answer_that_broke_off_is_read_as_far_as_it_came_wherever_that_is(interface: str, what: str) -> None:
+    answer = _whole_answer(interface, what)
+    said = 'a "b" \\ 你\n\U0001f600 end'
+    raw = json.dumps(answer).replace(json.dumps(_LONG)[1:-1], json.dumps(said)[1:-1])
+    read = 0
+    for cut in range(1, len(raw) + 1):
+        texts: list[str] = []
+        found = _as_far_as_it_came(raw[:cut])
+        # (Nothing is made of ``{"a": tru`` alone, and of the like.)
+        _written_in(_written_parts(found), texts)
+        text = "".join(texts)
+        if what == "text":
+            # What there is of it, and not a sign besides.
+            assert said.startswith(text.rstrip("\ud83d")), (cut, text)
+        read = max(read, len(text))
+        assert len(text) >= read - 12, (cut, text)
+    assert read >= len(said)
+
+
+async def test_a_request_asks_for_no_longer_an_answer_than_the_model_is_set_up_for() -> None:
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, content=_sse(_TEXT))
+
+    async def let(_session_id: str) -> None:
+        return None
+
+    async def ask(interface: str, gate: Any, provider: str | None = None, **given: Any) -> Any:
+        forwarder = ModelForwarder(lambda *_used: None, gate=gate, transport=httpx.MockTransport(handler))
+        forwarder.bind(PROCESS, "slot-3", "commission-1", ModelConfig(
+            model="m", base_url="http://model.test/v1", api_key="k", max_output_tokens=4_096, auto_extra_body=False,
+            provider_type="anthropic" if interface == MESSAGES else None, api_protocol=provider,
+        ))
+        asgi = _Asgi()
+        body = {name: value for name, value in {**_payload(), "max_completion_tokens": None, **given}.items() if value is not None}
+        await forwarder.serve(PROCESS, json.dumps(body).encode(), asgi.receive, asgi.send, interface=interface)
+        await forwarder.aclose()
+        assert asgi.status == 200
+        return sent[-1].get("max_tokens"), sent[-1].get("max_completion_tokens")
+
+    for interface, at in ((CHAT, 1), (MESSAGES, 0)):
+        assert (await ask(interface, let, max_tokens=1_000))[at] == 1_000
+        assert (await ask(interface, let, max_tokens=99_000))[at] == 4_096
+        assert (await ask(interface, let, max_tokens="99000"))[at] == 4_096
+        assert (await ask(interface, let))[at] == 4_096
+    assert (await ask(CHAT, let, max_completion_tokens=99_000, max_tokens=5)) == (None, 5)
+    # At the maker's own service its program knows how long that may be, and means to think for nearly all of it.
+    assert (await ask(MESSAGES, let, "claude", max_tokens=32_000, thinking={"type": "enabled", "budget_tokens": 31_999}))[0] == 32_000
+    # Another that speaks the same is held to it.
+    assert (await ask(MESSAGES, let, "anthropic", max_tokens=32_000))[0] == 4_096
+    # Of dsh it is sent as it came.
+    assert await ask(CHAT, None, max_completion_tokens=99_000) == (None, 99_000) and await ask(CHAT, None) == (None, None)
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_what_the_model_called_a_tool_with_is_counted_whatever_it_is_called(streamed: bool) -> None:
+    given = {"data": "word " * 40, "format": "word " * 40, "id": "word " * 40, "lines": [1, 2, 3]}
+    block = {"type": "tool_use", "id": "toolu_0123456789", "name": "write", "input": given}
+    reader = _UsageReader(streamed, keep=True)
+    reader.feed(
+        _sse({"type": "content_block_start", "index": 0, "content_block": block}) if streamed
+        else json.dumps({"type": "message", "content": [block]}).encode()
+    )
+    cost = _Cost({"messages": []}, reader, limited=True)
+    cost.status = 200
+    assert 120 < cost.estimated(cost.settled()[0])["output_tokens"] < 160
+
+
+async def test_one_that_comes_whole_and_breaks_off_is_counted_for_what_there_is_of_it() -> None:
+    reader = _UsageReader(False, keep=True)
+    cost = _Cost({"messages": [{"role": "user", "content": "said " * 400}]}, reader, limited=True)
+    cost.status = 200
+    reader.feed(json.dumps({"choices": [{"message": {"content": "word " * 400}}]}).encode()[:1_000])
+    told, in_part = cost.settled()
+    # A thousand signs, the first forty of them not the model's: "word " is one token.
+    assert told is None and in_part and 185 < cost.estimated(told)["output_tokens"] < 200
+
+
+def test_a_file_that_goes_along_is_not_counted_as_text() -> None:
+    data = "JVBERi0xLjcK" * 20_000
+
+    def about(part: dict[str, Any]) -> int:
+        return _Cost({"messages": [{"role": "user", "content": [part, {"type": "text", "text": "Read it."}]}]}, _UsageReader(True, keep=True), limited=True).estimated(None)["input_tokens"]
+
+    for part in (
+        {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": data}},
+        {"type": "file", "file": {"filename": "a.pdf", "file_data": f"data:application/pdf;base64,{data}"}},
+        {"type": "tool_result", "tool_use_id": "x", "content": [{"type": "document", "source": {"type": "base64", "data": data}}]},
+    ):
+        assert 10_000 < about(part) < 20_000
+    # What is text is, whatever it is in.
+    text = "word " * 30_000
+    assert about({"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": text}}) > 29_000
+    assert about({"type": "tool_use", "id": "x", "name": "f", "input": {"type": "file", "file": {"file_data": text}}}) > 29_000
+
+
+async def test_of_dsh_nothing_is_counted_but_what_the_endpoint_said() -> None:
+    reader = _UsageReader(True)
+    cost = _Cost({"messages": []}, reader, limited=False)
+    cost.status = 200
+    reader.feed(_sse(_TEXT))
+    assert cost.settled() == (None, False)
+
+
+@pytest.mark.parametrize("ends", ["the endpoint breaks off", "whoever asked cannot be sent to"])
+async def test_a_request_is_counted_whatever_ended_it(ends: str) -> None:
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self) -> Any:
+            yield _sse(_TEXT)
+            if ends == "the endpoint breaks off":
+                raise httpx.ReadError("gone")
+            yield _sse(_TEXT)
+
+    async def let(_session_id: str) -> None:
+        return None
+
+    told: list[dict[str, Any]] = []
+    forwarder = ModelForwarder(
+        lambda _id, used, _took: told.append(used), gate=let, transport=httpx.MockTransport(lambda _request: httpx.Response(200, stream=Body())),
+    )
+    forwarder.bind(PROCESS, "slot-3", "commission-1", ModelConfig(model="m", base_url="http://model.test/v1", api_key="k"))
+    asgi = _Asgi()
+
+    async def send(message: dict[str, Any]) -> None:
+        if ends != "the endpoint breaks off" and message["type"] == "http.response.body":
+            raise OSError("gone")
+        await asgi.send(message)
+
+    with contextlib.suppress(OSError):
+        await forwarder.serve(PROCESS, json.dumps(_payload()).encode(), asgi.receive, send)
+    await forwarder.aclose()
+    (used,) = told
+    assert used["input_tokens"] > 0 and abs(used["output_tokens"] - 40) <= 2
 
 
 async def test_usage_is_found_whatever_way_the_answer_is_cut_into_pieces() -> None:

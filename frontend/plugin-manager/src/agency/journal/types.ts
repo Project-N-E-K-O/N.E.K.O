@@ -400,5 +400,5 @@ export interface KindListing {
   capabilities: KindAbilities
   last_error: string | null
   /** How many sign-ins the user has in it; null for the kinds that go by the host's own models. */
-  accounts?: { count: number } | null
+  accounts?: { count: number; host?: { code: string | null } } | null
 }
