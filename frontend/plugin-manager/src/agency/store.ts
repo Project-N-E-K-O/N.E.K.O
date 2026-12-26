@@ -38,6 +38,8 @@ function keep(key: string, what: unknown) {
 const draftsKept = () => Object.fromEntries(Object.entries(kept(DRAFTS_KEY) ?? {}).filter((each): each is [string, string] => typeof each[1] === 'string'))
 /** A connection that comes back within this long was never missed. */
 const PATIENCE_MS = 2500
+/** How many numbers of its own a request may name. */
+const OWN_MOST = 64
 /** What the built-in runtime can do, until the host says so itself. */
 const HOUSE: KindAbilities = {
   owns_transcript: false, per_session_model: true, native_tools: false, counts_requests: true, redirect: true, ephemeral_ask: true,
@@ -50,14 +52,15 @@ export type Say = 'tell' | 'redirect' | 'aside'
 /**
  * Something the user said that is not among the entries yet. `back`: they took it back while nobody could tell whether the host
  * has it. It is not shown any more; where it turns out that it has, that is stopped (or, said to one at work, it is said, and is no
- * more to be sent). `at`, `after`: when it was said, or taken back, by the clock and by the journal. `commission`: what was made of it.
+ * more to be sent). `after`: the last row of the journal there was as it was said, or taken back; `own`: the numbers of what had been said
+ * from here by then as well, some of which the journal did not have yet. `commission`: what was made of it.
  * `to`: the one it was said to. `request`: the number it goes by.
  * `known`: what the host said of it since, as no reply came: it does not have it, and will not; or that it cannot say.
  * `under`: what stood in the input as it was put back there, under that. `first`: what it has in it that no reply came to, and what
  * stands over that in it: the host is asked about those before it goes, and what it has is not said again. `bounced`: the words
  * are in the input again because nobody could say then, and not for the user wanting them back; true as long as that is said.
  */
-export interface Sent { id: number; request: string; session: string; text: string; how: Say | 'start'; to?: string; state: 'going' | 'there' | 'failed' | 'back'; at: number; after: number; commission?: string; run?: number | null; failure?: unknown; known?: 'not' | 'never'; under?: string; first?: { id: number; under: string }[]; bounced?: boolean }
+export interface Sent { id: number; request: string; session: string; text: string; how: Say | 'start'; to?: string; state: 'going' | 'there' | 'failed' | 'back'; at: number; after: number; own?: string[]; commission?: string; run?: number | null; failure?: unknown; known?: 'not' | 'never'; under?: string; first?: { id: number; under: string }[]; bounced?: boolean }
 /**
  * Something that waits for its turn and is wanted back: from when the user said so until it is known what became of it, and what is
  * shown is of after that. It says only that this was asked for. What became of it the host is asked, each time.
@@ -579,12 +582,15 @@ export const useAgencyStore = defineStore('agency', () => {
     Object.assign(mine, { state: 'there', failure: undefined, under: undefined, bounced: undefined, ...(how === 'start' && { commission: made, run }) })
   }
   /** What the user said to what was made of something, after they took that back, and is not known to have gone nowhere. */
-  const toldSince = (mine: Sent, made: string) => sent.value.filter((each) => each.to === made && each.at >= mine.at && isOpen(each) && each.state !== 'back')
+  const toldSince = (mine: Sent, made: string) => sent.value.filter((each) => each.to === made && !mine.own?.includes(each.request) && isOpen(each) && each.state !== 'back')
   /** Whether that was told more since: then it is to go on. */
   const isToldMore = (mine: Sent, made: string) => toldSince(mine, made).some((each) => each.state !== 'going' && !isUnsettled(each))
-    || (journal.value?.session === mine.session && journal.value.said().some((each) => each.commission === made && !isSame(mine, each.text) && !each.unsaid && each.cursor > mine.after))
+    || (journal.value?.session === mine.session && journal.value.said().some((each) => each.commission === made && !isSame(mine, each.text) && !each.unsaid && each.cursor > mine.after && !(each.request && mine.own?.includes(each.request))))
   /** As of now it is in the input again. */
-  const takenBack = (mine: Sent) => Object.assign(mine, { state: 'back', at: Date.now() / 1000, after: Math.max(mine.after, journal.value?.session === mine.session ? journal.value.last.value : 0) })
+  const takenBack = (mine: Sent) => Object.assign(mine, {
+    state: 'back', after: Math.max(mine.after, journal.value?.session === mine.session ? journal.value.last.value : 0),
+    own: sent.value.filter((each) => each.session === mine.session && !each.first).map((each) => each.request),
+  })
   /** Something that was not sent yet, into the input again. What it has in it that no reply came to stands there as if put back by itself. */
   function putBack(whole: Sent, bounced?: boolean) {
     const under = drafts[whole.session]
@@ -828,14 +834,14 @@ export const useAgencyStore = defineStore('agency', () => {
    * elsewhere since, it is another one. Told more from another window since, of which this page may know nothing, it goes on: it has this.
    */
   async function callOff(mine: Sent, commission: string, run?: number | null) {
-    const { session, at: since } = mine
+    const { session, after: seen, own = [] } = mine
     const held = () => rows.get(session)?.commission
     let of = run ?? null
     try {
       // Else the list says which run of it that is, and may not have it yet.
       if (of === null && held()?.id !== commission) await loadSessions()
       if (of === null && held()?.id === commission) of = held()?.run ?? null
-      await takeBackCommission(commission, { run: of, since })
+      await takeBackCommission(commission, { run: of, seen, own: own.slice(-OWN_MOST) })
       if (!live.value) void catchUp()
     } catch (failure) {
       const code = consoleErrorCode(failure)

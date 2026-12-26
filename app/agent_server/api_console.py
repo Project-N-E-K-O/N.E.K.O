@@ -134,10 +134,6 @@ class _LettingGo(StreamingResponse):
 # How long giving up an installation is waited for: less than the server in front of this one waits for an answer.
 _CANCEL_WAIT_SECONDS = 20.0
 
-# How long what a page asks may be on its way, held up by its connection: a clock that is behind by more than
-# this is another clock (``by_this_clock``).
-_ON_ITS_WAY_SECONDS = 30.0
-
 
 def _refuse(status: int, code: str, **more: Any) -> HTTPException:
     return HTTPException(status, {"code": code, **more})
@@ -2399,7 +2395,8 @@ def build_console_router(
         return body
 
     async def stop_and_say(
-        host: Any, commission_id: str, *, all_told: bool, run: int | None = None, since: float | None = None
+        host: Any, commission_id: str, *, all_told: bool, run: int | None = None,
+        since: tuple[int, frozenset[str]] | None = None,
     ) -> dict[str, Any]:
         """Stop a commission's work; say how it stands, and whether it was stopped and what worked on it told to close.
 
@@ -2416,8 +2413,9 @@ def build_console_router(
         it once more closes what is left. Where ``run`` is given and is not
         its run any more as the stop is written, nothing is stopped:
         ``stopped`` false, ``code`` ``not_taken``. The same with ``since``,
-        when the user took it back, where it was told more after that:
-        ``code`` ``told_since``.
+        what the user knew of it as they took it back (``Ledger.transition``'s
+        ``unless_told_since``), where it was told more than that: ``code``
+        ``told_since``.
         """
         from nekopower.host.task_brain import NotThisRun, ToldMoreSince
 
@@ -2463,7 +2461,7 @@ def build_console_router(
             raise _refuse(400, "bad_number", field="run")
         return await stop_it(commission_id, run)
 
-    async def stop_it(commission_id: str, run: int | None, since: float | None = None) -> dict[str, Any]:
+    async def stop_it(commission_id: str, run: int | None, since: tuple[int, frozenset[str]] | None = None) -> dict[str, Any]:
         """``stop_commission``; ``since``: as for ``stop_and_say``."""
         host = await get_host()
         try:
@@ -2476,17 +2474,6 @@ def build_console_router(
             raise HTTPException(500, {"code": said["code"], "status": said["status"]})
         return {"success": True, **said}
 
-    def by_this_clock(moment: float, now: float | None) -> float:
-        """Return a moment told by a page's clock by this machine's; ``now``: as it was by the page's when it asked.
-
-        How far they are apart is not known from how long the request was on
-        its way. One that is behind by no more than ``_ON_ITS_WAY_SECONDS`` is
-        taken for that: then it is this very clock, as it mostly is, and what
-        was said while the request was held up came after the moment.
-        """
-        apart = 0.0 if now is None else time.time() - now
-        return moment if 0 <= apart <= _ON_ITS_WAY_SECONDS else moment + apart
-
     @router.post("/commissions/{commission_id}/take-back")
     async def take_back(commission_id: str, payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
         """Take back what the user said to a task agent, so that they have it to say again.
@@ -2497,19 +2484,21 @@ def build_console_router(
         same (no moment to take it back, or its runtime said nothing in time).
         Without, all of the commission: it is stopped,
         with ``run`` and refused as by ``/stop``; and of one that never began
-        its journal shows nothing any more. ``since`` is when the user took it
-        back, which the page may come to ask for later: told more after that,
-        from another window, it goes on (409 ``told_since``). In seconds by the
-        page's clock, as is ``now``, when it asks: the page may be open on
-        another machine, whose clock is not this one's (``by_this_clock``).
+        its journal shows nothing any more. The page may come to ask for that
+        later, and with the user having told it more meanwhile, from another
+        window: then it goes on (409 ``told_since``). It says for that what it
+        had as they took it back: ``seen``, the last row of the journal (0 for
+        none), and ``own``, the numbers of what they had said from it by then
+        and it did not have yet. Rows are numbered here: no clock is asked.
         """
         payload = payload or {}
-        run, entry, since, now = (payload.get(name) for name in ("run", "entry", "since", "now"))
+        run, entry, seen, own = (payload.get(name) for name in ("run", "entry", "seen", "own"))
         if run is not None and (isinstance(run, bool) or not isinstance(run, int)):
             raise _refuse(400, "bad_number", field="run")
-        for name, moment in (("since", since), ("now", now)):
-            if moment is not None and (isinstance(moment, bool) or not isinstance(moment, (int, float)) or not math.isfinite(moment)):
-                raise _refuse(400, "bad_number", field=name)
+        if seen is not None and (isinstance(seen, bool) or not isinstance(seen, int) or not 0 <= seen <= _ROW_MAX):
+            raise _refuse(400, "bad_number", field="seen")
+        if own is not None and (not isinstance(own, list) or len(own) > _SELECTED_LIMIT or not all(isinstance(each, str) for each in own)):
+            raise _refuse(400, "bad_text", field="own")
         host = await get_host()
         if entry is not None:
             whose, _, seq = entry.rpartition(":") if isinstance(entry, str) else ("", "", "")
@@ -2518,7 +2507,7 @@ def build_console_router(
             if not await host.take_back(commission_id, int(seq)):
                 raise _refuse(409, "kept" if int(seq) in await host.ledger.unheard(commission_id) else "begun")
             return {"success": True}
-        said = await stop_it(commission_id, run, None if since is None else by_this_clock(since, now))
+        said = await stop_it(commission_id, run, None if seen is None else (seen, frozenset(own or ())))
         if said["stopped"]:
             await host.was_taken_back(commission_id)
         return said

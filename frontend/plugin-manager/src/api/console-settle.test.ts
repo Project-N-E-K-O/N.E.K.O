@@ -32,13 +32,11 @@ describe('what became of a request no reply came to', () => {
 })
 
 describe('what is taken back', () => {
-  beforeEach(() => { vi.useFakeTimers({ now: 5_000_000 }) })
-  afterEach(() => { vi.useRealTimers(); vi.clearAllMocks() })
-
-  it('goes with how late it is here, where it says when that was: the host has a clock of its own', async () => {
+  afterEach(() => { vi.clearAllMocks() })
+  it('goes with the run that is meant, and with what was here as it was taken back, where that is said', async () => {
     asked().mockResolvedValue({ stopped: true })
-    for (const [what, data] of [[{ run: 7, since: 4990 }, { run: 7, since: 4990, now: 5000 }], [{ run: null, since: 4990 }, { run: null, since: 4990, now: 5000 }], [{ run: 7 }, { run: 7 }], [{ run: null }, undefined], [{ entry: 'c:3' }, { entry: 'c:3' }]] as const) {
-      await takeBackCommission('c-1', what)
+    for (const [what, data] of [[{ run: 7, seen: 0, own: [] }, { run: 7, seen: 0, own: [] }], [{ run: null, seen: 9, own: ['n-1'] }, { run: null, seen: 9, own: ['n-1'] }], [{ run: 7 }, { run: 7 }], [{ run: null }, undefined], [{ entry: 'c:3' }, { entry: 'c:3' }]] as const) {
+      await takeBackCommission('c-1', what as Parameters<typeof takeBackCommission>[1])
       expect(asked().mock.lastCall![0]).toMatchObject({ url: '/console/commissions/c-1/take-back' })
       expect(asked().mock.lastCall![0]!.data).toEqual(data)
     }

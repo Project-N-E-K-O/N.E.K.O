@@ -55,7 +55,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -1866,7 +1866,7 @@ class TaskBrain:
 
     async def abort(
         self, commission_id: str, *, reason: str = "stopped", notify: bool = True, all_told: bool = False,
-        run: int | None = None, unless_told_since: float | None = None,
+        run: int | None = None, unless_told_since: tuple[int, Collection[str]] | None = None,
     ) -> Commission | None:
         """Stop a commission. Returns it as it is afterwards, or None if unknown.
 
@@ -1889,9 +1889,9 @@ class TaskBrain:
         ``run``: the run of the commission that is meant (``Ledger.run_of``).
         Where that is not its run as the stop is written, one that ended and
         was taken up again since, nothing is written or ended, and
-        ``NotThisRun`` is raised. ``unless_told_since``: when the user took it
-        back. Told more after that, it is left alone as well, and
-        ``ToldMoreSince`` is raised.
+        ``NotThisRun`` is raised. ``unless_told_since``: what the user knew of
+        it as they took it back (``Ledger.transition``). Told more than that,
+        it is left alone as well, and ``ToldMoreSince`` is raised.
         """
         after, _moved, failed = await self._stop(
             commission_id, reason=reason, notify=notify, run=run, unless_told_since=unless_told_since
@@ -1903,7 +1903,7 @@ class TaskBrain:
         return after
 
     async def _stop(
-        self, commission_id: str, *, reason: str, notify: bool, run: int | None = None, unless_told_since: float | None = None
+        self, commission_id: str, *, reason: str, notify: bool, run: int | None = None, unless_told_since: tuple[int, Collection[str]] | None = None
     ) -> tuple[Commission | None, bool, Exception | None]:
         """``abort``, whether this call is what stopped it (not one that was over already), and what failed after its status was written."""
         caller = asyncio.current_task()
@@ -1916,7 +1916,7 @@ class TaskBrain:
 
     async def _abort(
         self, commission_id: str, *, reason: str, notify: bool, caller: asyncio.Task[Any] | None, run: int | None,
-        unless_told_since: float | None = None,
+        unless_told_since: tuple[int, Collection[str]] | None = None,
     ) -> tuple[Commission | None, bool, Exception | None]:
         commission = await self._ledger.get(commission_id)
         if commission is None:

@@ -21,8 +21,6 @@ host was started anew since, or it is still on its way.
 from __future__ import annotations
 
 import asyncio
-import json
-import time
 from typing import Any
 
 import pytest
@@ -215,20 +213,34 @@ async def test_what_was_taken_and_is_not_heard_any_more_is_not_said_to_be(tab: P
     assert (await tab.settle("tell"))["state"] == state
 
 
+async def _last_row(tab: Page) -> int:
+    return await tab.host.ledger.run(lambda conn: int(conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0]))
+
+
 @pytest.mark.parametrize("how", ["tell", "redirect"])
 async def test_what_is_taken_back_goes_on_where_it_was_told_more_since(tab: Page, how: str) -> None:
-    """From another window, as the page that takes it back did not hear of anything: it asks for that later, by when it was."""
+    """From another window, as the page that takes it back did not hear of anything: it asks for that later, with what it had."""
     await _ready(tab, "tell")
-    before = time.time()
-    await asyncio.sleep(0.02)
+    seen = await _last_row(tab)
     path, body = tab.asks(how)
-    assert (await tab.post(path, **body))[0] == 200
-    status, reply = await tab.post(f"/commissions/{tab.cid}/take-back", since=before)
-    assert (status, reply["detail"]["code"]) == (409, "told_since")
+    assert (await tab.post(path, request=N, **body))[0] == 200
+    # (Nothing was here at all: whatever it was told is more than that.)
+    for more in ({"seen": seen}, {"seen": seen, "own": [N[::-1]]}, {"seen": 0, "own": []}):
+        status, reply = await tab.post(f"/commissions/{tab.cid}/take-back", **more)
+        assert (status, reply["detail"]["code"]) == (409, "told_since")
     assert (await tab.host.ledger.get(tab.cid)).status not in ("cancelled", "failed", "done")
-    # What was said to it before that goes with it.
-    assert (await tab.post(f"/commissions/{tab.cid}/take-back", since=time.time() + 1))[0] == 200
+    # What was seen of that by then goes with it.
+    assert (await tab.post(f"/commissions/{tab.cid}/take-back", seen=await _last_row(tab)))[0] == 200
     await wait_status(tab.host, tab.cid, "cancelled")
+
+
+async def test_what_the_page_itself_had_said_before_goes_with_what_is_taken_back(tab: Page) -> None:
+    """It did not hear of that being on record either: it knows that it had said it."""
+    await _ready(tab, "tell")
+    seen = await _last_row(tab)
+    path, body = tab.asks("tell")
+    assert (await tab.post(path, request=N, **body))[0] == 200
+    assert (await tab.post(f"/commissions/{tab.cid}/take-back", seen=seen, own=[N]))[0] == 200
 
 
 async def test_what_nobody_is_told_after_all_does_not_keep_what_is_taken_back(tab: Page) -> None:
@@ -237,35 +249,15 @@ async def test_what_nobody_is_told_after_all_does_not_keep_what_is_taken_back(ta
     for more in ({}, {"human": False}):
         await ledger.to_tell_add(made.id, "said" if not more else "note", "the boxes", noted=("told", {"text": "the boxes", **more}))
     # Asked in the transaction that stops it: nothing said comes between.
-    assert (await ledger.transition(made.id, "cancelled", unless_told_since=0)).refusal == TOLD_SINCE_REFUSAL
+    assert (await ledger.transition(made.id, "cancelled", unless_told_since=(0, ()))).refusal == TOLD_SINCE_REFUSAL
     await ledger.run(lambda conn: conn.execute("UPDATE to_tell SET state = 'void' WHERE kind = 'said'"))
-    assert (await ledger.transition(made.id, "cancelled", unless_told_since=0)).applied
+    assert (await ledger.transition(made.id, "cancelled", unless_told_since=(0, ()))).applied
 
 
-@pytest.mark.parametrize("apart", [0, 3600, -3600])
-@pytest.mark.parametrize("told, status", [("before", 200), ("after", 409)])
-async def test_when_it_was_taken_back_is_by_the_clock_of_the_page(tab: Page, apart: int, told: str, status: int) -> None:
-    """Open on another machine, whose clock is behind this one's by ``apart``, or ahead."""
+@pytest.mark.parametrize("more", [{"seen": True}, {"seen": 1.5}, {"seen": -1}, {"seen": 2**70}, {"seen": 1, "own": "n"}, {"seen": 1, "own": [1]}, {"seen": 1, "own": ["n"] * 65}])
+async def test_what_the_page_had_is_told_as_it_should_be(tab: Page, more: dict[str, Any]) -> None:
     await _ready(tab, "tell")
-    path, body = tab.asks("tell")
-    assert (await tab.post(path, **body))[0] == 200
-    at = time.time() + (0.5 if told == "before" else -0.5)
-    assert (await tab.post(f"/commissions/{tab.cid}/take-back", since=at - apart, now=time.time() - apart))[0] == status
-
-
-async def test_a_request_to_take_back_that_was_held_up_goes_by_when_it_was(tab: Page) -> None:
-    await _ready(tab, "tell")
-    path, body = tab.asks("tell")
-    assert (await tab.post(path, **body))[0] == 200
-    held_up = time.time() - 9
-    assert (await tab.post(f"/commissions/{tab.cid}/take-back", since=held_up, now=held_up))[0] == 409
-
-
-@pytest.mark.parametrize("since", [True, "yesterday", float("1e999")])
-async def test_when_it_was_taken_back_is_a_number(tab: Page, since: Any) -> None:
-    await _ready(tab, "tell")
-    answer = await tab.client.post(f"/console/commissions/{tab.cid}/take-back", content=json.dumps({"since": since}), headers={**HEADERS, "content-type": "application/json"})
-    assert answer.status_code == 400
+    assert (await tab.post(f"/commissions/{tab.cid}/take-back", **more))[0] == 400
 
 
 async def test_work_handed_over_is_known_however_much_was_since(tab: Page) -> None:

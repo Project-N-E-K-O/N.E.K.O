@@ -58,7 +58,7 @@ import json
 import logging
 import os
 import sqlite3
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal
@@ -837,7 +837,7 @@ class NekoPowerHost:
 
     async def abort(
         self, commission_id: str, *, reason: str = "stopped", all_told: bool = False, run: int | None = None,
-        unless_told_since: float | None = None,
+        unless_told_since: tuple[int, Collection[str]] | None = None,
     ) -> Commission | None:
         self._first_use()
         return await self.brain.abort(commission_id, reason=reason, all_told=all_told, run=run, unless_told_since=unless_told_since)

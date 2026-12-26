@@ -798,12 +798,11 @@ export const stopCommission = (commissionId: string, run?: number | null) =>
   send<{ status: string; stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/stop`, run == null ? undefined : { run })
 /**
  * Have back what was said to it: one sentence (`entry`, of its journal) as long as it waits for its turn; without, all of it, which stops
- * it as above. `since`: when the user took it back, in seconds; told more after that, from anywhere, it goes on (`told_since`). By the
- * clock of this machine, which need not be the host's: it is told how late it is here (`now`).
+ * it as above. `seen`, `own`: the last row of the journal that was here as the user took it back, and the numbers of what they had said
+ * by then and was not in it yet. Told more than that, from another window, it goes on (`told_since`).
  */
-export const takeBackCommission = (commissionId: string, what: { entry: string } | { run?: number | null; since?: number }) =>
-  send<{ stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/take-back`,
-    'entry' in what ? what : what.since != null ? { ...what, now: Date.now() / 1000 } : what.run != null ? what : undefined)
+export const takeBackCommission = (commissionId: string, what: { entry: string } | { run?: number | null; seen?: number; own?: string[] }) =>
+  send<{ stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/take-back`, 'entry' in what || what.run != null || what.seen != null ? what : undefined)
 
 // -- more familiars for a project that is there -------------------------------------
 

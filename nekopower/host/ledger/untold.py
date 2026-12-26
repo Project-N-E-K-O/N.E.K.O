@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import sqlite3
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from nekopower.host import ledger as _ledger_facade  # noqa: F401 - what a test patches is read through it, as in the other modules
@@ -138,19 +138,25 @@ class UntoldMixin:
 
         return await self.run(work)
 
-    def _told_since(self, conn: sqlite3.Connection, commission_id: str, at: float) -> bool:
-        """Return whether a commission was told more by the user after a moment (``at``, by this clock), or given an answer.
+    def _told_since(self, conn: sqlite3.Connection, commission_id: str, seen: int, own: Collection[str]) -> bool:
+        """Return whether a commission was told more by the user, or given an answer, than they knew of as they took it back.
 
-        Not what nobody is to be told after all. Within a transaction: asked as what the user took back is stopped
+        ``seen``: the last row of ``events`` that was on their page then;
+        ``own``: the numbers of what they had said from that page by then
+        and was not on it yet. Not what nobody is to be told after all.
+        Within a transaction: asked as what was taken back is stopped
         (``Ledger.transition``'s ``unless_told_since``).
         """
-        return conn.execute(
-            "SELECT 1 FROM events WHERE commission_id = ? AND type IN ('told', 'redirected', 'answered') AND ts > ? "
+        rows = conn.execute(
+            "SELECT CASE WHEN json_valid(payload) THEN json_extract(payload, '$._request') END AS number FROM events "
+            "WHERE commission_id = ? AND type IN ('told', 'redirected', 'answered') AND rowid > ? "
             "AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.human') END IS NOT 0 "
             "AND COALESCE((SELECT MIN(to_tell.state = 'void') FROM to_tell "
-            "WHERE to_tell.commission_id = events.commission_id AND to_tell.event_seq = events.seq), 0) = 0 LIMIT 1",
-            (commission_id, at),
-        ).fetchone() is not None
+            "WHERE to_tell.commission_id = events.commission_id AND to_tell.event_seq = events.seq), 0) = 0",
+            (commission_id, seen),
+        ).fetchall()
+        known = set(own)
+        return any(row["number"] is None or row["number"] not in known for row in rows)
 
     async def unheard(self, commission_id: str) -> list[int]:
         """Return the rows (``told``) of what the user said to a commission under way that its task agent is still to hear.

@@ -22,7 +22,7 @@ contributes commission lifecycle/transitions, usage accounting/budget refusal,
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import replace
 from typing import Any
 
@@ -675,7 +675,7 @@ class CommissionsMixin:
         reviewed_pr_tree: str | None = None,
         waiting_for_project_pr: bool = False,
         only_run: int | None = None,
-        unless_told_since: float | None = None,
+        unless_told_since: tuple[int, Collection[str]] | None = None,
         made: list[dict[str, Any]] | None = None,
         taken_up_for: int | None = None,
     ) -> Transition:
@@ -690,7 +690,7 @@ class CommissionsMixin:
         if only_run is not None and self._run_of(conn, commission_id) != only_run:
             # Before all else: what is said of its status below would be said of another run.
             return Transition(False, current, current.status, ANOTHER_RUN_REFUSAL)
-        if unless_told_since is not None and self._told_since(conn, commission_id, unless_told_since):
+        if unless_told_since is not None and self._told_since(conn, commission_id, *unless_told_since):
             return Transition(False, current, current.status, TOLD_SINCE_REFUSAL)
         if status == current.status:
             return Transition(False, current, current.status, f"already {status}")
@@ -918,7 +918,7 @@ class CommissionsMixin:
         reviewed_pr_tree: str | None = None,
         keep_reviewed_pr: bool = False,
         only_run: int | None = None,
-        unless_told_since: float | None = None,
+        unless_told_since: tuple[int, Collection[str]] | None = None,
         leveled: LevelTold | None = None,
         archive_full_result: str | None = None,
         archive_artifacts: list[dict[str, Any]] | None = None,
@@ -940,9 +940,10 @@ class CommissionsMixin:
         also refused (``ANOTHER_RUN_REFUSAL``) unless that is the run of the
         commission (``run_of``), checked in the same transaction: one that
         ended and was taken up again a moment before is left alone. With
-        ``unless_told_since`` (a moment, by this clock), it is also refused
-        (``TOLD_SINCE_REFUSAL``) where the user told it more after that. None
-        of these refusals is noted as an event.
+        ``unless_told_since`` (what the user knew of it as they took it back:
+        the last row there was, and the numbers of what they had just said),
+        it is also refused (``TOLD_SINCE_REFUSAL``) where they told it more
+        than that. None of these refusals is noted as an event.
 
         With ``reviewed_pr_tree``, the move settles only a blocked or failed commission
         whose own worktree still awaits the pull request's outcome.
