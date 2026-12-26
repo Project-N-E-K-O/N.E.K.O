@@ -304,8 +304,10 @@ async function show(place: { turn: string; entry: string }) {
   const mine = () => { going = false }
   const el = scroller.value
   el?.addEventListener('wheel', mine, { passive: true, once: true })
-  while (going && bound === place && el && performance.now() < until) {
+  while (el && performance.now() < until) {
     await new Promise((resolve) => requestAnimationFrame(resolve))
+    // The user took the wheel, or asked for another place meanwhile.
+    if (!going || bound !== place) break
     const here = el.querySelector<HTMLElement>(`[data-entry~="${CSS.escape(entry)}"]`)
     if (!here) continue
     if (!found) {
