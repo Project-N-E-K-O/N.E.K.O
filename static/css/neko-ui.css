@@ -3313,11 +3313,30 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
   --nk-font-voice-hand: "Poor Story", "Noto Sans KR", "Malgun Gothic", sans-serif;
   --nk-font-voice-round: "Gowun Dodum", "Noto Sans KR", "Malgun Gothic", sans-serif;
 }
+/* 字母语言里的弯引号（‘ ’ “ ”）单独指定字形。
+   上面这些字体都没装时，字母由 Noto Sans SC、Noto Serif SC 来画，手写体由悠哉字体来画，它们的弯引号都是全角，“maker’s” 会画成 “maker’ s”。
+   Noto SC 里另有一套窄的引号（pwid）：这两个字体名只管这四个字符，取的就是那一套，粗细也跟着字走；没装 Noto SC 的电脑用后面列的西文字体。
+   不要改成在元素上写 font-variant-east-asian：font 简写会把它重置掉，悠哉字体没有 pwid，中文的「，（」也会跟着变窄。 */
+@font-face {
+  font-family: "Neko Latin Quotes";
+  src: local("Noto Sans SC"), local("NotoSansSC-Regular"), local("Source Han Sans SC"), local("SourceHanSansSC-Regular"), local("Segoe UI"), local("Helvetica Neue"), local("Arial"), local("Roboto"), local("Liberation Sans"), local("DejaVu Sans");
+  font-weight: 100 900;
+  font-feature-settings: "pwid";
+  unicode-range: U+2018-2019, U+201C-201D;
+}
+@font-face {
+  font-family: "Neko Latin Quotes Serif";
+  src: local("Noto Serif SC"), local("NotoSerifSC-Regular"), local("Source Han Serif SC"), local("SourceHanSerifSC-Regular"), local("Georgia"), local("Times New Roman"), local("Liberation Serif"), local("DejaVu Serif");
+  font-weight: 100 900;
+  font-feature-settings: "pwid";
+  unicode-range: U+2018-2019, U+201C-201D;
+}
 :lang(en), :lang(ru), :lang(es), :lang(pt) {
   --nk-ls: .22;
   --nk-fw-title: 300;
   --nk-fw-title-strong: 400;
-  --nk-font: "Source Sans 3", "Noto Sans SC", "Source Han Sans SC", "Segoe UI", "Helvetica Neue", sans-serif;
-  --nk-font-display: "Source Serif 4", "Noto Serif SC", "Source Han Serif SC", "Georgia", serif;
-  --nk-font-voice-round: "Nunito", "Source Sans 3", "Noto Sans SC", "Segoe UI", sans-serif;   /* 手写体不用换，悠哉字体自带拉丁和西里尔字母 */
+  --nk-font: "Source Sans 3", "Neko Latin Quotes", "Noto Sans SC", "Source Han Sans SC", "Segoe UI", "Helvetica Neue", sans-serif;
+  --nk-font-display: "Source Serif 4", "Neko Latin Quotes Serif", "Noto Serif SC", "Source Han Serif SC", "Georgia", serif;
+  --nk-font-voice-hand: "Neko Latin Quotes", "Neko Voice Hand", "Neko Chat Hand", "Yozai", "悠哉字体", "Noto Sans SC", "Source Han Sans SC", "Segoe UI", sans-serif;   /* 悠哉字体自带拉丁和西里尔字母，只有弯引号要换 */
+  --nk-font-voice-round: "Nunito", "Source Sans 3", "Neko Latin Quotes", "Noto Sans SC", "Segoe UI", sans-serif;
 }

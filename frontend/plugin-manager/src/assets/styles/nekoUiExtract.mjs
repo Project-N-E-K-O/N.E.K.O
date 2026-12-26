@@ -182,6 +182,8 @@ export const REQUIRED_CONTRACT_TOKENS = [
   '.nk-floatbar',
   ':root .nk-quietlink {',
   ':lang(en), :lang(ru), :lang(es), :lang(pt)',
+  'font-family: "Neko Latin Quotes";',
+  'font-family: "Neko Latin Quotes Serif";',
 ]
 
 // The slice only uses DOM APIs and its own functions (nekoUiExtract.test.ts checks that no name

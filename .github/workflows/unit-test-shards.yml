@@ -377,6 +377,7 @@ jobs:
           tests/frontend/test_cat_playground_yarn_movement.py
           tests/frontend/test_cat_playground_yarn_action.py
           tests/frontend/test_neko_ui_float_scrollbar.py
+          tests/frontend/test_latin_quotes_width.py
           --browser chromium -q -o cache_dir=${{ runner.temp }}/cat-basic-pytest-cache
 
   agent-task-hud-motion-browser:
