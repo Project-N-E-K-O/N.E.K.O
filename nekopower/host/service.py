@@ -3542,7 +3542,8 @@ class NekoPowerHost:
         """Merge what a git worktree holds into its project's directory (or deliver via ``landing``), as the user asks; see ``TreeWork.land_tree``."""
         self._first_use()
         if instead_of_pr:
-            return await self.task_agents.land_tree(tree_id, instead_of_pr=True)
+            # (Where a target is named as well, that is what holds: ``land_tree`` goes by it.)
+            return await self.task_agents.land_tree(tree_id, landing=landing, instead_of_pr=True)
         if landing is None:
             return await self.task_agents.land_tree(tree_id)
         return await self.task_agents.land_tree(tree_id, landing=landing)

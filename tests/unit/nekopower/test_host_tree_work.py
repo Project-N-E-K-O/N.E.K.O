@@ -2135,6 +2135,29 @@ async def test_what_is_to_go_by_a_pull_request_all_the_same_is_not_merged_instea
     assert trees.merged == []
 
 
+async def test_a_target_that_is_named_holds_also_where_a_merge_instead_is_asked_for(hosts, tmp_path, monkeypatch):
+    from nekopower.host.worktrees import PullRequest
+
+    host, trees, _workdir, _one, two, _members = await _two_members(
+        hosts, tmp_path, [_write("links.txt", "repaired"), [say("done"), finish()]],
+    )
+    await host.set_landing_settings(mode="ask")
+    host.release.set()
+    await wait_status(host, two.commission_id, "blocked")
+    (tree,) = await host.ledger.trees()
+    agents, given = host.task_agents, []
+    await wait_until(lambda: tree.id not in agents._tree_of.values() and tree.id not in agents._trees_in_hand, what="its landing being through")
+    await host.ledger.update_tree(tree.id, pr_repository="github.com/example/project", pr_remote="origin", pr_base_branch="main", pr_asked=1)
+
+    async def merged(_worktree: Any, landing: Any = None) -> Any:
+        given.append(type(landing))
+        return MergeResult("failed", detail="refused")
+
+    monkeypatch.setattr(trees, "merge_back", merged)
+    await host.land_worktree(tree.id, landing=PullRequest(title="Links"), instead_of_pr=True)
+    assert given == [PullRequest]
+
+
 @pytest.mark.parametrize(("noted", "answers"), [
     # A pull request clashed, and what clashed is still to be merged for it.
     ("has_pending_delivery", True),

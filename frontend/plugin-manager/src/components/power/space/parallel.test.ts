@@ -685,6 +685,31 @@ describe('more familiars for a project', () => {
   })
 })
 
+describe('what is merged instead of the pull request it was meant for, from the card of its familiar', () => {
+  it('stays there with its question while the board has it at work, and says what came of it', async () => {
+    const waits = tree({ state: 'held', reason: 'pr_approval', conflicts: [], pr_asked: true, pr_target: { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' } })
+    const member = card({ id: 's2', name: 'App/worker', state: 'held', tree: waits })
+    api.listWorktrees.mockResolvedValue({ worktrees: [] })
+    api.getProjectBoard.mockResolvedValue(board([card(), member]))
+    let done!: (landing: unknown) => void
+    api.landWorktree.mockReturnValue(new Promise(resolve => { done = resolve }))
+    await mount(FamiliarsPane, { project: 'App', selectedId: 's2' })
+    await click(byTest('tree-land-instead'))
+    await click(byTest('tree-land-instead-confirm'))
+    // The host is at it: the board has nothing for the user to decide on any more.
+    api.getProjectBoard.mockResolvedValue(board([card(), { ...member, state: 'landing', tree: null }]))
+    const read = api.getProjectBoard.mock.calls.length
+    await vi.waitFor(() => expect(api.getProjectBoard.mock.calls.length).toBeGreaterThan(read), { timeout: 4000 })
+    await flush()
+    expect(document.querySelector('[data-detail="s2"] [data-testid="tree-actions"]')).toBeTruthy()
+    done({ status: 'landed', files: [{ path: 'a.py' }], more: 0, conflicts: [], resolving: false, detail: '' })
+    await flush()
+    await flush()
+    expect(document.querySelector('[data-detail="s2"] [data-testid="tree-actions"]')).toBeNull()
+    expect(byTest('tree-said')?.textContent).toBe(words.trees.landed.replace('{count}', '1'))
+  })
+})
+
 describe('the landing settings', () => {
   it('are shown and each is saved as it is changed', async () => {
     api.getLanding.mockResolvedValue({ mode: 'auto', inspect: false })
