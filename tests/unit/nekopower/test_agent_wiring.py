@@ -3248,11 +3248,18 @@ async def test_servers_started_one_by_one_without_a_common_token_can_still_be_sw
     import httpx2 as httpx
 
     import config
+    from app.agent_server import api_routes
     from app.agent_server.api_console import TOKEN_HEADER
     from app.agent_server.api_shared import app
 
     monkeypatch.setattr(config, "AUTOSTART_CSRF_TOKEN", "made up here", raising=False)
     monkeypatch.setattr(config, "AUTOSTART_CSRF_TOKEN_IS_SHARED", False)
+
+    async def nothing(*_args: object, **_more: object) -> None:
+        """No plugins to stop here, and nobody to tell."""
+
+    monkeypatch.setattr(api_routes, "_ensure_plugin_lifecycle_stopped", nothing)
+    monkeypatch.setattr(api_routes, "_emit_agent_status_update", nothing)
     of_main = {TOKEN_HEADER: "made up by the main server"}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         for path, body in (("/agent/command", {"command": "refresh_state"}), ("/agent/flags", {})):
@@ -3262,16 +3269,20 @@ async def test_servers_started_one_by_one_without_a_common_token_can_still_be_sw
         refused = await client.post("/console/permissions", json={"category": "browser", "mode": "deny"}, headers=of_main)
         assert refused.status_code == 403
         # A web page that asks this process directly is not the main server.
-        before = wiring.shared.Modules.analyzer_enabled
-        other = "disable_analyzer" if before else "enable_analyzer"
         for mark in ({"Origin": "https://example.com"}, {"Referer": "https://example.com/"}, {"Sec-Fetch-Site": "cross-site"}):
             for path, body in (
-                ("/agent/command", {"command": "set_agent_enabled", "enabled": not before}),
+                ("/agent/command", {"command": "set_agent_enabled", "enabled": False}),
                 ("/agent/flags", {"computer_use_enabled": True}),
-                ("/admin/control", {"action": other}),
+                ("/admin/control", {"action": "disable_analyzer"}),
             ):
                 assert (await client.post(path, json=body, headers={**of_main, **mark})).status_code == 403
-        assert wiring.shared.Modules.analyzer_enabled is before
+        assert wiring.shared.Modules.analyzer_enabled is True
+        # What the main server hands on from the pages takes effect.
+        switched = await client.post(
+            "/agent/command", headers=of_main,
+            json={"command": "set_agent_enabled", "enabled": False, "_persist_intent": False},
+        )
+        assert switched.status_code == 200 and wiring.shared.Modules.analyzer_enabled is False
 
 
 async def test_the_console_reads_the_switches_without_using_up_the_notification_for_the_main_page(wiring, monkeypatch):
