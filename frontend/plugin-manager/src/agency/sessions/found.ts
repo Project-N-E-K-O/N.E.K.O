@@ -26,17 +26,14 @@ export function useFound(typed: () => string) {
   }
   const both = (now: FoundPlace[], had: FoundPlace[]) =>
     [...now, ...had.filter((each) => !now.some((other) => other.entry === each.entry))].sort((a, b) => b.at - a.at || b.cursor - a.cursor)
-  /** What is new takes the place of what was there of the same session, but for the places the user had shown; the others stay behind it. */
-  const joined = (now: FoundSession[], had: FoundSession[]) => {
-    const before = new Map(had.map((each) => [each.session, each]))
-    const here = new Set(now.map((each) => each.session))
-    return [
-      ...now.map((each) => {
-        const places = before.get(each.session)?.places ?? []
-        return places.length > each.places.length ? { ...each, places: both(each.places, places) } : each
-      }),
-      ...had.filter((each) => !here.has(each.session)),
-    ]
+  /** What is new takes the place of what was there of the same session; the others stay behind it. */
+  const joined = (now: FoundSession[], had: FoundSession[]) => [...now, ...had.filter((each) => !now.some((other) => other.session === each.session))]
+  const there = (session: string) => found.value.find((each) => each.session === session)
+  /** With the places of it that come after those that are there. Where none come there are no more, whatever was said before. */
+  async function wider(each: FoundSession): Promise<FoundSession> {
+    const { found: [only] } = await findSaid(words.value, { session: each.session, offset: each.places.length })
+    const places = both(each.places, only?.places ?? [])
+    return { ...each, places, total: only && places.length > each.places.length ? only.total : places.length }
   }
 
   async function ask(mine: number) {
@@ -49,15 +46,23 @@ export function useFound(typed: () => string) {
         now = joined(now, answer.found)
         whole &&= answer.whole
       }
+      // For the same reason as many places of each session as the user had shown, and not those that were there: something may stand between them.
+      const shown = (each: FoundSession) => (state.value === 'asking' ? 0 : there(each.session)?.places.length ?? 0)
+      const lacks = (each: FoundSession) => each.places.length < Math.min(shown(each), each.total)
+      for (let one = now.find(lacks); one && mine === turn; one = now.find(lacks)) {
+        const wide = await wider(one)
+        now = now.map((each) => (each.session === wide.session ? wide : each))
+      }
       if (mine !== turn) return
-      const kept = state.value === 'asking' ? [] : found.value
-      found.value = joined(now, upto ? kept : kept.filter((each) => now.some((other) => other.session === each.session)))
+      found.value = upto ? joined(now, found.value) : now
       next.value = answer.next
       failure.value = null
       state.value = whole ? 'done' : 'reading'
       if (!whole) later(() => void ask(mine), AGAIN_MS)
     } catch (reason) {
       if (mine !== turn) return
+      // What is there still was found for the words before, where nothing came for these.
+      if (state.value === 'asking') found.value = []
       failure.value = reason
       state.value = 'done'
     }
@@ -105,19 +110,17 @@ export function useFound(typed: () => string) {
   async function further(session: string) {
     if (state.value === 'asking') return
     const mine = turn
-    const offset = found.value.find((each) => each.session === session)?.places.length ?? 0
     try {
-      const { found: [only] } = await findSaid(words.value, { session, offset })
-      if (mine !== turn) return
-      failure.value = null
-      found.value = found.value.map((each) => {
-        if (each.session !== session) return each
-        const places = both(each.places, only?.places ?? [])
-        // Where none came after the last that is there, there are no more, whatever was said before. (Asked for twice at once, those of
-        // the second are there already: that says nothing of what comes after them.)
-        const end = places.length === each.places.length && offset === places.length
-        return { ...each, places, total: end ? places.length : only?.total ?? each.total }
-      })
+      for (let had = there(session); had; ) {
+        const wide = await wider(had)
+        if (mine !== turn) return
+        failure.value = null
+        const now = there(session)
+        if (now === had) found.value = found.value.map((each) => (each === now ? wide : each))
+        // Asked for twice at once, they are there already. Told anew meanwhile, what came may not follow on what is there now.
+        if (!now || now === had || now.places.length > had.places.length) return
+        had = now
+      }
     } catch (reason) {
       if (mine === turn) failure.value = reason
     }

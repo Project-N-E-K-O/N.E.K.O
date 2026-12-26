@@ -279,6 +279,15 @@ def migrated_runtime_entry_names(root: Path) -> tuple[str, ...]:
 # Top-level runtime entries the app recreates by itself. They are not
 # migrated (logs follow the new root from the first start), and cleaning a
 # non-anchor retained root removes them so the old root can go entirely.
+# What was said to the task agents, word for word, kept to look for words in
+# (``nekopower.host.journal.search``): made anew from the ledger, which moves.
+# Whoever has their data moved does not expect it to stay behind, so a cleanup
+# removes these from the anchor root as well.
+REGENERABLE_USER_TEXT_ENTRY_NAMES = (
+    "nekopower/journal_search.db",
+    "nekopower/journal_search.db-journal",
+)
+
 REGENERABLE_RUNTIME_ENTRY_NAMES = (
     "logs",
     "plugin-runtime",
@@ -293,10 +302,7 @@ REGENERABLE_RUNTIME_ENTRY_NAMES = (
     ".mig-staging",
     # SQLite WAL shared-memory index for self_settings_ledger.db; recreated on open.
     "self_settings_ledger.db-shm",
-    # What was said to the task agents, kept to look for words in
-    # (``nekopower.host.journal.search``): made anew from the ledger, which moves.
-    "nekopower/journal_search.db",
-    "nekopower/journal_search.db-journal",
+    *REGENERABLE_USER_TEXT_ENTRY_NAMES,
 )
 
 _WINDOWS_IO_REPARSE_TAG_NAME_SURROGATE = 0x20000000

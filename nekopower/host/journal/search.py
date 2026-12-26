@@ -93,7 +93,8 @@ _SCHEMA = (
 # Rows of which only that they are there counts (a reply ends with one): what is in them is not read.
 _ONLY_THERE: tuple[str, ...] = ("tool_start", "tool_update", "tool_end", "thinking_end", "usage", "context", "work", "plan")
 
-_ALONE = "\u3005-\u3007\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0003ffff"
+# (Without what the full-text index takes for a mark: the kana's dots and hyphen, and what stands for a voiced sound alone.)
+_ALONE = "\u3005-\u3007\u3040-\u3098\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0003ffff"
 _CHARACTER = re.compile(f"[{_ALONE}]")
 _WORD = re.compile(f"[{_ALONE}]|[^\\W_{_ALONE}]+")
 
@@ -202,29 +203,39 @@ class _Text:
 class _Plan:
     """What the ledger has that the file does not."""
 
-    # Its last row, and its first, by which it is known for the same ledger.
+    # Its last row; and the first and the last of the host's own, by which it is known for the same ledger.
     top: int
-    first: str
+    ends: str
     # The commissions something was written of since: the last row of each, and how many there are; the latest first.
     changed: tuple[tuple[str, int, int], ...]
     # The sessions of other programs that are in the file, and were removed from the ledger since.
     gone: tuple[str, ...]
 
 
-def _plan(conn: sqlite3.Connection, upto: int, first: str, theirs: Sequence[str]) -> _Plan | None:
+def _plan(conn: sqlite3.Connection, upto: int, ends: str, theirs: Sequence[str]) -> _Plan | None:
     """What was written after the row ``upto``; None where this is not the ledger that was read up to there.
 
     ``theirs``: the sessions of other programs that are in the file. They
     alone are ever removed from the ledger (``outside_records``).
     """
-    row = conn.execute(
-        "SELECT rowid, commission_id, seq, ts FROM events WHERE commission_id NOT LIKE ? ORDER BY rowid LIMIT 1",
-        (f"{OUTSIDE_PREFIX}%",),
-    ).fetchone()
-    now = json.dumps(list(row)) if row is not None else ""
+    def end(which: str) -> list[Any] | None:
+        row = conn.execute(
+            f"SELECT rowid, commission_id, seq, ts FROM events WHERE commission_id NOT LIKE ? ORDER BY rowid {which} LIMIT 1",
+            (f"{OUTSIDE_PREFIX}%",),
+        ).fetchone()
+        return list(row) if row is not None else None
+
+    def still_there(row: list[Any]) -> bool:
+        found = conn.execute("SELECT rowid, commission_id, seq, ts FROM events WHERE rowid = ?", (row[0],)).fetchone()
+        return found is not None and list(found) == row
+
+    begins = end("ASC")
     top = int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])
-    if upto and (first != now or top < upto):
-        return None
+    if upto:
+        first, last = json.loads(ends)
+        # (An earlier copy of it that was gone on with begins as it did, and has something else where that ended.)
+        if first != begins or top < upto or (last is not None and not still_there(last)):
+            return None
     changed = conn.execute(
         "SELECT e.commission_id, MAX(e.rowid), COUNT(*) FROM events e LEFT JOIN commissions c ON c.id = e.commission_id "
         "WHERE e.rowid > ? AND (COALESCE(c.session_id, '') != '' OR e.commission_id LIKE ?) "
@@ -234,7 +245,7 @@ def _plan(conn: sqlite3.Connection, upto: int, first: str, theirs: Sequence[str]
     gone = tuple(
         each for each in theirs if conn.execute("SELECT 1 FROM events WHERE commission_id = ? LIMIT 1", (each,)).fetchone() is None
     )
-    return _Plan(top, now, tuple((str(row[0]), int(row[1]), int(row[2])) for row in changed), gone)
+    return _Plan(top, json.dumps([begins, end("DESC")]), tuple((str(row[0]), int(row[1]), int(row[2])) for row in changed), gone)
 
 
 def texts_of(made: Normalized) -> list[_Text]:
@@ -409,7 +420,7 @@ class _File:
     def upto(self) -> tuple[int, str]:
         """The row of the ledger everything was read to, and which ledger that is."""
         held = dict(self.conn().execute("SELECT key, value FROM meta").fetchall())
-        return int(held.get("upto") or 0), held.get("first") or ""
+        return int(held.get("upto") or 0), held.get("ends") or "[null, null]"
 
     def not_taken(self, changed: Sequence[tuple[str, int, int]]) -> list[tuple[str, int, int]]:
         """Of these, the ones not read as far yet by a filling that did not come to its end."""
@@ -420,7 +431,7 @@ class _File:
         def work(conn: sqlite3.Connection) -> None:
             conn.executemany(
                 "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                (("upto", str(plan.top)), ("first", plan.first)),
+                (("upto", str(plan.top)), ("ends", plan.ends)),
             )
             conn.execute("DELETE FROM taken WHERE upto <= ?", (plan.top,))
 
@@ -429,11 +440,15 @@ class _File:
     # -- what is in it --
 
     @staticmethod
-    def _out(conn: sqlite3.Connection, rows: Iterable[tuple[int, str]]) -> None:
+    def _out(conn: sqlite3.Connection, rows: Iterable[tuple[int, str]], until: float) -> bool:
+        """Take these texts out; False where some may be left, as it is ``until`` by then."""
         for number, text in rows:
             # (The words keep no text: they are taken out by what was put in.)
             conn.execute("INSERT INTO words (words, rowid, text) VALUES ('delete', ?, ?)", (number, _spaced(text)))
             conn.execute("DELETE FROM said WHERE id = ?", (number,))
+            if time.monotonic() > until:
+                return False
+        return True
 
     def take(self, read: Sequence[tuple[str, int, list[_Text]]]) -> bool:
         """Have in it what was said in each of these commissions, in place of what it had of them.
@@ -451,7 +466,8 @@ class _File:
                     )
                 }
                 now = dict.fromkeys(texts)
-                self._out(conn, [row for text, row in had.items() if text not in now])
+                if not self._out(conn, [row for text, row in had.items() if text not in now], until):
+                    return False
                 for text in now:
                     if text in had:
                         continue
@@ -470,13 +486,19 @@ class _File:
 
         return self._written(work)
 
-    def forget(self, commissions: Iterable[str]) -> None:
-        def work(conn: sqlite3.Connection) -> None:
-            for commission in commissions:
-                self._out(conn, conn.execute("SELECT id, text FROM said WHERE commission = ?", (commission,)).fetchall())
-                conn.execute("DELETE FROM taken WHERE commission = ?", (commission,))
+    def forget(self, commissions: Iterable[str]) -> bool:
+        """Have nothing in it of these commissions. False where that is not done after ``_SLICE_SECONDS``, as with ``take``."""
+        until = time.monotonic() + _SLICE_SECONDS
 
-        self._written(work)
+        def work(conn: sqlite3.Connection) -> bool:
+            for commission in commissions:
+                rows = conn.execute("SELECT id, text FROM said WHERE commission = ?", (commission,)).fetchall()
+                if not self._out(conn, rows, until):
+                    return False
+                conn.execute("DELETE FROM taken WHERE commission = ?", (commission,))
+            return True
+
+        return self._written(work)
 
     def theirs(self) -> list[str]:
         """The sessions of other programs something is in it of."""
@@ -547,18 +569,23 @@ class JournalSearch:
                 raise
             raise SearchUnavailable(type(failure).__name__) from failure
 
+    async def _through(self, work: Callable[[_File], bool]) -> None:
+        """Have ``work`` done a stretch at a time, until it says it is through: whoever looks for something gets in between."""
+        while not await self._on(work):
+            pass
+
     # -- filling it --
 
     async def _fill(self) -> None:
-        (upto, first), theirs = await self._on(lambda file: (file.upto(), file.theirs()))
-        plan = await self._ledger.read(lambda conn: _plan(conn, upto, first, theirs))
+        (upto, ends), theirs = await self._on(lambda file: (file.upto(), file.theirs()))
+        plan = await self._ledger.read(lambda conn: _plan(conn, upto, ends, theirs))
         if plan is None:
             # Another ledger than the one it was made of.
             await self._on(_File.remove)
             plan = await self._ledger.read(lambda conn: _plan(conn, 0, "", ()))
         if plan.gone:
             async with self._reading:
-                await self._on(lambda file: file.forget(plan.gone))
+                await self._through(lambda file: file.forget(plan.gone))
         left = await self._on(lambda file: file.not_taken(plan.changed))
         while left:
             some, rows = [], 0
@@ -568,8 +595,7 @@ class JournalSearch:
                 rows += many
             async with self._reading:
                 read = await self._ledger.read(lambda conn, ids=some: _read(conn, ids))
-                while not await self._on(lambda file, found=read: file.take(found)):
-                    pass
+                await self._through(lambda file, found=read: file.take(found))
         await self._on(lambda file: file.all_taken(plan))
 
     async def _filled(self) -> None:
@@ -662,7 +688,7 @@ class JournalSearch:
     async def forget_theirs(self, outside_id: str) -> None:
         """Forget what was said in a session of another program, once it is removed from the ledger. Where there is no file, none is made."""
         async with self._reading:
-            await self._on(lambda file: file.forget([f"{OUTSIDE_PREFIX}{outside_id}"]) if file.there else None)
+            await self._through(lambda file: file.forget([f"{OUTSIDE_PREFIX}{outside_id}"]) if file.there else True)
 
     async def close(self) -> None:
         """End what is under way and close the file."""

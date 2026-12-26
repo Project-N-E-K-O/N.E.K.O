@@ -4826,6 +4826,10 @@ def test_storage_location_cleanup_retained_anchor_root_removes_runtime_entries_o
     # A run started without the launcher may still write logs here.
     (source_root / "logs").mkdir(parents=True, exist_ok=True)
     (source_root / "logs" / "current.log").write_text("live", encoding="utf-8")
+    # What was said to the task agents is no log: a copy of it is not left behind.
+    (source_root / "nekopower").mkdir(parents=True, exist_ok=True)
+    for name in ("journal_search.db", "journal_search.db-journal"):
+        (source_root / "nekopower" / name).write_bytes(b"word for word")
 
     create_pending_storage_migration(
         config_manager,
@@ -4859,6 +4863,7 @@ def test_storage_location_cleanup_retained_anchor_root_removes_runtime_entries_o
     assert source_root.exists()
     assert not (source_root / "config").exists()
     assert not (source_root / "memory").exists()
+    assert not (source_root / "nekopower").exists()
     assert (source_root / "state" / "storage_migration.json").exists()
     assert (source_root / "cloudsave" / "manifest.json").read_text(encoding="utf-8") == "{}"
     assert (source_root / "logs" / "current.log").read_text(encoding="utf-8") == "live"

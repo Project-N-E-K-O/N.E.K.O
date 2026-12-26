@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import threading
 from typing import Any
 
@@ -101,7 +102,7 @@ async def test_words_are_found_as_a_person_looks_for_them(host):
     await talked(host, moving, "\u5f15\u8d8a\u3057\u306e\u30ea\u30b9\u30c8", text("\uc774\uc0ac \ubaa9\ub85d\uc744 \uc815\ub9ac\ud588\uc5b4\uc694"))
     for words, found in (
         ("\u6e05\u5355", "\u6e05\u5355"), ("\u8868", "\u8868"), ("\u30ea\u30b9", "\u30ea\u30b9"), ("\ubaa9\ub85d", "\ubaa9\ub85d"),
-        ("CAFE", "Caf\u00e9"), ("conf", "conf"), ("config.js", "config.js"), ("list config", "listconfig"), ("wrote", "Wrote"),
+        ("wrote \u30fb list", "Wrotelist"), ("CAFE", "Caf\u00e9"), ("conf", "conf"), ("config.js", "config.js"), ("list config", "listconfig"), ("wrote", "Wrote"),
     ):
         assert await where(host, words) == [("Moving", found)], words
     # Not in the midst of a word; not in two texts; not a thing that is no word.
@@ -181,6 +182,34 @@ async def test_a_file_that_cannot_be_used_is_made_anew(host, harm):
     assert await where(host, "kitchen") == [("Moving", "kitchen")]
 
 
+async def test_an_earlier_copy_of_the_ledger_that_was_gone_on_with_is_known_for_another(host):
+    moving = await opened(host, "Moving")
+    await talked(host, moving, "count the apples")
+    other = await talked(host, moving, "the rest", text("There are pears."))
+    assert await where(host, "pears") == [("Moving", "pears")]
+
+    def otherwise(conn: Any) -> None:
+        # The same rows by number, and more of them by now: other things were written there since the copy was made.
+        conn.execute("UPDATE events SET ts = ts + 1, payload = REPLACE(payload, 'pears', 'plums') WHERE commission_id = ?", (other,))
+
+    await host.ledger.run(otherwise)
+    await talked(host, moving, "and on")
+    assert await where(host, "plums") == [("Moving", "plums")]
+    assert (await host.search_journals("pears"))["found"] == []
+
+
+def test_what_counts_as_a_character_that_is_a_word_is_what_the_index_takes_for_one():
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE VIRTUAL TABLE words USING fts5(text, tokenize='unicode61 remove_diacritics 2')")
+    conn.execute("CREATE VIRTUAL TABLE seen USING fts5vocab(words, 'instance')")
+    kana = range(0x3000, 0x3100)
+    conn.executemany("INSERT INTO words (rowid, text) VALUES (?, ?)", ((code, chr(code)) for code in kana))
+    taken = {row[0] for row in conn.execute("SELECT doc FROM seen")}
+    conn.close()
+    alone = {code for code in kana if search._CHARACTER.match(chr(code))}
+    assert alone <= taken and 0x30FB not in alone and 0x30FC in alone
+
+
 async def test_what_another_ledger_said_is_not_told_as_this_ones(host):
     moving = await opened(host, "Moving")
     cid = await talked(host, moving, "the kitchen first")
@@ -229,6 +258,16 @@ async def test_much_that_was_said_is_put_in_a_little_at_a_time_and_others_get_in
     monkeypatch.setattr(search._File, "take", noted)
     (found,) = (await host.search_journals("box"))["found"]
     assert found["total"] == 6 and len(all_in) > 6 and all_in[-1] is True and not any(all_in[:-1])
+    # What is not there any more goes out so as well, and so does all of a commission.
+    index, (of,) = host.journal_search, {place["commission"] for place in found["places"]}
+
+    async def left() -> int:
+        return await index._on(lambda file: len(file.matching(Sought.of("box"))))
+
+    assert await index._on(lambda file: real(file, [(of, 1, [])])) is False and await left() == 5
+    assert await index._on(lambda file: file.forget([of])) is False and await left() == 4
+    await index._through(lambda file: file.forget([of]))
+    assert await left() == 0
 
 
 async def test_what_the_file_has_under_a_number_since_is_not_told_as_what_was_found(host, monkeypatch):

@@ -103,6 +103,30 @@ describe('what was said', () => {
     await said.further('a')
     expect(shown()).toEqual([[5, 4, 3, 2, 1], 5])
   })
+  it('has none left out that was found since between the places that were shown', async () => {
+    let there = [10, 9, 8, 4]
+    let whole = false
+    asked.mockImplementation(async (_words, { session, offset = 0 } = {}) => {
+      const places = there.map((at) => place(`a:${at}`, at))
+      return answer([{ ...one('a', there.length), places: session ? places.slice(offset, offset + 100) : places.slice(0, 3) }].filter((each) => each.places.length), { whole })
+    })
+    await type('清单')
+    await said.further('a')
+    expect(said.found.value[0]!.places.map((each) => each.at)).toEqual([10, 9, 8, 4])
+    there = [10, 9, 8, 7, 6, 5, 4]
+    whole = true
+    await vi.advanceTimersByTimeAsync(1500)
+    expect([said.found.value[0]!.places.map((each) => each.at), said.state.value]).toEqual([[10, 9, 8, 7, 6, 5, 4], 'done'])
+    // What came for the places as they were before does not go behind those that are there now.
+    let late!: (value: FoundList) => void
+    said.found.value = [{ ...one('a', 7), places: [place('a:10', 10)] }]
+    asked.mockReturnValueOnce(new Promise((give) => { late = give }))
+    const more = said.further('a')
+    said.found.value = [{ ...one('a', 7), places: [place('a:10', 10)] }]
+    late(answer([{ ...one('a', 4), places: [place('a:4', 4)] }]))
+    await more
+    expect(said.found.value[0]!.places.map((each) => each.at)).toEqual([10, 9, 8, 7, 6, 5, 4])
+  })
   it('is not read on in with other words than it was found with', async () => {
     asked.mockResolvedValueOnce(answer([one('a')], { next: 1 }))
     await type('first')
@@ -131,6 +155,15 @@ describe('what was said', () => {
     asked.mockRejectedValueOnce(new Error('no room'))
     await type('清单')
     expect([(said.failure.value as Error).message, said.state.value]).toEqual(['no room', 'done'])
+    // What was found for other words is not told as found for these; what was found for these is kept.
+    asked.mockResolvedValueOnce(answer([one('a', 2)], { whole: false }))
+    await type('first')
+    asked.mockRejectedValueOnce(new Error('no room'))
+    await vi.advanceTimersByTimeAsync(1500)
+    expect([names(said.found.value), said.state.value]).toEqual([['a'], 'done'])
+    asked.mockRejectedValueOnce(new Error('no room'))
+    await type('second')
+    expect([said.found.value, said.state.value, (said.failure.value as Error).message]).toEqual([[], 'done', 'no room'])
     asked.mockResolvedValueOnce(answer([]))
     await type('清单二')
     expect(said.failure.value).toBeNull()

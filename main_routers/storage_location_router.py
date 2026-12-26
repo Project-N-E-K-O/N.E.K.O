@@ -36,7 +36,7 @@ import inspect
 import stat
 import tempfile
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import nullcontext, suppress
 from datetime import datetime, timezone
 from functools import partial
@@ -70,6 +70,7 @@ from utils.storage_location_bootstrap import (
 from utils.storage_migration import (
     MIGRATED_RUNTIME_ENTRY_NAMES,
     REGENERABLE_RUNTIME_ENTRY_NAMES,
+    REGENERABLE_USER_TEXT_ENTRY_NAMES,
     STORAGE_MIGRATION_STATUS_COMPLETED,
     STORAGE_MIGRATION_STATUS_FAILED,
     V1_MIGRATED_RUNTIME_ENTRY_NAMES,
@@ -1826,33 +1827,45 @@ def _cleanup_retained_runtime_root(
             )
         )
 
+    def _remove_regenerable(entry_names: Iterable[str]) -> None:
+        for entry_name in entry_names:
+            if not entry_parents_are_real_directories(retained_path, entry_name):
+                # Not there, or somewhere else entirely, through a linked parent.
+                continue
+            try:
+                remove_runtime_entry(retained_path / entry_name)
+            except (StorageMigrationError, OSError) as exc:
+                logger.warning("Retained root cleanup kept %s: %s", entry_name, exc)
+
+    def _remove_empty_parents(entry_names: Iterable[str]) -> None:
+        for entry_name in entry_names:
+            for parent in reversed(_nested_entry_parents(retained_path, entry_name)):
+                with suppress(OSError):
+                    parent.rmdir()
+
     remaining_entries = _collect_remaining()
     retained_root_kept = paths_equal(retained_path, anchor_root)
+    if retained_root_kept and not remaining_entries:
+        # It stays, and with it what the app makes anew there. What the user
+        # said must not: they had their data moved, and saw it cleaned up.
+        _remove_regenerable(REGENERABLE_USER_TEXT_ENTRY_NAMES)
+        _remove_empty_parents(REGENERABLE_USER_TEXT_ENTRY_NAMES)
     if not retained_root_kept:
         # Directories the app recreates (old logs, plugin install records)
         # would otherwise keep the old root alive. They go only when nothing
         # migrated is left: while the user still has entries to sort out
         # here, the old logs may help. The anchor root holds the storage
         # policy and cloud saves and is never removed, so there is nothing
-        # to gain from emptying its regenerable directories.
+        # to gain from emptying its regenerable directories (but for what the
+        # user said, above).
         if not remaining_entries:
             if before_root_removal is not None:
                 before_root_removal()
-            for entry_name in REGENERABLE_RUNTIME_ENTRY_NAMES:
-                if not entry_parents_are_real_directories(retained_path, entry_name):
-                    # Not there, or somewhere else entirely, through a linked parent.
-                    continue
-                try:
-                    remove_runtime_entry(retained_path / entry_name)
-                except (StorageMigrationError, OSError) as exc:
-                    logger.warning("Retained root cleanup kept %s: %s", entry_name, exc)
+            _remove_regenerable(REGENERABLE_RUNTIME_ENTRY_NAMES)
             # Parents of nested entries, now empty, would keep it too -- a v1
             # catch-up's (state/game_scores) as well; only empty ones go. After
             # the regenerable ones, one of which may be all that is left in one.
-            for entry_name in MIGRATED_RUNTIME_ENTRY_NAMES:
-                for parent in reversed(_nested_entry_parents(retained_path, entry_name)):
-                    with suppress(OSError):
-                        parent.rmdir()
+            _remove_empty_parents(MIGRATED_RUNTIME_ENTRY_NAMES)
         if remaining_entries:
             # Not even tried: had the last of them gone just now (a sync
             # client), the root would be removed while this result still says
