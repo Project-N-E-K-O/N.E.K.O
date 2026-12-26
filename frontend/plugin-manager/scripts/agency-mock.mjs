@@ -124,7 +124,9 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
   function change(id, changes) {
     const row = rowOf(id)
     if (!row) return
+    const was = row.commission
     Object.assign(row, changes, { last_active_at: nowSeconds(), cursor: Math.max(row.cursor, revOf(id)), rev: ++state.cursor })
+    if (row.commission && (row.commission.id !== was?.id || row.commission.status !== was.status)) row.commission = { ...row.commission, status_rev: row.rev }
     push('sessions', { sessions: [row] })
   }
   function put(session, entry) {

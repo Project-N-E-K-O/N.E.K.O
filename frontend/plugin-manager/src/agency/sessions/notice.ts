@@ -12,24 +12,21 @@ export type How = 'done' | 'failed' | 'stuck'
 const OVER: Record<string, How> = { done: 'done', failed: 'failed', blocked: 'stuck' }
 
 /**
- * What came to an end since it was last looked at. `ended`: of each commission, the latest of its runs that is known to have come to
- * one (-1: none yet); it is brought up to date. A run comes to one end, and what goes on after that is another, with a higher number:
- * so each is told of once, whether or not it was seen at work in between, and in whichever order the rows come.
- * `since`: the number the list was at as the looking began. The runs are of the same series: one that nothing was known of and that
- * began after that came and went while nobody could look. (No clock is asked: the host's may be another than this one's.)
+ * What came to an end, each told of once, whenever and in whichever order the rows come. Each end has its number (`status_rev`), of the
+ * same series as those of the list, and what is gone on with after it comes to a later one. `ended`: the last that is known of each
+ * commission; it is brought up to date. `since`: the number the list was at as it was first read: what was over by then is no news.
  */
 export function overSince(ended: Map<string, number>, rows: Iterable<SessionRow>, since: number): { row: SessionRow; how: How }[] {
   const found: { row: SessionRow; how: How }[] = []
   for (const row of rows) {
     const held = row.commission
-    if (!held?.by_user) continue
-    const how = OVER[held.status]
-    const run = held.run ?? 0
-    const known = ended.get(held.id) ?? since
+    const how = held ? OVER[held.status] : undefined
     // What the user stopped themselves is at its end as well, and no news.
-    if (how || held.status === 'cancelled') ended.set(held.id, Math.max(known, run))
-    else if (!ended.has(held.id)) ended.set(held.id, -1)
-    if (how && run > known) found.push({ row, how })
+    if (!held?.by_user || !(how || held.status === 'cancelled')) continue
+    const at = held.status_rev ?? 0
+    if (at <= (ended.get(held.id) ?? since)) continue
+    ended.set(held.id, at)
+    if (how) found.push({ row, how })
   }
   return found
 }
@@ -58,7 +55,7 @@ export function useNoticeChoice() {
   }
 }
 
-/** `asOf`: the number the list is at, once it was read. What is told before that is no news. */
+/** `asOf`: the number the list is at, once it was read. */
 export function useNotice(rows: () => Iterable<SessionRow>, asOf: () => number | null, { t }: Pick<Words, 't'>, open: (session: string) => void): void {
   const choice = useNoticeChoice()
   const ended = new Map<string, number>()
@@ -87,10 +84,8 @@ export function useNotice(rows: () => Iterable<SessionRow>, asOf: () => number |
     return at === null ? null : { at, all: [...rows()] }
   }, (seen) => {
     if (!seen) return
-    const begun = since !== null
     since = seen.at
     const over = overSince(ended, seen.all, since)
-    // What was over when the window came up is no news.
-    if (begun && choice.on.value && !document.hasFocus()) for (const each of over) tell(each.row, each.how)
+    if (choice.on.value && !document.hasFocus()) for (const each of over) tell(each.row, each.how)
   }, { immediate: true })
 }

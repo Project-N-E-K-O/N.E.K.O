@@ -26,6 +26,8 @@ export interface SessionCommission {
   status: string
   /** Which run of it this is: another once it was taken up again after it had ended. A stop that says it stops that one and no other. */
   run?: number | null
+  /** The ledger's row with which its status came to be what it is: of the same series as `rev`, and as the `cursor` of a list. */
+  status_rev?: number
   started_at: number | null
   /** It names a kind of familiar that cannot be started: the kind, and why. Null otherwise. Of an account (`account_…`), whether the house can take it over is said by `builtin`. */
   stuck_on_runtime?: ({ wanted: string; code?: string | null; reason: string; builtin?: boolean } & AccountStop) | null

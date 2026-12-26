@@ -323,11 +323,12 @@ async def test_much_that_was_said_is_put_in_a_little_at_a_time_and_others_get_in
     assert await left() == 0
 
 
-async def test_what_the_file_has_under_a_number_since_is_not_told_as_what_was_found(host, monkeypatch):
-    ids = [await opened(host, name) for name in ("Attic", "Barn")]
-    for session in ids:
-        await talked(host, session, "sweep it")
-    assert len(await where(host, "sweep")) == 2
+@pytest.mark.parametrize("names", [("Attic", "Barn"), ("Attic",)])
+async def test_what_the_file_has_under_a_number_since_is_not_told_as_what_was_found(host, monkeypatch, names):
+    # (Of another commission, or something else that was said in the same.)
+    for session in [await opened(host, name) for name in names]:
+        await talked(host, session, "sweep it", *([text("I sweep")] if len(names) == 1 else []))
+    assert sum(each["total"] for each in (await host.search_journals("sweep"))["found"]) == 2
     real = search._File.places
 
     def another(file: Any, numbers: Any, sought: Any) -> Any:

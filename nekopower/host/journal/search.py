@@ -709,11 +709,11 @@ class JournalSearch:
             page = {of: all_of_it[offset : offset + PLACES_OF_ONE] for of, all_of_it in by_session.items()}
             upto, among = offset + sum(map(len, page.values())), sum(map(len, by_session.values()))
         numbers = [number for some in page.values() for number in some]
-        of_number = {number: commission for number, commission, _cursor in matching}
+        of_number = {number: (commission, cursor) for number, commission, cursor in matching}
         # (Made anew in between, the file may have given a number to something else that was said.)
         places = {
             number: place for number, place in (await self._on(lambda file: file.places(numbers, sought))).items()
-            if place["commission"] == of_number[number]
+            if (place["commission"], place["cursor"]) == of_number[number]
         }
         found = [
             {"session": of, "total": len(by_session[of]), "places": [places[number] for number in some if number in places]}

@@ -544,16 +544,18 @@ class CommissionsMixin:
             )
         )
 
-    async def get_with_run(self, commission_id: str) -> tuple[Commission | None, int | None]:
-        """Return a commission, and which run of it that is (``run_of``), read as one.
+    async def get_as_of(self, commission_id: str) -> tuple[Commission | None, int | None, int]:
+        """Return a commission, which run of it that is (``run_of``), and the row of ``events`` with which its status came to be what it is.
 
-        Read one after the other, that a run is over might be told of the
-        next, which began in between.
+        That row is 0 while it is as it was filed. Read as one: read one after
+        the other, how one run came to its end might be told of the next,
+        which began in between.
         """
 
-        def work(conn: sqlite3.Connection) -> tuple[Commission | None, int | None]:
+        def work(conn: sqlite3.Connection) -> tuple[Commission | None, int | None, int]:
             row = conn.execute("SELECT * FROM commissions WHERE id = ?", (commission_id,)).fetchone()
-            return _commission(row), self._run_of(conn, commission_id)
+            last = conn.execute("SELECT MAX(rowid) FROM events WHERE commission_id = ? AND type = 'status'", (commission_id,)).fetchone()
+            return _commission(row), self._run_of(conn, commission_id), int(last[0] or 0)
 
         return await self.run(work)
 

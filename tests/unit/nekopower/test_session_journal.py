@@ -243,7 +243,7 @@ async def test_a_session_the_user_wants_at_the_top_says_so_wherever_it_is_listed
     assert (await listed())[made.id]["pinned_at"] is None
 
 
-async def test_how_a_commission_stands_and_which_run_of_it_that_is_are_told_of_one_moment(hosts, tmp_path, monkeypatch):
+async def test_how_a_commission_stands_since_when_and_which_run_of_it_that_is_are_told_of_one_moment(hosts, tmp_path, monkeypatch):
     host = _builtin(hosts, tmp_path, ScriptedLLM([]))
     ledger = host.ledger
     sid = (await ledger.create_session(name="Moving", lanlan_name="Lan", kind="single")).id
@@ -251,13 +251,14 @@ async def test_how_a_commission_stands_and_which_run_of_it_that_is_are_told_of_o
         lanlan_name="Lan", title="t", dispatch_text="x", user_text="x", source="console", route="task_agent", session_id=sid,
     )
     # Each it was in by turns, as the ledger has it.
-    been: set[tuple[str, int | None]] = set()
+    been: set[tuple[Any, ...]] = set()
 
     async def comes_to(status: str) -> None:
         assert (await ledger.transition(commission.id, status)).applied
-        been.add((status, await ledger.run_of(commission.id)))
+        (last,) = await ledger.run(lambda conn: conn.execute("SELECT MAX(rowid) FROM events WHERE commission_id = ? AND type = 'status'", (commission.id,)).fetchone())
+        been.add((status, await ledger.run_of(commission.id), last))
 
-    async def told(after: int) -> tuple[str, int | None]:
+    async def told(after: int) -> tuple[Any, ...]:
         """As the list tells it, where it is gone on with just before the list reads in the ledger for that time; ``""`` if it reads no more."""
         reads, run = 0, ledger.run
 
@@ -272,7 +273,7 @@ async def test_how_a_commission_stands_and_which_run_of_it_that_is_are_told_of_o
         monkeypatch.setattr(ledger, "run", reading)
         (row,) = (await host.sessions_listing())["sessions"]
         monkeypatch.setattr(ledger, "run", run)
-        return (row["commission"]["status"], row["commission"]["run"]) if reads >= after else ("", None)
+        return tuple(row["commission"][key] for key in ("status", "run", "status_rev")) if reads >= after else ("",)
 
     await comes_to("working")
     seen, after = set(), 0

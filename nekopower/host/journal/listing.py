@@ -105,9 +105,8 @@ async def _commission_of(host: Any, session_id: str, card_commission: dict[str, 
         if last is None:
             return None
         commission_id = last.id
-    # Which run of it this is: a stop that names it stops this one and no later (``Ledger.run_of``), and that it is over is told of
-    # it once. So both are of one moment, whatever it was at as the card was made.
-    commission, run = await host.ledger.get_with_run(commission_id)
+    # (All of one moment, whatever it was at as the card was made.)
+    commission, run, status_rev = await host.ledger.get_as_of(commission_id)
     if commission is None:
         return None
     return {
@@ -116,6 +115,9 @@ async def _commission_of(host: Any, session_id: str, card_commission: dict[str, 
         "stuck_on_runtime": await host.task_agents.stuck_on_runtime(commission) if commission.status == "blocked" else None,
         # The user handed it over in the agency: that it is over is told there, and by nobody else.
         "by_user": commission.source == "console",
+        # Since which row of the ledger it stands so: that it is over is told once of each, and of none from before the page came up.
+        "status_rev": status_rev,
+        # Which run of it this is: a stop that names it stops this one and no later (``Ledger.run_of``).
         "run": run,
     }
 
