@@ -11,9 +11,9 @@ const PICTURES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 /** The host gives out these four as they are, and a PDF; of any other file it says what is in it. */
 export const isPicture = ({ mime }: Pick<Artifact, 'mime'>) => PICTURES.has(mime.split(';', 1)[0]!.trim().toLowerCase())
 
-const endOf = (name: string) => /\.([A-Za-z0-9]{1,5})$/.exec(name)?.[1] ?? ''
-/** What kind of file it is goes by its name: `PDF · 1.2 MB`. */
-export const sizeOf = ({ name, bytes }: Pick<Artifact, 'name' | 'bytes'>): string => [endOf(name).toUpperCase(), formatBytes(bytes)].filter(Boolean).join(' · ')
+const endOf = (name: string) => /\.([A-Za-z0-9]+)$/.exec(name)?.[1] ?? ''
+/** What kind of file it is goes by its name: `PDF · 1.2 MB`. A long ending is no word for one. */
+export const sizeOf = ({ name, bytes }: Pick<Artifact, 'name' | 'bytes'>): string => [endOf(name).length > 5 ? '' : endOf(name).toUpperCase(), formatBytes(bytes)].filter(Boolean).join(' · ')
 
 /** The picture of a kind of file, and which of the five colors for telling things apart it has. */
 export interface FileLook { icon: NekoIconDef; color: number }
@@ -23,4 +23,4 @@ const LOOKS: readonly [string, FileLook][] = [
   ['md markdown txt log', { icon: iconFileText, color: 4 }],
 ]
 const byEnd = new Map(LOOKS.flatMap(([ends, look]) => ends.split(' ').map((end) => [end, look] as const)))
-export const lookOf = (name: string): FileLook => byEnd.get(endOf(name).toLowerCase()) ?? { icon: languageOf(name) ? iconFileCode : iconFile, color: 4 }
+export const lookOf = (name: string): FileLook => byEnd.get(endOf(name).toLowerCase()) ?? { icon: languageOf(endOf(name) || name) ? iconFileCode : iconFile, color: 4 }

@@ -136,6 +136,8 @@ const error = ref('')
 const discarding = ref(false)
 /** Asked whether to merge what its familiar wanted a pull request of. */
 const instead = ref(false)
+/** One of the two ways to land it that have a dialog is open or under way: whoever lists this keeps it until that is over. */
+const inDialog = computed(() => delivering.value || instead.value || busy.value === 'deliver')
 const delivering = ref(false)
 const deliverMode = ref<'branch' | 'pr' | 'update_pr'>('branch')
 const deliverTitle = computed(() => ({
@@ -184,7 +186,7 @@ const treeToneClass = computed(() => [
 ])
 
 watch(() => props.tree.id, (nextId, prevId) => {
-  if (prevId && prevId !== nextId && (delivering.value || busy.value === 'deliver')) {
+  if (prevId && prevId !== nextId && inDialog.value) {
     emit('delivering', prevId, false)
   }
   note.value = ''
@@ -194,7 +196,7 @@ watch(() => props.tree.id, (nextId, prevId) => {
   instead.value = false
   delivering.value = false
 })
-watch(() => delivering.value || busy.value === 'deliver', active => {
+watch(inDialog, active => {
   emit('delivering', props.tree.id, active)
 })
 

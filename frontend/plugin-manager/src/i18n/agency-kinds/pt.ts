@@ -93,7 +93,7 @@ const messages: KindsMessages = {
     comes: 'Vem com o NekoPower', version: 'Versão {version}', using: '{count} familiar usando | {count} familiares usando', fetched: 'É baixado quando for preciso', how: 'Instale pelas instruções oficiais e ele aparece aqui', away: '{count} que ainda não veio | {count} que ainda não vieram',
     limits: {
       none: 'Sem limite', hoursNone: 'Sem limite de tempo', messagesNone: 'sem limite de mensagens',
-      title: 'Quando parar e perguntar', hours: '{count} hora | {count} horas', messages: '{count} mensagem | {count} mensagens', from: 'Só para programas externos. O que está em curso não muda; as tarefas novas, e as paradas que são retomadas, usam os limites novos',
+      title: 'Quando parar e perguntar', hours: '{count} hora | {count} horas', messages: '{count} mensagem | {count} mensagens', from: 'Só para programas externos. O que está em curso não muda; as tarefas novas, e as paradas que são retomadas, usam os limites novos. O que você já permitiu a mais continua valendo',
       hoursName: 'Tempo máximo por tarefa', hoursHint: 'Depois ele para e pergunta se continua', hoursUnit: 'horas',
       messagesName: 'Máximo de mensagens por tarefa', messagesHint: 'Eles não dizem quanto gastam, então contamos por você', messagesUnit: 'mensagens',
     },

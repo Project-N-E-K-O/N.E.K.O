@@ -658,6 +658,19 @@ it('an answer nobody heard is told as well, and what was said before it began ha
   expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到放回输入框')
   get(host, 'turn-unsaid-back')!.click()
   expect(again.mock.calls).toEqual([[['编号也写上', '周五']]])
+  // Done all the same there is no card: what was said has the way back beside it, and the answer one of its own.
+  journal.put(at('t1', 1, { type: 'turn', ended_at: 9, end: 'done', rev: 9 }))
+  await set({ row: { ...row, commission: { ...row.commission!, id: 'c', status: 'done' } } })
+  expect(get(host, 'turn-trouble')).toBeNull()
+  expect(get(host, 'turn-unsaid')!.textContent).toBe('还有 1 句它没听到放回输入框')
+  get(host, 'turn-unsaid-back')!.click()
+  expect(again).toHaveBeenLastCalledWith(['周五'])
+  // Words that merely stand within others were not put back yet.
+  const store = useAgencyStore()
+  store.drafts[row.id] = '别忘了周五'
+  store.sayAgain(row.id, ['周五'])
+  store.sayAgain(row.id, ['周五'])
+  expect(store.drafts[row.id]).toBe('别忘了周五\n周五')
   journal.close()
 })
 it('what somebody else gave it waits as well, and is not the user\'s to take back', () => {

@@ -1,5 +1,5 @@
 <template>
-  <div v-if="view.files.length || view.artifacts.length || trouble" class="tail">
+  <div v-if="view.files.length || view.artifacts.length || trouble || unsaid.length" class="tail">
     <ul v-if="files.length" class="tail__files" data-testid="turn-files">
       <li v-for="file in files" :key="file.path">
         <NekoIcon :icon="iconFile" class="tail__icon" /><span class="tail__path">{{ file.path }}</span>
@@ -12,6 +12,10 @@
       <li v-if="view.files.length > SHOWN && !all"><button type="button" class="textlink" @click="all = true">{{ n('tail.moreFiles', view.files.length - SHOWN) }}</button></li>
     </ul>
     <MadeList v-if="view.artifacts.length" look="talk" :commission="view.commission ?? ''" :made="view.artifacts" data-testid="turn-made" @open="(at, file) => look?.({ commission: view.commission ?? '', made: view.artifacts, at, file })" />
+    <!-- An answer that was never heard, of what got done all the same: there is no card to say so in. -->
+    <p v-if="!trouble && unsaid.length" class="tail__unsaid" data-testid="turn-unsaid">
+      <SaidText :text="words.said('trouble.unsaid.plain', {}, unsaid.length)" /><button v-if="!row.archived" type="button" class="trouble__back" :disabled="store.isDrafted(row.id, unsaid)" data-testid="turn-unsaid-back" @click="emit('again-said', unsaid)">{{ t('composer.takeBack') }}</button>
+    </p>
     <!-- What went wrong, why, and what can be done about it. -->
     <div v-if="trouble" class="trouble" :data-trouble="trouble.kind" data-testid="turn-trouble">
       <strong><span v-if="trouble.kind !== 'stopped'" class="nk-fam__mark nk-fam__mark--bad trouble__mark" aria-hidden="true"><NekoIcon :icon="iconExclaim" class="nk-icon--bold" /></span>{{ trouble.what }}</strong>
@@ -123,12 +127,15 @@ const trouble = computed((): Trouble | null => {
 })
 /** The ways on that stand below. */
 const ways = computed(() => (props.latest && !props.row.archived ? trouble.value?.acts ?? [] : []))
-/** What the user said, or answered, and it does not have. The last it was told before it began is left out only where a way on below says it once more. */
+/**
+ * What the user said, or answered, and it does not have. The last it was told before it began is left out only where a way on below says it once
+ * more; and where there is no card, what was said has the way back beside itself.
+ */
 const unsaid = computed(() => {
   const { briefs, pieces } = props.view
   const again = ways.value.some((each) => each.id === 'another' || (each.id === 'act' && trouble.value!.kind !== 'stuck'))
-  const later = pieces.flatMap((piece): (BriefEntry | AskEntry)[] => (piece.kind === 'brief' ? [piece.entry] : piece.kind === 'process' ? piece.steps.filter((step) => step.type === 'ask') : []))
-  return [...(again ? briefs.slice(0, -1) : briefs), ...later].filter((entry) => entry.unsaid).map((entry) => (entry.type === 'ask' ? entry.answer ?? '' : entry.text)).filter(Boolean)
+  const later = pieces.flatMap((piece): (BriefEntry | AskEntry)[] => (piece.kind === 'brief' ? (trouble.value ? [piece.entry] : []) : piece.kind === 'process' ? piece.steps.filter((step) => step.type === 'ask') : []))
+  return [...(!trouble.value ? [] : again ? briefs.slice(0, -1) : briefs), ...later].filter((entry) => entry.unsaid).map((entry) => (entry.type === 'ask' ? entry.answer ?? '' : entry.text)).filter(Boolean)
 })
 /** Whether the way on that stands below takes it along: what is given to one of the house goes on as the same thing, the other ways begin another one. */
 const unsaidWay = computed(() => {
@@ -202,6 +209,7 @@ async function act(what: Trouble['acts'][number]['id']) {
 .trouble > strong { display: flex; align-items: center; gap: 9px; color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
 .trouble p { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
 .trouble > .trouble__unsaid { margin-top: 4px; color: var(--nk-ink); }
+.tail__unsaid { margin: 0; color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .trouble__back { margin-inline-start: 14px; padding: 0; border: 0; background: none; cursor: pointer; color: var(--nk-primary-ink); font: inherit; letter-spacing: inherit; }
 .trouble__back:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
 .trouble__back:disabled { cursor: default; opacity: .5; }

@@ -468,7 +468,8 @@ export const useAgencyStore = defineStore('agency', () => {
   const draft = (session: string, text: string) => { drafts[session] = [drafts[session], text].filter(Boolean).join('\n') }
   /** What nobody heard, back into the input as well. It stays where it was said: nothing of it is taken back. */
   const sayAgain = (session: string, texts: readonly string[]) => { for (const text of texts) if (!isDrafted(session, [text])) draft(session, text) }
-  const isDrafted = (session: string, texts: readonly string[]) => texts.every((text) => (drafts[session] ?? '').includes(text))
+  /** Each on lines of its own, as it is put there: words that merely stand within others are other words. */
+  const isDrafted = (session: string, texts: readonly string[]) => texts.every((text) => `\n${drafts[session] ?? ''}\n`.includes(`\n${text}\n`))
   /**
    * The same of what waits for its turn. All that was said to the commission where it is what that was given: it is stopped then,
    * and nobody hears the rest either. Fails where that is not so, or nobody can say yet: then it stays where it is, and where nobody

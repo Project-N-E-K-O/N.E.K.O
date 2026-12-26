@@ -2135,6 +2135,39 @@ async def test_what_is_to_go_by_a_pull_request_all_the_same_is_not_merged_instea
     assert trees.merged == []
 
 
+@pytest.mark.parametrize(("noted", "answers"), [
+    # A pull request clashed, and what clashed is still to be merged for it.
+    ("has_pending_delivery", True),
+    # It was opened, and the host went away before it had that on record.
+    ("delivered_pr_url", "https://github.com/example/project/pull/7"),
+    ("delivered_pr_url", OSError("the notes cannot be read")),
+])
+async def test_what_a_pull_request_was_begun_of_is_not_merged_instead_and_may_go_by_it_yet(hosts, tmp_path, monkeypatch, noted, answers):
+    target = "github.com/example/project"
+    host, trees, _workdir, _one, two, _members = await _two_members(
+        hosts, tmp_path, [_write("links.txt", "repaired"), [say("done"), finish()]],
+    )
+    agents, ledger = host.task_agents, host.ledger
+    await host.set_landing_settings(mode="ask")
+    host.release.set()
+    await wait_status(host, two.commission_id, "blocked")
+    (tree,) = await ledger.trees()
+    await wait_until(lambda: tree.id not in agents._tree_of.values() and tree.id not in agents._trees_in_hand, what="its landing being through")
+    await ledger.update_tree(tree.id, pr_repository=target, pr_remote="origin", pr_base_branch="main", pr_asked=1, conflicts=("links.txt",))
+
+    async def told(_worktree: Any) -> Any:
+        if isinstance(answers, Exception):
+            raise answers
+        return answers
+
+    monkeypatch.setattr(trees, noted, told, raising=False)
+    before = await ledger.get_tree(tree.id)
+    with pytest.raises(ValueError, match="pr_begun"):
+        await agents.land_tree(tree.id, instead_of_pr=True)
+    after = await ledger.get_tree(tree.id)
+    assert trees.merged == [] and (after.state, after.pr_repository, after.pr_asked) == (before.state, target, 1)
+
+
 async def test_that_a_pull_request_waits_for_the_user_is_told_whatever_was_wished_of_an_earlier_report(hosts, tmp_path):
     """What was done so far might be told quietly; that is how the commission ends, and not that it is the user's turn."""
     host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))

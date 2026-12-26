@@ -2436,6 +2436,21 @@ class TreeWork:
             logger.warning("whether worktree %s has a pending delivery could not be told; it is kept", row.id, exc_info=True)
             return True
 
+    async def _pr_begun(self, row: Tree, handle: Any) -> bool:
+        """Return whether a pull request of a worktree was begun or opened, by what is noted beside it: its row may not say so yet (fail-closed)."""
+        if await self._has_pending_delivery(row, handle):
+            return True
+        opened = getattr(self.worktrees, "delivered_pr_url", None)
+        if opened is None:
+            return False
+        try:
+            return bool(await opened(handle))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fail-closed: what may be under review is not merged beside that
+            logger.warning("whether worktree %s has a pull request could not be told; it is not merged", row.id, exc_info=True)
+            return True
+
     async def _pending_delivery_detail(self, row: Tree, handle: Any) -> str | None:
         """Return a human-readable reason why ``handle`` has a pending explicit delivery, or None."""
         if not await self._has_pending_delivery(row, handle):
@@ -3145,7 +3160,7 @@ class TreeWork:
         ``instead_of_pr``: the user has it merged into its project's
         directory although its task agent asked for a pull request. Not one
         its project or the user themself has go by one, nor one there is a
-        pull request of already.
+        pull request of already or was one begun of (``ValueError("pr_begun")``).
 
         Merged by the host; no model is asked. Returns ``{"status",
         "files", "more", "conflicts", "resolving", "detail"}``:
@@ -3171,6 +3186,8 @@ class TreeWork:
         async with self._tree_in_hand(tree_id, TREE_STATES_LEFT) as row:
             from nekopower.host.worktrees import PullRequest, UpdatePullRequest
 
+            # (Merged as the user says, and not by the pull request its task agent asked for.)
+            instead = bool(instead_of_pr and landing is None and row.by_pr and row.pr_asked and not row.pr_url)
             update_pr = bool(row.pr_repository and row.pr_url and row.state != "kept")
             if isinstance(landing, UpdatePullRequest) and not update_pr:
                 raise ValueError("pr_repair_unavailable")
@@ -3181,7 +3198,7 @@ class TreeWork:
                     landing, url=row.pr_url, branch=f"nekopower/{row.id}", remote=row.pr_remote,
                     base_branch=row.pr_base_branch, repository=row.pr_repository,
                 )
-            elif row.by_pr and not (instead_of_pr and landing is None and row.pr_asked and not row.pr_url):
+            elif row.by_pr and not instead:
                 if not isinstance(landing, PullRequest):
                     raise ValueError("pr_confirmation_required")
                 landing = dataclasses.replace(
@@ -3194,6 +3211,8 @@ class TreeWork:
                 # not to be opened this moment (asked again later).
                 gone = await self._tree_is_gone(row) or await self._repository_gone(row)
                 raise ValueError("gone" if gone else "not_opened")
+            if instead and await self._pr_begun(row, handle):
+                raise ValueError("pr_begun")
             was = row
             row = await self._ledger.update_tree(row.id, state="landing") or row
             try:

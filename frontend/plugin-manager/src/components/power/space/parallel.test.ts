@@ -269,13 +269,17 @@ describe('what a familiar changed in a worktree of its own', () => {
     await mount(TreeActions, { tree: tree(wanted) })
     expect(byTest('tree-land-instead')).toBeNull()
     cleanup?.()
-    await mount(TreeActions, { tree: tree({ ...wanted, pr_asked: true, project_dir: 'D:/moving' }) })
+    const delivering = vi.fn()
+    await mount(TreeActions, { tree: tree({ ...wanted, pr_asked: true, project_dir: 'D:/moving' }), onDelivering: delivering })
     await click(byTest('tree-land-instead'))
+    // Kept in the list meanwhile, whatever a reading of it in between says.
+    expect(delivering).toHaveBeenLastCalledWith('t1', true)
     expect(api.landWorktree).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain(words.trees.landInsteadText.replace('{path}', 'D:/moving'))
     await click(byTest('tree-land-instead-confirm'))
     expect(api.landWorktree).toHaveBeenCalledWith('t1', { strategy: 'working_files', instead_of_pr: true })
     expect(byTest('tree-note')?.textContent).toContain(words.trees.landed.replace('{count}', '1'))
+    expect(delivering).toHaveBeenLastCalledWith('t1', false)
   })
 
   it('is discarded only once that is confirmed', async () => {

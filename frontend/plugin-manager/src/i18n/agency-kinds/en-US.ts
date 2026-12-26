@@ -93,7 +93,7 @@ const messages: KindsMessages = {
     comes: 'Comes with NekoPower', version: 'Version {version}', using: '{count} familiar uses it | {count} familiars use it', fetched: 'Downloaded when it is needed', how: 'Install it as its maker says, and it shows up here', away: '{count} more kind not here yet | {count} more kinds not here yet',
     limits: {
       none: 'No limit', hoursNone: 'No time limit', messagesNone: 'no message limit',
-      title: 'When to stop and ask you', hours: '{count} hour | {count} hours', messages: '{count} message | {count} messages', from: 'For other programs only. What is under way keeps the old limits; new tasks, and stopped ones taken up again, go by the new ones',
+      title: 'When to stop and ask you', hours: '{count} hour | {count} hours', messages: '{count} message | {count} messages', from: 'For other programs only. What is under way keeps the old limits; new tasks, and stopped ones taken up again, go by the new ones. What you already allowed on top still holds',
       hoursName: 'Longest a task may run on', hoursHint: 'Then it stops and asks whether to go on', hoursUnit: 'hours',
       messagesName: 'Most messages in a task', messagesHint: 'They do not say what they use, so this is counted for you', messagesUnit: 'messages',
     },

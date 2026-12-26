@@ -227,6 +227,6 @@ describe('the overview, where a file is opened', () => {
 })
 
 it('tells the kinds of files apart by their pictures; what it does not know is a plain file', () => {
-  const names = ['a.pdf', 'b.DOCX', 'c.csv', 'd.pptx', 'e.py', 'f.md', 'g.zip', 'h.png', 'i.xyz', 'no-end']
+  const names = ['a.pdf', 'b.DOCX', 'c.csv', 'd.pptx', 'my script.py', 'README.markdown', 'g.zip', 'h.png', 'i.xyz', 'no-end']
   expect(names.map((name) => lookOf(name).icon.name)).toEqual(['file-pdf', 'file-doc', 'file-sheet', 'file-slides', 'file-code', 'file-text', 'archive', 'image', 'file', 'file'])
 })
