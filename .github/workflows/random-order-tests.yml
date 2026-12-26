@@ -7,22 +7,24 @@ name: Random Order Tests
 # unit-tests.yml 因此在 pytest.ini 里钉死 seed 保持确定性，把"持续找新的顺序依赖"
 # 这件事挪到这里：它不是任何 PR 的必需检查，红了是一条独立信号，不挡任何人合并。
 #
-# 为什么并行：tests/unit 已有 5 万多条用例，在 windows-latest 上串行一遍远超 30
-# 分钟，这个 job 曾经连续 20 次超时被取消、一次结果都没产出过。现在分两步跑，
-# 分法照抄 PR CI（unit-tests.yml + unit-test-shards.yml）对用例的分类：
-#   1. 主体用 `-n 4 --dist loadfile --no-loadscope-reorder` 多进程并行；
-#   2. integration_serial（子进程 / socket / HTTP）和 frontend_contract 两类，
-#      PR CI 里本来就用 `-n 0` 单进程跑，这里也单进程跑，不在多 worker 下互相抢
-#      端口和进程。
-# 两步用同一个 seed；第一步红了第二步照样跑，两步任一红则整个 job 红。
+# 为什么分四台：tests/unit 有约 9 万条用例，一台机器 90 分钟跑不完。2026-12-11 起
+# 连红 16 晚，其中 4 晚是到时限被掐掉，连失败的用例名都没留下。现在同一个任务展开
+# 成四份，同时在四台机器上跑：
+#   1、2、3：除 integration_serial 和 frontend_contract 以外的全部用例。文件由
+#     scripts/ci/select_shard_files.py deal 按 seed 洗牌后平分成三份，所以哪些文件
+#     落在同一台机器上，每晚都不一样；只要 seed 和提交，就能算出每一份有哪些文件。
+#     每台用 `-n 2 --dist loadfile --no-loadscope-reorder` 开两个进程。
+#   serial：integration_serial（子进程 / socket / HTTP）和 frontend_contract 两类，
+#     PR CI 里本来就用 `-n 0` 单进程跑，这里也单进程跑，不互相抢端口和进程。
+# 四份用同一个 seed，一份红了其余照样跑完，任一份红则整次运行红。
 # 这份 marker 划分抄自 unit-test-shards.yml：那边新增或调整需要 `-n 0` 的 marker 时，
 # 这里的两个 -m 表达式要同步改。
 #
-# 两步各有 step 级时限：某个 seed 下用例卡死时，超时的那一步记为 failure 而不是
-# 整个 job 被 cancelled，另一步照样跑完、产出结果。单条用例的时限沿用 pytest.ini：
+# 每一步有两道时限。先到的是 pytest 的 --session-timeout：到点后跑完手上这条就停，
+# 照常打印失败名单，结果仍是红的。后到的 step 时限兜底真正卡死的情况，它是直接掐掉
+# 进程，什么名单都留不下，所以两者之间留了 10 分钟。单条用例的时限沿用 pytest.ini：
 # 280 秒时 faulthandler 打印所有线程的调用栈，300 秒时 pytest-timeout 让这条失败
 # （不在这里用 -o 覆盖：覆盖成比 300 秒长，打印调用栈之前进程就已经被结束了）。
-# xdist worker 的 stderr 不保证都能回到日志里，所以最后兜底的仍是 step 时限。
 #
 # 并行时 seed 的语义：pytest-randomly 让 controller 把 seed 下发给每个 worker，
 # 所有 worker 洗出同一份顺序（xdist 也要求各 worker 收集结果一致）。loadfile 把
@@ -36,13 +38,14 @@ name: Random Order Tests
 # `-q` 时不打印 `Using --randomly-seed=<N>` 那行表头，所以以这一行为准）。复现：
 #   1. 先单跑出错的文件——文件内顺序只取决于 seed 和用例 id，单跑也一样：
 #        uv run pytest tests/unit/<出错文件>.py -q --randomly-seed=<N>
-#   2. 单跑不红，说明是同一步里别的文件写脏了状态。用和出错那一步完全相同的 -m
-#      表达式复现（两步是两个独立进程，不要把两组混在一起跑）：
-#      并行步红了——先串行跑同一组（同一进程里按 seed 的文件顺序依次跑，比 CI 上
-#      分 worker 的相邻关系更苛刻，可能多暴露问题），还不红再照 CI 原样并行跑：
-#        uv run pytest tests/unit -q --randomly-seed=<N> -m "not integration_serial and not frontend_contract"
-#        uv run pytest tests/unit -q -n 4 --dist loadfile --no-loadscope-reorder --randomly-seed=<N> -m "not integration_serial and not frontend_contract"
-#      串行步红了——这条和 CI 完全一致：
+#   2. 单跑不红，说明是同一份里别的文件写脏了状态，或者只是机器忙时短等待到期。
+#      在同一个提交上取出那一份的文件清单（<K> 是 1、2、3），先串行跑（同一进程里
+#      按 seed 的文件顺序依次跑，比 CI 上分 worker 的相邻关系更苛刻，可能多暴露
+#      问题），还不红再照 CI 原样并行跑：
+#        uv run python scripts/ci/select_shard_files.py deal --seed <N> --parts 3 --part <K> --out part.args
+#        uv run pytest "@part.args" -q --randomly-seed=<N> -m "not integration_serial and not frontend_contract"
+#        uv run pytest "@part.args" -q -n 2 --dist loadfile --no-loadscope-reorder --randomly-seed=<N> -m "not integration_serial and not frontend_contract"
+#      serial 那份红了——这条和 CI 完全一致：
 #        uv run pytest tests/unit -q --randomly-seed=<N> -m "integration_serial or frontend_contract"
 #   不要用不带 -m 的全量串行命令复现：它把两组放进同一进程按 seed 交错跑，文件先后
 #   和状态隔离都和 CI 不同。
@@ -56,7 +59,7 @@ on:
   workflow_dispatch:
     inputs:
       seed:
-        description: 'pytest-randomly seed（留空 = 随机取一个）'
+        description: 'pytest-randomly seed（留空 = 由这次运行的编号算出）'
         required: false
         type: string
 
@@ -69,19 +72,18 @@ concurrency:
 
 jobs:
   random-order-pytest:
-    name: Unit pytest, random order (Windows)
+    name: Unit pytest, random order (Windows, part ${{ matrix.part }})
     # 与 unit-tests.yml 同平台：换平台会引入与顺序无关的差异，那样红了没法判断
     # 是顺序依赖还是平台差异。
     runs-on: windows-latest
-    # PR CI spreads the same tests over the main job of unit-tests.yml (parallel,
-    # about 28 minutes including dependency install) and the shards of
-    # unit-test-shards.yml (6-10 minutes each), all at once; this job runs them
-    # in one job, one step after the other. Budget (run 46330329363): setup
-    # up to the first pytest step about 1 minute, parallel step limit 90,
-    # serial step about 4 minutes (limit 20). 110 minutes covers a parallel
-    # step that hits its limit plus a normal serial step and a slower setup,
-    # so the serial step still reports.
-    timeout-minutes: 110
+    # The full suite on main takes three machines 19-40 minutes each with two
+    # workers (62 runs, 2026-12-21 to 12-25), and the serial tests took one 16
+    # minutes and growing. 70 minutes covers a step that hits its own limit.
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['1', '2', '3', serial]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -123,7 +125,9 @@ jobs:
         run: |
           $seed = $env:SEED_INPUT
           if ([string]::IsNullOrWhiteSpace($seed)) {
-            $seed = Get-Random -Minimum 1 -Maximum 2147483647
+            # From the run id, not a random number: every part of the matrix
+            # has to come to the same seed, and re-running a failed part too.
+            $seed = [int64]$env:GITHUB_RUN_ID % 2147483647
           }
           elseif ($seed -notmatch '^\d+$') {
             throw "seed 必须是十进制整数，收到: $seed"
@@ -138,45 +142,37 @@ jobs:
       # seed 已在上一步校验过是纯数字，这里仍经 env 传入，不在 run: 里插值。
 
       - name: Run unit test suite in a random order (parallel)
-        # Linux 4 worker 实测约 8 分钟；PR CI 同一批用例在 Windows 上分散到多个 job 并行，合计约 30–40 分钟（含装依赖）。
-        # In this single job on Windows the same tests take far longer; see the time limit note below.
+        if: matrix.part != 'serial'
+        # -n 2: windows-latest has 4 vCPUs on 2 physical cores. Until 2026-12-26
+        # this ran everything on one machine with -n 4, which was no faster than
+        # the 3 x 2 workers on main added up, and most of its failures were short
+        # waits that ran out.
         # --max-worker-restart 0, as in unit-tests.yml: Windows has only
         # pytest-timeout's thread method, which ends the worker; without the
         # flag xdist re-queues the timed-out test with the rest of its file and
         # it can hang for another 300 s on every replacement worker. With 0 the
         # first crash ends this step (red); tests not yet run are not run.
         # This job has no `--lf` re-run, so nothing else depends on it.
-        # -n 4, not -n auto: xdist's auto counts physical cores and starts only
-        # 2 workers on windows-latest (4 vCPU). #4176 measured the plugin suite
-        # on this runner: -n 4 was fastest (280 s test step vs 325 s for auto
-        # and 407 s for -n 2). With auto this step reached only 79-89% of the
-        # suite in 60 minutes. Risk (raised in
-        # #3767): `runtime` tests run with -n 2 in unit-test-shards.yml, and 4
-        # workers here load the runner more, so timing-sensitive runtime tests
-        # may flake more often. A red runtime test here is not necessarily an
-        # order dependency; re-run it alone with the same seed first.
-        # Time limit 90 minutes (was 60): even with -n 4 the suite does not
-        # fit in 60 minutes on windows-latest. Run 46330329363 (2026-11-30,
-        # -n 4): collection and worker start-up took about 6 minutes, then
-        # progress rose steadily with no test stuck, and the step was cut off
-        # at 60 minutes with 94% done. At that rate a full pass takes about
-        # 64-68 minutes; 90 leaves room for slower runners and a growing suite.
-        timeout-minutes: 90
+        # --session-timeout 3000 s = 50 minutes; see the header for the two limits.
+        timeout-minutes: 60
         shell: pwsh
         env:
           SEED: ${{ steps.seed.outputs.value }}
+          PART: ${{ matrix.part }}
         run: |
           Write-Host "randomly-seed = $env:SEED"
-          uv run pytest tests/unit -q -n 4 --dist loadfile --no-loadscope-reorder --max-worker-restart 0 --randomly-seed=$env:SEED -m "not integration_serial and not frontend_contract"
+          uv run python scripts/ci/select_shard_files.py deal --seed $env:SEED --parts 3 --part $env:PART --out "${{ runner.temp }}\part.args"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run pytest "@${{ runner.temp }}\part.args" -q -n 2 --dist loadfile --no-loadscope-reorder --max-worker-restart 0 --session-timeout=3000 --randomly-seed=$env:SEED -m "not integration_serial and not frontend_contract"
 
       - name: Run serial-only markers in a random order
-        # 上一步红了也要跑：两步合起来才是完整的 tests/unit。
-        if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
-        # PR CI 里这两类分别约 10 / 6 分钟（含装依赖）。
-        timeout-minutes: 20
+        if: matrix.part == 'serial'
+        # 16 minutes on 2026-12-25, four times what it was four days earlier.
+        # --session-timeout 2100 s = 35 minutes; see the header for the two limits.
+        timeout-minutes: 45
         shell: pwsh
         env:
           SEED: ${{ steps.seed.outputs.value }}
         run: |
           Write-Host "randomly-seed = $env:SEED"
-          uv run pytest tests/unit -q --randomly-seed=$env:SEED -m "integration_serial or frontend_contract"
+          uv run pytest tests/unit -q --session-timeout=2100 --randomly-seed=$env:SEED -m "integration_serial or frontend_contract"
