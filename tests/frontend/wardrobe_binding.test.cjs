@@ -1068,6 +1068,87 @@ for (const changed of [true,false]) {
     });
 }
 
+for (const mode of ['cleaned','missing','newer','already-restored']) {
+    test('failed rollback retains the exact pre-cleanup source for retry: '+mode,async()=>{
+        const {ctx,data,group}=await stageCollectionLink([],false,'live2d','uid-b',true);
+        const result={};
+        assert.equal(ctx.window.commitWardrobeTransfer('B','uid-b',result),true);
+        const a=ctx.groupKey('A'),b=ctx.groupKey('B');
+        const sibling={name:'sibling',keys:['another']};
+        const before=JSON.stringify([group,sibling]);
+        const newer=JSON.stringify([{name:'external',keys:['new-key']}]);
+        data.set(a,before);
+        const store=ctx.localStorage,write=store.setItem;
+        store.setItem=(key,value)=>{
+            write(key,value);
+            if (key===a && value===JSON.stringify([sibling])) {
+                data.set(b,'[]');
+                simulateQuota(ctx,data,a,{failures:Infinity});
+            }
+        };
+        assert.equal(result.finishSource(),false);
+        assert.equal(result.retryTransfer,undefined);
+        assert.equal(typeof result.restoreSource,'function');
+        assert.equal(result.restoreSource(),false);
+        assert.equal(data.get(a),JSON.stringify([sibling]));
+        store.setItem=write;
+        if (mode==='missing') data.delete(a);
+        if (mode==='newer') data.set(a,newer);
+        if (mode==='already-restored') data.set(a,before);
+        // The target is still gone. Retry must restore first and leave B alone.
+        assert.equal(result.finishSource(),false);
+        assert.equal(data.get(a),mode==='newer'?newer:before);
+        assert.equal(!!result.restoreSource,mode==='newer');
+        assert.equal(data.get(b),'[]');
+    });
+}
+
+for (const mode of ['deleted','replaced','renamed','unavailable','lost-skins','quota']) {
+    test('controller rechecks target after local cleanup: '+mode,async()=>{
+        const {ctx,data}=await stageCollectionLink([],false,'live2d','uid-b',true);
+        const a=ctx.groupKey('A'),b=ctx.groupKey('B'),before=data.get(a);
+        const notices=[];
+        let observed;
+        ctx.RequestHelper.fetchJson=async(url,options)=>{
+            observed=[url,options.cache,data.get(a)];
+            if (mode==='unavailable') throw Error('offline');
+            const cards={A:{character_uid:'uid-a'}};
+            if (mode==='renamed') cards.B2={character_uid:'uid-b'};
+            if (mode==='replaced') cards.B={character_uid:'new-b'};
+            if (mode==='lost-skins') {
+                cards.B={character_uid:'uid-b'};
+                data.set(b,'[]');
+            }
+            if (mode==='quota') simulateQuota(ctx,data,a,{failures:2});
+            return {'猫娘':cards};
+        };
+        Object.assign(ctx,{
+            retry:null,restoreOnly:false,selectionGeneration:1,modelSavedAtLeastPartially:true,
+            saveContextStillCurrent:true,bindingOnly:true,modelFullySaved:true,linkedTarget:'B',
+            linkedUid:'uid-b',linkedSaveReceipt:null,saveContext:{characterName:'B',modelType:'live2d'},
+            currentReceipt:()=>ctx.linkedSaveReceipt,isCurrentPreview:()=>true,
+            modelSaveResult:{details:{}},shouldOfferCardFace:false,verifyTransferDestination:async()=>true,
+            showStatus(){},showModelManagerToast:key=>notices.push(key),t:key=>key,captureSettingsSnapshot:()=>({}),
+            loadCurrentCharacterModel:async()=>true
+        });
+        const code=section('function rememberLinkedResult()', 'if (modelFullySaved && saveContextStillCurrent)');
+        await vm.runInNewContext('(async()=>{'+code+'})()',ctx);
+        assert.deepEqual(observed,['/api/characters','no-store','[]']);
+        assert.equal(notices.at(-1),mode==='renamed'?'wardrobe.saved':
+            mode==='quota'?'wardrobe.sourceRollbackPending':'wardrobe.sourceCleanupPending');
+        assert.equal(data.get(a),mode==='renamed'||mode==='quota'?'[]':before);
+        if (mode==='quota') {
+            const start=section('// Finish an interrupted rollback', 'const retry = currentReceipt();');
+            const retry=()=>vm.runInNewContext('(async()=>{'+start+'return true;})()',ctx);
+            assert.equal(await retry(),undefined);
+            assert.equal(notices.at(-1),'wardrobe.sourceRollbackPending');
+            assert.equal(await retry(),true);
+            assert.equal(data.get(a),before);
+            assert.equal(ctx.linkedSaveReceipt.cleanup.restoreSource,undefined);
+        }
+    });
+}
+
 for (const scenario of ['deleted','replaced','renamed','source-edited','source-conflict','source-replaced','offline','uid-missing','quota']) {
     test('post-publication owner recheck: '+scenario, async () => {
         const {ctx,data,group} = await stageCollectionLink();

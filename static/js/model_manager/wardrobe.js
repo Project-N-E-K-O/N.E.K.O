@@ -951,8 +951,7 @@
             if (source && localStorage.getItem(dest.key) !== dest.raw) {
                 throw new WardrobeConflictError('Destination changed before source cleanup');
             }
-            // Keep the original on disk through every await. Closing the window
-            // before the final identity/binding check must not orphan a collection.
+            // Keep the original on disk through preview and binding verification.
             if (source) {
                 const destination = { key: dest.key, raw: dest.raw };
                 deferredDestination = destination;
@@ -966,7 +965,35 @@
                         group.name === original.name || group.keys.some(key => source.keys.includes(key)))) return null;
                     return remaining;
                 }
+                // Keep both revisions on the receipt until compensation succeeds.
+                // Recovery must not require a working preview or a live target.
+                function rollback(cleaned, before) {
+                    const prior = before ?? JSON.stringify([...transfer.remaining, original]);
+                    result.restoreSource = () => {
+                        try {
+                            const current = localStorage.getItem(source.key);
+                            if (current === cleaned || (current === null && source.uid)) {
+                                storeGroupRaw({key:source.key, raw:current}, prior);
+                            } else if (!withoutOriginal(current)) {
+                                return false;
+                            }
+                            delete result.restoreSource;
+                            return true;
+                        } catch (error) {
+                            console.warn('Cannot recover source wardrobe', error);
+                            return false;
+                        }
+                    };
+                    return result.restoreSource();
+                }
+                function ownsCollection(latest) {
+                    const matches = latest.filter(group => group.card === name);
+                    return matches.length === 1 && source.keys.every(key => matches[0].keys.includes(key)) &&
+                        !latest.some(group => group !== matches[0] &&
+                            group.keys.some(key => source.keys.includes(key)));
+                }
                 result.finishSource = () => {
+                    if (result.restoreSource && !result.restoreSource()) return false;
                     const published = destination.raw;
                     const revision = { ...source };
                     let before = source.raw;
@@ -985,12 +1012,7 @@
                             // that revision without republishing our stale destination.
                             if (!uid || groupKey(name) !== dest.key) return false;
                             const latest = parseGroups(checked);
-                            const matches = latest.filter(group => group.card === name);
-                            // Check ownership, not incidental changes such as the last
-                            // previewed skin. A removed or reassigned key blocks cleanup.
-                            if (matches.length !== 1 || !source.keys.every(key => matches[0].keys.includes(key)) ||
-                                latest.some(group => group !== matches[0] &&
-                                    group.keys.some(key => source.keys.includes(key)))) return false;
+                            if (!ownsCollection(latest)) return false;
                             refreshed = {key:dest.key, raw:checked, entries:latest};
                         }
                         let remaining = transfer.remaining;
@@ -1007,17 +1029,30 @@
                         if (localStorage.getItem(dest.key) !== checked) {
                             throw new WardrobeConflictError('Destination changed during source cleanup');
                         }
-                        deferredDestination = null;
+                        if (uid) {
+                            // A deletion can race the last pre-cleanup server read.
+                            // Check both the UID and local ownership again before success.
+                            result.verifyCleanup = async () => {
+                                delete result.verifyCleanup;
+                                try {
+                                    if (await result.checkSource() === 'present' &&
+                                        ownsCollection(parseGroups(localStorage.getItem(dest.key)))) {
+                                        deferredDestination = null;
+                                        return true;
+                                    }
+                                } catch (error) {
+                                    console.warn('Cannot verify wardrobe cleanup', error);
+                                }
+                                rollback(revision.raw, before);
+                                return false;
+                            };
+                        } else {
+                            deferredDestination = null;
+                        }
                     } catch (error) {
                         console.warn('Cannot finish wardrobe transfer', error);
                         result.conflict = error instanceof WardrobeConflictError;
-                        try {
-                            if (removed) {
-                                storeGroupRaw(revision, before ?? JSON.stringify([...transfer.remaining, original]));
-                            }
-                        } catch (restoreError) {
-                            console.warn('Cannot recover source wardrobe', restoreError);
-                        }
+                        if (removed && !rollback(revision.raw, before)) return false;
                         try {
                             // If another writer intervened during the cleanup itself,
                             // retry only unpublished edits from the same live draft.

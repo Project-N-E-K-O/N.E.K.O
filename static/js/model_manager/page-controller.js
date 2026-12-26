@@ -6888,6 +6888,13 @@ document.addEventListener('DOMContentLoaded', async () => {
             && linkedSaveReceipt.name === window._modelManagerCharacterName && linkedSaveReceipt.uid === linkedUid
             && linkedSaveReceipt.type === currentModelType && linkedSaveReceipt.selection === userModelSelectionGeneration
             ? linkedSaveReceipt : null;
+        // Finish an interrupted rollback even if the linked card has vanished.
+        if (linkedTarget && linkedSaveReceipt?.cleanup?.restoreSource && !linkedSaveReceipt.cleanup.restoreSource()) {
+            const warning = t('wardrobe.sourceRollbackPending', '原分组未能恢复。请检查存储空间和分组冲突，在关闭窗口前重试保存。');
+            showStatus(warning, 0, 'warning');
+            showModelManagerToast(warning, 6500, 'warning');
+            return;
+        }
         const retry = currentReceipt();
         const restoreOnly = retry?.transferComplete === true;
         if (window.wardrobeCanSave) {
@@ -7264,12 +7271,20 @@ document.addEventListener('DOMContentLoaded', async () => {
                         const receipt = linkedSaveReceipt;
                         const valid = await verifyTransferDestination(receipt).catch(() => null);
                         if (currentReceipt() !== receipt) return;
-                        if (valid !== true || !receipt.cleanup.finishSource()) {
+                        const cleanup = receipt.cleanup;
+                        const finished = valid === true && cleanup.finishSource() &&
+                            (!cleanup.verifyCleanup || await cleanup.verifyCleanup());
+                        if (currentReceipt() !== receipt) return;
+                        if (!finished) {
+                            window.hasUnsavedChanges = true;
+                            window._savedModelSnapshot = null;
                             if (receipt.cleanup.retryTransfer) {
                                 receipt.transferComplete = false;
                                 receipt.cleanup = null;
                             }
-                            const warning = t('wardrobe.sourceCleanupPending', '原分组尚未清理。请检查两边的分组后重试。');
+                            const warning = cleanup.restoreSource
+                                ? t('wardrobe.sourceRollbackPending', '原分组未能恢复。请检查存储空间和分组冲突，在关闭窗口前重试保存。')
+                                : t('wardrobe.sourceCleanupPending', '原分组尚未清理。请检查两边的分组后重试。');
                             showStatus(warning, 0, 'warning');
                             showModelManagerToast(warning, 6500, 'warning');
                             return;
@@ -9262,6 +9277,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         t('dialogs.confirmLeave', '确认离开'), { danger: true });
     window.previewWardrobeCharacter = async function (name, keepPreview = false, uid = null) {
         if (savingInProgress || characterLoading) return false;
+        const recoveryPending = linkedSaveReceipt?.cleanup?.restoreSource && !linkedSaveReceipt.cleanup.restoreSource();
+        if (recoveryPending && !await showConfirm(
+            t('wardrobe.sourceRollbackPending', '原分组未能恢复。请检查存储空间和分组冲突，在关闭窗口前重试保存。') + '\n' + t('dialogs.unsavedChanges', '您有未保存的设置，确定要离开吗？'),
+            t('dialogs.confirmLeave', '确认离开'), { danger:true })) return false;
         if (keepPreview && name === window._modelManagerCharacterName) {
             linkedTarget = name;
             linkedUid = uid;
@@ -9271,7 +9290,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         const dirty = window.hasUnsavedChanges && (!window._savedModelSnapshot ||
             window._modelManagerParameterEditedSinceSave || !snapshotsEqual(window._savedModelSnapshot, captureSettingsSnapshot()));
-        if (!keepPreview && dirty && !await window.confirmWardrobeDiscard()) return false;
+        if (!keepPreview && dirty && !recoveryPending && !await window.confirmWardrobeDiscard()) return false;
         if (window._modelManagerHasSaved && window._modelManagerCharacterName) {
             sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerCharacterName });
         }
