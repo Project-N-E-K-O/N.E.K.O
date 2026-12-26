@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fixture from './fixtures/sessions.json'
-import { askEphemeralCommission, getCommissionDetail, getCommissionEvents, settleRequest, takeBackCommission, tellCommission } from '@/api/console'
+import { askEphemeralCommission, getCommissionDetail, getCommissionEvents, redirectCommission, settleRequest, takeBackCommission, tellCommission } from '@/api/console'
 import { getChanges, getJournal, getKinds, getOutline, getSessions, openStream, pinSession, startCommission } from './journal/client'
 import type { StreamHandlers } from './journal/client'
 import type { BriefEntry, SessionList, SessionRow } from './journal/types'
@@ -1178,6 +1178,32 @@ describe('what the user said', () => {
       store.drafts.a = ''
       await store.say('a', '再称一下', 'tell')
       expect(tellCommission).toHaveBeenCalledTimes(2)
+    })
+    it.each(['taken', 'not_taken', 'offline'])('to leave off what is being done for it is more than was said, in the same words as well: %s', async (state) => {
+      if (state === 'offline') vi.mocked(settleRequest).mockRejectedValue(offline)
+      else vi.mocked(settleRequest).mockResolvedValue({ state } as never)
+      await store.say('a', '再称一下', 'tell')
+      store.takeBack(store.sent[0]!.id)
+      store.drafts.a = ''
+      await store.say('a', '再称一下', 'redirect')
+      expect(redirectCommission).toHaveBeenCalledTimes(1)
+      await settle()
+      expect(store.sent.filter((each) => each.state !== 'back').map((each) => [each.how, each.state])).toEqual([['redirect', 'there']])
+      // The other way round it was said, and more.
+      vi.mocked(redirectCommission).mockClear().mockRejectedValueOnce(offline)
+      vi.mocked(settleRequest).mockReset().mockResolvedValueOnce({ state: 'going' }).mockResolvedValue({ state: 'taken' })
+      vi.mocked(tellCommission).mockClear()
+      await store.say('a', '换一箱', 'redirect')
+      await store.say('a', '换一箱', 'tell')
+      expect(tellCommission).not.toHaveBeenCalled()
+    })
+    it('and so it is to tell another the same', async () => {
+      vi.mocked(settleRequest).mockReset().mockRejectedValue(offline)
+      await store.say('a', '再称一下', 'tell')
+      vi.mocked(getSessions).mockResolvedValue(list(row('a', { commission: { id: 'c2', status: 'working' } as SessionRow['commission'] })))
+      await store.loadSessions()
+      await store.say('a', '再称一下', 'tell')
+      expect(vi.mocked(tellCommission).mock.calls.map((call) => call[0])).toEqual(['c1', 'c2'])
     })
     it('nor is it sent beside it where it was written anew, and not put back', async () => {
       vi.mocked(settleRequest).mockRejectedValue(offline)

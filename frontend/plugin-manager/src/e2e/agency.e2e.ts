@@ -1108,22 +1108,23 @@ test('answered twice, with the first reply lost: that it did not stop is said, w
   const elsewhere = await elsewhereSaid(page)
   mock.state.unstoppable = true
   const numbers: string[] = []
+  let online = false
+  await page.route('**/console/**', (route) => (online ? route.continue() : route.abort()))
+  for (const each of mock.state.listeners) each.response.destroy()
   // The first gets through, and its reply does not; the second does not get there at all.
   await page.route('**/answer', async (route) => {
     numbers.push(route.request().postDataJSON().request)
     if (numbers.length === 1) await route.fetch()
     await route.abort()
   })
-  await page.route('**/console/stream*', (route) => route.abort())
-  let online = false
   await page.route('**/settle', async (route) => {
     if (!online) return route.abort()
     // Of the second first.
     if (route.request().url().includes(numbers[0]!)) await new Promise((next) => setTimeout(next, 600))
     return route.continue()
   })
+  await page.getByTestId('ask-more').click()
   for (let time = 0; time < 2; time += 1) {
-    await page.getByTestId('ask-more').click()
     await page.locator('[data-answer="stop"]').click()
     await expect.poll(() => numbers.length).toBe(time + 1)
     await expect(page.getByTestId('ask-main')).toBeEnabled({ timeout: 12_000 })

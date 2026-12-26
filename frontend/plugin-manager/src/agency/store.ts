@@ -455,10 +455,12 @@ export const useAgencyStore = defineStore('agency', () => {
       }
       return
     }
-    // What no reply came to, said once more: alone, or among other words where it was put back into the input.
-    const again = sent.value.filter((each) => each.session === session && isUnsettled(each) && (isSame(each, text) || without(text, atStart(each)) !== null))
     // The journal may not be read yet: then the list knows how far the session has come.
     const mine: Sent = { id: ++count, request: randomId(), session, text, how, ...(how !== 'start' && { to: commission }), state: 'going', at: Date.now() / 1000, after: Math.max(journal.value?.last.value ?? 0, row?.cursor ?? 0) }
+    // What no reply came to, said once more: alone, or among other words where it was put back into the input. Not where more is asked
+    // for with it than was (to leave off for it what is being done), nor where another is told.
+    const isAgain = (each: Sent) => (how !== 'redirect' || each.how === 'redirect') && (!each.to || !mine.to || each.to === mine.to)
+    const again = sent.value.filter((each) => each.session === session && isUnsettled(each) && isAgain(each) && (isSame(each, text) || without(text, atStart(each)) !== null))
     sent.value.push(mine)
     const now = () => sent.value.find((each) => each.id === mine.id)
     if (again.length) {
@@ -474,8 +476,8 @@ export const useAgencyStore = defineStore('agency', () => {
       }
     }
     // Of what was taken back and never heard of again, in the same words: taken for this, this would be stopped. In other words
-    // it is still to be stopped, should it turn up.
-    sent.value = sent.value.filter((each) => each.state !== 'back' || each.session !== session || !each.failure || !isSame(each, text))
+    // it is still to be stopped, should it turn up; and what the host can be asked about goes by its number.
+    sent.value = sent.value.filter((each) => each.state !== 'back' || each.session !== session || !each.failure || !isSame(each, text) || isUnsettled(each))
     try {
       if (how === 'start') {
         const { commission_id: made, run } = await startCommission(session, text, mine.request)
