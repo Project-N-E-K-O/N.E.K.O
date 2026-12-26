@@ -567,7 +567,11 @@ describe('what the user said', () => {
       await settle()
       expect(takeBackCommission).not.toHaveBeenCalled()
       pushed.sessions({ sessions: [inHand('c1')] })
+      // The same from elsewhere, which has no number of ours, is not it.
       pushed.item({ session: 'a', entry: brief(30, '排一下') })
+      await settle()
+      expect(takeBackCommission).not.toHaveBeenCalled()
+      pushed.item({ session: 'a', entry: { ...brief(31, '排一下'), request: store.sent[0]!.request } })
       await settle()
       expect(vi.mocked(takeBackCommission).mock.calls).toEqual([['c1', { run: 7, ...had }]])
       expect(store.sent).toEqual([])
@@ -630,7 +634,7 @@ describe('what the user said', () => {
       vi.mocked(startCommission).mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: 'session_busy' } } } })
       await store.say('a', '先排书房', 'start')
       pushed.sessions({ sessions: [inHand('c1')] })
-      pushed.item({ session: 'a', entry: brief(30, '排一下') })
+      pushed.item({ session: 'a', entry: { ...brief(30, '排一下'), request: store.sent.find((each) => each.text === '排一下')!.request } })
       await settle()
       expect(vi.mocked(takeBackCommission).mock.calls).toEqual([['c1', { run: 7, ...had }]])
       expect(store.sent.map((each) => [each.text, each.state])).toEqual([['先排书房', 'failed']])
@@ -1049,7 +1053,10 @@ describe('what the user said', () => {
     vi.mocked(startCommission).mockRejectedValueOnce(new Error('Network Error'))
     await store.say('a', '排一下', 'start')
     expect(store.sent.map((each) => each.state)).toEqual(['failed'])
+    // (Said the same elsewhere, it is not that: this may have gone nowhere.)
     pushed.item({ session: 'a', entry: brief(30, '排一下') })
+    expect(store.sent.map((each) => each.state)).toEqual(['failed'])
+    pushed.item({ session: 'a', entry: { ...brief(31, '排一下'), request: store.sent[0]!.request } })
     expect(store.sent).toEqual([])
   })
   it('asked beside the work twice in the same words, each answer goes to its own question', async () => {
@@ -1296,6 +1303,24 @@ describe('what the user said', () => {
         await vi.advanceTimersByTimeAsync(3000)
         await settle()
         expect(vi.mocked(takeBackCommission).mock.calls).toEqual(stopped)
+      })
+      it('put back as nobody could say, and changed there by the user: the same begun from elsewhere since is not stopped for it', async () => {
+        await store.say('a', '甲', 'start')
+        await settle()
+        // (They only said it again: they did not want it back.)
+        await store.say('a', '甲', 'start')
+        expect([store.drafts.a, store.sent.map((each) => [each.state, each.bounced])]).toEqual(['甲', [['back', true]]])
+        store.drafts.a = '甲改过'
+        working('c-theirs')
+        await store.loadSessions()
+        pushed.item({ session: 'a', entry: { ...brief(30, '甲'), commission: 'c-theirs', given: true } as BriefEntry })
+        await settle()
+        expect([vi.mocked(takeBackCommission).mock.calls, store.drafts.a]).toEqual([[], '甲改过'])
+        // What the host says of it is what counts.
+        vi.mocked(settleRequest).mockResolvedValue({ state: 'not_taken' })
+        await vi.advanceTimersByTimeAsync(3000)
+        await settle()
+        expect([vi.mocked(takeBackCommission).mock.calls, store.drafts.a, store.sent]).toEqual([[], '甲改过', []])
       })
       it('handed over, and over before it began: that the journal has it is not that it was heard, also where it is said once more', async () => {
         for (const again of [false, true]) {

@@ -427,9 +427,9 @@ export const useAgencyStore = defineStore('agency', () => {
       let found = said.find((brief) => brief.request === mine.request)
       if (mine.known === 'not' && !found) continue
       if (!found) {
-        // By its words, where what is on record has no number.
-        // Said again in the same words since, what turns up is that: this went nowhere, or its own reply still tells what it became.
-        if ((mine.state === 'back' || mine.state === 'failed') && (mine.how !== 'start' || open.some((other) => other.id > mine.id && same(other)))) continue
+        // By its words, where what is on record has no number. Not what no reply came to: it may be the same said from elsewhere, which
+        // would be stopped for this where this is in the input again. The host says what became of it.
+        if (mine.state === 'back' || mine.state === 'failed') continue
         found = said.find((brief) => !brief.request && same(brief) && (mine.commission ? brief.commission === mine.commission : brief.cursor > mine.after))
       }
       if (found && mine.state === 'back') {
