@@ -10,15 +10,14 @@ import type { Words } from '../words'
 
 export type How = 'done' | 'failed' | 'stuck'
 const OVER: Record<string, How> = { done: 'done', failed: 'failed', blocked: 'stuck' }
-/** One nothing was known of before: over for no longer than this, it came and went between two looks. */
-const LATELY = 60
 
 /**
  * What came to an end since it was last looked at. `ended`: of each commission, the latest of its runs that is known to have come to
  * one (-1: none yet); it is brought up to date. A run comes to one end, and what goes on after that is another, with a higher number:
  * so each is told of once, whether or not it was seen at work in between, and in whichever order the rows come.
+ * `since`: when the looking began. One nothing was known of, and in use after that, came and went while nobody could look.
  */
-export function overSince(ended: Map<string, number>, rows: Iterable<SessionRow>, now: number): { row: SessionRow; how: How }[] {
+export function overSince(ended: Map<string, number>, rows: Iterable<SessionRow>, since: number): { row: SessionRow; how: How }[] {
   const found: { row: SessionRow; how: How }[] = []
   for (const row of rows) {
     const held = row.commission
@@ -28,7 +27,7 @@ export function overSince(ended: Map<string, number>, rows: Iterable<SessionRow>
     // What the user stopped themselves is at its end as well, and no news.
     const run = how || held.status === 'cancelled' ? held.run ?? 0 : -1
     ended.set(held.id, Math.max(known ?? -1, run))
-    if (how && (known === undefined ? now - row.last_active_at < LATELY : run > known)) found.push({ row, how })
+    if (how && (known === undefined ? row.last_active_at >= since : run > known)) found.push({ row, how })
   }
   return found
 }
@@ -61,7 +60,7 @@ export function useNoticeChoice() {
 export function useNotice(rows: () => Iterable<SessionRow>, ready: () => boolean, { t }: Pick<Words, 't'>, open: (session: string) => void): void {
   const choice = useNoticeChoice()
   const ended = new Map<string, number>()
-  const now = () => Date.now() / 1000
+  const since = Date.now() / 1000
   let begun = false
   // It may have been changed where the browser or the system keeps it.
   const look = () => { allowed.value = asked() }
@@ -84,7 +83,7 @@ export function useNotice(rows: () => Iterable<SessionRow>, ready: () => boolean
   }
   watch(() => (begun || ready() ? [...rows()] : null), (all) => {
     if (!all) return
-    const over = overSince(ended, all, now())
+    const over = overSince(ended, all, since)
     // What was over when the window came up is no news.
     if (begun && choice.on.value && !document.hasFocus()) for (const each of over) tell(each.row, each.how)
     begun = true

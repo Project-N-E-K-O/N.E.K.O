@@ -261,7 +261,8 @@ describe('what is over', () => {
     expect(told(ended, row('b', 'working', { run: 4 }), row('b', 'failed', { run: 3 }), row('b', 'done', { run: 4 }))).toEqual([])
     // What the user stopped themselves is none either.
     expect(told(ended, row('c', 'cancelled', { run: 2 }))).toEqual([])
-    // One that came and went between two looks is; one that comes into the list and was over long ago is not.
-    expect(told(ended, row('new', 'done', {}, 990), row('old', 'done', {}, 100))).toEqual([['new', 'done']])
+    // One that came and went while nothing could be read is, however long that was; one that comes into the list and was over before
+    // the window came up (at 1000) is not.
+    expect(told(ended, row('new', 'done', {}, 1001), row('old', 'done', {}, 999))).toEqual([['new', 'done']])
   })
 })
