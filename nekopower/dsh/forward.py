@@ -60,7 +60,9 @@ used is known only when it was answered.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import re
 import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -195,6 +197,18 @@ def follows_final_report(messages: Any, report_tool: str) -> bool:
     return all(_text_of(result.get("content")).lstrip().startswith(REPORT_DELIVERED_PREFIX) for result in results)
 
 
+def _no_longer_than_set(payload: dict[str, Any], model: ModelConfig, interface: str) -> dict[str, Any]:
+    """Return a request that asks for no longer an answer than the model is set up for.
+
+    The program is told that length and keeps to it. A command it runs finds
+    the token as well, and need not.
+    """
+    names = ("max_completion_tokens", "max_tokens")
+    asked = [payload[name] for name in names if type(payload.get(name)) is int]
+    rest = {name: value for name, value in payload.items() if name not in names}
+    return {**rest, "max_tokens" if interface == MESSAGES else names[0]: min([model.max_output_tokens, *asked])}
+
+
 def prepare_request(payload: dict[str, Any], model: ModelConfig) -> tuple[str, dict[str, str], dict[str, Any]]:
     """Return the address, headers and body of a request as the real endpoint gets it.
 
@@ -316,9 +330,9 @@ class _UsageReader:
 
     def __init__(self, streamed: bool, *, keep: bool = False) -> None:
         self._streamed = streamed
-        # What a streamed answer said, where it may have to be told from that what it used (``written``).
-        self._said: list[bytes] | None = [] if keep else None
-        self._said_size = 0
+        # What the model wrote, and nothing else of the answer, where it may have to be told from that what it used
+        # (``written``). Read out of each piece as it comes: with a word in each, the pieces are a hundred times that.
+        self._texts: list[str] | None = [] if keep else None
         self._pending = b""
         self._whole: list[bytes] = []
         self._size = 0
@@ -344,16 +358,16 @@ class _UsageReader:
 
     def _line(self, line: bytes) -> None:
         line = line.strip()
-        if self._said is not None and line.startswith(b"data:") and self._said_size < _ERROR_BODY_MAX_BYTES * 8:
-            self._said.append(line[5:])
-            self._said_size += len(line)
-        if not line.startswith(b"data:") or (self.begun and b'"usage"' not in line):
+        if not line.startswith(b"data:") or (self._texts is None and self.begun and b'"usage"' not in line):
             return
         try:
             event = json.loads(line[5:].decode("utf-8"))
         except (ValueError, RecursionError):
             return
-        self.begun = self.begun or bool(_written_parts(event))
+        parts = _written_parts(event)
+        self.begun = self.begun or bool(parts)
+        if self._texts is not None:
+            _written_in(parts, self._texts)
         if not isinstance(event, dict):
             return
         self.refused = self.refused or not self.begun and bool(event.get("error"))
@@ -384,15 +398,43 @@ class _UsageReader:
 
     def written(self) -> str:
         """Return what the model wrote: its text, its thinking and what it called tools with. Blocking."""
-        parts: list[str] = []
-        for piece in self._said if self._streamed and self._said is not None else (b"".join(self._whole),):
-            try:
-                _written_in(_written_parts(json.loads(piece.decode("utf-8"))), parts)
-            except (ValueError, RecursionError):
-                if not self._streamed:
-                    # It broke off, or is longer than is kept: about as much as there is of it.
-                    parts.append(piece.decode("utf-8", "replace"))
-        return "".join(parts)
+        texts = list(self._texts or ())
+        if not self._streamed:
+            _written_in(_written_parts(_as_far_as_it_came(b"".join(self._whole).decode("utf-8", "ignore"))), texts)
+        return "".join(texts)
+
+
+def _as_far_as_it_came(text: str) -> Any:
+    """Return what the JSON of an answer says, also of one that broke off (or is longer than is kept): closed where it ends then. Blocking."""
+    with contextlib.suppress(ValueError, RecursionError):
+        return json.loads(text)
+    open_, quoted, escape = [], False, -2
+    for at, sign in enumerate(text):
+        if quoted:
+            if at == escape + 1:
+                continue
+            if sign == "\\":
+                escape = at
+            quoted = sign != '"'
+        elif sign == '"':
+            quoted = True
+        elif sign in "{[":
+            open_.append("}" if sign == "{" else "]")
+        elif sign in "}]" and open_:
+            open_.pop()
+    if quoted:
+        # (Without a sign that was begun: a backslash, or some of ``\\u1234``.)
+        if escape == len(text) - 1 or text[escape + 1:escape + 2] == "u" and len(text) < escape + 6:
+            text = text[:escape]
+        ends = [f'{text}"', f'{text}":null']
+    else:
+        # After a value, a colon, a name, a comma, or in the middle of a number or a word.
+        begun = re.search(r"[\w.+-]*$", text[-32:])
+        ends = [text, f"{text}null", f"{text}:null", f'{text}"":null', text[:len(text) - len(begun[0] if begun else "")] + "null"]
+    for end in ends:
+        with contextlib.suppress(ValueError, RecursionError):
+            return json.loads(end + "".join(reversed(open_)))
+    return None
 
 
 # What of those parts is no word of the model's.
@@ -656,6 +698,8 @@ class ModelForwarder:
             await _answer_locally(send, str(payload.get("model")), streamed)
             return
         try:
+            if self._gate is not None:
+                payload = _no_longer_than_set(payload, route.model, interface)
             if interface == MESSAGES:
                 url, headers, upstream_body = prepare_messages(payload, route.model, asked or {})
             else:
