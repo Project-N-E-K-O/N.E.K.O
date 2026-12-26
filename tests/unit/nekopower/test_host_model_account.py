@@ -23,7 +23,7 @@ from nekopower.acp.accounts import (
 )
 from nekopower.acp.catalog import KINDS, Detect, Kind
 from nekopower.host.ledger.schema import SESSION_ROWS_PREFIX
-from nekopower.host.task_agents.types import _USAGE_REASON
+from nekopower.host.task_agents.types import _USAGE_REASON, _shows_run_at_work
 from nekopower.host.usage_board import UsageBoard
 from nekopower.runtime_drivers import RUNTIME_BUILTIN, RUNTIME_DSH, spending_of
 from tests.unit.nekopower.fake_kinds import REPORT, FakeKind
@@ -187,12 +187,69 @@ async def test_before_a_request_is_sent_on_the_host_says_that_the_user_is_to_be_
     assert landing == [session_id]
 
 
+async def test_a_request_that_is_late_to_be_refused_does_not_give_back_those_that_were_made(at, monkeypatch) -> None:
+    host = at.host
+    session_id = await at.familiar("Shop site", HOST)
+    at.driver.environment["FAKE_ACP_STEPS"] = json.dumps(["ask", "sleep 30"])
+    commission_id = await host.commission_in_session(session_id, "tidy up")
+    agents = host.task_agents
+    await wait_until(lambda: any(row["status"] == 200 for row in at.driver.record("model-answer")), what="the first request")
+    assert not await agents._cb_budget(session_id, {"forwarded": True, "told": False})
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_USAGE_LIMIT_TOKENS", 100)
+
+    async def refuses(*_args: Any, **_more: Any) -> Any:
+        return SimpleNamespace(allow=False)
+
+    monkeypatch.setattr(host.permissions, "ask_each_time", refuses)
+    standing_over, reading, go_on = agents._usage_standing_over, asyncio.Event(), asyncio.Event()
+
+    async def slowly(*args: Any) -> Any:
+        found = await standing_over(*args)
+        if not reading.is_set():
+            reading.set()
+            await go_on.wait()
+        return found
+
+    monkeypatch.setattr(agents, "_usage_standing_over", slowly)
+    # Two came to the limit at once, and one of them is slow to hear of it.
+    late = asyncio.ensure_future(agents._cb_budget(session_id, {"forwarded": True, "told": False}))
+    await reading.wait()
+    assert "notice" in await agents._cb_budget(session_id, {"forwarded": True, "ask": True})
+    assert await agents._cb_budget(session_id, {"forwarded": True, "told": True}) is None
+    left = agents._sessions[commission_id].wind_up_left
+    go_on.set()
+    await late
+    assert left == nekopower_settings.TASK_AGENT_USAGE_WIND_UP_REQUESTS - 1 == agents._sessions[commission_id].wind_up_left
+    # (It is at work still.)
+    await host.shutdown()
+
+
 async def test_the_host_shuts_down_while_the_user_is_asked_whether_it_may_use_more(at, monkeypatch) -> None:
     monkeypatch.setattr(nekopower_settings, "TASK_AGENT_USAGE_LIMIT_TOKENS", 100)
     session_id = await at.familiar("Shop site", HOST)
     at.driver.environment["FAKE_ACP_STEPS"] = json.dumps(["ask", "ask", REPORT])
     await wait_status(at.host, await at.host.commission_in_session(session_id, "tidy up"), "waiting_user", timeout=30)
     await asyncio.wait_for(at.host.shutdown(), 15)
+
+
+async def test_what_a_request_used_is_booked_after_its_run_too_and_begins_none(at) -> None:
+    waits = "host report " + json.dumps({"status": "waiting", "summary": "Which colour?"})
+    at.driver.environment["FAKE_ACP_STEPS"] = json.dumps([waits])
+    session_id = await at.familiar("Shop site", HOST)
+    commission = await at.worked(session_id, "waiting_user")
+    agents = at.host.task_agents
+    session = agents._sessions[commission.id]
+    await wait_until(lambda: session.turn_id is None, what="its run being over")
+    # (As one is that waits for what it started.)
+    session.idle = True
+    # What it left running was answered only now.
+    await agents._handle({"type": "usage", "session_id": session_id, "input": 10, "output": 7, "forwarded": True})
+    assert session.idle and session.turn_id is None
+    kept = await at.host.ledger.get(commission.id)
+    assert (kept.requests, kept.tokens_in, kept.tokens_out) == (1, 10, 7)
+    assert not _shows_run_at_work({"type": "usage", "forwarded": True}) and _shows_run_at_work({"type": "usage"})
+    # (It waits for the user still.)
+    await at.host.shutdown()
 
 
 async def test_what_another_program_said_of_the_context_is_not_told_of_one_that_works_in_the_built_in_runtime(at) -> None:

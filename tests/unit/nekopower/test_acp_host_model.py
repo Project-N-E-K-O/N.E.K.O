@@ -213,6 +213,8 @@ async def test_what_it_asks_goes_to_the_users_model_with_their_key_and_is_counte
     assert used["context_tokens"] == 0
     # For the same reason nothing is learned from it of how long the model's cache lasts.
     assert used["prefix_changed"] is True
+    # Nor is it a sign that a run is at work: it may be told after the run it was made in.
+    assert used["forwarded"] is True
 
 
 async def test_one_that_speaks_messages_is_sent_on_as_it_came(tmp_path: Path, desk, service: Service) -> None:
@@ -420,7 +422,7 @@ async def test_what_was_used_is_counted_once_though_whoever_asked_hangs_up_as_it
 
     estimating, may_go_on, told = threading.Event(), threading.Event(), []
 
-    def slowly(_body: dict[str, Any], _reader: Any) -> dict[str, Any]:
+    def slowly(_cost: Any, _told: Any) -> dict[str, Any]:
         estimating.set()
         assert may_go_on.wait(20)
         return {"input_tokens": 5, "output_tokens": 2}
@@ -428,7 +430,7 @@ async def test_what_was_used_is_counted_once_though_whoever_asked_hangs_up_as_it
     async def let(_session_id: str) -> None:
         return None
 
-    monkeypatch.setattr(forward, "_estimated_usage", slowly)
+    monkeypatch.setattr(forward._Cost, "estimated", slowly)
     answer = b'data: {"choices": [{"index": 0, "delta": {"content": "x"}}]}\n\ndata: [DONE]\n\n'
     forwarder = forward.ModelForwarder(
         lambda *used: told.append(used), gate=let, transport=httpx.MockTransport(lambda _request: httpx.Response(200, content=answer)),
@@ -501,7 +503,7 @@ async def test_a_request_given_up_before_it_is_answered_is_counted_for_what_was_
         await asyncio.to_thread(driver.runtime._sessions["s1"].process.connection.kill)
         await driver.events.wait_for(lambda event: event["type"] == "ended" and event["reason"] == "error")
     (used,) = driver.events.of("usage")
-    assert 1_500 < used["input"] < 6_000 and used["output"] == 1
+    assert 1_500 < used["input"] < 6_000 and used["output"] == 0
 
 
 async def test_a_request_given_up_before_it_was_sent_is_not_counted() -> None:
@@ -545,14 +547,14 @@ async def test_what_is_known_only_after_the_end_is_not_put_down_to_whoever_has_t
 ) -> None:
     from nekopower.dsh import forward
 
-    estimate, may_go_on, done = forward._estimated_usage, threading.Event(), threading.Event()
+    estimate, may_go_on, done = forward._Cost.estimated, threading.Event(), threading.Event()
 
     def slowly(*args: Any) -> dict[str, Any]:
         assert may_go_on.wait(30)
         done.set()
         return estimate(*args)
 
-    monkeypatch.setattr(forward, "_estimated_usage", slowly)
+    monkeypatch.setattr(forward._Cost, "estimated", slowly)
     monkeypatch.setattr(nekopower_settings, "ACP_CLOSE_SECONDS", 0.5)
     service.holds = threading.Event()
     driver = desk()
@@ -577,6 +579,29 @@ async def test_what_is_known_only_after_the_end_is_not_put_down_to_whoever_has_t
     # Its own are counted.
     await driver.run("!ask")
     assert len(driver.events.of("usage")) == 1
+
+
+async def test_a_shutdown_waits_no_longer_than_a_close_for_what_is_still_being_counted(tmp_path: Path, desk, service: Service, monkeypatch) -> None:
+    from nekopower.dsh import forward
+
+    counting, may_go_on = threading.Event(), threading.Event()
+
+    def never(*_args: Any) -> dict[str, Any]:
+        counting.set()
+        assert may_go_on.wait(60)
+        return {}
+
+    monkeypatch.setattr(forward._Cost, "estimated", never)
+    monkeypatch.setattr(nekopower_settings, "ACP_CLOSE_SECONDS", 1.0)
+    service.tells = False
+    driver = desk()
+    await driver.started(driver.spec(tmp_path))
+    await driver.runtime.prompt("s1", "!ask")
+    assert await asyncio.to_thread(counting.wait, 20)
+    try:
+        await asyncio.wait_for(driver.runtime.shutdown(), 10)
+    finally:
+        may_go_on.set()
 
 
 async def test_an_answer_that_is_an_error_is_not_counted(tmp_path: Path, desk, service: Service) -> None:

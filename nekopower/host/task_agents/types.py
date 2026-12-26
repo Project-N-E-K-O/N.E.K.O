@@ -977,9 +977,12 @@ def _shows_run_at_work(event: dict[str, Any]) -> bool:
     """Whether a session event shows a run at work on what it was given.
 
     ``started`` does not: it answers the start, before any work is sent.
-    Nor does an error or an end other than a completed run.
+    Nor does an error or an end other than a completed run, or what a
+    request used that may be told after its run (``UsageEvent.forwarded``).
     """
     kind = event.get("type")
+    if kind == "usage" and event.get("forwarded") is True:
+        return False
     if kind == "ended":
         return event.get("reason") == "completed"
     return kind in ("text", "thinking", "plan", "tool_start", "tool_update", "tool_end", "report", "usage", "host_request")

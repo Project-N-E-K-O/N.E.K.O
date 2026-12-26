@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from typing import Any
 
@@ -14,10 +15,13 @@ from nekopower.dsh.forward import (
     MESSAGES,
     ModelForwarder,
     Took,
+    _Cost,
+    _UsageReader,
     follows_final_report,
     prepare_request,
     unsupported_reason,
 )
+from nekopower.runtime.model import usage_from_metadata
 from nekopower.runtime.protocol import ModelConfig
 
 REPORT = "mcp__host__report"
@@ -308,6 +312,103 @@ async def test_dsh_asks_in_chat_completions_whatever_its_model_is_set_up_as_and_
         statuses.append(asgi.status)
     await forwarder.aclose()
     assert statuses == [200, 404] and asked == ["http://model.test/v1/chat/completions"]
+
+
+# ---------------------------------------------------------------------------
+# What a request is counted for, where the work is limited by that
+# ---------------------------------------------------------------------------
+
+_POST, _CONNECT = (type("Asked", (), {"method": method}) for method in (b"POST", b"CONNECT"))
+_CONNECTING = [("connection.connect_tcp.started", None)]
+_BEGUN = [("http11.send_request_headers.started", _POST), ("http11.send_request_body.started", _POST)]
+_OUT = [*_BEGUN, ("http11.send_request_body.complete", None)]
+_TEXT = {"choices": [{"index": 0, "delta": {"content": "word " * 40}}]}
+_FIRST = {"type": "message_start", "message": {"usage": {"input_tokens": 100, "output_tokens": 1}}}
+_WORDS = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "word " * 40}}
+
+
+@pytest.mark.parametrize(("went", "status", "answer", "counted"), [
+    # The whole of it did not go out.
+    ([], None, [], None), (_CONNECTING, None, [], None), ([*_CONNECTING, *_BEGUN], None, [], None),
+    # What went out was a request of the proxy's.
+    ([*_CONNECTING, ("http11.send_request_headers.started", _CONNECT), ("http11.send_request_body.complete", None)], None, [], None),
+    # The connection it went out on was gone, and there is no other yet.
+    ([*_OUT, *_CONNECTING], None, [], None), ([*_OUT, *_BEGUN], None, [], None),
+    # It went out, and nothing came: it may have been worked on.
+    (_OUT, None, [], ("about", 0)), ([*_OUT, *_CONNECTING, *_OUT], None, [], ("about", 0)),
+    # It was refused: by its status, or by an answer that is an error.
+    (_OUT, 500, [], None), (_OUT, 429, [], None), (_OUT, 302, [], None),
+    (_OUT, 200, [{"error": {"message": "overloaded"}}], None), (_OUT, 200, [{"type": "error", "error": {"type": "overloaded_error"}}], None),
+    # What it was answered with before that is not taken back.
+    (_OUT, 200, [_TEXT, {"error": {"message": "overloaded"}}], ("about", 40)), (_OUT, 200, [_FIRST, {"type": "error", "error": {}}], (100, 1)),
+    # An answer that broke off.
+    (_OUT, 200, [], ("about", 0)), (_OUT, 200, [_TEXT], ("about", 40)), (_OUT, 200, [_FIRST], (100, 1)), (_OUT, 200, [_FIRST, _WORDS], (100, 40)),
+    # A whole one: as it says, and what it does not say as about what it was.
+    (_OUT, 200, [_TEXT, {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 7}}], (100, 7)),
+    (_OUT, 200, [_FIRST, _WORDS, {"type": "message_delta", "usage": {"output_tokens": 7}}], (100, 7)),
+    (_OUT, 200, [_TEXT, {"choices": [], "usage": {"completion_tokens": 7}}], ("about", 7)),
+    (_OUT, 200, [_TEXT, {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 0}}], (100, 40)),
+    (_OUT, 200, [_TEXT, {"choices": [], "usage": {"prompt_tokens": 0, "completion_tokens": 0}}], ("about", 40)),
+    (_OUT, 200, [{"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 0}}], (100, 0)),
+])
+async def test_what_a_request_is_counted_for_goes_by_how_far_it_came(
+    went: list[Any], status: int | None, answer: list[Any], counted: tuple[Any, int] | None,
+) -> None:
+    reader = _UsageReader(True, keep=True)
+    cost = _Cost({"messages": [{"role": "user", "content": "said " * 400}]}, reader, limited=True)
+    for event, request in went:
+        await cost.note(event, {"request": request} if request is not None else {})
+    cost.status = status
+    if status is None or status < 400:
+        reader.feed(_sse(*answer) if answer else b"")
+    told, in_part = cost.settled()
+    if in_part:
+        told = cost.estimated(told)
+    if counted is None:
+        assert told is None
+        return
+    used = usage_from_metadata(told)
+    assert used.input > 150 if counted[0] == "about" else used.input == counted[0]
+    assert abs(used.output - counted[1]) <= (2 if counted[1] == 40 else 0)
+
+
+async def test_of_dsh_nothing_is_counted_but_what_the_endpoint_said() -> None:
+    reader = _UsageReader(True)
+    cost = _Cost({"messages": []}, reader, limited=False)
+    cost.status = 200
+    reader.feed(_sse(_TEXT))
+    assert cost.settled() == (None, False)
+
+
+@pytest.mark.parametrize("ends", ["the endpoint breaks off", "whoever asked cannot be sent to"])
+async def test_a_request_is_counted_whatever_ended_it(ends: str) -> None:
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self) -> Any:
+            yield _sse(_TEXT)
+            if ends == "the endpoint breaks off":
+                raise httpx.ReadError("gone")
+            yield _sse(_TEXT)
+
+    async def let(_session_id: str) -> None:
+        return None
+
+    told: list[dict[str, Any]] = []
+    forwarder = ModelForwarder(
+        lambda _id, used, _took: told.append(used), gate=let, transport=httpx.MockTransport(lambda _request: httpx.Response(200, stream=Body())),
+    )
+    forwarder.bind(PROCESS, "slot-3", "commission-1", ModelConfig(model="m", base_url="http://model.test/v1", api_key="k"))
+    asgi = _Asgi()
+
+    async def send(message: dict[str, Any]) -> None:
+        if ends != "the endpoint breaks off" and message["type"] == "http.response.body":
+            raise OSError("gone")
+        await asgi.send(message)
+
+    with contextlib.suppress(OSError):
+        await forwarder.serve(PROCESS, json.dumps(_payload()).encode(), asgi.receive, send)
+    await forwarder.aclose()
+    (used,) = told
+    assert used["input_tokens"] > 0 and abs(used["output_tokens"] - 40) <= 2
 
 
 async def test_usage_is_found_whatever_way_the_answer_is_cut_into_pieces() -> None:

@@ -1902,6 +1902,10 @@ class BillingUsageMixin:
             return stop_verdict
         if not self._is_live_session(commission_id, session):
             return {"stop": True}
+        if session.wind_up_left is not None:
+            # Another request of the session was refused while this was awaited (a program may make several
+            # at once), and some of those it has left may be made by now: it does not have all of them again.
+            return self._merge_fallback_policy(await self._wind_up_step(session, unsent=unsent), deny_fallback)
         # The request this is asked before is the first of those it has left, where it is made (see ``forwarded``).
         session.wind_up_left = max(0, TASK_AGENT_USAGE_WIND_UP_REQUESTS - (0 if forwarded else 1))
         self._winding_up[commission_id] = session.wind_up_left

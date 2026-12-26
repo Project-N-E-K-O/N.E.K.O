@@ -778,7 +778,7 @@ class AcpRuntime:
             duration_ms=took.duration_ms, first_output_ms=took.first_output_ms, model=session.spec.model.model,
             # Not known to go on from the request before: its helpers ask as well, each with a conversation of its own.
             # So nothing is learned from it of how long the model's cache lasts.
-            prefix_changed=True,
+            prefix_changed=True, forwarded=True,
         ))
 
     async def _all_counted(self, session: AcpSession) -> None:
@@ -790,10 +790,10 @@ class AcpRuntime:
         process = session.process
         try:
             if process is not None and process.forwards and self._forwarder is not None:
-                ending = asyncio.ensure_future(self._forwarder.end(process.forwards))
-                self._closing_quietly.add(ending)
-                ending.add_done_callback(self._closing_quietly.discard)
-                await asyncio.wait({ending}, timeout=self._timeouts().close)
+                # (Nothing of the waiting is left after that, for a shutdown to wait for once more.)
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(self._timeouts().close):
+                        await self._forwarder.end(process.forwards)
         finally:
             session.counted_up = True
 

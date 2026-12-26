@@ -318,6 +318,8 @@ class _UsageReader:
         self.usage: dict[str, Any] | None = None
         # Messages told what went in, and not yet what came out: the answer broke off before its end.
         self.half_told = False
+        # Before anything was written it said that it is an error, though it began like an answer.
+        self.refused = False
         # Whether the model has begun to write. An endpoint may open the answer long before that.
         self.begun = False
 
@@ -347,6 +349,7 @@ class _UsageReader:
         self.begun = self.begun or _says_something(event)
         if not isinstance(event, dict):
             return
+        self.refused = self.refused or not self.begun and bool(event.get("error"))
         # Messages tells what went in as the answer begins, and what came out as it ends.
         begins = event.get("message") if event.get("type") == "message_start" else None
         usage = begins.get("usage") if isinstance(begins, dict) else event.get("usage")
@@ -365,7 +368,10 @@ class _UsageReader:
             answer = json.loads(b"".join(self._whole).decode("utf-8"))
         except (ValueError, RecursionError):
             return None
-        usage = answer.get("usage") if isinstance(answer, dict) else None
+        if not isinstance(answer, dict):
+            return None
+        self.refused = bool(answer.get("error"))
+        usage = answer.get("usage")
         return usage if isinstance(usage, dict) else None
 
     def written(self) -> str:
@@ -397,34 +403,80 @@ def _written_in(value: Any, parts: list[str]) -> None:
                 _written_in(item, parts)
 
 
-def _says_nothing(usage: dict[str, Any] | None) -> bool:
-    """Whether an answer did not tell what it used: not at all, or that it was nothing."""
-    from nekopower.runtime.model import usage_from_metadata
+class _Cost:
+    """What one request that is sent on is counted for: the one place that decides whether, and for how much.
 
-    if usage is None:
-        return True
-    told = usage_from_metadata(usage)
-    return not (told.input or told.output or told.cache_read or told.cache_write)
+    By how far it came, and by nothing else. What ended it (whoever asked hung
+    up, their process or their session is gone, the endpoint broke off, the
+    host shuts down) changes nothing of what it may have cost:
 
+    - the whole of it did not go out: nothing;
+    - it was refused, by a status that is none of success or by an answer
+      that is an error: nothing;
+    - else what the endpoint said it used, and what of that it did not say as
+      about what it was. An endpoint that has all of a request may have
+      worked on it, though it never answered.
 
-def _estimated_usage(body: dict[str, Any], reader: _UsageReader, told: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Return about what a request used whose answer did not say, or said only of what went in (``told``). Blocking.
-
-    Some services never tell, and a program may ask them not to. Left at
-    nothing, work that is limited by what it uses would have no limit.
+    dsh, whose work nobody limits here, is told of what the endpoint said
+    and of nothing else (``limited``).
     """
-    from nekopower.runtime.model import _estimate_wire_tokens
-    from utils.tokenize import count_tokens
 
-    written = max(1, count_tokens(reader.written()))
-    if told is not None:
-        return {**told, "output_tokens": max(written, int(told.get("output_tokens") or 0))}
-    messages = body.get("messages")
-    said = [{"system": body.get("system")}, *(messages if isinstance(messages, list) else ())]
-    return {
-        "input_tokens": _estimate_wire_tokens(said, body.get("tools")),
-        "output_tokens": written,
-    }
+    def __init__(self, body: dict[str, Any], reader: _UsageReader, *, limited: bool) -> None:
+        self._body = body
+        self._reader = reader
+        self._limited = limited
+        # The whole of it went out, on the connection it is on now.
+        self._out = self._its_own = False
+        # What it was answered with, once it was.
+        self.status: int | None = None
+
+    async def note(self, event: str, info: Mapping[str, Any]) -> None:
+        """Hear from the HTTP client how far it is (its ``trace``)."""
+        if event.endswith((".connect_tcp.started", ".send_request_headers.started")):
+            # Also once more, where the connection it went out on was gone already. And by way of
+            # a proxy a request of the proxy's own goes first.
+            self._out = False
+            self._its_own = getattr(info.get("request"), "method", b"") == b"POST"
+        elif event.endswith(".send_request_body.complete"):
+            self._out = self._its_own
+
+    def settled(self) -> tuple[dict[str, Any] | None, bool]:
+        """Return what the endpoint said it used, and whether some of that is to be estimated (``estimated``)."""
+        from nekopower.runtime.model import usage_from_metadata
+
+        told = self._reader.finish()
+        if not self._limited:
+            return told, False
+        said = usage_from_metadata(told or {})
+        went_in, came_out = said.input or said.cache_read or said.cache_write, said.output
+        if not (went_in or came_out) and (
+            not self._out if self.status is None
+            else not 200 <= self.status < 300 or self._reader.refused and not self._reader.begun
+        ):
+            return None, False
+        # (That nothing came out is true of an answer that is whole, where nothing was written.)
+        return told, not went_in or self._reader.half_told or not came_out and self._reader.begun
+
+    def estimated(self, told: dict[str, Any] | None) -> dict[str, Any]:
+        """Return what it used, with what was not said as about what it was. Blocking.
+
+        Some services never tell, and a program may ask them not to. Left at
+        nothing, work that is limited by what it uses would have no limit.
+        """
+        from nekopower.runtime.model import _estimate_wire_tokens, usage_from_metadata
+        from utils.tokenize import count_tokens
+
+        said = usage_from_metadata(told or {})
+        # Of an answer that broke off, no less than was said when it began.
+        came_out = said.output if said.output and not self._reader.half_told else max(
+            count_tokens(self._reader.written()), said.output
+        )
+        if said.input or said.cache_read or said.cache_write:
+            # (By that name in either interface: it is the one that is looked for first.)
+            return {**{name: value for name, value in (told or {}).items() if name != "total_tokens"}, "completion_tokens": came_out}
+        messages = self._body.get("messages")
+        sent = [{"system": self._body.get("system")}, *(messages if isinstance(messages, list) else ())]
+        return {"input_tokens": _estimate_wire_tokens(sent, self._body.get("tools")), "output_tokens": came_out}
 
 
 def _ms_since(moment: float) -> int:
@@ -660,43 +712,32 @@ class ModelForwarder:
             pool=DSH_FORWARD_CONNECT_SECONDS,
         )
         started = False
-        # What it was answered with, once it was.
-        status: int | None = None
-        # The whole of it went out. (By way of a proxy, a request of the proxy's own goes before it.)
-        its_own = sent = False
-        # Whoever asked gave it up after that and before it was answered. It may have been read by then, and be paid for.
-        given_up = False
         counting: asyncio.Future[None] | None = None
         asked_at = time.monotonic()
         first_output_ms: int | None = None
         # Fed only with an answer that is no error, so an error counts as no request.
         reader = _UsageReader(streamed, keep=self._gate is not None)
+        cost = _Cost(body, reader, limited=self._gate is not None)
         # The beginning of what a request was refused with, as far as it may
         # say that the input was too long.
         refusal = bytearray()
 
-        async def note_sent(event: str, info: Mapping[str, Any]) -> None:
-            nonlocal its_own, sent
-            if event.endswith(".send_request_body.started"):
-                its_own = info["request"].method == b"POST"
-            elif event.endswith(".send_request_body.complete"):
-                sent = its_own
-
         async def count() -> None:
-            """Hand on what the request cost, once, if the answer has told it. Where it is limited by that, about what it was otherwise."""
+            """Hand on what the request cost (``_Cost``), once."""
             nonlocal counting
             if counting is None:
-                counting = asyncio.ensure_future(hand_on(reader.finish(), Took(_ms_since(asked_at), first_output_ms)))
+                counting = asyncio.ensure_future(hand_on(Took(_ms_since(asked_at), first_output_ms)))
             # To its end, though whoever asked hangs up meanwhile: it was used all the same.
             await finish_through_cancellation(counting)
 
-        async def hand_on(usage: dict[str, Any] | None, took: Took) -> None:
+        async def hand_on(took: Took) -> None:
             try:
-                if self._gate is not None and (given_up or status is not None and status < 400):
-                    if _says_nothing(usage):
-                        usage = await asyncio.to_thread(_estimated_usage, body, reader)
-                    elif reader.half_told:
-                        usage = await asyncio.to_thread(_estimated_usage, body, reader, usage)
+                usage, in_part = cost.settled()
+                if in_part:
+                    try:
+                        usage = await asyncio.to_thread(cost.estimated, usage)
+                    except Exception:  # noqa: BLE001 - what was said is counted all the same
+                        logger.exception("estimating what a model request used failed")
                 if usage is not None:
                     (route.on_usage or self._on_usage)(route.session_id, usage, took)
             except Exception:  # noqa: BLE001 - counting must not fail the request
@@ -705,9 +746,9 @@ class ModelForwarder:
         try:
             async with client.stream(
                 "POST", url, headers=headers, content=json.dumps(body, ensure_ascii=False).encode("utf-8"), timeout=timeout,
-                extensions={"trace": note_sent} if self._gate is not None else None,
+                extensions={"trace": cost.note} if self._gate is not None else None,
             ) as answer:
-                status = answer.status_code
+                cost.status = answer.status_code
                 content_type = answer.headers.get("content-type") or "application/json"
                 await send(
                     {
@@ -733,13 +774,6 @@ class ModelForwarder:
                 await count()
                 self._learn_window(route, bytes(refusal))
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
-        except asyncio.CancelledError:
-            # dsh hung up. It does so as soon as it has what it needs, which
-            # may be before the endpoint ends the answer; what the answer had
-            # told of its cost by then was spent all the same.
-            given_up = sent and status is None
-            await count()
-            raise
         except httpx.HTTPError as exc:
             # The address is the user's own configuration; the key is not in it.
             logger.warning("a forwarded model request failed: %s", type(exc).__name__)
@@ -749,6 +783,11 @@ class ModelForwarder:
             else:
                 # Cut off in the middle: dsh sees a broken stream and repeats the request.
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
+        finally:
+            # Whatever ended it. Most of all that dsh hung up: it does so as soon as it has what it
+            # needs, which may be before the endpoint ends the answer, and what the answer had told
+            # of its cost by then was spent all the same.
+            await count()
 
 
 def _is_messages(model: ModelConfig) -> bool:
