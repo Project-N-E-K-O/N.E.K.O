@@ -11456,14 +11456,17 @@ def test_orbit_profile_list_retry_clears_health_card(
 
 @pytest.mark.frontend
 @pytest.mark.parametrize("width,height", [(1080, 650), (1280, 720), (1440, 900), (1920, 1080)])
+@pytest.mark.parametrize("older,repeats", [(False, 24), (True, 4), (True, 24)])
 def test_orbit_long_memo_keeps_actions_visible(
     mock_page: Page, running_server: str, seed_memory_file: Path, width: int, height: int,
+    older: bool, repeats: int,
 ):
     mock_page.set_viewport_size({"width": width, "height": height})
-    memo = "我们约好周末一起去看电影。" * 24
-    rows = [{"type": "system", "data": {"content": "先前对话的备忘录: " + memo}}]
+    memo = "我们约好周末一起去看电影。" * repeats
+    content = "今天一起散步。" * 16 + "\n\n---\n\n" + memo if older else memo
+    rows = [{"type": "system", "data": {"content": "先前对话的备忘录: " + content}}]
     _open_recent_talk(mock_page, running_server, seed_memory_file, rows)
-    box = _edit_memo(mock_page)
+    box = _edit_memo(mock_page, older=older)
     actions = mock_page.locator(".recent-note-edit .recent-edit-acts")
     _assert_centers_reachable(actions.get_by_role("button"))
     mock_page.keyboard.insert_text("好")
@@ -11471,6 +11474,8 @@ def test_orbit_long_memo_keeps_actions_visible(
     _settle_animations(mock_page.locator("#memory-save-bar"))
     expect(actions.get_by_role("button")).to_have_text(["改好了", "取消"])
     _assert_centers_reachable(actions.get_by_role("button"))
+    mock_page.keyboard.insert_text("呀")
+    expect(box).to_have_value(memo + "好呀")
     expect(box).to_be_in_viewport(ratio=0.99)
     # Chromium reveals the caret, leaving the bottom padding and part of the leading below it.
     assert box.evaluate("""n => {
@@ -11482,7 +11487,9 @@ def test_orbit_long_memo_keeps_actions_visible(
 
 @pytest.mark.frontend
 def test_recent_memo_keeps_closing_punctuation(mock_page: Page, running_server: str, seed_memory_file: Path):
-    sentences = ["我们约好周末一起去看电影" * 4 + end for end in ("。”", "！」", "？）", '。"', "！'", "？)")]
+    lead = "我们约好周末一起去看电影" * 4
+    sentences = [lead + end for end in ("。”", "！」", "？）", "？)")]
+    sentences.extend([lead + "。", '"' + lead + '。"', "'Let's go！" + lead + "！'", "她笑着说。" + lead + "。"])
     sentences.extend(["真的吗！？" + "”" * 40000, "尾段"])
     rows = [{"type": "system", "data": {"content": "先前对话的备忘录: " + "".join(sentences)}}]
     _open_recent_talk(mock_page, running_server, seed_memory_file, rows)

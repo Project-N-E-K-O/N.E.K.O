@@ -1932,9 +1932,11 @@ body.memory-browser-page .editor[data-orbit-scroll] :is(
                 min-height: 0;
                 filter: none;
             }
-            /* 先为页签、便签标题、操作和保存栏留位，避免首字输入时保存栏挤走光标所在行。 */
+            /* 聚焦「较久前」时已滚到编辑区。首字输入前就给保存栏留位，避免随后挤走操作按钮。 */
+            --orbit-savebar-space: 94px;
+            &:has(.recent-note-input) .recent-stage { min-height: var(--orbit-savebar-space); }
             & textarea.nk-textarea.recent-note-input {
-                --nk-textarea-max: calc(var(--orbit-panel-height) - 292px);
+                --nk-textarea-max: calc(var(--orbit-panel-height) - 198px - var(--orbit-savebar-space));
                 min-height: 0;
             }
             & .recent-note-sheet {

@@ -5256,9 +5256,19 @@
             chunks.push(block);
             paragraph = '';
         }
-        // 向前一次读完句末标点和收尾引号，避免在长串引号中反复回溯。
+        // 只在等长的分段副本里区分直引号的开合，跳过英文单词内的撇号。显示仍按原文切片。
+        let doubleOpen = false;
+        let singleOpen = false;
+        const boundaries = text.replace(/"|(?<![a-zA-Z])'|'(?![a-zA-Z])/g, quote => {
+            if (quote === '"') {
+                doubleOpen = !doubleOpen;
+                return doubleOpen ? '“' : '”';
+            }
+            singleOpen = !singleOpen;
+            return singleOpen ? '‘' : '’';
+        });
         let start = 0;
-        for (const boundary of text.matchAll(/[。！？][。！？”’」』）】》"')]*|，(?=期间|此前|之前|之后|随后)|\n|$/gu)) {
+        for (const boundary of boundaries.matchAll(/[。！？][。！？”’」』）】》)]*|，(?=期间|此前|之前|之后|随后)|\n|$/gu)) {
             const end = boundary.index + boundary[0].length;
             if (end === start) continue;
             const sentence = text.slice(start, end);
