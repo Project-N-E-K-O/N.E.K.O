@@ -79,10 +79,12 @@ const messages: KindsMessages = {
     update: '{version} に更新', remove: 'アンインストール', removeTitle: '{name} をアンインストールしますか？',
     removeAbout: 'プログラムをこのパソコンから削除します。使うときは、また入れられます。アカウントと会話は残ります',
     inUse: '使い魔が使っているので、今はアンインストールできません', removeBusy: 'プログラムがまだ開いているので、削除していません。ウィンドウを閉じて、もう一度試してください',
+    signinOr: '専用プログラムでログインするか、ログインせずに「AIサービス」のモデルを使えます',
   },
   page: {
     parts: { accounts: 'アカウント', can: 'この子の性格', installed: '入っている場所' },
     add: 'アカウントを追加', ownOnly: 'ログインはパソコン全体でひとつです',
+    hostModel: 'AIサービスのモデル', hostAbout: 'ログイン不要。「AIサービス」で設定したモデルとキーを使います', hostReady: '使えます',
     ownAccount: 'このパソコンの元のログイン', noName: '名前なし', byKey: 'キーを使用', same: '「{name}」と同じアカウントです', seen: 'わかりました',
     ownSignin: '自分のターミナルでログインしてください',
     resets: '{when}に戻る', left: '残り',

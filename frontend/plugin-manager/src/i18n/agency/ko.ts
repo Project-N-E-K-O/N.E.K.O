@@ -159,6 +159,11 @@ const messages: AgencyMessages = {
       account_or_network: '로그인이 필요하거나 네트워크에 연결되지 않아요',
       account_gone: '쓰던 계정이 삭제됐어요',
       account_quota: '계정 한도를 다 썼어요',
+      host_model_free: '무료 모델은 아직 쓸 수 없어요',
+      host_model_interface: 'Anthropic API 모델만 쓸 수 있어요',
+      host_model_chatgpt: '‘AI 서비스’가 ChatGPT 구독이라 쓸 수 없어요',
+      host_model_none: '‘AI 서비스’에 설정한 모델이 없어요',
+      host_model_unsupported: '‘AI 서비스’의 모델은 쓸 수 없어요',
     },
   },
   notice: {

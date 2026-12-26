@@ -159,6 +159,11 @@ const messages: AgencyMessages = {
       account_or_network: 'ログインが必要か、ネットワークにつながっていません',
       account_gone: '使っていたアカウントが削除されました',
       account_quota: 'アカウントの利用枠を使い切りました',
+      host_model_free: '無料モデルは今のところ使えません',
+      host_model_interface: 'Anthropic API のモデルにだけ対応しています',
+      host_model_chatgpt: '「AIサービス」が ChatGPT サブスクリプションのため使えません',
+      host_model_none: '「AIサービス」にモデルが未設定です',
+      host_model_unsupported: '「AIサービス」のモデルは使えません',
     },
   },
   notice: {

@@ -79,10 +79,12 @@ const messages: KindsMessages = {
     update: 'Actualizar a {version}', remove: 'Desinstalar', removeTitle: '¿Desinstalar {name}?',
     removeAbout: 'El programa se borra de este equipo y se puede volver a instalar cuando quieras. Sus cuentas y conversaciones se quedan',
     inUse: 'Un familiar lo está usando; ahora no se puede desinstalar', removeBusy: 'Su programa sigue abierto y no se borró nada. Cierra su ventana y reinténtalo',
+    signinOr: 'Inicia sesión en su propio programa o usa el modelo de «Servicio IA» sin iniciar sesión',
   },
   page: {
     parts: { accounts: 'Cuentas', can: 'Cómo es', installed: 'Dónde está' },
     add: 'Añadir cuenta', ownOnly: 'Tiene una sola sesión para todo el equipo',
+    hostModel: 'Modelo de Servicio IA', hostAbout: 'Sin iniciar sesión: usa el modelo y la clave de «Servicio IA»', hostReady: 'Listo',
     ownAccount: 'La sesión de este equipo', noName: 'Cuenta sin nombre', byKey: 'Con clave', same: 'Es la misma cuenta que «{name}»', seen: 'Entendido',
     ownSignin: 'Inicia sesión en tu propia terminal',
     resets: 'vuelve {when}', left: 'Queda',

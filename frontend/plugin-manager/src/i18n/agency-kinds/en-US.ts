@@ -79,10 +79,12 @@ const messages: KindsMessages = {
     update: 'Update to {version}', remove: 'Uninstall', removeTitle: 'Uninstall {name}?',
     removeAbout: 'The program is deleted from this computer, and can be installed again any time. Its accounts and conversations stay',
     inUse: 'A familiar is using it, so it cannot be uninstalled now', removeBusy: 'Its program is still open, so nothing was removed. Close its window and try again',
+    signinOr: 'Sign in in its own program, or use the model from AI Service without signing in',
   },
   page: {
     parts: { accounts: 'Accounts', can: 'What it is like', installed: 'Where it is' },
     add: 'Add account', ownOnly: 'It has one sign-in for the whole computer',
+    hostModel: 'Model from AI Service', hostAbout: 'No sign-in: it uses the model and key set up in AI Service', hostReady: 'Ready',
     ownAccount: 'This computer’s own sign-in', noName: 'Account without a name', byKey: 'With a key', same: 'Same account as “{name}”', seen: 'Got it',
     ownSignin: 'Sign in in your own terminal',
     resets: 'back {when}', left: 'Left',

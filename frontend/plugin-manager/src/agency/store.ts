@@ -220,7 +220,8 @@ export const useAgencyStore = defineStore('agency', () => {
       kindsTaken = mine
       for (const kind of runtimes) {
         abilities.set(kind.name, kind.capabilities)
-        if ((kind.accounts?.count ?? 0) > 1) several.add(kind.name)
+        // (The model the user set up with us is one more way it may work, where it can be used.)
+        if ((kind.accounts?.count ?? 0) + (kind.accounts?.host && !kind.accounts.host.code ? 1 : 0) > 1) several.add(kind.name)
         else several.delete(kind.name)
       }
       return true

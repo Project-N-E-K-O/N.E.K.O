@@ -161,6 +161,11 @@ const messages: AgencyMessages = {
       account_or_network: 'Нужно войти в аккаунт, или нет подключения к сети',
       account_gone: 'Его аккаунт удалён',
       account_quota: 'Лимит его аккаунта исчерпан',
+      host_model_free: 'Бесплатная модель ему пока недоступна',
+      host_model_interface: 'Работает только с моделями через Anthropic API',
+      host_model_chatgpt: 'В «ИИ-сервисе» подписка ChatGPT — ему она недоступна',
+      host_model_none: 'В «ИИ-сервисе» ещё нет модели',
+      host_model_unsupported: 'Модель из «ИИ-сервиса» ему недоступна',
     },
   },
   notice: {
