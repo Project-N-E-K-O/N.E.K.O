@@ -32,7 +32,7 @@ Agent Server は内部ループバックサービスです。NekoPower ホスト
 | `GET` | `/tasks/{task_id}` | タスクを 1 件取得。存在しなければ `404` |
 | `POST` | `/tasks/{task_id}/cancel` | タスクを 1 件中止。存在しなければ `404`、すでに終了していれば `success: false` とその `status` |
 | `POST` | `/api/agent/tasks/{task_id}/complete` | プラグインの deferred 結果の完了コールバック |
-| `POST` | `/admin/control` | 管理操作。`action: "end_all"` で進行中のタスクをすべて中止（`X-CSRF-Token` 必須） |
+| `POST` | `/admin/control` | 管理操作。`action: "end_all"` で進行中のタスクをすべて中止。それ以外の `action` は `X-CSRF-Token` 必須 |
 | `POST` | `/notify_config_changed` | モデル/API 設定変更後の内部通知 |
 
 `/tasks` が返すタスクオブジェクトは [Agent API](/ja/api/rest/agent) の「タスクオブジェクト」を参照してください。フィールドは今後追加されることがあります。

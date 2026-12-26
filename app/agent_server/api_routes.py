@@ -15,7 +15,7 @@
 
 """Agent control and intent-restore endpoints."""
 
-from fastapi import Depends
+from fastapi import Depends, Request
 
 from .api_shared import (  # noqa: F401
     Any,
@@ -1244,7 +1244,17 @@ async def _close_browser_at_end_all(*, track: str = "all") -> None:
                 builtin_provider.kill_browser_unwaited(track=track)
 
 
-@app.post("/admin/control", dependencies=[Depends(require_launch_token)])
+@app.post("/admin/control")
+async def admin_control_asked(request: Request, payload: Dict[str, Any]):
+    """``admin_control`` for a request: what changes the master switch needs the token of this launch.
+
+    Stopping everything does not: it has to work also where the main server holds another token.
+    """
+    if (payload or {}).get("action") != "end_all":
+        require_launch_token(request)
+    return await admin_control(payload)
+
+
 async def admin_control(payload: Dict[str, Any]):
     action = (payload or {}).get("action")
     if action == "end_all":

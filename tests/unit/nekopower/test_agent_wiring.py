@@ -3235,6 +3235,11 @@ async def test_the_switches_are_changed_only_with_the_token_of_this_launch(wirin
             assert (await client.post(path, json=body, headers={TOKEN_HEADER: "the-launch"})).status_code == 200
         let_in = await client.post("/admin/control", json={"action": "nothing of the kind"}, headers={TOKEN_HEADER: "the-launch"})
         assert let_in.status_code == 400
+        # Stopping everything is no switch: it works whoever holds which token.
+        for headers in ({}, {TOKEN_HEADER: "another"}):
+            stopped = await client.post("/admin/control", json={"action": "end_all"}, headers=headers)
+            assert stopped.status_code == 200 and stopped.json()["success"] is True
+        assert wiring.shared.Modules.analyzer_enabled is before[0]
 
 
 async def test_the_console_reads_the_switches_without_using_up_the_notification_for_the_main_page(wiring, monkeypatch):
