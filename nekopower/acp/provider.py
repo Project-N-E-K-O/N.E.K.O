@@ -137,8 +137,13 @@ class AcpKindDriver:
 
         return AcpRuntime(
             on_event, host, name=self.kind.display, kind=self.kind, launch=self.launch, environment=self._environment,
-            accounts=self.accounts,
+            accounts=self.accounts, superseded=self.superseded if self._programs is not None else None,
         )
+
+    def superseded(self, launch: Any) -> bool:
+        """Whether the host installed another program of it since a process was started. Blocking; asks no program anything."""
+        ours = self._programs.found(self.kind) if self._programs is not None else None
+        return ours is not None and ours.path != launch.path
 
     def launch(self) -> Any:
         """Return how to start the kind's program; raises ``AcpUnavailable`` when it is not there or not fit. Blocking."""
@@ -148,7 +153,7 @@ class AcpKindDriver:
         return AcpLaunch(
             argv=(*found.command, *self.kind.args, *self.kind.cautious.args),
             env={**found.env, **self.kind.cautious.env, **self._settings()},
-            version=found.version,
+            version=found.version, path=found.path,
             # What says that it runs inside of Antigravity: it would use the sessions of the desktop app then.
             unset=tuple(name for name in os.environ if name.upper().startswith("ANTIGRAVITY_"))
             if self.kind.id == "antigravity" else (),
@@ -228,6 +233,9 @@ class AcpKindDriver:
         return runtime.resumed(session_id)
 
     async def prepare(self, runtime: Any, model: Any) -> None:
+        if self._programs is not None and not runtime.session_ids and not runtime.process_ids:
+            # Nobody is in it and nothing of it runs: what an update left for those who were in it goes now.
+            await self._programs.tidy(self.kind, wait=False)
         await runtime.prepare(model)
 
     # -- what the console asks of it ---------------------------------------
@@ -281,8 +289,8 @@ class AcpKindDriver:
             # Also where it was given up a moment after it was there.
             self.finder.forget()
         if new:
-            # It is there: what is left of an older one goes once nobody is in it, and whoever has
-            # had enough of waiting does not end that half way.
+            # It is there: what is left of an older one goes if nobody is in it (or later, ``prepare``),
+            # and whoever has had enough of waiting does not end that half way.
             await finish_through_cancellation(stop(lambda: self._programs.tidy(self.kind)))
 
     async def uninstall(self, stop: StopRuntime, *, purge: bool = False) -> None:

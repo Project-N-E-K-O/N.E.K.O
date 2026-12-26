@@ -79,6 +79,23 @@ describe('having the program of another maker fetched', () => {
     await later(told({ installed: '2.6.7' }))
     expect(onLook).toHaveBeenCalledTimes(1)
   })
+  it('says it in the language of now, also where nothing more is asked', async () => {
+    show(BringIn, { row: rowOf('opencode') })
+    await settle()
+    expect(step()).toContain('要下载 125 MB')
+    i18n.global.locale.value = 'en-US'
+    await settle()
+    expect(step()).toContain('Downloads 125 MB')
+    // Why it did not come as well.
+    vi.mocked(readInstall).mockResolvedValueOnce(told({}, { install_error: 'x', install_problem: { code: 'runtime_install_network' } }))
+    await press('bring-fetch')
+    const said = step()
+    i18n.global.locale.value = 'zh-CN'
+    await settle()
+    expect(step()).not.toBe(said)
+    expect(step()).toMatch(/[\u4e00-\u9fff]/)
+    expect(readInstall).toHaveBeenCalledTimes(2)
+  })
   it('is given up, and can be begun again', async () => {
     vi.mocked(readInstall).mockResolvedValueOnce(told(doing(50)))
     show(BringIn, { row: rowOf('opencode') })

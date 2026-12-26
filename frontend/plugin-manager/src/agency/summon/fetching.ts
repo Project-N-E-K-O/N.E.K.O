@@ -40,8 +40,8 @@ export function wordsOfInstall({ installing, install, install_problem: problem, 
   return install.download_bytes ? t('kinds.fetch.size', { download: formatBytes(install.download_bytes), installed: formatBytes(install.unpacked_bytes) }) : ''
 }
 
-/** How it stands, whichever it is. `part`: how much of it is here, in percent; null before anything is. */
-interface Standing { can: boolean; coming: boolean; here: boolean; failed: boolean; part: number | null; words: string }
+/** How it stands, whichever it is. `part`: how much of it is here, in percent; null before anything is. `words`: in the language of now. */
+interface Standing { can: boolean; coming: boolean; here: boolean; failed: boolean; part: number | null; words: () => string }
 const partOf = (done?: number | null, total?: number | null) => (done && total ? Math.min(100, Math.round((done / total) * 100)) : null)
 
 export function useFetching(name: string, there: () => void) {
@@ -54,11 +54,11 @@ export function useFetching(name: string, there: () => void) {
   let gone = false
   const ofDsh = ({ dsh }: RuntimeView): Standing => ({
     can: dsh.supported, coming: dsh.downloading, here: dsh.installed, failed: !!dsh.last_error_code && !dsh.downloading,
-    part: partOf(dsh.downloaded_bytes, dsh.download_bytes), words: wordsOfDsh(dsh, t, te),
+    part: partOf(dsh.downloaded_bytes, dsh.download_bytes), words: () => wordsOfDsh(dsh, t, te),
   })
   const ofOther = (answer: InstallAnswer): Standing => ({
     can: !!answer.install?.can, coming: answer.installing, here: !!answer.install?.installed && !answer.install.update, failed: !!answer.install_error,
-    part: partOf(answer.install?.doing?.done_bytes, answer.install?.doing?.total_bytes), words: wordsOfInstall(answer, words.t),
+    part: partOf(answer.install?.doing?.done_bytes, answer.install?.doing?.total_bytes), words: () => wordsOfInstall(answer, words.t),
   })
   const read = () => (name === 'dsh' ? getRuntime().then(ofDsh) : readInstall(name).then(ofOther))
   const begin = () => (name === 'dsh' ? installDsh().then(ofDsh) : startInstall(name).then(() => readInstall(name)).then(ofOther))
@@ -96,7 +96,7 @@ export function useFetching(name: string, there: () => void) {
   /** It is here, and whoever asked for it did not see that yet. */
   const here = computed(() => !!now.value?.here && !now.value.coming)
   const coming = computed(() => !!now.value?.coming)
-  const about = computed(() => (failure.value && !coming.value ? describeConsoleError(failure.value, t, te) : now.value && !here.value ? now.value.words : ''))
+  const about = computed(() => (failure.value && !coming.value ? describeConsoleError(failure.value, t, te) : now.value && !here.value ? now.value.words() : ''))
   return {
     about, lost, here, coming, stopping, stop, failed: computed(() => !!now.value?.failed && !coming.value), part: computed(() => (coming.value ? now.value!.part : null)),
     can: computed(() => !!now.value?.can && !coming.value && !here.value), start: () => (here.value ? there() : ask(lost.value ? read : begin)),

@@ -139,6 +139,16 @@ async def _in_use(then: Any = None, *, clear: Any = None) -> bool:
     return False
 
 
+class _Runtime:
+    """What a driver looks at of the runtime it makes ready."""
+
+    def __init__(self, session_ids: list[str], process_ids: list[int]) -> None:
+        self.session_ids, self.process_ids, self.prepared = session_ids, process_ids, 0
+
+    async def prepare(self, _model: Any) -> None:
+        self.prepared += 1
+
+
 def _tree(root: Path) -> list[str]:
     return sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
 
@@ -342,11 +352,29 @@ async def test_the_one_before_is_used_till_the_new_one_is_there_and_goes_once_no
     assert driver.installed() and state["installed"] == "1.5.0" and state["update"] is True and state["version"] == "1.6.0"
 
     # Somebody works in it: the new one is there at once for whoever comes next, and the old one stays.
+    began_with = driver.launch()
+    assert began_with.version == "1.5.0" and not driver.superseded(began_with)
     await driver.install(_in_use)
     assert driver.launch().version == "1.6.0" and driver.install_state()["update"] is False
-    assert _directories(tmp_path) == {"adapted": ["2.0.0_1.5.0", "2.1.0_1.6.0"], "node": ["24.1.0", "24.2.0"], "download": []}
-    await maker.programs(tmp_path).tidy(ADAPTED)
-    assert _directories(tmp_path) == {"adapted": ["2.1.0_1.6.0"], "node": ["24.2.0"], "download": []}
+    # What was started before is told from what is started now, by the runtime as well.
+    assert driver.superseded(began_with) and not driver.superseded(driver.launch())
+    assert driver.create(lambda _event: None, None)._superseded == driver.superseded
+    both = {"adapted": ["2.0.0_1.5.0", "2.1.0_1.6.0"], "node": ["24.1.0", "24.2.0"], "download": []}
+    assert _directories(tmp_path) == both
+
+    # It goes as the next is given work, once nobody is in it and nothing of it runs.
+    runtime = _Runtime(session_ids=["s1"], process_ids=[])
+    await driver.prepare(runtime, None)
+    runtime.session_ids, runtime.process_ids = [], [4711]
+    await driver.prepare(runtime, None)
+    assert _directories(tmp_path) == both
+    runtime.process_ids = []
+    # Not where another is being installed: that takes minutes, and whoever is given work does not wait for it.
+    async with driver._programs._locks["adapted"]:
+        await asyncio.wait_for(driver.prepare(runtime, None), 5)
+    assert _directories(tmp_path) == both and runtime.prepared == 3
+    await driver.prepare(runtime, None)
+    assert _directories(tmp_path) == {"adapted": ["2.1.0_1.6.0"], "node": ["24.2.0"], "download": []} and runtime.prepared == 4
 
 
 async def test_one_of_ours_that_is_older_than_is_taken_is_not_used(tmp_path: Path, maker: Maker) -> None:

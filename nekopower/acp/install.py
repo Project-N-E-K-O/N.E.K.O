@@ -31,7 +31,7 @@ against its size and hash before it is unpacked, and nothing of it is run
 while it is installed. A version is put in its place in one step when it is
 whole, so that what is there can be started. An update is another directory
 beside the one before: a session at work goes on in the one it began with,
-and that one is removed once nobody is in the kind.
+and that one is removed once nobody is in the kind (``AcpKindDriver.prepare``).
 
 Only the user has something installed, on the page of the kind. Nothing here
 takes an address, a version or a path from whoever asks.
@@ -427,9 +427,15 @@ class AgentPrograms:
                 ) from exc
             await self._drop_nodes()
 
-    async def tidy(self, kind: Kind) -> None:
-        """Remove the versions of a kind that are used no more. To be called with no session in it; never raises for one that stays."""
-        async with self._locks.setdefault(kind.id, asyncio.Lock()):
+    async def tidy(self, kind: Kind, *, wait: bool = True) -> None:
+        """Remove the versions of a kind that are used no more. To be called with no session in it; never raises for one that stays.
+
+        ``wait`` False: not where it is being installed right now, which may take minutes.
+        """
+        lock = self._locks.setdefault(kind.id, asyncio.Lock())
+        if not wait and lock.locked():
+            return
+        async with lock:
             await to_thread_through_cancellation(self._take_away_old, kind)
             await self._drop_nodes()
 
