@@ -419,6 +419,49 @@ async def test_linked_card_face_checks_uid_after_image_decode(monkeypatch, repla
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('stage', ['image', 'metadata'])
+async def test_cancelled_card_face_waits_for_active_write(monkeypatch, tmp_path, stage):
+    from threading import Event
+    from types import SimpleNamespace
+
+    cards = importlib.import_module('main_routers.characters_router.cards')
+    started = asyncio.Event()
+    release = Event()
+    loop = asyncio.get_running_loop()
+    lock = asyncio.Lock()
+
+    def block_write(*args):
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+
+    manager = SimpleNamespace(
+        ensure_card_faces_directory=lambda: None,
+        card_faces_dir=tmp_path,
+        card_face_meta_path=lambda name: tmp_path / 'face.json',
+    )
+    if stage == 'image':
+        monkeypatch.setattr(type(tmp_path), 'write_bytes', block_write)
+    else:
+        monkeypatch.setattr(cards, '_write_card_meta', block_write)
+
+    async def store():
+        async with lock:
+            await cards._store_card_face(manager, 'A', b'image')
+
+    task = asyncio.create_task(store())
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert lock.locked()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert not lock.locked()
+
+
+@pytest.mark.asyncio
 async def test_link_only_preserves_latest_placement_and_checks_card_uid(monkeypatch):
     from utils.config_manager import assign_new_character_uid
 

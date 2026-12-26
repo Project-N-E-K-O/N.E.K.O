@@ -266,24 +266,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     // VRM/MMD 专属设置区域 DOM 引用
     const vrmSettingsSection = document.getElementById('vrm-settings-section');
     const mmdSettingsSection = document.getElementById('mmd-settings-section');
-    async function restoreLive2DIdleAnimation() {
+    async function restoreLive2DIdleAnimation(verifiedConfig, isCurrentSelection = () => true) {
         try {
-            const characterName = await getCharacterName();
-            console.log('[Live2D Restore] characterName:', characterName);
-            if (!characterName) return;
-
-            // 捕获初始模型身份，用于后续竞态检查
             const initialModel = window.live2dManager?.getCurrentModel() || live2dModel;
-            if (!initialModel) return;
+            if (!initialModel) return false;
+            const token = window._currentLive2DMotionToken;
+            const stillCurrent = () => isCurrentSelection() && token === window._currentLive2DMotionToken
+                && window.live2dManager?.getCurrentModel() === initialModel;
 
-            const data = await RequestHelper.fetchJson('/api/characters');
-            // 模型可能已在 await 期间切换
-            if (window.live2dManager?.getCurrentModel() !== initialModel) {
-                console.log('[Live2D Restore] 模型已在 fetchJson 期间切换，跳过恢复');
-                return;
+            // Linked reloads already fetched a no-store roster and validated the owner.
+            let charData = verifiedConfig;
+            if (!charData) {
+                const characterName = await getCharacterName();
+                if (!characterName || !stillCurrent()) return false;
+                const data = await RequestHelper.fetchJson('/api/characters');
+                charData = data?.['猫娘']?.[characterName];
             }
-            console.log('[Live2D Restore] charData from API:', data['猫娘']?.[characterName]);
-            const charData = data['猫娘']?.[characterName];
+            if (!charData || !stillCurrent()) return false;
 
             // 优先从 _reserved 保留字段读取，兼容旧版本的直接平铺结构
             // 显式检查字段是否存在，以保留空字符串/null 语义（用户清空后的有效值）
@@ -307,31 +306,32 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             const motionSelect = document.getElementById('motion-select');
             console.log('[Live2D Restore] motionSelect:', motionSelect);
-            if (!motionSelect) return;
+            if (!motionSelect) return false;
 
             const motionFiles = currentModelFiles?.motion_files || [];
             console.log('[Live2D Restore] motionFiles:', motionFiles);
             if (!live2dIdleAnimation) {
                 if (hasExplicitIdleAnimation) {
                     console.log('[Live2D Restore] 待机动作已明确清空');
-                    return;
+                    return true;
                 }
                 if (motionFiles.length === 1) {
                     live2dIdleAnimation = motionFiles[0];
                     console.log('[Live2D Restore] 没有保存的待机动作，使用唯一 motion 作为默认待机动作:', live2dIdleAnimation);
                 } else {
                     console.log('[Live2D Restore] 没有保存的待机动作');
-                    return;
+                    return true;
                 }
             }
 
             console.log('[Live2D Restore] 检查动作是否在列表中:', motionFiles.includes(live2dIdleAnimation));
             if (!motionFiles.includes(live2dIdleAnimation)) {
                 console.log('[Live2D] 保存的待机动作不在当前模型的动作列表中，跳过恢复:', live2dIdleAnimation);
-                return;
+                return false;
             }
 
             motionSelect.value = live2dIdleAnimation;
+            if (motionSelect.value !== live2dIdleAnimation) return false;
             if (typeof updateMotionSelectButtonText === 'function') {
                 updateMotionSelectButtonText();
             }
@@ -339,67 +339,42 @@ document.addEventListener('DOMContentLoaded', async () => {
                 updateMotionDropdown();
             }
 
+            // A model's sole default is optional when there is no stored action.
+            // A saved action must actually start before the link guard can be released.
+            const playbackCurrent = () => stillCurrent() && motionSelect.value === live2dIdleAnimation;
             const motionIndex = motionFiles.indexOf(live2dIdleAnimation);
-            console.log('[Live2D Restore] motionIndex:', motionIndex);
-            if (motionIndex < 0) return;
-
-            const currentLive2DModel = window.live2dManager?.getCurrentModel() || live2dModel;
-            console.log('[Live2D Restore] currentLive2DModel:', currentLive2DModel);
-            if (!currentLive2DModel) return;
-
-            const internalModel = currentLive2DModel.internalModel;
-            console.log('[Live2D Restore] internalModel:', internalModel);
-            if (!internalModel?.motionManager) {
-                console.log('[Live2D Restore] motionManager 不存在');
-                return;
-            }
-
-            const motionManager = internalModel.motionManager;
-            console.log('[Live2D Restore] motionManager:', motionManager);
+            const motionManager = initialModel.internalModel?.motionManager;
             const groupName = 'PreviewAll';
+            if (!playbackCurrent()) return false;
+            if (!motionManager) return !hasExplicitIdleAnimation;
 
-            // 确保模型在 loadMotion 期间未被切换
-            if (window.live2dManager?.getCurrentModel() !== initialModel) {
-                console.log('[Live2D Restore] 模型已在 loadMotion 前切换，跳过恢复');
-                return;
-            }
-
-            if (!motionManager.motionGroups) {
-                motionManager.motionGroups = {};
-            }
-            if (!motionManager.motionGroups[groupName]) {
-                motionManager.motionGroups[groupName] = [];
-            }
-
+            motionManager.motionGroups ??= {};
+            motionManager.motionGroups[groupName] ??= [];
             try {
                 await motionManager.loadMotion(groupName, motionIndex);
-            } catch (e) {
-                console.warn('[Live2D] 加载待机动作失败:', e);
-                return;
-            }
-
-            const motionInstance = motionManager.motionGroups?.[groupName]?.[motionIndex];
-            console.log('[Live2D Restore] motionInstance:', motionInstance);
-            console.log('[Live2D Restore] motionGroups[PreviewAll]:', motionManager.motionGroups?.[groupName]);
-            if (motionInstance) {
+                if (!playbackCurrent()) return false;
+                const motionInstance = motionManager.motionGroups?.[groupName]?.[motionIndex];
+                if (!motionInstance) return !hasExplicitIdleAnimation;
                 if (typeof motionInstance.setIsLoop === 'function') {
                     motionInstance.setIsLoop(true);
                 } else if (motionInstance._loop !== undefined) {
                     motionInstance._loop = true;
                 }
-                console.log('[Live2D] 已将待机动作设置为循环播放:', live2dIdleAnimation);
-            } else {
-                console.log('[Live2D Restore] motionInstance 不存在，无法设置循环');
+                motionManager.stopAllMotions();
+                const started = await initialModel.motion(groupName, motionIndex, 3);
+                if (!playbackCurrent()) return false;
+                if (started !== true) return !hasExplicitIdleAnimation;
+            } catch (error) {
+                console.warn('[Live2D] 加载待机动作失败:', error);
+                return !hasExplicitIdleAnimation && playbackCurrent();
             }
-
-            motionManager.stopAllMotions();
-            const result = currentLive2DModel.motion(groupName, motionIndex, 3);
-            console.log('[Live2D Restore] motion result:', result);
             isMotionPlaying = true;
             updateMotionPlayButtonIcon();
             console.log('[Live2D] 已恢复待机动作并循环播放:', live2dIdleAnimation);
+            return true;
         } catch (error) {
             console.error('[Live2D] 恢复待机动作失败:', error);
+            return false;
         }
     }
 
@@ -6370,11 +6345,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // 启用其他控件
             if (!isCurrentSelection()) return false;
+            // Keep the binding receipt until the destination's idle control is restored.
+            const idleReady = restoreLive2DIdleAnimation(options.idleConfig, isCurrentSelection);
+            if (options.idleConfig && !await idleReady) return false;
+            if (!isCurrentSelection()) return false;
             setControlsDisabled(false);
             showStatus(t('live2d.modelLoadSuccess', `模型 ${modelName} 加载成功`, { model: modelName }));
-
-            // 恢复 Live2D 待机动作（如果之前保存过）
-            restoreLive2DIdleAnimation();
             return true;
 
         } catch (error) {
@@ -9904,7 +9880,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
 
                     // 加载模型
-                    const loaded = await loadModel(model_name, model_info, model_info.item_id);
+                    const loaded = expectedBinding
+                        ? await loadModel(model_name, model_info, model_info.item_id, { idleConfig: catgirlConfig })
+                        : await loadModel(model_name, model_info, model_info.item_id);
                     if (!loaded || (expectedBinding
                         && window.live2dManager?._lastLoadedModelPath !== expectedBinding.path)) return false;
                     if (currentModelType !== 'live2d'

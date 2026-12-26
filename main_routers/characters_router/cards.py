@@ -1808,7 +1808,7 @@ async def _store_card_face(_config_manager, name: str, png_bytes: bytes):
     _config_manager.ensure_card_faces_directory()
 
     face_path = _config_manager.card_faces_dir / f"{name}.png"
-    await asyncio.to_thread(face_path.write_bytes, png_bytes)
+    await to_thread_through_cancellation(face_path.write_bytes, png_bytes)
 
     # Update sidecar metadata together
     meta_path = _config_manager.card_face_meta_path(name)
@@ -1821,7 +1821,7 @@ async def _store_card_face(_config_manager, name: str, png_bytes: bytes):
         if previous_origin != 'self' or not meta.get('created_at'):
             meta['created_at'] = now_iso
         meta['updated_at'] = now_iso
-        await asyncio.to_thread(_write_card_meta, meta_path, meta)
+        await to_thread_through_cancellation(_write_card_meta, meta_path, meta)
     except Exception as meta_err:
         logger.warning(f"[上传卡面] 写入 sidecar 元数据失败: {meta_err}")
         return JSONResponse({

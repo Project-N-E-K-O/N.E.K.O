@@ -101,6 +101,50 @@ for (const subType of ['vrm', 'mmd']) {
     });
 }
 
+test('linked Live2D waits for the saved idle motion and rejects incomplete or stale playback', async()=>{
+    const motion='wait.motion3.json';
+    const config={_reserved:{avatar:{live2d:{idle_animation:motion}}}};
+    const select={value:'_no_motion_'};
+    let finish, current=true, started=0;
+    const motionManager={motionGroups:{PreviewAll:[{}]},stopAllMotions(){},async loadMotion(){}};
+    const model={internalModel:{motionManager},motion(){started++;return new Promise(resolve=>{finish=resolve;});}};
+    const ctx={document:{getElementById:()=>select},window:{live2dManager:{getCurrentModel:()=>model}},
+        currentModelFiles:{motion_files:[motion]},live2dModel:model,isCurrentSelection:()=>current,
+        showStatus(){},setControlsDisabled(){},updateMotionPlayButtonIcon(){},t:key=>key,modelName:'model',
+        console:{log(){},warn(){},error(){}},getCharacterName:async()=>'B',
+        RequestHelper:{fetchJson:async()=>{throw Error('unavailable');}}};
+    vm.runInNewContext(section('async function restoreLive2DIdleAnimation(', '// VRM 鼠标跟踪'),ctx);
+    assert.equal(await ctx.restoreLive2DIdleAnimation(),false);
+    const tail=section('// 启用其他控件', '        } catch (error) {');
+    const reload=idleConfig=>{
+        ctx.options={idleConfig};
+        return vm.runInNewContext('(async()=>{'+tail+'})()',ctx);
+    };
+    for (const saved of ['',null]) {
+        assert.equal(await reload({live2d_idle_animation:saved}),true);
+        assert.equal(started,0);
+    }
+    ctx.currentModelFiles.motion_files=[];
+    assert.equal(await reload({}),true);
+    assert.equal(await reload(config),false);
+    ctx.currentModelFiles.motion_files=[motion];
+    motionManager.loadMotion=async()=>{throw Error('motion unavailable');};
+    assert.equal(await reload(config),false);
+    assert.equal(await reload({}),true,'a sole inferred default is not a saved action');
+    motionManager.loadMotion=async()=>{};
+    for (const outcome of ['failed','switched','ok']) {
+        current=true;
+        let done=false;
+        const pending=reload(config).then(result=>{done=true;return result;});
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(done,false);
+        assert.equal(select.value,motion);
+        current=outcome!=='switched';
+        finish(outcome!=='failed');
+        assert.equal(await pending,outcome==='ok');
+    }
+});
+
 test('linked Live2D requires the submitted entry even when a fallback loads successfully', async () => {
     const path = '/user_mods/c/c.model3.json';
     const other = '/static/live2d/c/c.model3.json';
@@ -120,7 +164,12 @@ test('linked Live2D requires the submitted entry even when a fallback loads succ
         showStatus(){}, t:k=>k, rememberDormantLive2DModelFromCharacterConfig(){},
         switchModelDisplay:async () => true, getLive2DModelSelection:()=>({}),
         ensureLive2DOptionForModel:()=>null, live2DStoredPath:p=>p, rememberLive2DSelection(){},
-        loadModel:async () => { events.push('load'); window.live2dManager._lastLoadedModelPath = actual; return true; },
+        loadModel:async (name,info,id,options) => {
+            assert.equal(options?.idleConfig,info.is_fallback?undefined:config);
+            events.push('load');
+            window.live2dManager._lastLoadedModelPath = actual;
+            return true;
+        },
         InitializationTouchSet(){ events.push('ready'); },
     };
     vm.runInNewContext(section('function matchesLive2DBinding(', '// 所有事件监听器已注册'),ctx);
