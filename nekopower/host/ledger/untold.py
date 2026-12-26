@@ -29,7 +29,8 @@ is read from here, and can be read again at any time.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping
+import sys
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from nekopower.host import ledger as _ledger_facade  # noqa: F401 - what a test patches is read through it, as in the other modules
@@ -40,14 +41,15 @@ from .schema import (
     TO_TELL_BY_THE_USER,
     TO_TELL_KINDS,
     TO_TELL_STATES,
+    Commission,
     ToTell,
     _OPENED_IN,
     _TO_TELL_KEPT_UNTIL_TAKEN,
+    _WAITS_NO_MORE,
     _dump,
     _load,
     _to_tell_row,
 )
-
 
 class UntoldMixin:
     """The rows of ``to_tell``: written, read, and settled once."""
@@ -93,11 +95,60 @@ class UntoldMixin:
             stands = conn.execute("SELECT status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
             if stands is None or stands["status"] in FINAL_STATUSES:
                 return None
-            seq = self._event(conn, commission_id, *noted) if noted is not None else None
+            waits = has_it is None and kind == "said"
+            seq = None if noted is None else self._event(conn, commission_id, noted[0], {**noted[1], "_waits": True} if waits else noted[1])
+            if kind == "redirect":
+                # What was said before that goes with what the task agent is at, as it hears of this; or is
+                # said after all, where it does not. Which of the two nobody can promise the user.
+                self._waits_no_more(conn, commission_id, self._unheard(conn, commission_id))
             settled = {"state": "taken", "session_id": has_it, "settled_at": self._clock()} if has_it is not None else {}
             return self._to_tell(conn, commission_id, kind, text, event_seq=seq, tainted=tainted, more=more, again_of=again_of, **settled)
 
         return await self.run(work)
+
+    async def unheard(self, commission_id: str) -> list[int]:
+        """Return the rows (``told``) of what the user said to a commission under way that its task agent is still to hear.
+
+        The one place that says so: what a page shows as not heard yet, what
+        can be taken back, and why not, all go by this (the journal by the
+        same rows). It goes one way: what a task agent has, was handed, or may
+        have been, is among them no more, whatever comes after.
+        """
+        return await self.run(lambda conn: self._unheard(conn, commission_id))
+
+    def _unheard(self, conn: sqlite3.Connection, commission_id: str) -> list[int]:
+        """``unheard``, within a transaction."""
+        stands = conn.execute("SELECT status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+        if stands is None or stands["status"] in ENDED_STATUSES:
+            # (Of one that is stuck it waits as well, and nobody is about to hear it.)
+            return []
+        return [
+            int(row["seq"]) for row in conn.execute(
+                "SELECT events.seq FROM to_tell JOIN events ON events.commission_id = to_tell.commission_id AND events.seq = to_tell.event_seq "
+                "WHERE to_tell.commission_id = ? AND to_tell.state = 'waiting' AND to_tell.kind = 'said' AND COALESCE(to_tell.text, '') != '' "
+                "AND events.type = 'told' AND CASE WHEN json_valid(events.payload) THEN json_extract(events.payload, '$._waits') END "
+                f"AND NOT {_WAITS_NO_MORE.format(seq='events.seq')} ORDER BY to_tell.id",
+                (commission_id, commission_id),
+            )
+        ]
+
+    async def waits_no_more(self, commission_id: str, seqs: Sequence[int]) -> None:
+        """Put on record that what the user said in these rows (``told``) is not to be had back any more: the agent was handed it, or may have been."""
+        if seqs:
+            await self.run(lambda conn: self._waits_no_more(conn, commission_id, seqs))
+
+    def _waits_no_more(self, conn: sqlite3.Connection, commission_id: str, seqs: Sequence[int]) -> None:
+        """``waits_no_more``, within a transaction; once for each. (Its row in ``to_tell`` says what became of it, and may say so later.)"""
+        if not seqs:
+            return
+        rows = conn.execute(
+            f"SELECT seq FROM events WHERE commission_id = ? AND seq IN ({', '.join('?' for _ in seqs)}) AND type = 'told' "
+            "AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$._waits') END "
+            f"AND NOT {_WAITS_NO_MORE.format(seq='events.seq')} ORDER BY seq",
+            (commission_id, *seqs, commission_id),
+        ).fetchall()
+        if rows:
+            self._event(conn, commission_id, "waits_no_more", {"of": [int(row["seq"]) for row in rows]})
 
     async def to_tell_waiting(self, commission_id: str) -> list[ToTell]:
         """Return what a commission is to be told and is not known to have, in the order it was said."""
@@ -235,24 +286,86 @@ class UntoldMixin:
         own says so, for the journal, which is as new as its latest row.
         """
 
-        def work(conn: sqlite3.Connection) -> bool:
-            row = conn.execute(
-                "SELECT id FROM to_tell WHERE commission_id = ? AND event_seq = ? AND state = 'waiting'", (commission_id, seq)
-            ).fetchone()
-            if row is None:
-                return False
-            taken = conn.execute(
-                "UPDATE events SET type = 'taken_back' WHERE commission_id = ? AND seq = ? AND type = 'told'",
-                (commission_id, seq),
-            ).rowcount
-            if not taken:
-                # (No such sentence of theirs: nothing is written.)
-                return False
-            self._settle_to_tell(conn, "id = ?", (row["id"],), state="void", reason="the user took it back", now=self._clock())
-            self._event(conn, commission_id, "taken_back", {"of": seq})
-            return True
+        return await self.run(lambda conn: self._take_back(conn, commission_id, seq))
 
-        return await self.run(work)
+    def _take_back(self, conn: sqlite3.Connection, commission_id: str, seq: int) -> bool:
+        """``take_back_said``, within a transaction."""
+        row = conn.execute(
+            "SELECT id FROM to_tell WHERE commission_id = ? AND event_seq = ? AND state = 'waiting'", (commission_id, seq)
+        ).fetchone()
+        if row is None:
+            return False
+        taken = conn.execute(
+            "UPDATE events SET type = 'taken_back' WHERE commission_id = ? AND seq = ? AND type = 'told'", (commission_id, seq)
+        ).rowcount
+        if not taken:
+            # (No such sentence of theirs: nothing is written.)
+            return False
+        self._settle_to_tell(conn, "id = ?", (row["id"],), state="void", reason="the user took it back", now=self._clock())
+        self._event(conn, commission_id, "taken_back", {"of": seq})
+        return True
+
+    async def take_back_going_on(self, commission_id: str, seq: int, *, more: bool = False) -> tuple[bool | None, Commission | None]:
+        """``take_back_said`` for a commission that is taken up again and waits for a place: returns whether it was, and the commission where that stands as it did before.
+
+        So it does where a sentence of somebody's had it taken up
+        (``taken_up_for``), and this was the last of what was said since:
+        there is nothing to go on with. (What waited before that did not set
+        it going.) That it was taken up is on record as taken back too: whoever
+        goes by how it went, the journal and the runtime it is stuck on among
+        them, finds it as it was.
+
+        Taken up some other way it goes on with what else there is (``more``:
+        there is something that is on no record here). Where there is
+        nothing, None, and nothing is written: the sentence is still to be said.
+        """
+
+        def work(conn: sqlite3.Connection) -> tuple[bool | None, Commission | None]:
+            def last_move(before: int) -> tuple[int, dict[str, Any]]:
+                row = conn.execute(
+                    "SELECT seq, payload FROM events WHERE commission_id = ? AND type = 'status' AND seq < ? ORDER BY seq DESC LIMIT 1",
+                    (commission_id, before),
+                ).fetchone()
+                return (int(row["seq"]), _load(row["payload"])) if row is not None else (0, {})
+
+            waits = {
+                row["event_seq"] if row["event_seq"] is not None else -row["id"]: int(row["id"])
+                for row in conn.execute(
+                    "SELECT id, event_seq FROM to_tell WHERE commission_id = ? AND state = 'waiting' AND COALESCE(text, '') != ''",
+                    (commission_id,),
+                )
+            }
+            if waits.pop(seq, None) is None:
+                return False, None
+            stands = conn.execute("SELECT status, ended_at FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+            up, taken_up = last_move(sys.maxsize)
+            was, (end, ended) = taken_up.get("from"), last_move(up)
+            # (The first of those said as it was being taken up: one that came along with another is as much what it is for.)
+            first = conn.execute(
+                "SELECT MIN(id) AS id FROM to_tell WHERE commission_id = ? AND event_seq > ? AND "
+                "(event_seq = ? OR event_seq < ? AND state = 'waiting')",
+                (commission_id, end, taken_up["_for"], taken_up["_for"]),
+            ).fetchone()["id"] if (
+                stands["status"] == taken_up.get("to") == "queued" and was in ("failed", "blocked") and ended.get("to") == was
+                and isinstance(taken_up.get("_for"), int)
+            ) else None
+            if first is None or more or any(row_id >= first for row_id in waits.values()):
+                return (self._take_back(conn, commission_id, seq), None) if waits or more else (None, None)
+            if not self._take_back(conn, commission_id, seq):
+                return False, None
+            moved = self._transition(conn, commission_id, was, str(ended.get("reason") or ""), {"ended_at": stands["ended_at"]})
+            if not moved.applied:
+                raise RuntimeError(f"a commission taken up again could not stand as it did: {moved.refusal}")
+            # Up and back again: neither is told.
+            conn.execute(
+                "UPDATE events SET type = 'taken_back' WHERE commission_id = ? AND seq >= ? AND type = 'status'", (commission_id, up)
+            )
+            return True, moved.commission
+
+        taken, commission = await self.run(work)
+        if commission is not None:
+            self._notify(commission, "queued")
+        return taken, commission
 
     async def to_tell_unsaid(self, commission_id: str) -> list[ToTell]:
         """Return what the user said to a commission that is over or stuck and its task agent is not known to have, in the order it was said.
@@ -309,6 +422,9 @@ class UntoldMixin:
                 conn.execute("UPDATE to_tell SET refused = MAX(refused, ?) WHERE id = ?", (times, row_id))
             for row_id, (state, reason, session_id) in settled.items():
                 self._settle_to_tell(conn, "id = ?", (row_id,), state=state, reason=reason, session_id=session_id, now=now)
+                row = conn.execute("SELECT commission_id, event_seq FROM to_tell WHERE id = ? AND event_seq IS NOT NULL", (row_id,)).fetchone()
+                if row is not None:
+                    self._waits_no_more(conn, row["commission_id"], [int(row["event_seq"])])
 
         await self.run(work)
 

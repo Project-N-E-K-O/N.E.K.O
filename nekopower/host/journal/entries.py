@@ -83,6 +83,8 @@ _NOTICES: dict[str, tuple[str, str]] = {
 }
 # The notice that a task agent it started has handed back what it found or did.
 CHILD_RESULT = "child_result"
+# The notice that stands where something it said or did could not be put on record.
+NOT_ON_RECORD = "not_on_record"
 # A child's state, by the status of the commission it was started for.
 _CHILD_STATE: dict[str, str] = {
     "queued": "working", "working": "working", "waiting_user": "waiting_user",
@@ -238,6 +240,8 @@ class _Builder:
         # What the user said and it was not told as it ended (``status``), by the entry that shows it: marked so
         # until the commission goes on, which it is told it with. Of one that is done it stays so.
         self.unsaid: set[str] = set()
+        # What the user said and is still to be heard, by the ledger: shown so (``unheard``) while somebody is about to hear it.
+        self.waits: set[str] = set()
         # The question an answer is shown with, by what the answer's own entry would be called.
         self.answers: dict[str, dict[str, Any]] = {}
         # What the user redirected it with: it begins the next turn, and is shown from there on (its
@@ -450,15 +454,64 @@ class _Builder:
 
     def _on_told(self, row: Row, payload: Mapping[str, Any]) -> None:
         human = payload.get("human") is not False
-        self._brief(row, "user" if human else "host", human, str(payload.get("text") or ""))
+        # ``unheard``: the task agent has none of it yet, and may never have, should the user take it back.
+        entry = self._brief(row, "user" if human else "host", human, str(payload.get("text") or ""))
+        if payload.get("_waits") is True:
+            self.waits.add(entry["id"])
+            entry["unheard"] = True
+
+    def _on_waits_no_more(self, row: Row, payload: Mapping[str, Any]) -> None:
+        of = payload.get("of")
+        ids = {f"{self.facts.id}:{seq}" for seq in (of if isinstance(of, list) else ())}
+        self.waits -= ids
+        # (Those alone: this may be written once the commission is over, or stuck, and says nothing of the rest.)
+        self._show_as_waiting(row, ids, False)
+
+    def _show_as_waiting(self, row: Row, ids: set[str], waits: bool) -> None:
+        """Show these of what the user said as still to be heard, or not any more."""
+        for entry in self.entries:
+            if entry["id"] not in ids or waits == ("unheard" in entry):
+                continue
+            if waits:
+                entry["unheard"] = True
+            else:
+                del entry["unheard"]
+            _bump(entry, row.rowid)
 
     def _on_taken_back(self, row: Row, payload: Mapping[str, Any]) -> None:
-        # (What was said and taken back is no ``told`` any more: there is nothing of it to begin with.)
+        if "text" in payload:
+            # What was said, and is no ``told`` any more: it stood where it was said until it was taken back (below).
+            self._on_told(row, payload)
+            return
+        if "of" in payload:
+            self._gone(row, f"{self.facts.id}:{payload['of']}")
+            return
+        if payload.get("to"):
+            # That it was taken up again, and with it that what waited before that was no more to be shown as not said:
+            # a page has that as of a later row, and takes this for what it is only as of one later still.
+            for entry in self.entries:
+                if entry.get("unsaid"):
+                    _bump(entry, row.rowid)
         never = self.unstarted
         if payload.get("all") is not True or self.turn is not None or never is None or never is not self.last_turn:
             return
         # The user took it back before it began: nothing of it is told.
         self.entries = [entry for entry in self.entries if entry["turn"] not in (None, never["id"])]
+
+    def _gone(self, row: Row, id_: str) -> None:
+        """The user took back what they said: nothing of it is told. A page that has it in a turn is told that it is ``gone``; between turns it is not there."""
+        self.waits.discard(id_)
+        entry = next((each for each in self.entries if each["id"] == id_), None)
+        if entry is None:
+            return
+        if entry["turn"] is None:
+            self.entries = [each for each in self.entries if each is not entry]
+            self.waiting = [each for each in self.waiting if each is not entry]
+            return
+        entry.pop("unheard", None)
+        entry.pop("unsaid", None)
+        entry.update(gone=True, text="")
+        _bump(entry, row.rowid)
 
     def _on_redirected(self, row: Row, payload: Mapping[str, Any]) -> None:
         self.redirects.append(row)
@@ -528,8 +581,12 @@ class _Builder:
 
     def _on_status(self, row: Row, payload: Mapping[str, Any]) -> None:
         self._stands(row, payload)
+        # Over, or stuck, nobody is about to hear it: what was not said is told by ``unsaid``. Taken up again, it is.
+        self._show_as_waiting(row, self.waits, payload.get("to") not in _ENDED)
         untold = payload.get("_untold")
         unsaid = {f"{self.facts.id}:{seq}" for seq in untold} if isinstance(untold, list) else set()
+        if payload.get("to") in ("done", "cancelled"):
+            self.waits.clear()
         for changed in unsaid ^ self.unsaid:
             entry = self.answers.get(changed) or next(
                 (each for each in self.entries if each["type"] == "brief" and each["id"] == changed), None
@@ -562,6 +619,9 @@ class _Builder:
             self.ending = None
             # Taken up again: what is written of it from here on is of another start.
             self.unstarted = None
+            if became == "queued" and payload.get("from") in ("failed", "blocked"):
+                # What the user said that it is taken up for waits, as what they gave it did the first time.
+                self._notice(row, "queued", "info")
             if payload.get("from") in _ENDED or (
                 payload.get("from") == "waiting_user" and self.turn is None and self.last_turn is not None
             ):
@@ -884,6 +944,9 @@ class _Builder:
         if values["code"] == CHILD_RESULT:
             # (One that ended before it was started in any runtime is on record with none.)
             values["params"]["runtime"] = values["params"].get("runtime") or "builtin"
+        if values["code"] == NOT_ON_RECORD:
+            # Between what it said before and what it said after it.
+            self.reply = None
         entry = self._entry("notice", row, **values)
         if values["code"] == CHILD_RESULT and self.turn is None:
             # What it hands back begins the next turn.
@@ -939,7 +1002,7 @@ def normalize(facts: Facts, rows: Sequence[Row], children: Mapping[str, Child] |
 
 def outline_of(turn: dict[str, Any], entries: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Return the outline of one turn (``TurnOutline``) from its entries."""
-    brief = next((entry for entry in entries if entry["type"] == "brief"), None)
+    brief = next((entry for entry in entries if entry["type"] == "brief" and "gone" not in entry), None)
     steps = [entry for entry in entries if entry["type"] in ("tool", "thinking", "plan", "ask")]
     counted: dict[str, int] = {}
     subjects: set[tuple[str, str]] = set()

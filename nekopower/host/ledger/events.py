@@ -1196,16 +1196,11 @@ class EventsMixin:
         """Append one event to a commission and return its sequence number."""
         return await self.run(lambda conn: self._event(conn, commission_id, kind, payload or {}))
 
-    async def append_events(self, commission_id: str, items: list[tuple[str, dict[str, Any]]]) -> None:
-        """Append several events in one transaction."""
+    async def append_events(self, commission_id: str, items: list[tuple[str, dict[str, Any]]]) -> list[int]:
+        """Append several events in one transaction and return their sequence numbers."""
         if not items:
-            return
-
-        def work(conn: sqlite3.Connection) -> None:
-            for kind, payload in items:
-                self._event(conn, commission_id, kind, payload)
-
-        await self.run(work)
+            return []
+        return await self.run(lambda conn: [self._event(conn, commission_id, kind, payload) for kind, payload in items])
 
     async def ended_lately(self, lanlan_name: str, *, since: float, limit: int) -> list[Commission]:
         """Return her commissions a task agent worked on in a session that ended since ``since``, the last to end first.

@@ -128,6 +128,7 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
     return made
   }
   const turns = computed(() => [...holds.values()].sort((a, b) => a.first() - b.first()))
+  const turnOf = (delta: DeltaEvent) => delta.turn ?? `${BETWEEN}${delta.entry}`
   const homeOf = (entry: JournalEntry) => (entry.type === 'turn' ? entry.id : entry.turn ?? `${BETWEEN}${entry.id}`)
 
   /**
@@ -192,7 +193,10 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
     const told = new Set([...answer.turns.map((each) => each.turn), ...answer.between.map(homeOf)])
     for (const each of holds.values()) {
       const at = Math.max(each.outline.value?.rev ?? 0, newest(each.entries.value))
-      if (at > 0 && at <= answer.cursor && !told.has(each.id)) holds.delete(each.id)
+      if (!at || at > answer.cursor || told.has(each.id)) continue
+      holds.delete(each.id)
+      // Nor is what was said in it a moment ago drawn any more: it would begin it anew.
+      waiting = waiting.filter((delta) => turnOf(delta) !== each.id)
     }
     for (const each of answer.turns) {
       const mine = hold(each.turn)
@@ -215,7 +219,7 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
     waiting = []
     const byTurn = new Map<string, DeltaEvent[]>()
     for (const delta of now) {
-      const key = delta.turn ?? `${BETWEEN}${delta.entry}`
+      const key = turnOf(delta)
       byTurn.set(key, [...(byTurn.get(key) ?? []), delta])
     }
     for (const [id, list] of byTurn) {
@@ -326,7 +330,7 @@ export function openJournal(session: string, heard: () => void = () => {}, anew:
   return {
     session, turns, ready, failed, load, ensure, put, add,
     last: computed(() => [...holds.values()].reduce((most, each) => Math.max(most, each.outline.value?.rev ?? 0, newest(each.entries.value)), 0)),
-    said: () => turns.value.flatMap((each) => each.entries.value.filter((entry): entry is BriefEntry => entry.type === 'brief' && entry.from === 'user')),
+    said: () => turns.value.flatMap((each) => each.entries.value.filter((entry): entry is BriefEntry => entry.type === 'brief' && entry.from === 'user' && !entry.gone)),
     queued: computed(() => {
       const waits = new Map<string, number>()
       for (const { id, entries } of holds.values()) {

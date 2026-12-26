@@ -60,6 +60,8 @@ const messages: AgencyMessages = {
     usage: { full: 'Dá para ver quanto gasta', context: 'Só dá para ver quanto lembra', none: 'Não dá para ver quanto cada tarefa gasta' },
   },
   turn: {
+    unheard: 'Ainda não ouviu',
+    unsaid: 'Não ouviu',
     you: 'Você',
     her: 'Repassado por {name}',
     familiar: 'De {name}',
@@ -133,6 +135,11 @@ const messages: AgencyMessages = {
   },
   tail: { new: 'novo', gone: 'excluído', moreFiles: 'mais 1 arquivo | mais {count} arquivos' },
   trouble: {
+    unsaid: {
+      plain: 'Não ouviu **{count} frase sua** | Não ouviu **{count} frases suas**',
+      left: 'Não ouviu **{count} frase sua**; "{act}" não a inclui | Não ouviu **{count} frases suas**; "{act}" não as inclui',
+      told: 'Não ouviu **{count} frase sua**; "{act}" também a diz | Não ouviu **{count} frases suas**; "{act}" também as diz',
+    },
     failed: 'Não conseguiu terminar isto',
     blocked: 'Travou no meio',
     stopped: 'Você parou aqui',
@@ -171,6 +178,7 @@ const messages: AgencyMessages = {
     mode_changed: 'Agora pergunta menos que antes',
     runtime_error: 'O programa dele não aceitou algo',
     late_result_held: 'Um resultado chegou tarde: ele o recebe com a sua próxima mensagem',
+    not_on_record: 'Falta algo aqui: não foi possível anotar',
     other: 'Aconteceu alguma coisa',
   },
   ask: {
@@ -253,6 +261,7 @@ const messages: AgencyMessages = {
       too_long: 'Longo demais. Diga em partes',
       session_busy: 'Ainda está ocupado com a tarefa anterior. Peça daqui a pouco',
       begun: 'Já começou, não dá para voltar atrás',
+      kept: 'Isto não dá para retirar: vai ser ouvido na mesma',
       not_taking_work: 'Esta conversa não recebe novas tarefas',
       stop_unclosed: 'Consta como parado, mas algo ainda está aberto. Você pode parar de novo',
     },
@@ -268,6 +277,7 @@ const messages: AgencyMessages = {
     ofTask: 'desta tarefa',
     aloud: { context: 'A memória está {share} cheia', speed: 'Escreve {rate} por segundo', allowance: 'Esta tarefa já gastou {share}', unknown: '{what}: este tipo não informa' },
     context: {
+      short: 'memória {share}',
       title: 'Quanto ainda cabe na memória',
       used: 'ocupado',
       messages: 'Conversa',

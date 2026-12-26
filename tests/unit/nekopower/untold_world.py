@@ -50,9 +50,9 @@ HAND_OVER = {"description": "fixes the pages", "brief": "Fix the footer only.", 
 class Turn(str):
     """What the agent does with what it is told next.
 
-    ``works`` (and ends with what it ``says``), ``reports`` (that it is done: ``says``), ``fails``, ``acts`` (and then fails), ``asks``,
+    ``works`` (and ends with what it ``says``), ``reports`` (that it is done: ``says``; ``is_stuck``, that it is that; ``reports_early`` and ``is_stuck_early``, not built in: with its turn going on until ``let_end``), ``fails``, ``acts`` (and then fails), ``asks``,
     ``asks_with_a_tool`` (built in alone), ``asks_and_fails``, ``hands_over``, ``cannot_reach`` its service (ACP alone;
-    it tries again by itself for a while, and then fails), ``goes_away`` (not built in: its process does).
+    it tries again by itself for a while, and then fails), ``goes_away`` (not built in: its process does), ``stops`` (ACP alone: by itself).
 
     ``held``: only once the test lets it go on (``World.let_go``); one that asks and fails asks before that.
     """
@@ -91,8 +91,9 @@ class Model(ScriptedLLM):
         if turn == "asks":
             yield call("report", {"status": "waiting", "summary": "Which colour?"}, f"call-{len(self.requests)}")
             yield finish("tool_calls")
-        elif turn == "reports":
-            yield call("report", {"status": "ready", "summary": turn.says}, f"call-{len(self.requests)}")
+        elif turn in ("reports", "is_stuck"):
+            status = "blocked" if turn == "is_stuck" else "ready"
+            yield call("report", {"status": status, "summary": turn.says}, f"call-{len(self.requests)}")
             yield finish("tool_calls")
         elif turn == "asks_with_a_tool":
             yield call("ask_user_question", QUESTIONS, f"call-{len(self.requests)}")
@@ -182,6 +183,7 @@ class World:
     async def aclose(self) -> None:
         self.gate.set()
         self._write_gate()
+        self.let_end()
         for host in self._hosts:
             await host.shutdown()
 
@@ -209,9 +211,14 @@ class World:
             return ["say on it", asks, *waits, "fail out of sorts"]
         if turn == "cannot_reach":
             return [*waits, "offline 3", "fail offline"]
+        if turn in ("reports_early", "is_stuck_early"):
+            status = "ready" if turn == "reports_early" else "blocked"
+            return ["say on it", *waits, f"host report {json.dumps({'status': status, 'summary': turn.says})}", f"until {self._late_file()}"]
         steps = [f"say {turn.says if turn == 'works' and turn.says else 'on it'}", *waits]
         if turn == "goes_away":
             return [*steps, "crash"]
+        if turn == "stops":
+            return [*steps, "stop"]
         if turn == "acts":
             steps.append(
                 "tool read {}" if self.name == DSH else
@@ -221,8 +228,9 @@ class World:
             steps.append("fail out of sorts")
         if turn == "asks":
             steps.append(asks)
-        if turn == "reports":
-            steps.append(f"host report {json.dumps({'status': 'ready', 'summary': turn.says})}")
+        if turn in ("reports", "is_stuck"):
+            status = "blocked" if turn == "is_stuck" else "ready"
+            steps.append(f"host report {json.dumps({'status': status, 'summary': turn.says})}")
         if turn == "hands_over":
             steps.append(f"host hand_over {json.dumps(HAND_OVER)}")
         return steps
@@ -230,8 +238,15 @@ class World:
     def _gate_file(self) -> Path:
         return self.tmp_path / f"gate-{self._gates}"
 
+    def _late_file(self) -> Path:
+        return self.tmp_path / f"gate-{self._gates}-late"
+
     def _write_gate(self) -> None:
         self._gate_file().touch()
+
+    def let_end(self) -> None:
+        """Let a turn that reported early end."""
+        self._late_file().touch()
 
     def let_go(self) -> None:
         """Let a turn that is held go on, and every later one of the same script."""

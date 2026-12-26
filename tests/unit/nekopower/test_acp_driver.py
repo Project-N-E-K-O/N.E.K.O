@@ -44,17 +44,23 @@ def make_spec(tmp_path: Path, session_id: str = "s1", **overrides: Any) -> TaskA
 class Agent:
     """A driver whose agent is the fake, with what the fake was asked."""
 
-    def __init__(self, tmp_path: Path, host: Any = None, *, kind: Kind = KIND, idle: float | None = None, **environment: str) -> None:
+    def __init__(
+        self, tmp_path: Path, host: Any = None, *, kind: Kind = KIND, idle: float | None = None, replaceable: bool = False,
+        **environment: str,
+    ) -> None:
         self.home = tmp_path / "agent-home"
         self.events = Recorder()
         self.launches = 0
+        # The program there is now: another one, once it is replaced.
+        self.program = "the first"
 
         def launch() -> AcpLaunch:
             self.launches += 1
-            return AcpLaunch(argv=(sys.executable, str(FAKE)), env={"FAKE_ACP_HOME": str(self.home)})
+            return AcpLaunch(argv=(sys.executable, str(FAKE)), env={"FAKE_ACP_HOME": str(self.home)}, path=self.program)
 
         self.runtime = AcpRuntime(
             self.events, host, name=kind.display, kind=kind, launch=launch, idle_exit_seconds=idle,
+            superseded=(lambda started: started.path != self.program) if replaceable else None,
             environment={**os.environ, "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost", **environment},
         )
 
@@ -276,6 +282,45 @@ async def test_a_kind_of_one_session_a_process_gets_a_process_each_started_where
     assert len(driver.runtime.process_ids) == 1
 
 
+async def test_who_comes_after_the_program_was_replaced_gets_the_new_one_and_who_was_there_goes_on(tmp_path: Path, agent) -> None:
+    driver = agent(replaceable=True)
+    await driver.started(make_spec(tmp_path))
+    await driver.started(make_spec(tmp_path, "s2"))
+    assert driver.launches == 1
+    (old,) = driver.runtime.process_ids
+
+    driver.program = "the second"
+    # The one after finds the new process there, and shares it.
+    await driver.started(make_spec(tmp_path, "s3"))
+    await driver.started(make_spec(tmp_path, "s4"))
+    assert driver.launches == 2 and old not in driver.runtime.process_ids
+    before = driver.runtime._sessions["s1"].process
+    assert before is driver.runtime._sessions["s2"].process and before.connection.pid == old
+    assert (await driver.run("s1", "!say still here"))["reason"] == "completed"
+
+    # It ends with the last who was in it, and nobody else with it.
+    for session_id in ("s1", "s2"):
+        assert before.connection.alive
+        position = len(driver.events.events)
+        await driver.runtime.close(session_id)
+        await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "closed", start=position)
+    for _ in range(200):
+        if not before.connection.alive:
+            break
+        await asyncio.sleep(0.02)
+    assert not before.connection.alive
+    assert (await driver.run("s3", "!say here too"))["reason"] == "completed" and driver.launches == 2
+
+
+async def test_a_process_nobody_is_in_makes_room_for_one_of_the_new_program(tmp_path: Path, agent) -> None:
+    driver = agent(replaceable=True)
+    await driver.runtime.prepare(make_spec(tmp_path).model)
+    (old,) = driver.runtime.process_ids
+    driver.program = "the second"
+    await driver.started(make_spec(tmp_path))
+    assert driver.launches == 2 and len(driver.runtime.process_ids) == 1 and old not in driver.runtime.process_ids
+
+
 async def test_a_process_that_ends_ends_its_sessions_which_are_taken_up_later(tmp_path: Path, agent) -> None:
     driver = agent()
     spec = make_spec(tmp_path)
@@ -393,6 +438,42 @@ async def test_what_comes_while_a_turn_is_under_way_waits_for_the_next(tmp_path:
     ended = await driver.events.wait_ended("s1", start=position)
     assert ended["inputs"] == 2
     assert [row["text"] for row in driver.record("session/prompt")][-1] == "one more"
+
+
+async def test_what_waits_for_the_next_turn_is_given_back_and_what_the_agent_was_handed_is_not(tmp_path: Path, agent) -> None:
+    """It is the agent's as it leaves the queue, and that is told then: that the agent has it only once the turn is over."""
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    gate, second = tmp_path / "gate", tmp_path / "second"
+    position = len(driver.events.events)
+    withdraw = driver.runtime.withdraw
+    await driver.runtime.prompt("s1", f"!until {gate}", serial=1)
+    await driver.events.wait_for(lambda event: event["type"] == "handed")
+    # (The same words twice: which of them is meant is told by the number.)
+    for serial, text in ((2, "one more"), (3, "one more"), (4, f"!until {second}")):
+        await driver.runtime.steer("s1", text, serial=serial)
+    for serial in (1, 3, 3, 9):
+        await withdraw("s1", serial)
+    told = [(event["serial"], event["done"]) for event in driver.events.events if event["type"] == "withdrawn"]
+    assert told == [(1, False), (3, True), (3, False), (9, False)]
+    gate.write_text("go", encoding="utf-8")
+    handed = await driver.events.wait_for(lambda event: event["type"] == "handed" and event["inputs"] != [1])
+    assert handed["inputs"] == [2, 4]
+    before = [event["inputs"] for event in driver.events.events if event["type"] == "taken"]
+    await withdraw("s1", 4)
+    assert before == [1] and [event for event in driver.events.events if event["type"] == "withdrawn"][-1]["done"] is False
+    second.write_text("go", encoding="utf-8")
+    ended = await driver.events.wait_ended("s1", start=position)
+    assert ended["inputs"] == 4 and driver.record("session/prompt")[-1]["text"].count("one more") == 1
+    # With no turn under way, what is queued is what the next one is made for.
+    third = tmp_path / "third"
+    position = len(driver.events.events)
+    await driver.runtime.steer("s1", f"!until {third}", serial=5)
+    await withdraw("s1", 5)
+    refused = [event for event in driver.events.events if event["type"] == "withdrawn"][-1]
+    assert (refused["serial"], refused["done"]) == (5, False)
+    third.write_text("go", encoding="utf-8")
+    await driver.events.wait_ended("s1", start=position)
 
 
 async def test_an_agent_that_stops_where_it_was_refused_is_told_to_go_on_without(tmp_path: Path, agent) -> None:

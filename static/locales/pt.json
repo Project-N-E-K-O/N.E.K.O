@@ -9463,6 +9463,10 @@
                 "micTestRetrying": "Ainda não foi possível ler o nível do microfone. Tentando de novo",
                 "micTestFailed": "Não foi possível abrir o microfone"
             },
+            "search": {
+                "placeholder": "Buscar em todos os ajustes",
+                "empty": "Nenhum ajuste encontrado"
+            },
             "nav": {
                 "voice": "Voz",
                 "chat": "Conversa",

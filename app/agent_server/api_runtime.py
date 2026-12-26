@@ -30,7 +30,7 @@ from collections import OrderedDict
 from fastapi import Request
 from utils.shutdown_steps import ShutdownCancellationBudget, run_shutdown_step
 
-from .api_console import build_console_router
+from .api_console import brings_token, build_console_router
 from .api_shared import (  # noqa: F401
     AgentServerEventBridge,
     Any,
@@ -1586,6 +1586,26 @@ def _console_token() -> str:
     from config import AUTOSTART_CSRF_TOKEN
 
     return AUTOSTART_CSRF_TOKEN
+
+
+def require_launch_token(request: Request) -> None:
+    """Refuse a request without the token of this launch, as the console routes do (a route's dependency).
+
+    For what is the user's to switch: the main server, which the pages ask, brings it. A program on this
+    computer that asks for the token first is not kept out by this.
+
+    Where this process was given no token (the servers started one by one from the source, without a common
+    ``NEKO_INSTANCE_ID``), none is asked for: the main server made up another one of its own, and the
+    switches of the pages would not work. A browser is refused then: the pages ask the main server, which
+    hands on nothing a browser marks its requests with, so it could only be some web page asking directly.
+    The launcher, the desktop app and Docker always give a token.
+    """
+    from config import AUTOSTART_CSRF_TOKEN_IS_SHARED
+
+    if not AUTOSTART_CSRF_TOKEN_IS_SHARED:
+        _refuse_browser_internal_request(request)
+    elif not brings_token(request, _console_token()):
+        raise HTTPException(403, {"code": "forbidden"})
 
 
 # One at a time: it is only shown, and takes the locks that what is used is counted under.

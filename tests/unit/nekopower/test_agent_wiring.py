@@ -3200,6 +3200,91 @@ async def test_the_console_routes_are_mounted_and_ask_for_the_token_of_this_laun
     assert await host.permission_store.mode("browser") == "deny"
 
 
+async def test_the_switches_are_changed_only_with_the_token_of_this_launch(wiring, monkeypatch):
+    """A program on this computer switches nothing on or off without it; whoever only reads them needs none."""
+    import httpx2 as httpx
+
+    import config
+    from app.agent_server import api_routes
+    from app.agent_server.api_console import TOKEN_HEADER
+    from app.agent_server.api_shared import app
+
+    monkeypatch.setattr(config, "AUTOSTART_CSRF_TOKEN", "the-launch", raising=False)
+    monkeypatch.setattr(config, "AUTOSTART_CSRF_TOKEN_IS_SHARED", True)
+    told: list[int] = []
+
+    async def noted(**_more: object) -> None:
+        told.append(1)
+
+    monkeypatch.setattr(api_routes, "_emit_agent_status_update", noted)
+    before = (wiring.shared.Modules.analyzer_enabled, dict(wiring.shared.Modules.agent_flags or {}))
+    changes = [
+        ("/agent/command", {"command": "set_agent_enabled", "enabled": not before[0]}),
+        ("/agent/command", {"command": "set_flag", "key": "browser_use_enabled", "value": True}),
+        ("/agent/flags", {"computer_use_enabled": True}),
+        # The other way to the same switch.
+        ("/admin/control", {"action": "disable_analyzer" if before[0] else "enable_analyzer"}),
+    ]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+        for path, body in changes:
+            for headers in ({}, {TOKEN_HEADER: ""}, {TOKEN_HEADER: "another"}):
+                refused = await client.post(path, json=body, headers=headers)
+                assert refused.status_code == 403 and refused.json()["detail"] == {"code": "forbidden"}
+        assert (wiring.shared.Modules.analyzer_enabled, dict(wiring.shared.Modules.agent_flags or {})) == before and not told
+        assert (await client.get("/agent/flags")).status_code == 200
+        for path, body in (("/agent/command", {"command": "refresh_state"}), ("/agent/flags", {})):
+            assert (await client.post(path, json=body, headers={TOKEN_HEADER: "the-launch"})).status_code == 200
+        let_in = await client.post("/admin/control", json={"action": "nothing of the kind"}, headers={TOKEN_HEADER: "the-launch"})
+        assert let_in.status_code == 400
+        # Stopping everything is no switch: it works whoever holds which token.
+        for headers in ({}, {TOKEN_HEADER: "another"}):
+            stopped = await client.post("/admin/control", json={"action": "end_all"}, headers=headers)
+            assert stopped.status_code == 200 and stopped.json()["success"] is True
+        assert wiring.shared.Modules.analyzer_enabled is before[0]
+
+
+async def test_servers_started_one_by_one_without_a_common_token_can_still_be_switched(wiring, monkeypatch):
+    """Each made up a token of its own, so the one the main server brings is never this one; the console still asks."""
+    import httpx2 as httpx
+
+    import config
+    from app.agent_server import api_routes
+    from app.agent_server.api_console import TOKEN_HEADER
+    from app.agent_server.api_shared import app
+
+    monkeypatch.setattr(config, "AUTOSTART_CSRF_TOKEN", "made up here", raising=False)
+    monkeypatch.setattr(config, "AUTOSTART_CSRF_TOKEN_IS_SHARED", False)
+
+    async def nothing(*_args: object, **_more: object) -> None:
+        """No plugins to stop here, and nobody to tell."""
+
+    monkeypatch.setattr(api_routes, "_ensure_plugin_lifecycle_stopped", nothing)
+    monkeypatch.setattr(api_routes, "_emit_agent_status_update", nothing)
+    of_main = {TOKEN_HEADER: "made up by the main server"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+        for path, body in (("/agent/command", {"command": "refresh_state"}), ("/agent/flags", {})):
+            assert (await client.post(path, json=body, headers=of_main)).status_code == 200
+        # Let in, and turned down for what it asks.
+        assert (await client.post("/admin/control", json={"action": "unknown"}, headers=of_main)).status_code == 400
+        refused = await client.post("/console/permissions", json={"category": "browser", "mode": "deny"}, headers=of_main)
+        assert refused.status_code == 403
+        # A web page that asks this process directly is not the main server.
+        for mark in ({"Origin": "https://example.com"}, {"Referer": "https://example.com/"}, {"Sec-Fetch-Site": "cross-site"}):
+            for path, body in (
+                ("/agent/command", {"command": "set_agent_enabled", "enabled": False}),
+                ("/agent/flags", {"computer_use_enabled": True}),
+                ("/admin/control", {"action": "disable_analyzer"}),
+            ):
+                assert (await client.post(path, json=body, headers={**of_main, **mark})).status_code == 403
+        assert wiring.shared.Modules.analyzer_enabled is True
+        # What the main server hands on from the pages takes effect.
+        switched = await client.post(
+            "/agent/command", headers=of_main,
+            json={"command": "set_agent_enabled", "enabled": False, "_persist_intent": False},
+        )
+        assert switched.status_code == 200 and wiring.shared.Modules.analyzer_enabled is False
+
+
 async def test_the_console_reads_the_switches_without_using_up_the_notification_for_the_main_page(wiring, monkeypatch):
     import httpx2 as httpx
 

@@ -63,6 +63,23 @@ const messages: KindsMessages = {
     copy: 'Copiar comando', copied: 'Copiado',
     check: 'Mira si ya está', checkHow: 'En cuanto llegue, puedes seguir', look: 'Mirar otra vez',
   },
+  fetch: {
+    size: 'Descarga {download} y ocupa {installed} una vez instalado. Solo se usa aquí; lo que instalaste tú no se toca',
+    starting: 'Conectando con la descarga', progress: '{done} de {total}', unpacking: 'Descargado. Se está instalando', cancel: 'Cancelar', again: 'Reintentar',
+    unsupported: 'No está hecho para este equipo. Mira las instrucciones oficiales',
+    failed: {
+      network: 'No se pudo conectar con ninguno de los dos sitios de descarga. Reinténtalo cuando tengas conexión',
+      mismatch: 'Lo que llegó no era el archivo oficial y se borró. Reinténtalo',
+      disk: 'Faltan {short} en el disco. Libera espacio y reinténtalo',
+      busy: 'Otro programa tiene ocupado un archivo, seguramente el antivirus. Reinténtalo dentro de un rato',
+      other: 'No se pudo instalar. Reinténtalo',
+    },
+    signin: 'Inicia sesión en su propio programa. Si ya lo hiciste en este equipo, no hace falta', own: 'O actualiza tu copia con las instrucciones oficiales', here: 'Se puede instalar desde aquí',
+    by: 'Lo instaló', ours: 'NekoPower', yours: 'Tú',
+    update: 'Actualizar a {version}', remove: 'Desinstalar', removeTitle: '¿Desinstalar {name}?',
+    removeAbout: 'El programa se borra de este equipo y se puede volver a instalar cuando quieras. Sus cuentas y conversaciones se quedan',
+    inUse: 'Un familiar lo está usando; ahora no se puede desinstalar', removeBusy: 'Su programa sigue abierto y no se borró nada. Cierra su ventana y reinténtalo',
+  },
   page: {
     parts: { accounts: 'Cuentas', can: 'Cómo es', installed: 'Dónde está' },
     add: 'Añadir cuenta', ownOnly: 'Tiene una sola sesión para todo el equipo',
@@ -89,11 +106,11 @@ const messages: KindsMessages = {
   },
   runtime: {
     first: 'Lo nuevo va primero a', swap: 'Cambiar', now: 'Lo que está en marcha no cambia', meanwhile: 'Aún no puede venir. Lo nuevo va al de casa',
-    outside: 'Los instalas tú y usan tu sesión', reads: 'Leen archivos sin preguntar y preguntan antes de cambiar algo',
+    outside: 'Usan tu propia sesión', reads: 'Leen archivos sin preguntar y preguntan antes de cambiar algo',
     comes: 'Viene con NekoPower', version: 'Versión {version}', using: 'Lo usa {count} familiar | Lo usan {count} familiares', fetched: 'Se descarga cuando hace falta', how: 'Instálalo con las instrucciones oficiales y aparecerá aquí', away: '{count} que aún no está | {count} que aún no están',
     limits: {
       none: 'Sin límite', hoursNone: 'Sin límite de tiempo', messagesNone: 'sin límite de mensajes',
-      title: 'Cuándo parar y preguntarte', hours: '{count} hora | {count} horas', messages: '{count} mensaje | {count} mensajes', from: 'Solo para programas externos, desde la próxima tarea',
+      title: 'Cuándo parar y preguntarte', hours: '{count} hora | {count} horas', messages: '{count} mensaje | {count} mensajes', from: 'Solo para programas externos. Lo que está en marcha no cambia; las tareas nuevas, y las paradas que se retoman, usan los límites nuevos. Lo que ya permitiste de más sigue valiendo',
       hoursName: 'Máximo de tiempo por tarea', hoursHint: 'Después para y te pregunta si sigue', hoursUnit: 'horas',
       messagesName: 'Máximo de mensajes por tarea', messagesHint: 'No dicen cuánto gastan, así que lo contamos por ti', messagesUnit: 'mensajes',
     },

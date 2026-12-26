@@ -34,8 +34,8 @@ from plugin.server.infrastructure.mutation_auth import (
 
 router = APIRouter(prefix="/plugin-projects", dependencies=[require_admin])
 mutation_router = APIRouter(route_class=PluginMutationGuardedRoute)
-# Routes that set the development state or write and install the project's Python
-# packages: every caller must send the token.
+# Routes that set the development state, write and install the project's Python
+# packages or remove a project: every caller must send the token.
 token_router = APIRouter(route_class=PluginTokenMutationGuardedRoute)
 
 
@@ -328,7 +328,7 @@ def _same_familiar(one: str, other: str) -> bool:
     return "".join(one.split()).casefold() == "".join(other.split()).casefold()
 
 
-@mutation_router.delete("/{project_id}", response_model=RemoveResponse)
+@token_router.delete("/{project_id}", response_model=RemoveResponse)
 async def remove_plugin_project(project_id: str):
     # The familiar project it belongs to is archived with its last plugin (its experience is
     # kept; a commission that names it brings it back), through the console's own route.

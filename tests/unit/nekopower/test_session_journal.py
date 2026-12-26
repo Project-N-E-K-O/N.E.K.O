@@ -132,7 +132,7 @@ async def test_what_was_handed_over_is_read_back_by_the_ids_its_files_are_asked_
     assert set(report["artifacts"][0]) == {"id", "name", "mime", "bytes"}
 
 
-async def test_what_was_handed_over_with_each_end_can_be_had_as_long_as_its_file_is_there(hosts, tmp_path):
+async def test_what_was_handed_over_with_each_end_can_be_had_as_long_as_its_file_is_there(hosts, tmp_path, monkeypatch):
     from PIL import Image
 
     from nekopower.host.media_artifacts import acollect_media_artifacts
@@ -167,9 +167,31 @@ async def test_what_was_handed_over_with_each_end_can_be_had_as_long_as_its_file
     # What it handed over, asked for as such, is the last of it; and what never was is not made up.
     assert [item["name"] for item in (await host.commission_artifacts(commission.id))["items"]] == ["chart.png"]
     assert await host.commission_artifact_content(commission.id, "a0-0000000000000000") is None
+    # The same picture once more, from another place: it is had from where it is still.
+    (outputs / "again.png").write_bytes(drawn["map.png"])
+    made = await acollect_media_artifacts(text="", explicit_paths=[str(outputs / "again.png")], allowed_roots=[outputs])
+    await host.ledger.save_commission_full_result(commission.id, "x", artifacts=made.to_payload_list())
+    # What it handed over last has it: the ends before are not gone through for every picture.
+    with monkeypatch.context() as patched:
+        patched.setattr(host, "_handed_over_before", None)
+        assert (await host.commission_artifact_content(commission.id, shown[0]["id"]))[2] == "again.png"
+    (outputs / "again.png").unlink()
+    assert (await host.commission_artifact_content(commission.id, shown[0]["id"]))[2] == "map.png"
+    # And the list says what the link in it comes to.
+    assert [item["exists"] for item in (await host.commission_artifacts(commission.id))["items"]] == [True]
     # Another picture where the first one was: that is not what was handed over then.
     Image.new("RGB", (8, 8), "green").save(outputs / "map.png")
     assert await host.commission_artifact_content(commission.id, shown[0]["id"]) is None
+    assert [item["exists"] for item in (await host.commission_artifacts(commission.id))["items"]] == [False]
+    # However many of them are gone, the ends before are gone through once for a list.
+    made = await acollect_media_artifacts(text="", explicit_paths=[str(outputs / name) for name in drawn], allowed_roots=[outputs])
+    await host.ledger.save_commission_full_result(commission.id, "x", artifacts=made.to_payload_list())
+    for name in drawn:
+        (outputs / name).unlink()
+    asked, look = [], host._handed_over_before
+    monkeypatch.setattr(host, "_handed_over_before", lambda of: asked.append(of) or look(of))
+    assert [item["exists"] for item in (await host.commission_artifacts(commission.id))["items"]] == [False, False]
+    assert asked == [commission.id]
 
 
 async def test_the_rows_of_the_sessions_have_the_fields_of_the_fixture_and_say_how_new_they_are(hosts, tmp_path):
@@ -1272,6 +1294,44 @@ async def test_a_task_agent_a_commission_started_stands_in_its_journal_as_of_the
     assert (await read(await host.ledger.run(last))).status == "done"
 
 
+async def test_a_task_agent_that_was_taken_up_again_and_that_taken_back_is_told_anew_to_whoever_started_it(hosts, tmp_path):
+    """It stands as it did, and as newer than what a page was told in between: of two, a page keeps the newer."""
+    from nekopower.host.journal import listing
+    from nekopower.host.journal.reader import _children
+    from nekopower.host.journal.stream import _rows_after
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    ledger, sid = host.ledger, (await host.open_session("Lan", "Moving"))["session_id"]
+    parent, _created = await ledger.create(lanlan_name="Lan", title="p", dispatch_text="p", source="console", session_id=sid)
+    child, _created = await ledger.create(lanlan_name="Lan", title="c", dispatch_text="c", source="task_agent", parent_id=parent.id)
+    await ledger.transition(child.id, "working")
+    await ledger.transition(child.id, "failed", reason="test")
+    said = await ledger.to_tell_add(child.id, "said", "try again", noted=("told", {"text": "try again"}))
+    await ledger.transition(child.id, "queued", taken_up_for=said.event_seq)
+
+    async def stands() -> tuple[str, int]:
+        def read(conn: Any) -> Any:
+            return _children(conn, [parent.id], int(conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0]))[child.id]
+
+        shown = await ledger.run(read)
+        return shown.status, shown.rev
+
+    async def listed() -> tuple[int, int]:
+        row = (await listing.rows(host, [sid]))[sid]
+        return row["rev"], row["subagents_running"]
+
+    (was, seen), (row, at_work) = await stands(), await listed()
+    assert at_work == 1
+    assert was == "queued" and (await ledger.take_back_going_on(child.id, said.event_seq))[1].status == "failed"
+    now, rev = await stands()
+    assert now == "failed" and rev > seen
+    # So does the row of the session that started it: none is at work any more.
+    newer, at_work = await listed()
+    assert at_work == 0 and newer > row
+    # And the page that shows who started it is told of that.
+    assert any(sid in row["sessions"] for row in await ledger.run(lambda conn: _rows_after(conn, seen)))
+
+
 async def test_what_the_user_picked_for_a_question_its_session_still_holds_is_on_record_as_the_options_read(hosts, tmp_path):
     host = _builtin(hosts, tmp_path, ScriptedLLM([]))
     sid = (await host.open_session("Lan", "Moving"))["session_id"]
@@ -1653,8 +1713,9 @@ async def test_work_said_in_the_agency_that_was_begun_and_failed_was_taken(hosts
     [
         (None, None, None, 12000, 12000),
         (0, None, None, None, None), (1, None, None, None, None), (2, None, None, None, None),
-        (None, 0, None, None, None), (None, 1, None, None, None), (0, 0, None, None, None), (1, 1, None, None, None),
-        # The last of them is on no record: what is there is all that was put on it.
+        # What could not be put on record goes with the next. (Where it found no room, it is in no whole then either.)
+        (None, 0, None, 12000, 12000), (None, 1, None, 12000, 12000), (0, 0, None, None, None), (1, 1, None, None, None),
+        # The last of them is on no record yet: what is there is all that was put on it.
         (None, 2, None, 8000, 8000), (2, 2, None, 8000, 8000),
         # On record, and not there: never what is there as if it were all.
         (None, None, 0, 12000, None), (None, None, 1, 12000, None), (None, None, 2, 12000, None),
@@ -1673,7 +1734,7 @@ async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_mis
     seq = await host.ledger.append_event(cid, "tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "ls"}})
     session = SimpleNamespace(
         commission_id=cid, session_id=sid, text=[], text_size=0, updates={}, update_names={}, reply_id=None,
-        output_sizes={}, output_pending={}, call_seqs={"a": seq},
+        output_sizes={}, output_pending={}, call_seqs={"a": seq}, unwritten=[],
     )
     append_events, may_keep = host.ledger.append_events, manager._may_keep
     at = {"piece": 0}
@@ -1681,9 +1742,10 @@ async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_mis
     async def appending(*args: Any) -> Any:
         if at["piece"] == failing:
             raise OSError("the ledger is busy")
-        await append_events(*args)
+        written = await append_events(*args)
         if at["piece"] == stopped:
             raise asyncio.CancelledError
+        return written
 
     async def keeping(*args: Any) -> bool:
         return at["piece"] != no_room and await may_keep(*args)
@@ -1691,11 +1753,9 @@ async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_mis
     monkeypatch.setattr(host.ledger, "append_events", appending)
     monkeypatch.setattr(manager, "_may_keep", keeping)
     for at["piece"] in range(3):
-        session.updates["a"] = [str(at["piece"]) * 4000]
+        session.updates.setdefault("a", []).append(str(at["piece"]) * 4000)
         try:
-            await manager._flush(session)
-        except OSError:
-            assert at["piece"] == failing
+            assert await manager._flush(session) is (at["piece"] != failing)
         except asyncio.CancelledError:
             assert at["piece"] == stopped
 
@@ -1719,6 +1779,47 @@ async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_mis
 
         monkeypatch.setattr(texts, "read", added_to_first)
         assert await as_it_stands() == (said, None)
+
+
+@pytest.mark.parametrize("busy", ["as-it-says-much", "as-a-call-begins", "as-its-run-ends", "for-a-while-then"])
+async def test_what_it_said_is_in_the_journal_though_the_ledger_was_busy_as_it_was_to_be_written(hosts, tmp_path, monkeypatch, busy):
+    """It goes with the next write, whole and once, in the reply it is of; and ahead of how the commission ended."""
+    much = ["one " * 600, "two " * 600, "three " * 600]
+    monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0.01, 0.01))
+    host = _builtin(hosts, tmp_path, ScriptedLLM([
+        [*map(say, much), call("glob", {"pattern": "*.md"}), finish("tool_calls")], [say("That is "), say("all."), finish()],
+    ]))
+    writes, asked = host.ledger.append_events, []
+    # Which write of what it said fails: that of a piece alone, of the rest before a call, of its last words.
+    fails = {"as-it-says-much": {1}, "as-a-call-begins": {2}, "as-its-run-ends": {3}, "for-a-while-then": {3, 4, 5}}[busy]
+
+    async def writing(commission_id: str, rows: Any) -> Any:
+        if any(kind == "text" for kind, _row in rows):
+            asked.append(1)
+            if len(asked) in fails:
+                raise OSError("the ledger is busy")
+        return await writes(commission_id, rows)
+
+    monkeypatch.setattr(host.ledger, "append_events", writing)
+    done = await _over(host, await _dispatch(host, "tidy the notes"))
+    assert len(asked) > max(fails)
+    entries = (await host.journal.page(done.session_id, before=None, limit=80))["entries"]
+    said = [entry["text"] for entry in entries if entry["type"] == "reply"]
+    assert "".join(said) == "".join([*much, "That is all."])
+    rows = [(event.type, event.payload.get("to")) for event in await host.ledger.events(done.id)]
+    assert max(at for at, (kind, _to) in enumerate(rows) if kind == "text") < rows.index(("status", "done"))
+
+
+async def test_what_can_never_be_written_does_not_keep_what_comes_after_it_out_of_the_journal(hosts, tmp_path):
+    """Half a character, say: the ledger takes no such text, however often it is asked."""
+    host = _builtin(hosts, tmp_path, ScriptedLLM([
+        [say("half \ud83d"), call("glob", {"pattern": "*.md"}), finish("tool_calls")], [say("That is all."), finish()],
+    ]))
+    done = await _over(host, await _dispatch(host, "tidy the notes"))
+    entries = (await host.journal.page(done.session_id, before=None, limit=80))["entries"]
+    # Where it was, the page says that something is missing.
+    shown = [entry.get("code") or entry.get("text") or entry["type"] for entry in entries if entry["type"] in ("reply", "tool", "notice")]
+    assert done.status == "done" and [each for each in shown if each] == ["reply", "not_on_record", "tool", "That is all."]
 
 
 async def test_work_said_in_the_agency_that_waits_for_a_place_is_not_begun_once_nekopower_is_switched_off(hosts, tmp_path, monkeypatch):

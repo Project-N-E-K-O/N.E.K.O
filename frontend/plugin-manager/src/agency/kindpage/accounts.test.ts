@@ -514,7 +514,7 @@ describe('the page of a kind', () => {
     vi.unstubAllGlobals()
   })
   it('asks about the sign-in that was there before us once its program is here, if it was not yet', async () => {
-    const away = { ...codex, installed: false, problem: { code: 'runtime_not_installed', program: 'codex', have: null, need: null } }
+    const away = { ...codex, installed: false, installable: false, problem: { code: 'runtime_not_installed', program: 'codex', have: null, need: null } }
     vi.mocked(listAccounts).mockResolvedValue({ accounts: [{ ...ACCOUNTS.codex![0]!, state: 'unknown' }], default: 'own' })
     vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: [away] })
     vi.mocked(readKind).mockResolvedValue(away)

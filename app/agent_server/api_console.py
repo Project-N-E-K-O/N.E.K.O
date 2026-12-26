@@ -131,6 +131,10 @@ class _LettingGo(StreamingResponse):
             self._on_end()
 
 
+# How long giving up an installation is waited for: less than the server in front of this one waits for an answer.
+_CANCEL_WAIT_SECONDS = 20.0
+
+
 def _refuse(status: int, code: str, **more: Any) -> HTTPException:
     return HTTPException(status, {"code": code, **more})
 
@@ -243,6 +247,12 @@ def _ids_in(told: Any) -> Iterator[str]:
             yield from _ids_in(each)
 
 
+def brings_token(request: Request, expected: str) -> bool:
+    """Whether a request has the token ``expected`` in ``X-CSRF-Token``; never where none is expected."""
+    given = request.headers.get(TOKEN_HEADER) or ""
+    return bool(expected) and secrets.compare_digest(given.encode(), expected.encode())
+
+
 def build_console_router(
     get_host: Callable[[], Awaitable[Any]],
     token: Callable[[], str],
@@ -273,9 +283,7 @@ def build_console_router(
     """
 
     def authorized(request: Request) -> None:
-        given = request.headers.get(TOKEN_HEADER) or ""
-        expected = token() or ""
-        if not expected or not secrets.compare_digest(given.encode(), expected.encode()):
+        if not brings_token(request, token() or ""):
             raise _refuse(403, "forbidden")
 
     def parse_finite_float(raw: Any, field: str) -> float | None:
@@ -362,8 +370,8 @@ def build_console_router(
     # -- the runtime ------------------------------------------------------
 
     def install_of(name: str) -> dict[str, Any]:
-        """The installing of a runtime: the task at it, and why the last one came to nothing."""
-        return installs.setdefault(name, {"task": None, "error": None})
+        """The installing of a runtime: the task at it, and why the last one came to nothing (``why``: its code, and what goes with that)."""
+        return installs.setdefault(name, {"task": None, "error": None, "why": None})
 
     async def start_install(host: Any, name: str) -> None:
         """Start downloading and installing a runtime, unless that is under way. Its status says how far it is."""
@@ -371,13 +379,16 @@ def build_console_router(
         running = install["task"]
         if running is not None and not running.done():
             return
-        install["error"] = None
+        install["error"] = install["why"] = None
 
         async def work() -> None:
             try:
                 await host.install_runtime(name)
             except Exception as exc:  # noqa: BLE001 - shown to the user by the next status
                 install["error"] = str(exc)
+                code, facts = getattr(exc, "code", None), getattr(exc, "facts", None)
+                if isinstance(code, str):
+                    install["why"] = {**(facts if isinstance(facts, dict) else {}), "code": code}
                 logger.warning("installing %s failed (exc_type=%s)", name, type(exc).__name__)
 
         install["task"] = asyncio.create_task(work())
@@ -386,7 +397,7 @@ def build_console_router(
         """Remove a runtime; refused while it is downloaded, and where it says itself why it is not removed.
 
         The codes of dsh are those its page has words for; any other
-        runtime is refused with its name and what it said.
+        runtime is refused with its name, its own code where it has one, and what it said.
         """
         install = install_of(name)
         running = install["task"]
@@ -397,20 +408,29 @@ def build_console_router(
         except Exception as exc:  # noqa: BLE001 - a runtime's own error, imported nowhere here
             if isinstance(exc, LookupError) or not host.runtime_refused(name, exc):
                 raise
-            code = (_error_code(str(exc)) or "dsh_install") if name == "dsh" else "runtime_refused"
+            said = getattr(exc, "code", None)
+            code = (_error_code(str(exc)) or "dsh_install") if name == "dsh" else said if isinstance(said, str) else "runtime_refused"
             raise _refuse(409, code, runtime=name, message=str(exc)) from None
-        install["error"] = None
+        install["error"] = install["why"] = None
 
-    def with_install(item: dict[str, Any]) -> dict[str, Any]:
-        """A runtime as the host lists it, with whether it is being installed and why the last try came to nothing."""
+    def under_way() -> set[str]:
+        """The runtimes being installed. Looked at before what there is of them: where one is done in between, a page is
+        told that it is still coming, and asks again; the other way round it would be told of neither."""
+        return {name for name, install in installs.items() if install["task"] is not None and not install["task"].done()}
+
+    def with_install(item: dict[str, Any], coming: set[str]) -> dict[str, Any]:
+        """A runtime as the host lists it, with whether it is being installed (``under_way``) and why the last try came to nothing."""
         install = install_of(item["name"])
-        running = install["task"]
-        installing = running is not None and not running.done()
-        return {**item, "installing": installing, "install_error": None if installing else install["error"]}
+        installing = item["name"] in coming
+        return {
+            **item, "installing": installing,
+            "install_error": None if installing else install["error"], "install_problem": None if installing else install["why"],
+        }
 
     async def runtimes_view(host: Any) -> dict[str, Any]:
+        coming = under_way()
         listed = await host.runtimes()
-        return {"success": True, **listed, "runtimes": [with_install(item) for item in listed["runtimes"]]}
+        return {"success": True, **listed, "runtimes": [with_install(item, coming) for item in listed["runtimes"]]}
 
     @router.get("/runtimes")
     async def list_runtimes() -> dict[str, Any]:
@@ -429,8 +449,9 @@ def build_console_router(
 
     async def optional_runtime(host: Any, name: str) -> dict[str, Any]:
         """An optional runtime with what its installation says of itself; 404 for any other name."""
+        coming = under_way()
         try:
-            return with_install(await host.runtime_status(name))
+            return with_install(await host.runtime_status(name), coming)
         except LookupError:
             raise _refuse(404, "no_runtime") from None
 
@@ -534,6 +555,35 @@ def build_console_router(
         await optional_runtime(host, name)
         await start_install(host, name)
         return await runtimes_view(host)
+
+    @router.get("/runtimes/{name}/install")
+    async def get_install(name: str) -> dict[str, Any]:
+        """Return how far the installing of an optional runtime is, or why the last one came to nothing.
+
+        ``install`` is what there is to install and how far that is
+        (``nekopower.acp.install.AgentPrograms.state``), None for a runtime
+        that says so elsewhere. No program is asked anything: a page may look every second.
+        """
+        host = await get_host()
+        coming = under_way()
+        try:
+            state = await host.runtime_install_state(name)
+        except LookupError:
+            raise _refuse(404, "no_runtime") from None
+        return {"success": True, **with_install({"name": name, "install": state}, coming)}
+
+    @router.post("/runtimes/{name}/install/cancel")
+    async def cancel_install(name: str) -> dict[str, Any]:
+        """Give up the installing that is under way; answers once what it had fetched is removed. Nothing to give up is no error.
+
+        What it answers is how it stands then: installed, where it was being put in its place already.
+        """
+        if name in under_way():
+            running = install_of(name)["task"]
+            running.cancel()
+            # A large file that is being unpacked is finished first: the answer says then that it is at it still.
+            await asyncio.wait({running}, timeout=_CANCEL_WAIT_SECONDS)
+        return await get_install(name)
 
     @router.post("/runtimes/{name}/uninstall")
     async def uninstall_runtime(name: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -904,12 +954,24 @@ def build_console_router(
 
     @router.post("/storage/transcripts/clean")
     async def clean_storage_transcripts(payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Clean expired session transcripts or inactive tool output caches right away."""
-        mode = (payload or {}).get("mode", "expired")
-        if mode not in ("expired", "outputs"):
+        """Clean expired session transcripts, inactive tool output caches, or the files that were handed over, right away.
+
+        Of those files (``handed``) only the ones the page told the user of:
+        ``upto`` and the ``ids`` are what the overview gave with them.
+        """
+        from nekopower.host.handed_paths import HandedSeen
+
+        given = payload or {}
+        mode, seen = given.get("mode", "expired"), None
+        if mode not in ("expired", "outputs", "handed"):
             raise _refuse(400, "bad_mode")
+        if mode == "handed":
+            upto, ids = given.get("upto"), given.get("ids")
+            if type(upto) is not int or upto < 0 or not isinstance(ids, list) or not ids or not all(isinstance(each, str) for each in ids):
+                raise _refuse(400, "bad_ids")
+            seen = HandedSeen(upto, frozenset(ids))
         host = await get_host()
-        result = await host.clean_transcripts(mode)
+        result = await host.clean_transcripts(mode, seen)
         return {"success": True, **result}
 
     @router.post("/storage/open")
@@ -2307,9 +2369,11 @@ def build_console_router(
     async def take_back(commission_id: str, payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
         """Take back what the user said to a task agent, so that they have it to say again.
 
-        With ``entry``, one sentence of theirs to a commission that waits for
-        its turn (the id of its entry in the journal): 409 ``begun`` once the
-        task agent may have it. Without, all of the commission: it is stopped,
+        With ``entry``, one sentence of theirs that the task agent has not heard
+        yet (the id of its entry in the journal): 409 ``begun`` once it may
+        have it, and ``kept`` where it does not have it and is told it all the
+        same (no moment to take it back, or its runtime said nothing in time).
+        Without, all of the commission: it is stopped,
         with ``run`` and refused as by ``/stop``; and of one that never began
         its journal shows nothing any more.
         """
@@ -2323,7 +2387,7 @@ def build_console_router(
             if whose != commission_id or not (seq.isascii() and seq.isdigit() and len(seq) <= 18):
                 raise _refuse(400, "bad_text", field="entry")
             if not await host.take_back(commission_id, int(seq)):
-                raise _refuse(409, "begun")
+                raise _refuse(409, "kept" if int(seq) in await host.ledger.unheard(commission_id) else "begun")
             return {"success": True}
         said = await stop_commission(commission_id, {"run": run})
         if said["stopped"]:
@@ -2470,7 +2534,7 @@ def build_console_router(
         return _refuse(
             409, code if code in (
                 "at_work", "busy", "gone", "not_opened", "moved",
-                "pr_confirmation_required", "pr_update_confirmation_required", "pr_repair_unavailable",
+                "pr_confirmation_required", "pr_begun", "pr_update_confirmation_required", "pr_repair_unavailable",
                 "pr_update_closed", "pr_update_merged", "pr_review_feedback_unavailable",
             ) else "worktree_refused",
         )
@@ -2484,12 +2548,19 @@ def build_console_router(
 
     @router.post("/worktrees/{tree_id}/land")
     async def land_worktree(tree_id: str, payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
-        """Land what a worktree holds: working files by default, or onto a branch / pull request when requested."""
+        """Land what a worktree holds: working files by default, or onto a branch / pull request when requested.
+
+        ``instead_of_pr`` (with working files): merged although its task agent asked for a pull request.
+        """
         landing: Any = None
+        instead_of_pr = False
         if payload:
             strategy = payload.get("strategy", "working_files")
             if strategy in (None, "", "working_files"):
                 landing = None
+                instead_of_pr = payload.get("instead_of_pr", False)
+                if not isinstance(instead_of_pr, bool):
+                    raise _refuse(400, "bad_landing")
             elif strategy == "branch":
                 from nekopower.host.worktrees import BranchCommit
 
@@ -2543,7 +2614,8 @@ def build_console_router(
                 raise _refuse(400, "bad_landing")
         host = await get_host()
         try:
-            landed = await (host.land_worktree(tree_id, landing=landing) if landing is not None else host.land_worktree(tree_id))
+            more = {"landing": landing} if landing is not None else {"instead_of_pr": True} if instead_of_pr else {}
+            landed = await host.land_worktree(tree_id, **more)
         except (LookupError, ValueError) as exc:
             raise tree_refused(exc) from None
         return {"success": True, **landed}

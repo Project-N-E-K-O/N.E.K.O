@@ -2,7 +2,7 @@
   <div class="box" :class="{ 'is-in': inside }" data-testid="composer" @focusin="inside = true" @focusout="inside = false">
     <textarea
       ref="field" v-model="text" class="box__field" rows="1" :placeholder="placeholder" :aria-label="placeholder" data-testid="composer-field"
-      @keydown="onDown" @input="emit('typed')"
+      @keydown="onDown" @input="emit('typed')" @compositionstart="begin" @compositionend="whole"
     />
     <div class="box__bar">
       <PickMenu v-if="busy && ways.length > 1" :word="wayWord" :label="t('composer.how')" :picked="way" :items="ways" testid="composer-way" @pick="way = $event as Say" />
@@ -17,7 +17,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { iconArrowUp, iconMediaStop } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { nkFlash } from '@/motion/nkFlash'
@@ -55,11 +55,49 @@ watch(() => [props.busy, ways.value.map((each) => each.id).join()] as const, () 
 const ready = computed(() => Boolean(text.value.trim()))
 /** More than it is given at once, as far as can be told from here. It can be sent all the same: the host knows. */
 const long = computed(() => !props.busy && measured(text.value.trim()) > MOST)
+/** What was in it as a word began to be composed (Chinese, Japanese). Until that is picked the field takes in nothing else, and what it has then is taken for all there is. */
+let composed: string | null = null
+/** What was put behind that meanwhile: something the user took back may be here again at any time. */
+let came = ''
+/** Nobody has seen in less than this what turned up: a question that does is deaf to the keys for as long. */
+const SEEN_MS = 600
+/** What came last from elsewhere, behind what was there, and since when it stands there. */
+let fresh = { text: '', at: 0 }
+/** What of this nobody can have seen yet. They may be about to send what they wrote: this is not sent with it, and stays. */
+const unseen = (all: string) => (performance.now() - fresh.at < SEEN_MS && all.endsWith(fresh.text) ? fresh.text : '')
+watch(text, (now) => {
+  const el = field.value
+  if (!el || now === el.value) return
+  if (composed !== null) {
+    if (now.startsWith(composed)) came = now.slice(composed.length).replace(/^\n/, '')
+    return
+  }
+  // What comes back has a line of its own. Something else in its place is gone on with at its end.
+  const before = el.value && `${el.value}\n`
+  if (!now.startsWith(before)) return
+  fresh = { text: [unseen(el.value), now.slice(before.length)].filter(Boolean).join('\n'), at: performance.now() }
+  if (document.activeElement !== el || !el.value) return
+  // Whoever writes goes on where they were, and not behind what came.
+  const { selectionStart, selectionEnd } = el
+  void nextTick(() => el.setSelectionRange(selectionStart, selectionEnd))
+})
+function begin() {
+  composed = text.value
+}
+function whole() {
+  composed = null
+  if (came) text.value = [field.value?.value, came].filter(Boolean).join('\n')
+  came = ''
+}
 function send() {
-  if (!ready.value) return
+  const back = unseen(text.value)
+  const words = text.value.slice(0, text.value.length - back.length).trim()
+  if (!words) return
   nkFlash(go.value)
-  emit('send', text.value.trim(), props.busy ? way.value : 'start')
-  text.value = ''
+  emit('send', words, props.busy ? way.value : 'start')
+  text.value = back
+  // Pressed twice, that does not send it either.
+  fresh = { text: back, at: performance.now() }
   // The next word is a word in passing again: the other two are asked for each time.
   way.value = 'tell'
   field.value?.focus({ preventScroll: true })
@@ -68,9 +106,15 @@ function onDown(event: KeyboardEvent) {
   // The Enter that picks a word being composed (Chinese, Japanese) sends nothing.
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return
   event.preventDefault()
-  send()
+  // Held down, it goes on: what stays as the rest is sent would go as well, by and by.
+  if (!event.repeat) send()
 }
-defineExpose({ focus: () => field.value?.focus({ preventScroll: true }) })
+/** `asked`: the user wanted back what came just now. They look for it, unless they went on writing meanwhile. */
+function focus(asked = false) {
+  if (asked && document.activeElement !== field.value) fresh = { text: '', at: 0 }
+  field.value?.focus({ preventScroll: true })
+}
+defineExpose({ focus })
 </script>
 
 <style scoped>

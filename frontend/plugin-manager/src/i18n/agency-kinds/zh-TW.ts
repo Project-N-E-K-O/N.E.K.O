@@ -63,6 +63,23 @@ const messages: KindsMessages = {
     copy: '複製登入指令', copied: '複製好了',
     check: '看一眼來了沒有', checkHow: '它一到，就能接著往下走', look: '再看一眼',
   },
+  fetch: {
+    size: '要下載 {download}，裝好占 {installed}。只給這裡用，不動你自己裝的',
+    starting: '正在連下載的地方', progress: '下了 {done}，共 {total}', unpacking: '下載好了，正在裝', cancel: '取消', again: '再試一次',
+    unsupported: '這台電腦的系統裝不了它，可以看看官方的說明',
+    failed: {
+      network: '連不上下載的地方，換了兩處都沒成。網路通了再試一次',
+      mismatch: '下來的檔案和官方的對不上，已經刪掉了。再試一次看看',
+      disk: '磁碟不夠，還差 {short}。騰出地方再試一次',
+      busy: '檔案被別的程式占著，多半是防毒軟體。過一會兒再試',
+      other: '沒裝成，再試一次看看',
+    },
+    signin: '在它自己的程式裡登入。這台電腦上登入過的，不用再登', own: '或者照官方的說明，更新你自己的那份', here: '點進去就能裝',
+    by: '誰裝的', ours: '我們裝的', yours: '你自己裝的',
+    update: '更新到 {version}', remove: '解除安裝', removeTitle: '解除安裝 {name}？',
+    removeAbout: '程式會從這台電腦上刪掉，要用的時候再裝一次。它的帳號和說過的話都留著',
+    inUse: '有使魔在用它，這時不能解除安裝', removeBusy: '它的程式還開著，沒有解除安裝。關掉它的視窗再試',
+  },
   page: {
     parts: { accounts: '帳號', can: '它的脾氣', installed: '裝在哪' },
     add: '加帳號', ownOnly: '它的登入是整台電腦共用一份，分不開',
@@ -89,11 +106,11 @@ const messages: KindsMessages = {
   },
   runtime: {
     first: '新工作先交給', swap: '換一種', now: '正在辦的工作不會換', meanwhile: '它還來不了，新工作先給家裡的',
-    outside: '用的是你自己裝、自己登入的那份', reads: '讀檔案不會先問你，改東西前才問',
+    outside: '用的是你自己登入的那份', reads: '讀檔案不會先問你，改東西前才問',
     comes: '隨喵能力內建', version: '版本 {version}', using: '{count} 隻使魔在用', fetched: '用到的時候再下載', how: '照官方的說明裝好，再回來就能看見它', away: '還沒請來的 {count} 種',
     limits: {
       none: '不限', hoursNone: '不限時長', messagesNone: '不限則數',
-      title: '什麼時候停下來問你', hours: '{count} 小時', messages: '{count} 則', from: '只管外部程式，改了從下一件事開始算',
+      title: '什麼時候停下來問你', hours: '{count} 小時', messages: '{count} 則', from: '只管外部程式。正在辦的不變，新開工和停下再接著辦的按新的算；之前你多准的還算數',
       hoursName: '一件事最多連著辦多久', hoursHint: '到了就停下來，問你要不要接著辦', hoursUnit: '小時',
       messagesName: '一件事最多來回多少則', messagesHint: '它們不報用了多少，只能這樣替你數著', messagesUnit: '則',
     },

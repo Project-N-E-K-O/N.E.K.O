@@ -666,6 +666,10 @@ class SessionHarness(AgentHarness):
         signal = self._current_signal
         return signal is not None and signal.is_cancelled()
 
+    def withdraw_queued(self, message: AgentMessage) -> bool:
+        """``remove_queued`` for what whoever gave it wants back; not where the work under way was begun for it."""
+        return not self._begun_for_queued and self.remove_queued(message)
+
     def remove_queued(self, message: AgentMessage) -> bool:
         """Take one specific message object out of the queues, if it is still there."""
         for queue in (self._steering_queue, self._follow_up_queue):
@@ -739,8 +743,8 @@ class TaskAgentSession(SessionInbox):
         # Texts taken through prompt, steer and follow_up; see EndedEvent.inputs.
         self._inputs = 0
         # Those of them that are not in the conversation yet, each with its
-        # number; see TakenEvent.
-        self._given: list[tuple[int, AgentMessage]] = []
+        # number (see TakenEvent) and the sender's (``PromptCommand.serial``).
+        self._given: list[tuple[int, AgentMessage, int | None]] = []
         # Those of them no person wrote (``human`` False), until they are in
         # the conversation.
         self._not_human: list[AgentMessage] = []
@@ -1749,7 +1753,7 @@ class TaskAgentSession(SessionInbox):
 
     def _knows(self) -> int:
         """Return up to which of the texts it was given the session has read."""
-        unread = [number for number, _message in self._given]
+        unread = [number for number, _message, _serial in self._given]
         if self._pending_redirect is not None:
             unread.append(self._pending_redirect[2])
         return min(unread) - 1 if unread else self._inputs
@@ -1975,7 +1979,7 @@ class TaskAgentSession(SessionInbox):
             return
         taken: Callable[[], None] | None = None
         opening = message is self._opening_message
-        for index, (number, given) in enumerate(self._given):
+        for index, (number, given, _serial) in enumerate(self._given):
             if given is message:
                 # One of the texts the session was given is in its
                 # conversation from here on. That is told once it is in the
@@ -5397,6 +5401,7 @@ class TaskAgentSession(SessionInbox):
         *,
         images: Sequence[protocol.PromptImage] = (),
         number: int | None = None,
+        serial: int | None = None,
     ) -> UserMessage:
         """Count a text (and optional validated images) the session is given and return the message it becomes.
 
@@ -5413,12 +5418,12 @@ class TaskAgentSession(SessionInbox):
             message = UserMessage(content=blocks)
         else:
             message = UserMessage(content=text)
-        self._given.append((number, message))
+        self._given.append((number, message, serial))
         if not human:
             self._not_human.append(message)
         return message
 
-    def steer(self, text: str, *, human: bool = True) -> None:
+    def steer(self, text: str, *, human: bool = True, serial: int | None = None) -> None:
         if self._closing:
             raise SessionError("the session is closed")
         if self._compacting:
@@ -5431,22 +5436,35 @@ class TaskAgentSession(SessionInbox):
             if (human and self.running)
             else text
         )
-        message = self._give(delivered, human)
+        message = self._give(delivered, human, serial=serial)
         if self.running:
             self.harness.steer_message(message)
         else:
             self._begin_run(message)
 
-    def follow_up(self, text: str, *, human: bool = True) -> None:
+    def follow_up(self, text: str, *, human: bool = True, serial: int | None = None) -> None:
         if self._closing:
             raise SessionError("the session is closed")
         if self._compacting:
             raise SessionError("the conversation is being summed up; nothing can be added to it now")
-        message = self._give(text, human)
+        message = self._give(text, human, serial=serial)
         if self.running:
             self.harness.follow_up_message(message)
         else:
             self._begin_run(message)
+
+    def withdraw(self, serial: int) -> bool:
+        """Take a text back that waits to be read, by the number it was sent under; ``withdrawn`` says whether it was.
+
+        The number the session counted it as stays unused, as that of any text it drops.
+        """
+        given = next((each for each in self._given if each[2] == serial), None)
+        done = given is not None and self.harness.withdraw_queued(given[1])
+        if done:
+            self._given = [each for each in self._given if each is not given]
+            self._not_human = [message for message in self._not_human if message is not given[1]]
+        self._emit(protocol.WithdrawnEvent(session_id=self.session_id, serial=serial, done=done))
+        return done
 
     def abort(
         self,
@@ -5515,7 +5533,7 @@ class TaskAgentSession(SessionInbox):
             for msg in (*queued.steering, *queued.follow_up):
                 if isinstance(msg, UserMessage) and not any(msg is nh for nh in self._not_human):
                     self.harness.remove_queued(msg)
-                    self._given = [(num, g) for num, g in self._given if g is not msg]
+                    self._given = [each for each in self._given if each[1] is not msg]
         self.abort(keep_queue=True, spare_background_jobs=spare_background_jobs, _clear_redirect=False)
 
     def ask_ephemeral(self, ask_id: str, question: str) -> None:
@@ -6251,7 +6269,7 @@ class TaskAgentSession(SessionInbox):
             # (``AcpRuntime._run``): whoever gave it is not told that it was taken, and says it again.
             # Left here, it would come up behind what is said next. (Redirected meanwhile, it goes on with
             # that, and with what waits here, as any run that is stopped for it.)
-            for _number, message in self._given:
+            for _number, message, _serial in self._given:
                 self.harness.remove_queued(message)
                 self._not_human = [other for other in self._not_human if other is not message]
             self._given.clear()

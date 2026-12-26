@@ -63,6 +63,24 @@ const messages = {
     copy: '复制登录命令', copied: '复制好了',
     check: '看一眼来了没有', checkHow: '它一到，就能接着往下走', look: '再看一眼',
   },
+  /** The host fetches it for the user, on the page of a kind. */
+  fetch: {
+    size: '要下载 {download}，装好占 {installed}。只给这里用，不动你自己装的',
+    starting: '正在连下载的地方', progress: '下了 {done}，共 {total}', unpacking: '下好了，正在装', cancel: '取消', again: '再试一次',
+    unsupported: '这台电脑的系统装不了它，可以看看官方的说明',
+    failed: {
+      network: '连不上下载的地方，换了两处都没成。网通了再试一次',
+      mismatch: '下来的文件和官方的对不上，已经删掉了。再试一次看看',
+      disk: '磁盘不够，还差 {short}。腾出地方再试一次',
+      busy: '文件被别的程序占着，多半是杀毒软件。过一会儿再试',
+      other: '没装成，再试一次看看',
+    },
+    signin: '在它自己的程序里登录。这台电脑上登录过的，不用再登', own: '或者照官方的说明，更新你自己的那份', here: '点进去就能装',
+    by: '谁装的', ours: '我们装的', yours: '你自己装的',
+    update: '更新到 {version}', remove: '卸载', removeTitle: '卸载 {name}？',
+    removeAbout: '程序会从这台电脑上删掉，要用的时候再装一次。它的账号和说过的话都留着',
+    inUse: '有使魔在用它，这时不能卸', removeBusy: '它的程序还开着，没有卸掉。关掉它的窗口再试',
+  },
   page: {
     parts: { accounts: '账号', can: '它的脾气', installed: '装在哪' },
     add: '加账号', ownOnly: '它的登录是全机一份，分不开',
@@ -90,11 +108,11 @@ const messages = {
   /** The page of the kinds in the console: which one new work goes to first, and what there is. */
   runtime: {
     first: '新活先交给', swap: '换一种', now: '正在办的活不会换', meanwhile: '它还来不了，新活先给家里的',
-    outside: '用的是你自己装、自己登录的那份', reads: '读文件不会先问你，改东西前才问',
+    outside: '用的是你自己登录的那份', reads: '读文件不会先问你，改东西前才问',
     comes: '随喵能力自带', version: '版本 {version}', using: '{count} 只使魔在用', fetched: '用到的时候再下载', how: '照官方的说明装好，再回来就能看见它', away: '还没请来的 {count} 种',
     limits: {
       none: '不限', hoursNone: '不限时长', messagesNone: '不限条数',
-      title: '什么时候停下来问你', hours: '{count} 小时', messages: '{count} 条', from: '只管外部程序，改了从下一件事开始算',
+      title: '什么时候停下来问你', hours: '{count} 小时', messages: '{count} 条', from: '只管外部程序。正在办的不变，新开工和停下再接着办的按新的算；之前你多准的还算数',
       hoursName: '一件事最多连着办多久', hoursHint: '到了就停下来，问你要不要接着办', hoursUnit: '小时',
       messagesName: '一件事最多来回多少条', messagesHint: '它们不报用了多少，只能这样替你数着', messagesUnit: '条',
     },

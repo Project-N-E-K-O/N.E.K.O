@@ -63,6 +63,23 @@ const messages: KindsMessages = {
     copy: '로그인 명령 복사', copied: '복사했어요',
     check: '왔는지 보기', checkHow: '와 있으면 바로 이어서 할 수 있어요', look: '다시 보기',
   },
+  fetch: {
+    size: '{download} 내려받고, 설치하면 {installed} 써요. 여기서만 쓰고, 직접 설치한 건 건드리지 않아요',
+    starting: '내려받을 곳에 연결하고 있어요', progress: '{total} 중 {done}', unpacking: '다 내려받아서 설치하고 있어요', cancel: '취소', again: '다시 해 보기',
+    unsupported: '이 컴퓨터에는 설치할 수 없어요. 공식 안내를 확인해 보세요',
+    failed: {
+      network: '내려받을 곳 두 군데 모두 연결되지 않아요. 인터넷이 되면 다시 해 보세요',
+      mismatch: '받은 파일이 공식 파일과 달라서 지웠어요. 다시 해 보세요',
+      disk: '디스크 공간이 {short} 모자라요. 공간을 비우고 다시 해 보세요',
+      busy: '다른 프로그램이 파일을 쓰고 있어요. 백신일 가능성이 커요. 잠시 뒤에 다시 해 보세요',
+      other: '설치하지 못했어요. 다시 해 보세요',
+    },
+    signin: '그 프로그램에서 로그인해요. 이 컴퓨터에서 로그인한 적이 있으면 안 해도 돼요', own: '또는 공식 안내대로 직접 설치한 쪽을 업데이트해요', here: '들어가면 바로 설치할 수 있어요',
+    by: '설치한 쪽', ours: '여기서', yours: '직접',
+    update: '{version}(으)로 업데이트', remove: '제거', removeTitle: '{name} 제거할까요?',
+    removeAbout: '프로그램을 이 컴퓨터에서 지워요. 필요하면 다시 설치할 수 있어요. 계정과 대화는 남아요',
+    inUse: '사역마가 쓰고 있어서 지금은 제거할 수 없어요', removeBusy: '프로그램이 아직 열려 있어서 제거하지 않았어요. 창을 닫고 다시 해 보세요',
+  },
   page: {
     parts: { accounts: '계정', can: '이 아이의 성격', installed: '설치된 곳' },
     add: '계정 추가', ownOnly: '로그인은 컴퓨터 전체에 하나뿐이에요',
@@ -89,11 +106,11 @@ const messages: KindsMessages = {
   },
   runtime: {
     first: '새 일을 먼저 맡길 곳', swap: '바꾸기', now: '하고 있는 일은 그대로예요', meanwhile: '아직 못 와요. 새 일은 우리 집 아이가 할게요',
-    outside: '직접 설치하고 직접 로그인한 것을 써요', reads: '파일은 묻지 않고 읽고, 바꾸기 전에만 물어봐요',
+    outside: '직접 로그인한 것을 써요', reads: '파일은 묻지 않고 읽고, 바꾸기 전에만 물어봐요',
     comes: '냥파워에 들어 있어요', version: '버전 {version}', using: '사역마 {count}마리가 쓰는 중', fetched: '필요할 때 내려받아요', how: '공식 안내대로 설치하면 여기에 나타나요', away: '아직 안 온 {count}종',
     limits: {
       none: '제한 없음', hoursNone: '시간 제한 없음', messagesNone: '개수 제한 없음',
-      title: '멈추고 물어볼 때', hours: '{count}시간', messages: '{count}개', from: '외부 프로그램에만, 다음 일부터 적용돼요',
+      title: '멈추고 물어볼 때', hours: '{count}시간', messages: '{count}개', from: '외부 프로그램에만 적용돼요. 지금 하는 일은 그대로이고, 새로 시작하는 일과 멈췄다가 이어서 하는 일부터 새 값으로 세요. 이미 더 허락한 만큼은 그대로 유효해요',
       hoursName: '한 가지 일을 이어서 하는 최대 시간', hoursHint: '시간이 되면 멈추고 계속할지 물어봐요', hoursUnit: '시간',
       messagesName: '한 가지 일에 주고받는 최대 메시지', messagesHint: '얼마나 썼는지 알려 주지 않아서 대신 세어요', messagesUnit: '개',
     },

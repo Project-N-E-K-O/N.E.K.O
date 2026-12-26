@@ -143,21 +143,21 @@ SHELVED: tuple[str, ...] = ("", "idle", "dismissed")
 AGENT_EVENT_KINDS: tuple[str, ...] = ("duty_changed", "dismissed", "recalled", "model_set", "merged", "level_up", "renamed")
 # Rows of ``events`` that only the journal of a session reads (``nekopower.host.journal``):
 # where a turn and a reply begin, a thought, a question as it is put, a runtime's plan and
-# notices, that a request of it failed and it tries again (``retrying``), and that a session
-# changed; and one that is asked for by name: how much work the
+# notices, that a request of it failed and it tries again (``retrying``), that what the user said
+# is with the agent or given up (``waits_no_more``), and that a session changed; and one that is asked for by name: how much work the
 # commission took so far (``work``), as a runtime tells that says nothing of its requests.
 # Whatever else reads the events of a commission reads them without these (``Ledger.events``,
 # ``_read_latest_tool_calls_conn``), and is handed what it was handed before they were written.
 JOURNAL_ONLY_EVENT_TYPES: tuple[str, ...] = (
     "turn_start", "reply_start", "thinking", "thinking_end", "asked", "plan", "notice", "session_changed",
-    "moved_to_session", "work", "retrying", "taken_back",
+    "moved_to_session", "work", "retrying", "taken_back", "waits_no_more",
 )
 # What only the journal reads of a row others read as well (of a call: what it was on, how its output
 # ends, what of it is kept whole, how much came before a piece; of the end of a commission: which
 # rows are of what the user said and it was not told, and what was handed over with it; of an answer:
-# the question it is to). Left out by ``Ledger.events`` likewise.
+# the question it is to; of what the user said: that it is still to be heard). Left out by ``Ledger.events`` likewise.
 JOURNAL_ONLY_PAYLOAD_KEYS: frozenset[str] = frozenset(
-    {"_tail", "_full", "_subject", "_detail", "_steps", "_after", "_untold", "_question", "_made"}
+    {"_tail", "_full", "_subject", "_detail", "_steps", "_after", "_untold", "_question", "_made", "_waits"}
 )
 # What the rows of a session itself are put under, in place of a commission (``events.commission_id``):
 # that it changed (``session_changed``), a summary of it made while no commission was under way, and
@@ -243,6 +243,12 @@ QUESTIONS_ANSWERED_IN_WORDS = frozenset({"report", "questions"})
 TO_TELL_STATES = frozenset({"waiting", "taken", "acted", "void"})
 # Of these the words are on record elsewhere, in the conversation of whoever took them: kept only until then.
 _TO_TELL_KEPT_UNTIL_TAKEN = ("child", "asked", "host")
+# Whether it is on record that what the user said in the row ``seq`` waits no more to be heard (``waits_no_more``); of the commission given.
+# For good: what a task agent was handed may be in its session, whatever became of that turn, and though it is told it once more.
+_WAITS_NO_MORE = (
+    "EXISTS (SELECT 1 FROM events AS later, json_each(later.payload, '$.of') AS one WHERE later.commission_id = ? "
+    "AND later.type = 'waits_no_more' AND later.seq > {seq} AND one.value = {seq})"
+)
 # Why what a commission asked to be woken for is dropped with it.
 COMMISSION_OVER_REASON = "its commission is over"
 
@@ -1919,6 +1925,8 @@ class Tree:
         """Return the delivery target and PR link shown on worktree and familiar cards."""
         return {
             **({"pr_target": target} if (target := self.pr_target()) else {}),
+            # Its task agent asked for that, and no one else: the user may have it merged instead (``TreeWork.land_tree``).
+            **({"pr_asked": True} if self.by_pr and self.pr_asked and not self.pr_url else {}),
             **({"pr_auto_repair": bool(self.pr_auto_repair)} if self.pr_repository and self.pr_url else {}),
             **({"pr_url": self.pr_url} if self.state in (
                 TREE_WAITING_FOR_PR, "active", "landing", "resolving", "held", "unlanded",
@@ -2703,6 +2711,26 @@ class SchemaLifecycleMixin:
             return result
 
         return await loop.run_in_executor(executor, call)
+
+    async def takes_writes(self) -> bool:
+        """Whether something can be put on record this moment, found out by doing so: the version it has is written once more.
+
+        That a transaction can be begun, and ended with nothing in it, says
+        only that nobody else holds the ledger: a full disk shows as
+        something is written.
+        """
+
+        def work(conn: sqlite3.Connection) -> None:
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            conn.execute(f"PRAGMA user_version={version}")
+
+        try:
+            await self.run(work)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the answer
+            return False
+        return True
 
     async def read(self, work: Callable[[sqlite3.Connection], T]) -> T:
         """Run ``work(connection)`` on a worker thread, over a connection of its own that only reads.

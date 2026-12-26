@@ -448,6 +448,15 @@ class RedirectCommand(_Strict):
     spare_background_jobs: bool = True
 
 
+class WithdrawCommand(_Strict):
+    """Take back a text the session was given and has not come to yet; a ``withdrawn`` event says whether it was."""
+
+    type: Literal["withdraw"] = "withdraw"
+    session_id: str
+    # The number it was sent under (``PromptCommand.serial``).
+    serial: int
+
+
 class AskEphemeralCommand(_Strict):
     """Run a zero-tool, non-persisted one-shot side question reusing the live prefix."""
 
@@ -534,6 +543,7 @@ Command = Annotated[
         FollowUpCommand,
         AbortCommand,
         RedirectCommand,
+        WithdrawCommand,
         AskEphemeralCommand,
         CancelEphemeralCommand,
         CloseCommand,
@@ -862,6 +872,25 @@ class TakenEvent(_SessionEvent):
     run: int | None = None
 
 
+class HandedEvent(_SessionEvent):
+    """Of a runtime that hands its agent a text and hears only later that it has it (``taken``)."""
+
+    type: Literal["handed"] = "handed"
+    # The texts, counted as ``TakenEvent.inputs`` counts them, that go to the agent this very moment:
+    # from here on none of them can be taken back (``WithdrawCommand``).
+    inputs: list[int]
+
+
+class WithdrawnEvent(_SessionEvent):
+    """What came of a ``WithdrawCommand``."""
+
+    type: Literal["withdrawn"] = "withdrawn"
+    # The number the text was sent under.
+    serial: int
+    # True: the session never comes to it. Which text it was counted as stays unused. False: it has it, or is about to.
+    done: bool
+
+
 class EndedEvent(_SessionEvent):
     type: Literal["ended"] = "ended"
     reason: EndReason
@@ -997,6 +1026,8 @@ SessionEvent = Union[
     ModelErrorEvent,
     CompactedEvent,
     TakenEvent,
+    HandedEvent,
+    WithdrawnEvent,
     ForkedEvent,
     EndedEvent,
     ErrorEvent,
@@ -1023,6 +1054,8 @@ RuntimeEvent = Annotated[
         ModelErrorEvent,
         CompactedEvent,
         TakenEvent,
+        HandedEvent,
+        WithdrawnEvent,
         ForkedEvent,
         EndedEvent,
         ErrorEvent,

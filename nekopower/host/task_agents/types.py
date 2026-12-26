@@ -24,12 +24,14 @@ import asyncio
 import contextlib
 import logging
 import re
+import sqlite3
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from nekopower.host import call_audit
+from nekopower.host.journal.entries import NOT_ON_RECORD
 from nekopower.host.ledger import ACTIVE_STATUSES, HOST_SHUT_DOWN_REASON, Commission, Ledger
 from nekopower.host.paths import ACP_SESSION_NAME, DSH_SESSION_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS
@@ -85,6 +87,31 @@ _SESSION_NOT_GIVEN_BACK = (
 _REACHED = "nekopower/reached"
 # What is to be done at that point, by whoever handles the events.
 _THEN = "nekopower/then"
+# The key of what the host itself has them do next, between two events: a coroutine function.
+_NEXT = "nekopower/next"
+# In the end of a run that could not be put on record: how often it was looked at (``_stands_later``). After so many
+# looks (about a minute) it is not the ledger that is busy: the commission is put down as failed instead.
+_LOOKS = "nekopower/looks"
+_END_LOOKS = 6
+# In the end of a run that failed: that its error was counted, which is done once however often it is looked at; and
+# whether it was noted as a start that failed in its session (``_start_failed``), None where it was not one.
+_COUNTED = "nekopower/counted"
+# In the same: that what its commission is stuck on is on record (``_fail``), which a page shows as often as it is.
+_STUCK_ON = "nekopower/stuck-on"
+# In the end of any run: that what lasted for that run was let go of (``_run_over``). Looked at again, another one may be
+# under way, which has the like of it.
+_RUN_OVER = "nekopower/run-over"
+# In the same: what tells whether something was said to the session since it was first looked at (``_said_since``).
+_SINCE = "nekopower/since"
+# In the same, for as long as somebody comes by to look at it again (``_stands_later``).
+_DUE = "nekopower/due"
+# What the ledger says of a row it can never take, for what is in it (text that is no text, say): trying again
+# would not help. Anything else it says of itself, and of this moment.
+_UNWRITABLE = (ValueError, TypeError, OverflowError, sqlite3.DataError, sqlite3.InterfaceError)
+# How many rows of a session's journal wait to be written at the most (``_Session.unwritten``). Beyond that the oldest are let
+# go of, but for those that say where a turn begins and ends; what stands in their place says that something is missing.
+_UNWRITTEN_MAX = 400
+_TURN_ROWS = frozenset({"turn_start", "ended"})
 _CAUGHT_UP_SECONDS = 10.0
 _SHUT_DOWN_REASON = HOST_SHUT_DOWN_REASON
 # She reads them when she asks how the commission went: they name no period,
@@ -340,6 +367,27 @@ class _LeaderAsk(Exception):
 
 
 @dataclass(slots=True)
+class _Unwritten:
+    """A row of a session's journal that is not on record yet (``_Session.unwritten``)."""
+
+    kind: str
+    payload: dict[str, Any]
+    # What is done once it is, with its sequence number; and where it is let go of instead.
+    then: Callable[[int], None] | None = None
+    lost: Callable[[], None] | None = None
+
+    @property
+    def is_gap(self) -> bool:
+        """Whether it stands for what was let go of."""
+        return self.kind == "notice" and self.payload.get("code") == NOT_ON_RECORD
+
+    def bare(self) -> _Unwritten:
+        """Return the same without the words it came with: of where a turn begins or ends, what a page has to have."""
+        kept = {name: value for name, value in self.payload.items() if name in ("reason", "redirected")}
+        return _Unwritten(self.kind, kept, self.then)
+
+
+@dataclass(slots=True)
 class _Session:
     """A commission's place: the session it is worked on in, open in a runtime or on its way there."""
 
@@ -381,12 +429,18 @@ class _Session:
     text_size: int = 0
     updates: dict[str, list[str]] = field(default_factory=dict)
     update_names: dict[str, str] = field(default_factory=dict)
+    # The rows of its journal that could not be written yet, in the order they are to have: written all at once right before the
+    # next (``_write_left``), so that none comes before what it follows.
+    unwritten: list[_Unwritten] = field(default_factory=list)
+    begun: dict[str, _Unwritten] = field(default_factory=dict)
     # What the journal of the session is told as the run goes (``nekopower.host.journal``):
     # the turn under way (the id of its entry, from its ``turn_start`` row), the reply being
     # said (the id of its entry, from its ``reply_start`` row, and how long it is so far), the
     # thought being had (the sequence number of its ``thinking`` row, and its words so far),
     # each call by the sequence number of its ``tool_start`` row, and how much output each sent
     # so far. Lengths in UTF-16 code units. Never anything a model is given.
+    # (The turn, or the reply, is "" where it is under way and its row waits in ``unwritten``; ``begun`` is the row each
+    # of them, by the name it has here, begins with: only that one says its id.)
     turn_id: str | None = None
     reply_id: str | None = None
     reply_size: int = 0
@@ -459,8 +513,14 @@ class _Session:
     # nothing.
     given: list[Given] = field(default_factory=list)
     held_end: dict[str, Any] | None = None
+    # What it reported (not a step on the way) and was not acted on yet, and which texts it had been sent by then (``texts_of``):
+    # what the ledger took nothing of is acted on as its run ends (``_reported_after_all``), or kept for how it ends then.
+    report_left: tuple[dict[str, Any], frozenset[int]] | None = None
     # Counts what was sent to it, refused or not: every text goes under a number of its own.
     serial: int = 0
+    # Of what the user is taking back out of its runtime, by the number it was sent under: whoever waits
+    # to know whether it was (``SteeringMixin._withdraw``), until the runtime says so.
+    withdrawing: dict[int, "asyncio.Future[bool]"] = field(default_factory=dict)
     # The word to wrap up, where the task agent that started it sent it that (``_graceful_wind_up``).
     wind_up_notice: Given | None = None
     # How runs ended that may still be said to have taken a text: which
@@ -563,8 +623,12 @@ class _Session:
 
     @property
     def sent(self) -> int:
-        """How many texts the session was sent, as its runtime counts them."""
-        return len(self.given)
+        """How many texts the session was sent, as its runtime counts them: up to the last one that was not taken back out of it.
+
+        No run comes for one that was: where it was the last, the run before
+        it is the last there is.
+        """
+        return next((number for number in range(len(self.given), 0, -1) if not self.given[number - 1].withdrawn), 0)
 
 
 # How many ends of runs a session keeps at the most (``_Session.ends``):

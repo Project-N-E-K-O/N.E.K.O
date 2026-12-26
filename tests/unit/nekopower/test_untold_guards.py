@@ -415,9 +415,9 @@ def shown(monkeypatch: Any) -> list[str]:
     return files
 
 
-@runtimes(BUILTIN)
-async def test_what_a_commission_is_taken_up_again_for_is_not_taken_back(world: World) -> None:
-    """There would be nothing to go on with. (What was said besides may be.)"""
+@runtimes()
+async def test_what_a_commission_is_taken_up_again_for_is_taken_back(world: World) -> None:
+    """With nothing left to go on with, it stands as it did; and with what is said after that, or besides, it goes on without it."""
     world.script("fails")
     commission_id = await world.dispatch()
     await world.failed(commission_id)
@@ -425,10 +425,17 @@ async def test_what_a_commission_is_taken_up_again_for_is_not_taken_back(world: 
     await add(world, commission_id, A)
     await wait_until(lambda: world.host.task_agents.queued, what="it waiting for a place")
     (seq,) = [event.seq for event in await world.host.ledger.events(commission_id) if event.type == "told"]
-    assert not await world.host.take_back(commission_id, seq)
-    await add(world, commission_id, B)
     assert await world.host.take_back(commission_id, seq)
     world.script()
+    world.room()
+    await world.host.task_agents.settle()
+    assert (await world.host.ledger.get(commission_id)).status == "failed" and not world.host.task_agents.queued
+    await world.read_anew()
+    world.full()
+    await add(world, commission_id, A, B)
+    await wait_until(lambda: world.host.task_agents.queued, what="it waiting for a place again")
+    (seq, _other) = [event.seq for event in await world.host.ledger.events(commission_id) if event.type == "told"]
+    assert await world.host.take_back(commission_id, seq)
     world.room()
     await world.status(commission_id, "done")
     assert told_in(world.heard(), A, B) == [B]
@@ -444,7 +451,7 @@ async def test_what_the_user_takes_back_before_it_began_is_not_said_but_is_where
     commission_id = await world.dispatch()
     await wait_until(lambda: world.host.task_agents.queued, what="it waiting for a place")
     await add(world, commission_id, A, B, C)
-    first, second, _third = [event.seq for event in await ledger.events(commission_id) if event.type == "told"]
+    first, second, third = [event.seq for event in await ledger.events(commission_id) if event.type == "told"]
     assert await world.host.take_back(commission_id, first)
 
     async def begins_first(*args: Any) -> bool:
@@ -459,10 +466,11 @@ async def test_what_the_user_takes_back_before_it_began_is_not_said_but_is_where
     if written:
         assert await world.host.take_back(commission_id, second)
     else:
+        # (It waits behind what its task agent is at now, and is to be had back from there: ``test_take_back_while_busy.py``.)
         with pytest.raises(OSError):
             await world.host.take_back(commission_id, second)
-    # By now its task agent may have the rest.
-    assert not await world.host.take_back(commission_id, second)
+    # What it began with is not.
+    assert not await world.host.take_back(commission_id, third)
     world.let_go()
     await world.status(commission_id, "done")
     assert told_in(world.heard(), A, B, C) == ([C] if written else [C, B])
@@ -829,8 +837,9 @@ async def test_what_is_said_as_it_is_put_down_as_done(world: World, when: str) -
         if when != "as-its-end-is-looked-at" and status == "done" and not saying:
             saying.append(asyncio.ensure_future(tell()))
             await wait_until(lambda: held_up, what="whoever says it being held up by that")
-            if when == "as-that-cannot-be-written":
-                raise OSError("the disk is full")
+        if when == "as-that-cannot-be-written" and status == "done" and not answers:
+            # (It is tried again soon: not to be written until they are answered.)
+            raise OSError("the disk is full")
         return await writes(of, status, **values)
 
     async def waited(of: str) -> None:
@@ -2024,8 +2033,9 @@ async def test_what_the_user_has_it_do_instead_as_it_is_put_down_as_done(world: 
             if when != "on-its-way":
                 redirects()
             await wait_until(lambda: held_up, what="it being held up by that")
-            if when == "not-written":
-                raise OSError("the disk is full")
+        if when == "not-written" and status == "done" and not instead[0].done():
+            # (It is tried again soon: not to be written until they are answered.)
+            raise OSError("the disk is full")
         return await writes(of, status, **values)
 
     world.monkeypatch.setattr(ledger, "to_tell_add", added)

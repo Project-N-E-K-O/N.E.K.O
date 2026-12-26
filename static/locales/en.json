@@ -9463,6 +9463,10 @@
                 "micTestRetrying": "Can't read the level right now; retrying",
                 "micTestFailed": "Couldn't open the microphone; check the device and permissions"
             },
+            "search": {
+                "placeholder": "Search all settings",
+                "empty": "No matching settings"
+            },
             "nav": {
                 "voice": "Voice",
                 "chat": "Chat",

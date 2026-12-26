@@ -1633,6 +1633,11 @@ several things that come together start one turn, not one each."""
 WAKE_COALESCE_MAX_SECONDS = 10.0
 """The longest that waiting gets when more keeps coming."""
 
+TAKE_BACK_ANSWER_SECONDS = 3.0
+"""How long a runtime is waited for as the user takes back what it was sent and
+its task agent has not heard yet. Not a word by then, it is said after all: the
+user is told so, and an answer that comes later has it said once more."""
+
 WAKE_HELD_RETRY_SECONDS = 300.0
 """After how long something that could not be handed over is tried again:
 NekoPower was switched off, or the session's commission waits for the user."""

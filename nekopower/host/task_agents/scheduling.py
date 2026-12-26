@@ -2661,12 +2661,18 @@ class SchedulingMixin:
         self._cancel_control_calls(commission_id)
         session = self._sessions.pop(commission_id, None)
         if session is not None:
+            self._nobody_writes_what_waits(session)
             if session.handing_back is not None and session.session_id in self._tainted_sessions:
                 # Preserve commission-level taint: the session it goes back to is known to hold what came from
                 # outside only if the commission actually goes back to it (``_moved_to``).
                 self._tainted_commissions.add(commission_id)
             session.first_output.set()
             self._close_answer_receipts(session)
+            for whether in session.withdrawing.values():
+                # Its runtime says nothing of it any more: not known to be taken back, it is not.
+                if not whether.done():
+                    whether.set_result(False)
+            session.withdrawing.clear()
         # Drop both slot-ephemeral and round-ephemeral tables from the shared lifecycle spec;
         # terminal-only markers (e.g. ``_voice_dispatched``, ``_tainted_commissions``) stay
         # until ``_on_commission_change`` observes ``done`` / ``cancelled``.
@@ -2879,6 +2885,8 @@ class SchedulingMixin:
                 if word.sent_to is session:
                     word.sent_to = None
             self._sessions.pop(commission_id, None)
+            if session is not None:
+                self._nobody_writes_what_waits(session)
             cleanup_commission_state(self, commission_id, CleanupScope.SLOT_EPHEMERAL)
             if (
                 session is not None
@@ -2906,6 +2914,13 @@ class SchedulingMixin:
         """Give free places to queued commissions, in the order they were queued."""
         # Those found, on a second look, to have to wait for another that changes files in their project.
         waits: set[str] = set()
+
+        def held(commission_id: str) -> bool:
+            # The user is taking something back, this moment, from one of its session (itself, or another), which may leave that
+            # one nothing to go on with. Whether it keeps its turn is known after that (this is looked at again then), and
+            # nothing of its session goes ahead of it meanwhile.
+            return self._session_of.get(commission_id) in {self._session_of.get(item) for item in self._taking_back.values() if item}
+
         # How many places there are now, temporary raises counted in.
         await self._read_limit(give_out=False)
         # A session a commission waits for while the user is asked about it may have come free:
@@ -2924,7 +2939,7 @@ class SchedulingMixin:
                 (
                     item
                     for item in self._queue
-                    if item not in self._sessions and item not in waits and self._session_free_for(item)
+                    if item not in self._sessions and item not in waits and not held(item) and self._session_free_for(item)
                 ),
                 None,
             )
@@ -2939,7 +2954,7 @@ class SchedulingMixin:
             if self._closed or len(self._sessions) >= self.limit:
                 # The last place went to another while that was read: it stays queued, for the next one that comes free.
                 return
-            if commission_id not in self._queue or commission_id in self._sessions:
+            if commission_id not in self._queue or commission_id in self._sessions or held(commission_id):
                 # Taken, or gone, while that was read.
                 continue
             if not self._session_free_for(commission_id):

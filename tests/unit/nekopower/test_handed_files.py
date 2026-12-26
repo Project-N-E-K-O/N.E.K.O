@@ -217,7 +217,7 @@ class Desk:
         self.manager = TaskAgentManager.__new__(TaskAgentManager)
         self.manager._ledger, self.manager._reporter, self.manager._paths = host.ledger, Reporter(host.ledger), host.paths
         self.manager._tainted_commissions, self.manager._tainted_sessions = set(), set()
-        self.manager._looked = lambda read: read()
+        self.manager._looked = lambda read, **_what: read()
         self.manager._reported, self.manager._settles, self.manager._refusals = {}, {}, {}
 
     async def begin(self) -> str:
@@ -333,6 +333,8 @@ async def test_the_same_file_from_two_places_is_had_from_the_one_that_is_there(d
     assert [each["artifact_id"] for each in await desk.listed()] == [item]
     (desk.outputs / "a.docx").unlink()
     assert (await desk.get(item, "view")).json()["kind"] == "document"
+    # The list says the same of it.
+    assert [each["exists"] for each in await desk.listed()] == [True]
     assert (await desk.client.post(f"/console/commissions/{desk.at}/artifacts/{item}/open-folder")).status_code == 200
     assert desk.shown == [desk.work.resolve()]
 
@@ -359,6 +361,27 @@ async def test_the_folder_is_that_of_the_one_that_is_shown(desk):
     await desk.client.post(url)
     assert desk.shown[-1] == desk.work.resolve()
     (desk.work / "a.docx").unlink()
+    assert (await desk.get(item, "view")).json()["why"] == "gone"
+
+
+async def test_a_file_that_is_there_and_cannot_be_read_is_not_said_to_be_gone(desk, monkeypatch):
+    for folder in (desk.outputs, desk.work):
+        (folder / "a.docx").write_bytes(DOCX)
+    await desk.report(str(desk.work / "a.docx"), became="blocked")
+    await desk.host.ledger.transition(desk.at, "working")
+    await desk.report(str(desk.outputs / "a.docx"))
+    [item] = [each["artifact_id"] for each in await desk.listed()]
+    read = handed_files.read_regular_file_bounded
+    held = (desk.outputs / "a.docx").resolve()
+    monkeypatch.setattr(handed_files, "read_regular_file_bounded", lambda path, **given: (None, "unreadable") if path == held else read(path, **given))
+    # The one before it can be read.
+    assert (await desk.get(item, "view")).json()["kind"] == "document"
+    (desk.work / "a.docx").unlink()
+    assert (await desk.get(item, "view")).json() == {"success": True, "kind": "closed", "why": "broken"}
+    (desk.work / "a.docx").write_bytes(docx(p("another")))
+    assert (await desk.get(item, "view")).json()["why"] == "changed"
+    (desk.work / "a.docx").unlink()
+    held.unlink()
     assert (await desk.get(item, "view")).json()["why"] == "gone"
 
 

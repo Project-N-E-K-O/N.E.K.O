@@ -60,6 +60,8 @@ const messages: AgencyMessages = {
     usage: { full: '使った量が見えます', context: 'どれだけ覚えているかだけ見えます', none: '用事ごとに使った量は見えません' },
   },
   turn: {
+    unheard: 'まだ聞いていません',
+    unsaid: '聞いていません',
     you: 'あなた',
     her: '{name}からの取り次ぎ',
     familiar: '{name}から',
@@ -131,6 +133,11 @@ const messages: AgencyMessages = {
   },
   tail: { new: '新規', gone: '削除', moreFiles: 'あと {count} 件のファイル' },
   trouble: {
+    unsaid: {
+      plain: '聞いていない言葉が **{count} 件**あります',
+      left: '聞いていない言葉が **{count} 件**あります。「{act}」でも伝わりません',
+      told: '聞いていない言葉が **{count} 件**あります。「{act}」で一緒に伝わります',
+    },
     failed: 'この用事はできませんでした',
     blocked: '途中で止まりました',
     stopped: 'ここであなたが止めました',
@@ -169,6 +176,7 @@ const messages: AgencyMessages = {
     mode_changed: '前よりたずねる回数が減りました',
     runtime_error: '使い魔のプログラムが受け付けなかった操作があります',
     late_result_held: '遅れて届いた結果があります。次に話しかけたときに渡します',
+    not_on_record: 'ここの一部は記録できませんでした',
     other: '何かが起こりました',
   },
   ask: {
@@ -251,6 +259,7 @@ const messages: AgencyMessages = {
       too_long: '長すぎます。何回かに分けてください',
       session_busy: '前の用事がまだ終わっていません。少し待ってから頼んでください',
       begun: 'もう始めているので、取り消せません',
+      kept: 'この一言は取り消せません。このまま伝わります',
       not_taking_work: 'この会話では新しい用事を受け付けていません',
       stop_unclosed: '止めた扱いになりましたが、まだ閉じていないものがあります。もう一度止められます',
     },
@@ -266,6 +275,7 @@ const messages: AgencyMessages = {
     ofTask: 'この用事',
     aloud: { context: '記憶は {share} 埋まっています', speed: '毎秒 {rate} 書いています', allowance: 'この用事で {share} 使いました', unknown: '{what}、この種類は知らせません' },
     context: {
+      short: '記憶 {share}',
       title: 'あとどれだけ覚えられるか',
       used: '使用中',
       messages: '会話',

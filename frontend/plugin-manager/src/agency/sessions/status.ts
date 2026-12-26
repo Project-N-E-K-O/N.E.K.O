@@ -24,6 +24,19 @@ export function statusOf(row: Facts): RowStatus {
   if (row.unread) return 'unread'
   return row.state === 'asleep' ? 'asleep' : 'idle'
 }
+/**
+ * How it is doing, for the line above its conversation. What did not get done is said there also once the user has seen it,
+ * until it has something else in hand: in the list it is one of many, and here it is the one that is looked at. One that is
+ * stuck with changes it left to be decided on is not stuck: that waits, and is said where the changes are.
+ */
+export function standingOf(row: Facts & Partial<Pick<SessionRow, 'tree'>>): RowStatus | 'stuck' {
+  const status = statusOf(row)
+  if (isStuck(row)) return status === 'waiting' ? status : 'stuck'
+  // Over, most of them are asleep: nothing has them open any more. One that rests until a time it set has that in hand.
+  if (status !== 'idle' && status !== 'asleep') return status
+  const ended = row.commission?.status
+  return ended === 'failed' ? 'failed' : ended === 'blocked' && !row.tree ? 'stuck' : status
+}
 /** Whether something is going on that the user may want to see among the others. */
 export const isPressing = (status: RowStatus) => status !== 'idle' && status !== 'asleep'
 

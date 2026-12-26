@@ -35,7 +35,8 @@ on has ended, it
   happens then.
 * then, at most every few hours, **tidies**: archives projects nothing was
   commissioned for in a month (one model call for the summary), removes what
-  was said in sessions that ended a month ago (never a working directory),
+  was said in sessions that ended a month ago (never a working directory,
+  nor a file that was handed over: ``handed_paths``),
   and makes the reviews that are due late. Last, it has a model look over
   the entries of a layer (the space as a whole, or one project) in which an
   entry was added or changed since it was last looked over, one call a
@@ -64,6 +65,7 @@ from typing import Any
 
 from nekopower.host import call_audit
 from nekopower.host.decision import TIER_ARCHIVE, TIER_CONSOLIDATE, TIER_REVIEW
+from nekopower.host.handed_paths import NOTHING_HANDED, Handed, HandedRecord
 from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
 from nekopower.host.ledger import ACTIVE_STATUSES, CARD_FIELDS, ENDED_STATUSES, Commission, Ledger, LedgerEvent, Session
 from nekopower.host.paths import (
@@ -2564,9 +2566,12 @@ class SpaceKeeper:
 
     @staticmethod
     def _clean_session_with_bytes(
-        directory: Path, session_id: str, *, measure_fn: Any = None
+        directory: Path, session_id: str, *, measure_fn: Any = None, handed: Handed = NOTHING_HANDED
     ) -> tuple[str, int]:
-        """Remove what was said in a session and report ``(outcome, freed_bytes)``. Blocking."""
+        """Remove what was said in a session and report ``(outcome, freed_bytes)``. Blocking.
+
+        ``handed`` is what of its ``outputs/`` was handed over, which stays.
+        """
         if not SpaceKeeper._is_trusted_session_dir(directory, session_id):
             return _NOTHING, 0
         removed = failed = False
@@ -2607,18 +2612,33 @@ class SpaceKeeper:
         except OSError:
             failed = True
             logger.warning("the system snapshot of an old session could not be removed", exc_info=True)
-        for kept_dir in (_OUTPUTS_NAME, JOURNAL_DIR_NAME):
+        for kept_dir, stays in ((_OUTPUTS_NAME, handed), (JOURNAL_DIR_NAME, NOTHING_HANDED)):
             outputs = directory / kept_dir
-            removed, failed, freed = SpaceKeeper._remove_kept_dir(outputs, measure_fn, removed, failed, freed)
+            removed, failed, freed = SpaceKeeper._remove_kept_dir(outputs, measure_fn, removed, failed, freed, stays)
         if failed:
             return _NOT_REMOVED, freed
         return (_REMOVED if removed else _NOTHING), freed
 
     @staticmethod
     def _remove_kept_dir(
-        outputs: Path, measure_fn: Any, removed: bool, failed: bool, freed: int
+        outputs: Path, measure_fn: Any, removed: bool, failed: bool, freed: int, handed: Handed = NOTHING_HANDED
     ) -> tuple[bool, bool, int]:
-        """Remove a directory a session's record keeps beside its transcript (tool output, the whole of its journal's texts)."""
+        """Remove a directory a session's record keeps beside its transcript (tool output, the whole of its journal's texts).
+
+        What of it was ``handed`` over stays where it is.
+        """
+        from nekopower.host.storage import nothing_but_handed, remove_dir_safely
+
+        if handed:
+            try:
+                if not outputs.is_dir() or outputs.is_symlink() or nothing_but_handed(outputs, handed):
+                    return removed, failed, freed
+                gone, item_freed = remove_dir_safely(outputs, outputs.parent, handed=handed)
+            except (OSError, ValueError):
+                gone, item_freed = False, 0
+            if not gone:
+                logger.warning("old tool output could not be removed")
+            return removed or gone, failed or not gone, freed + item_freed
         try:
             if outputs.is_dir() and not outputs.is_symlink():
                 out_before = 0
@@ -2646,24 +2666,25 @@ class SpaceKeeper:
         return removed, failed, freed
 
     @staticmethod
-    def _clean_session(directory: Path, session_id: str) -> str:
+    def _clean_session(directory: Path, session_id: str, handed: Handed = NOTHING_HANDED) -> str:
         """Remove what was said in a session; its working directory is not touched. Blocking.
 
         Only in a directory that is a session's by its place and name, and
         only what the runtime writes there: the transcript, the tool
         output it kept, and the system prompt the session was opened with.
+        What was ``handed`` over from among that output stays.
         Returns ``removed``, ``nothing`` (there was nothing to remove) or
         ``not_removed`` (something is still there: held open by another
         program, say).
         """
-        outcome, _freed = SpaceKeeper._clean_session_with_bytes(directory, session_id)
+        outcome, _freed = SpaceKeeper._clean_session_with_bytes(directory, session_id, handed=handed)
         return outcome
 
     def _clean_with_bytes(
-        self, directory: Path, session_id: str, *, measure_fn: Any = None
+        self, directory: Path, session_id: str, *, measure_fn: Any = None, handed: Handed = NOTHING_HANDED
     ) -> tuple[str, int]:
         """Remove what was said in a session, returning ``(outcome, freed_bytes)``."""
-        outcome, freed = self._clean_session_with_bytes(directory, session_id, measure_fn=measure_fn)
+        outcome, freed = self._clean_session_with_bytes(directory, session_id, measure_fn=measure_fn, handed=handed)
         forget = self._forget_runtime_session
         if forget is None or not self._is_trusted_session_dir(directory, session_id):
             return outcome, freed
@@ -2675,14 +2696,14 @@ class SpaceKeeper:
             return _NOT_REMOVED, freed
         return outcome, freed
 
-    def _clean(self, directory: Path, session_id: str) -> str:
+    def _clean(self, directory: Path, session_id: str, handed: Handed = NOTHING_HANDED) -> str:
         """Remove what was said in a session, wherever it is kept. Blocking; returns what ``_clean_session`` does.
 
         The built-in runtime keeps it in the session directory
         (``_clean_session``). For a session that ran in dsh it is in the home
         of dsh, which never removes it: the host does, here.
         """
-        outcome = self._clean_session(directory, session_id)
+        outcome = self._clean_session(directory, session_id, handed)
         forget = self._forget_runtime_session
         if forget is None or not self._is_trusted_session_dir(directory, session_id):
             return outcome
@@ -2694,13 +2715,21 @@ class SpaceKeeper:
             return _NOT_REMOVED
         return outcome
 
-    async def _clean_one(self, session_id: str, until: float) -> str:
+    async def _clean_one(self, session_id: str, until: float, handed: HandedRecord | None = None) -> str:
         """Clean one session the query found, if it is still to be cleaned."""
-        outcome, _freed = await self._clean_one_result(session_id, until)
+        outcome, _freed = await self._clean_one_result(session_id, until, handed=handed)
         return outcome
 
+    async def _handed_in(self, outputs: Path, record: HandedRecord) -> Handed:
+        """Return what of the ``outputs/`` of a session that is held was handed over."""
+        if not await asyncio.to_thread(outputs.is_dir):
+            # (Read all the same: where it cannot be, nothing is removed in this round, not even of this one.)
+            await record.all()
+            return NOTHING_HANDED
+        return await record.under(outputs)
+
     async def _clean_one_result(
-        self, session_id: str, until: float, *, measure_fn: Any = None
+        self, session_id: str, until: float, *, measure_fn: Any = None, handed: HandedRecord | None = None
     ) -> tuple[str, int]:
         """Clean one session under its file hold, optionally estimating removed bytes once held.
 
@@ -2709,10 +2738,12 @@ class SpaceKeeper:
         that a commission was taken up in between the query and now is at
         work on that very transcript. Once what was said is gone the
         session is ``cleared``: it can still be gone on with, from nothing
-        but its working directory.
+        but its working directory. The files it handed over stay (``handed``:
+        what is on record of them, where that was read for a whole round).
         """
         from utils.asyncio_executor import to_thread_through_cancellation
 
+        handed = handed or HandedRecord(self._ledger)
         if self._hold_files is not None and not self._hold_files(session_id):
             # In use, or on its way to be. Not passed over: a session whose
             # commission fails to be taken up before its status changes is
@@ -2735,7 +2766,7 @@ class SpaceKeeper:
             # and reads what this one kept of long tool output where it
             # is. While a copy is in use this session stays as it is, and
             # is looked at again next round.
-            copies_ok, copies_freed = await self._clean_copies_result(current.id, measure_fn=measure_fn)
+            copies_ok, copies_freed = await self._clean_copies_result(current.id, measure_fn=measure_fn, handed=handed)
             if not copies_ok:
                 return _NOT_REMOVED, copies_freed
             directory = Path(await asyncio.to_thread(self._session_dir_of, current))
@@ -2745,6 +2776,7 @@ class SpaceKeeper:
                 # its commissions: one that became another session's before it takes its long texts
                 # along on that same thread, and they are not removed here on their way.
                 await self._written_out()
+            stays = await self._handed_in(directory / _OUTPUTS_NAME, handed)
             use_direct_bytes = (
                 measure_fn is not None
                 and self._clean_session is SpaceKeeper._clean_session
@@ -2757,7 +2789,7 @@ class SpaceKeeper:
                 # below is given back and before shutting down goes on: nothing
                 # opens the session while its files are still being removed.
                 outcome, item_freed = await to_thread_through_cancellation(
-                    self._clean_with_bytes, directory, current.id, measure_fn=measure_fn
+                    self._clean_with_bytes, directory, current.id, measure_fn=measure_fn, handed=stays
                 )
                 if outcome == _REMOVED:
                     # With the session, and with each commission of it.
@@ -2773,7 +2805,7 @@ class SpaceKeeper:
             # this still waits for the removing to finish before the hold
             # below is given back and before shutting down goes on: nothing
             # opens the session while its files are still being removed.
-            outcome = await to_thread_through_cancellation(self._clean, directory, current.id)
+            outcome = await to_thread_through_cancellation(self._clean, directory, current.id, stays)
             if outcome == _REMOVED:
                 # With the session, and with each commission of it.
                 await asyncio.shield(self._ledger.mark_session_cleared(current.id))
@@ -2798,7 +2830,7 @@ class SpaceKeeper:
         return ok
 
     async def _clean_copies_result(
-        self, session_id: str, *, measure_fn: Any = None
+        self, session_id: str, *, measure_fn: Any = None, handed: HandedRecord | None = None
     ) -> tuple[bool, int]:
         """Remove transcripts of copied sessions, returning ``(all_clean, freed_bytes)``."""
         freed = 0
@@ -2807,7 +2839,9 @@ class SpaceKeeper:
                 continue
             # By what became of it just now, not by asking again whether a
             # commission is under way in it: that may have changed since.
-            outcome, copy_freed = await self._clean_one_result(copy.id, float("inf"), measure_fn=measure_fn)
+            outcome, copy_freed = await self._clean_one_result(
+                copy.id, float("inf"), measure_fn=measure_fn, handed=handed
+            )
             freed += copy_freed
             if outcome in (_NOT_REMOVED, _SKIPPED):
                 return False, freed
@@ -2895,9 +2929,10 @@ class SpaceKeeper:
         # round tries a batch of them, and those that fail again go to the
         # back, so the others get their turn.
         still: list[str] = waiting[_CLEAN_BATCH:]
+        handed = HandedRecord(self._ledger)
 
         async def clean(session_id: str) -> None:
-            if await self._clean_one(session_id, until) == _NOT_REMOVED:
+            if await self._clean_one(session_id, until, handed) == _NOT_REMOVED:
                 still.append(session_id)
 
         for session_id in waiting[:_CLEAN_BATCH]:
@@ -2933,7 +2968,7 @@ class SpaceKeeper:
 
         Invoked when the user explicitly requests cleanup from the storage
         panel, bypassing the two-reading clock-jump delay. Working directories
-        are untouched.
+        and the files that were handed over are untouched.
         """
         from config.nekopower_settings import SPACE_TRANSCRIPT_KEPT_SECONDS
         from nekopower.host.storage import measure_dir
@@ -2942,6 +2977,7 @@ class SpaceKeeper:
             return {"cleaned": 0, "freed_bytes": 0, "skipped": 0}
         until = self._clock() - SPACE_TRANSCRIPT_KEPT_SECONDS
         cleaned = skipped = freed = 0
+        handed = HandedRecord(self._ledger)
         after, after_id = 0.0, ""
         while not self._closed:
             found = await self._ledger.run(
@@ -2955,7 +2991,9 @@ class SpaceKeeper:
             for session_id, _last_active_at in found:
                 if self._closed:
                     break
-                outcome, item_freed = await self._clean_one_result(session_id, until, measure_fn=measure_dir)
+                outcome, item_freed = await self._clean_one_result(
+                    session_id, until, measure_fn=measure_dir, handed=handed
+                )
                 freed += item_freed
                 if outcome == _REMOVED:
                     cleaned += 1
@@ -3130,14 +3168,26 @@ class SpaceKeeper:
             return directory.parent.parent
         return None
 
-    async def clean_inactive_outputs_now(self) -> dict[str, Any]:
-        """Remove spilled tool output caches (``outputs/``) of inactive sessions, keeping transcripts and ``work/``."""
-        from nekopower.host.storage import _classify_path_safety, remove_dir_safely
+    async def clean_inactive_outputs_now(
+        self, *, handed_files: HandedRecord | None = None, done: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Remove spilled tool output caches (``outputs/``) of inactive sessions, keeping transcripts and ``work/``.
+
+        What of them was handed over stays. With ``handed_files`` (what is on
+        record of those) it is those the user was told of that are removed,
+        and nothing else; ``cleaned`` and ``skipped`` count them instead of
+        the sessions, and ``newer`` the others that there are by now. What is
+        returned is ``done``, where one is given: added to as it goes on, so
+        that it says what is gone also when this ends with an error.
+        """
+        from nekopower.host.storage import _classify_path_safety, handed_there, nothing_but_handed, remove_dir_safely, remove_handed
         from utils.asyncio_executor import to_thread_through_cancellation
 
+        if done is None:
+            done = {"cleaned": 0, "freed_bytes": 0, "skipped": 0}
         if self._session_dir_of is None:
-            return {"cleaned": 0, "freed_bytes": 0, "skipped": 0}
-        cleaned = skipped = freed = 0
+            return done
+        handed = handed_files or HandedRecord(self._ledger)
         after_rowid = 0
         page_size = 500
         while not self._closed:
@@ -3166,7 +3216,7 @@ class SpaceKeeper:
                 try:
                     pre_dir = Path(await asyncio.to_thread(self._session_dir_of, pre_session))
                 except (OSError, ValueError):
-                    skipped += 1
+                    done["skipped"] += 1
                     continue
                 pre_root = self._session_storage_root(pre_dir, pre_session.id)
                 if pre_root is None:
@@ -3176,7 +3226,7 @@ class SpaceKeeper:
                 if pre_safety == "missing":
                     continue
                 if pre_safety != "ok":
-                    skipped += 1
+                    done["skipped"] += 1
                     continue
                 if not await asyncio.to_thread(lambda p=pre_outputs: p.is_dir() and not p.is_symlink()):
                     continue
@@ -3194,7 +3244,7 @@ class SpaceKeeper:
                     try:
                         directory = Path(await asyncio.to_thread(self._session_dir_of, session))
                     except (OSError, ValueError):
-                        skipped += 1
+                        done["skipped"] += 1
                         continue
                     storage_root = self._session_storage_root(directory, session.id)
                     if storage_root is None:
@@ -3204,25 +3254,35 @@ class SpaceKeeper:
                     if safety == "missing":
                         continue
                     if safety != "ok":
-                        skipped += 1
+                        done["skipped"] += 1
                         continue
                     if not await asyncio.to_thread(lambda p=outputs: p.is_dir() and not p.is_symlink()):
                         continue
+                    if handed_files is not None:
+                        goes, others = await handed_files.chosen(outputs)
+                        try:
+                            gone, left, item_freed = await to_thread_through_cancellation(remove_handed, outputs, storage_root, goes)
+                        except ValueError:
+                            continue
+                        done["cleaned"] += gone
+                        done["skipped"] += left
+                        done["freed_bytes"] += item_freed
+                        done["newer"] += (await asyncio.to_thread(handed_there, outputs, others))[0]
+                        continue
+                    stays = await self._handed_in(outputs, handed)
+                    if stays and await asyncio.to_thread(nothing_but_handed, outputs, stays):
+                        continue
                     try:
                         removed, item_freed = await to_thread_through_cancellation(
-                            remove_dir_safely, outputs, storage_root
+                            remove_dir_safely, outputs, storage_root, handed=stays
                         )
                     except ValueError:
-                        skipped += 1
-                        continue
-                    freed += item_freed
-                    if removed:
-                        cleaned += 1
-                    else:
-                        skipped += 1
+                        removed, item_freed = False, 0
+                    done["freed_bytes"] += item_freed
+                    done["cleaned" if removed else "skipped"] += 1
                 finally:
                     if self._release_files is not None:
                         self._release_files(session_id)
             if len(batch) < page_size:
                 break
-        return {"cleaned": cleaned, "freed_bytes": freed, "skipped": skipped}
+        return done

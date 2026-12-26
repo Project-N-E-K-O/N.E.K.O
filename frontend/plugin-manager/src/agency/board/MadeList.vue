@@ -9,7 +9,7 @@
       </template>
       <!-- Anything else is a file: its name, and how large it is under that. It opens beside the talk. -->
       <button v-else type="button" class="made__file" @click="emit('open', item.id, true)">
-        <span class="made__sheet"><NekoIcon :icon="iconFile" /></span>
+        <FileSheet :name="item.name" />
         <span class="made__text"><span class="made__name" @pointerenter="titleWhenCut">{{ item.name }}</span><span class="made__size">{{ sizeOf(item) }}</span></span>
       </button>
     </li>
@@ -18,11 +18,10 @@
 
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { iconFile } from 'virtual:neko-icons'
-import NekoIcon from '@/components/common/NekoIcon.vue'
 import { getCommissionArtifactContentUrl } from '@/api/console'
 import { titleWhenCut } from '@/utils/cutTitle'
 import { handleExternalLinkClick } from '@/utils/openExternal'
+import FileSheet from './FileSheet.vue'
 import { isPicture, sizeOf } from './files'
 import type { Artifact } from '../journal/types'
 import { useWords } from '../words'
@@ -58,8 +57,6 @@ watch(() => props.at, async (now) => {
 .made__picture:hover img { box-shadow: 0 0 0 1px var(--nk-line-strong), var(--nk-shadow-1); }
 .made__file { display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: center; column-gap: 12px; width: min(300px, 100%); padding: 10px 14px 10px 10px; border: var(--nk-stroke) solid var(--nk-line); border-radius: var(--nk-r-ctl); background: var(--nk-surface-solid); text-align: start; cursor: pointer; transition: border-color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease); }
 .made__file:hover { border-color: var(--nk-line-strong); box-shadow: var(--nk-shadow-1); }
-.made__sheet { display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--nk-r-row); background: var(--nk-primary-soft); color: var(--nk-primary-ink); }
-.made__sheet .nk-icon { width: 18px; height: 18px; }
 .made__text { display: grid; row-gap: 1px; min-width: 0; }
 .made__file .made__name { color: var(--nk-ink); }
 .made__size { color: var(--nk-ink-3); font: var(--nk-type-value); font-size: var(--nk-fs-xs); letter-spacing: 0; }

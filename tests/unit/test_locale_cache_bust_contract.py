@@ -65,6 +65,8 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-26-settings-search",
+        "2026-12-26-wardrobe-rollback-retry",
         "2026-12-26-wardrobe-source-retained",
         "2026-12-26-wardrobe-link-retry",
         "2026-12-26-wardrobe-owner-recovery",
@@ -72,7 +74,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-26-wardrobe-transfer-conflict",
         "2026-12-25-wardrobe-cloud-confirm",
         "2026-12-25-wardrobe-touch",
-        "2026-12-24-long-term-wipe-home-notice",
         "2026-12-24-neko-wording-partner-merge",
         "2026-12-24-sticker-save-partner-merge",
         "2026-12-24-neko-wording-main-merge",
@@ -1006,6 +1007,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-24-long-term-wipe-partner-asked-in-merge",
         "2026-12-24-neko-wording-after-partner",
         "2026-12-24-long-term-wipe-neko-wording-merge",
+        "2026-12-24-long-term-wipe-home-notice",
     }
 )
 
@@ -1018,7 +1020,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "d4d415aeaf6d4a83b54cc77a76a59b3b071f4b95b631e99a90e4c653a8512077"
+LOCALE_KEY_SIGNATURE = "a12250dc34251da2666b4ab9307b0d49a547fcdbc79f7c7beee3c19ffff006d0"
 
 
 _BUMP_INSTRUCTIONS = (

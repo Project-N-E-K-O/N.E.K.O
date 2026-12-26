@@ -321,7 +321,8 @@ async def test_the_time_the_user_takes_to_answer_is_not_told_as_time_at_work(led
     assert [(await board.meter(each))["speed"]["doing_seconds"] for each in ("s-a", "s-b")] == [100.0, 5.0]
 
 
-async def test_a_turn_the_host_went_down_in_does_not_go_on_for_ever(tmp_path):
+@pytest.mark.parametrize("unheard", [False, True], ids=["heard-all", "with-a-sentence-it-did-not-hear"])
+async def test_a_turn_the_host_went_down_in_does_not_go_on_for_ever(tmp_path, unheard):
     began = _at(21, 9, 0)
     clock = SimpleNamespace(now=began)
     first = Ledger(tmp_path / "ledger.db", clock=lambda: clock.now)
@@ -341,6 +342,10 @@ async def test_a_turn_the_host_went_down_in_does_not_go_on_for_ever(tmp_path):
         ],
     )
     await first.run(lambda conn: conn.execute("UPDATE sessions SET requests = 1, context_tokens = 1000"))
+    if unheard:
+        clock.now = began + 25
+        assert await first.to_tell_add("a1", "said", "make it blue", noted=("told", {"text": "make it blue"}))
+        assert await first.unheard("a1")
     await first.close()
     # Closed for the night.
     clock.now = began + 36_000
@@ -348,6 +353,8 @@ async def test_a_turn_the_host_went_down_in_does_not_go_on_for_ever(tmp_path):
     await again.open()
     try:
         assert (await again.get("a1")).status == "failed"
+        last = await again.run(lambda conn: conn.execute("SELECT type FROM events WHERE commission_id = 'a1' ORDER BY seq DESC LIMIT 2").fetchall())
+        assert [row["type"] for row in last] == ["status", "waits_no_more" if unheard else "text"]
         # Three days on it is told the same, and nothing of the night.
         assert (await _board(again).meter(session.id))["speed"]["doing_seconds"] == 25.0
         # Also once it was taken up again, and waits for a place.

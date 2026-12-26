@@ -60,6 +60,8 @@ const messages: AgencyMessages = {
     usage: { full: '用了多少看得見', context: '只看得見它記了多少', none: '每件事用了多少看不見' },
   },
   turn: {
+    unheard: '還沒聽到',
+    unsaid: '沒聽到',
     you: '你',
     her: '她轉交',
     familiar: '{name}交代的',
@@ -131,6 +133,11 @@ const messages: AgencyMessages = {
   },
   tail: { new: '新的', gone: '刪了', moreFiles: '還有 {count} 個檔案' },
   trouble: {
+    unsaid: {
+      plain: '還有 **{count} 句**它沒聽到',
+      left: '還有 **{count} 句**它沒聽到，{act}也不會帶上',
+      told: '還有 **{count} 句**它沒聽到，{act}會一起說',
+    },
     failed: '這件事沒辦成',
     blocked: '它卡住了',
     stopped: '你在這裡叫停了它',
@@ -169,6 +176,7 @@ const messages: AgencyMessages = {
     mode_changed: '它現在問得比之前少了',
     runtime_error: '有一步它的程式沒有接受',
     late_result_held: '有一步的結果來晚了，下次跟它說話時一起給它',
+    not_on_record: '這裡有幾段沒記上',
     other: '發生了一件事',
   },
   ask: {
@@ -251,6 +259,7 @@ const messages: AgencyMessages = {
       too_long: '太長了，分幾次說',
       session_busy: '它還在忙上一件，等一下再交代',
       begun: '它已經開始辦了，收不回來',
+      kept: '這句收不回，它會照常聽到',
       not_taking_work: '這個對話不接新的事情',
       stop_unclosed: '記成叫停了，但還有沒關掉的，可以再叫停一次',
     },
@@ -266,6 +275,7 @@ const messages: AgencyMessages = {
     ofTask: '這件事',
     aloud: { context: '它記了 {share}', speed: '每秒寫 {rate}', allowance: '這件事用了 {share}', unknown: '{what}，這種使魔不報' },
     context: {
+      short: '記了 {share}',
       title: '它還記得住多少',
       used: '已記',
       messages: '對話',

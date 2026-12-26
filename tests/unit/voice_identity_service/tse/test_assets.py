@@ -463,19 +463,24 @@ async def test_total_timeout_retires_native_publication_before_native_call_retur
 
     def delayed(directory, root, manifest, stop, validate):
         entered.set()
-        if stop.wait(5):
+        if stop.wait(30):
             expired.set()
-        assert release.wait(5)
+        assert release.wait(30)
         return original(directory, root, manifest, stop, validate)
 
-    monkeypatch.setattr(assets, "TOTAL_TIMEOUT_SECONDS", 0.15)
+    # The deadline passes once publication is under way, however long it took
+    # to get there. A short real one could pass before that on a busy machine.
+    loop = asyncio.get_running_loop()
+    now, skipped = loop.time, [0.0]
+    monkeypatch.setattr(loop, "time", lambda: now() + skipped[0])
     monkeypatch.setattr(assets, "_publish", delayed)
     manager = service(tmp_path, bundle)
     request = asyncio.create_task(manager.import_stream(chunks(bundle[2], size=len(bundle[2]))))
-    assert await asyncio.to_thread(entered.wait, 5)
     try:
+        assert await asyncio.to_thread(entered.wait, 30)
+        skipped[0] = assets.TOTAL_TIMEOUT_SECONDS
         # The event must fire while _owned_io is still shielding the native call.
-        assert await asyncio.to_thread(expired.wait, 5)
+        assert await asyncio.to_thread(expired.wait, 30)
         assert not request.done()
         assert not (manager.directory / bundle[0]["resource_revision"]).exists()
     finally:

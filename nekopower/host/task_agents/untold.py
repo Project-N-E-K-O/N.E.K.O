@@ -25,7 +25,9 @@ says is in the ledger, and where it was goes with the session that had it.
 ``Given`` is one text a session was sent in its runtime, with all that goes
 with it until the runtime says what became of it. A session keeps them in the
 order they were sent (``_Session.given``), those its runtime refused taken out:
-the ``n``-th of them is the one the runtime calls its ``n``-th.
+the ``n``-th of them is the one the runtime calls its ``n``-th. One that was
+taken back out of the runtime (``withdrawn``) was counted there: it leaves its
+place empty, and those behind it stay what they are.
 
 Whether a session has what it was sent is told in one place,
 ``what_became_of``, for every runtime.
@@ -35,7 +37,7 @@ from __future__ import annotations
 
 import bisect
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Any
 
 from nekopower.host.ledger import TO_TELL_BY_THE_USER, ToTell
@@ -254,6 +256,13 @@ class Given:
     # What it brings of the task agent space: the marks to put down, and the keys of what was looked up ahead.
     space_marks: dict[str, Any] | None = None
     prefetched: tuple[str, ...] = ()
+    # The place of one that the runtime gave back unread: nothing else is known of it any more.
+    withdrawn: bool = False
+
+    def is_only(self, word: Word) -> bool:
+        """Whether it may still be refused, and brings this and nothing whatever besides."""
+        bare = Given(self.serial, words=(word,))
+        return all(getattr(self, each.name) == getattr(bare, each.name) for each in fields(self))
 
 
 def given_as(session: Any, number: int | None) -> Given | None:
@@ -267,6 +276,16 @@ def taken_up_to(session: Any, upto: int) -> None:
         given.open = False
 
 
+def texts_of(session: Any) -> frozenset[int]:
+    """Return which texts a session was sent and has, or may have, by the numbers they were sent under."""
+    return frozenset(given.serial for given in session.given if not given.withdrawn)
+
+
+def sent_since(session: Any, had: frozenset[int]) -> bool:
+    """Whether a session was sent something besides those it ``had`` (``texts_of``). That it has fewer says nothing: one was turned away, or taken back."""
+    return not texts_of(session) <= had
+
+
 def turned_away(session: Any, serial: int | None) -> Given | None:
     """Take a text the session did not get out of those it was given, and return it.
 
@@ -275,7 +294,7 @@ def turned_away(session: Any, serial: int | None) -> Given | None:
     not known (the text was taken, or taken out before) takes nothing out.
     """
     if serial is None:
-        found = session.given[-1] if session.given else None
+        found = next((given for given in reversed(session.given) if not given.withdrawn), None)
     else:
         found = next((given for given in session.given if given.open and given.serial == serial), None)
     if found is None:
@@ -287,6 +306,22 @@ def turned_away(session: Any, serial: int | None) -> Given | None:
         # not taken to know of it by whatever comes next, and is told with its next start.
         session.started_as = None
     return found
+
+
+def withdrawn(session: Any, serial: int) -> Given | None:
+    """Return a text the runtime gave back unread, by the number it was sent under, and leave its place among those the session was given empty.
+
+    The runtime counted it, unlike one it refused: every later one keeps its
+    number. Sent once more, it is a text of its own.
+    """
+    for at, given in enumerate(session.given):
+        if given.serial == serial and not given.withdrawn:
+            session.given[at] = Given(serial, open=False, withdrawn=True)
+            for word in given.words:
+                # As if it had not been sent: that it was does not count against its being said (``SENT_AT_MOST``).
+                word.times -= 1
+            return given
+    return None
 
 
 def refusal_of(session: Any, event: dict[str, Any]) -> Given | None:

@@ -646,6 +646,7 @@ class CommissionsMixin:
         waiting_for_project_pr: bool = False,
         only_run: int | None = None,
         made: list[dict[str, Any]] | None = None,
+        taken_up_for: int | None = None,
     ) -> Transition:
         if status not in STATUSES:
             raise ValueError(f"unknown status {status!r}")
@@ -691,6 +692,10 @@ class CommissionsMixin:
             self._event(conn, commission_id, "transition_refused", {"from": current.status, "to": status, "reason": reason})
             return Transition(False, current, current.status, refusal)
 
+        if status in ENDED_STATUSES and current.status in ("working", "waiting_user"):
+            # What it did not hear by now it is told as it goes on, and may have been handed: its runtime, or the host itself,
+            # may have gone away before that was put down. None of it is to be had back from here on.
+            self._waits_no_more(conn, commission_id, self._unheard(conn, commission_id))
         now = self._clock()
         if (current.status in ENDED_STATUSES and current.ended_at is not None
                 and current.ended_at <= now - _ledger_facade.call_audit.RETENTION):
@@ -731,6 +736,8 @@ class CommissionsMixin:
         if made:
             # What it handed over with this end, as its archive has it: that keeps only what it handed over last.
             moved["_made"] = [dict(item) for item in made if isinstance(item, dict)]
+        if taken_up_for is not None:
+            moved["_for"] = taken_up_for
         # The question it waits on: the one given with the move, or else the
         # one it has (written before, with ``update``).
         asked = changes["pending_question"] if "pending_question" in changes else current.pending_question
@@ -882,6 +889,7 @@ class CommissionsMixin:
         archive_full_result: str | None = None,
         archive_artifacts: list[dict[str, Any]] | None = None,
         preserve_archive_full_result: bool = False,
+        taken_up_for: int | None = None,
         **values: Any,
     ) -> Transition:
         """Move a commission to ``status`` if ``ALLOWED_TRANSITIONS`` permits it.
@@ -928,6 +936,10 @@ class CommissionsMixin:
         accepted move and skipped if the move is refused. The latter are
         kept with the move as well: the journal shows them with that end,
         and they can be had after another end handed over something else.
+
+        ``taken_up_for`` is kept with a move that takes the commission up
+        again: the row (``told``) of the sentence that does. Taken back,
+        that takes the move with it (``take_back_going_on``).
         """
         reports = [(kind, dict(payload)) for kind, payload in outbox]
         sources = None if only_from is None else frozenset(only_from)
@@ -936,7 +948,7 @@ class CommissionsMixin:
             moved = self._transition(
                 conn, commission_id, status, reason, values, sources,
                 unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree, only_run=only_run,
-                made=archive_artifacts,
+                made=archive_artifacts, taken_up_for=taken_up_for,
             )
             if not moved.applied:
                 return moved

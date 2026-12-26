@@ -116,7 +116,7 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
   const written = new Map<string, Draft[]>()
   for (const draft of drafts) written.set(draft.id, [...(written.get(draft.id) ?? []), draft])
   for (const entry of entries) {
-    if (entry.type === 'turn' || entry.type === 'retrying') continue
+    if (entry.type === 'turn' || entry.type === 'retrying' || (entry.type === 'brief' && entry.gone)) continue
     if (entry.type === 'brief') {
       if (!began) briefs.push(entry)
       else {

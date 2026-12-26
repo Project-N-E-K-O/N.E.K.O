@@ -20,6 +20,20 @@ export interface Partners {
 export const listKinds = () => get<{ default: string; runtimes: KindRow[] }>('/console/runtimes')
 /** Looked at anew each time; the list may be half a minute old. */
 export const readKind = (name: string) => get<{ runtime: KindRow }>(kindAt(name)).then((answer) => answer.runtime)
+/** What there is to install of one, and how far that is. No program is started to say so. */
+export interface InstallState {
+  can: boolean; version?: string | null; download_bytes?: number | null; unpacked_bytes?: number | null
+  /** The version of ours that is used; `update`: there is another one now. */
+  installed?: string | null; update?: boolean
+  doing: { done_bytes: number; total_bytes: number; unpacking: boolean } | null
+}
+/** `install_problem`: why the last try came to nothing; `short`: by how many bytes the disk was too full. */
+export interface InstallAnswer { installing: boolean; install: InstallState | null; install_error: string | null; install_problem: { code: string; short?: number } | null }
+export const readInstall = (name: string) => get<InstallAnswer>(`${kindAt(name)}/install`)
+const does = <T>(url: string, data?: unknown) => request.post<T, T>(url, data, quiet) as Promise<T>
+export const startInstall = (name: string) => does<unknown>(`${kindAt(name)}/install`)
+export const cancelInstall = (name: string) => does<InstallAnswer>(`${kindAt(name)}/install/cancel`)
+export const uninstallKind = (name: string) => does<unknown>(`${kindAt(name)}/uninstall`)
 export const listAccounts = (name: string) => get<{ accounts: KindAccount[]; default: string | null }>(`${kindAt(name)}/accounts`)
 const accountAt = (name: string, id: string) => `${kindAt(name)}/accounts/${encodeURIComponent(id)}`
 /** Its program may have to be started, twice over, and what is being read of an account's sessions is waited for: as long as the console's own server waits. */

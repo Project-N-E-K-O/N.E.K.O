@@ -9463,6 +9463,10 @@
                 "micTestRetrying": "暂时读不到音量，正在重试",
                 "micTestFailed": "没能打开麦克风，检查一下设备和权限"
             },
+            "search": {
+                "placeholder": "搜索全部设置",
+                "empty": "没有找到相关设置"
+            },
             "nav": {
                 "voice": "语音",
                 "chat": "对话",
