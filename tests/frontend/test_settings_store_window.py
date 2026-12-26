@@ -259,6 +259,25 @@ def test_settings_search_finds_both_quality_rows_without_changing_any_setting(pa
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("title", ["她的音量", "系统音效"])
+def test_settings_search_focuses_the_volume_slider_without_toggling_mute(page: Page, title: str) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+    search = page.get_by_role("combobox", name="搜索全部设置")
+    search.fill(title)
+    search.press("Enter")
+    row = _row(page, title)
+    assert row.locator("input.nk-slider:focus").is_visible()
+    assert _writes(page) == []
+    page.keyboard.press("Enter")
+    page.keyboard.press("Space")
+    assert _writes(page) == []
+    page.keyboard.press("Shift+Tab")
+    assert row.locator(".nk-mutebtn:focus").is_visible()
+    assert errors == []
+
+
+@pytest.mark.frontend
 def test_settings_search_keeps_a_keyboard_marker_after_the_highlight_fades(page: Page) -> None:
     errors = _install(page)
     _open(page, "chat")

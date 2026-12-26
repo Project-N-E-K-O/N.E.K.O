@@ -2588,10 +2588,10 @@
             }
             for (const fold of folds.reverse()) fold.previousElementSibling.click();
             target.scrollIntoView({ block: 'center', inline: 'nearest' });
-            // 档位线聚焦当前档。登录、重置等操作先定位到行，按 Tab 再选中按钮。
+            // 档位线聚焦当前档，音量跳过静音按钮聚焦滑块。登录、重置等操作先定位到行，按 Tab 再选中按钮。
             const control = target.matches('button, [tabindex="0"]') ? target
                 : target.querySelector(':is(input, button, [tabindex="0"])'
-                    + ':not(.nk-btn, :disabled, [hidden], [type="hidden"], [tabindex="-1"], [inert], [inert] *)');
+                    + ':not(.nk-btn, .nk-mutebtn, :disabled, [hidden], [type="hidden"], [tabindex="-1"], [inert], [inert] *)');
             if (!control) target.tabIndex = -1;
             const focus = control || target;
             // 鼠标点结果时不要继承搜索框的键盘焦点框。键盘跳转则把定位条留到焦点移走。
