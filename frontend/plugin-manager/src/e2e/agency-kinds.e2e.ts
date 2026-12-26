@@ -39,6 +39,33 @@ test('one of another program is summoned with an account, given somebody to call
   await expect.poll(() => asked('POST', /commissions$/)).toEqual([{ text: '先排客厅的' }])
 })
 
+test('asked by the console to summon one of a kind, it begins with that kind, whatever was chosen there since', async ({ page }) => {
+  const go = (to: string) => page.evaluate((to) => (window as unknown as { nekoAgencyGo: (page: string) => void }).nekoAgencyGo(to), to)
+  const one = page.locator('.summon__one h2')
+  const name = page.locator('input[data-testid="summon-name"], [data-testid="summon-name"] input')
+  await page.goto(`${origin}/ui/agency/summon?kind=codex&step=what`)
+  await expect(one).toHaveText('Codex')
+  await page.getByTestId('summon-back').click()
+  await page.locator('.tile[data-kind="claude-code"]').click()
+  await page.getByTestId('summon-take').click()
+  await expect(one).toHaveText('Claude Code')
+  await name.fill('搬家')
+  // The address is what it was all along.
+  await expect(page).toHaveURL(/summon\?kind=codex&step=what$/)
+  await go('/summon?kind=codex&step=what')
+  await expect(one).toHaveText('Codex')
+  await expect(name).toHaveValue('')
+  // Asked for no kind, it goes where one is picked; asked again, what is filled in there stays.
+  await go('/summon')
+  await expect(page).toHaveURL(/\/agency\/summon$/)
+  await page.locator('.tile[data-kind="codex"]').click()
+  await page.getByTestId('summon-take').click()
+  await name.fill('搬家')
+  await go('/summon')
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 400)))
+  await expect(name).toHaveValue('搬家')
+})
+
 test('a second account is signed in to in its own window, and is there to pick once that is done', async ({ page }) => {
   await page.goto(`${origin}/ui/agency/summon?kind=codex`)
   await page.getByTestId('summon-more-about').click()
