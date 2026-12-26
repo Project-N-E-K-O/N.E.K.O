@@ -62,6 +62,7 @@ _PROVIDER_OF = {
     "https://api.orcarouter.ai/v1": "orcarouter",
     "https://router.requesty.ai/v1": "requesty",
     "https://api.opper.ai/v3/compat": "opper",
+    "https://api.hopscotchlabs.ai/v1": "hopscotch",
 }
 
 
@@ -100,6 +101,8 @@ _PROVIDER_OF = {
         # is not the Requesty provider (no dialect), so the catalog id stays OpenRouter's.
         ("typesafe/jev-1.14.0", "https://router.eu.requesty.ai/v1", None, None, "openrouter_decisions"),
         ("typesafe/jev-1.14.0", "https://api.opper.ai/v3/compat", "systemone", "typesafe/jev-1.14.0", "systemone"),
+        ("typesafe/jev-1.13.0", "https://api.hopscotchlabs.ai/v1", "systemone", "typesafe/jev-1.14.0", "systemone"),
+        ("z-ai/glm-5.3", "https://api.hopscotchlabs.ai/v1", "systemone", "typesafe/jev-1.14.0", "chat_fallback"),
         ("liquid/d1.2-ultra", "https://openrouter.ai/api/v1", "openrouter_decisions", "liquid/d1.2-ultra", "openrouter_decisions"),
         ("anthropic/claude-haiku-4.5", "https://api.orcarouter.ai/v1", "systemone", "typesafe/jev-1.14", "chat_fallback"),
     ],
@@ -199,6 +202,7 @@ def test_all_assist_providers_have_decision_fields():
         "orcarouter": ("typesafe/jev-1.14", "systemone"),
         "requesty": ("typesafe/jev-1.14.0", "systemone"),
         "opper": ("typesafe/jev-1.14.0", "systemone"),
+        "hopscotch": ("typesafe/jev-1.14.0", "systemone"),
         "doubao": ("doubao-seed-2-1-lite-260915", "systemone"),
     }
     assert set(native_expected.keys()).issubset(providers.keys())
@@ -1496,6 +1500,7 @@ def test_config_manager_decision_slot_defaults_and_cross_provider(clean_user_dat
         ("orcarouter", "assistApiKeyOrcarouter", "typesafe/jev-1.14", "https://api.orcarouter.ai/v1/systemone"),
         ("requesty", "assistApiKeyRequesty", "typesafe/jev-1.14.0", "https://router.requesty.ai/v1/systemone"),
         ("opper", "assistApiKeyOpper", "typesafe/jev-1.14.0", "https://api.opper.ai/v3/compat/v1/systemone"),
+        ("hopscotch", "assistApiKeyHopscotch", "typesafe/jev-1.14.0", "https://api.hopscotchlabs.ai/v1/systemone"),
         ("doubao", "assistApiKeyDoubao", "doubao-seed-2-1-lite-260915", "https://ark.cn-beijing.volces.com/api/v1/systemone"),
     ):
         _set_cfg({"coreApi": "qwen", "assistApi": provider, key_field: "sk-router"})

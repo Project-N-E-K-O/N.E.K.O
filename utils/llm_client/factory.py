@@ -90,7 +90,7 @@ def create_chat_llm(
             non-ephemeral non-system message (including assistant/tool turns).
         **kw: Forwarded to the selected client class.
     """
-    from config.providers import get_cache_kwargs, get_extra_body, is_kimi_code_dialect
+    from config.providers import KIMI_CODE_USER_AGENT, get_cache_kwargs, get_extra_body, is_kimi_code_dialect
 
     if provider_type == "chatgpt":
         from .chatgpt_client import ChatChatGPT
@@ -123,7 +123,7 @@ def create_chat_llm(
         default_headers = dict(cache_default_headers)
         default_headers.update(dict(kw.pop("default_headers", {}) or {}))
         if is_kimi_code_dialect(api_protocol):
-            default_headers.setdefault("User-Agent", "claude-code/0.1.0")
+            default_headers.setdefault("User-Agent", KIMI_CODE_USER_AGENT)
             merged_kw = {**cache_kw, **kw}
         else:
             # Native Anthropic and custom Anthropic-protocol gateways default

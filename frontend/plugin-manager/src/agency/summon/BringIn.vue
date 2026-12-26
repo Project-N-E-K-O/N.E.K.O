@@ -57,7 +57,7 @@ const steps = computed(() => fetching ? [
     id: 'fetch', title: t('kinds.bring.install'), about: fetching.about.value, icon: again.value ? iconRefresh : iconDownload, command: '',
     does: again.value ? t('turn.readAgain') : fetching.can.value ? tt(`power.runtime.dsh.${fetching.failed.value ? 'retry' : 'download'}`) : '',
   },
-  { id: 'signin', skip: ours, title: t('kinds.bring.signin'), icon: iconCopy, does: '', command: '', about: t('kinds.fetch.signin') },
+  { id: 'signin', skip: ours, title: t('kinds.bring.signin'), icon: iconCopy, does: '', command: '', about: t(props.row.accounts?.host && !props.row.accounts.host.code ? 'kinds.fetch.signinOr' : 'kinds.fetch.signin') },
 ].filter((step) => !step.skip) : [
   {
     id: 'install', title: t(stale.value ? 'kinds.bring.update' : 'kinds.bring.install'), icon: iconExternal, does: help.value ? t('kinds.bring.open') : '', command: '',

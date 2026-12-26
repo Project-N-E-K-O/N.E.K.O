@@ -91,6 +91,7 @@ let firstScreenPast = false
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import { isInAgency, openAgency } from '@/utils/openAgency'
 import { iconMediaPause, iconMediaPlay } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { archiveProject, getWaits } from '@/api/console'
@@ -381,9 +382,10 @@ function open(landKey: string, id: string) {
     asking.value = id
     return
   }
+  // To what was said in it: the agency has the conversations, but for those of whom it has none (looked back at, some are on no board any more).
+  if (isInAgency(byId.value.get(id))) return openAgency(id)
   const land = lands.value.find(each => each.key === landKey)
-  // To what was said in it: its session, as the user asks for a familiar that is pressed.
-  void router.push({ path: '/familiars/space', query: { project: land && !land.loose ? land.name : undefined, familiar: id, view: 'talk' } })
+  void router.push({ path: '/familiars/space', query: { project: land && !land.loose ? land.name : undefined, familiar: id } })
 }
 /** A project's name was pressed: the project in the familiar space. */
 function openLand(landKey: string) {

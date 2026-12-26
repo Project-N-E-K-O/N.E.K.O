@@ -1096,6 +1096,30 @@ def test_open_or_focus_window_preserves_reused_geometry_only_when_opted_in():
 
 
 @pytest.mark.unit
+def test_open_or_focus_window_asks_a_reused_window_of_another_origin_to_come_to_the_front():
+    # The console is served from the plugin server's port: a message limited to this page's origin never reaches it,
+    # and in the desktop app window.focus() alone does not raise another window.
+    result = _run_common_dialogs_node_scenario(
+        _OPEN_OR_FOCUS_WINDOW_SETUP
+        + """
+    const told = [];
+    const receiver = 'http://localhost:48916';
+    window._openedWindows.neko_plugin_dashboard = {
+      ...fakeLiveWindow(),
+      postMessage: (message, target) => { if (target === '*' || target === receiver) told.push(message); },
+    };
+    window.openOrFocusWindow('/api/agent/user_plugin/dashboard', 'neko_plugin_dashboard', features, {
+      navigateOnReuse: false,
+      preserveGeometryOnReuse: true,
+    });
+    return { told, opened: state.opened.length };
+        """
+    )
+
+    assert result == {"told": [{"type": "neko:restore-window"}], "opened": 0}
+
+
+@pytest.mark.unit
 def test_open_or_focus_window_delegates_navigation_to_active_shared_window_when_opted_in():
     result = _run_common_dialogs_node_scenario(
         _OPEN_OR_FOCUS_WINDOW_SETUP

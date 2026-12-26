@@ -653,6 +653,32 @@ _WORLDROUTER_REASONING = RouterReasoningConfig(
         "claude-sonnet-4-6:value-lite": "claude-sonnet-4-6",
     },
 )
+# Hopscotch (api.hopscotchlabs.ai/v1). Ids name the serving provider (z-ai/glm-5.3); a bare id
+# returns 400. Observed (reasoning tokens, re-measured 2026-12-26):
+#   - z-ai/glm-5.3 and z-ai/glm-5.3-flash think by default (120-170 on arithmetic, 350-870 and
+#     9-18 s on a plain chat question). thinking:{type:disabled} and reasoning_effort=none return
+#     400; reasoning:{effort:none} is ignored. Top-level reasoning_effort=low is the floor: 1-8
+#     on chat and JSON extraction, 20-180 on logic / arithmetic; high gives 50-65 on arithmetic.
+#   - glm-5.3 is registered with the thinking block, so the effort table replaces both of its
+#     forms; glm-5.3-flash is registered with reasoning_effort=low, which passes through as is.
+#   - Tools work with reasoning_effort low and high (finish_reason tool_calls).
+#   - z-ai/glm-5.1 and z-ai/glm-5.2 accept the registered GLM forms: thinking:{type:disabled}
+#     gives 0, thinking:{type:enabled} 120-400.
+# Only these measured ids are aliased onto registry entries; any other z-ai/ id stays
+# unregistered and sends no thinking body.
+HOPSCOTCH_REASONING_EFFORT: dict[str, tuple[str, str]] = {
+    "z-ai/glm-5.3": ("low", "high"),
+}
+_HOPSCOTCH_REASONING = RouterReasoningConfig(
+    strip_prefixes=("",),
+    model_aliases={
+        "z-ai/glm-5.1": "glm-5.1",
+        "z-ai/glm-5.2": "glm-5.2",
+        "z-ai/glm-5.3": "glm-5.3",
+        "z-ai/glm-5.3-flash": "glm-5.3-flash",
+    },
+    efforts=HOPSCOTCH_REASONING_EFFORT,
+)
 # Subscription plan gateways that list upstream models under their own ids. They pass
 # the vendor's thinking knob through (assumed; not yet tested with real plan keys), so
 # only the ids are mapped onto registry entries; the body is sent unchanged.
@@ -683,6 +709,7 @@ ROUTER_REASONING: dict[str, RouterReasoningConfig] = {
     "atlascloud": _ATLASCLOUD_REASONING,
     "martllm": _MARTLLM_REASONING,
     "worldrouter": _WORLDROUTER_REASONING,
+    "hopscotch": _HOPSCOTCH_REASONING,
     "tencent_token_plan": _TENCENT_TOKEN_PLAN_REASONING,
     "ollama_cloud": _LOWERCASE_MINIMAX_REASONING,
     "opencode_go": _LOWERCASE_MINIMAX_REASONING,
@@ -814,6 +841,8 @@ def normalize_api_dialect(value: Any) -> str:
 # custom ``anthropic`` protocol, and Kimi Code (assist provider and plan).
 ANTHROPIC_OFFICIAL_DIALECTS: frozenset[str] = frozenset({"claude", API_PROTOCOL_ANTHROPIC})
 KIMI_CODE_DIALECT = "kimi_code"
+# Kimi Code answers only its coding client; see the AstrBot / LingChat implementations.
+KIMI_CODE_USER_AGENT = "claude-code/0.1.0"
 ANTHROPIC_MESSAGES_DIALECTS: frozenset[str] = ANTHROPIC_OFFICIAL_DIALECTS | {KIMI_CODE_DIALECT}
 
 
@@ -1349,6 +1378,20 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         header_name="x-opencode-session",
         header_value=f"ses_{uuid.uuid4().hex}",
     ),
+    # Hopscotch passes each upstream's prompt cache through. GLM behind it ignores
+    # max_completion_tokens and stops at max_tokens (measured 2026-12-17, cap 40: glm-5.3 wrote
+    # 253 tokens under max_completion_tokens and 40 under max_tokens; glm-5.3-flash the same).
+    # max_tokens is also accepted for non-GLM upstreams (2026-12-20: openai-main/gpt-5.4-nano,
+    # anthropic/claude-haiku-5-5, google-aistudio/gemini-3.1-flash-lite all return 200).
+    "hopscotch": CacheProviderConfig(
+        provider_id="hopscotch",
+        name="Hopscotch",
+        base_url="https://api.hopscotchlabs.ai/v1",
+        base_url_pattern="api.hopscotchlabs.ai",
+        cache_mode="upstream",
+        requires_header=False,
+        token_limit_field="max_tokens",
+    ),
     "anthropic": CacheProviderConfig(
         provider_id="anthropic",
         name="Anthropic Claude",
@@ -1393,6 +1436,7 @@ DIALECT_CACHE_PROVIDER: dict[str, str] = {
     "doubao": "doubao",
     "ark_coding_plan": "doubao",
     "opencode_go": "opencode_go",
+    "hopscotch": "hopscotch",
     "claude": "anthropic",
     API_PROTOCOL_ANTHROPIC: "anthropic",
 }

@@ -575,7 +575,7 @@ async def test_an_agent_is_given_the_hosts_environment_without_its_internal_secr
         await runtime.shutdown()
 
 
-async def test_a_commission_stopped_in_a_runtime_that_counts_no_tokens_is_told_so(tmp_path: Path) -> None:
+async def test_a_commission_stopped_in_a_runtime_that_counts_no_tokens_is_told_so(tmp_path: Path, monkeypatch) -> None:
     from types import SimpleNamespace
 
     from config.prompts import prompts_nekopower_brain as brain
@@ -583,8 +583,17 @@ async def test_a_commission_stopped_in_a_runtime_that_counts_no_tokens_is_told_s
 
     host = make_host(tmp_path, decision_llm=FakeDecisionLLM(), plugins_enabled=lambda: False)
     try:
-        text, shown, notice = await host.task_agents._usage_stopped_notice(SimpleNamespace(runtime="codex", lang="en"))
+        commission = SimpleNamespace(id="c1", session_id=None, runtime="opencode", lang="en", tokens=107)
+        text, shown, notice = await host.task_agents._usage_stopped_notice(commission)
         assert text == brain.WORK_LIMIT_STOPPED_TEXT["en"] and notice["parts"][0]["key"] == "agent.hudNotice.workLimitStopped"
+
+        # In the same one with the model the user set up with the host, whose tokens are counted: of those.
+        async def works_with(_commission: object) -> str:
+            return "host"
+
+        monkeypatch.setattr(host.task_agents, "_account_of", works_with)
+        text, shown, notice = await host.task_agents._usage_stopped_notice(commission)
+        assert notice["parts"][0]["key"] == "agent.hudNotice.usageLimitStopped" and "107" in text
     finally:
         await host.shutdown()
 

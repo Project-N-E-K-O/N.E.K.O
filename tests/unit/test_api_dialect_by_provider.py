@@ -575,7 +575,11 @@ def test_decision_protocol_matches_the_address_lookup(dialect, url, provider_typ
     from urllib.parse import urlsplit
     host = (urlsplit(url).hostname or '').lower()
     path = urlsplit(url.rstrip('/').lower()).path
-    legacy_systemone_routers = {'api.orcarouter.ai', 'router.requesty.ai', 'router.eu.requesty.ai', 'api.opper.ai'}
+    # Hopscotch joined after the dialect switch; it serves the same System One route.
+    systemone_routers = {
+        'api.orcarouter.ai', 'router.requesty.ai', 'router.eu.requesty.ai', 'api.opper.ai',
+        'api.hopscotchlabs.ai',
+    }
     for model in ('google/gemini-decision-1', 'google/gemini-decision-2', 'Kev-4B', 'semif', 'decision-model',
                   'gpt-6-luna', 'gemini-decision-1', 'gemini-decision-2', 'decision-model-preview', 'qwen3.8-flash'):
         got = infer_decision_protocol(model, url, dialect=dialect)
@@ -592,7 +596,7 @@ def test_decision_protocol_matches_the_address_lookup(dialect, url, provider_typ
         elif path.endswith('/decisions'):
             expected = 'openai_decisions'
         elif is_openrouter_decision_model(m):
-            expected = 'systemone' if host in legacy_systemone_routers else 'openrouter_decisions'
+            expected = 'systemone' if host in systemone_routers else 'openrouter_decisions'
         elif host == 'api.siliconflow.cn' and m in ('kev-4b', 'semif'):
             expected = 'systemone'
         elif m == 'decision-model':

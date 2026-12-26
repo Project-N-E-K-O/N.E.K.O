@@ -1866,10 +1866,10 @@ test('a file that was handed over opens beside the conversation, with all the he
   await expect(page.getByTestId('overview')).not.toHaveAttribute('data-panel')
 })
 
-test('minimized, it has the shell bring it back when another window asks for it, and nobody else', async ({ page }) => {
+test('it has the shell bring it to the front when another window asks for it, and nobody else', async ({ page }) => {
   await page.addInitScript(() => {
     const back: number[] = []
-    Object.assign(window, { back, nekoWindowControl: { restoreIfMinimized: () => { back.push(1) } } })
+    Object.assign(window, { back, nekoWindowControl: { restore: () => { back.push(1) } } })
   })
   await open(page)
   const told = (data: unknown, from?: string) => page.evaluate(async ([data, from]) => {
@@ -1877,10 +1877,20 @@ test('minimized, it has the shell bring it back when another window asks for it,
     await new Promise(requestAnimationFrame)
     return (window as unknown as { back: number[] }).back.length
   }, [data, from])
-  expect(await told({ type: 'neko:restore-window-if-minimized' }, 'http://elsewhere.test')).toBe(0)
+  expect(await told({ type: 'neko:restore-window' }, 'http://elsewhere.test')).toBe(0)
   expect(await told({ type: 'something-else' })).toBe(0)
   expect(await told(null)).toBe(0)
-  expect(await told({ type: 'neko:restore-window-if-minimized' })).toBe(1)
+  expect(await told({ type: 'neko:restore-window' })).toBe(1)
+})
+
+test('the console it opens is told to come to the front, also when it was there already', async ({ page }) => {
+  await page.addInitScript(() => {
+    const told: unknown[] = []
+    Object.assign(window, { told, open: (_url: string, name: string) => ({ focus: () => {}, postMessage: (data: unknown) => { told.push([name, data]) } }) })
+  })
+  await open(page)
+  await page.getByTestId('agency-console').click()
+  expect(await page.evaluate(() => (window as unknown as { told: unknown[] }).told)).toEqual([['neko_plugin_dashboard', { type: 'neko:restore-window' }]])
 })
 
 test('what went to another familiar leaves the conversation it was in, without loading it anew', async ({ page }) => {

@@ -87,7 +87,7 @@ interface Trouble { kind: string; what: string; why: string; how: string; acts: 
 const stopped = computed(() => {
   const from = stuck.value ?? (props.view.end === 'blocked' ? props.view : null)
   const stop = accountStop(from?.code, props.row.account)
-  return from && stop ? { stop, kind: stuck.value?.wanted ?? props.row.runtime, account: from.account ?? null, back: from.resets_at ?? null } : null
+  return from && stop ? { stop, code: from.code, kind: stuck.value?.wanted ?? props.row.runtime, account: from.account ?? null, back: from.resets_at ?? null } : null
 })
 /** When it stopped, not when it began: it may well have been told in between that there was something left. */
 const stoppedAt = computed(() => props.view.endedAt ?? props.view.at)
@@ -96,17 +96,19 @@ function ofAccount(): Trouble | null {
   const from = stopped.value
   if (!from) return null
   const { stop } = from
-  const which = from.account && stop !== 'gone' ? t('kinds.stuck.which', { account: signInName(from.account, words) }) : ''
+  // Of the model set up with us: what is amiss with it, in the words the other pages have for that.
+  const which = stop === 'model' ? whyOf(from.code, '') : from.account && stop !== 'gone' ? t('kinds.stuck.which', { account: signInName(from.account, words) }) : ''
   const back = stop === 'quota' && isAhead(from.back) ? strong(t('kinds.stuck.back', { when: backWords(from.back, words) })) : ''
   const carry = asked.value && stop !== 'gone' ? [{ id: 'act' as const, word: t('kinds.stuck.carry') }] : []
   // One that another sent out is that one's to give to somebody else.
   const another = asked.value && !props.row.parent_id ? [{ id: 'another' as const, word: t('kinds.stuck.another'), main: stop === 'gone' }] : []
   // Not of what was only out of its quota for now: then it is to go on where it was.
-  const house = stop === 'gone' && stuck.value?.builtin ? [{ id: 'house' as const, word: t('trouble.useHouse') }] : []
+  const house = (stop === 'gone' || stop === 'model') && stuck.value?.builtin ? [{ id: 'house' as const, word: t('trouble.useHouse') }] : []
   return {
     kind: 'account', what: t(`kinds.stuck.${stop}.what`), why: [which, back].filter(Boolean).join(' · '), how: t(`kinds.stuck.${stop}.how`),
     acts: stop === 'login' || stop === 'key' ? [{ id: 'signin', word: t(stop === 'key' ? 'kinds.page.menu.key' : 'kinds.stuck.signin'), main: true }, ...carry]
-      : stop === 'either' ? [...carry.map((one) => ({ ...one, main: true })), { id: 'signin', word: t('kinds.stuck.signin') }] : [...carry, ...another, ...house],
+      : stop === 'either' ? [...carry.map((one) => ({ ...one, main: true })), { id: 'signin', word: t('kinds.stuck.signin') }]
+        : stop === 'model' ? [...carry.map((one) => ({ ...one, main: true })), ...house] : [...carry, ...another, ...house],
   }
 }
 const trouble = computed((): Trouble | null => {
@@ -155,7 +157,7 @@ let pressed = false
 async function stillStopped(): Promise<string> {
   const { stop, kind, account, back } = stopped.value!
   // Nobody can say (a key is not seen to be good before it is worked with): it is tried, and says so again.
-  if (stop === 'either' || stop === 'key') return ''
+  if (stop === 'either' || stop === 'key' || stop === 'model') return ''
   const read = account ? await checkAccount(kind, account.id).then((answer) => answer.account, () => null) : null
   if (stop === 'login') return read && read.state !== 'ok' && read.state !== 'unknown' ? t('kinds.stuck.notSignedIn') : ''
   const spent = read && spentUntil(read)
