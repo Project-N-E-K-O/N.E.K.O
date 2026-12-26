@@ -342,6 +342,24 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
 }
 
 
+# Custom slots on the anthropic protocol: model -> (regular, focus) body where the registered
+# one does not work. The Messages API client has no reasoning_effort field and drops it, so
+# GLM-5.3 / 5.4 would run at their default max. Zhipu's Anthropic-compatible endpoint takes the
+# thinking block instead and runs disabled as low (GLM Coding Plan docs for GLM-5.4, read
+# 2026-12-26; not tested with a real key):
+# https://docs.bigmodel.cn/cn/coding-plan/latest-model.md
+ANTHROPIC_PROTOCOL_EXTRA_BODY: dict[str, tuple[dict, dict]] = {
+    "glm-5.3": (EXTRA_BODY_CLAUDE, EXTRA_BODY_CLAUDE_THINKING),
+    "glm-5.4": (EXTRA_BODY_CLAUDE, EXTRA_BODY_CLAUDE_THINKING),
+}
+
+
+def _anthropic_protocol_forms(model: str, dialect: str | None) -> tuple[dict, dict] | None:
+    if normalize_api_dialect(dialect) != API_PROTOCOL_ANTHROPIC:
+        return None
+    return ANTHROPIC_PROTOCOL_EXTRA_BODY.get(model)
+
+
 def get_extra_body(model: str, dialect: str | None = None) -> dict | None:
     """Return the extra_body config for the given model name.
 
@@ -355,6 +373,9 @@ def get_extra_body(model: str, dialect: str | None = None) -> dict | None:
     """
     if not model:
         return None
+    forms = _anthropic_protocol_forms(model, dialect)
+    if forms:
+        return forms[0]
     return MODELS_EXTRA_BODY_MAP.get(resolve_router_model(model, dialect), {})
 
 
@@ -422,6 +443,9 @@ def focus_extra_body(model: str, dialect: str | None = None) -> dict | None:
     Returns ``None`` when the model has no registered extra_body."""
     if not model:
         return None
+    forms = _anthropic_protocol_forms(model, dialect)
+    if forms:
+        return copy.deepcopy(forms[1])
     upstream = resolve_router_model(model, dialect)
     enabled = MODELS_FOCUS_EXTRA_BODY_MAP.get(upstream)
     if enabled and enabled == MODELS_EXTRA_BODY_MAP[upstream]:

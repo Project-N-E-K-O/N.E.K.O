@@ -643,10 +643,9 @@ def test_hopscotch_rules_stay_on_the_hopscotch_dialect():
 @pytest.mark.unit
 @pytest.mark.parametrize('model', ['glm-5.3', 'glm-5.4'])
 def test_glm_coding_plan_models_never_send_a_thinking_block(model):
-    """GLM-5.3 / 5.4 always think and reject thinking:{type:disabled}; low is the floor.
+    """GLM-5.3 / 5.4 always think and do not support thinking:{type:disabled}; low is the floor.
 
-    They are the GLM Coding Plan's memory / agent / summary defaults, so a disabled block
-    would fail every one of those calls."""
+    They are the GLM Coding Plan's memory / agent / summary defaults."""
     tools = [{'type': 'function', 'function': {
         'name': 'look', 'parameters': {'type': 'object', 'properties': {}},
     }}]
@@ -658,6 +657,24 @@ def test_glm_coding_plan_models_never_send_a_thinking_block(model):
         assert body['reasoning_effort'] == 'low'
         assert 'thinking' not in body
         assert 'enable_thinking' not in body
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('model', ['glm-5.3', 'glm-5.4'])
+def test_glm_on_the_anthropic_protocol_keeps_the_thinking_block(model):
+    """The Messages API client drops reasoning_effort, which would leave the model at its default
+    max. Zhipu's Anthropic-compatible endpoint runs thinking:{type:disabled} as low."""
+    llm = create_chat_llm(model, 'https://open.bigmodel.cn/api/anthropic', 'test-key',
+                          provider_type='anthropic', api_protocol='anthropic')
+    try:
+        messages = [{'role': 'user', 'content': 'Synthetic reasoning test'}]
+        regular = llm._build_payload_for_call(messages, {})
+        focus = llm._build_payload_for_call(messages, {'extra_body': focus_extra_body(model, 'anthropic')})
+    finally:
+        llm.close()
+    assert regular['thinking'] == {'type': 'disabled'}
+    assert focus['thinking'] == {'type': 'enabled'}
+    assert 'reasoning_effort' not in regular and 'reasoning_effort' not in focus
 
 
 @pytest.mark.unit

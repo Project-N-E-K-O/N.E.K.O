@@ -321,6 +321,10 @@ def test_custom_protocols_match_the_official_address(protocol, official_url):
     assert P.normalize_api_protocol(protocol) == protocol
     # dashscope: everything the official address got except body-level cache_control.
     mismatches = _mismatches(protocol, official_url, body_cache=protocol != 'dashscope')
+    if protocol == 'anthropic':
+        # GLM-5.3 / 5.4 have their own bodies on this protocol, a rule the address lookup never had.
+        own = tuple(f'{model}: ' for model in P.ANTHROPIC_PROTOCOL_EXTRA_BODY)
+        mismatches = [line for line in mismatches if not line.startswith(own)]
     assert not mismatches, mismatches[:20]
 
 
