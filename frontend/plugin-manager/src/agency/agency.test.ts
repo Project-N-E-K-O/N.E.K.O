@@ -32,6 +32,7 @@ import { measured } from './lengths'
 import { turnView } from './journal/turns'
 import type { AskEntry, JournalEntry, KindAbilities, SessionRow, ToolEntry } from './journal/types'
 import { useRefusals } from './refusals'
+import { useAgencyStore } from './store'
 import type { KindAccount } from './summon/accounts'
 import { checkAccount } from './summon/client'
 import { AGENCY_WORDS, provideWords, russianForm } from './words'
@@ -606,6 +607,39 @@ it('what the user said to one at work and it did not hear yet says so where it s
   expect(lines()).toHaveLength(0)
   await set({ row: { ...working, commission: { ...working.commission, id: 'c2' } } })
   expect(lines()).toHaveLength(0)
+  journal.close()
+})
+it('what the user said and nobody heard says so once that is over, and can be said again', async () => {
+  const journal = openJournal('s')
+  const at = (id: string, cursor: number, more: object) => ({ id, cursor, rev: cursor, at: cursor, turn: 't1', commission: 'c', ...more }) as JournalEntry
+  const word = (id: string, cursor: number, more: object = {}) => at(id, cursor, { type: 'brief', from: 'user', human: true, text: `${id} 的话`, ...more })
+  const head = (end: string, rev = 1) => at('t1', 1, { type: 'turn', ended_at: 9, end, rev, reason: '没有回音' })
+  for (const entry of [head('failed'), word('b1', 2), at('r1', 3, { type: 'reply', text: '在称了' }), word('b2', 4, { unsaid: true }), word('b3', 5, { unsaid: true })]) journal.put(entry)
+  const again = vi.fn()
+  const over = (status: string) => ({ ...row, commission: { ...row.commission!, id: 'c', status } })
+  const { host, set } = show(TurnBlock, { hold: markRaw(journal.turns.value[0]!), row: over('failed'), latest: true, fresh: false, onAgainSaid: again })
+  const lines = () => [...host.querySelectorAll<HTMLElement>('[data-testid="brief-unsaid"]')].map((line) => line.textContent)
+  expect(lines()).toEqual(['没听到', '没听到'])
+  // To try again is another thing, which begins with the first words alone: it is not to be thought that the rest goes along.
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到，再试一次也不会带上')
+  get(host, 'turn-unsaid-back')!.click()
+  expect(again.mock.calls).toEqual([[['b2 的话', 'b3 的话']]])
+  useAgencyStore().sayAgain(row.id, ['b2 的话', 'b3 的话'])
+  await set({ latest: true })
+  expect(useAgencyStore().drafts[row.id]).toBe('b2 的话\nb3 的话')
+  expect((get(host, 'turn-unsaid-back') as HTMLButtonElement).disabled).toBe(true)
+  // Taken up by one of the house it goes on as the same thing, which has them told.
+  await set({ row: { ...over('blocked'), commission: { ...over('blocked').commission, stuck_on_runtime: { wanted: 'dsh', reason: 'gone' } } } })
+  expect(get(host, 'turn-unsaid')!.textContent).toBe('还有 2 句它没听到，改用家里的办会一起说')
+  await set({ latest: false, row: over('failed') })
+  expect(get(host, 'turn-unsaid')!.textContent).toContain('还有 2 句它没听到放回输入框')
+  // Done, there is no card: each has the way back beside it.
+  journal.put(head('done', 9))
+  useAgencyStore().drafts[row.id] = ''
+  await set({ row: over('done') })
+  expect(lines()).toEqual(['没送到放回输入框', '没送到放回输入框'])
+  host.querySelector<HTMLElement>('[data-testid="brief-unsaid"] button')!.click()
+  expect(again).toHaveBeenLastCalledWith(['b2 的话'])
   journal.close()
 })
 it('what somebody else gave it waits as well, and is not the user\'s to take back', () => {

@@ -17,6 +17,10 @@
       <strong><span v-if="trouble.kind !== 'stopped'" class="nk-fam__mark nk-fam__mark--bad trouble__mark" aria-hidden="true"><NekoIcon :icon="iconExclaim" class="nk-icon--bold" /></span>{{ trouble.what }}</strong>
       <p v-if="trouble.why"><SaidText :text="trouble.why" /></p>
       <p v-if="trouble.how">{{ trouble.how }}</p>
+      <p v-if="unsaid.length" class="trouble__unsaid" data-testid="turn-unsaid">
+        <SaidText :text="words.said(`trouble.unsaid.${unsaidWay.way}`, { act: unsaidWay.act }, unsaid.length)" />
+        <button v-if="unsaidWay.way !== 'told' && !row.archived" type="button" class="trouble__back" :disabled="store.isDrafted(row.id, unsaid)" data-testid="turn-unsaid-back" @click="emit('again-said', unsaid)">{{ t('composer.takeBack') }}</button>
+      </p>
       <div v-if="latest && !row.archived && trouble.acts.length" class="trouble__acts">
         <button v-for="one in trouble.acts" :key="one.id" type="button" class="nk-btn nk-btn--sm" :class="one.main ? 'nk-btn--primary' : 'nk-btn--secondary'" :disabled="busy || (one.id !== 'signin' && store.handingOver.has(row.id))" :data-testid="`trouble-${one.id}`" @click="act(one.id)">
           <span>{{ one.word }}</span>
@@ -52,6 +56,7 @@ import { useOutsideWords } from '../outside/words'
 
 /** What came of a turn: the files it changed, what it handed over; and a word on one that did not get done. */
 const props = defineProps<{ view: TurnView; row: SessionRow; latest: boolean }>()
+const emit = defineEmits<{ 'again-said': [texts: string[]] }>()
 const words = useWords()
 const { t, n, has } = words
 const { t: tt, te } = useI18n()
@@ -115,6 +120,17 @@ const trouble = computed((): Trouble | null => {
   if (end === 'blocked') return { kind: 'blocked', what: t('trouble.blocked'), why, how: '', acts: again }
   if (end === 'stopped') return { kind: 'stopped', what: t('trouble.stopped'), why: '', how: '', acts: [] }
   return null
+})
+/** What the user said and it does not have. The last it was told before it began is what "try again" says once more. */
+const unsaid = computed(() => {
+  const { briefs, pieces } = props.view
+  const later = pieces.flatMap((piece) => (piece.kind === 'brief' ? [piece.entry] : []))
+  return [...briefs.slice(0, -1), ...later].filter((entry) => entry.unsaid).map((entry) => entry.text)
+})
+/** Whether the way on that stands below takes it along: what is given to one of the house goes on as the same thing, the other ways begin another one. */
+const unsaidWay = computed(() => {
+  const act = props.latest && !props.row.archived ? trouble.value?.acts.find((each) => each.id === 'act') : undefined
+  return { way: !act ? 'plain' : trouble.value!.kind === 'stuck' ? 'told' : 'left', act: act?.word ?? '' }
 })
 const busy = ref(false)
 const said = ref('')
@@ -182,6 +198,10 @@ async function act(what: Trouble['acts'][number]['id']) {
 .trouble { display: grid; justify-items: start; row-gap: 4px; padding: 14px 18px 16px; border-radius: var(--nk-r-card); background: var(--nk-card); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); }
 .trouble > strong { display: flex; align-items: center; gap: 9px; color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
 .trouble p { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
+.trouble > .trouble__unsaid { margin-top: 4px; color: var(--nk-ink); }
+.trouble__back { margin-inline-start: 14px; padding: 0; border: 0; background: none; cursor: pointer; color: var(--nk-primary-ink); font: inherit; letter-spacing: inherit; }
+.trouble__back:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
+.trouble__back:disabled { cursor: default; opacity: .5; }
 .trouble__acts { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
 .trouble__mark { position: static; flex: none; }
 .trouble__wait { color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }

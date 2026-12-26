@@ -61,6 +61,8 @@ const messages: AgencyMessages = {
   },
   turn: {
     unheard: 'まだ聞いていません',
+    unsaid: '聞いていません',
+    undelivered: '届きませんでした',
     you: 'あなた',
     her: '{name}からの取り次ぎ',
     familiar: '{name}から',
@@ -132,6 +134,11 @@ const messages: AgencyMessages = {
   },
   tail: { new: '新規', gone: '削除', moreFiles: 'あと {count} 件のファイル' },
   trouble: {
+    unsaid: {
+      plain: '聞いていない言葉が **{count} 件**あります',
+      left: '聞いていない言葉が **{count} 件**あります。「{act}」でも伝わりません',
+      told: '聞いていない言葉が **{count} 件**あります。「{act}」で一緒に伝わります',
+    },
     failed: 'この用事はできませんでした',
     blocked: '途中で止まりました',
     stopped: 'ここであなたが止めました',
@@ -268,6 +275,7 @@ const messages: AgencyMessages = {
     ofTask: 'この用事',
     aloud: { context: '記憶は {share} 埋まっています', speed: '毎秒 {rate} 書いています', allowance: 'この用事で {share} 使いました', unknown: '{what}、この種類は知らせません' },
     context: {
+      short: '記憶 {share}',
       title: 'あとどれだけ覚えられるか',
       used: '使用中',
       messages: '会話',

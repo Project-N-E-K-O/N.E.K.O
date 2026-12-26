@@ -93,7 +93,7 @@ const messages: KindsMessages = {
     comes: '냥파워에 들어 있어요', version: '버전 {version}', using: '사역마 {count}마리가 쓰는 중', fetched: '필요할 때 내려받아요', how: '공식 안내대로 설치하면 여기에 나타나요', away: '아직 안 온 {count}종',
     limits: {
       none: '제한 없음', hoursNone: '시간 제한 없음', messagesNone: '개수 제한 없음',
-      title: '멈추고 물어볼 때', hours: '{count}시간', messages: '{count}개', from: '외부 프로그램에만, 다음 일부터 적용돼요',
+      title: '멈추고 물어볼 때', hours: '{count}시간', messages: '{count}개', from: '외부 프로그램에만 적용돼요. 지금 하는 일은 그대로이고, 새로 시작하는 일과 멈췄다가 이어서 하는 일부터 새 값으로 세요',
       hoursName: '한 가지 일을 이어서 하는 최대 시간', hoursHint: '시간이 되면 멈추고 계속할지 물어봐요', hoursUnit: '시간',
       messagesName: '한 가지 일에 주고받는 최대 메시지', messagesHint: '얼마나 썼는지 알려 주지 않아서 대신 세어요', messagesUnit: '개',
     },

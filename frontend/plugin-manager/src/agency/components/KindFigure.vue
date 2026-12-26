@@ -54,6 +54,7 @@ watch(pose, async (wanted) => {
 .figure__rig :deep(.ground-shadow), .figure__rig :deep(.mark:not(.sleeping, .sleep-z, .spark)) { display: none; }
 .figure--away > :is(img, .figure__rig) { opacity: .78; }
 .figure__tag { position: absolute; right: calc(var(--fig, 1) * 34px); bottom: calc(var(--fig, 1) * 30px); min-width: 38px; height: 24px; padding: 0 6px; border-radius: 8px; font-size: 14.5px; }
+.figure__tag.nk-ktag--mark { --nk-ktag-size: 44px; --nk-ktag-mark: 32px; min-width: 0; height: var(--nk-ktag-size); padding: 0; border-radius: 30%; }
 </style>
 <style>
 [data-theme="dark"] .figure__cushion { background: rgb(190 186 255 / .07); box-shadow: inset 0 0 0 1.5px rgb(190 186 255 / .3); }

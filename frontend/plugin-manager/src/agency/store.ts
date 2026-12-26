@@ -466,6 +466,9 @@ export const useAgencyStore = defineStore('agency', () => {
     if (commission) void callOff(mine.session, commission, run)
   }
   const draft = (session: string, text: string) => { drafts[session] = [drafts[session], text].filter(Boolean).join('\n') }
+  /** What nobody heard, back into the input as well. It stays where it was said: nothing of it is taken back. */
+  const sayAgain = (session: string, texts: readonly string[]) => { for (const text of texts) if (!isDrafted(session, [text])) draft(session, text) }
+  const isDrafted = (session: string, texts: readonly string[]) => texts.every((text) => (drafts[session] ?? '').includes(text))
   /**
    * The same of what waits for its turn. All that was said to the commission where it is what that was given: it is stopped then,
    * and nobody hears the rest either. Fails where that is not so, or nobody can say yet: then it stays where it is, and where nobody
@@ -632,6 +635,6 @@ export const useAgencyStore = defineStore('agency', () => {
 
   return {
     rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, unstopped, taking, unsureOf, hush, settled, abilitiesOf, several, handing, handingOver,
-    again, readOn, start, stop, show, loadSessions, loadKinds, say, takeBack, takeBackWaiting, forget, seen,
+    again, readOn, start, stop, show, loadSessions, loadKinds, say, sayAgain, isDrafted, takeBack, takeBackWaiting, forget, seen,
   }
 })

@@ -7,7 +7,7 @@
         <template v-if="unread"><span>{{ t('outside.talk.unread', { why: whyOf(unread) }) }}</span><button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" @click="read"><span>{{ t('outside.talk.again') }}</span></button></template>
         <template v-else><i class="nk-star" />{{ t('outside.talk.reading', { kind: kindName }) }}</template>
       </p>
-      <TalkStream v-else-if="journal && row" :key="store.again" ref="talk" :journal="journal" :row="row" :taking="taking" @back="back" @waiting="backWaiting" />
+      <TalkStream v-else-if="journal && row" :key="store.again" ref="talk" :journal="journal" :row="row" :taking="taking" @back="back" @waiting="backWaiting" @again-said="sayAgain" />
       <p v-else-if="absent" class="session__gone">{{ absent }}</p>
       <div v-else />
       <div v-if="row" ref="dock" class="session__dock">
@@ -20,6 +20,7 @@
             <button type="button" class="nk-winbtn aside__x" :aria-label="t('composer.letGo')" @click="store.aside = null"><NekoIcon :icon="iconX" :size="14" /></button>
           </div>
           <QuotaNote v-if="quotaSaid && !question && !elsewhere && !shut && !row.archived" :said="quotaSaid" @seen="quotaSeen" @another="router.push({ name: 'AgencySummon', query: { kind: row.runtime } })" />
+          <HeedLine v-if="wrong" :said="wrong" :bad="!onlyKept" :closes="busy || !hold.unstopped" @close="letGo()" />
           <div ref="shell" class="session__shell">
             <AskCard v-if="question" :key="commission" :row="row" :ask="question" :commission="commission" :quiet="quiet" :stopping="hold.stopping" :answer="answer" @stop="stop" />
             <p v-else-if="elsewhere" class="session__elsewhere" role="status" data-testid="ask-elsewhere">{{ elsewhere }}</p>
@@ -34,12 +35,11 @@
               @send="send" @stop="stop" @typed="typedAt = Date.now()"
             />
           </div>
-          <p v-if="wrong" class="session__draft is-bad" role="status">{{ wrong }}</p>
           <p v-if="(question || elsewhere) && draft.trim()" class="session__draft" data-testid="draft-kept"><NekoIcon :icon="iconEdit" :size="14" /><span>{{ t('composer.kept') }}<em>{{ t('composer.quoted', { text: draft.trim() }) }}</em></span></p>
-          <UnderBar v-else-if="!wrong && !question && !elsewhere" :row="row" :abilities="abilities">
+          <UnderBar v-else-if="!question && !elsewhere" :row="row" :abilities="abilities">
             <SmallNumbers :session="session" :meter="meter" @usage="toUsage" />
           </UnderBar>
-          <div v-else-if="!wrong" class="session__under" />
+          <div v-else class="session__under" />
         </div>
       </div>
     </div>
@@ -64,7 +64,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { iconEdit, iconX } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
-import { answerCommission, recallFamiliar, stopCommission } from '@/api/console'
+import { answerCommission, consoleErrorCode, recallFamiliar, stopCommission } from '@/api/console'
 import type { BoardAsk } from '@/api/console'
 import { answerBody, describeAnswerError } from '@/components/power/ask'
 import type { GivenAnswer } from '@/components/power/ask'
@@ -78,6 +78,7 @@ import type { Place } from './board/task'
 import AskCard from './components/AskCard.vue'
 import ComposerBox from './components/ComposerBox.vue'
 import ProseText from './components/ProseText'
+import HeedLine from './components/HeedLine.vue'
 import QuotaNote from './components/QuotaNote.vue'
 import TalkStream from './components/TalkStream.vue'
 import UnderBar from './components/UnderBar.vue'
@@ -151,6 +152,8 @@ const commission = computed(() => row.value?.commission?.id ?? '')
 const draft = computed({ get: () => store.drafts[session] ?? '', set: (text) => { store.drafts[session] = text } })
 const aside = computed(() => (store.aside?.session === session ? store.aside : null))
 const said = ref('')
+/** All there is to say is that something is heard as it would have been: nothing went wrong with that. */
+const kept = ref(false)
 /** What a stop would be of, and which run of it: the same one as long as that is the same. */
 const toStop = computed<{ id: string; run: number | null }>((was) => {
   const id = busy.value || row.value?.commission?.status === 'cancelled' ? commission.value : ''
@@ -169,12 +172,14 @@ const stoppable = computed(() => busy.value || hold.value.stopping || Boolean(ho
 /** What was to be taken back, and nobody can say yet whether it was: said for as long as that is so, also where the page was left meanwhile. */
 const unsure = computed(() => store.unsureOf(session))
 const wrong = computed(() => [said.value, hold.value.unstopped, unsure.value ? describe(unsure.value) : ''].filter(Boolean).join(' '))
+const onlyKept = computed(() => kept.value && !hold.value.unstopped && !unsure.value)
 /**
  * Something else is done: what went wrong before that is over. Not that something put down as stopped is still open, which
  * nothing but this keeps the button for: until it is stopped, or something else is in hand.
  */
 function letGo(of = hold.value) {
   said.value = ''
+  kept.value = false
   store.hush(session)
   if (busy.value) of.unstopped = ''
 }
@@ -287,10 +292,19 @@ async function backWaiting(entry: BriefEntry) {
     composer.value?.focus(true)
   } catch (failure) {
     if (failure === unsure.value) return
+    // It goes on as it did: there is nothing to stop once more.
+    kept.value = consoleErrorCode(failure) === 'kept'
     // All of it is stopped with that: where it was not, it can be stopped once more, as after any other stop.
-    if (entry.given && entry.commission === held.commission) held.unstopped = describe(failure)
+    if (!kept.value && entry.given && entry.commission === held.commission) held.unstopped = describe(failure)
     else said.value = describe(failure)
   }
+}
+
+/** What nobody heard, said once more: from the input, where the user sees to whom. */
+async function sayAgain(texts: string[]) {
+  store.sayAgain(session, texts)
+  await nextTick()
+  composer.value?.focus(true)
 }
 
 // -- what came of the work, and how much it took ----------------------------------------------------
@@ -417,7 +431,6 @@ async function recall() {
 .session__draft { display: flex; align-items: center; gap: 8px; height: 34px; margin: 6px 0 0; padding: 0 12px; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .session__draft span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session__draft em { font-style: normal; color: var(--nk-ink-2); }
-.session__draft.is-bad { height: auto; min-height: 34px; color: var(--nk-danger); }
 .session__under { height: 40px; }
 .aside { position: relative; margin-bottom: 10px; padding: 14px 44px 14px 18px; border-radius: var(--nk-r-card); background: var(--nk-surface-solid); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-shadow-1); }
 .aside__asked { margin: 0 0 6px; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }

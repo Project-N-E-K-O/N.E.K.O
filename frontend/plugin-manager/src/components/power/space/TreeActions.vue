@@ -22,6 +22,7 @@
       <el-button v-if="canGitDeliver" size="small" :type="tree.pr_target ? 'primary' : undefined" :plain="Boolean(tree.pr_target)" :disabled="busy !== ''" data-testid="tree-land-pr" @click="openDeliver(updatesPr ? 'update_pr' : 'pr')">
         {{ t(updatesPr ? 'power.trees.updatePr' : tree.pr_target ? 'power.trees.createDraftPr' : 'power.trees.deliverPr') }}
       </el-button>
+      <el-button v-if="tree.pr_asked && !skipped" size="small" :disabled="busy !== ''" data-testid="tree-land-instead" @click="instead = true">{{ t('power.trees.land') }}</el-button>
       <el-button size="small" :loading="busy === 'open'" :disabled="busy !== ''" data-testid="tree-open" @click="open">{{ t('power.trees.open') }}</el-button>
       <el-button
         v-if="tree.state !== 'kept'" size="small" :loading="busy === 'keep'" :disabled="busy !== ''" data-testid="tree-keep" @click="keep"
@@ -82,6 +83,15 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="instead" :title="t('power.trees.landInsteadTitle')" width="460px" append-to-body>
+      <p class="dialog-target">{{ title || tree.id }}</p>
+      <p class="muted">{{ t('power.trees.landInsteadText', { path: tree.project_dir }) }}</p>
+      <template #footer>
+        <el-button text @click="instead = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="busy === 'land'" data-testid="tree-land-instead-confirm" @click="landInstead">{{ t('power.trees.landInsteadConfirm') }}</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="discarding" :title="t('power.trees.discardTitle')" width="460px" append-to-body>
       <p class="dialog-target">{{ title || tree.id }}</p>
       <p class="muted path">{{ t('power.trees.discardText', { path: tree.workdir || tree.path }) }}</p>
@@ -121,6 +131,8 @@ const prLink = computed(() => {
 })
 const error = ref('')
 const discarding = ref(false)
+/** Asked whether to merge what its familiar wanted a pull request of. */
+const instead = ref(false)
 const delivering = ref(false)
 const deliverMode = ref<'branch' | 'pr' | 'update_pr'>('branch')
 const deliverTitle = computed(() => ({
@@ -176,6 +188,7 @@ watch(() => props.tree.id, (nextId, prevId) => {
   prUrl.value = ''
   error.value = ''
   discarding.value = false
+  instead.value = false
   delivering.value = false
 })
 watch(() => delivering.value || busy.value === 'deliver', active => {
@@ -248,6 +261,10 @@ async function act(name: string, work: (tree: BoardTree | Worktree) => Promise<s
 }
 
 const land = () => act('land', async tree => landed(await landWorktree(tree.id), tree.state))
+async function landInstead() {
+  await act('land', async tree => landed(await landWorktree(tree.id, { strategy: 'working_files', instead_of_pr: true }), tree.state))
+  instead.value = false
+}
 const keep = () => act('keep', async tree => { await keepWorktree(tree.id); return t('power.trees.keptNote') })
 const open = () => act('open', async tree => { await openWorktree(tree.id); return '' })
 const repair = () => act('repair', async tree => { await repairWorktreePr(tree.id); return t('power.trees.repairPrStarted') })

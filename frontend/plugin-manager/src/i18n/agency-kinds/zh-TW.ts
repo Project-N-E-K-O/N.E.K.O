@@ -93,7 +93,7 @@ const messages: KindsMessages = {
     comes: '隨喵能力內建', version: '版本 {version}', using: '{count} 隻使魔在用', fetched: '用到的時候再下載', how: '照官方的說明裝好，再回來就能看見它', away: '還沒請來的 {count} 種',
     limits: {
       none: '不限', hoursNone: '不限時長', messagesNone: '不限則數',
-      title: '什麼時候停下來問你', hours: '{count} 小時', messages: '{count} 則', from: '只管外部程式，改了從下一件事開始算',
+      title: '什麼時候停下來問你', hours: '{count} 小時', messages: '{count} 則', from: '只管外部程式。正在辦的不變，新開工和停下再接著辦的，都按新的算',
       hoursName: '一件事最多連著辦多久', hoursHint: '到了就停下來，問你要不要接著辦', hoursUnit: '小時',
       messagesName: '一件事最多來回多少則', messagesHint: '它們不報用了多少，只能這樣替你數著', messagesUnit: '則',
     },

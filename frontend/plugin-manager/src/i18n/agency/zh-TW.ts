@@ -61,6 +61,8 @@ const messages: AgencyMessages = {
   },
   turn: {
     unheard: '還沒聽到',
+    unsaid: '沒聽到',
+    undelivered: '沒送到',
     you: '你',
     her: '她轉交',
     familiar: '{name}交代的',
@@ -132,6 +134,11 @@ const messages: AgencyMessages = {
   },
   tail: { new: '新的', gone: '刪了', moreFiles: '還有 {count} 個檔案' },
   trouble: {
+    unsaid: {
+      plain: '還有 **{count} 句**它沒聽到',
+      left: '還有 **{count} 句**它沒聽到，{act}也不會帶上',
+      told: '還有 **{count} 句**它沒聽到，{act}會一起說',
+    },
     failed: '這件事沒辦成',
     blocked: '它卡住了',
     stopped: '你在這裡叫停了它',
@@ -268,6 +275,7 @@ const messages: AgencyMessages = {
     ofTask: '這件事',
     aloud: { context: '它記了 {share}', speed: '每秒寫 {rate}', allowance: '這件事用了 {share}', unknown: '{what}，這種使魔不報' },
     context: {
+      short: '記了 {share}',
       title: '它還記得住多少',
       used: '已記',
       messages: '對話',

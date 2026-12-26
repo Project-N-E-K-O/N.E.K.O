@@ -67,6 +67,8 @@ const messages = {
   },
   turn: {
     unheard: 'Not heard yet',
+    unsaid: 'Not heard',
+    undelivered: 'Never reached it',
     you: 'You',
     her: 'Passed on by {name}',
     familiar: 'From {name}',
@@ -140,6 +142,11 @@ const messages = {
   },
   tail: { new: 'new', gone: 'deleted', moreFiles: '1 more file | {count} more files' },
   trouble: {
+    unsaid: {
+      plain: 'It did not hear **{count} thing you said** | It did not hear **{count} things you said**',
+      left: 'It did not hear **{count} thing you said**; "{act}" will not pass it on | It did not hear **{count} things you said**; "{act}" will not pass them on',
+      told: 'It did not hear **{count} thing you said**; "{act}" will pass it on | It did not hear **{count} things you said**; "{act}" will pass them on',
+    },
     failed: 'It did not get this done',
     blocked: 'It got stuck',
     stopped: 'You stopped it here',
@@ -276,6 +283,7 @@ const messages = {
     ofTask: 'of this task',
     aloud: { context: 'Its memory is {share} full', speed: 'It writes {rate} a second', allowance: '{share} of what this task may use is used', unknown: '{what}: this kind does not report it' },
     context: {
+      short: '{share} full',
       title: 'Room in its memory',
       used: 'full',
       messages: 'Conversation',

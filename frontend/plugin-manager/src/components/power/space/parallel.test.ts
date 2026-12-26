@@ -263,6 +263,21 @@ describe('what a familiar changed in a worktree of its own', () => {
     }))
   })
 
+  it('is merged instead of the pull request its familiar wanted only once that is confirmed, and only where nobody else wants one', async () => {
+    api.landWorktree.mockResolvedValue({ status: 'landed', files: ['a.py'], more: 0, conflicts: [], resolving: false, detail: '' })
+    const wanted = { state: 'held' as const, reason: 'pr_approval', conflicts: [], pr_target: { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' } }
+    await mount(TreeActions, { tree: tree(wanted) })
+    expect(byTest('tree-land-instead')).toBeNull()
+    cleanup?.()
+    await mount(TreeActions, { tree: tree({ ...wanted, pr_asked: true, project_dir: 'D:/moving' }) })
+    await click(byTest('tree-land-instead'))
+    expect(api.landWorktree).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain(words.trees.landInsteadText.replace('{path}', 'D:/moving'))
+    await click(byTest('tree-land-instead-confirm'))
+    expect(api.landWorktree).toHaveBeenCalledWith('t1', { strategy: 'working_files', instead_of_pr: true })
+    expect(byTest('tree-note')?.textContent).toContain(words.trees.landed.replace('{count}', '1'))
+  })
+
   it('is discarded only once that is confirmed', async () => {
     api.discardWorktree.mockResolvedValue({ removed: true })
     await mount(TreeActions, { tree: tree() })

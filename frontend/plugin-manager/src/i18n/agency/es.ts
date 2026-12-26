@@ -61,6 +61,8 @@ const messages: AgencyMessages = {
   },
   turn: {
     unheard: 'Aún no lo ha oído',
+    unsaid: 'No lo ha oído',
+    undelivered: 'No le llegó',
     you: 'Tú',
     her: 'De parte de {name}',
     familiar: 'De {name}',
@@ -134,6 +136,11 @@ const messages: AgencyMessages = {
   },
   tail: { new: 'nuevo', gone: 'borrado', moreFiles: '1 archivo más | {count} archivos más' },
   trouble: {
+    unsaid: {
+      plain: 'No ha oído **{count} frase tuya** | No ha oído **{count} frases tuyas**',
+      left: 'No ha oído **{count} frase tuya**; «{act}» no la incluye | No ha oído **{count} frases tuyas**; «{act}» no las incluye',
+      told: 'No ha oído **{count} frase tuya**; «{act}» se la dirá | No ha oído **{count} frases tuyas**; «{act}» se las dirá',
+    },
     failed: 'No consiguió terminarlo',
     blocked: 'Se atascó',
     stopped: 'Aquí lo paraste',
@@ -270,6 +277,7 @@ const messages: AgencyMessages = {
     ofTask: 'de esta tarea',
     aloud: { context: 'Su memoria está al {share}', speed: 'Escribe {rate} por segundo', allowance: 'Esta tarea ha gastado el {share}', unknown: '{what}: este tipo no lo informa' },
     context: {
+      short: 'memoria {share}',
       title: 'Cuánto más puede recordar',
       used: 'ocupado',
       messages: 'Conversación',

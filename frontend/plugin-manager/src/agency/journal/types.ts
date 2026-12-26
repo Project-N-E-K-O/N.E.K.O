@@ -137,6 +137,8 @@ export interface BriefEntry extends EntryBase {
   given?: boolean
   /** The user said it, and the familiar does not have it yet: it can be taken back. */
   unheard?: boolean
+  /** The user said it, and what it was said to is over or stuck without its familiar having it. Gone on with, it is told it, and this is taken away. */
+  unsaid?: boolean
   /** The user took it back. It is only told to a page that has it: nothing of it is shown. */
   gone?: boolean
   text: string

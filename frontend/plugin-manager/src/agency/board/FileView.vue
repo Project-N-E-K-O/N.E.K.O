@@ -6,7 +6,7 @@
     </div>
     <p v-else-if="!view" class="fview__wait" role="status">{{ t('board.file.opening') }}</p>
     <div v-else-if="view.kind === 'closed'" class="fview__closed" data-testid="file-closed">
-      <span class="fview__sheet"><NekoIcon :icon="iconFile" /></span>
+      <FileSheet :name="item.name" class="fview__sheet" />
       <p>{{ t(`board.file.why.${view.why}`) }}</p>
       <!-- There is no such place any more for one that is gone. -->
       <FileFolder v-if="view.why !== 'gone'" here :commission="commission" :item="item.id" />
@@ -38,8 +38,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
-import { iconFile } from 'virtual:neko-icons'
-import NekoIcon from '@/components/common/NekoIcon.vue'
+import FileSheet from './FileSheet.vue'
 import { getCommissionArtifactContentUrl, getCommissionArtifactView } from '@/api/console'
 import type { HandedFileView } from '@/api/console'
 import FileDocument from './FileDocument.vue'
@@ -109,8 +108,7 @@ const cut = computed(() => {
 .fview__slides p { margin: 4px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .fview__closed { display: grid; place-content: center; justify-items: center; row-gap: 14px; padding: 24px; text-align: center; color: var(--nk-ink-2); font: var(--nk-type-row); }
 .fview__closed p { max-width: 320px; margin: 0; }
-.fview__sheet { display: grid; place-items: center; width: 52px; height: 52px; border-radius: var(--nk-r-ctl); background: var(--nk-primary-soft); color: var(--nk-primary-ink); }
-.fview__sheet .nk-icon { width: 24px; height: 24px; }
+.fview__sheet { --sheet-size: 52px; border-radius: var(--nk-r-ctl); }
 /* Said only where it takes a while. */
 .fview__wait { place-self: center; margin: 0; color: var(--nk-ink-3); font: var(--nk-type-hint); animation: fview-late .2s .4s both; }
 @keyframes fview-late { from { opacity: 0; } }
