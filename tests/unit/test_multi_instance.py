@@ -1367,6 +1367,118 @@ def test_shutdown_aborts_when_ports_change_after_snapshot(tmp_path):
         _kill_quietly(sleeper)
 
 
+def test_shutdown_uses_ready_record_ports_before_manifest_commit(tmp_path, monkeypatch):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    sleeper = _spawn_sleeper()
+    try:
+        token = mi._proc_start_token(sleeper.pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "instance_id": "iid", "pid": sleeper.pid, "pid_token": token,
+            "shutdown_token": "tok",
+        }))
+        profile = _read_json(root / "profiles.json")["profiles"]["beta"]
+        alt_ports = mi.ports_for_base(49711)
+        runtime_dir = Path(profile["runtime_dir"])
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        (runtime_dir / "launcher.json").write_text(json.dumps({
+            "state": "ready", "instance_id": "iid", "pid": sleeper.pid,
+            "ports": {
+                "MAIN_SERVER_PORT": alt_ports["MAIN_SERVER_PORT"],
+                "MEMORY_SERVER_PORT": alt_ports["MEMORY_SERVER_PORT"],
+                "TOOL_SERVER_PORT": alt_ports["TOOL_SERVER_PORT"],
+            },
+            "internal_ports": {"USER_PLUGIN_SERVER_PORT": alt_ports["USER_PLUGIN_SERVER_PORT"]},
+        }), encoding="utf-8")
+        monkeypatch.setattr(
+            mi, "fetch_health",
+            lambda port, timeout=2.0: {"service": "main", "instance_id": "iid"}
+            if port == alt_ports["MAIN_SERVER_PORT"] else None,
+        )
+        captured = []
+        monkeypatch.setattr(
+            mi, "_graceful_backend_shutdown",
+            lambda shutdown_profile: captured.append(shutdown_profile["ports"]) or True,
+        )
+        terminated = []
+        monkeypatch.setattr(
+            mi, "_terminate", lambda *args, **kwargs: terminated.append(args))
+        # The manifest still has the pre-restart ports; the ready successor is
+        # on the alternate ports.  Stop must use the actual ports for graceful
+        # shutdown instead of falling back to a hard kill.
+        assert mi._shutdown_profile(dict(profile), root, timeout=0.1) is False
+        assert captured == [alt_ports]
+        assert terminated == []
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["pid"] == sleeper.pid and saved["pid_token"] == token
+        assert sleeper.poll() is None
+    finally:
+        _kill_quietly(sleeper)
+
+
+def test_shutdown_does_not_clear_when_final_identity_is_unknown(tmp_path, monkeypatch):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    sleeper = _spawn_sleeper()
+    try:
+        token = mi._proc_start_token(sleeper.pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "instance_id": "iid", "pid": sleeper.pid, "pid_token": token,
+        }))
+        profile = _read_json(root / "profiles.json")["profiles"]["beta"]
+        calls = []
+
+        def first_alive_then_unknown(pid, token):
+            calls.append((pid, token))
+            return "alive" if len(calls) == 1 else "unknown"
+
+        monkeypatch.setattr(mi, "_process_liveness", first_alive_then_unknown)
+        terminated = []
+        monkeypatch.setattr(
+            mi, "_terminate", lambda *args, **kwargs: terminated.append(args))
+        assert mi._shutdown_profile(dict(profile), root, timeout=0.1) is False
+        assert terminated == []
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["pid"] == sleeper.pid and saved["pid_token"] == token
+        assert sleeper.poll() is None
+    finally:
+        _kill_quietly(sleeper)
+
+
+def test_stop_queries_each_role_once_and_keeps_live_record(tmp_path, monkeypatch):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    sleeper = _spawn_sleeper()
+    try:
+        token = mi._proc_start_token(sleeper.pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "pid": sleeper.pid, "pid_token": token,
+        }))
+        calls = []
+
+        def first_alive_then_failure(pid, token):
+            calls.append((pid, token))
+            return "alive" if len(calls) == 1 else "unknown"
+
+        monkeypatch.setattr(mi, "_process_liveness", first_alive_then_failure)
+        shutdowns = []
+        monkeypatch.setattr(
+            mi, "_shutdown_profile",
+            lambda profile, r: shutdowns.append(profile["name"]) or True,
+        )
+        assert mi.main(["--root", str(root), "stop", "beta"]) == 0
+        assert len(calls) == 1
+        assert shutdowns == ["beta"]
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["pid"] == sleeper.pid and saved["pid_token"] == token
+        assert sleeper.poll() is None
+    finally:
+        _kill_quietly(sleeper)
+
+
 def test_shutdown_rechecks_shell_registered_after_snapshot(tmp_path, monkeypatch):
     source = _make_source(tmp_path / "source-data")
     root = tmp_path / "instances"
@@ -1817,18 +1929,18 @@ def test_remove_rejects_concurrent_rebuild_with_empty_instance_id(tmp_path, monk
     source = _make_source(tmp_path / "source-data")
     root = tmp_path / "instances"
     _init_beta(root, source)
-    original_live = mi._live_roles
+    original_views = mi._role_views
     triggered = {"done": False}
 
-    def fake_live(profile):
-        result = original_live(profile)
+    def fake_views(profile):
+        result = original_views(profile)
         if not triggered["done"]:
             triggered["done"] = True
             mi.update_manifest(root, lambda m: m["profiles"]["beta"].update(
                 {"build_id": "new-build"}))
         return result
 
-    monkeypatch.setattr(mi, "_live_roles", fake_live)
+    monkeypatch.setattr(mi, "_role_views", fake_views)
     with pytest.raises(SystemExit) as exc:
         mi.main(["--root", str(root), "remove", "beta"])
     assert "profile was rebuilt while removing" in str(exc.value)

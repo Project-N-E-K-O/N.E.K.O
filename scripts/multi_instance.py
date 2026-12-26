@@ -470,13 +470,12 @@ def _resolve_rebuild_journal_locked(
         return
 
     if isinstance(current, dict):
-        unverified = _unverified_live_roles(current)
+        live, unverified = _role_views(current)
         if unverified:
             raise SystemExit(
                 _unverified_message(name, unverified)
                 + f" (rebuild journal {journal_path.name} and backup kept for retry)"
             )
-        live = _live_roles(current)
         if live:
             if allow_live:
                 # `stop` may proceed so the verified processes can shut down;
@@ -565,13 +564,12 @@ def _resolve_remove_journal_locked(
                 f"pending removal of {name!r} conflicts with the current profile build; "
                 f"resolve {journal_path.name} manually"
             )
-        unverified = _unverified_live_roles(current)
+        live, unverified = _role_views(current)
         if unverified:
             raise SystemExit(
                 _unverified_message(name, unverified)
                 + f" (removal journal {journal_path.name} kept for retry)"
             )
-        live = _live_roles(current)
         if live:
             if allow_live:
                 # Let a verified `stop` shut the processes down first; keep the
@@ -1007,14 +1005,46 @@ def _alive(pid: Any, token: Any = None) -> bool:
     return _process_liveness(pid, token) == "alive"
 
 
-def _live_roles(profile: dict[str, Any]) -> list[tuple[str, int]]:
-    live: list[tuple[str, int]] = []
+def _role_states(profile: dict[str, Any]) -> list[tuple[str, int | None, str]]:
+    """Query each recorded role exactly once and return its liveness state."""
+    states: list[tuple[str, int | None, str]] = []
     for label, kp, kt in (("owner", "owner_pid", "owner_token"),
                           ("backend", "pid", "pid_token"),
                           ("shell", "shell_pid", "shell_token")):
-        if _alive(profile.get(kp), profile.get(kt)):
-            live.append((label, int(profile[kp])))
-    return live
+        pid_raw = profile.get(kp)
+        if pid_raw in (None, "", 0):
+            states.append((label, None, "dead"))
+            continue
+        try:
+            pid = int(pid_raw)
+        except (TypeError, ValueError):
+            states.append((label, None, "dead"))
+            continue
+        if pid <= 0:
+            states.append((label, None, "dead"))
+            continue
+        states.append((label, pid, _process_liveness(pid, profile.get(kt))))
+    return states
+
+
+def _role_views(
+    profile: dict[str, Any],
+) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
+    """Return ``(live, unverified)`` from one query per role."""
+    live: list[tuple[str, int]] = []
+    unverified: list[tuple[str, int]] = []
+    for label, pid, state in _role_states(profile):
+        if pid is None:
+            continue
+        if state == "alive":
+            live.append((label, pid))
+        elif state == "unknown":
+            unverified.append((label, pid))
+    return live, unverified
+
+
+def _live_roles(profile: dict[str, Any]) -> list[tuple[str, int]]:
+    return _role_views(profile)[0]
 
 
 def _unverified_live_roles(profile: dict[str, Any]) -> list[tuple[str, int]]:
@@ -1025,20 +1055,7 @@ def _unverified_live_roles(profile: dict[str, Any]) -> list[tuple[str, int]]:
     failed.  Such a PID is never signalled, but it also must not be treated as
     dead: destructive commands refuse while one is still alive.
     """
-    unverified: list[tuple[str, int]] = []
-    for label, kp, kt in (("owner", "owner_pid", "owner_token"),
-                          ("backend", "pid", "pid_token"),
-                          ("shell", "shell_pid", "shell_token")):
-        pid, token = profile.get(kp), profile.get(kt)
-        if not pid:
-            continue
-        try:
-            pid_i = int(pid)
-        except (TypeError, ValueError):
-            continue
-        if _process_liveness(pid_i, token) == "unknown":
-            unverified.append((label, pid_i))
-    return unverified
+    return _role_views(profile)[1]
 
 
 def _launch_reservation_info(profile: dict[str, Any]) -> tuple[str, int] | None:
@@ -1197,7 +1214,11 @@ def _graceful_backend_shutdown(profile: dict[str, Any], *, timeout: float = GRAC
 def _shutdown_profile(profile: dict[str, Any], root: Path, *, timeout: float = 12.0) -> bool:
     """Stop owner/backend/shell (token-verified), gracefully when possible."""
     name = profile.get("name")
-    unverified = _unverified_live_roles(profile)
+    role_states = _role_states(profile)
+    unverified = [
+        (label, pid) for label, pid, state in role_states
+        if state == "unknown" and pid is not None
+    ]
     if unverified:
         print(_unverified_message(str(name or "?"), unverified), file=sys.stderr)
         return False
@@ -1233,13 +1254,22 @@ def _shutdown_profile(profile: dict[str, Any], root: Path, *, timeout: float = 1
             print(f"{name}: profile changed while stopping; abandoning stop", file=sys.stderr)
             return False
     graceful = False
-    live_backend = (
-        _alive(profile.get("owner_pid"), profile.get("owner_token"))
-        or _alive(profile.get("pid"), profile.get("pid_token"))
+    live_backend = any(
+        label in ("owner", "backend") and state == "alive"
+        for label, _pid, state in role_states
     )
     if live_backend and profile.get("shutdown_token"):
+        shutdown_profile = profile
+        ready_ports = _ready_launcher_ports(profile)
+        if ready_ports is not None and ready_ports != profile.get("ports"):
+            expected = str(profile.get("instance_id") or "")
+            health = fetch_health(ready_ports["MAIN_SERVER_PORT"])
+            if expected and _health_matches(health, expected):
+                # The successor is ready on alternate ports before the owner
+                # could commit them; shut it down gracefully on those ports.
+                shutdown_profile = dict(profile, ports=ready_ports)
         try:
-            graceful = _graceful_backend_shutdown(profile)
+            graceful = _graceful_backend_shutdown(shutdown_profile)
         except Exception as exc:  # noqa: BLE001 - fall back to the process tree
             print(f"warning: graceful shutdown request failed: {exc}", file=sys.stderr)
             graceful = False
@@ -1267,7 +1297,14 @@ def _shutdown_profile(profile: dict[str, Any], root: Path, *, timeout: float = 1
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and _live_roles(profile):
         time.sleep(0.2)
-    still = _live_roles(profile)
+    still: list[tuple[str, int]] = []
+    seen_roles: set[str] = set()
+    for label, pid, state in _role_states(profile):
+        # alive or unknown must both keep the record; only confirmed dead may
+        # be cleared below.
+        if state != "dead" and pid is not None:
+            still.append((label, pid))
+            seen_roles.add(label)
     if name:
         try:
             current = load_manifest(root)["profiles"].get(name)
@@ -1281,11 +1318,10 @@ def _shutdown_profile(profile: dict[str, Any], root: Path, *, timeout: float = 1
             # A shell/backend/owner may have been registered after this call
             # took its snapshot.  Re-read every role before deciding that stop
             # succeeded; never report success while a successor is still live.
-            seen_roles = set(still)
-            for role in _live_roles(current) + _unverified_live_roles(current):
-                if role not in seen_roles:
-                    still.append(role)
-                    seen_roles.add(role)
+            for label, pid, state in _role_states(current):
+                if state != "dead" and pid is not None and label not in seen_roles:
+                    still.append((label, pid))
+                    seen_roles.add(label)
     still_labels = {label for label, _ in still}
     dead_labels = {"owner", "backend", "shell"} - still_labels
     if name:
@@ -1413,6 +1449,31 @@ def _ports_from_launcher_record(
             return None
     resolved["USER_PLUGIN_SERVER_PORT"] = plugin_port
     return resolved
+
+
+def _ready_launcher_ports(profile: dict[str, Any]) -> dict[str, int] | None:
+    """Ports from a ready launcher record of this generation, if any.
+
+    During an owner relaunch the successor may already be ready on alternate
+    ports while the manifest still has the pre-restart ports.  A stop must use
+    those actual ports to issue an orderly shutdown rather than falling back to
+    killing the process because the stale port fails its health check.
+    """
+    instance_id = str(profile.get("instance_id") or "")
+    if not instance_id or not str(profile.get("runtime_dir") or "").strip():
+        return None
+    record = read_launcher_record(profile)
+    if not isinstance(record, dict) or record.get("state") != "ready":
+        return None
+    if str(record.get("instance_id") or "") != instance_id:
+        return None
+    try:
+        record_pid = int(record.get("pid"))
+    except (TypeError, ValueError):
+        return None
+    if record_pid <= 0 or _proc_start_state(record_pid)[0] == "dead":
+        return None
+    return _ports_from_launcher_record(record, profile.get("ports") or {})
 
 
 def wait_for_launch_ready(
@@ -1543,7 +1604,8 @@ def _begin_launch_generation(
         if (_rebuild_journal_path(root, name).exists()
                 or _remove_journal_path(root, name).exists()):
             return False
-        if _live_roles(entry) or _unverified_live_roles(entry):
+        live, unverified = _role_views(entry)
+        if live or unverified:
             return False
         if _launch_reservation_info(entry) is not None:
             return False
@@ -1753,8 +1815,9 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     # From the manifest names only: unregistered directory protection above
     # already ran, and the role/source checks above all ran before this stop.
+    existing_live: list[tuple[str, int]] = []
     if existing is not None:
-        unverified = _unverified_live_roles(existing)
+        existing_live, unverified = _role_views(existing)
         if unverified:
             raise SystemExit(_unverified_message(args.name, unverified))
         reservation = _launch_reservation_info(existing)
@@ -1763,7 +1826,7 @@ def cmd_init(args: argparse.Namespace) -> int:
                 f"profile {args.name!r}: launch pid {reservation[1]} is still in progress; "
                 "wait for it to finish before rebuilding"
             )
-    if existing is not None and _live_roles(existing):
+    if existing_live:
         if not _shutdown_profile(dict(existing), root):
             raise SystemExit(f"profile {args.name!r} is running and could not be stopped; nothing rebuilt")
 
@@ -1800,7 +1863,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             if prof_dir.exists() and current is None:
                 raise SystemExit(f"refusing to overwrite directory not created by this tool: {prof_dir}")
             if current is not None:
-                unverified = _unverified_live_roles(current)
+                current_live, unverified = _role_views(current)
                 if unverified:
                     raise SystemExit(_unverified_message(args.name, unverified))
                 reservation = _launch_reservation_info(current)
@@ -1809,8 +1872,8 @@ def cmd_init(args: argparse.Namespace) -> int:
                         f"profile {args.name!r}: launch pid {reservation[1]} is still in progress; "
                         "wait for it to finish before rebuilding"
                     )
-            if current is not None and _live_roles(current):
-                raise SystemExit(f"profile {args.name!r} is running; stop it before rebuilding")
+                if current_live:
+                    raise SystemExit(f"profile {args.name!r} is running; stop it before rebuilding")
 
             if base is not None:
                 conflicts = _port_base_conflicts(base, manifest, ignore=args.name if args.force else None)
@@ -2402,12 +2465,11 @@ def cmd_launch(args: argparse.Namespace) -> int:
                   "refusing a concurrent launch", file=sys.stderr)
             rc = 1
             continue
-        unverified = _unverified_live_roles(profile)
+        live, unverified = _role_views(profile)
         if unverified:
             print(_unverified_message(name, unverified), file=sys.stderr)
             rc = 1
             continue
-        live = _live_roles(profile)
         if live and not args.force:
             print(f"{name}: already running ({', '.join(f'{lbl} pid {pid}' for lbl, pid in live)}); "
                   "use --force to restart")
@@ -2594,7 +2656,7 @@ def cmd_stop(args: argparse.Namespace) -> int:
             print(f"unknown profile: {name}", file=sys.stderr)
             rc = 1
             continue
-        unverified = _unverified_live_roles(profile)
+        live, unverified = _role_views(profile)
         if unverified:
             print(_unverified_message(name, unverified), file=sys.stderr)
             rc = 1
@@ -2605,7 +2667,6 @@ def cmd_stop(args: argparse.Namespace) -> int:
                   "not stopping", file=sys.stderr)
             rc = 1
             continue
-        live = _live_roles(profile)
         if not live:
             print(f"{name}: not running")
             _clear_profile_process_fields(
@@ -2628,7 +2689,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         print("no profiles")
         return 0
     for name, profile in manifest["profiles"].items():
-        live = dict(_live_roles(profile))
+        live_list, unverified = _role_views(profile)
+        live = dict(live_list)
         port = int(profile["ports"]["MAIN_SERVER_PORT"])
         health = fetch_health(port)
         expected = str(profile.get("instance_id") or "")
@@ -2637,7 +2699,6 @@ def cmd_status(args: argparse.Namespace) -> int:
         else:
             identity_ok = isinstance(health, dict) and health.get("service") == "main"
         backend_alive = "owner" in live or "backend" in live
-        unverified = _unverified_live_roles(profile)
         if unverified:
             state = "unverified"
         elif backend_alive and identity_ok:
@@ -2660,7 +2721,7 @@ def cmd_remove(args: argparse.Namespace) -> int:
     profile = load_manifest(root)["profiles"].get(args.name)
     if not profile:
         raise SystemExit(f"unknown profile: {args.name}")
-    unverified = _unverified_live_roles(profile)
+    live, unverified = _role_views(profile)
     if unverified:
         raise SystemExit(_unverified_message(args.name, unverified))
     reservation = _launch_reservation_info(profile)
@@ -2669,7 +2730,6 @@ def cmd_remove(args: argparse.Namespace) -> int:
             f"profile {args.name!r}: launch pid {reservation[1]} is still in progress; "
             "not removing"
         )
-    live = _live_roles(profile)
     stopped = False
     if live:
         if not args.force:
@@ -2690,7 +2750,7 @@ def cmd_remove(args: argparse.Namespace) -> int:
             manifest = load_manifest(root)
         current = manifest["profiles"].get(args.name)
         if current:
-            unverified = _unverified_live_roles(current)
+            current_live, unverified = _role_views(current)
             if unverified:
                 raise SystemExit(_unverified_message(args.name, unverified))
             reservation = _launch_reservation_info(current)
@@ -2699,8 +2759,8 @@ def cmd_remove(args: argparse.Namespace) -> int:
                     f"profile {args.name!r}: launch pid {reservation[1]} started while removing; "
                     "nothing removed"
                 )
-        if current and _live_roles(current):
-            raise SystemExit("profile started again while removing; stop it first")
+            if current_live:
+                raise SystemExit("profile started again while removing; stop it first")
         if current is not None:
             if current.get("build_id") != snapshot_build_id:
                 raise SystemExit("profile was rebuilt while removing; try again")
