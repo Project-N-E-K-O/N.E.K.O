@@ -1466,6 +1466,8 @@ async def test_on_report_guards_done_against_redirect_during_media_collection(
         session = types.SimpleNamespace(
             commission_id=comm_done.id,
             sent=1,
+            given=[],
+            unwritten=[],
             handing_over=None,
             carries_on_for=None,
             handing_back=None,

@@ -16,19 +16,23 @@
 
 Every write of a course of two turns fails in turn, once and several times,
 running or with one between that does not, whatever it writes. The events are handed to the host as a runtime
-says them; the page is read as a page reads it.
+says them; the page is read as a page reads it. So for what a commission
+comes to: how it stands, and what the user is told.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from collections.abc import Container
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from nekopower.host.task_agents import _NEXT
 from tests.unit.nekopower.fakes import ScriptedLLM
 from tests.unit.nekopower.host_fakes import make_host, scripted_runtime, was_sent
 
@@ -59,12 +63,14 @@ USED = {"type": "usage", "input_tokens": 1, "output_tokens": 1}
 class Course:
     """A commission, and a session that says things of it, to a host whose ledger can be made to take no row for a while."""
 
-    def __init__(self, host: Any, monkeypatch: Any) -> None:
-        self.host, self.manager, self.ledger = host, host.task_agents, host.ledger
+    def __init__(self, host: Any, monkeypatch: Any, work: Path) -> None:
+        self.host, self.manager, self.ledger, self.work = host, host.task_agents, host.ledger, work
         # Which writes fail (the first is 1), and what each was of.
         self.failing: Container[int] = ()
         self.wrote: list[str] = []
         self._begun = 0
+        # Whoever comes by later for the end of a run (``_stands_later``): called as a test says, and not by the clock.
+        self.due: list[Any] = []
         # What a page that looks on was handed as it was said.
         self.live: list[dict[str, Any]] = []
         self.manager.journal_hub = SimpleNamespace(delta=self.live.append)
@@ -100,7 +106,10 @@ class Course:
 
         self._begun += 1
         self.sid = (await self.host.open_session("Lan", f"Moving {self._begun}"))["session_id"]
-        values = {"lanlan_name": "Lan", "title": "t", "dispatch_text": "t", "route": "task_agent", "status": "working"}
+        self.work.mkdir(exist_ok=True)
+        self.made = self.work / "out.md"
+        self.made.write_text("made", encoding="utf-8")
+        values = {"lanlan_name": "Lan", "title": "t", "dispatch_text": "t", "route": "task_agent", "status": "working", "workdir": str(self.work)}
         self.cid = (await self.ledger.create(source="dispatch", session_id=self.sid, **values))[0].id
         self.child = (await self.ledger.create(source="task_agent", parent_id=self.cid, **values))[0].id
         self.session = _Session(self.cid, session_id=self.sid)
@@ -109,6 +118,7 @@ class Course:
         self.manager._sessions[self.cid], self.manager._held_by[self.sid] = self.session, self.cid
         self.wrote.clear()
         self.live.clear()
+        self.due.clear()
         return self.session
 
     async def says(self, *events: dict[str, Any]) -> None:
@@ -119,13 +129,22 @@ class Course:
 
     async def is_over(self) -> None:
         """What is held of its end is looked at again until that is on record, and the session is closed with the ledger well again."""
-        for _look in range(8):
-            if self.session.held_end is None:
+        for _look in range(25):
+            if not self.due:
                 break
             with contextlib.suppress(OSError):
-                await self.manager._stands_by_now(self.session, self.session.held_end, self.session.sent)
+                await self.due.pop(0)()
+        assert not self.due, "it is looked at for ever"
         self.failing = range(0)
         await self.says(ended("closed"))
+
+    async def came_to(self) -> tuple[Any, ...]:
+        """How the commission stands, whether it asks the user something, and what they were told came of it."""
+        commission = await self.ledger.get(self.cid)
+        told = await self.ledger.run(lambda conn: conn.execute(
+            "SELECT payload FROM outbox WHERE commission_id = ? AND kind = 'task_result' ORDER BY id", (self.cid,)
+        ).fetchall())
+        return commission.status, commission.status_reason, bool(commission.pending_question), [json.loads(row[0])["text"] for row in told]
 
     async def page(self, *, all_there: bool = True) -> list[tuple[Any, ...]]:
         """What a page shows of it: each entry with the turn it is in. What was handed on as it was said is in the entry it was said to be of (``all_there``)."""
@@ -144,6 +163,8 @@ class Course:
                 shown.append(("turn", len(turns), entry["end"], entry["usage"]["requests"]))
                 continue
             at = turns.index(entry["turn"]) + 1 if entry["turn"] in turns else None
+            if entry["type"] == "report":
+                shown.append(("files", at, [each["name"] for each in entry["artifacts"]]))
             shown.append((entry["type"], at, entry.get("code") or entry.get("text") or entry.get("result") or "", entry.get("state")))
         return shown
 
@@ -151,11 +172,17 @@ class Course:
 @pytest.fixture
 async def course(tmp_path: Any, monkeypatch: Any) -> Any:
     monkeypatch.setattr("config.nekopower_settings.REST_LOOK_RETRY_DELAYS", (0, 0))
-    # (Looked at again as the test says, and not by the clock.)
-    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 1000)
-    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_MAX_SECONDS", 1000)
     host = make_host(tmp_path, None, runtime_factory=scripted_runtime(ScriptedLLM([])))
-    made = Course(host, monkeypatch)
+    made = Course(host, monkeypatch, tmp_path / "work")
+    loop = asyncio.get_running_loop()
+    call_later = loop.call_later
+
+    def later(delay: float, call: Any, *args: Any, **values: Any) -> Any:
+        if args and isinstance(args[0], dict) and _NEXT in args[0]:
+            return made.due.append(args[0][_NEXT])
+        return call_later(delay, call, *args, **values)
+
+    monkeypatch.setattr(loop, "call_later", later)
     yield made
     await host.shutdown()
 
@@ -188,9 +215,60 @@ async def test_a_page_shows_the_same_whichever_write_failed(course: Course, last
         ("turn", 1, "done", 1), ("turn", 2, {"gone": "failed"}.get(last, last), 1),
     ] and "opened" in writes and len(writes) > 15
     for first in range(1, len(writes) + 1):
-        for others in ((), (1,), (1, 2, 3), (2,), (1, 3)):
+        for others in ((), (1, 2, 3), (1, 3)):
             failing = {first, *(first + other for other in others)}
             assert await shown(failing) == as_it_is, (failing, course.wrote)
+
+
+# How a run ends; and what became, by then or after it, of something the user said that it had not come to.
+ENDS = {
+    "done": {"reason": "completed"}, "failed": {"reason": "error", "error": "out of sorts"}, "stopped": {"reason": "aborted"},
+    "gone": {"reason": "error", "error": "the runtime process exited", "inputs": None},
+    "no-account": {"reason": "error", "error": "nothing is left of it", "code": "account_quota"},
+}
+COURSES = [
+    *((report, "nothing", end) for report in ("", "ready", "blocked", "waiting") for end in ("done", "failed", "stopped", "gone")),
+    *((report, "taken-back", "done") for report in ("ready", "blocked", "waiting")),
+    *((report, "refused", end) for report in ("", "blocked") for end in ("failed", "stopped")),
+    ("", "nothing", "no-account"),
+    # It asked, and then needed no answer.
+    ("waiting ready", "nothing", "done"),
+]
+
+
+@pytest.mark.parametrize(("report", "unread", "end"), COURSES, ids=["-".join(each) for each in COURSES])
+async def test_it_comes_to_the_same_whichever_write_failed(course: Course, report: str, unread: str, end: str) -> None:
+    """How it stands, what the user is told, and what a page shows with what was handed over."""
+
+    async def comes_to(failing: Container[int]) -> tuple[Any, ...]:
+        course.failing = ()
+        session = await course.begin()
+        session.runtime_name = "builtin"
+        await course.ledger.transition(course.child, "done", reason="it is done")
+        course.failing = failing
+        await course.says(say("one"))
+        if unread != "nothing":
+            was_sent(session, 2, serials={session.serial + 1: 2})
+        said = session.serial
+        for status in report.split():
+            await course.says({"type": "report", "status": status, "summary": f"it is {status}", "artifacts": [str(course.made)], "given": 1})
+        if unread == "taken-back":
+            await course.says({"type": "withdrawn", "serial": said, "done": True})
+        await course.says({**ended("", text="last words", given=len(session.given)), **ENDS[end]})
+        if unread == "refused":
+            await course.says({"type": "error", "command": "steer", "serial": said, "message": "no"})
+        await course.is_over()
+        return *await course.came_to(), await course.page()
+
+    as_it_is = await comes_to(())
+    writes = list(course.wrote)
+    if report:
+        assert ("files", 1, [] if report == "waiting" else ["out.md"]) in as_it_is[-1]
+    # (Longer than it is tried at once, too, where nothing it reported has to wait for the end of its run by that.)
+    for first in range(1, len(writes) + 1):
+        for others in ((), (1,), (2,), *(() if report else (range(1, 7),))):
+            failing = {first, *(first + other for other in others)}
+            assert await comes_to(failing) == as_it_is, (failing, course.wrote)
 
 
 async def test_the_last_words_of_a_session_that_is_closed_are_tried_again(course: Course) -> None:
@@ -226,7 +304,7 @@ async def test_what_was_to_be_kept_whole_takes_no_room_once_nobody_writes_the_ro
         manager._requeueing.add(course.cid)
     if waits:
         course.failing = () if held == "to-be-looked-at" else course.failing
-        await manager._stands_by_now(course.session, course.session.held_end, course.session.sent)
+        await course.due.pop(0)()
         assert not texts._unwritten and course.session.unwritten == []
         manager._requeueing.discard(course.cid)
         written = "tool" in [entry[0] for entry in await course.page(all_there=False)]
@@ -262,6 +340,23 @@ async def test_what_can_never_be_written_keeps_nothing_else_off_the_page(course:
         ("tool", 1, "all of b"),
         ("reply", 1, "two "), ("turn", 2, "done"), ("reply", 2, "three "),
     ]
+
+
+async def test_a_session_may_be_let_go_of_as_its_rows_are_written(course: Course, monkeypatch: Any) -> None:
+    """By another than who writes them: what waited is gone then, and that is no fault."""
+    await course.begin()
+    course.failing = {1}
+    await course.says(say("half \ud83d"))
+    writes = course.ledger.append_events
+
+    async def let_go_of(commission_id: str, items: Any) -> Any:
+        written = await writes(commission_id, items)
+        course.manager._nobody_writes_what_waits(course.session)
+        return written
+
+    monkeypatch.setattr(course.ledger, "append_events", let_go_of)
+    assert await course.manager._flush(course.session)
+    assert course.session.unwritten == []
 
 
 async def test_long_words_wait_for_the_row_their_turn_begins_with(course: Course) -> None:

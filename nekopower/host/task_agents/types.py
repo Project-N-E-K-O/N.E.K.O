@@ -96,6 +96,8 @@ _END_LOOKS = 6
 # In the end of a run that failed: that its error was counted, which is done once however often it is looked at; and
 # whether it was noted as a start that failed in its session (``_start_failed``), None where it was not one.
 _COUNTED = "nekopower/counted"
+# In the same: that what its commission is stuck on is on record (``_fail``), which a page shows as often as it is.
+_STUCK_ON = "nekopower/stuck-on"
 # In the same: what tells whether something was said to the session since it was first looked at (``_said_since``).
 _SINCE = "nekopower/since"
 # In the same, for as long as somebody comes by to look at it again (``_stands_later``).
@@ -503,9 +505,9 @@ class _Session:
     # nothing.
     given: list[Given] = field(default_factory=list)
     held_end: dict[str, Any] | None = None
-    # What it reported (not a step on the way) and was not acted on yet, and how many texts it had been sent by then:
+    # What it reported (not a step on the way) and was not acted on yet, and which texts it had been sent by then (``texts_of``):
     # what the ledger took nothing of is acted on as its run ends (``_reported_after_all``), or kept for how it ends then.
-    report_left: tuple[dict[str, Any], int] | None = None
+    report_left: tuple[dict[str, Any], frozenset[int]] | None = None
     # Counts what was sent to it, refused or not: every text goes under a number of its own.
     serial: int = 0
     # Of what the user is taking back out of its runtime, by the number it was sent under: whoever waits

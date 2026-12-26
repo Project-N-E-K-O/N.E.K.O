@@ -90,6 +90,32 @@ async def test_what_can_never_be_written_is_not_left_at_work(world: World) -> No
     assert len(await told(world)) == 1
 
 
+async def test_what_it_came_to_is_told_where_the_ledger_comes_to_itself_as_it_is_given_up_on(world: World) -> None:
+    """It takes that it failed by then, and would take that it is done: which it is."""
+    from nekopower.host.task_agents import _END_LOOKS, _LOOKS
+
+    agents, well = world.host.task_agents, []
+    writes, gives_up = agents._reporter.transition, agents._given_up_on
+
+    async def writing(commission_id: str, status: str, **values: Any) -> Any:
+        if not well:
+            raise OSError("the disk is full")
+        return await writes(commission_id, status, **values)
+
+    async def giving_up(session: Any, event: dict[str, Any]) -> bool:
+        if event.get(_LOOKS, 0) >= _END_LOOKS:
+            well.append(True)
+        return await gives_up(session, event)
+
+    world.monkeypatch.setattr(agents._reporter, "transition", writing)
+    world.monkeypatch.setattr(agents, "_given_up_on", giving_up)
+    world.script(Turn("works", says=FIXED))
+    commission_id = await world.dispatch()
+    await world.status(commission_id, "done", "failed")
+    await world.released()
+    assert ((await world.host.ledger.get(commission_id)).status, await told(world)) == ("done", [FIXED])
+
+
 async def test_what_the_user_says_as_it_is_given_up_on_is_told_all_the_same(world: World) -> None:
     """They were told that it is passed on: the commission is not put down as failed over that."""
     agents, saying = world.host.task_agents, []
@@ -507,7 +533,7 @@ async def test_a_report_that_is_acted_on_again_has_what_the_user_allowed_for_it(
         return None
 
     world.monkeypatch.setattr(agents, "_lands_first", lands)
-    session.report_left = ({"type": "report", "status": "ready", "summary": FIXED, "create_pr": True}, session.sent)
+    session.report_left = ({"type": "report", "status": "ready", "summary": FIXED, "create_pr": True}, frozenset())
     world.monkeypatch.setattr(agents, "_takes_its_question_back", fails)
     with pytest.raises(OSError):
         await agents._reported_after_all(session)
