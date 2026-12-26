@@ -133,7 +133,13 @@ def cmd_deal(args: argparse.Namespace) -> int:
     if not 1 <= args.part <= args.parts:
         print(f"--part must be between 1 and --parts ({args.parts}), got {args.part}.")
         return 2
-    files = deal_files(args.seed, args.parts, args.part)
+    dealt = deal_files(args.seed, args.parts, args.part, REPO_ROOT)
+    # Listed by git but missing on disk (deleted in the working tree): pytest
+    # stops at a path that does not exist. Left out only after dealing, so the
+    # other files stay in the part they are in on CI.
+    files = [rel for rel in dealt if (REPO_ROOT / rel).exists()]
+    if len(files) < len(dealt):
+        print(f"left out {len(dealt) - len(files)} files that git lists but that are not on disk")
     if not files:
         print(f"Part {args.part} of {args.parts} is empty: too few files under {TEST_ROOT}.")
         return 1

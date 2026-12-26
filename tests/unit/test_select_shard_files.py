@@ -175,6 +175,17 @@ def test_deal_refuses_a_part_that_does_not_exist(tmp_path: Path, capsys, part):
     assert "--part must be between 1 and --parts (3)" in capsys.readouterr().out
 
 
+def test_deal_leaves_out_a_deleted_file_without_dealing_the_rest_anew(tmp_path: Path, monkeypatch, capsys):
+    root = _listed(tmp_path, 9)
+    monkeypatch.setattr(sel, "REPO_ROOT", root)
+    before = sel.deal_files(7, 3, 1, root)
+    (root / before[0]).unlink()
+    out = tmp_path / "part.args"
+    assert sel.main(["deal", "--seed", "7", "--parts", "3", "--part", "1", "--out", str(out)]) == 0
+    assert out.read_text(encoding="utf-8").splitlines() == before[1:]
+    assert "left out 1 files" in capsys.readouterr().out
+
+
 def test_random_order_run_covers_the_suite_over_its_parts():
     text = RANDOM_ORDER_WORKFLOW.read_text(encoding="utf-8")
     job = yaml.safe_load(text)["jobs"]["random-order-pytest"]
@@ -204,12 +215,13 @@ def test_random_order_run_covers_the_suite_over_its_parts():
 
 def test_random_order_steps_stop_by_themselves_before_they_are_cut_off():
     # A step that hits its own limit is killed without naming a single failed
-    # test. pytest's limit comes first, with room for one test to run into the
-    # 300 s of pytest.ini after it.
+    # test. pytest's limit comes 10 minutes sooner: up to 300 s (pytest.ini) for
+    # the test it is at, the rest for start-up and the report, which took under
+    # a minute in the first run.
     job = yaml.safe_load(RANDOM_ORDER_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["random-order-pytest"]
     for step in (s for s in job["steps"] if "uv run pytest" in s.get("run", "")):
         own = int(re.search(r"--session-timeout=(\d+)", step["run"]).group(1))
-        assert own + 300 < step["timeout-minutes"] * 60 < job["timeout-minutes"] * 60, step["name"]
+        assert own + 600 <= step["timeout-minutes"] * 60 < job["timeout-minutes"] * 60, step["name"]
 
 
 def test_shard_job_runs_only_the_selection_with_the_marker_filter():
