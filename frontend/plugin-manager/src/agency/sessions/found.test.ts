@@ -57,9 +57,9 @@ describe('what was said', () => {
     asked.mockResolvedValueOnce(answer([one('b')]))
     await said.more()
     expect(names(said.found.value)).toEqual(['a', 'b'])
-    asked.mockResolvedValueOnce(answer([one('c'), one('a', 2)]))
+    asked.mockResolvedValueOnce(answer([one('c')], { next: 1 })).mockResolvedValueOnce(answer([one('a', 2)], { next: 2 })).mockResolvedValueOnce(answer([one('b')], { next: 3 }))
     await vi.advanceTimersByTimeAsync(1500)
-    expect([names(said.found.value), said.state.value]).toEqual([['c', 'a', 'b'], 'done'])
+    expect([names(said.found.value), said.next.value, said.state.value]).toEqual([['c', 'a', 'b'], 3, 'done'])
   })
   it('can be read on in where the end was when more was found since', async () => {
     // What the host has of it, as it looks through more; two at a time.
@@ -70,13 +70,17 @@ describe('what was said', () => {
     await type('清单')
     await said.more()
     expect([names(said.found.value), said.next.value]).toEqual([['a', 'b', 'c', 'd'], null])
-    // One in the midst of what was read on to, and two after it.
-    there = ['a', 'b', 'new', 'c', 'd', 'e']
+    // One in the midst of what was read on to, and some after it.
+    there = ['a', 'b', 'new', 'c', 'd', 'e', 'f']
+    await vi.advanceTimersByTimeAsync(1500)
+    expect([names(said.found.value), said.next.value]).toEqual([['a', 'b', 'new', 'c', 'd', 'e'], 6])
+    await said.more()
+    expect([names(said.found.value), said.next.value]).toEqual([['a', 'b', 'new', 'c', 'd', 'e', 'f'], null])
+    // What was said in one is there no more: nor is it here.
+    there = ['a', 'new', 'c', 'd', 'e', 'f']
     whole = true
     await vi.advanceTimersByTimeAsync(1500)
-    expect([names(said.found.value), said.next.value, said.state.value]).toEqual([['a', 'b', 'new', 'c', 'd'], 4, 'done'])
-    await said.more()
-    expect([names(said.found.value), said.next.value]).toEqual([['a', 'b', 'new', 'c', 'd', 'e'], null])
+    expect([names(said.found.value), said.next.value, said.state.value]).toEqual([there, null, 'done'])
   })
   it('tells more places of one session each time, for as long as there are any, and keeps them while it goes on', async () => {
     const places = [5, 4, 3, 2, 1].map((at) => place(`a:${at}`, at))

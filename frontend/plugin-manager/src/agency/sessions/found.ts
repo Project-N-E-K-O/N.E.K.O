@@ -18,8 +18,6 @@ export function useFound(typed: () => string) {
   let timer: ReturnType<typeof setTimeout> | null = null
   /** Which words it was asked for: what comes for others is of no use. */
   let turn = 0
-  /** How far the user read on, beyond what comes first; 0 where they did not. */
-  let upto = 0
   const later = (what: () => void, ms: number) => {
     if (timer) clearTimeout(timer)
     timer = setTimeout(what, ms)
@@ -47,8 +45,10 @@ export function useFound(typed: () => string) {
     try {
       let answer = await findSaid(words.value)
       let { found: now, whole } = answer
-      // As far as the user read on: what was found since may stand anywhere among that, and after it.
-      while (mine === turn && answer.next !== null && answer.next < upto) {
+      // As far down as those that are shown go: what was found since may stand anywhere among them. One that is not found any
+      // more is nowhere, and is shown no longer.
+      const missing = () => state.value !== 'asking' && found.value.some((each) => !now.some((other) => other.session === each.session))
+      while (mine === turn && answer.next !== null && missing()) {
         answer = await findSaid(words.value, { offset: answer.next })
         now = joined(now, answer.found)
         whole &&= answer.whole
@@ -62,7 +62,7 @@ export function useFound(typed: () => string) {
         whole &&= more.whole
       }
       if (mine !== turn) return
-      found.value = upto ? joined(now, found.value) : now
+      found.value = now
       next.value = answer.next
       failure.value = null
       state.value = whole ? 'done' : 'reading'
@@ -77,7 +77,6 @@ export function useFound(typed: () => string) {
   }
   watch(words, (now) => {
     turn += 1
-    upto = 0
     if (timer) clearTimeout(timer)
     failure.value = null
     if (!now) {
@@ -106,7 +105,6 @@ export function useFound(typed: () => string) {
     try {
       const answer = await findSaid(words.value, { offset })
       if (mine !== turn) return
-      upto = answer.next ?? offset + answer.found.length
       failure.value = null
       found.value = joined(found.value, answer.found)
       next.value = answer.next

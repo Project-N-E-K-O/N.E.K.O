@@ -328,16 +328,32 @@ def _sessions_of(
                 found[str(row[0])] = str(row[1])
     for start in range(0, len(theirs) if outside else 0, 400):
         some = theirs[start : start + 400]
-        # (What was read of one may be removed from the ledger while it stays in the list, or what was said here does: should the file
-        # have it still, it is told no more.)
         found.update({
             f"{OUTSIDE_PREFIX}{row[0]}": str(row[0]) for row in conn.execute(
-                f"SELECT id, hidden FROM outside_sessions WHERE id IN ({', '.join('?' for _ in some)}) AND deleting_at IS NULL "
-                "AND (opened_at IS NOT NULL OR continued_at IS NOT NULL)", some
+                f"SELECT id, hidden, deleting_at FROM outside_sessions WHERE id IN ({', '.join('?' for _ in some)})", some
             )
-            if not row[1] or str(row[0]) in shown
+            if str(row[0]) in shown or (not row[1] and row[2] is None)
         })
     return found
+
+
+def _removed(conn: sqlite3.Connection, matching: Iterable[tuple[int, str, int]]) -> set[int]:
+    """The numbers of those texts whose row the ledger has no more, whatever became of it, and which the file has still.
+
+    Only what was read of a session of another program is ever removed: it was
+    deleted, let go of, or written anew by its own program. The file hears of
+    that after the ledger, and later still where something went wrong.
+    """
+    theirs = [each for each in matching if each[1].startswith(OUTSIDE_PREFIX)]
+    rows = sorted({cursor for _number, _commission, cursor in theirs})
+    there: set[tuple[int, str]] = set()
+    for start in range(0, len(rows), 400):
+        some = rows[start : start + 400]
+        there.update(
+            (int(row[0]), str(row[1]))
+            for row in conn.execute(f"SELECT rowid, commission_id FROM events WHERE rowid IN ({', '.join('?' for _ in some)})", some)
+        )
+    return {number for number, commission, cursor in theirs if (cursor, commission) not in there}
 
 
 # -- the file -------------------------------------------------------------------------------------
@@ -514,12 +530,12 @@ class _File:
             )
         ]
 
-    def matching(self, sought: Sought) -> list[tuple[int, str]]:
-        """The numbers of all texts it is found in, with the commission of each, the latest first."""
+    def matching(self, sought: Sought) -> list[tuple[int, str, int]]:
+        """The numbers of all texts it is found in, with the commission and the row of each, the latest first."""
         return [
-            (int(row[0]), str(row[1]))
+            (int(row[0]), str(row[1]), int(row[2]))
             for row in self.conn().execute(
-                "SELECT s.id, s.commission FROM words JOIN said s ON s.id = words.rowid WHERE words MATCH ? "
+                "SELECT s.id, s.commission, s.cursor FROM words JOIN said s ON s.id = words.rowid WHERE words MATCH ? "
                 "ORDER BY s.at DESC, s.cursor DESC",
                 (sought.match,),
             )
@@ -665,11 +681,13 @@ class JournalSearch:
             # Found out only now: it is made anew, and is asked again.
             await self._on(_File.remove)
             return {"found": [], "next": None, "whole": False}
-        shown_in = await self._ledger.read(lambda conn: _sessions_of(conn, {each for _number, each in matching}, outside, on_board))
+        shown_in, removed = await self._ledger.read(
+            lambda conn: (_sessions_of(conn, {each[1] for each in matching}, outside, on_board), _removed(conn, matching))
+        )
         by_session: dict[str, list[int]] = {}
-        for number, commission in matching:
+        for number, commission, _cursor in matching:
             of = shown_in.get(commission)
-            if of is not None and (session is None or of == session):
+            if of is not None and number not in removed and (session is None or of == session):
                 by_session.setdefault(of, []).append(number)
         if session is None:
             page = {of: all_of_it[:PLACES_EACH] for of, all_of_it in list(by_session.items())[offset : offset + PAGE_SESSIONS]}
@@ -678,7 +696,7 @@ class JournalSearch:
             page = {of: all_of_it[offset : offset + PLACES_OF_ONE] for of, all_of_it in by_session.items()}
             upto, among = offset + sum(map(len, page.values())), sum(map(len, by_session.values()))
         numbers = [number for some in page.values() for number in some]
-        of_number = dict(matching)
+        of_number = {number: commission for number, commission, _cursor in matching}
         # (Made anew in between, the file may have given a number to something else that was said.)
         places = {
             number: place for number, place in (await self._on(lambda file: file.places(numbers, sought))).items()

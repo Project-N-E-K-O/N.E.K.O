@@ -592,18 +592,28 @@ async def test_what_was_said_in_one_is_found_until_it_is_removed(there, tmp_path
     assert await host.journal_search._on(lambda _file: held()) == 0
     assert await found("plum") == []
 
-    # Of one that was gone on with, what was said here stays: that is no reason to tell what was removed, should the file have it still.
-    async def shown(which: str) -> dict[str, str]:
-        return await host.ledger.read(lambda conn: search._sessions_of(conn, [f"outside:{which}"], True))
+    # Whatever is removed from the ledger is told no more, also where the file has it still: it hears of that later, or not at all.
+    jelly = ids["Jelly"]
+    await host.outside.open(jelly)
+    assert await found("quince") == [(jelly, False, True)]
+    records, index = host.outside.records, host.journal_search
 
-    assert await shown(session) == {f"outside:{session}": session}
-    await host.outside.records.drop(session)
-    assert await shown(session) == {}
-    # Nor is the text of one that nobody looked at for long, which is let go of while it stays in the list.
-    await host.outside.open(ids["Jelly"])
-    assert await shown(ids["Jelly"]) == {f"outside:{ids['Jelly']}": ids["Jelly"]}
-    await host.outside.records.clear(ids["Jelly"])
-    assert await shown(ids["Jelly"]) == {}
+    async def as_the_file_is() -> bool:
+        return False
+
+    monkeypatch.setattr(index, "_caught_up", as_the_file_is)
+
+    async def texts(which: str) -> int:
+        return await index._on(lambda file: file.conn().execute("SELECT COUNT(*) FROM said WHERE commission = ?", (f"outside:{which}",)).fetchone()[0])
+
+    # Nobody looked at it for long: it is let go of, and stays in the list.
+    assert await texts(jelly) > 0
+    await records.clear(jelly)
+    assert await texts(jelly) > 0 and await found("quince") == []
+    # One that was gone on with: what was said here stays, and what was read of it does not.
+    assert await found("begin") == [(session, True, False)] and await texts(session) > 0
+    await records.drop(session)
+    assert await texts(session) > 0 and await found("begin") == []
 
 
 async def test_one_that_is_wanted_at_the_top_stays_there_however_long_it_was_out_of_use(there, tmp_path):  # noqa: F811
